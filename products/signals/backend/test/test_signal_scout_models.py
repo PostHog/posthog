@@ -16,6 +16,7 @@ from posthog.models import Organization, Team
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.scoping import team_scope
 
+from products.signals.backend.facade.api import scout_runs_for_skills
 from products.signals.backend.models import SignalScoutConfig, SignalScoutRun, SignalScratchpad
 from products.signals.backend.scout_harness.rubrics import default_criteria, save_rubric
 from products.signals.backend.scout_harness.runner import _finalize_run_row
@@ -47,6 +48,40 @@ class _ScoutTeamScopedTestMixin:
 
 
 class TestSignalScoutModels(_ScoutTeamScopedTestMixin, BaseTest):
+    def test_scout_runs_for_skills_retains_runs_after_config_deletion(self) -> None:
+        start = timezone.now()
+        config = SignalScoutConfig.objects.create(team=self.team, skill_name="scout-checkout")
+        report_id = str(uuid.uuid4())
+        first = SignalScoutRun.objects.create(
+            team=self.team,
+            task_run=self._make_task_run(),
+            scout_config=config,
+            skill_name=config.skill_name,
+            skill_version=1,
+            emitted_report_ids=[report_id],
+        )
+        silent = SignalScoutRun.objects.create(
+            team=self.team,
+            task_run=self._make_task_run(),
+            scout_config=config,
+            skill_name=config.skill_name,
+            skill_version=1,
+        )
+        end = timezone.now()
+        config.delete()
+
+        rows = scout_runs_for_skills(self.team.pk, ["scout-checkout"], start=start, end=end)
+        assert [
+            (row.skill_name, row.run_id, row.task_run_id, row.started_at, row.emitted_report_ids) for row in rows
+        ] == [
+            ("scout-checkout", str(first.pk), first.task_run_id, first.created_at, (report_id,)),
+            ("scout-checkout", str(silent.pk), silent.task_run_id, silent.created_at, ()),
+        ]
+        assert not scout_runs_for_skills(self.team.pk, ["scout-other"], start=start, end=end)
+        assert not scout_runs_for_skills(self.team.pk, ["scout-checkout"], start=end, end=end + timedelta(days=1))
+        other_team = Team.objects.create(organization=self.organization, name="Other project")
+        assert not scout_runs_for_skills(other_team.pk, ["scout-checkout"], start=start, end=end)
+
     def test_signal_scout_config_round_trip(self) -> None:
         config = SignalScoutConfig.objects.create(
             team=self.team,

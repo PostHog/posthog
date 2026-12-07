@@ -5,7 +5,7 @@ import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
-import { IconChevronRight, IconCopy, IconEllipsis, IconSidePanel } from '@posthog/icons'
+import { IconChevronRight, IconCopy, IconEllipsis, IconInfo } from '@posthog/icons'
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@posthog/quill'
 
 import { useEventListener } from 'lib/hooks/useEventListener'
@@ -19,7 +19,6 @@ import { todayShellLogic } from '~/layout/today/todayShellLogic'
 import { TodaySidebarBreadcrumb } from '~/layout/today/TodaySidebarBreadcrumb'
 
 import { HogArchived } from './HogArchived'
-import { HogBoard } from './HogBoard'
 import { HogConnectionNotice } from './HogConnectionNotice'
 import { HogConversation } from './HogConversation'
 import { HogDeskSkeleton } from './HogDeskSkeleton'
@@ -32,7 +31,6 @@ import { HogLoadError } from './HogLoadError'
 import { hogLogic } from './hogLogic'
 import { HogNeeds } from './HogNeeds'
 import { HogOverview } from './HogOverview'
-import { HogPortrait } from './HogPortrait'
 import { HogRoutines } from './HogRoutines'
 import { HogRuleList } from './HogRuleList'
 import { HogSectionComposer } from './HogSectionComposer'
@@ -41,6 +39,8 @@ import { HogSettings } from './HogSettings'
 import { hogSettingsLogic } from './hogSettingsLogic'
 import { hogsLogic } from './hogsLogic'
 import { HogSources } from './HogSources'
+import { HogStatusPortrait } from './HogStatusPortrait'
+import { HogTaskList } from './HogTaskList'
 import { selectedReviewThread } from './hogWorkState'
 import { HogSlotsContext } from './useHogHeaderActions'
 
@@ -48,7 +48,7 @@ const panels = {
     chat: HogConversation,
     files: HogFiles,
     sources: HogSources,
-    tasks: HogBoard,
+    tasks: HogTaskList,
     needs: HogNeeds,
     inbox: HogInbox,
     routines: HogRoutines,
@@ -141,12 +141,13 @@ export function HogWorkspace({
         item && (section === 'tasks' || section === 'needs')
             ? context.tasks.find((task) => task.id === item)
             : undefined
-    const creating = (section === 'tasks' || section === 'routines') && (item === 'new' || item === 'new-running')
+    const creating = section === 'routines' && item === 'new'
     const taskComposer = !snapshot.state.archived && !!selectedTask
     const filePreview = section === 'files' && !!item && !item.endsWith('/')
     const sectionComposer =
         !snapshot.state.archived &&
         section !== 'chat' &&
+        section !== 'tasks' &&
         (section !== 'needs' || !!item) &&
         !selectedTask &&
         !creating &&
@@ -157,9 +158,7 @@ export function HogWorkspace({
             ? section === 'files'
                 ? item.split('/').at(-1)
                 : creating
-                  ? section === 'tasks'
-                      ? 'New task'
-                      : 'New routine'
+                  ? 'New routine'
                   : (selectedTask?.title ??
                     sectionItems(context, section).find((row) => row.id === item)?.label ??
                     (section === 'needs' ? selectedReviewThread(context, item)?.subject : undefined))
@@ -179,7 +178,7 @@ export function HogWorkspace({
                         className="HogsDesk__crumb"
                         aria-current={trail.length === 0 && !detailTitle ? 'page' : undefined}
                     >
-                        <HogPortrait topic={context.topic} size={24} />
+                        <HogStatusPortrait project={project} snapshot={snapshot} size={24} />
                         <span>{name}</span>
                     </Link>
                     {collapseTrail ? (
@@ -252,7 +251,7 @@ export function HogWorkspace({
                         ref={overviewToggle}
                         onClick={toggleOverview}
                     >
-                        <IconSidePanel />
+                        <IconInfo />
                     </button>
                 </header>
                 <div ref={page} className={section === 'chat' ? 'HogsDesk__chat' : 'HogsDesk__page'} key={section}>

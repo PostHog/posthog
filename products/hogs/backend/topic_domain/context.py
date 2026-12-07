@@ -5,7 +5,7 @@ from typing import Any
 from rest_framework.exceptions import ValidationError
 
 from .common import ALREADY_DONE, lookup, record
-from .rules import UNSUPPORTED_RULE, enforced_rule
+from .rules import REPOSITORY_SCOPE, UNSUPPORTED_RULE, enforced_rule, repository_scope
 
 JsonObject = dict[str, Any]
 Actor = str | dict[str, str]
@@ -92,8 +92,25 @@ def _validate_fact(state: JsonObject, fact: JsonObject) -> Actor:
     thread_id = fact["provenance"].get("thread")
     if thread_id is None:
         return "User"
-    lookup(state["threads"], thread_id, "thread")
+    if thread_id not in state.get("goal_findings", {}):
+        lookup(state["threads"], thread_id, "thread")
     return {"Inbox": thread_id}
+
+
+def owner_fact(key: str, text: str, at: str, thread: str | None, message_id: str | None) -> JsonObject:
+    return {
+        "id": key,
+        "text": text,
+        "provenance": {
+            "author": "You",
+            "via": "owner message" if message_id else "goal research answer",
+            "at": at,
+            "thread": thread,
+            "fact_origin": "owner_said",
+            "source": {"url": "", "label": "Your message", **({"message_id": message_id} if message_id else {})},
+        },
+        "superseded_by": None,
+    }
 
 
 def add_fact(state: JsonObject, fact: JsonObject, now: str) -> None:
@@ -185,17 +202,6 @@ def _restore_rule(state: JsonObject, rule_id: str, now: str) -> None:
     record(state, now, "User", {"Rule": rule_id}, "Restored rule.", [{"RuleAdded": rule_id}])
 
 
-def add_goal(state: JsonObject, goal: JsonObject, now: str) -> None:
-    goals = state["topic"]["goals"]
-    goal_id = goal["id"]
-    if any(item["id"] == goal_id for item in goals):
-        raise ValidationError(ALREADY_DONE)
-    if not goal.get("insight"):
-        raise ValidationError("Choose a saved insight in this project.")
-    goals.append(goal)
-    record(state, now, "User", "Topic", f"Added the goal “{goal['text']}”.", [{"GoalAdded": goal_id}])
-
-
 def validate_watches(watches: list[JsonObject]) -> set[str]:
     ids = set()
     for watch in watches:
@@ -229,6 +235,22 @@ def _remove_source(state: JsonObject, source_id: str, now: str) -> None:
             f"Unlinked “{removed['label']}”.",
             now,
         )
+
+
+def github_repository_keys(state: JsonObject) -> list[str]:
+    return [
+        row["key"]
+        for row in state["topic"]["context_sources"]
+        if row["connection"] == "github" and row["kind"] == "repository"
+    ]
+
+
+def build_repository_keys(state: JsonObject) -> list[str]:
+    linked = github_repository_keys(state)
+    for rule in reversed(state["topic"]["rules"]):
+        if rule["effect"] == {"Deny": REPOSITORY_SCOPE} and (name := repository_scope(rule["text"])):
+            return [repo for repo in linked if repo.casefold() == name.casefold()]
+    return linked
 
 
 def select_github_repository(state: JsonObject, previous: str | None, new_id: str, repo: str, now: str) -> bool:
@@ -285,43 +307,6 @@ def apply(state: JsonObject, command: JsonObject, now: str) -> bool:
                 raise ValidationError(CHANGED_ELSEWHERE)
             state["topic"]["mission"] = command["mission"]
             _topic_changed(state, now, f"Set the mission to “{command['mission']}”.")
-        case "AddGoal":
-            add_goal(
-                state,
-                {
-                    "id": command["id"],
-                    "text": command["text"].strip(),
-                    "insight": command.get("insight"),
-                    "better_when": command["better_when"],
-                },
-                now,
-            )
-        case "SetGoalInsight":
-            goal = lookup(state["topic"]["goals"], command["goal"], "goal")
-            if not command.get("insight"):
-                raise ValidationError("Choose a saved insight in this project.")
-            goal.pop("progress", None)
-            if (goal.get("insight") or {}).get("short_id") != command["insight"]["short_id"]:
-                goal.pop("trend", None)
-            goal["insight"] = command["insight"]
-            _topic_changed(state, now, "Changed the goal’s insight.")
-        case "SetGoalDirection":
-            goal = lookup(state["topic"]["goals"], command["goal"], "goal")
-            if goal.get("better_when", "up") != command["better_when"]:
-                goal.pop("trend", None)
-                goal["better_when"] = command["better_when"]
-                _topic_changed(state, now, "Changed what counts as better for the goal.")
-        case "SetGoalTrends":
-            goals = {goal["id"]: goal for goal in state["topic"]["goals"]}
-            for entry in command["trends"]:
-                goal = goals[entry["goal"]]
-                goal["trend"] = entry["trend"]
-                if "investigated_at" in entry:
-                    goal["investigated_at"] = entry["investigated_at"]
-        case "RemoveGoal":
-            goals = state["topic"]["goals"]
-            goals.remove(lookup(goals, command["goal"], "goal"))
-            _topic_changed(state, now, "Removed the goal.")
         case "SetBudget":
             state["topic"]["budget"] = {"weekly_usd": command["weekly_usd"]}
             _topic_changed(state, now, "Changed the weekly budget.")

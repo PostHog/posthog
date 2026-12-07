@@ -42,7 +42,7 @@ import { HogSearchMatch } from './HogSearchMatch'
 import { hogUrl } from './hogSections'
 import { HogSettings } from './HogSettings'
 import { hogsLogic } from './hogsLogic'
-import { hogWorking } from './replica'
+import { HogStatusPortrait } from './HogStatusPortrait'
 import {
     Arrangement,
     Drop,
@@ -57,7 +57,7 @@ import { useDocumentSlot } from './useHogHeaderActions'
 import { useSidebarDrag } from './useSidebarDrag'
 
 function SidebarContents({ project, user }: { project: number; user: string }): JSX.Element {
-    const { hogs, archivedHogs, error, previews, sortedHogIds, needsCounts, needsTotal, searchEntries } = useValues(
+    const { hogs, archivedHogs, error, previews, sortedHogIds, needsTotal, searchEntries } = useValues(
         hogsLogic({ project })
     )
     const { location } = useValues(router)
@@ -147,9 +147,7 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
                 : at.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
             : ''
         const current = location.pathname.endsWith('/hogs/' + topic.id)
-        const working = hogWorking(entry)
         const memberCount = position ? (membersOf(arrangement, position.section)?.length ?? 0) : 0
-        const needsYou = (needsCounts[topic.id] ?? 0) > 0
         return (
             <div
                 key={topic.id}
@@ -160,17 +158,12 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
             >
                 <Link to={hogUrl(topic.id)} aria-current={current ? 'page' : undefined}>
                     <span className="HogsSidebar__portrait">
-                        <HogPortrait topic={topic} size={34} />
-                        {needsYou && <span className="HogsSidebar__dot" title="Needs you" />}
+                        <HogStatusPortrait project={project} snapshot={entry} size={34} />
                     </span>
                     <span>
                         <span className="HogsSidebar__rowTitle">
                             <strong>{topic.name}</strong>
-                            {working ? (
-                                <span className="HogsSidebar__working">Working</span>
-                            ) : (
-                                at && <time dateTime={at.toISOString()}>{timestamp}</time>
-                            )}
+                            {at && <time dateTime={at.toISOString()}>{timestamp}</time>}
                         </span>
                         <small>{preview?.text || topic.mission}</small>
                     </span>

@@ -110,28 +110,7 @@
     max-width: none;
 }
 
-.HogsDesk__page:has(> section > .HogsWorkBoard) {
-    padding-inline: 0;
-    padding-bottom: 0;
-    overflow: hidden;
-}
-
-.HogsDesk__page > section:has(> .HogsWorkBoard) {
-    container: hogs-board / inline-size;
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    max-width: none;
-    min-height: 0;
-}
-
-.HogsScene
-    :is(
-        .HogsAttention__group h2,
-        .HogsWorkReviewTitle,
-        :not(.HogsWorkBoard) > .HogsWorkGroup > summary,
-        .HogsKnowledge > header
-    ) {
+.HogsScene :is(.HogsAttention__group h2, .HogsWorkReviewTitle, .HogsKnowledge > header) {
     position: sticky;
     top: -31px;
     z-index: 2;
@@ -161,19 +140,7 @@
     }
 }
 
-.HogsScene :not(.HogsWorkBoard) > .HogsWorkGroup > summary {
-    padding-block: 5px;
-    margin-top: 0;
-}
-
-.HogsScene
-    :is(
-        .HogsAttention__group h2,
-        .HogsWorkReviewTitle,
-        .HogsRoutines h4,
-        .HogsWorkGroup__heading,
-        .HogsKnowledgeLabel
-    ) {
+.HogsScene :is(.HogsAttention__group h2, .HogsWorkReviewTitle, .HogsRoutines h4, .HogsKnowledgeLabel) {
     font-size: 12px;
     font-weight: 600;
     line-height: 18px;
@@ -189,13 +156,7 @@
 }
 
 @container scroll-state(stuck: top) {
-    .HogsScene
-        :is(
-            .HogsAttention__group h2,
-            .HogsWorkReviewTitle,
-            :not(.HogsWorkBoard) > .HogsWorkGroup > summary,
-            .HogsKnowledge > header
-        )::after {
+    .HogsScene :is(.HogsAttention__group h2, .HogsWorkReviewTitle, .HogsKnowledge > header)::after {
         opacity: 1;
     }
 }
@@ -336,6 +297,11 @@
     > a {
         flex: 1;
         min-width: 0;
+    }
+
+    &[data-role='primary'] > a {
+        font-weight: 500;
+        color: var(--foreground);
     }
 }
 
@@ -800,10 +766,6 @@
         background: var(--color-text-warning, currentColor);
         border-radius: 50%;
     }
-}
-
-.HogsScene :not(.HogsWorkBoard) > .HogsWorkGroup:first-child > summary {
-    margin-top: -7px;
 }
 
 .HogsDesk__page > section > .HogsReportRow:first-child,

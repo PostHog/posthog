@@ -1,0 +1,34 @@
+.HogsDotsSpinner {
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    line-height: 1;
+}
+
+.HogsDotsSpinner__frame {
+    grid-area: 1 / 1;
+    opacity: 0;
+    animation: HogsDotsSpinner__frame 800ms step-end infinite;
+}
+
+@keyframes HogsDotsSpinner__frame {
+    0% {
+        opacity: 1;
+    }
+
+    10%,
+    100% {
+        opacity: 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .HogsDotsSpinner__frame {
+        animation: none;
+    }
+
+    .HogsDotsSpinner__frame:first-child {
+        opacity: 1;
+    }
+}

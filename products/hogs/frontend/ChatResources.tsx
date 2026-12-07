@@ -19,7 +19,15 @@ import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import type { ChatReference } from './chatReferences'
 import { hogUrl } from './hogSections'
 
-export function ChatResources({ hog, entries }: { hog: string; entries: ChatReference[] }): JSX.Element | null {
+export function ChatResources({
+    hog,
+    entries,
+    label = 'Changes from this reply',
+}: {
+    hog: string
+    entries: ChatReference[]
+    label?: string
+}): JSX.Element | null {
     const [expanded, setExpanded] = useState(false)
     if (!entries.length) {
         return null
@@ -34,27 +42,28 @@ export function ChatResources({ hog, entries }: { hog: string; entries: ChatRefe
         inbox: IconMessage,
     }
     return (
-        <ul className="HogsChatResource" aria-label="Changes from this reply">
+        <ul className="HogsChatResource" aria-label={label}>
             {(expanded ? entries : entries.slice(0, 4)).map((entry, index) => {
                 const Icon = (entry.section && icons[entry.section as keyof typeof icons]) || IconCheck
                 const full = [entry.label, entry.fullText || entry.text].filter(Boolean).join(' · ')
                 const content = (
                     <>
                         <Icon aria-hidden />
-                        {entry.label && <span className="HogsChatResource__type">{entry.label}</span>}
-                        <span className="HogsChatResource__text">{entry.text}</span>
+                        <span className="HogsChatResource__text">
+                            {entry.label && <span className="HogsChatResource__type">{entry.label}</span>}
+                            {entry.label && ' '}
+                            <span>{entry.text}</span>
+                        </span>
                     </>
                 )
                 return (
                     <li key={index}>
                         {entry.section ? (
-                            <LinkPrimitive to={hogUrl(hog, entry.section, entry.item)} aria-label={full} title={full}>
+                            <LinkPrimitive to={hogUrl(hog, entry.section, entry.item)} aria-label={full}>
                                 {content}
                             </LinkPrimitive>
                         ) : (
-                            <span className="HogsChatResource__note" title={full}>
-                                {content}
-                            </span>
+                            <span className="HogsChatResource__note">{content}</span>
                         )}
                     </li>
                 )

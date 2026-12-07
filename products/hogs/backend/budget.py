@@ -1,4 +1,4 @@
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from django.core.cache import cache
@@ -9,9 +9,12 @@ from rest_framework.exceptions import ValidationError
 
 from products.hogs.backend.facade.contracts import TopicBudget
 from products.hogs.backend.models import Topic
+from products.hogs.backend.scout_registry import owned_scouts, scout_team_id
+from products.signals.backend.facade import api as signals
 from products.tasks.backend.facade.billing import get_task_runs_spend
 
 BUDGET_USED = "The weekly budget is used."
+SCOUT_COST_UNKNOWN = "Scout cost is not known yet."
 
 
 class BudgetUsed(ValidationError):
@@ -22,38 +25,63 @@ def weekly_limit(topic: Topic) -> float | None:
     return topic.state.get("topic", {}).get("budget", {}).get("weekly_usd")
 
 
-def week_spend(topic: Topic) -> TopicBudget:
+def _week_start() -> datetime:
     now = timezone.now().astimezone(UTC)
-    start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=now.weekday())
+    return now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=now.weekday())
+
+
+def _spend_key(topic: Topic, start: datetime) -> str:
+    return f"hogs:week-spend:v2:{topic.team_id}:{topic.pk}:{start.date()}"
+
+
+def invalidate_spend(topic: Topic) -> None:
+    cache.delete(_spend_key(topic, _week_start()))
+
+
+def week_spend(topic: Topic) -> TopicBudget:
+    start = _week_start()
     end = start + timedelta(days=7)
-    key = f"hogs:week-spend:{topic.team_id}:{topic.pk}:{start.date()}"
 
-    def totals() -> tuple[int, bool]:
-        run_ids = set(topic.turns.values_list("run_id", flat=True)) | set(
-            topic.board_runs.values_list("run_id", flat=True)
-        )
-        runs = (
-            [
-                run
-                for run in get_task_runs_spend(team_id=topic.team_id, run_ids=run_ids)
-                if start <= run.created_at < end
-            ]
-            if run_ids
-            else []
-        )
+    def totals() -> tuple[int, bool, bool]:
+        chat = set(topic.turns.filter(created_at__gte=start, created_at__lt=end).values_list("run_id", flat=True))
+        local_ids = chat | set(topic.board_runs.values_list("run_id", flat=True))
+        skills = topic.state.get("scout_registry", {}).keys() | {scout.skill_name for scout in owned_scouts(topic)}
+        canonical_id = scout_team_id(topic)
+        scouts = signals.scout_runs_for_skills(canonical_id, skills, start=start, end=end) if skills else []
+        scout_ids = {run.task_run_id for run in scouts}
+        run_ids = local_ids | scout_ids if canonical_id == topic.team_id else local_ids
+        billed = get_task_runs_spend(team_id=topic.team_id, run_ids=run_ids) if run_ids else []
+        if canonical_id != topic.team_id and scout_ids:
+            billed.extend(get_task_runs_spend(team_id=canonical_id, run_ids=scout_ids))
+        in_week = {run.run_id: run for run in billed if start <= run.created_at < end or run.run_id in scout_ids}
+        amount = sum((run.cost_microusd or 0) + run.compute_cost_microusd for run in in_week.values())
+        complete_run_ids = {run_id for run_id, run in in_week.items() if run.complete}
+        scout_complete = scout_ids <= complete_run_ids
         return (
-            sum((run.cost_microusd or 0) + run.compute_cost_microusd for run in runs),
-            all(run.complete and run.cost_microusd is not None for run in runs),
+            amount,
+            scout_complete and chat <= complete_run_ids and in_week.keys() <= complete_run_ids,
+            scout_complete,
         )
 
-    amount, complete = cache.get_or_set(key, totals, timeout=60)
+    amount, complete, scout_complete = cache.get_or_set(_spend_key(topic, start), totals, timeout=60)
     return TopicBudget(
         spent_usd=amount / 1_000_000,
         limit_usd=weekly_limit(topic),
         complete=complete,
+        scout_cost_known=scout_complete,
         week_start=start,
         resets_at=end,
     )
+
+
+def research_budget_reason(topic: Topic) -> str | None:
+    limit = weekly_limit(topic)
+    if limit is None:
+        return None
+    spend = week_spend(topic)
+    if spend.spent_usd >= limit:
+        return BUDGET_USED
+    return None if spend.scout_cost_known else SCOUT_COST_UNKNOWN
 
 
 def budget_blocked(topic: Topic) -> bool:

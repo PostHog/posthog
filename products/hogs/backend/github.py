@@ -1,4 +1,3 @@
-import re
 from typing import Any
 from uuid import UUID
 
@@ -9,7 +8,9 @@ from posthog.egress.limiter.policies import Priority
 from posthog.models.github_integration_base import GitHubIntegrationError, ReauthorizationRequired
 from posthog.models.user_integration import UserGitHubIntegration, UserIntegration
 
-REPOSITORY = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+")
+from products.hogs.backend.models import BoardRun, Topic
+from products.hogs.backend.topic_domain.context import build_repository_keys
+from products.hogs.backend.topic_domain.rules import valid_repository
 
 
 def selected_repositories(state: dict[str, Any]) -> list[str]:
@@ -18,7 +19,7 @@ def selected_repositories(state: dict[str, Any]) -> list[str]:
         for watch in state.get("topic", {}).get("context_sources", [])
         if watch["connection"] == "github" and watch["kind"] == "repository"
     ]
-    if any(not REPOSITORY.fullmatch(name) or name.split("/")[1] in {".", ".."} for name in names):
+    if any(not valid_repository(name) for name in names):
         raise ValidationError("Choose a valid GitHub repository.")
     return names
 
@@ -48,38 +49,31 @@ def repository_catalog(owner_id: int) -> dict[str, Any]:
     return {"connected": connected or unavailable, "unavailable": unavailable, "repositories": sorted(names)}
 
 
-GITHUB_INSTRUCTIONS = (
-    "The topic's linked GitHub repositories are its context_sources with connection github; read them with "
-    "hogs-topic-get. Your sandbox can read GitHub as the person, so gh and git clone work. Nothing is cloned "
-    "yet. Clone a linked repository only when the answer needs its code, with git clone --depth 1 "
-    "https://github.com/owner/repo. git commit and git push are blocked: to change code, stage with git add, "
-    "commit and push with the git_signed_commit tool, and open a pull request with gh pr create. Push to a "
-    "default branch only when the person asks. Work only in linked repositories. When the work needs another "
-    "repository the person's GitHub account can reach, do not clone it: explain why in reply and return its "
-    "full name in suggested_repository. Hogs asks the person, and the repository is linked when they approve. "
-    "Otherwise return null. When you start a task that needs code, list the linked repositories it "
-    "needs in clone, so the task starts with them; the task can clone the other linked ones itself."
-)
-
-
 def repository_suggestion(candidate: object, state: dict) -> str | dict:
-    if not isinstance(candidate, str) or not REPOSITORY.fullmatch(candidate) or candidate.split("/")[1] in {".", ".."}:
+    if not isinstance(candidate, str) or not valid_repository(candidate):
         return "Handled"
     if any(name.lower() == candidate.lower() for name in selected_repositories(state)):
         return "Handled"
     return {
         "NeedsYou": {
-            "reason": f"Link {candidate} to this topic?",
+            "reason": f"Link {candidate} so I can open pull requests there?",
             "suggestions": [{"LinkRepository": {"repository": candidate, "previous": None}}, "Leave"],
         }
     }
 
 
 def linked_repositories(task_id: UUID) -> list[str]:
-    from products.hogs.backend.models import BoardRun, Topic  # noqa: PLC0415
-
     topic = Topic.objects.unscoped().filter(conversation_id=task_id, deleted=False).first()
     if topic is None:
         run = BoardRun.objects.select_related("topic").filter(task_id=task_id).order_by("-id").first()
         topic = run.topic if run is not None and not run.topic.deleted else None
     return selected_repositories(topic.state) if topic is not None else []
+
+
+def proposal_repository(task_id: UUID) -> list[str]:
+    run = BoardRun.objects.select_related("topic").filter(task_id=task_id).order_by("-id").first()
+    if run is None or run.topic.deleted or run.topic.archived:
+        return []
+    proposal = run.topic.state.get("goal_proposals", {}).get(str(run.item_id), {})
+    repository = (proposal.get("where") or "").removeprefix("repository:")
+    return [repository] if repository in build_repository_keys(run.topic.state) else []

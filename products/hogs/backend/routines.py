@@ -1,20 +1,36 @@
+import re
 from datetime import UTC, datetime
 from uuid import UUID, uuid4, uuid5
 
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 
+from pydantic import JsonValue
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
+from rest_framework.request import Request
 
 from posthog.models import Team, User
 
-from products.hogs.backend.budget import budget_blocked
-from products.hogs.backend.facade.contracts import RoutineDetails
+from products.hogs.backend.budget import budget_blocked, weekly_limit
+from products.hogs.backend.chat import connector_request, notice_thread, unsupported_connection
+from products.hogs.backend.facade.contracts import CommandOutcome, HogChatEditKind, RoutineDetails
+from products.hogs.backend.github import repository_suggestion
 from products.hogs.backend.locks import lock_owner
 from products.hogs.backend.models import CommandReceipt, Topic
 from products.hogs.backend.replication import apply_command
 from products.hogs.backend.scouts import bound_topic
 from products.hogs.backend.source_links import normalize_source_url
+from products.hogs.backend.topic_domain.commands import weekly_budget
+from products.hogs.backend.topic_domain.context import owner_fact
+from products.hogs.backend.topic_domain.needs import repository_request_exists
+from products.hogs.backend.topic_domain.rules import (
+    MERGE,
+    MERGE_RULE,
+    REPOSITORY_PREFIX,
+    REPOSITORY_SCOPE,
+    REPOSITORY_SUFFIX,
+    valid_repository,
+)
 from products.hogs.backend.topic_domain.tasks import decide
 from products.workflows.backend.facade import api as workflows
 
@@ -46,6 +62,7 @@ def bind_topic_routine(
         topic.pk,
         {"kind": "SetRoutine", "routine": routine},
         verify_replay=False,
+        agent_task_id=task_id,
     )
     workflows.enable_step_results(team_id=canonical_team.pk, workflow_id=workflow_id, owner_id=user.pk)
     return {"id": routine["id"], "name": name, "trigger": trigger, "workflow_id": str(workflow_id)}
@@ -70,7 +87,7 @@ def routine_details(
         None,
     )
     if binding is None:
-        raise NotFound("Routine not found in this topic.")
+        raise NotFound("I couldn't find this routine.")
     try:
         workflow_id = UUID(binding["external_id"])
     except (TypeError, ValueError):
@@ -149,14 +166,11 @@ def sync_routine_status(team_id: int, owner_id: int) -> None:
         _store_routine_status(topic, {workflow_id: workflow_id in active for workflow_id in ids})
 
 
-def _asking_thread(topic: Topic, task_id: UUID) -> str | None:
-    if topic.conversation_id != task_id:
-        return None
-    turn = topic.turns.filter(finished_at=None).order_by("-id").first()
-    if turn is None:
-        return None
-    thread = str(turn.target_message_id or turn.message_id)
-    return thread if any(item["id"] == thread for item in topic.state.get("threads", [])) else None
+def validate_mission(text: str) -> None:
+    if not text.strip() or len(text.strip()) > 120 or re.search(r'[\r\n]|[.!?]["”\')]*\s+\S', text.strip()):
+        raise ValidationError(
+            "Write the mission as one sentence of at most 120 characters. Save standing limits as rules."
+        )
 
 
 @transaction.atomic
@@ -169,35 +183,63 @@ def add_topic_context(
     kind: str,
     text: str,
     insight_short_id: str = "",
-    better_when: str = "up",
+    better_when: str | None = None,
+    role: str | None = None,
+    period: str | None = None,
     effect: str,
     action: str,
     source_url: str = "",
     source_label: str = "",
+    origin: str = "data",
+    fact_only: bool = False,
+    scout_request: Request | None = None,
 ) -> dict[str, str]:
     topic = bound_topic(team, user, task_id, topic_id)
+    if kind in {"connector", "repository_access"}:
+        return _request_access(topic, task_id, kind, text)
+    job = topic.board_runs.filter(task_id=task_id).order_by("-pk").first()
+    item = next((row for row in topic.state["tasks"] if row["id"] == str(job.item_id)), None) if job else None
+    if job is not None and item is None:
+        raise PermissionDenied("This task is no longer available.")
     key = uuid5(topic.pk, f"context:{kind}:{text}:{effect}:{action}")
     now = datetime.now(UTC).isoformat()
     if kind == "mission":
+        validate_mission(text)
         key = uuid5(topic.pk, f"context:mission:{text}:{now}")
         command = {"kind": "SetMission", "mission": text}
     elif kind == "goal":
         if not insight_short_id:
             raise ValidationError("Choose a saved insight in this project.")
-        key = uuid5(topic.pk, f"goal:{text}:{insight_short_id}")
-        command = {"kind": "AddGoal", "text": text, "insight_short_id": insight_short_id, "better_when": better_when}
-    elif kind == "fact":
-        source_url = normalize_source_url(source_url)
+        if better_when is None or role is None:
+            raise ValidationError("Choose a goal role and which direction is better.")
+        key = uuid5(topic.pk, f"goal:{text}:{insight_short_id}:{role}:{better_when}")
         command = {
-            "kind": "AddFact",
-            "fact": {
+            "kind": "AddGoal",
+            "text": text,
+            "insight_short_id": insight_short_id,
+            "better_when": better_when,
+            "role": role,
+            **({"period": period} if period else {}),
+        }
+    elif kind == "fact":
+        thread = notice_thread(topic, task_id)
+        if origin == "owner_said":
+            turn = topic.turns.filter(finished_at=None, target_message_id=None).last() if thread else None
+            if not turn or str(turn.message_id) != thread:
+                raise ValidationError("Save what the person said from their active chat message.")
+            key = uuid5(turn.message_id, f"owner-fact:{text}")
+            fact = owner_fact(str(key), text, now, thread, str(turn.message_id))
+        else:
+            source_url = normalize_source_url(source_url)
+            fact = {
                 "id": str(key),
                 "text": text,
                 "provenance": {
                     "author": "Topic agent",
-                    "via": "topic chat",
+                    "via": "chat",
                     "at": now,
-                    "thread": _asking_thread(topic, task_id),
+                    "thread": thread,
+                    "fact_origin": "data",
                     **(
                         {"source": {"url": source_url, "label": source_label or source_url}}
                         if source_url or source_label
@@ -205,13 +247,22 @@ def add_topic_context(
                     ),
                 },
                 "superseded_by": None,
-            },
-        }
+            }
+        command = {"kind": "AddFact", "fact": fact}
     elif kind == "rule":
-        verdict, existing = decide(topic.state["topic"]["rules"], {"kind": action})
+        if action in (REPOSITORY_SCOPE, MERGE):
+            if effect != "deny":
+                raise ValidationError("Use deny for a limit on repositories or merging.")
+            if action == REPOSITORY_SCOPE:
+                if not valid_repository(text):
+                    raise ValidationError("For this rule, give only the GitHub repository as owner/repository.")
+                text = f"{REPOSITORY_PREFIX}{text}{REPOSITORY_SUFFIX}"
+            else:
+                text = MERGE_RULE
+        verdict, _ = decide(topic.state["topic"]["rules"], {"kind": action})
         restrictions = {"Allow": 0, "Ask": 1, "Deny": 2}
-        if existing and restrictions[effect.capitalize()] < restrictions[verdict]:
-            raise PermissionDenied("Change this rule from the Hog’s settings.")
+        if restrictions[effect.capitalize()] < restrictions[verdict]:
+            raise PermissionDenied("Change this rule in settings.")
         command = {
             "kind": "AddRule",
             "rule": {
@@ -224,5 +275,95 @@ def add_topic_context(
         }
     else:
         raise ValidationError("Choose mission, goal, fact or rule.")
-    apply_command(topic.team_id, user, key, topic.pk, command, verify_replay=False)
+    apply_command(
+        topic.team_id,
+        user,
+        key,
+        topic.pk,
+        command,
+        verify_replay=False,
+        agent_task_id=task_id,
+        scout_request=scout_request,
+        fact_only=kind == "fact" and origin == "owner_said" and fact_only,
+    )
     return {"kind": kind, "id": str(key), "text": text}
+
+
+def _request_access(topic: Topic, task_id: UUID, kind: str, name: str) -> dict[str, str]:
+    lock_owner(topic.owner_id)
+    topic.refresh_from_db()
+    if task_id == topic.conversation_id:
+        turn = topic.turns.filter(finished_at=None).last()
+        if not turn or not (thread_id := notice_thread(topic, task_id)):
+            raise ValidationError("Ask for access from an active chat turn.")
+        anchor = next(row for row in topic.state["threads"] if row["id"] == thread_id)
+        run_id = turn.run_id
+    else:
+        job = topic.board_runs.filter(task_id=task_id, finished=False, cancel_requested_at__isnull=True).last()
+        anchor = next((row for row in topic.state["tasks"] if job and row["id"] == str(job.item_id)), None)
+        if not job or not anchor or anchor["column"] != "InProgress":
+            raise ValidationError("Ask for access from a running task.")
+        if anchor.get("proposal_id"):
+            raise ValidationError("Use the linked repository for the approved change.")
+        run_id = job.run_id
+    key = uuid5(run_id, f"access:{kind}:{name.strip().casefold()}")
+    response = {"kind": kind, "id": str(key), "text": "Access request saved for this turn."}
+    if CommandReceipt.objects.filter(topic=topic, command_id=key).exists():
+        return response
+    if kind == "connector":
+        request = connector_request(topic, name)
+        if request is None:
+            raise ValidationError(unsupported_connection(name))
+    else:
+        if repository_request_exists(topic.state, name):
+            return {**response, "text": "No new repository request was needed."}
+        request = repository_suggestion(name, topic.state)
+        if not isinstance(request, dict):
+            raise ValidationError("Enter a GitHub repository as owner/repository.")
+    if kind == "connector":
+        anchor["connector_request"] = request
+    elif task_id == topic.conversation_id:
+        anchor["state"] = request
+        anchor["review_version"] = anchor.get("review_version", 0) + 1
+    else:
+        anchor["repository_request"] = request["NeedsYou"]["suggestions"][0]["LinkRepository"]["repository"]
+    anchor["access_request_run"] = str(run_id)
+    topic.revision += 1
+    topic.save(update_fields=["state", "revision"])
+    CommandReceipt.objects.create(topic=topic, command_id=key, revision=topic.revision)
+    return response
+
+
+@transaction.atomic
+def edit_topic_from_chat(
+    *,
+    team: Team,
+    user: User,
+    task_id: UUID,
+    topic_id: UUID,
+    request_id: UUID,
+    command: dict[str, JsonValue],
+    scout_request: Request | None = None,
+) -> CommandOutcome:
+    topic = bound_topic(team, user, task_id, topic_id)
+    if topic.conversation_id != task_id or notice_thread(topic, task_id) is None:
+        raise PermissionDenied("Use this tool from an active Hog conversation.")
+    if command.get("kind") not in HogChatEditKind.values:
+        raise ValidationError("This change is not available in chat.")
+    if command["kind"] == "SetMission" and isinstance(mission := command.get("mission"), str):
+        validate_mission(mission)
+    if command["kind"] == "SetBudget":
+        current = weekly_limit(topic)
+        amount = weekly_budget(command.get("weekly_usd"))
+        if amount is None or (current is not None and amount > current):
+            raise PermissionDenied("Raise or remove the weekly budget in settings.")
+    result = apply_command(
+        team.pk,
+        user,
+        uuid5(topic.pk, f"chat-edit:{request_id}"),
+        topic.pk,
+        command,
+        agent_task_id=task_id,
+        scout_request=scout_request,
+    )
+    return CommandOutcome(**result)

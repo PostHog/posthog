@@ -1,74 +1,95 @@
 import { useActions, useValues } from 'kea'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { Button } from '@posthog/quill'
 
+import { endPinned } from './chatEnd'
 import { HogTurnWork } from './HogTurnWork'
 import { hogTurnWorkLogic } from './hogTurnWorkLogic'
-
-function useNearViewport(): [React.RefObject<HTMLDivElement>, boolean] {
-    const ref = useRef<HTMLDivElement>(null)
-    const [near, setNear] = useState(false)
-    useEffect(() => {
-        const element = ref.current
-        if (!element || near) {
-            return
-        }
-        const observer = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && setNear(true), {
-            rootMargin: '600px 0px',
-        })
-        observer.observe(element)
-        return () => observer.disconnect()
-    }, [near])
-    return [ref, near]
-}
+import { visibleRows } from './hogTurnWorkUtils'
+import { takePlace } from './keepInPlace'
+import { emptyWork } from './runLog'
 
 export function HogReplyWork({
     project,
     hog,
     thread,
     run,
+    steps,
+    seconds,
 }: {
     project: number
     hog: string
     thread: string
     run?: string
-}): JSX.Element {
+    steps?: number
+    seconds?: number
+}): JSX.Element | null {
     const logic = hogTurnWorkLogic({ project, hog, thread, run })
-    const { loadedTurn: loaded, turnResolved, cachedTurn: cached, settledInCache, showRetry } = useValues(logic)
-    const { loadTurnWork, settleTurn } = useActions(logic)
-    const [ref, near] = useNearViewport()
-    const wanted = !settledInCache && (near || !!cached)
+    const {
+        loadedTurn: loaded,
+        loadedTurnLoading: loading,
+        turnResolved,
+        cachedTurn: cached,
+        settledInCache,
+        showRetry,
+    } = useValues(logic)
+    const { loadTurnWork } = useActions(logic)
+    const box = useRef<HTMLDivElement>(null)
+    const [near, setNear] = useState(false)
+    const known = steps !== undefined
     useEffect(() => {
-        if (wanted) {
+        const element = box.current
+        if (known || near || !element) {
+            return
+        }
+        const observer = new IntersectionObserver(
+            (entries) => {
+                if (entries.some((entry) => entry.isIntersecting)) {
+                    setNear(true)
+                }
+            },
+            { root: element.closest('.quill-chat-message-scroller__viewport'), rootMargin: '100% 0px' }
+        )
+        observer.observe(element)
+        return () => observer.disconnect()
+    }, [known, near])
+    const shown = known ? steps > 0 : Boolean(turnResolved && loaded && visibleRows(loaded.work).length > 0)
+    useLayoutEffect(() => {
+        if (shown) {
+            takePlace(thread, endPinned() ? null : box.current?.querySelector<HTMLElement>('.HogsWork__summary'))
+        }
+    }, [shown, thread])
+    useEffect(() => {
+        if (!known && near && !settledInCache) {
             loadTurnWork()
         }
-    }, [wanted, loadTurnWork])
+    }, [known, near, settledInCache, loadTurnWork])
     return (
-        <div ref={ref} className="HogsReplyWork">
-            {!turnResolved ? (
-                <div className="HogsWork__placeholder" aria-hidden />
-            ) : loaded ? (
+        <div ref={box} className="HogsReplyWork">
+            {shown && (
                 <HogTurnWork
-                    work={loaded.work}
+                    work={loaded?.work ?? emptyWork()}
                     live={false}
-                    startedAt={loaded.startedAt}
-                    finishedAt={loaded.finishedAt}
-                    links={loaded.links}
-                    stopped={loaded.stopped}
-                    failed={loaded.failed}
-                    settle={cached?.settle}
-                    startOpen={Boolean(cached?.settle && cached.open)}
-                    onSettled={settleTurn}
+                    startedAt={loaded?.startedAt}
+                    finishedAt={loaded?.finishedAt}
+                    links={loaded?.links}
+                    stopped={loaded?.stopped}
+                    failed={loaded?.failed}
+                    startOpen={cached?.open}
+                    count={steps}
+                    seconds={seconds}
+                    onRequest={known && !loaded && !loading ? () => loadTurnWork() : undefined}
                 />
-            ) : showRetry ? (
+            )}
+            {showRetry && (known || !shown) && (
                 <p className="HogsWork__retry" role="alert">
                     Could not load the steps for this reply.
                     <Button size="xs" variant="link-muted" onClick={() => loadTurnWork()}>
                         Retry
                     </Button>
                 </p>
-            ) : null}
+            )}
         </div>
     )
 }

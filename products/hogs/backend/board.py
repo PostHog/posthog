@@ -1,6 +1,7 @@
 import json
 from datetime import datetime
-from uuid import UUID, uuid4
+from importlib import import_module
+from uuid import UUID, uuid4, uuid5
 
 from django.db import transaction
 from django.db.models import Q
@@ -14,16 +15,47 @@ from rest_framework.exceptions import NotFound, ValidationError
 
 from posthog.models import User
 
-from products.hogs.backend.budget import BUDGET_USED, budget_blocked, check_budget
-from products.hogs.backend.chat import check_access, environment, failed_run_text, run_answer, stop_turn
+from products.hogs.backend.budget import BUDGET_USED, budget_blocked, check_budget, research_budget_reason
+from products.hogs.backend.chat import (
+    check_access,
+    environment,
+    failed_run_text,
+    model_unavailable,
+    run_answer,
+    start_failure,
+    stop_turn,
+)
 from products.hogs.backend.domain import transition
 from products.hogs.backend.github import selected_repositories
 from products.hogs.backend.locks import lock_owner
 from products.hogs.backend.model_selection import resolve_run_model
 from products.hogs.backend.models import BoardRun, ChatTurn, CommandReceipt, Topic
-from products.hogs.backend.task_profiles import HOGS, HOGS_MCP_SCOPES, agent_instructions, rule_instructions
+from products.hogs.backend.source_links import normalize_reply_links
+from products.hogs.backend.task_profiles import (
+    HOGS,
+    HOGS_BUILD,
+    HOGS_CHAT,
+    HOGS_MCP_SCOPES,
+    HOGS_READ_SCOPES,
+    agent_instructions,
+    rule_instructions,
+)
+from products.hogs.backend.task_results import (
+    implementation_result,
+    output_instructions,
+    research_output_error,
+    research_question,
+    research_result,
+    task_output_schema,
+)
 from products.hogs.backend.tasks import schedule_topic_reconciliation
+from products.hogs.backend.tasks.tasks import check_topic_goals
 from products.hogs.backend.topic_domain.commands import timestamp
+from products.hogs.backend.topic_domain.common import title_line
+from products.hogs.backend.topic_domain.context import build_repository_keys
+from products.hogs.backend.topic_domain.inbox import conversation_event
+from products.hogs.backend.topic_domain.needs import hold_for_budget
+from products.hogs.backend.topic_domain.research import continue_research, followup_finding, record_implementation
 from products.tasks.backend.facade import api
 from products.tasks.backend.facade.profiles import TaskRunOptions
 
@@ -51,12 +83,16 @@ def task_conversation(team_id: int, owner_id: int, topic_id: UUID, item_id: UUID
         brief = item.get("instructions") or item["title"]
     else:
         turns = list(topic.turns.filter(Q(message_id=item_id) | Q(target_message_id=item_id)).order_by("id"))
-        if not turns or topic.conversation_id is None:
+        if not turns:
             raise NotFound()
+        report_turns = import_module("products.hogs.backend.report_turns")
         jobs = [
-            (turn.run_id, topic.conversation_id, turn.finished_at is not None, turn.finished_at, False)
+            (turn.run_id, task_id, turn.finished_at is not None, turn.finished_at, False)
             for turn in turns
+            if (task_id := report_turns.turn_task_id(topic, turn)) is not None
         ]
+        if not jobs:
+            raise NotFound()
         brief = turns[0].text
     seen_tasks = set()
     attempts = []
@@ -98,7 +134,7 @@ def task_conversation(team_id: int, owner_id: int, topic_id: UUID, item_id: UUID
                     )
                 ),
                 "reply": None if stopped else run_answer(run),
-                "followup": run.state.get("pending_user_message"),
+                "followup": followup,
                 "followup_text": person_followup(followup) if from_person and task_id in seen_tasks else None,
                 "status": "cancelled" if stopped else run.status,
             }
@@ -178,6 +214,7 @@ def resume_board_run(
         topic.pk,
         {"kind": "MoveTask", "task": str(previous.item_id), "column": "InProgress"},
     )
+    topic.refresh_from_db(fields=["state"])
     item = next((t for t in topic.state.get("tasks", []) if t["id"] == str(previous.item_id)), {})
     return resume_run(topic, previous, item, text, model=model, request_id=request_id, by_person=by_person)
 
@@ -217,10 +254,25 @@ def resume_run(
     request_id: UUID | None = None,
     by_person: bool = False,
 ) -> BoardRun | None:
+    if item.get("proposal_id"):
+        repository = build_repository(topic, topic.state, item)
+        build_environment = str(environment(topic.team_id, HOGS_BUILD))
+        prior = api.get_task_run(previous.run_id, topic.team_id)
+        if prior is None or prior.state.get("sandbox_environment_id") != build_environment:
+            return create_board_run(topic, topic.state, item, [repository], text, None, request_id, model=model)
     configured_model = item.get("model") or topic.chat_model or None
     effort = item.get("reasoning_effort") if not model or model == configured_model else None
     chosen, adapter, effort = resolve_run_model(topic, model or configured_model, effort)
     resume_from = _person_resume_source(topic, previous) if by_person else previous.run_id
+    if item.get("proposal_id") or item.get("research_trigger"):
+        updated = api.update_task(
+            previous.task_id, topic.team_id, topic.owner_id, validated_data={"json_schema": task_output_schema(item)}
+        )
+        if updated is None:
+            raise ValidationError("This task is no longer available.")
+    rules = rule_instructions(topic.state)
+    if topic.state["topic"]["rules"]:
+        text = f"{rules}\n\n{text}"
     result = api.run_task(
         previous.task_id,
         topic.team_id,
@@ -281,7 +333,13 @@ def send_task_message(team_id: int, owner_id: int, topic_id: UUID, item_id: UUID
     finish_board(job.run_id, team_id)
     topic.refresh_from_db(fields=["state"])
     if budget_blocked(topic):
+        question = item.get("input_question")
         state = _budget_block(topic.state, str(item_id))
+        waiting = next(t for t in state["tasks"] if t["id"] == str(item_id))
+        if question:
+            waiting["input_question"] = question
+            waiting["input_question_details"] = item.get("input_question_details", "")
+            waiting["queued_answer"] = text
         if state != topic.state:
             topic.state = state
             topic.revision += 1
@@ -289,14 +347,16 @@ def send_task_message(team_id: int, owner_id: int, topic_id: UUID, item_id: UUID
             CommandReceipt.objects.create(topic=topic, command_id=uuid4(), revision=topic.revision)
         return
     item = next((t for t in topic.state.get("tasks", []) if t["id"] == str(item_id)), item)
-    if item.get("input_question"):
+    question = item.get("input_question")
+    if question:
+        if details := item.get("input_question_details"):
+            question = f"{question}\n\n{details}"
         text = (
-            f"Task: {item['title']}\n{item.get('instructions') or ''}"
-            f"{QUESTION_MARKER}{item['input_question']}{ANSWER_MARKER}{text}"
+            f"Task: {item['title']}\n{item.get('instructions') or ''}{QUESTION_MARKER}{question}{ANSWER_MARKER}{text}"
         )
     if job.parent_turn_id:
         check_child_capacity(topic)
-    if resume_board_run(topic, owner, job, text, model=model, by_person=True) is None:
+    if resume_board_run(topic, owner, job, text, model=model, by_person=not (question and job.parent_turn_id)) is None:
         raise ValidationError("Couldn’t resume the task.")
 
 
@@ -347,7 +407,7 @@ def checked_repositories(topic: Topic, state: dict, clone: tuple[str, ...]) -> l
     linked = {name.lower(): name for name in selected_repositories(state)}
     unknown = [name for name in clone if name.lower() not in linked]
     if unknown:
-        raise ValidationError(f"Link {', '.join(unknown)} to this topic before a task clones it.")
+        raise ValidationError(f"Link {', '.join(unknown)} before I can use it in a task.")
     repositories = [linked[name.lower()] for name in dict.fromkeys(name.lower() for name in clone)]
     for repository in repositories:
         if not api.personal_repository_available(topic.owner_id, repository):
@@ -355,8 +415,20 @@ def checked_repositories(topic: Topic, state: dict, clone: tuple[str, ...]) -> l
     return repositories
 
 
+def build_repository(topic: Topic, state: dict, item: dict) -> str:
+    proposal = state.get("goal_proposals", {}).get(item["proposal_id"], {})
+    repository = (proposal.get("where") or "").removeprefix("repository:")
+    if proposal.get("status") != "approved" or not repository:
+        raise ValidationError("Approve this change on a linked repository before starting the task.")
+    if repository not in build_repository_keys(state):
+        raise ValidationError("This repository is outside the scope of your rule or is no longer linked.")
+    return checked_repositories(topic, state, (repository,))[0]
+
+
 def _budget_block(state: dict, item_id: str) -> dict:
-    return transition("board", state, {"id": item_id, "text": BUDGET_USED, "stage": "budget"})
+    state = transition("board", state, {"id": item_id, "text": BUDGET_USED, "stage": "budget"})
+    hold_for_budget(state, "task", item_id, timezone.now())
+    return state
 
 
 def start_run(
@@ -378,29 +450,56 @@ def start_run(
         check_child_capacity(topic)
     check_access(topic.team, topic.owner)
     state = transition("board", state, {"id": item_id, "text": "Starting PostHog task", "stage": "start"})
-    repositories = checked_repositories(topic, state, clone)
+    repositories = (
+        [build_repository(topic, state, item)] if item.get("proposal_id") else checked_repositories(topic, state, clone)
+    )
+    create_board_run(topic, state, item, repositories, note, delegated_parent, request_id)
+    return state
+
+
+def create_board_run(
+    topic: Topic,
+    state: dict,
+    item: dict,
+    repositories: list[str],
+    note: str,
+    delegated_parent: ChatTurn | None,
+    request_id: UUID | None,
+    *,
+    model: str | None = None,
+) -> BoardRun:
     brief = item.get("instructions") or ""
     if note.strip():
         brief = f"{brief}\n\nThe person sent this task back with this note: {note.strip()}"
-    model, adapter, effort = resolve_run_model(topic, item.get("model"), item.get("reasoning_effort"))
+    configured_model = item.get("model") or topic.chat_model or None
+    effort = item.get("reasoning_effort") if not model or model == configured_model else None
+    model, adapter, effort = resolve_run_model(topic, model or configured_model, effort)
+    publishing = bool(item.get("proposal_id") and repositories)
+    report_check = item.get("report_check")
+    profile = HOGS_BUILD if publishing else HOGS_CHAT if report_check else HOGS
+    excluded_scopes = {"hogs_task:write"}
+    if item.get("proposal_id") or item.get("research_trigger"):
+        excluded_scopes.add("hogs_scout:write")
     created = api.create_and_run_task(
         team=topic.team,
         user_id=topic.owner_id,
-        profile=HOGS,
-        repositories=repositories or None,
-        create_pr=False,
-        title=item["title"][:255] if item.get("goal_id") else item["title"],
+        profile=profile,
+        repositories=None if report_check else repositories or None,
+        create_pr=publishing,
+        title=item["title"],
         description=(
-            f"{agent_instructions()}\n\nInvestigate this task for topic {topic.pk}.\nMission: {topic.mission}\n"
+            f"{agent_instructions()}\n\nWork on this task for the assigned Hog (ID {topic.pk}). Speak in first person in person-facing text.\nMission: {topic.mission}\n"
             f"{rule_instructions(state)}\n\n"
-            f"{item['title']}\n{brief}\nReturn your findings in reply. Set needs_input to "
-            "true and put your question in reply if you need an answer before you can continue. Work only in "
-            "the topic's linked repositories; to use another one, set needs_input to true and name it, as "
-            "owner/repo, in reply."
+            f"{item['title']}\n{brief}\n{output_instructions(item)} Work only in the linked repositories."
+            + (
+                ""
+                if publishing or report_check
+                else " Request access through the Hog context tool and wait for the person."
+            )
         ),
-        sandbox_environment_id=str(environment(topic.team_id)),
+        sandbox_environment_id=str(environment(topic.team_id, profile)),
         extra_run_state={
-            "hogs_board_item": item_id,
+            "hogs_board_item": item["id"],
             **(
                 {
                     "agent_parent_task_id": str(topic.conversation_id),
@@ -411,32 +510,27 @@ def start_run(
             ),
         },
         options=TaskRunOptions(
-            mcp_scopes=[scope for scope in HOGS_MCP_SCOPES if scope != "hogs_task:write"],
+            mcp_scopes=HOGS_READ_SCOPES
+            if report_check
+            else [scope for scope in HOGS_MCP_SCOPES if scope not in excluded_scopes],
             adapter=adapter,
             model=model,
             reasoning_effort=effort,
-            output_schema={
-                "type": "object",
-                "properties": {
-                    "reply": {"type": "string"},
-                    "needs_input": {"type": "boolean"},
-                },
-                "required": ["reply", "needs_input"],
-                "additionalProperties": False,
-            },
+            github_access=profile.github_access,
+            auto_publish=True if publishing else None,
+            output_schema=task_output_schema(item),
         ),
     )
     if not created.latest_run:
         raise ValidationError(TASK_START_NO_RUN)
-    BoardRun.objects.create(
+    return BoardRun.objects.create(
         topic=topic,
-        item_id=item_id,
+        item_id=item["id"],
         task_id=created.task_id,
         run_id=created.latest_run.id,
         parent_turn=delegated_parent,
         request_id=request_id,
     )
-    return state
 
 
 def _start_approved(topic: Topic, state: dict, item_id: str) -> dict:
@@ -480,6 +574,18 @@ def apply_board_action(
         return state
     if kind == "SendBack":
         return send_back(topic, state, item_id, command.get("note") or "")
+    if kind == "ApproveProposal":
+        if reason := research_budget_reason(topic):
+            raise ValidationError(reason)
+        repository = state["goal_proposals"][command["proposal"]]["where"].removeprefix("repository:")
+        if repository not in build_repository_keys(state):
+            raise ValidationError("The proposal's repository is outside the scope of your rule or is no longer linked.")
+        try:
+            return start_run(topic, state, command["proposal"], clone=(repository,))
+        except ValueError as error:
+            if not str(error).endswith("does not have a GitHub integration"):
+                raise
+            raise ValidationError("Connect GitHub for this repository before starting the task.") from error
     if kind == "Approve":
         return _start_approved(topic, state, item_id)
     if kind not in ("StartTask", "StartTaskWithInput", "AddConfiguredTask") or command.get("start") is False:
@@ -493,8 +599,11 @@ def apply_board_action(
 
 @transaction.atomic
 def finish_board(run_id: UUID, team_id: int) -> None:
-    job = BoardRun.objects.select_related("topic").filter(run_id=run_id, topic__team_id=team_id, finished=False).first()
+    job = BoardRun.objects.select_related("topic").filter(run_id=run_id, topic__team_id=team_id).first()
     if not job:
+        return
+    if job.finished:
+        _refresh_implementation_pr(job, team_id)
         return
     run = api.get_task_run(run_id, team_id)
     if run is not None and (not run.is_terminal or run.task_id != job.task_id):
@@ -510,27 +619,162 @@ def finish_board(run_id: UUID, team_id: int) -> None:
     if topic.deleted or topic.archived or item is None or item["column"] != "InProgress":
         return
     output = run.output if run and isinstance(run.output, dict) else {}
+    proposal = topic.state.get("goal_proposals", {}).get(item.get("proposal_id"))
+    build = proposal if proposal and proposal["status"] == "approved" else None
+    research_trigger = item.get("research_trigger")
     answer = run_answer(run)
-    answered = run is not None and run.status == "completed" and answer is not None
-    asks_person = answered and output.get("needs_input") is True and job.parent_turn_id is None
-    success = answered and not output.get("needs_input")
-    stage = (
-        "question" if asks_person else "review" if answered and item.get("goal_id") else "done" if success else "failed"
-    )
+    finished = run is not None and run.status == "completed"
+    requested = item.get("access_request_run") == str(job.run_id)
+    research_error = research_output_error(output) if research_trigger and finished else None
+    if build:
+        asking = False
+    elif research_trigger:
+        information = research_question(output) if not research_error else ""
+        asking = requested or bool(information)
+        answer = information or answer
+    else:
+        asking = requested or (bool(answer) and output.get("needs_input") is True)
+    asks_person = finished and asking
+    success = bool(finished and answer and not asks_person)
+    check = None
+    result = None
+    stage = "question" if asks_person else "done" if success else "failed"
+    text = answer or ("Which access should I use?" if asks_person else failed_run_text(run, task=True))
+    if build:
+        result = implementation_result(
+            output, (build.get("where") or "").removeprefix("repository:"), finished=finished
+        )
+        if result["outcome"] == "change_ready" and not api.is_verified_task_pr_url(
+            task_id=job.task_id, team_id=team_id, pr_url=result["pr_url"]
+        ):
+            result = {
+                "outcome": "incomplete",
+                "reason": "GitHub has not verified a pull request for this task.",
+                "pending_pr_url": result["pr_url"],
+            }
+        if result["outcome"] == "change_ready":
+            result["pull_request_state"] = _pr_state(output)
+            stage, text = "implementation_ready", "The change is ready for review."
+        elif not asks_person:
+            stage, text = "implementation_wait", result["reason"]
+        details = output.get("details")
+        if isinstance(details, str) and details.strip() and result["outcome"] != "blocked":
+            result["details"] = normalize_reply_links(details)
+    elif research_trigger and not asks_person:
+        check = research_result(output, require_basis=True) if finished and not research_error else None
+        if check:
+            stage, text = "done", check["conclusion"]
+        else:
+            stage = "failed"
+            if research_error:
+                logger.info("hogs_research_output_refused", run_id=str(run_id), reason=research_error)
+                text = "The check ended without a usable result."
+            else:
+                text = failed_run_text(run, task=True)
+    elif success and (standalone := research_result(output, None)):
+        text = "\n\n".join(part for part in (standalone["conclusion"], standalone["details"]) if part)
+    details = output.get("details")
+    at = timestamp(timezone.now())
     topic.state = transition(
         "board",
         topic.state,
         {
             "id": job.item_id,
             "stage": stage,
-            "text": answer or failed_run_text(run, task=True),
+            "text": text,
+            "details": normalize_reply_links(details) if asks_person and isinstance(details, str) else "",
+            "failure_kind": "model" if model_unavailable(run) else "failed",
         },
     )
+    updated_item = next(t for t in topic.state["tasks"] if t["id"] == str(job.item_id))
+    updated_item.pop("access_request_run", None)
+    if not (requested and asks_person):
+        updated_item.pop("repository_request", None)
+        updated_item.pop("connector_request", None)
+    if failure := start_failure(run):
+        updated_item.update(start_failure=failure, start_retry_exhausted=item.get("start_failure") == failure)
+    else:
+        updated_item.pop("start_failure", None)
+        updated_item.pop("start_retry_exhausted", None)
+    if result:
+        record_implementation(topic.state, item["proposal_id"], result, run_id, at)
+    elif check and research_trigger:
+        context = f"{check['conclusion']}\n\n{check['details']}"
+        queued = continue_research(
+            topic.state, research_trigger, "research_result", context, at, answered=check["answered"]
+        )
+        followup_finding(topic.state, research_trigger, check, at)
+        finding = topic.state["goal_findings"].get(research_trigger, {})
+        if queued or finding.get("continuation_wait"):
+            conversation_event(
+                topic.state,
+                str(uuid5(run_id, "continue-research")),
+                "I'll look again with this result at the next check.",
+                at,
+            )
+        if queued:
+            transaction.on_commit(lambda: check_topic_goals.delay(team_id, topic.owner_id, str(topic.pk)), robust=True)
+    elif success and not research_trigger and job.parent_turn_id is None:
+        conversation_event(topic.state, str(uuid5(run_id, "chat-result")), f"“{item['title']}”\n{title_line(text)}", at)
     topic.revision += 1
     topic.save(update_fields=["state", "revision"])
     CommandReceipt.objects.create(topic=topic, command_id=uuid4(), revision=topic.revision)
     if job.parent_turn_id:
         transaction.on_commit(lambda: schedule_topic_reconciliation(team_id, topic.pk), robust=True)
+
+
+def _pr_state(output: dict) -> str:
+    if output.get("pr_merged") is True:
+        return "merged"
+    return "closed" if output.get("pr_state") == "closed" else "open"
+
+
+def _refresh_implementation_pr(job: BoardRun, team_id: int) -> None:
+    event = str(uuid5(job.run_id, "implementation-result"))
+    proposal = job.topic.state.get("goal_proposals", {}).get(str(job.item_id)) or {}
+    if proposal.get("result_thread") != event:
+        return
+    lock_owner(job.topic.owner_id)
+    topic = Topic.objects.for_team(team_id).get(pk=job.topic_id)
+    proposal = topic.state.get("goal_proposals", {}).get(str(job.item_id)) or {}
+    result = proposal.get("build_result") or {}
+    url = result.get("pending_pr_url") or result.get("pr_url")
+    if (
+        topic.deleted
+        or topic.archived
+        or proposal.get("result_thread") != event
+        or not url
+        or proposal["status"] not in ("approved", "ready")
+        or topic.board_runs.filter(item_id=job.item_id, pk__gt=job.pk).exists()
+    ):
+        return
+    run = api.get_task_run(job.run_id, team_id)
+    if not run or not isinstance(run.output, dict):
+        return
+    reported_url = run.output.get("pr_url")
+    if not isinstance(reported_url, str) or reported_url.rstrip("/").lower() != url.lower():
+        return
+    state = _pr_state(run.output)
+    if proposal["status"] == "approved":
+        if not api.is_verified_task_pr_url(task_id=job.task_id, team_id=team_id, pr_url=url):
+            return
+        now = timezone.now()
+        topic.state = transition(
+            "board",
+            topic.state,
+            {"id": job.item_id, "stage": "implementation_ready", "text": "The change is ready for review."},
+            now=now,
+        )
+        result = {key: value for key, value in result.items() if key == "details"}
+        result.update(outcome="change_ready", pr_url=url, pull_request_state=state)
+        record_implementation(topic.state, proposal["id"], result, job.run_id, timestamp(now))
+    elif result.get("pull_request_state") != state:
+        result["pull_request_state"] = state
+    else:
+        return
+    topic.revision += 1
+    topic.save(update_fields=["state", "revision"])
+    CommandReceipt.objects.create(topic=topic, command_id=uuid4(), revision=topic.revision)
 
 
 def topic_artifacts(team_id: int, owner_id: int, topic_id: UUID) -> list[dict[str, JsonValue]]:

@@ -1,8 +1,9 @@
-from datetime import UTC
+from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from uuid import UUID
 
 from django.core.cache import cache
+from django.db import transaction
 from django.db.models import Q
 from django.db.models.functions import ExtractHour
 from django.utils import timezone
@@ -10,9 +11,14 @@ from django.utils import timezone
 import structlog
 from celery import shared_task
 from kombu.exceptions import OperationalError
-from rest_framework.exceptions import NotFound, Throttled
+from rest_framework.exceptions import NotFound, ValidationError
+
+from products.hogs.backend.locks import lock_owner
+from products.hogs.backend.models import Topic
+from products.hogs.backend.topic_domain.needs import budget_current, week
 
 logger = structlog.get_logger(__name__)
+WATCH_POLL_PAGE = 100
 
 
 def schedule_topic_reconciliation(team_id: int, topic_id: UUID) -> None:
@@ -32,6 +38,27 @@ def schedule_delegated_task_recovery() -> None:
     )
     stopping = BoardRun.objects.filter(finished=False, cancel_requested_at__isnull=False)
     stopping_chats = Topic.objects.unscoped().filter(state__has_key="pending_chat_stops").order_by()
+    stopping_scouts = Topic.objects.unscoped().filter(state__has_key="scout_stop").order_by()
+    submitted_goal_research = (
+        Topic.objects.unscoped()
+        .filter(
+            deleted=False,
+            archived=False,
+            state__has_key="goal_scout_runs",
+            state__pending_goal_research__contains=[{"status": "submitted"}],
+        )
+        .order_by()
+    )
+    waiting_for_budget = (
+        Topic.objects.unscoped()
+        .filter(
+            deleted=False,
+            archived=False,
+            state__has_key="budget_wait",
+        )
+        .exclude(state__budget_wait__week=week(timezone.now()))
+        .order_by()
+    )
     waiting = ChildWait.objects.filter(status="waiting")
     delivering = ChatTurn.objects.filter(
         target_message_id__isnull=False, finished_at=None, topic__deleted=False, topic__archived=False
@@ -42,14 +69,39 @@ def schedule_delegated_task_recovery() -> None:
         delivering.order_by().values_list(*fields),
         stopping.values_list(*fields),
         stopping_chats.values_list("team_id", "pk"),
+        stopping_scouts.values_list("team_id", "pk"),
+        submitted_goal_research.values_list("team_id", "pk"),
+        waiting_for_budget.values_list("team_id", "pk"),
     )
     for team_id, topic_id in topics.iterator():
         schedule_topic_reconciliation(team_id, topic_id)
+    if cache.add("hogs:watch-poll", 1, timeout=55):
+        watched = (
+            Topic.objects.unscoped()
+            .filter(archived=False, deleted=False, state__has_key="scout_registry")
+            .order_by("pk")
+        )
+        key = "hogs:watch-poll-cursor"
+        after = cache.get(key)
+        if after is not None:
+            watched = watched.filter(pk__gt=after)
+        page = list(watched.values_list("team_id", "pk")[:WATCH_POLL_PAGE])
+        for team_id, topic_id in page:
+            poll_watch_reports.delay(team_id, str(topic_id))
+        if len(page) == WATCH_POLL_PAGE:
+            cache.set(key, str(page[-1][1]), timeout=3600)
+        else:
+            cache.delete(key)
     now = timezone.now().astimezone(UTC)
     if cache.add(f"hogs:goal-check-sweep:{now:%Y-%m-%d-%H}", 1, timeout=3600):
         due = (
             Topic.objects.unscoped()
-            .filter(deleted=False, archived=False, state__topic__goals__0__isnull=False)
+            .filter(deleted=False, archived=False)
+            .filter(
+                Q(state__topic__goals__0__isnull=False)
+                | Q(state__has_key="scout_registry")
+                | Q(scout_digest__isnull=False)
+            )
             .annotate(check_hour=ExtractHour("created_at", tzinfo=UTC))
             .filter(check_hour=now.hour)
             .order_by()
@@ -60,11 +112,44 @@ def schedule_delegated_task_recovery() -> None:
 
 
 @shared_task(ignore_result=True)
+def poll_watch_reports(team_id: int, topic_id: str) -> None:
+    import_module("products.hogs.backend.scouts").reconcile_watch_reports(team_id, UUID(topic_id))
+
+
+@shared_task(ignore_result=True)
 def check_topic_goals(team_id: int, owner_id: int, topic_id: str) -> None:
     try:
         import_module("products.hogs.backend.goal_checks").check_goals(team_id, owner_id, UUID(topic_id))
-    except (NotFound, Throttled):
+        topic = (
+            import_module("products.hogs.backend.models")
+            .Topic.objects.for_team(team_id)
+            .get(pk=topic_id, owner_id=owner_id)
+        )
+        for proposal in topic.state.get("goal_proposals", {}).values():
+            if proposal["status"] in ("approved", "ready") and (run_id := proposal.get("result_run_id")):
+                import_module("products.hogs.backend.board").finish_board(UUID(run_id), team_id)
+        import_module("products.hogs.backend.goal_scouts").advance_research(topic)
+    except NotFound:
         return
+
+
+@shared_task(ignore_result=True)
+def reconcile_goal_scouts(team_id: int, topic_id: str, trigger_id: str) -> None:
+    topic = Topic.objects.for_team(team_id).filter(pk=topic_id, archived=False, deleted=False).first()
+    if topic is None:
+        return
+    import_module("products.hogs.backend.goal_scouts").reconcile(topic)
+    topic.refresh_from_db(fields=["state"])
+    run = topic.state.get("goal_scout_runs", {}).get(trigger_id)
+    if (
+        run
+        and run["state"] in {"submitted", "running", "finished", "uncertain"}
+        and any(
+            row["id"] == trigger_id and row["status"] == "submitted" for row in topic.state["pending_goal_research"]
+        )
+        and timezone.now() - datetime.fromisoformat(run["submitted_at"]) < timedelta(hours=6)
+    ):
+        reconcile_goal_scouts.apply_async(args=(team_id, topic_id, trigger_id), countdown=60)
 
 
 @shared_task(ignore_result=True)
@@ -72,11 +157,23 @@ def reconcile_topic_tasks(team_id: int, topic_id: str) -> None:
     from products.hogs.backend.board import dispatch_board_stop, finish_board  # noqa: PLC0415
     from products.hogs.backend.chat import finish_turn, stop_turn  # noqa: PLC0415
     from products.hogs.backend.delegation import reconcile_notification, reconcile_wait  # noqa: PLC0415
-    from products.hogs.backend.models import Topic  # noqa: PLC0415
 
     topic = Topic.objects.for_team(team_id).filter(pk=topic_id).first()
     if topic is None:
         return
+    if topic.state.get("scout_stop"):
+        try:
+            import_module("products.hogs.backend.need_actions").deliver_scout_stops(topic)
+        except Exception:
+            logger.exception("hogs_scout_stop_delivery_failed", topic_id=topic_id)
+    if topic.state.get("budget_wait") and not budget_current(topic.state, timezone.now()):
+        try:
+            with transaction.atomic():
+                lock_owner(topic.owner_id)
+                topic.refresh_from_db()
+                import_module("products.hogs.backend.need_actions").settle_budget_wait(topic)
+        except ValidationError:
+            logger.warning("hogs_budget_resume_waiting", topic_id=topic_id, exc_info=True)
     for run_id in topic.state.get("pending_chat_stops", []):
         stop_turn(UUID(run_id), team_id, topic.owner)
     stopping = topic.board_runs.filter(finished=False, cancel_requested_at__isnull=False)
@@ -86,6 +183,11 @@ def reconcile_topic_tasks(team_id: int, topic_id: str) -> None:
         topic.child_waits.filter(status="waiting").update(status="cancelled")
         topic.board_runs.filter(parent_turn__isnull=False, notified=False).update(notified=True)
         return
+    if any(row["status"] == "submitted" for row in topic.state.get("pending_goal_research", [])):
+        try:
+            import_module("products.hogs.backend.goal_scouts").reconcile(topic)
+        except Exception:
+            logger.exception("hogs_goal_scout_recovery_failed", team_id=team_id, topic_id=topic_id)
     children = topic.board_runs.filter(parent_turn__isnull=False)
     for run_id in children.filter(finished=False).values_list("run_id", flat=True):
         finish_board(run_id, team_id)

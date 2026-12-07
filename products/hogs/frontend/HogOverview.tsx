@@ -14,7 +14,7 @@ import {
     IconMessage,
     IconRewind,
     IconShield,
-    IconSidePanel,
+    IconX,
     IconDirectedGraph,
 } from '@posthog/icons'
 import { Button } from '@posthog/quill'
@@ -24,7 +24,7 @@ import { Link, LinkPrimitive } from 'lib/lemon-ui/Link'
 import type { HogTopicStateApi } from './generated/api.schemas'
 import { HogBudgetLine } from './HogBudgetLine'
 import { hogFilesLogic } from './hogFilesLogic'
-import { goalInvestigation, worseFirst } from './hogGoalTrend'
+import { goalResearch, overviewGoals } from './hogGoalTrend'
 import { HogGoalTrendChip } from './HogGoalTrendChip'
 import { hogLogic } from './hogLogic'
 import { HogSection, hogUrl, sectionItems, sectionKeys, sections } from './hogSections'
@@ -81,7 +81,7 @@ export function HogOverview({
             <header>
                 <h2>Overview</h2>
                 <button type="button" className="HogsTool" onClick={dismiss} aria-label="Hide overview">
-                    <IconSidePanel />
+                    <IconX />
                 </button>
             </header>
             <nav aria-label="Hog sections">
@@ -145,33 +145,23 @@ export function HogOverview({
                                         </Link>
                                     )}
                                     {key === 'mission'
-                                        ? worseFirst(context.topic.goals)
+                                        ? overviewGoals(context.topic.goals)
                                               .slice(0, 5)
-                                              .map((goal) => {
-                                                  const investigation =
-                                                      goal.trend?.direction === 'worse'
-                                                          ? goalInvestigation(context, goal.id)
-                                                          : null
-                                                  return (
-                                                      <span key={goal.id} className="HogsOverview__goal">
-                                                          <Link
-                                                              to={
-                                                                  investigation
-                                                                      ? hogUrl(hog, 'tasks', investigation.id)
-                                                                      : hogUrl(hog, key, goal.id)
-                                                              }
-                                                              onClick={navigate}
-                                                          >
-                                                              {goal.text}
-                                                          </Link>
-                                                          <HogGoalTrendChip
-                                                              goal={goal}
-                                                              hog={hog}
-                                                              investigation={investigation}
-                                                          />
-                                                      </span>
-                                                  )
-                                              })
+                                              .map((goal) => (
+                                                  <span
+                                                      key={goal.id}
+                                                      className="HogsOverview__goal"
+                                                      data-role={goal.role}
+                                                  >
+                                                      <Link to={hogUrl(hog, key, goal.id)} onClick={navigate}>
+                                                          {goal.text}
+                                                      </Link>
+                                                      <HogGoalTrendChip
+                                                          goal={goal}
+                                                          research={goalResearch(context, goal)}
+                                                      />
+                                                  </span>
+                                              ))
                                         : items.slice(0, 5).map((row) => (
                                               <Link key={row.id} to={hogUrl(hog, key, row.id)} onClick={navigate}>
                                                   {row.label}

@@ -51,7 +51,10 @@ export function HogRoutines(props: HogSectionProps): JSX.Element {
             <section className="HogsWorkZero">
                 <HogFloat size={112} />
                 <h3>No routines yet</h3>
-                <p>Routines and Scouts run on a schedule and report back to this Hog.</p>
+                <p>
+                    A routine follows fixed steps and always returns a result. A Scout researches and files a report
+                    only when it finds something.
+                </p>
                 <Button variant="outline" onClick={() => props.onItem('new')}>
                     <IconPlus />
                     New routine

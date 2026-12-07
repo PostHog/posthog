@@ -2,8 +2,11 @@ import uuid
 
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin
+
+from products.hogs.backend.topic_domain.needs import sync_needs
 
 
 class Topic(TeamScopedRootMixin):
@@ -26,6 +29,12 @@ class Topic(TeamScopedRootMixin):
 
     class Meta:
         ordering = ["created_at", "id"]
+
+    def save(self, *args, **kwargs) -> None:
+        fields = kwargs.get("update_fields")
+        if fields is None or "state" in fields:
+            sync_needs(self.state, timezone.now())
+        super().save(*args, **kwargs)
 
 
 class CommandReceipt(models.Model):

@@ -1,7 +1,10 @@
+import re
 from ipaddress import ip_address
 from urllib.parse import SplitResult, parse_qs, unquote, urlsplit, urlunsplit
 
 from django.conf import settings
+
+_REPLY_URL = re.compile(r"""https?://[^\s<>()\[\]"']+""")
 
 
 def _origin(parts: SplitResult) -> tuple[str, str, int]:
@@ -55,3 +58,12 @@ def normalize_source_url(url: str) -> str:
     except ValueError:
         return ""
     return ""
+
+
+def normalize_reply_links(text: str) -> str:
+    def replace(match: re.Match[str]) -> str:
+        url = match.group()
+        link = url.rstrip(".,;:!?")
+        return (normalize_source_url(link) or link) + url[len(link) :]
+
+    return _REPLY_URL.sub(replace, text)

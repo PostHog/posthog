@@ -1,7 +1,8 @@
 import { ApiError } from 'lib/api-error'
 
+import { isChangeNotice } from './chatReferences'
 import { hogsV1Commands } from './generated/api'
-import type { HogCommandEnvelopeApi, HogSnapshotApi } from './generated/api.schemas'
+import type { HogCommandEnvelopeApi, HogNeedApi, HogSnapshotApi, HogThreadApi } from './generated/api.schemas'
 
 export function messageParts(text: string): { body: string; context: string } {
     const start = /(?:^|\n\n)(?=File · |About the )/.exec(text)
@@ -30,7 +31,7 @@ export function sentText(text: string): string {
     return labels.length ? [body, ...labels].filter(Boolean).join('\n\n') : text
 }
 
-interface ConversationMessage {
+export interface ConversationMessage {
     id: string
     author: string
     text: string
@@ -39,8 +40,14 @@ interface ConversationMessage {
     at?: string
     replyThread?: string
     run?: string
+    steps?: number
+    workSeconds?: number
     thread?: string
     system?: boolean
+    proposal?: string
+    background?: boolean
+    need?: HogNeedApi
+    needReceipt?: boolean
 }
 
 interface TimedMessage {
@@ -53,7 +60,48 @@ function timeOf(value: string | undefined): number {
     return Number.isFinite(time) ? time : 0
 }
 
-function inThreadOrder(entries: { time?: string; message: ConversationMessage }[], start: number): TimedMessage[] {
+type ThreadEntry = { time?: string; message: ConversationMessage }
+
+function changesAfterReply(entries: ThreadEntry[]): ThreadEntry[] {
+    const isReply = ({ message }: ThreadEntry): boolean => Boolean(message.replyThread && !message.system)
+    const last = entries.findLastIndex(isReply)
+    const held: ThreadEntry[] = []
+    const ordered: ThreadEntry[] = []
+    for (const [index, entry] of entries.entries()) {
+        const { message } = entry
+        if (index < last && message.system && !message.needReceipt && isChangeNotice(message.text)) {
+            held.push(entry)
+            continue
+        }
+        ordered.push(entry)
+        if (isReply(entry)) {
+            ordered.push(...held.splice(0))
+        }
+    }
+    return ordered
+}
+
+function afterSourceTurn(snapshot: HogSnapshotApi, timed: TimedMessage[]): TimedMessage[] {
+    const ends = new Map<string, number>()
+    for (const { at, message } of timed) {
+        if (message.thread && !message.background) {
+            ends.set(message.thread, Math.max(ends.get(message.thread) ?? 0, at))
+        }
+    }
+    const sources = new Map(
+        snapshot.state.threads.flatMap((thread) =>
+            thread.need?.source && ends.has(thread.need.source) && thread.id !== thread.need.source
+                ? [[thread.id, ends.get(thread.need.source)!] as const]
+                : []
+        )
+    )
+    return timed.map((entry) => {
+        const end = entry.message.background && entry.message.thread ? sources.get(entry.message.thread) : undefined
+        return end !== undefined && entry.at <= end ? { ...entry, at: end + 1 } : entry
+    })
+}
+
+function inThreadOrder(entries: ThreadEntry[], start: number): TimedMessage[] {
     let at = start
     return entries.map(({ time, message }) => {
         at = Math.max(at, timeOf(time))
@@ -61,31 +109,44 @@ function inThreadOrder(entries: { time?: string; message: ConversationMessage }[
     })
 }
 
+export function proposalInThread(thread: HogThreadApi): string | undefined {
+    if (thread.need?.kind === 'proposal') {
+        return thread.need.source
+    }
+    if (typeof thread.state !== 'object') {
+        return undefined
+    }
+    return thread.state.NeedsYou?.suggestions.flatMap((item) =>
+        typeof item === 'object' && item.GoalProposal ? [item.GoalProposal] : []
+    )[0]
+}
+
 export function conversation(snapshot: HogSnapshotApi): ConversationMessage[] {
     const tasks = new Map(snapshot.state.tasks?.map((task) => [task.id, task]))
     const live = liveRuns(snapshot)
     const timed: TimedMessage[] = snapshot.state.threads.flatMap((thread) => {
         const first = thread.messages[0]
+        const background = thread.key.startsWith('chat-event:') || thread.key.startsWith('goal-research:')
         if (
-            first?.id !== thread.id ||
-            !(first.origin ? first.origin.connection === 'user' : first.producer === 'User')
+            !background &&
+            (first?.id !== thread.id ||
+                !(first.origin ? first.origin.connection === 'user' : first.producer === 'User'))
         ) {
             return []
         }
-        const entries: { time?: string; message: ConversationMessage }[] = thread.messages.map(
-            ({ id, author, text, producer, origin, at }) => ({
-                time: at,
-                message: {
-                    id,
-                    author,
-                    text: producer === 'User' ? sentText(text) : text,
-                    fromUser: origin ? origin.connection === 'user' : producer === 'User',
-                    at,
-                    waiting: false,
-                    thread: thread.id,
-                },
-            })
-        )
+        const entries: ThreadEntry[] = thread.messages.map(({ id, author, text, producer, origin, at }) => ({
+            time: at,
+            message: {
+                id,
+                author,
+                text: producer === 'User' ? sentText(text) : text,
+                fromUser: origin ? origin.connection === 'user' : producer === 'User',
+                at,
+                waiting: false,
+                thread: thread.id,
+                background: background || undefined,
+            },
+        }))
         for (const [index, outcome] of thread.outcomes.entries()) {
             const reply = typeof outcome === 'object' && outcome.Reply
             if (reply && reply.to === 'User') {
@@ -98,8 +159,14 @@ export function conversation(snapshot: HogSnapshotApi): ConversationMessage[] {
                         at: reply.at ?? thread.updated_at,
                         replyThread: thread.id,
                         run: reply.run,
+                        steps: reply.steps_count,
+                        workSeconds: reply.work_duration_seconds,
                         system: reply.system,
+                        proposal: index === 0 ? proposalInThread(thread) : undefined,
+                        need: index === 0 ? thread.need : undefined,
+                        needReceipt: index > 0 && !!thread.need && !!reply.system,
                         thread: thread.id,
+                        background: background || undefined,
                         fromUser: false,
                         waiting: false,
                     },
@@ -127,9 +194,11 @@ export function conversation(snapshot: HogSnapshotApi): ConversationMessage[] {
                 })
             }
         }
-        entries[entries.length - 1].message.waiting =
-            live.threads.has(thread.id) || linked.some((task) => live.tasks.has(task.id))
-        return inThreadOrder(entries, timeOf(first.at ?? thread.updated_at))
+        if (entries.length) {
+            entries[entries.length - 1].message.waiting =
+                live.threads.has(thread.id) || linked.some((task) => live.tasks.has(task.id))
+        }
+        return inThreadOrder(changesAfterReply(entries), timeOf(first?.at ?? thread.created_at))
     })
     for (const task of tasks.values()) {
         if (typeof task.added_by === 'object' && task.added_by?.Routine && !task.assignment && task.column === 'Done') {
@@ -147,7 +216,9 @@ export function conversation(snapshot: HogSnapshotApi): ConversationMessage[] {
             })
         }
     }
-    return timed.sort((a, b) => a.at - b.at).map((entry) => entry.message)
+    return afterSourceTurn(snapshot, timed)
+        .sort((a, b) => a.at - b.at)
+        .map((entry) => entry.message)
 }
 
 export function liveRuns(snapshot: HogSnapshotApi): { threads: ReadonlySet<string>; tasks: ReadonlySet<string> } {
@@ -163,7 +234,7 @@ function retryText(reason: string): string {
 }
 
 export function hogWorking(snapshot: HogSnapshotApi): boolean {
-    return Boolean(snapshot.live?.threads.length || snapshot.live?.tasks.length)
+    return Boolean(snapshot.live?.threads.length || snapshot.live?.tasks.length || snapshot.live?.scouts?.length)
 }
 
 export async function submitCommand(project: number, envelope: HogCommandEnvelopeApi, steer = false): Promise<void> {

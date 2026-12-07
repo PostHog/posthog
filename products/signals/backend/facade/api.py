@@ -2,7 +2,7 @@ import json
 import uuid
 import hashlib
 import dataclasses
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -1695,6 +1695,36 @@ class SourceScout:
 
 
 @frozen
+class ScoutRunForSkill:
+    skill_name: str
+    run_id: str
+    task_run_id: uuid.UUID
+    started_at: datetime
+    emitted_report_ids: tuple[str, ...]
+
+
+def scout_runs_for_skills(
+    team_id: int, skill_names: Collection[str], *, start: datetime, end: datetime
+) -> list[ScoutRunForSkill]:
+    runs = (
+        SignalScoutRun.objects.for_team(team_id)
+        .filter(skill_name__in=skill_names, created_at__gte=start, created_at__lt=end)
+        .order_by("created_at", "pk")
+        .values_list("skill_name", "pk", "task_run_id", "created_at", "emitted_report_ids")
+    )
+    return [
+        ScoutRunForSkill(
+            skill_name=skill_name,
+            run_id=str(run_id),
+            task_run_id=task_run_id,
+            started_at=started_at,
+            emitted_report_ids=tuple(report_ids or ()),
+        )
+        for skill_name, run_id, task_run_id, started_at, report_ids in runs
+    ]
+
+
+@frozen
 class ScoutStructuredRecord:
     """One record a scout submitted through its structured output channel."""
 
@@ -1844,34 +1874,33 @@ def set_source_scout_template(*, team_id: int, skill_name: str, version: int, te
     return True
 
 
-def publish_source_scout_body(*, team_id: int, skill_name: str, base_version: int, body: str, template: str) -> bool:
-    """Publish new template text as the scout's next skill version, unless someone published since `base_version`."""
-    from products.skills.backend.api.skill_services import (  # noqa: PLC0415 — keeps the API surface off the import path
-        LLMSkillNotFoundError,
-        LLMSkillVersionConflictError,
-        publish_skill_version,
-    )
+def publish_source_scout_body(
+    *,
+    team_id: int,
+    skill_name: str,
+    base_version: int,
+    body: str,
+    template: str,
+    source_product: str | None = None,
+    source_id: str | None = None,
+    structured_output_schema: dict[str, Any] | None = None,
+) -> bool:
+    from products.signals.backend.source_scout_lifecycle import publish_source_scout_body as publish_body
 
-    try:
-        publish_skill_version(
-            Team.objects.get(pk=team_id),
-            user=None,
-            skill_name=skill_name,
-            body=body,
-            base_version=base_version,
-            version_description="Updated to the latest template",
-            system_metadata={
-                SOURCE_TEMPLATE_METADATA_KEY: template,
-                SOURCE_TEMPLATE_HASH_METADATA_KEY: source_scout_body_hash(body),
-            },
-        )
-    except (LLMSkillNotFoundError, LLMSkillVersionConflictError):
-        return False
-    return True
+    return publish_body(
+        team_id=team_id,
+        skill_name=skill_name,
+        base_version=base_version,
+        body=body,
+        template=template,
+        source_product=source_product,
+        source_id=source_id,
+        structured_output_schema=structured_output_schema,
+    )
 
 
 def latest_structured_output_for_source(
-    team_id: int, source_product: str, source_id: str, *, tag: str
+    team_id: int, source_product: str, source_id: str, *, tag: str, scout_run_id: str | None = None
 ) -> ScoutStructuredRecord | None:
     """The newest structured record any of a source object's scouts with `tag` submitted, or None.
 
@@ -1887,12 +1916,14 @@ def latest_structured_output_for_source(
     )
     if not config_ids:
         return None
+    scout_runs = SignalScoutRun.objects.for_team(team_id).filter(scout_config_id__in=config_ids)
+    if scout_run_id is not None:
+        scout_runs = scout_runs.filter(pk=scout_run_id)
     runs = {
         str(run_id): (run_team_id, skill_name, created_at)
-        for run_id, run_team_id, skill_name, created_at in SignalScoutRun.objects.for_team(team_id)
-        .filter(scout_config_id__in=config_ids)
-        .order_by("-created_at")
-        .values_list("id", "team_id", "skill_name", "created_at")[:_STRUCTURED_OUTPUT_RUN_LOOKBACK]
+        for run_id, run_team_id, skill_name, created_at in scout_runs.order_by("-created_at").values_list(
+            "id", "team_id", "skill_name", "created_at"
+        )[:_STRUCTURED_OUTPUT_RUN_LOOKBACK]
     }
     if not runs:
         return None

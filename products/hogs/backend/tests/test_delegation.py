@@ -65,13 +65,13 @@ class TestDelegation(APIBaseTest):
             )
         assert create.call_count == 1
         assert create.call_args.kwargs["extra_run_state"]["agent_parent_run_id"] == str(self.turn.run_id)
-        assert create.call_args.kwargs["options"].output_schema["required"] == ["reply", "needs_input"]
+        assert {"question", "details"} <= create.call_args.kwargs["options"].output_schema["properties"].keys()
         assert create.call_args.kwargs["options"].model == self.topic.chat_model
         job = BoardRun.objects.get(run_id=run_id)
         assert job.parent_turn == self.turn
         self.topic.refresh_from_db()
         assert self.topic.state["tasks"][0]["from_thread"] == str(self.turn.message_id)
-        assert self.topic.state["tasks"][0]["model"] == self.topic.chat_model
+        assert self.topic.state["tasks"][0].get("model") is None
 
     def test_spawn_clones_only_linked_repositories(self) -> None:
         source = {

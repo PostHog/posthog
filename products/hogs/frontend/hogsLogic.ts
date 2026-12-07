@@ -52,6 +52,9 @@ export interface hogsLogicActions {
     flushQueuedChats: () => {
         value: true
     }
+    liveScoutsReceived: (scouts: Record<string, string[]>) => {
+        scouts: Record<string, string[]>
+    }
     received: (changes: HogSnapshotApi[]) => {
         changes: HogSnapshotApi[]
     }
@@ -120,6 +123,23 @@ function merged(
     return next
 }
 
+function withLiveScouts(
+    state: Record<string, HogSnapshotApi>,
+    scouts: Record<string, string[]>
+): Record<string, HogSnapshotApi> {
+    let next = state
+    for (const [id, snapshot] of Object.entries(state)) {
+        const running = scouts[id] ?? []
+        const current = snapshot.live?.scouts ?? []
+        if (running.length === current.length && running.every((run) => current.includes(run))) {
+            continue
+        }
+        next = next === state ? { ...state } : next
+        next[id] = { ...snapshot, live: { ...snapshot.live, scouts: running } }
+    }
+    return next
+}
+
 export const hogsLogic = kea<hogsLogicType>([
     path(['products', 'hogs', 'hogsLogic']),
     props({} as { project: number }),
@@ -132,6 +152,7 @@ export const hogsLogic = kea<hogsLogicType>([
         restoreQueue: (chats: Record<string, QueuedChat>) => ({ chats }),
         setQueuedChat: (hog: string, chat: QueuedChat | null) => ({ hog, chat }),
         received: (changes: HogSnapshotApi[]) => ({ changes }),
+        liveScoutsReceived: (scouts: Record<string, string[]>) => ({ scouts }),
         applied: (snapshot: HogSnapshotApi) => ({ snapshot }),
         failed: (message: string) => ({ message }),
     }),
@@ -169,6 +190,7 @@ export const hogsLogic = kea<hogsLogicType>([
                         : merged(state ?? {}, changes, ({ archived, deleted }) => !archived && !deleted),
                 applied: (state, { snapshot }) =>
                     state && merged(state, [snapshot], ({ archived, deleted }) => !archived && !deleted),
+                liveScoutsReceived: (state, { scouts }) => state && withLiveScouts(state, scouts),
             },
         ],
         error: [null as string | null, { failed: (_, { message }) => message, received: () => null }],
@@ -347,12 +369,14 @@ export const hogsLogic = kea<hogsLogicType>([
                 let cursor: number = cache.cursor ?? 0
                 const compact = cache.cursor === undefined
                 const changes: HogSnapshotApi[] = []
+                let liveScouts: Record<string, string[]> | undefined
                 for (;;) {
                     const page = await hogsV1Changes(String(props.project), compact ? { cursor, compact } : { cursor })
                     if (lifetime.isDisposed) {
                         return
                     }
                     changes.push(...page.topics)
+                    liveScouts = page.live_scouts ?? liveScouts
                     cursor = page.cursor
                     if (!page.more) {
                         break
@@ -360,6 +384,9 @@ export const hogsLogic = kea<hogsLogicType>([
                 }
                 cache.cursor = cursor
                 actions.received(changes)
+                if (liveScouts) {
+                    actions.liveScoutsReceived(liveScouts)
+                }
             } catch (error) {
                 if (!lifetime.isDisposed) {
                     actions.failed(error instanceof Error ? error.message : 'Could not load your Hogs.')

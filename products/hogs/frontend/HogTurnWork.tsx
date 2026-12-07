@@ -1,16 +1,18 @@
 import './hogTurnWork.scss'
 
 import { MotionConfig } from 'motion/react'
-import { useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { IconChevronRight } from '@posthog/icons'
 
-import { SETTLE_DELAY_S, firstSentence, formatDuration, isRunning, lastSentence, visibleRows } from './hogTurnWorkUtils'
+import { leaveEnd } from './chatEnd'
+import { firstSentence, formatDuration, isRunning, lastSentence, visibleRows } from './hogTurnWorkUtils'
 import { HogWorkCollapse } from './HogWorkCollapse'
 import { HogWorkList } from './HogWorkList'
 import { HogWorkReadingContext } from './hogWorkReading'
 import { HogWorkStatusIcon } from './HogWorkStatusIcon'
 import { HogWorkSwap } from './HogWorkSwap'
+import { keepInPlace } from './keepInPlace'
 import { stoppedWork, type TurnWork } from './runLog'
 
 const NOT_STARTED_AFTER_MS = 2 * 60 * 1000
@@ -42,6 +44,9 @@ export function HogTurnWork({
     stopped = false,
     failed = false,
     notStartedText = CHAT_NOT_STARTED,
+    count,
+    seconds,
+    onRequest,
 }: {
     work: TurnWork
     live: boolean
@@ -56,12 +61,20 @@ export function HogTurnWork({
     stopped?: boolean
     failed?: boolean
     notStartedText?: string
+    count?: number
+    seconds?: number
+    onRequest?: () => void
 }): JSX.Element | null {
     const listId = useId()
     const read = useContext(HogWorkReadingContext)
     const [open, setOpen] = useState(startOpen)
-    const [autoClosing, setAutoClosing] = useState(false)
     const [settling, setSettling] = useState(settle)
+    const summary = useRef<HTMLButtonElement>(null)
+    const held = useRef<number>()
+    useLayoutEffect(() => {
+        keepInPlace(summary.current, held.current)
+        held.current = undefined
+    }, [open])
     const wasLive = useRef(live)
     const firstRender = useRef(true)
     useEffect(() => {
@@ -71,7 +84,6 @@ export function HogTurnWork({
         if (settle) {
             const timer = window.setTimeout(() => {
                 setSettling(false)
-                setAutoClosing(true)
                 setOpen(false)
                 onSettled?.()
             }, 16)
@@ -81,7 +93,6 @@ export function HogTurnWork({
     }, [])
     useEffect(() => {
         if (wasLive.current && !live) {
-            setAutoClosing(true)
             setOpen(false)
         }
         wasLive.current = live
@@ -93,7 +104,7 @@ export function HogTurnWork({
     const steps = rows.flatMap((row) => (row.kind === 'step' ? [row.step] : []))
     const runningRow = rows.findLast((row) => row.kind === 'step' && isRunning(row.step))
     const currentRow = live && !open ? (runningRow ?? rows.at(-1)) : undefined
-    if (!live && !rows.length) {
+    if (!live && !rows.length && !count) {
         return null
     }
     const started = startedAt ? Date.parse(startedAt) : NaN
@@ -109,13 +120,19 @@ export function HogTurnWork({
         )
     }
     const ended = live ? now : finishedAt ? Date.parse(finishedAt) : NaN
-    const duration = Number.isFinite(started) && Number.isFinite(ended) ? formatDuration(ended - started) : ''
+    const duration =
+        !live && seconds !== undefined
+            ? formatDuration(seconds * 1000)
+            : Number.isFinite(started) && Number.isFinite(ended)
+              ? formatDuration(ended - started)
+              : ''
+    const total = !showLive && count ? count : steps.length
     const headline = showLive
         ? rows.length
             ? 'Working'
             : status || 'Starting'
-        : steps.length
-          ? `Worked through ${steps.length} ${steps.length === 1 ? 'step' : 'steps'}`
+        : total
+          ? `Worked through ${total} ${total === 1 ? 'step' : 'steps'}`
           : 'Thought'
     const currentText = !currentRow
         ? ''
@@ -130,14 +147,19 @@ export function HogTurnWork({
         <MotionConfig reducedMotion="user">
             <div className="HogsWork" data-live={showLive || undefined} data-open={open || undefined}>
                 <button
+                    ref={summary}
                     type="button"
                     className="HogsWork__summary"
                     aria-expanded={open}
                     aria-controls={listId}
-                    disabled={!rows.length}
+                    disabled={!rows.length && !count}
                     onClick={() => {
+                        if (!rows.length) {
+                            onRequest?.()
+                        }
+                        leaveEnd()
                         read()
-                        setAutoClosing(false)
+                        held.current = summary.current?.getBoundingClientRect().top
                         setOpen(!open)
                         onOpenChange?.(!open)
                     }}
@@ -147,7 +169,7 @@ export function HogTurnWork({
                         <span className="HogsWork__headline">{headline}</span>
                         {outcomeLabel && <span className={`HogsWork__${headerStatus}`}>{outcomeLabel}</span>}
                         {duration && <span className="HogsWork__duration">{duration}</span>}
-                        {rows.length > 0 && <IconChevronRight className="HogsWork__chevron" aria-hidden />}
+                        {(rows.length > 0 || !!count) && <IconChevronRight className="HogsWork__chevron" aria-hidden />}
                     </HogWorkSwap>
                     {currentRow && !!currentText && (
                         <HogWorkSwap
@@ -162,7 +184,7 @@ export function HogTurnWork({
                         </HogWorkSwap>
                     )}
                 </button>
-                <HogWorkCollapse open={open && rows.length > 0} id={listId} delay={autoClosing ? SETTLE_DELAY_S : 0}>
+                <HogWorkCollapse open={open && rows.length > 0} id={listId}>
                     <HogWorkList rows={rows} live={live} links={links} animateIn={!firstRender.current} />
                 </HogWorkCollapse>
             </div>

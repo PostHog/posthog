@@ -30,7 +30,6 @@ from products.hogs.backend.presentation.replica_serializers import (
     HogChatModelsSerializer,
     HogCommandsRequestSerializer,
     HogCommandsResponseSerializer,
-    HogGoalCheckSerializer,
     HogPostHogSourceQuerySerializer,
     HogSnapshotSerializer,
     HogSourceSearchQuerySerializer,
@@ -71,7 +70,7 @@ _FILE_PATH = OpenApiParameter("path", OpenApiTypes.STR, OpenApiParameter.PATH, d
 class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     scope_object = "hogs"
     scope_object_read_actions = ["file_contents", "topic_models"]
-    scope_object_write_actions = ["upload_file", "choose_model", "check_goals"]
+    scope_object_write_actions = ["upload_file", "choose_model"]
     permission_classes = [IsAuthenticated]
     pagination_class = None
     path_parameters = {"topic_id": UUID, "item_id": UUID, "thread_id": UUID}
@@ -80,7 +79,7 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
         super().initial(request, *args, **kwargs)
         if is_sandbox_oauth_request(request):
-            raise PermissionDenied("Use the topic tools for this task.")
+            raise PermissionDenied("Use the Hog tools for this task.")
 
     @validated_request(
         operation_id="hogs_v1_commands",
@@ -96,20 +95,24 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         results = []
         for envelope in request.validated_data["commands"]:
             command = envelope["command"]
-            if command.get("kind") in ("AddGoal", "SetGoalInsight") and scopes_caller_lacks(request, ["insight:read"]):
+            kind = command.get("kind")
+            accepts_goal = kind == "ResolveNeed" and command.get("option") == "check_daily"
+            if (accepts_goal or kind in {"AddGoal", "EditGoal", "SetGoalInsight"}) and scopes_caller_lacks(
+                request, ["insight:read"]
+            ):
                 results.append(
                     CommandOutcome(
                         status="rejected", id=envelope["id"], reason="You need permission to read the insight."
                     )
                 )
                 continue
-            setup_request = None
+            scout_request = None
             if (
-                command.get("kind") == "ApproveSetup"
+                (accepts_goal or kind in {"AddGoal", "EditGoal", "SetGoalRhythm"})
                 and not scopes_caller_lacks(request, ["signal_scout:write", "llm_skill:write"])
                 and canonical_scout_access(self)
             ):
-                setup_request = request
+                scout_request = request
             results.append(
                 api.command(
                     self.team_id,
@@ -118,7 +121,7 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                     envelope["topic"],
                     command,
                     steer=envelope["steer"],
-                    setup_request=setup_request,
+                    scout_request=scout_request,
                 )
             )
         return Response(HogCommandsResponseSerializer({"results": results}).data)
@@ -140,7 +143,9 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             include_scouts=show_scouts(self),
             compact=query["compact"],
         )
-        return Response({"topics": page.topics, "cursor": page.cursor, "more": page.more})
+        return Response(
+            {"topics": page.topics, "cursor": page.cursor, "more": page.more, "live_scouts": page.live_scouts}
+        )
 
     @validated_request(
         operation_id="hogs_v1_topic",
@@ -165,26 +170,6 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     )
     def topic_budget(self, request: Request, topic_id: UUID, **kwargs: Any) -> Response:
         return Response(HogBudgetSerializer(api.topic_budget(self.team_id, request.user.pk, topic_id)).data)
-
-    @extend_schema(
-        operation_id="hogs_v1_check_goals",
-        request=None,
-        responses={
-            200: HogGoalCheckSerializer,
-            404: _NOT_FOUND,
-            429: OpenApiResponse(description="This Hog was checked in the last ten minutes."),
-        },
-        summary="Check Hog goals",
-    )
-    @action(
-        detail=False,
-        methods=["post"],
-        url_path=r"topics/(?P<topic_id>[0-9a-fA-F-]{36})/goals/check",
-        required_scopes=["hogs:write", "insight:read", "task:write"],
-    )
-    def check_goals(self, request: Request, topic_id: UUID, **kwargs: Any) -> Response:
-        result = api.check_goals(self.team_id, request.user.pk, topic_id)
-        return Response(HogGoalCheckSerializer(result).data)
 
     @validated_request(
         operation_id="hogs_v1_task_conversation",

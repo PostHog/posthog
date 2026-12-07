@@ -1,5 +1,6 @@
-import { useMemo } from 'react'
+import { Fragment, type ReactNode, useMemo } from 'react'
 
+import { CodeSnippet, getLanguage, Language } from 'lib/components/CodeSnippet'
 import type { LemonMarkdownComponents } from 'lib/lemon-ui/LemonMarkdown'
 import { Link } from 'lib/lemon-ui/Link'
 
@@ -28,6 +29,20 @@ export function chatFileLink(href: string, hog: string, files?: HogFileEntry[]):
     return hogUrl(hog, 'files', files?.find((entry) => entry.artifact?.id === artifact[1])?.path)
 }
 
+export const SNAKE_CODE = /`[^`\n]*\w_\w[^`\n]*`/
+
+function breakable(children: ReactNode): ReactNode {
+    if (typeof children !== 'string' || !children.includes('_')) {
+        return children
+    }
+    return children.split(/(?<=_)/).map((part, index) => (
+        <Fragment key={index}>
+            {index > 0 && <wbr />}
+            {part}
+        </Fragment>
+    ))
+}
+
 export function useChatMarkdown(hog: string, files?: HogFileEntry[]): LemonMarkdownComponents {
     return useMemo(
         () => ({
@@ -48,6 +63,17 @@ export function useChatMarkdown(hog: string, files?: HogFileEntry[]): LemonMarkd
                         {children}
                     </Link>
                 )
+            },
+            code: ({ className, children, node }) => {
+                const language = /language-(\w+)/.exec(className || '')
+                if (language || node?.position?.start.line !== node?.position?.end.line) {
+                    return (
+                        <CodeSnippet language={language ? getLanguage(language[1]) : Language.Text} compact>
+                            {String(children).replace(/\n$/, '')}
+                        </CodeSnippet>
+                    )
+                }
+                return <code className={className}>{breakable(children)}</code>
             },
         }),
         [hog, files]

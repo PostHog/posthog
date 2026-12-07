@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 12 enabled ops
+ * PostHog API - MCP 16 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -32,7 +32,7 @@ export const HogsTopicsRetrieveParams = () => zod.object({
 
 export const HogsTopicsRetrieveQueryParams = () => zod.object({
     offset: zod.number().optional().describe('Character offset in the requested routine result.'),
-    result_path: zod.string().optional().describe('Read a routine result file from this topic.'),
+    result_path: zod.string().optional().describe('Read a routine result file from this Hog.'),
     workflow_server_id: zod
         .string()
         .optional()
@@ -48,6 +48,7 @@ export const HogsTopicsAddContextParams = () => zod.object({
         ),
 })
 
+export const hogsTopicsAddContextBodyFactOnlyDefault = false
 export const hogsTopicsAddContextBodyTextMax = 500
 
 export const hogsTopicsAddContextBodySourceUrlDefault = ``
@@ -59,21 +60,35 @@ export const hogsTopicsAddContextBodySourceLabelMax = 120
 export const hogsTopicsAddContextBodyInsightShortIdDefault = ``
 export const hogsTopicsAddContextBodyInsightShortIdMax = 12
 
-export const hogsTopicsAddContextBodyBetterWhenDefault = `up`
 export const hogsTopicsAddContextBodyEffectDefault = `ask`
 export const hogsTopicsAddContextBodyActionDefault = ``
 
 export const HogsTopicsAddContextBody = () => zod.object({
     kind: zod
-        .enum(['mission', 'goal', 'fact', 'rule'])
-        .describe('\* `mission` - mission\n\* `goal` - goal\n\* `fact` - fact\n\* `rule` - rule')
+        .enum(['mission', 'goal', 'fact', 'rule', 'connector', 'repository_access'])
         .describe(
-            'What to save: a new mission that replaces the current one, a goal, a fact, or a rule about what you may do.\n\n\* `mission` - mission\n\* `goal` - goal\n\* `fact` - fact\n\* `rule` - rule'
+            '\* `mission` - mission\n\* `goal` - goal\n\* `fact` - fact\n\* `rule` - rule\n\* `connector` - connector\n\* `repository_access` - repository access'
+        )
+        .describe(
+            'Save a mission, goal, fact or rule, or request connector or repository access from the person.\n\n\* `mission` - mission\n\* `goal` - goal\n\* `fact` - fact\n\* `rule` - rule\n\* `connector` - connector\n\* `repository_access` - repository access'
         ),
+    origin: zod
+        .enum(['owner_said', 'data'])
+        .describe('\* `owner_said` - Stated by the owner\n\* `data` - Found in data')
+        .optional()
+        .describe(
+            'Required for a fact. Use owner_said for what the person just told you, or data for what you found.\n\n\* `owner_said` - Stated by the owner\n\* `data` - Found in data'
+        ),
+    fact_only: zod
+        .boolean()
+        .default(hogsTopicsAddContextBodyFactOnlyDefault)
+        .describe('Use true only if the person just shared a fact and asked for nothing else.'),
     text: zod
         .string()
         .max(hogsTopicsAddContextBodyTextMax)
-        .describe('The mission, goal, fact or rule, as one clear sentence.'),
+        .describe(
+            'For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. For the github-other-repositories rule, give just owner\/repository. For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the context sentence, exact connector name, or GitHub repository as owner\/repository.'
+        ),
     source_url: zod
         .string()
         .max(hogsTopicsAddContextBodySourceUrlMax)
@@ -86,7 +101,7 @@ export const HogsTopicsAddContextBody = () => zod.object({
         .max(hogsTopicsAddContextBodySourceLabelMax)
         .default(hogsTopicsAddContextBodySourceLabelDefault)
         .describe(
-            'Fact only: the name of the evidence, such as the insight name or a source the person named. You can give a name without a URL.'
+            'Fact only: the name of the evidence, such as the insight name or a source the person named. A name without a URL is enough.'
         ),
     insight_short_id: zod
         .string()
@@ -96,9 +111,23 @@ export const HogsTopicsAddContextBody = () => zod.object({
     better_when: zod
         .enum(['up', 'down'])
         .describe('\* `up` - Higher is better\n\* `down` - Lower is better')
-        .default(hogsTopicsAddContextBodyBetterWhenDefault)
+        .optional()
         .describe(
-            'Goal only. Use up if a higher value is better or down if a lower value is better.\n\n\* `up` - Higher is better\n\* `down` - Lower is better'
+            'Required for a goal. Use up if a higher value is better or down if a lower value is better.\n\n\* `up` - Higher is better\n\* `down` - Lower is better'
+        ),
+    role: zod
+        .enum(['primary', 'secondary'])
+        .describe('\* `primary` - Primary\n\* `secondary` - Secondary')
+        .optional()
+        .describe(
+            'Required for a goal. Choose primary or secondary.\n\n\* `primary` - Primary\n\* `secondary` - Secondary'
+        ),
+    period: zod
+        .enum(['day', 'week', 'month'])
+        .describe('\* `day` - Day\n\* `week` - Week\n\* `month` - Month')
+        .optional()
+        .describe(
+            'Goal only: use day, week, or month if the person asked for it. Otherwise omit it.\n\n\* `day` - Day\n\* `week` - Week\n\* `month` - Month'
         ),
     effect: zod
         .enum(['ask', 'allow', 'deny'])
@@ -119,16 +148,167 @@ export const HogsTopicsAddContextBody = () => zod.object({
                     'jira-reply',
                     'gitlab-reply',
                     'posthog-reply',
+                    'github-other-repositories',
+                    'github-merge',
                 ])
                 .describe(
-                    '\* `start-follow-up` - start-follow-up\n\* `user-reply` - user-reply\n\* `topic-reply` - topic-reply\n\* `slack-reply` - slack-reply\n\* `slack-post-general` - slack-post-general\n\* `github-reply` - github-reply\n\* `linear-reply` - linear-reply\n\* `jira-reply` - jira-reply\n\* `gitlab-reply` - gitlab-reply\n\* `posthog-reply` - posthog-reply'
+                    '\* `start-follow-up` - start-follow-up\n\* `user-reply` - user-reply\n\* `topic-reply` - topic-reply\n\* `slack-reply` - slack-reply\n\* `slack-post-general` - slack-post-general\n\* `github-reply` - github-reply\n\* `linear-reply` - linear-reply\n\* `jira-reply` - jira-reply\n\* `gitlab-reply` - gitlab-reply\n\* `posthog-reply` - posthog-reply\n\* `github-other-repositories` - github-other-repositories\n\* `github-merge` - github-merge'
                 ),
             zod.enum(['']),
         ])
         .default(hogsTopicsAddContextBodyActionDefault)
         .describe(
-            'Required for a rule. Choose an action Hogs can enforce.\n\n\* `start-follow-up` - start-follow-up\n\* `user-reply` - user-reply\n\* `topic-reply` - topic-reply\n\* `slack-reply` - slack-reply\n\* `slack-post-general` - slack-post-general\n\* `github-reply` - github-reply\n\* `linear-reply` - linear-reply\n\* `jira-reply` - jira-reply\n\* `gitlab-reply` - gitlab-reply\n\* `posthog-reply` - posthog-reply'
+            'Required for a rule. For one repository only, use github-other-repositories and deny. To leave merging to the person, use github-merge and deny.\n\n\* `start-follow-up` - start-follow-up\n\* `user-reply` - user-reply\n\* `topic-reply` - topic-reply\n\* `slack-reply` - slack-reply\n\* `slack-post-general` - slack-post-general\n\* `github-reply` - github-reply\n\* `linear-reply` - linear-reply\n\* `jira-reply` - jira-reply\n\* `gitlab-reply` - gitlab-reply\n\* `posthog-reply` - posthog-reply\n\* `github-other-repositories` - github-other-repositories\n\* `github-merge` - github-merge'
         ),
+})
+
+export const HogsTopicsEditInChatParams = () => zod.object({
+    id: zod.string(),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const hogsTopicsEditInChatBodyCommandOneTwoTextMax = 90
+
+export const hogsTopicsEditInChatBodyCommandOneTwoInsightShortIdMax = 12
+
+export const HogsTopicsEditInChatBody = () => zod.object({
+    request_id: zod.string().describe('ID for this change. Reuse it when retrying.'),
+    command: zod
+        .union([
+            zod
+                .object({
+                    mission: zod
+                        .string()
+                        .describe(
+                            "New mission in the person's own words. Keep their pronouns, such as tell me. Use you if addressing them. Never refer to them as the owner."
+                        ),
+                    expected: zod
+                        .string()
+                        .nullish()
+                        .describe('Mission the person edited. A different current mission rejects the change.'),
+                    kind: zod.enum(['SetMission']).describe('Command kind.'),
+                })
+                .describe('Change the mission.'),
+            zod
+                .object({
+                    goal: zod.string().describe('Goal ID.'),
+                    text: zod
+                        .string()
+                        .max(hogsTopicsEditInChatBodyCommandOneTwoTextMax)
+                        .describe('One clause describing the goal, without numbers.'),
+                    insight_short_id: zod
+                        .string()
+                        .max(hogsTopicsEditInChatBodyCommandOneTwoInsightShortIdMax)
+                        .describe('Short ID of a saved insight in the project.'),
+                    better_when: zod
+                        .enum(['up', 'down'])
+                        .describe('\* `up` - Higher is better\n\* `down` - Lower is better'),
+                    period: zod
+                        .union([
+                            zod
+                                .enum(['day', 'week', 'month'])
+                                .describe('\* `day` - Day\n\* `week` - Week\n\* `month` - Month'),
+                            zod.null(),
+                        ])
+                        .optional()
+                        .describe(
+                            'New period chosen by the person.\n\n\* `day` - Day\n\* `week` - Week\n\* `month` - Month'
+                        ),
+                    kind: zod.enum(['EditGoal']).describe('Command kind.'),
+                })
+                .describe('Save a goal’s text, insight, direction, and optional new rhythm together.'),
+            zod
+                .object({
+                    goal: zod.string().describe('Goal ID.'),
+                    role: zod
+                        .enum(['primary', 'secondary'])
+                        .describe('\* `primary` - Primary\n\* `secondary` - Secondary')
+                        .describe('The role for this goal.\n\n\* `primary` - Primary\n\* `secondary` - Secondary'),
+                    kind: zod.enum(['SetGoalRole']).describe('Command kind.'),
+                })
+                .describe('Promote a goal and demote the previous primary.'),
+            zod
+                .object({
+                    goal: zod.string().describe('Goal ID.'),
+                    period: zod
+                        .enum(['day', 'week', 'month'])
+                        .describe('\* `day` - Day\n\* `week` - Week\n\* `month` - Month')
+                        .describe(
+                            'Period chosen by the person.\n\n\* `day` - Day\n\* `week` - Week\n\* `month` - Month'
+                        ),
+                    kind: zod.enum(['SetGoalRhythm']).describe('Command kind.'),
+                })
+                .describe("Set the goal's comparison period."),
+            zod
+                .object({
+                    goal: zod.string().describe('Goal ID.'),
+                    promote: zod.string().nullish().describe('Secondary goal to promote.'),
+                    kind: zod.enum(['RemoveGoal']).describe('Command kind.'),
+                })
+                .describe('Remove a goal and promote a replacement if needed.'),
+            zod
+                .object({
+                    goal: zod.string().describe('Goal ID.'),
+                    kind: zod.enum(['DismissGoalRhythm']).describe('Command kind.'),
+                })
+                .describe('Dismiss the current rhythm suggestion.'),
+            zod
+                .object({
+                    goal: zod.string().describe('Goal ID.'),
+                    kind: zod.enum(['AcceptGoalBaseline']).describe('Command kind.'),
+                })
+                .describe('Use recent complete periods to learn a new normal range.'),
+            zod
+                .object({
+                    fact: zod.string().describe('Fact to remove.'),
+                    kind: zod.enum(['RemoveFact']).describe('Command kind.'),
+                })
+                .describe('Remove a fact.'),
+            zod
+                .object({
+                    fact: zod.string().describe('Fact to restore.'),
+                    kind: zod.enum(['RestoreFact']).describe('Command kind.'),
+                })
+                .describe('Restore a removed fact.'),
+            zod
+                .object({
+                    source: zod.string().describe('Source link to remove.'),
+                    kind: zod.enum(['RemoveContextSource']).describe('Command kind.'),
+                })
+                .describe('Unlink a source.'),
+            zod
+                .object({
+                    name: zod.string().describe('New name.'),
+                    kind: zod.enum(['RenameTopic']).describe('Command kind.'),
+                })
+                .describe('Rename the Hog.'),
+            zod
+                .object({
+                    icon: zod
+                        .object({
+                            hedgehog: zod.string().describe("Portrait name, such as 'classic' or 'wizard'."),
+                            color: zod.string().describe("Background color name, such as 'ink' or 'teal'."),
+                        })
+                        .describe('New icon.'),
+                    kind: zod.enum(['SetTopicIcon']).describe('Command kind.'),
+                })
+                .describe('Change the portrait and color.'),
+            zod
+                .object({
+                    weekly_usd: zod
+                        .number()
+                        .min(1)
+                        .nullable()
+                        .describe('Weekly limit of at least $1. Null means no limit.'),
+                    kind: zod.enum(['SetBudget']).describe('Command kind.'),
+                })
+                .describe('Set the Hog’s weekly budget.'),
+        ])
+        .describe('The change requested by the person.'),
 })
 
 export const HogsTopicsReadFileParams = () => zod.object({
@@ -192,6 +372,88 @@ export const HogsTopicsWriteFileBody = () => zod.object({
         .describe('The full text of the file, up to 1,000,000 characters.'),
 })
 
+export const HogsTopicsRespondToNeedParams = () => zod.object({
+    id: zod.string(),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const hogsTopicsRespondToNeedBodyOptionMax = 32
+
+export const HogsTopicsRespondToNeedBody = () => zod.object({
+    need_id: zod.string().describe('Card ID the person is answering.'),
+    option: zod.string().max(hogsTopicsRespondToNeedBodyOptionMax).describe('An option offered by the card.'),
+})
+
+export const HogsTopicsRespondToProposalParams = () => zod.object({
+    id: zod.string(),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const HogsTopicsRespondToProposalBody = () => zod.object({
+    proposal_id: zod.string().describe('ID of the open proposal the person answered.'),
+    approve: zod.boolean().describe('True to approve. False to decline.'),
+})
+
+export const HogsTopicsReportNextStepParams = () => zod.object({
+    id: zod.string(),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const hogsTopicsReportNextStepBodyTextMax = 200
+
+export const hogsTopicsReportNextStepBodyProductChangeOneTextMax = 400
+
+export const hogsTopicsReportNextStepBodyProductChangeOneBasisIdMax = 250
+
+export const HogsTopicsReportNextStepBody = () => zod.object({
+    next_step: zod
+        .enum(['look_deeper', 'change_product', 'ask_person'])
+        .describe(
+            '\* `look_deeper` - Check the report\n\* `change_product` - Propose a product change\n\* `ask_person` - Ask a question'
+        )
+        .describe(
+            'Choose one follow-up to suggest.\n\n\* `look_deeper` - Check the report\n\* `change_product` - Propose a product change\n\* `ask_person` - Ask a question'
+        ),
+    text: zod
+        .string()
+        .max(hogsTopicsReportNextStepBodyTextMax)
+        .optional()
+        .describe('For a question or a check, give one short sentence.'),
+    product_change: zod
+        .object({
+            text: zod
+                .string()
+                .max(hogsTopicsReportNextStepBodyProductChangeOneTextMax)
+                .describe('The product change and the condition where it applies.'),
+            effect: zod
+                .enum(['moves_measure', 'fixes_tracking', 'adds_data'])
+                .describe(
+                    '\* `moves_measure` - Moves the measure\n\* `fixes_tracking` - Restores missing events\n\* `adds_data` - Adds data for a later check'
+                )
+                .describe(
+                    'What the change should do.\n\n\* `moves_measure` - Moves the measure\n\* `fixes_tracking` - Restores missing events\n\* `adds_data` - Adds data for a later check'
+                ),
+            basis_id: zod
+                .string()
+                .max(hogsTopicsReportNextStepBodyProductChangeOneBasisIdMax)
+                .describe('The ID of the report being reviewed.'),
+        })
+        .optional()
+        .describe('Use for a product change.'),
+})
+
 export const HogsTopicsBindRoutineParams = () => zod.object({
     id: zod.string(),
     project_id: zod
@@ -217,20 +479,6 @@ export const HogsTopicsBindRoutineBody = () => zod.object({
         .describe("When the routine runs, in plain words, for example 'Every day at 09:00 UTC'."),
 })
 
-export const HogsTopicsSetScoutEnabledParams = () => zod.object({
-    id: zod.string(),
-    project_id: zod
-        .string()
-        .describe(
-            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
-        ),
-})
-
-export const HogsTopicsSetScoutEnabledBody = () => zod.object({
-    scout_id: zod.string(),
-    enabled: zod.boolean(),
-})
-
 export const HogsTopicsCreateScoutParams = () => zod.object({
     id: zod.string(),
     project_id: zod
@@ -244,16 +492,39 @@ export const hogsTopicsCreateScoutBodyNameMax = 100
 
 export const hogsTopicsCreateScoutBodyInstructionsMax = 16000
 
+export const hogsTopicsCreateScoutBodyInsightShortIdMax = 12
+
 export const hogsTopicsCreateScoutBodyCronMax = 100
 
 export const HogsTopicsCreateScoutBody = () => zod.object({
     name: zod.string().max(hogsTopicsCreateScoutBodyNameMax),
     instructions: zod.string().max(hogsTopicsCreateScoutBodyInstructionsMax),
+    insight_short_id: zod
+        .string()
+        .max(hogsTopicsCreateScoutBodyInsightShortIdMax)
+        .optional()
+        .describe(
+            "Give the saved insight's short ID if this Scout checks one. Goals already check their own insights."
+        ),
     cron: zod
         .string()
         .max(hogsTopicsCreateScoutBodyCronMax)
         .optional()
         .describe("Optional five-field schedule in the project's timezone. Defaults to the native scout cadence."),
+})
+
+export const HogsTopicsSetScoutEnabledFromChatParams = () => zod.object({
+    id: zod.string(),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const HogsTopicsSetScoutEnabledFromChatBody = () => zod.object({
+    scout_id: zod.string(),
+    enabled: zod.boolean(),
 })
 
 export const HogsTopicsAddSourceParams = () => zod.object({
@@ -292,31 +563,6 @@ export const HogsTopicsAddSourceBody = () => zod.object({
         .string()
         .max(hogsTopicsAddSourceBodyLabelMax)
         .describe("The name a person sees, such as '#growth' or 'Pricing'."),
-})
-
-export const HogsTopicsAnswerTaskParams = () => zod.object({
-    id: zod.string(),
-    project_id: zod
-        .string()
-        .describe(
-            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
-        ),
-})
-
-export const hogsTopicsAnswerTaskBodyRequestIdMax = 200
-
-export const hogsTopicsAnswerTaskBodyAnswerMax = 16000
-
-export const HogsTopicsAnswerTaskBody = () => zod.object({
-    request_id: zod
-        .string()
-        .max(hogsTopicsAnswerTaskBodyRequestIdMax)
-        .describe(
-            "A stable ID for this answer, reused when retrying. Any text up to 200 characters, such as a UUID or a short name like 'signups-report-1'."
-        ),
-    item_id: zod.string().describe('The board item asking for input.'),
-    question_run_id: zod.string().describe('The run ID that asked the question.'),
-    answer: zod.string().max(hogsTopicsAnswerTaskBodyAnswerMax).describe("The person's answer to the child task."),
 })
 
 export const HogsTopicsStartTaskParams = () => zod.object({
@@ -381,4 +627,17 @@ export const HogsTopicsWaitTasksBody = () => zod.object({
         .array(zod.string())
         .max(hogsTopicsWaitTasksBodyItemIdsMax)
         .describe('Up to 20 board item IDs to wait for.'),
+})
+
+export const HogsTopicsStopWorkParams = () => zod.object({
+    id: zod.string(),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const HogsTopicsStopWorkBody = () => zod.object({
+    task: zod.string().optional().describe('A task in this Hog, or omit to stop its active work.'),
 })

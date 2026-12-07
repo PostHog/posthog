@@ -4,19 +4,53 @@ import { useState } from 'react'
 
 import { IconArrowUpRight, IconChevronDown, IconChevronRight, IconListCheck } from '@posthog/icons'
 
-import { Link } from 'lib/lemon-ui/Link'
+import { dayjs } from 'lib/dayjs'
+import { Link, LinkPrimitive } from 'lib/lemon-ui/Link'
 import { stripMarkdown } from 'lib/utils/markdown'
 
-import type { HogTaskApi, HogTopicStateApi } from './generated/api.schemas'
+import type { HogGoalProposalApi, HogTaskApi, HogTopicStateApi } from './generated/api.schemas'
 import { hogUrl } from './hogSections'
 import { type HogTaskState, HogTaskMark } from './HogTaskMark'
 import { heldOutcome, stoppedToTodo } from './hogWorkState'
 
-type TaskHistory = Pick<HogTopicStateApi, 'activity' | 'history'>
+type TaskHistory = Pick<HogTopicStateApi, 'activity' | 'history' | 'goal_proposals' | 'threads'>
 
 const heldStatus = { failed: 'Failed', stopped: 'Stopped', waiting: undefined }
 
+function proposalOf(task: HogTaskApi, state: TaskHistory | undefined): HogGoalProposalApi | undefined {
+    return task.proposal_id ? state?.goal_proposals?.[task.proposal_id] : undefined
+}
+
+function proposalStatus(task: HogTaskApi, proposal: HogGoalProposalApi | undefined): string | undefined {
+    const outcome = proposal?.build_result?.outcome
+    if (proposal?.status === 'ready') {
+        return 'Ready for review'
+    }
+    if (proposal?.status === 'completed') {
+        return proposal.live_at ? 'Live' : 'Done'
+    }
+    if (proposal?.status === 'closed') {
+        return 'Closed'
+    }
+    const unfinished = outcome === 'no_change' || outcome === 'incomplete'
+    return proposal?.status === 'approved' && unfinished && task.column === 'NeedsYou' ? 'Not finished' : undefined
+}
+
+function retryAsked(proposal: HogGoalProposalApi | undefined, state: TaskHistory | undefined): boolean {
+    const need = state?.threads.find((thread) => thread.id === proposal?.result_thread)?.need
+    return need?.kind === 'change_retry' && need.status === 'open'
+}
+
+function liveDate(at: string): string {
+    const day = dayjs(at)
+    return day.format(day.year() === dayjs().year() ? 'MMM D' : 'MMM D, YYYY')
+}
+
 function taskStatus(task: HogTaskApi, live: ReadonlySet<string>, state: TaskHistory | undefined): string {
+    const fromProposal = proposalStatus(task, proposalOf(task, state))
+    if (fromProposal) {
+        return fromProposal
+    }
     const ranByAgent = task.column === 'NeedsYou' && !task.review_before_start && task.assignment !== 'Human'
     const held = ranByAgent && state ? heldStatus[heldOutcome(state, task)] : undefined
     if (held) {
@@ -31,9 +65,27 @@ function taskStatus(task: HogTaskApi, live: ReadonlySet<string>, state: TaskHist
     return { Todo: 'Queued', NeedsYou: 'Needs you', Done: 'Done' }[task.column] ?? task.column
 }
 
+function proposalLine(
+    status: string,
+    proposal: HogGoalProposalApi | undefined,
+    carded: boolean
+): { state: string; rest: string } | undefined {
+    if (status === 'Live') {
+        return { state: proposal?.live_at ? `Live since ${liveDate(proposal.live_at)}` : status, rest: '' }
+    }
+    if (status === 'Not finished') {
+        const reason = carded ? '' : (proposal?.build_result?.reason ?? '')
+        return { state: reason ? `${status}.` : status, rest: reason }
+    }
+    return status === 'Ready for review' || status === 'Closed' ? { state: status, rest: '' } : undefined
+}
+
 function detail(task: HogTaskApi, status: string): string {
     if (status === 'Stopped') {
         return 'You stopped this task'
+    }
+    if (status === 'Needs you' && task.input_question) {
+        return status
     }
     if (status === 'Failed' || status === 'Done') {
         return task.result?.split('\n').find((line) => line.trim()) || status
@@ -77,6 +129,10 @@ const markState: Record<string, HogTaskState> = {
     Done: 'Done',
     Failed: 'Failed',
     Stopped: 'Stopped',
+    'Ready for review': 'NeedsYou',
+    'Not finished': 'Failed',
+    Live: 'Done',
+    Closed: 'Stopped',
 }
 
 export function HogChatTasks({
@@ -92,7 +148,19 @@ export function HogChatTasks({
 }): JSX.Element {
     const [folded, setFolded] = useState(false)
     const statuses = tasks.map((task) => taskStatus(task, live, state))
-    const summary = ['Failed', 'Needs you', 'Working', 'In progress', 'Queued', 'Stopped', 'Done']
+    const summary = [
+        'Failed',
+        'Not finished',
+        'Needs you',
+        'Ready for review',
+        'Working',
+        'In progress',
+        'Queued',
+        'Stopped',
+        'Closed',
+        'Done',
+        'Live',
+    ]
         .flatMap((status) => {
             const count = statuses.filter((s) => s === status).length
             return count ? [`${count} ${count > 1 && status === 'Needs you' ? 'need you' : status.toLowerCase()}`] : []
@@ -114,15 +182,36 @@ export function HogChatTasks({
                 </button>
             )}
             {(!folded || tasks.length === 1) &&
-                tasks.map((task, index) => (
-                    <Link className="HogsChatTasks__row" key={task.id} to={hogUrl(hog, 'tasks', task.id)}>
-                        <HogTaskMark state={markState[statuses[index]] ?? 'Todo'} />
-                        <strong>{stripMarkdown(task.title || 'Untitled task')}</strong>
-                        <span className="HogsChatTasks__detail">{stripMarkdown(detail(task, statuses[index]))}</span>
-                        <small>{elapsed(task, statuses[index])}</small>
-                        <IconArrowUpRight />
-                    </Link>
-                ))}
+                tasks.map((task, index) => {
+                    const status = statuses[index]
+                    const proposal = proposalOf(task, state)
+                    const pullRequest = proposal?.build_result?.pr_url
+                    const line = proposalLine(status, proposal, retryAsked(proposal, state))
+                    return (
+                        <div className="HogsChatTasks__row" key={task.id}>
+                            <HogTaskMark state={markState[status] ?? 'Todo'} />
+                            <LinkPrimitive className="HogsChatTasks__open" to={hogUrl(hog, 'tasks', task.id)}>
+                                <strong>{stripMarkdown(task.title || 'Untitled task')}</strong>
+                            </LinkPrimitive>
+                            {line && <span className="HogsChatTasks__state">{line.state}</span>}
+                            <span className="HogsChatTasks__detail">
+                                {stripMarkdown(line ? line.rest : detail(task, status))}
+                            </span>
+                            {pullRequest && (
+                                <Link
+                                    className="HogsChatTasks__pull"
+                                    to={pullRequest}
+                                    target="_blank"
+                                    data-attr="hogs-chat-task-pull-request"
+                                >
+                                    Pull request
+                                </Link>
+                            )}
+                            {!line && <small>{elapsed(task, status)}</small>}
+                            <IconArrowUpRight />
+                        </div>
+                    )
+                })}
         </div>
     )
 }

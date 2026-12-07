@@ -90,6 +90,10 @@ export function hogState(
         tasks: [],
         activity: [],
         history: [],
+        goal_findings: {},
+        goal_proposals: {},
+        goal_scout_runs: {},
+        pending_goal_research: [],
         ...rest,
     }
 }
@@ -98,5 +102,5 @@ export function hogSnapshot(
     state: HogTopicStateApi,
     extra: Partial<Omit<HogSnapshotApi, 'state'>> = {}
 ): HogSnapshotApi {
-    return { revision: 1, state, live: { threads: [], tasks: [] }, ...extra }
+    return { revision: 1, state, live: { threads: [], tasks: [] }, first_unseen: null, ...extra }
 }

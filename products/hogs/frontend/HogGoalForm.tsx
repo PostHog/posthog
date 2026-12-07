@@ -7,6 +7,7 @@ import {
     Credenza,
     CredenzaBody,
     CredenzaContent,
+    CredenzaDescription,
     CredenzaFooter,
     CredenzaHeader,
     CredenzaTitle,
@@ -22,23 +23,52 @@ import {
 import type { HogGoalInsightApi } from './generated/api.schemas'
 import { hogCommandLogic } from './hogCommandLogic'
 import { HogGoalDirectionChoice } from './HogGoalDirectionChoice'
-import { DIRECTION_LABELS, type GoalDirection } from './hogGoalTrend'
+import { HogGoalRhythmChoice } from './HogGoalRhythmChoice'
+import {
+    DIRECTION_LABELS,
+    type GoalDirection,
+    type GoalPeriod,
+    type GoalRole,
+    PERIOD_LABELS,
+    hasDigits,
+} from './hogGoalTrend'
 import { HogInsightPicker } from './HogInsightPicker'
 import { hogUrl } from './hogSections'
 
 type Measure = 'pick' | 'create'
 
-function goalChatRequest(goal: string, direction: GoalDirection): string {
-    return `Add the goal “${goal}”. ${DIRECTION_LABELS[direction]}. Create a saved insight that measures it, then add the goal with that insight.`
+const ROLE_TITLES: Record<GoalRole, string> = {
+    primary: 'New primary goal',
+    secondary: 'New secondary goal',
+}
+
+const ROLE_DESCRIPTIONS: Record<GoalRole, string> = {
+    primary: 'The number this Hog works to move.',
+    secondary: 'A number that must not get worse while the primary goal moves.',
+}
+
+const DIGITS_ERROR = 'Write the goal without numbers.'
+
+function goalChatRequest(goal: string, role: GoalRole, direction: GoalDirection, period: GoalPeriod | null): string {
+    const rhythm = period ? ` Check it ${PERIOD_LABELS[period].toLowerCase()}.` : ''
+    return `Add the ${role} goal “${goal}”. ${DIRECTION_LABELS[direction]}.${rhythm} Create a saved insight that measures it, then add the goal with that insight.`
+}
+
+function rhythmHelp(period: GoalPeriod | null): string {
+    return period
+        ? `The Hog compares each complete ${period} with the normal range.`
+        : 'The Hog picks the period from the insight and its data.'
 }
 
 export function HogGoalForm({
     project,
     hog,
+    role,
     onClose,
 }: {
     project: number
     hog: string
+    role: GoalRole
     onClose: () => void
 }): JSX.Element {
     const commandLogic = hogCommandLogic({ project, hog, intent: 'goal-form' })
@@ -48,18 +78,43 @@ export function HogGoalForm({
     const [measure, setMeasure] = useState<Measure>('pick')
     const [insight, setInsight] = useState<HogGoalInsightApi | null>(null)
     const [direction, setDirection] = useState<GoalDirection>('up')
+    const [period, setPeriod] = useState<GoalPeriod | null>(null)
+    const [added, setAdded] = useState<string | null>(null)
     const goal = text.trim()
     const picking = measure === 'pick'
-    const missing = !goal ? 'Write the goal first' : picking && !insight ? 'Choose a saved insight' : undefined
+    const numbered = hasDigits(goal)
+    const missing = !goal
+        ? 'Write the goal first'
+        : numbered
+          ? DIGITS_ERROR
+          : picking && !insight
+            ? 'Choose a saved insight'
+            : undefined
+
+    const addGoal = async (picked: HogGoalInsightApi): Promise<string | null> => {
+        if (added) {
+            return added
+        }
+        const envelope = await run({
+            kind: 'AddGoal',
+            text: goal,
+            insight_short_id: picked.short_id,
+            role,
+            better_when: direction,
+        })
+        const id = envelope?.id ?? null
+        setAdded(id)
+        return id
+    }
 
     const submit = async (): Promise<void> => {
         if (missing || busy) {
             return
         }
         if (picking && insight) {
-            if (
-                await run({ kind: 'AddGoal', text: goal, insight_short_id: insight.short_id, better_when: direction })
-            ) {
+            const id = await addGoal(insight)
+            const saved = !!id && (!period || !!(await run({ kind: 'SetGoalRhythm', goal: id, period })))
+            if (saved) {
                 onClose()
             }
             return
@@ -68,7 +123,7 @@ export function HogGoalForm({
             kind: 'Chat',
             message_id: crypto.randomUUID(),
             task_id: crypto.randomUUID(),
-            text: goalChatRequest(goal, direction),
+            text: goalChatRequest(goal, role, direction, period),
         })
         if (sent) {
             onClose()
@@ -87,7 +142,8 @@ export function HogGoalForm({
         >
             <CredenzaContent className="sm:max-w-115">
                 <CredenzaHeader>
-                    <CredenzaTitle>New goal</CredenzaTitle>
+                    <CredenzaTitle>{ROLE_TITLES[role]}</CredenzaTitle>
+                    <CredenzaDescription>{ROLE_DESCRIPTIONS[role]}</CredenzaDescription>
                 </CredenzaHeader>
                 <CredenzaBody>
                     <form
@@ -98,22 +154,30 @@ export function HogGoalForm({
                             void submit()
                         }}
                     >
-                        <Field>
+                        <Field data-invalid={numbered ? true : undefined}>
                             <FieldLabel htmlFor="hogs-goal-text">Goal</FieldLabel>
                             <Input
                                 id="hogs-goal-text"
                                 autoFocus
                                 required
                                 maxLength={500}
-                                placeholder="Improve signup activation"
+                                placeholder={role === 'primary' ? 'Improve signup activation' : 'Keep uploads reliable'}
+                                aria-invalid={numbered || undefined}
+                                disabled={!!added}
                                 value={text}
                                 onChange={(event) => setText(event.target.value)}
                             />
+                            {numbered ? (
+                                <FieldError>{DIGITS_ERROR}</FieldError>
+                            ) : (
+                                <FieldDescription>Write it without numbers. The insight measures it.</FieldDescription>
+                            )}
                         </Field>
                         <Field data-invalid={error ? true : undefined}>
                             <FieldLabel>How to measure it</FieldLabel>
                             <RadioGroup
                                 value={measure}
+                                disabled={!!added}
                                 onValueChange={(next) => setMeasure(next === 'create' ? 'create' : 'pick')}
                             >
                                 <RadioGroupItem value="pick" data-attr="hogs-goal-measure-pick">
@@ -146,11 +210,19 @@ export function HogGoalForm({
                             <HogGoalDirectionChoice
                                 labelledBy="hogs-goal-direction-label"
                                 value={direction}
+                                disabled={!!added}
                                 onChange={setDirection}
                             />
-                            <FieldDescription>
-                                Each day the Hog compares the last 7 days with the 7 days before.
-                            </FieldDescription>
+                        </Field>
+                        <Field>
+                            <FieldLabel id="hogs-goal-rhythm-label">How often to check</FieldLabel>
+                            <HogGoalRhythmChoice
+                                labelledBy="hogs-goal-rhythm-label"
+                                automatic
+                                value={period}
+                                onChange={setPeriod}
+                            />
+                            <FieldDescription>{rhythmHelp(period)}</FieldDescription>
                         </Field>
                     </form>
                 </CredenzaBody>

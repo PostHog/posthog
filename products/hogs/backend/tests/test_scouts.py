@@ -1,5 +1,6 @@
 import json
 from datetime import timedelta
+from types import SimpleNamespace
 from uuid import uuid4
 
 from posthog.test.base import APIBaseTest
@@ -8,20 +9,30 @@ from unittest.mock import patch
 from django.core.cache import cache
 from django.utils import timezone
 
+from parameterized import parameterized
 from rest_framework.test import APIClient
 
+from posthog.constants import AvailableFeature
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.temporal.oauth import ARRAY_APP_CLIENT_ID_DEV
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.hogs.backend.board import finish_board
+from products.hogs.backend.chat import finish_turn
+from products.hogs.backend.delegation import reconcile_notification
+from products.hogs.backend.domain import transition
 from products.hogs.backend.models import BoardRun, ChatTurn, ChildWait, Topic
+from products.hogs.backend.replication import apply_command, snapshot
 from products.hogs.backend.routine_results import publish_step_result
-from products.hogs.backend.scouts import _open_reports
-from products.hogs.backend.task_profiles import HOGS, HOGS_MCP_SCOPES
+from products.hogs.backend.scouts import _open_reports, enforce_scout_budget
+from products.hogs.backend.task_profiles import HOGS, HOGS_CHAT, HOGS_MCP_SCOPES
+from products.hogs.backend.topic_domain import needs, research
+from products.hogs.backend.topic_domain.commands import timestamp
 from products.product_analytics.backend.facade.models import Insight
 from products.signals.backend.facade import api as signals
 from products.signals.backend.facade.testing import create_source_scout, file_scout_report
 from products.tasks.backend.facade import api
+from products.tasks.backend.facade.testing import complete_task_run
 from products.workflows.backend.facade.contracts import WorkflowSummary
 from products.workflows.backend.facade.models import HogFlow
 
@@ -36,7 +47,7 @@ class TestTopicScouts(APIBaseTest):
             title="Hogs",
             description="Investigate activation",
             user_id=self.user.pk,
-            profile=HOGS,
+            profile=HOGS_CHAT,
             start_workflow=False,
         )
         self.task_id = created.task_id
@@ -49,6 +60,8 @@ class TestTopicScouts(APIBaseTest):
             mission="Follow activation",
             conversation_id=self.task_id,
         )
+        self.topic.state["chat_profile"] = HOGS_CHAT.key
+        self.topic.save(update_fields=["state"])
         ChatTurn.objects.create(
             topic=self.topic, run_id=self.task_run.id, message_id=uuid4(), text="Keep watching activation"
         )
@@ -82,6 +95,127 @@ class TestTopicScouts(APIBaseTest):
             "instructions": "Look for unusual changes in activation",
             "cron": "0 9 * * *",
         }
+
+    @parameterized.expand(
+        [
+            ("multiple_open_proposals", 2, ["Yes"], "More than one proposal is open."),
+            ("later_person_turn", 1, ["What changed?", "Thanks"], "Only the first reply can approve a proposal."),
+            ("only_open_proposal_first_reply", 1, ["Yes"], None),
+        ]
+    )
+    def test_chat_approval_requires_one_open_proposal_and_first_reply(
+        self, _name: str, proposal_count: int, messages: list[str], reason: str | None
+    ) -> None:
+        insight = Insight.objects.create(team=self.team, name="Weekly rage clicks")
+        goal_id = uuid4()
+        apply_command(
+            self.team.pk,
+            self.user,
+            goal_id,
+            self.topic.pk,
+            {
+                "kind": "AddGoal",
+                "text": "Reduce weekly rage clicks",
+                "insight_short_id": insight.short_id,
+                "role": "primary",
+                "better_when": "down",
+            },
+        )
+        self.topic.refresh_from_db()
+        posted_at = timestamp(timezone.now() - timedelta(seconds=1))
+        self.topic.state["topic"]["context_sources"].append(
+            {
+                "id": str(uuid4()),
+                "connection": "github",
+                "kind": "repository",
+                "key": "example/demo",
+                "label": "example/demo",
+            }
+        )
+        proposal_ids = []
+        card_ids = []
+        for index in range(proposal_count):
+            proposal_id, trigger_id = str(uuid4()), str(uuid4())
+            research.publish(
+                self.topic.state,
+                {"trigger_id": trigger_id, "finding": "Rage clicks increased."},
+                {
+                    "id": proposal_id,
+                    "trigger_id": trigger_id,
+                    "goal_id": str(goal_id),
+                    "goal_revision": self.topic.state["topic"]["goals"][0]["revision"],
+                    "status": "open",
+                    "kind": "change_product",
+                    "step": f"Review the signup flow {index}",
+                    "where": "repository:example/demo",
+                    "brief": "Use the frozen goal data.",
+                    "secondary_effects": {},
+                },
+                posted_at,
+            )
+            proposal_ids.append(proposal_id)
+            card_ids.append(trigger_id)
+        self.topic.save(update_fields=["state"])
+        initial_context = needs.reply_context(self.topic.state)
+        assert [card_id for card_id in card_ids if card_id in initial_context] == (
+            card_ids if proposal_count == 1 else []
+        )
+
+        with (
+            patch("products.hogs.backend.chat.check_access"),
+            patch.object(api, "signal_task_run_user_message", return_value=True) as steer,
+        ):
+            for message in messages:
+                message_id = str(uuid4())
+                result = apply_command(
+                    self.team.pk,
+                    self.user,
+                    uuid4(),
+                    self.topic.pk,
+                    {"kind": "Chat", "message_id": message_id, "task_id": str(uuid4()), "text": message},
+                    steer=True,
+                )
+                assert result["status"] == "applied"
+        if proposal_count == 2:
+            steer.assert_not_called()
+            self.topic.refresh_from_db()
+            thread = next(row for row in self.topic.state["threads"] if row["id"] == message_id)
+            assert thread["outcomes"][0]["Reply"]["text"] == research.MULTIPLE_PROPOSALS
+            assert not self.topic.turns.filter(message_id=message_id).exists()
+
+        create = api.create_and_run_task
+        with (
+            patch("products.hogs.backend.board.check_access"),
+            patch.object(api, "personal_repository_available", return_value=True),
+            patch.object(
+                api,
+                "create_and_run_task",
+                side_effect=lambda **kw: create(**{**kw, "repositories": None}, start_workflow=False),
+            ),
+        ):
+            response = self.agent.post(
+                self.url + "proposals/respond/", {"proposal_id": proposal_ids[0], "approve": True}, format="json"
+            )
+        self.topic.refresh_from_db()
+        if reason is None:
+            assert response.status_code == 200, response.content
+            assert self.topic.state["goal_proposals"][proposal_ids[0]]["status"] == "approved"
+            assert self.topic.board_runs.filter(item_id=proposal_ids[0]).exists()
+            return
+
+        assert response.status_code == 403, response.content
+        assert response.json()["detail"] == f"{reason} Use the Approve or Decline button on the proposal in chat."
+        later_context = needs.reply_context(self.topic.state)
+        assert all(card_id not in later_context for card_id in card_ids)
+        assert all(self.topic.state["goal_proposals"][proposal_id]["status"] == "open" for proposal_id in proposal_ids)
+        assert not self.topic.board_runs.exists()
+
+        decline = self.agent.post(
+            self.url + "proposals/respond/", {"proposal_id": proposal_ids[0], "approve": False}, format="json"
+        )
+        assert decline.status_code == 403, decline.content
+        self.topic.refresh_from_db()
+        assert self.topic.state["goal_proposals"][proposal_ids[0]]["status"] == "open"
 
     def test_parent_credential_starts_a_child_and_stale_or_child_credentials_cannot_delegate(self):
         create = api.create_and_run_task
@@ -120,7 +254,7 @@ class TestTopicScouts(APIBaseTest):
             == 403
         )
 
-    def test_follow_up_rule_holds_or_blocks_tasks_the_agent_starts(self):
+    def test_follow_up_rule_holds_or_blocks_tasks_the_agent_starts(self) -> None:
         web = f"/api/projects/{self.team.pk}/hogs/v1/commands/"
 
         def person(command: dict) -> None:
@@ -145,6 +279,13 @@ class TestTopicScouts(APIBaseTest):
 
         create = api.create_and_run_task
         body = {"request_id": str(uuid4()), "title": "Investigate", "brief": "Find the cause."}
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.POSTHOG_CODE_USAGE, "name": "PostHog Code usage"}
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        self.topic.chat_model = "claude-haiku-5-5"
+        self.topic.chat_effort = "high"
+        self.topic.save(update_fields=["chat_model", "chat_effort"])
         person(rule("Ask", "Ask before starting new tasks"))
         with (
             patch("products.hogs.backend.board.check_access"),
@@ -170,15 +311,24 @@ class TestTopicScouts(APIBaseTest):
                 "A rule asks you to approve new tasks.",
             )
 
-            person({"kind": "Approve", "task": item_id, "expected_review": 0, "always": False, "rule_id": str(uuid4())})
+            card = next(
+                thread["need"]
+                for thread in self.topic.state["threads"]
+                if thread.get("need", {}).get("source") == item_id
+            )
+            self.topic.chat_effort = "low"
+            self.topic.save(update_fields=["chat_effort"])
+            person({"kind": "ResolveNeed", "need_id": card["id"], "option": "always"})
             job = BoardRun.objects.get(topic=self.topic, item_id=item_id)
             assert (job.parent_turn.run_id, str(job.request_id)) == (self.task_run.id, body["request_id"])
             child = api.get_task_run(job.run_id, self.team.pk)
             assert child is not None
             assert child.state["agent_parent_run_id"] == str(self.task_run.id)
+            assert (child.state["model"], child.state["reasoning_effort"]) == ("claude-haiku-5-5", "low")
             assert task(item_id)["column"] == "InProgress"
             started = self.agent.post(self.url + "tasks/start/", body, format="json").json()
             assert (started["status"], started["run_id"]) == ("started", str(job.run_id))
+            assert self.topic.state["topic"]["rules"][-1]["effect"] == {"Allow": "start-follow-up"}
 
             person(rule("Deny", "Never start new tasks"))
             blocked = self.agent.post(self.url + "tasks/start/", {**body, "request_id": str(uuid4())}, format="json")
@@ -193,6 +343,81 @@ class TestTopicScouts(APIBaseTest):
             person({"kind": "AddConfiguredTask", "id": own, "title": "My own task"})
             assert task(own)["column"] == "InProgress"
             assert create_child.call_count == 2
+
+        complete_task_run(
+            team_id=self.team.pk,
+            run_id=job.run_id,
+            output={"conclusion": "Safari uploads fell.", "answered": "yes", "needs_input": False},
+        )
+        finish_board(job.run_id, self.team.pk)
+        url = f"/api/projects/{self.team.pk}/hogs/v1/topics/{self.topic.pk}/"
+        state = self.client.get(url).json()["state"]
+        approval = next(thread["need"] for thread in state["threads"] if thread["id"] == card["id"])
+        assert (approval["status"], approval["resolution"]["task_column"]) == ("resolved", "Done")
+        assert not any("Safari uploads fell." in (thread.get("summary") or "") for thread in state["threads"])
+        assert next(row for row in state["tasks"] if row["id"] == item_id)["result"] == "Safari uploads fell."
+
+        self.topic.turns.update(finished_at=timezone.now())
+        with (
+            patch("products.hogs.backend.chat.check_access"),
+            patch.object(api, "run_task", return_value=SimpleNamespace(run_id=uuid4())) as resume,
+        ):
+            reconcile_notification(job.pk)
+            resume.assert_not_called()
+            person({"kind": "Chat", "message_id": str(uuid4()), "task_id": str(uuid4()), "text": "Also track uploads."})
+        message = resume.call_args.kwargs["validated_data"]["pending_user_message"]
+        assert '{"title": "Investigate", "status": "Done"}' in message
+        assert card["id"] not in message
+
+    def test_chat_uses_live_ask_rule_for_a_held_follow_up(self) -> None:
+        turn = self.topic.turns.get()
+        self.topic.state = transition(
+            "topic",
+            snapshot(self.topic)["state"],
+            {
+                "id": uuid4(),
+                "topic": self.topic.pk,
+                "issued_at": timezone.now(),
+                "command": {
+                    "kind": "Chat",
+                    "message_id": str(turn.message_id),
+                    "task_id": str(uuid4()),
+                    "text": "Compare uploads.",
+                },
+            },
+        )
+        self.topic.save(update_fields=["state"])
+        for effect in ("Allow", "Ask"):
+            apply_command(
+                self.team.pk,
+                self.user,
+                uuid4(),
+                self.topic.pk,
+                {
+                    "kind": "AddRule",
+                    "rule": {
+                        "id": str(uuid4()),
+                        "text": effect,
+                        "effect": {effect: "start-follow-up"},
+                        "created_at": timestamp(timezone.now()),
+                    },
+                },
+            )
+        held = self.agent.post(
+            self.url + "tasks/start/",
+            {"request_id": str(uuid4()), "title": "Compare uploads", "brief": "Compare uploads."},
+            format="json",
+        )
+        assert held.json()["status"] == "needs_approval"
+        complete_task_run(team_id=self.team.pk, run_id=turn.run_id, output={"reply": "The rule says Allow."})
+        finish_turn(turn.run_id, self.team.pk)
+        url = f"/api/projects/{self.team.pk}/hogs/v1/topics/{self.topic.pk}/"
+        state = self.client.get(url).json()["state"]
+        thread = next(row for row in state["threads"] if row["id"] == str(turn.message_id))
+        assert thread["outcomes"][-1]["Reply"]["text"] == (
+            "I need your OK before I start follow-up work. Your rule says to ask first."
+        )
+        assert not self.topic.board_runs.exists()
 
     def test_step_result_is_readable_by_the_bound_topic_after_a_retry(self):
         flow = HogFlow.objects.create(team=self.team, created_by=self.user, actions=[{"id": "read", "name": "Read"}])
@@ -250,6 +475,7 @@ class TestTopicScouts(APIBaseTest):
     def test_scout_finding_opens_one_inbox_report_however_often_it_is_delivered(self):
         rows = [
             {
+                "skill_name": "signup-scout",
                 "reports": [
                     {
                         "id": uuid4(),
@@ -257,7 +483,7 @@ class TestTopicScouts(APIBaseTest):
                         "summary": "Events stopped.",
                         "filed_at": "2026-11-26T09:00:00Z",
                     }
-                ]
+                ],
             }
         ]
         for _ in range(2):
@@ -275,14 +501,17 @@ class TestTopicScouts(APIBaseTest):
                 "context/",
                 {
                     "kind": "goal",
-                    "text": "Weekly rage clicks under 200",
+                    "text": "Reduce weekly rage clicks",
                     "insight_short_id": insight.short_id,
+                    "role": "primary",
+                    "better_when": "down",
                 },
             ),
             (
                 "context/",
                 {
                     "kind": "fact",
+                    "origin": "data",
                     "text": "Events stopped on Nov 6",
                     "source_label": insight.name,
                     "source_url": f"http://127.0.0.1:8010/project/{self.team.pk}/insights/{insight.short_id}",
@@ -300,16 +529,17 @@ class TestTopicScouts(APIBaseTest):
             ("sources/", {"connection": "notion", "kind": "page", "key": "a1b2", "label": "Upload runbook"}),
             ("files/write/", {"request_id": "qa-note", "path": "notes/qa.md", "text": "QA file test\n"}),
         ]
-        for path, body in bodies:
-            for _ in range(2):
-                response = self.agent.post(self.url + path, body, format="json")
-                assert response.status_code == 200, response.content
+        with patch("products.hogs.backend.topic_domain.inbox.MAX_CHAT_EVENT_THREADS", 2):
+            for path, body in bodies:
+                for _ in range(2):
+                    response = self.agent.post(self.url + path, body, format="json")
+                    assert response.status_code == 200, response.content
         read = self.agent.get(self.url + "files/", {"path": "notes/qa.md"}).json()
         assert (read["text"], read["revision"], read["next_offset"]) == ("QA file test\n", 1, None)
         assert self.agent.get(self.url).json()["context"]["files"] == ["notes/qa.md"]
         self.topic.refresh_from_db()
         topic = self.topic.state["topic"]
-        assert [g["text"] for g in topic["goals"]] == ["Weekly rage clicks under 200"]
+        assert [g["text"] for g in topic["goals"]] == ["Reduce weekly rage clicks"]
         assert topic["goals"][0]["insight"] == {"short_id": insight.short_id, "name": insight.name}
         assert [f["text"] for f in topic["facts"]] == ["Events stopped on Nov 6"]
         assert topic["facts"][0]["provenance"]["source"] == {
@@ -319,6 +549,11 @@ class TestTopicScouts(APIBaseTest):
         assert [r["text"] for r in topic["rules"]] == ["Ask before starting a follow-up"]
         assert [(w["connection"], w["kind"], w["key"], w["label"]) for w in topic["context_sources"]] == [
             ("notion", "page", "a1b2", "Upload runbook")
+        ]
+        events = [thread for thread in self.topic.state["threads"] if thread["key"].startswith("chat-event:")]
+        assert [(thread["unseen"], thread["outcomes"][0]["Reply"]["text"]) for thread in events] == [
+            (False, "Added the rule “Ask before starting a follow-up”"),
+            (False, "Linked “Upload runbook”."),
         ]
 
     def test_topic_lists_and_reads_files_its_board_tasks_saved(self):
@@ -386,10 +621,20 @@ class TestTopicScouts(APIBaseTest):
             if not enabled:
                 assert self.agent.post(self.url + "scouts/", self.create_body, format="json").json()["enabled"] is False
         assert len(signals.scouts_for_source(self.team.id, "hogs", str(self.topic.pk))) == 1
+        scout_task = api.create_and_run_task(
+            team=self.team,
+            title="Scout",
+            description="Check signups",
+            user_id=self.user.pk,
+            profile=HOGS,
+            start_workflow=False,
+        )
+        assert scout_task.latest_run
+        scout_run_id = scout_task.latest_run.id
         report_id = file_scout_report(
             team_id=self.team.pk,
             scout_id=result["id"],
-            task_run_id=self.task_run.id,
+            task_run_id=scout_run_id,
             title="Signup fell",
             summary="Signup volume fell 25%.",
         )
@@ -407,6 +652,54 @@ class TestTopicScouts(APIBaseTest):
         assert self.agent.get(self.url).json()["context"]["scouts"] == []
         assert signals.dismiss_report_from_slack(self.team.pk, str(report_id), user_id=self.user.pk) == "changed"
         assert self.client.get(self.url).json()["context"]["scouts"][0]["reports"] == []
+
+        self.token.scope = " ".join([*HOGS_MCP_SCOPES, "internal_run:read"])
+        self.token.save(update_fields=["scope"])
+        self.topic.refresh_from_db()
+        self.topic.state = snapshot(self.topic)["state"]
+        self.topic.state["topic"]["budget"] = {"weekly_usd": 1}
+        self.topic.save(update_fields=["state"])
+        spent = SimpleNamespace(
+            run_id=scout_run_id,
+            created_at=timezone.now(),
+            cost_microusd=0,
+            compute_cost_microusd=1_250_000,
+            complete=True,
+        )
+        chat = SimpleNamespace(
+            run_id=self.task_run.id,
+            created_at=timezone.now(),
+            cost_microusd=0,
+            compute_cost_microusd=0,
+            complete=True,
+        )
+        with (
+            patch("products.hogs.backend.budget.cache.get_or_set", side_effect=lambda _, load, **kwargs: load()),
+            patch(
+                "products.hogs.backend.budget.get_task_runs_spend",
+                side_effect=lambda *, team_id, run_ids: [row for row in (chat, spent) if row.run_id in run_ids],
+            ),
+        ):
+            enforce_scout_budget(self.topic)
+            assert self.topic.state["scout_registry"][result["skill_name"]]["budget_paused"]
+            assert not signals.scouts_for_source(self.team.id, "hogs", str(self.topic.pk))[0].enabled
+            with self.captureOnCommitCallbacks(execute=True):
+                apply_command(self.team.pk, self.user, uuid4(), self.topic.pk, {"kind": "SetBudget", "weekly_usd": 2})
+            assert signals.scouts_for_source(self.team.id, "hogs", str(self.topic.pk))[0].enabled
+            apply_command(self.team.pk, self.user, uuid4(), self.topic.pk, {"kind": "SetBudget", "weekly_usd": 1})
+            enforce_scout_budget(self.topic)
+            response = self.client.post(
+                self.url + "scout_status/", {"scout_id": result["id"], "enabled": False}, format="json"
+            )
+            assert response.status_code == 200
+            with self.captureOnCommitCallbacks(execute=True):
+                apply_command(self.team.pk, self.user, uuid4(), self.topic.pk, {"kind": "SetBudget", "weekly_usd": 2})
+            assert not signals.scouts_for_source(self.team.id, "hogs", str(self.topic.pk))[0].enabled
+            assert signals.delete_scout_for_source(team=self.team, source_product="hogs", config_id=result["id"])
+            enforce_scout_budget(self.topic)
+            assert self.topic.state["scout_registry"][result["skill_name"]]["deleted_at"]
+            budget = self.client.get(f"/api/projects/{self.team.pk}/hogs/v1/topics/{self.topic.pk}/budget/").json()
+            assert (budget["spent_usd"], budget["complete"]) == (1.25, True)
 
     def test_scout_status_only_controls_scouts_owned_by_the_bound_topic(self):
         other = Topic.objects.for_team(self.team.pk).create(

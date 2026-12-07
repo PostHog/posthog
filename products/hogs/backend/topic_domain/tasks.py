@@ -3,7 +3,7 @@ from typing import Any
 from rest_framework.exceptions import ValidationError
 
 from . import context, inbox
-from .common import ALREADY_DONE, TASK_MOVED, lookup, record
+from .common import ALREADY_DONE, TASK_MOVED, lookup, record, split_question
 from .rules import enforced_action
 
 _COLUMNS = {"Todo": "To do", "InProgress": "In progress", "NeedsYou": "Needs you", "Done": "Done"}
@@ -12,6 +12,7 @@ _RULE_BLOCKS = "A rule on this Hog blocks this action. Change the rule to allow 
 _APPROVE_FIRST = "Approve this task before you start it."
 _START_FOLLOW_UP = "start-follow-up"
 _AGENT_START_REVIEW = "A rule asks you to approve new tasks."
+FOLLOW_UP_APPROVAL = "I need your OK before I start follow-up work. Your rule says to ask first."
 _ACTION_LABELS = {
     _START_FOLLOW_UP: "starting follow-ups",
     "slack-reply": "replies in Slack",
@@ -178,6 +179,9 @@ def _move_with_log(
         task.pop("suggestions", None)
     if previous == "NeedsYou":
         task.pop("input_question", None)
+        task.pop("input_question_details", None)
+        task.pop("repository_request", None)
+        task.pop("connector_request", None)
         task["review_version"] = task.get("review_version", 0) + 1
     # The worker may start before the person's Always allow command arrives.
     if not (previous == "Todo" and column == "InProgress" and _follow_up_action(task) is not None):
@@ -261,17 +265,13 @@ def approve(state: dict[str, Any], task_id: str, draft: str | None, now: str) ->
     )
 
 
-def _rule_from_approval(task: dict[str, Any], rule_id: str, now: str) -> dict[str, Any] | None:
-    action = _reviewed_action(task)
-    if action is None:
-        return None
-    kind = action["kind"]
+def _rule_from_approval(task_id: str, kind: str, rule_id: str, now: str) -> dict[str, Any]:
     description = _ACTION_LABELS.get(kind, kind.replace("-", " ").replace("_", " "))
     return {
         "id": rule_id,
         "text": f"Always allow {description}.",
         "effect": {"Allow": kind},
-        "from_task": task["id"],
+        "from_task": task_id,
         "created_at": now,
     }
 
@@ -282,16 +282,13 @@ def _check_review(task: dict[str, Any], expected: int | None) -> None:
 
 
 def _approve_command(state: dict[str, Any], task: dict[str, Any], command: dict[str, Any], now: str) -> None:
-    start = task["review_before_start"] and _follow_up_action(task) is not None
+    start = task["review_before_start"]
+    kind = _START_FOLLOW_UP if start else (task["action"] or {}).get("kind")
     approve(state, task["id"], command.get("edited_draft"), now)
     if start or task["column"] == "Done" and task["action"] is not None:
         task["approval_rule"] = command["rule_id"]
-    if (
-        command["always"]
-        and (rule := _rule_from_approval(task, command["rule_id"], now)) is not None
-        and enforced_action(next(iter(rule["effect"].values())))
-    ):
-        context.add_rule(state, rule, now)
+    if command["always"] and kind and enforced_action(kind):
+        context.add_rule(state, _rule_from_approval(task["id"], kind, command["rule_id"], now), now)
 
 
 def _send_back(state: dict[str, Any], task: dict[str, Any], note: str, now: str) -> None:
@@ -332,11 +329,11 @@ def _start_queued(state: dict[str, Any], task: dict[str, Any], command: dict[str
 
 
 def _add_configured(state: dict[str, Any], command: dict[str, Any], now: str) -> None:
-    task = new_task(command["id"], command["title"], "Agent" if command.get("goal_id") else "User", None, now)
+    task = new_task(command["id"], command["title"], "User", None, now)
     task["queued"] = not command.get("start", True)
     if command.get("untitled", False):
         task["untitled"] = True
-    for field in ("model", "reasoning_effort", "instructions", "billing", "goal_id"):
+    for field in ("model", "reasoning_effort", "instructions", "billing"):
         if command.get(field) is not None:
             task[field] = command[field]
     if command.get("by_agent", False):
@@ -360,7 +357,9 @@ def _delete_task(state: dict[str, Any], task: dict[str, Any], now: str) -> None:
 def _cancel(state: dict[str, Any], task: dict[str, Any], now: str) -> None:
     _task_in(task, "InProgress")
     text = "Run cancelled by person."
-    task.update(action=None, result=text)
+    task.update(action=None, result=text, input_question=None)
+    task.pop("input_question_details", None)
+    task.pop("run_failed", None)
     _move_with_log(state, task, "NeedsYou", "User", text, now)
 
 
@@ -399,6 +398,10 @@ def board(state: dict[str, Any], envelope: dict[str, Any], now: str) -> None:
         return
     if stage == "start":
         task.pop("budget_blocked", None)
+        task.pop("queued_answer", None)
+        task.pop("run_failed", None)
+        task.pop("input_question", None)
+        task.pop("input_question_details", None)
         task["result"] = None
     if stage == "start" and task["column"] == "Todo":
         _start(state, task, text, now)
@@ -408,12 +411,21 @@ def board(state: dict[str, Any], envelope: dict[str, Any], now: str) -> None:
         _complete(state, task, text, now)
     elif stage == "question":
         _task_in(task, "InProgress")
-        task.update(input_question=text, result=None)
+        question, details = split_question(text, envelope.get("details", ""))
+        task.update(input_question=question, input_question_details=details, result=None)
+        _move_with_log(state, task, "NeedsYou", "Agent", question, now)
+    elif stage == "implementation_wait":
+        _task_in(task, "InProgress")
+        task.update(result=text)
         _move_with_log(state, task, "NeedsYou", "Agent", text, now)
+    elif stage == "implementation_ready" and task["column"] in ("NeedsYou", "InProgress"):
+        task.update(result=text)
+        _move_with_log(state, task, "Done", "Agent", text, now)
     else:
         if task["column"] not in ("Todo", "InProgress"):
             raise ValidationError(TASK_MOVED)
         task.update(action=None, result=text)
+        task["run_failed"] = envelope.get("failure_kind") or "failed"
         _move_with_log(state, task, "NeedsYou", "Agent", text, now)
 
 

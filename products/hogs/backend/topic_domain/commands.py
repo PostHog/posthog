@@ -173,7 +173,8 @@ provenance = fields(
     via=text,
     at=timestamp,
     thread=nullable(identifier),
-    source=nullable(fields(url=text, label=text), omit=True),
+    source=nullable(fields(url=text, label=text, message_id=nullable(identifier, omit=True)), omit=True),
+    fact_origin=nullable(variants("owner_said", "data"), omit=True),
 )
 fact = fields(
     id=identifier,
@@ -212,6 +213,7 @@ COMMANDS = {
     "DeleteTopic": fields(),
     "DeleteTask": fields(task=identifier),
     "ArchiveThread": fields(thread=identifier),
+    "MarkVisited": fields(),
     "DeleteFile": fields(path=text),
     "RestoreFact": fields(fact=identifier),
     "RestoreRule": fields(rule=identifier),
@@ -226,7 +228,6 @@ COMMANDS = {
         billing=nullable(text, omit=True),
         untitled=default(flag, False),
         by_agent=default(flag, False),
-        goal_id=nullable(identifier, omit=True),
     ),
     "Answer": fields(
         thread=identifier, expected_review=nullable(unsigned, omit=True), suggestion=suggestion, task_id=identifier
@@ -248,46 +249,64 @@ COMMANDS = {
     "AddGoal": fields(
         text=lambda value: bounded_text(value, 500),
         insight_short_id=lambda value: bounded_text(value, 12),
-        better_when=default(variants("up", "down"), "up"),
+        role=variants("primary", "secondary"),
+        better_when=variants("up", "down"),
+        period=nullable(variants("day", "week", "month"), omit=True),
     ),
     "SetGoalInsight": fields(goal=identifier, insight_short_id=lambda value: bounded_text(value, 12)),
+    "EditGoal": fields(
+        goal=identifier,
+        text=lambda value: bounded_text(value, 500),
+        insight_short_id=lambda value: bounded_text(value, 12),
+        better_when=variants("up", "down"),
+        period=nullable(variants("day", "week", "month"), omit=True),
+    ),
+    "DismissGoalRhythm": fields(goal=identifier),
     "SetGoalDirection": fields(goal=identifier, better_when=variants("up", "down")),
-    "SetGoalTrends": fields(
-        trends=many(
-            fields(
-                goal=identifier,
-                trend=fields(
-                    direction=variants("better", "worse", "flat", "unknown"),
-                    current=nullable(number),
-                    previous=nullable(number),
-                    change_pct=nullable(number),
-                    period_days=unsigned,
-                    checked_at=timestamp,
-                    reason=nullable(text, omit=True),
-                ),
-                investigated_at=nullable(timestamp, omit=True),
-            )
+    "SetGoalRole": fields(goal=identifier, role=variants("primary", "secondary")),
+    "SetGoalRhythm": fields(goal=identifier, period=variants("day", "week", "month")),
+    "AcceptGoalBaseline": fields(goal=identifier),
+    "ApproveProposal": fields(proposal=identifier),
+    "DeclineProposal": fields(proposal=identifier),
+    "StoreGoalChecks": fields(
+        measurements=many(
+            fields(goal=identifier, update=mapping, replace_trigger=flag, trigger=nullable(mapping, omit=True))
         )
     ),
-    "RemoveGoal": fields(goal=identifier),
+    "RemoveGoal": fields(goal=identifier, promote=nullable(identifier, omit=True)),
     "SetBudget": fields(weekly_usd=weekly_budget),
-    "ApproveSetup": fields(
-        thread=identifier,
-        expected_review=unsigned,
-        accepted=fields(goals=many(unsigned), sources=many(unsigned), facts=many(unsigned), scouts=many(unsigned)),
-    ),
-    "DismissSetup": fields(thread=identifier, expected_review=unsigned),
     "AddRule": fields(rule=rule),
     "RemoveRule": fields(rule=identifier),
     "AddContextSource": fields(source=watch, by_agent=default(flag, False)),
     "RemoveContextSource": fields(source=identifier),
     "ReceiveReport": fields(
-        thread=identifier, message=identifier, report_id=text, title=text, summary=text, url=text, at=timestamp
+        thread=identifier,
+        message=identifier,
+        report_id=text,
+        title=text,
+        summary=text,
+        url=text,
+        at=timestamp,
+        chat=default(flag, False),
     ),
     "MarkSeen": fields(thread=identifier),
     "AddFact": fields(fact=fact),
     "RemoveFact": fields(fact=identifier),
-    "Chat": fields(message_id=identifier, text=text, task_id=identifier, queue=default(flag, False)),
+    "Chat": fields(
+        message_id=identifier,
+        text=text,
+        task_id=identifier,
+        queue=default(flag, False),
+        need_id=nullable(identifier, omit=True),
+    ),
+    "ResolveNeed": fields(
+        need_id=identifier,
+        option=text,
+        text=nullable(text, omit=True),
+        model=nullable(text, omit=True),
+        weekly_usd=nullable(weekly_budget, omit=True),
+    ),
+    "StopWork": fields(task=nullable(identifier, omit=True)),
     "SetRoutine": fields(
         routine=fields(
             id=text,

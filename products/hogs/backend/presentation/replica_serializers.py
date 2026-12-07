@@ -8,9 +8,18 @@ from rest_framework_dataclasses.serializers import DataclassSerializer
 
 from products.hogs.backend.facade import api
 from products.hogs.backend.facade.contracts import (
-    GoalCheckResult,
+    HogChatEditKind,
+    HogFactOrigin,
     HogGoalDirection,
+    HogGoalPeriod,
+    HogGoalProductEffect,
+    HogGoalResearchMode,
+    HogGoalResearchStatus,
+    HogGoalRhythmSource,
+    HogGoalRole,
     HogGoalTrendDirection,
+    HogGoalTrendUnit,
+    HogResearchBasis,
     RoutineDetails,
     ServerSearch,
     SourceCandidate,
@@ -20,7 +29,6 @@ from products.hogs.backend.facade.contracts import (
 from products.tasks.backend.facade.run_config import REASONING_EFFORTS, RuntimeAdapter
 
 _RULE_OPTIONS = api.rule_options()
-_SETUP_LIMITS = api.setup_limits()
 _STRING: dict[str, Any] = {"type": "string"}
 _ID: dict[str, Any] = {"type": "string", "format": "uuid"}
 _TIME: dict[str, Any] = {"type": "string", "format": "date-time"}
@@ -44,40 +52,12 @@ def _variant(units: tuple[str, ...] = (), **payloads: dict[str, Any]) -> dict[st
     return {"oneOf": [unit, _object(**payloads)]}
 
 
-_GOAL_INSIGHT = _object(("short_id", "name"), short_id=_STRING, name=_STRING)
-_SETUP = _object(
-    ("goals", "sources", "facts", "scouts", "summary"),
-    goals={
-        "type": "array",
-        "items": _object(
-            ("text", "insight"),
-            text=_STRING,
-            insight=_GOAL_INSIGHT,
-            better_when={"type": "string", "enum": HogGoalDirection.values},
-        ),
-    },
-    sources={
-        "type": "array",
-        "items": _object(
-            ("connection", "kind", "key", "label"), connection=_STRING, kind=_STRING, key=_STRING, label=_STRING
-        ),
-    },
-    facts={
-        "type": "array",
-        "items": _object(
-            ("text", "source_label", "source_url"), text=_STRING, source_label=_STRING, source_url=_STRING
-        ),
-    },
-    scouts={"type": "array", "items": _object(("name", "instructions"), name=_STRING, instructions=_STRING)},
-    summary=_STRING,
-)
-
 _SUGGESTION = _variant(
     ("AnswerInChat", "Investigate", "Leave"),
     SortAgain=_object(("message",), message=_ID),
     DraftReply=_object(("draft", "task_title"), draft=_STRING, task_title=_STRING),
     MakeTask=_object(("title",), title=_STRING),
-    Setup=_SETUP,
+    GoalProposal=_ID,
     AcceptEvidence=_object(("message",), message=_ID, task=_nullable(_ID), fact=_nullable(_STRING)),
     LinkRepository=_object(("repository",), repository=_STRING, previous=_nullable(_ID)),
     ChooseFileRevision=_object(
@@ -110,7 +90,24 @@ _EFFECT = {
     "additionalProperties": False,
 }
 _OUTCOME = _variant(
-    Reply=_object(("to", "text"), to=_variant(), text=_STRING, at=_TIME, run=_ID, system=_BOOLEAN),
+    Reply=_object(
+        ("to", "text"),
+        to=_variant(),
+        text=_STRING,
+        at=_TIME,
+        run=_ID,
+        system=_BOOLEAN,
+        steps_count={
+            **_INTEGER,
+            "minimum": 0,
+            "description": "Visible tool steps in this run. Zero means no steps. Absent when the count is unavailable.",
+        },
+        work_duration_seconds={
+            **_INTEGER,
+            "minimum": 0,
+            "description": "Elapsed seconds from run creation to completion or stop, rounded to the nearest second.",
+        },
+    ),
     Task=_ID,
     Fact=_ID,
 )
@@ -222,43 +219,243 @@ class HogGoalInsightSerializer(serializers.Serializer):
     name = serializers.CharField(help_text="Name of the saved insight.")
 
 
+class HogGoalWindowSerializer(serializers.Serializer):
+    start = serializers.DateField(help_text="First project-local date in the window, inclusive.")
+    end = serializers.DateField(help_text="End of the window, exclusive.")
+
+
+class HogGoalSampleSerializer(HogGoalWindowSerializer):
+    value = serializers.FloatField(allow_null=True, help_text="Exact measured value for the window.")
+    entrants = serializers.FloatField(allow_null=True, help_text="Funnel entrants, when applicable.")
+    converted = serializers.FloatField(allow_null=True, help_text="Funnel entrants who converted, when applicable.")
+
+
+class HogGoalBaselineSerializer(HogGoalWindowSerializer):
+    center = serializers.FloatField(help_text="Median value of the calibration periods.")
+    band = serializers.FloatField(help_text="Half-width of the normal range around the median.")
+    periods = serializers.IntegerField(help_text="Number of complete calibration periods.")
+    representative = HogGoalSampleSerializer(help_text="Observed calibration period nearest the median.")
+
+
 class HogGoalTrendSerializer(serializers.Serializer):
-    direction = serializers.ChoiceField(choices=HogGoalTrendDirection.choices)
-    current = serializers.FloatField(allow_null=True)
-    previous = serializers.FloatField(allow_null=True)
-    change_pct = serializers.FloatField(allow_null=True, help_text="Relative change. For example, 0.1 means 10%.")
-    period_days = serializers.IntegerField(min_value=1)
-    checked_at = serializers.DateTimeField()
-    reason = serializers.CharField(required=False)
+    state = serializers.ChoiceField(
+        choices=HogGoalTrendDirection.choices, help_text="Latest result against the normal range."
+    )
+    value = serializers.FloatField(allow_null=True, help_text="Most recent complete-period value.")
+    unit = serializers.ChoiceField(
+        choices=HogGoalTrendUnit.choices,
+        allow_null=True,
+        required=False,
+        help_text="Funnel conversion is a fraction from zero to one.",
+    )
+    periods_needed = serializers.IntegerField(
+        min_value=0, required=False, help_text="Calibration periods needed while learning."
+    )
+    periods_have = serializers.IntegerField(
+        min_value=0, required=False, help_text="Usable calibration periods while learning."
+    )
+    window = HogGoalWindowSerializer(allow_null=True, help_text="Period measured by the latest check.")
+    checked_at = serializers.DateTimeField(help_text="When the result was measured.")
+    reason = serializers.CharField(required=False, help_text="Why there is no comparison yet.")
 
 
-class HogGoalCheckSerializer(DataclassSerializer):
-    class Meta:
-        dataclass = GoalCheckResult
+class HogGoalRhythmSerializer(serializers.Serializer):
+    period = serializers.ChoiceField(choices=HogGoalPeriod.choices, help_text="Calendar period compared by the check.")
+    source = serializers.ChoiceField(choices=HogGoalRhythmSource.choices, help_text="How the cadence was chosen.")
 
 
 class HogGoalSerializer(serializers.Serializer):
     id = serializers.UUIDField(help_text="Goal ID.")
     text = serializers.CharField(help_text="What the goal asks for, in the person's words.")
-    insight = HogGoalInsightSerializer(
-        required=False,
-        help_text="Saved insight that measures the goal. Older goals may have no insight.",
+    insight = HogGoalInsightSerializer(help_text="Saved insight that measures the goal.")
+    role = serializers.ChoiceField(choices=HogGoalRole.choices, help_text="Primary or secondary goal.")
+    better_when = serializers.ChoiceField(choices=HogGoalDirection.choices, help_text="Which direction is better.")
+    rhythm = HogGoalRhythmSerializer(help_text="Cadence for complete periods.")
+    revision = serializers.IntegerField(help_text="Revision of the goal's comparison settings.")
+    baseline = HogGoalBaselineSerializer(allow_null=True, help_text="Frozen normal range, once calibrated.")
+    baseline_requested = serializers.BooleanField(help_text="Whether the person asked to refresh the normal range.")
+    trend = HogGoalTrendSerializer(allow_null=True, help_text="Latest complete-period comparison.")
+    flat_periods = serializers.IntegerField(help_text="Consecutive complete periods within the normal range.")
+    episode = serializers.UUIDField(allow_null=True, help_text="Identity of the current sustained trend.")
+    suggested_rhythm = serializers.ChoiceField(
+        choices=HogGoalPeriod.choices, allow_null=True, help_text="A comparison period the person may choose."
     )
-    better_when = serializers.ChoiceField(choices=HogGoalDirection.choices)
-    trend = HogGoalTrendSerializer(allow_null=True)
+
+
+class HogGoalComparisonSerializer(serializers.Serializer):
+    before = HogGoalSampleSerializer(help_text="Measured period representing the normal range.")
+    after = HogGoalSampleSerializer(help_text="Completed window that triggered research.")
+
+
+class HogGoalSegmentSerializer(serializers.Serializer):
+    id = serializers.CharField(help_text="Stable key for the segment.")
+    property = serializers.CharField(help_text="Property used to split the insight.")
+    value = serializers.JSONField(help_text="Exact scalar value of the property.")
+    before = serializers.FloatField(allow_null=True, help_text="Segment value in the reference window.")
+    after = serializers.FloatField(allow_null=True, help_text="Segment value in the research window.")
+    before_entrants = serializers.FloatField(
+        allow_null=True, help_text="Segment funnel entrants in the reference window."
+    )
+    after_entrants = serializers.FloatField(
+        allow_null=True, help_text="Segment funnel entrants in the research window."
+    )
+    before_converted = serializers.FloatField(
+        allow_null=True, help_text="Segment funnel conversions in the reference window."
+    )
+    after_converted = serializers.FloatField(
+        allow_null=True, help_text="Segment funnel conversions in the research window."
+    )
+    unit = serializers.CharField(help_text="Whether values are ratios, counts or values as measured by the insight.")
+    contribution = serializers.FloatField(
+        allow_null=True, help_text="Fraction of the total change, for additive measures."
+    )
+    gap = serializers.FloatField(allow_null=True, help_text="Segment's change minus the change in its complement.")
+
+    rest_after = serializers.FloatField(allow_null=True, help_text="Latest value outside this segment.")
+    level_gap = serializers.FloatField(
+        allow_null=True, help_text="Complement value minus segment value in the latest period."
+    )
+    level_gain = serializers.FloatField(
+        allow_null=True,
+        help_text="Additional conversions if the segment reached the complement rate, when the counts form a partition.",
+    )
+
+
+class HogPendingGoalResearchSerializer(serializers.Serializer):
+    id = serializers.UUIDField(help_text="Stable trigger ID.")
+    goal_id = serializers.UUIDField(help_text="Goal being researched.")
+    goal_revision = serializers.IntegerField(help_text="Goal revision used for the comparison.")
+    episode = serializers.UUIDField(help_text="Trend episode that triggered research.")
+    mode = serializers.ChoiceField(choices=HogGoalResearchMode.choices, help_text="Reason research is due.")
+    status = serializers.ChoiceField(choices=HogGoalResearchStatus.choices, help_text="Research status.")
+    attempts = serializers.IntegerField(min_value=0, required=False, help_text="Number of research attempts.")
+    root_trigger_id = serializers.UUIDField(required=False, help_text="Original trigger for a follow-up round.")
+    round = serializers.IntegerField(min_value=1, max_value=2, required=False, help_text="Follow-up round.")
+    retry_at = serializers.DateTimeField(required=False, help_text="Earliest a later daily check can retry.")
+    reason = serializers.CharField(required=False, allow_null=True, help_text="Why research is waiting or closed.")
+    proposal_id = serializers.UUIDField(required=False, help_text="Completed proposal that is being measured.")
+    comparison = HogGoalComparisonSerializer(help_text="Frozen measurement windows.")
+    segments = HogGoalSegmentSerializer(many=True, help_text="Frozen exact measurements by segment.")
+
+
+class HogGoalEvidenceSerializer(serializers.Serializer):
+    what = serializers.CharField(help_text="Measurement shown in the evidence row.")
+    period = serializers.CharField(help_text="Windows compared.")
+    before = serializers.FloatField(help_text="Value before.")
+    after = serializers.FloatField(help_text="Value after.")
+    gap = serializers.FloatField(allow_null=True, help_text="Measured gap from the frozen row.")
+    unit = serializers.CharField(help_text="Unit of the frozen row: ratio, count, or value.")
+    segment_row_id = serializers.CharField(help_text="Frozen segment row.")
+    query = serializers.CharField(help_text="Saved insight short ID.")
+
+
+class HogGoalIdeaSerializer(serializers.Serializer):
+    kind = serializers.CharField(help_text="How Hogs routes the idea: ask_person, look_deeper, or change_product.")
+    step = serializers.CharField(help_text="Suggested action.")
+    segment_key = serializers.CharField(help_text="Frozen segment key.")
+    gap = serializers.FloatField(help_text="Observed size of the gap on the frozen row.")
+    gap_unit = serializers.CharField(help_text="Unit of the observed gap: ratio, count, or value.")
+    gap_label = serializers.CharField(help_text="Person-facing explanation of what the proposed change would do.")
+    effect = serializers.ChoiceField(
+        choices=HogGoalProductEffect.choices,
+        required=False,
+        help_text="What a proposed product change is intended to do.",
+    )
+    secondary_effects = serializers.DictField(
+        child=serializers.ChoiceField(choices=["none", "may improve", "may worsen"]),
+        help_text="Possible effect by secondary goal ID.",
+    )
+
+
+class HogResearchTaskResultSerializer(serializers.Serializer):
+    conclusion = serializers.CharField(help_text="Short conclusion from the follow-up check.")
+    details = serializers.CharField(allow_blank=True, help_text="The task's own unverified work, in Markdown.")
+    answered = serializers.ChoiceField(choices=["yes", "partly", "no"], help_text="How much the check answered.")
+    basis = serializers.ChoiceField(
+        choices=HogResearchBasis.choices, required=False, help_text="Evidence for the conclusion."
+    )
+
+
+class HogGoalFindingSerializer(serializers.Serializer):
+    trigger_id = serializers.UUIDField(help_text="Research trigger.")
+    goal_id = serializers.UUIDField(help_text="Goal researched.")
+    scout_run_id = serializers.UUIDField(help_text="Signals Scout run.")
+    finding = serializers.CharField(help_text="What the Scout found.")
+    cause = serializers.CharField(help_text="The Scout's qualitative explanation.")
+    evidence = HogGoalEvidenceSerializer(many=True, help_text="Evidence supporting the finding.")
+    not_proven = serializers.CharField(help_text="What the evidence does not establish.")
+    details = serializers.CharField(
+        required=False, max_length=600, help_text="The Scout's optional supporting reasoning, in Markdown."
+    )
+    idea = HogGoalIdeaSerializer(allow_null=True, help_text="Optional suggested action.")
+    report_id = serializers.UUIDField(allow_null=True, help_text="Linked Inbox report, when verified.")
+    question_status = serializers.ChoiceField(choices=["open", "answered", "dismissed"], required=False)
+    answer_fact_id = serializers.UUIDField(required=False)
+    research_task_id = serializers.UUIDField(required=False)
+    check_status = serializers.ChoiceField(choices=["held", "started", "dismissed"], required=False)
+    check_reason = serializers.CharField(required=False)
+    continuation_id = serializers.UUIDField(required=False, help_text="Research queued in response to this finding.")
+    route_reason = serializers.CharField(required=False)
+    research_result = HogResearchTaskResultSerializer(required=False, help_text="Result from a follow-up check.")
+
+
+class HogBuildTaskResultSerializer(serializers.Serializer):
+    outcome = serializers.ChoiceField(
+        choices=["change_ready", "no_change", "blocked", "incomplete"],
+        help_text="What the implementation run produced.",
+    )
+    reason = serializers.CharField(required=False, help_text="Why the change is blocked, incomplete, or unnecessary.")
+    details = serializers.CharField(required=False, help_text="The task's supporting work, in Markdown.")
+    pr_url = serializers.URLField(
+        required=False, help_text="Verified GitHub pull request for a change ready for review."
+    )
+    pull_request_state = serializers.ChoiceField(
+        choices=["open", "merged", "closed"],
+        required=False,
+        help_text="Pull request merge state, separate from deployment.",
+    )
+
+
+class HogGoalProposalSerializer(HogGoalIdeaSerializer):
+    id = serializers.UUIDField(help_text="Proposal ID.")
+    trigger_id = serializers.UUIDField(help_text="Research trigger.")
+    goal_id = serializers.UUIDField(allow_null=True, help_text="Goal that prompted the proposal, if any.")
+    goal_revision = serializers.IntegerField(allow_null=True, help_text="Goal revision used by a goal proposal.")
+    comparison = HogGoalComparisonSerializer(allow_null=True, help_text="Comparison for a goal proposal.")
+    gap = serializers.FloatField(allow_null=True, help_text="Observed gap for a goal proposal.")
+    where = serializers.CharField(allow_null=True, help_text="Linked repository scope, once selected.")
+    status = serializers.ChoiceField(
+        choices=["open", "declined", "approved", "ready", "completed", "closed"],
+        help_text="Review, implementation and live status.",
+    )
+    task_id = serializers.UUIDField(allow_null=True, help_text="Board task that implements the proposal.")
+    outcome_fact_id = serializers.UUIDField(allow_null=True, help_text="Fact saved on live confirmation.")
+    completed_at = serializers.DateTimeField(required=False, help_text="Successful completion time.")
+    live_at = serializers.DateTimeField(required=False, help_text="When the person confirmed the change was live.")
+    build_result = HogBuildTaskResultSerializer(required=False, help_text="Latest implementation run result.")
+    result_thread = serializers.UUIDField(required=False, help_text="Main chat event for the implementation result.")
+    measure_trigger = serializers.UUIDField(required=False, help_text="Trigger that measures the result.")
+
+
+class HogGoalScoutRunSerializer(serializers.Serializer):
+    state = serializers.CharField(help_text="Submission, execution or accounting state.")
+    submitted_at = serializers.DateTimeField(help_text="When the Hog requested a run.")
+    task_run_id = serializers.UUIDField(allow_null=True, help_text="Tasks run identified by reconciliation.")
 
 
 class HogFactSourceSerializer(serializers.Serializer):
     url = serializers.CharField(allow_blank=True, help_text="Link to the evidence, or empty for a named source.")
     label = serializers.CharField(help_text="Display name for the evidence link.")
+    message_id = serializers.UUIDField(required=False, help_text="Owner message that supplied the fact.")
 
 
 class HogFactProvenanceSerializer(serializers.Serializer):
     author = serializers.CharField(help_text="Who stated the fact, such as 'You' or 'Topic agent'.")
-    via = serializers.CharField(
-        help_text="Channel the fact came from, such as 'user', 'topic chat' or a connection name."
-    )
+    via = serializers.CharField(help_text="Channel the fact came from, such as 'user', 'chat' or a connection name.")
     at = serializers.DateTimeField(help_text="When the fact was stated.")
+    fact_origin = serializers.ChoiceField(
+        choices=HogFactOrigin.choices, required=False, help_text="Where the fact came from."
+    )
     thread = serializers.UUIDField(allow_null=True, required=False, help_text="Conversation thread the fact came from.")
     source = HogFactSourceSerializer(required=False, help_text="Evidence link, when the agent attached one.")
 
@@ -312,6 +509,7 @@ class HogBudgetSerializer(serializers.Serializer):
     spent_usd = serializers.FloatField(help_text="Measured spend this week in US dollars.")
     limit_usd = serializers.FloatField(allow_null=True, help_text="Weekly limit in US dollars, or null for no limit.")
     complete = serializers.BooleanField(help_text="Whether all runs in this week are measured.")
+    scout_cost_known = serializers.BooleanField(help_text="Whether all Scout costs for this Hog are known.")
     week_start = serializers.DateTimeField(help_text="Start of this week, Monday at 00:00 UTC.")
     resets_at = serializers.DateTimeField(help_text="Start of next week, Monday at 00:00 UTC.")
 
@@ -371,16 +569,48 @@ class HogReportSourcesSerializer(serializers.Serializer):
     )
 
 
-class HogSetupCountsSerializer(serializers.Serializer):
-    goals = serializers.IntegerField(min_value=0, help_text="Number of goals.")
-    sources = serializers.IntegerField(min_value=0, help_text="Number of linked sources.")
-    facts = serializers.IntegerField(min_value=0, help_text="Number of facts.")
-    scouts = serializers.IntegerField(min_value=0, help_text="Number of scouts.")
+class HogNeedOptionSerializer(serializers.Serializer):
+    id = serializers.CharField(help_text="Option ID. Send this exact value to answer the card.")
+    label = serializers.CharField(help_text="Label shown on the card.")
+    emphasis = serializers.ChoiceField(
+        choices=["primary", "default", "quiet"], help_text="Button emphasis on the card."
+    )
+    hint = serializers.CharField(required=False, help_text="More detail about what this option does.")
+    input = serializers.ChoiceField(
+        choices=["text", "note", "draft", "repository", "model", "amount"],
+        allow_null=True,
+        help_text="Value the person enters or selects, if any.",
+    )
+    person_only = serializers.BooleanField(help_text="Whether the person must use the card directly.")
+    href = serializers.CharField(required=False, help_text="Native connection authorization link, if needed.")
+    default_text = serializers.CharField(required=False, help_text="Initial text for a draft input.")
 
 
-class HogSetupAppliedSerializer(serializers.Serializer):
-    applied = HogSetupCountsSerializer(help_text="Selected items that this approval added to the Hog.")
-    already_present = HogSetupCountsSerializer(help_text="Selected items that the Hog already had at approval.")
+class HogNeedResolutionSerializer(serializers.Serializer):
+    option = serializers.CharField(help_text="ID of the chosen option.")
+    message = serializers.CharField(help_text="What happened after the choice.")
+    answer_message_id = serializers.UUIDField(required=False, help_text="Person message that answered this card.")
+    answer_text = serializers.CharField(required=False, help_text="Typed answer when no chat message was created.")
+    task_id = serializers.UUIDField(required=False, help_text="Related board task after the choice.")
+    task_column = serializers.ChoiceField(
+        choices=HogTaskColumn.choices, required=False, help_text="Column of the related task when the answer was saved."
+    )
+
+
+class HogNeedSerializer(serializers.Serializer):
+    id = serializers.UUIDField(help_text="Card ID shared by the main timeline and Needs you.")
+    kind = serializers.CharField(
+        help_text="Kind of question or decision, such as goal_offer for a suggested daily check."
+    )
+    question = serializers.CharField(
+        help_text="Question shown in chat. Task and goal research questions are capped at 200 characters."
+    )
+    details = serializers.CharField(required=False, help_text="Optional Markdown with what the task or Scout checked.")
+    status = serializers.ChoiceField(choices=["open", "resolved", "closed"], help_text="Current status of the card.")
+    source = serializers.UUIDField(help_text="ID of the work that produced the card.")
+    opened_at = serializers.DateTimeField(help_text="When the card appeared.")
+    options = HogNeedOptionSerializer(many=True, help_text="Choices and inputs accepted for this request.")
+    resolution = HogNeedResolutionSerializer(required=False, help_text="The recorded choice and what happened.")
 
 
 class HogThreadSerializer(serializers.Serializer):
@@ -391,13 +621,13 @@ class HogThreadSerializer(serializers.Serializer):
     subject = serializers.CharField(allow_blank=True, help_text="First line of the thread.")
     summary = serializers.CharField(allow_blank=True, help_text="Current summary of the thread.")
     state = HogThreadStateField(help_text="Thread state: 'Sorting', 'Handled', NeedsYou with a question, or Skipped.")
+    need = HogNeedSerializer(required=False, help_text="The request for a person shown in the main timeline.")
     review_version = serializers.IntegerField(help_text="Version of the open question. Commands send it back.")
     parent_task = serializers.UUIDField(required=False, allow_null=True, help_text="Task that started the thread.")
     pending_questions = HogPendingQuestionSerializer(
         many=True, required=False, help_text="Questions that wait behind the open one."
     )
     report_sources = HogReportSourcesSerializer(required=False, help_text="Report details, for an agent report.")
-    setup_applied = HogSetupAppliedSerializer(required=False, help_text="What happened when the person approved setup.")
     messages = HogMessageSerializer(many=True, help_text="Messages in the thread, oldest first.")
     outcomes = serializers.ListField(child=HogOutcomeField(), help_text="Replies, tasks and facts that came from it.")
     unseen = serializers.BooleanField(help_text="Whether the thread changed since the person opened it.")
@@ -415,8 +645,20 @@ class HogTaskLogEntrySerializer(serializers.Serializer):
     text = serializers.CharField(help_text="What happened.")
 
 
+@extend_schema_field(
+    {
+        "oneOf": [
+            _object(("recommendation",), recommendation=_STRING),
+            _object(("question",), question=_STRING),
+        ]
+    }
+)
+class HogInvestigationNextField(serializers.DictField):
+    pass
+
+
 class HogTaskSerializer(serializers.Serializer):
-    goal_id = serializers.UUIDField(required=False, help_text="Goal that prompted this investigation.")
+    proposal_id = serializers.UUIDField(required=False, help_text="Goal proposal approved to start this task.")
     id = serializers.UUIDField(help_text="Task ID.")
     title = serializers.CharField(allow_blank=True, help_text="Task title.")
     column = serializers.ChoiceField(choices=HogTaskColumn.choices, help_text="Board column of the task.")
@@ -477,6 +719,12 @@ class HogScoutSerializer(serializers.Serializer):
 
 class HogTopicStateSerializer(serializers.Serializer):
     topic = HogTopicSerializer(help_text="Name, mission and knowledge of the Hog.")
+    goal_findings = serializers.DictField(child=HogGoalFindingSerializer(), help_text="Findings by trigger ID.")
+    goal_proposals = serializers.DictField(child=HogGoalProposalSerializer(), help_text="Proposals by ID.")
+    goal_scout_runs = serializers.DictField(
+        child=HogGoalScoutRunSerializer(), help_text="Goal Scout runs by trigger ID."
+    )
+    pending_goal_research = HogPendingGoalResearchSerializer(many=True, help_text="Goal research due to start.")
     archived = serializers.BooleanField(help_text="Whether the Hog is archived.")
     deleted = serializers.BooleanField(help_text="Whether the Hog is deleted.")
     archived_threads = serializers.ListField(child=serializers.UUIDField(), help_text="IDs of archived threads.")
@@ -497,12 +745,21 @@ class HogTopicStateSerializer(serializers.Serializer):
 class HogLiveSerializer(serializers.Serializer):
     threads = serializers.ListField(child=serializers.UUIDField(), help_text="Chat threads with a running reply.")
     tasks = serializers.ListField(child=serializers.UUIDField(), help_text="Tasks with a running run.")
+    scouts = serializers.ListField(child=serializers.UUIDField(), required=False, help_text="Running Scout IDs.")
+
+
+class HogChatItemKeySerializer(serializers.Serializer):
+    thread_id = serializers.UUIDField(allow_null=True, help_text="Chat thread ID. Null for a standalone routine row.")
+    item_id = serializers.CharField(help_text="Message, reply, status or routine key as displayed in chat.")
 
 
 class HogSnapshotSerializer(serializers.Serializer):
     revision = serializers.IntegerField(help_text="Revision of the Hog. A higher revision is newer.")
     state = HogTopicStateSerializer(help_text="Full state of the Hog.")
-    live = HogLiveSerializer(help_text="Replies and tasks that run now.")
+    live = HogLiveSerializer(help_text="Replies, tasks and Scouts running now.")
+    first_unseen = HogChatItemKeySerializer(
+        allow_null=True, help_text="First chat item from someone other than you since your last visit."
+    )
 
 
 class HogChangesQuerySerializer(serializers.Serializer):
@@ -522,6 +779,11 @@ class HogChangesSerializer(serializers.Serializer):
     topics = HogSnapshotSerializer(many=True, help_text="Hogs that changed after the cursor, at their latest revision.")
     cursor = serializers.IntegerField(help_text="Cursor for the next request.")
     more = serializers.BooleanField(help_text="Whether more changes wait. Request again with the new cursor.")
+    live_scouts = serializers.DictField(
+        child=serializers.ListField(child=serializers.UUIDField()),
+        required=False,
+        help_text="Current Scout run IDs by Hog ID, independent of the change cursor.",
+    )
 
 
 def _command(kind: str, description: str, **fields: serializers.Field) -> type[serializers.Serializer]:
@@ -560,29 +822,6 @@ class HogSourceLinkSerializer(serializers.Serializer):
     label = _text("Display name of the source.")
 
 
-class HogSetupSelectionsSerializer(serializers.Serializer):
-    goals = serializers.ListField(
-        child=serializers.IntegerField(min_value=0),
-        max_length=_SETUP_LIMITS.goals,
-        help_text="Selected goal indices.",
-    )
-    sources = serializers.ListField(
-        child=serializers.IntegerField(min_value=0),
-        max_length=_SETUP_LIMITS.sources,
-        help_text="Selected source indices.",
-    )
-    facts = serializers.ListField(
-        child=serializers.IntegerField(min_value=0),
-        max_length=_SETUP_LIMITS.facts,
-        help_text="Selected fact indices.",
-    )
-    scouts = serializers.ListField(
-        child=serializers.IntegerField(min_value=0),
-        max_length=_SETUP_LIMITS.scouts,
-        help_text="Selected scout indices.",
-    )
-
-
 class HogRoutineBindingSerializer(serializers.Serializer):
     id = _text("Routine ID.")
     name = _text("Display name of the routine.")
@@ -595,9 +834,9 @@ class HogRoutineBindingSerializer(serializers.Serializer):
 _COMMAND_SERIALIZERS: dict[str, type[serializers.Serializer]] = {
     "CreateTopic": _command(
         "CreateTopic",
-        "Create the Hog and post its mission as the first chat message.",
+        "Create the Hog and send an optional first chat message.",
         name=_text("Hog name."),
-        mission=_text("What the Hog works toward.", allow_blank=True),
+        mission=_text("First chat message. An ongoing mission can be saved from chat.", allow_blank=True),
         weekly_usd=serializers.FloatField(
             required=False, allow_null=True, min_value=1, help_text="Weekly limit of at least $1. Null means no limit."
         ),
@@ -606,7 +845,7 @@ _COMMAND_SERIALIZERS: dict[str, type[serializers.Serializer]] = {
         "CreateTopicWithoutSort",
         "Create the Hog without starting a conversation.",
         name=_text("Hog name."),
-        mission=_text("What the Hog works toward.", allow_blank=True),
+        mission=_text("The draft first message. Send it separately with a Chat command.", allow_blank=True),
         weekly_usd=serializers.FloatField(
             required=False, allow_null=True, min_value=1, help_text="Weekly limit of at least $1. Null means no limit."
         ),
@@ -620,6 +859,7 @@ _COMMAND_SERIALIZERS: dict[str, type[serializers.Serializer]] = {
     "DeleteTopic": _command("DeleteTopic", "Delete the Hog and stop its work."),
     "DeleteTask": _command("DeleteTask", "Delete a task.", task=_id("Task to delete.")),
     "ArchiveThread": _command("ArchiveThread", "Archive an inbox item.", thread=_id("Thread to archive.")),
+    "MarkVisited": _command("MarkVisited", "Record the current server time as your visit to this Hog."),
     "DeleteFile": _command("DeleteFile", "Delete a file.", path=_text("Path of the file.")),
     "RestoreFact": _command("RestoreFact", "Restore a removed fact.", fact=_id("Fact to restore.")),
     "RestoreRule": _command("RestoreRule", "Restore a removed rule.", rule=_id("Rule to restore.")),
@@ -695,7 +935,11 @@ _COMMAND_SERIALIZERS: dict[str, type[serializers.Serializer]] = {
     "SetMission": _command(
         "SetMission",
         "Change the mission.",
-        mission=_text("New mission.", allow_blank=True),
+        mission=_text(
+            "New mission in the person's own words. Keep their pronouns, such as tell me. "
+            "Use you if addressing them. Never refer to them as the owner.",
+            allow_blank=True,
+        ),
         expected=_text(
             "Mission the person edited. A different current mission rejects the change.",
             required=False,
@@ -706,9 +950,13 @@ _COMMAND_SERIALIZERS: dict[str, type[serializers.Serializer]] = {
     "AddGoal": _command(
         "AddGoal",
         "Add a goal measured by a saved insight.",
-        text=_text("What the goal asks for.", max_length=500),
-        better_when=serializers.ChoiceField(choices=HogGoalDirection.choices, required=False, default="up"),
+        text=_text("One clause describing the goal, without numbers.", max_length=90),
+        role=serializers.ChoiceField(choices=HogGoalRole.choices, help_text="Primary or secondary goal."),
+        better_when=serializers.ChoiceField(choices=HogGoalDirection.choices, help_text="Which direction is better."),
         insight_short_id=_text("Short ID of a saved insight in the project.", max_length=12),
+        period=serializers.ChoiceField(
+            choices=HogGoalPeriod.choices, allow_null=True, required=False, help_text="Period requested by the person."
+        ),
     ),
     "SetGoalInsight": _command(
         "SetGoalInsight",
@@ -716,25 +964,50 @@ _COMMAND_SERIALIZERS: dict[str, type[serializers.Serializer]] = {
         goal=_id("Goal ID."),
         insight_short_id=_text("Short ID of a saved insight in the project.", max_length=12),
     ),
+    "EditGoal": _command(
+        "EditGoal",
+        "Save a goal’s text, insight, direction, and optional new rhythm together.",
+        goal=_id("Goal ID."),
+        text=_text("One clause describing the goal, without numbers.", max_length=90),
+        insight_short_id=_text("Short ID of a saved insight in the project.", max_length=12),
+        better_when=serializers.ChoiceField(choices=HogGoalDirection.choices),
+        period=serializers.ChoiceField(
+            choices=HogGoalPeriod.choices, allow_null=True, required=False, help_text="New period chosen by the person."
+        ),
+    ),
+    "DismissGoalRhythm": _command("DismissGoalRhythm", "Dismiss the current rhythm suggestion.", goal=_id("Goal ID.")),
     "SetGoalDirection": _command(
         "SetGoalDirection",
         "Choose what counts as an improvement for a goal.",
         goal=_id("Goal ID."),
         better_when=serializers.ChoiceField(choices=HogGoalDirection.choices),
     ),
-    "RemoveGoal": _command("RemoveGoal", "Remove a goal.", goal=_id("Goal ID.")),
-    "ApproveSetup": _command(
-        "ApproveSetup",
-        "Apply the selected items from the current proposal.",
-        thread=_id("Thread with the proposed setup."),
-        expected_review=serializers.IntegerField(min_value=0, help_text="Review version from the thread."),
-        accepted=HogSetupSelectionsSerializer(help_text="Selected zero-based indices for each group."),
+    "SetGoalRole": _command(
+        "SetGoalRole",
+        "Promote a goal and demote the previous primary.",
+        goal=_id("Goal ID."),
+        role=serializers.ChoiceField(choices=HogGoalRole.choices, help_text="The role for this goal."),
     ),
-    "DismissSetup": _command(
-        "DismissSetup",
-        "Close the proposed setup without applying it.",
-        thread=_id("Thread with the proposed setup."),
-        expected_review=serializers.IntegerField(min_value=0, help_text="Review version from the thread."),
+    "SetGoalRhythm": _command(
+        "SetGoalRhythm",
+        "Set the goal's comparison period.",
+        goal=_id("Goal ID."),
+        period=serializers.ChoiceField(choices=HogGoalPeriod.choices, help_text="Period chosen by the person."),
+    ),
+    "ApproveProposal": _command(
+        "ApproveProposal", "Approve a proposal and start its task.", proposal=_id("Proposal ID.")
+    ),
+    "DeclineProposal": _command("DeclineProposal", "Decline a proposal.", proposal=_id("Proposal ID.")),
+    "AcceptGoalBaseline": _command(
+        "AcceptGoalBaseline",
+        "Use recent complete periods to learn a new normal range.",
+        goal=_id("Goal ID."),
+    ),
+    "RemoveGoal": _command(
+        "RemoveGoal",
+        "Remove a goal and promote a replacement if needed.",
+        goal=_id("Goal ID."),
+        promote=serializers.UUIDField(required=False, allow_null=True, help_text="Secondary goal to promote."),
     ),
     "SetBudget": _command(
         "SetBudget",
@@ -775,6 +1048,26 @@ _COMMAND_SERIALIZERS: dict[str, type[serializers.Serializer]] = {
         text=_text("Message text, from 1 to 32000 characters."),
         task_id=_id("ID for the chat answer task. Generate a new one."),
         queue=_flag("Queue the message behind the running reply.", default=False),
+        need_id=serializers.UUIDField(required=False, help_text="Reply to this card directly without a model turn."),
+    ),
+    "ResolveNeed": _command(
+        "ResolveNeed",
+        "Answer an item in the main chat timeline.",
+        need_id=_id("Card ID."),
+        option=_text("ID of the selected option."),
+        text=serializers.CharField(
+            required=False,
+            allow_blank=True,
+            max_length=32000,
+            help_text="Answer, note, edited draft, or repository name.",
+        ),
+        model=serializers.CharField(required=False, help_text="Available model selected for a retry."),
+        weekly_usd=serializers.FloatField(required=False, help_text="New weekly budget, where the choice asks for it."),
+    ),
+    "StopWork": _command(
+        "StopWork",
+        "Stop the current work or stop a specific board task.",
+        task=serializers.UUIDField(required=False, help_text="Task to stop, or omit to stop active work in the Hog."),
     ),
     "SetRoutine": _command(
         "SetRoutine", "Link or update a routine.", routine=HogRoutineBindingSerializer(help_text="The routine.")
@@ -791,6 +1084,36 @@ HogCommand = PolymorphicProxySerializer(
 @extend_schema_field(HogCommand)
 class HogCommandField(serializers.DictField):
     pass
+
+
+@extend_schema_field(
+    PolymorphicProxySerializer(
+        component_name="HogChatEditCommand",
+        serializers={kind: _COMMAND_SERIALIZERS[kind] for kind in HogChatEditKind.values},
+        resource_type_field_name="kind",
+    )
+)
+class HogChatEditField(serializers.DictField):
+    pass
+
+
+class HogChatEditSerializer(serializers.Serializer):
+    request_id = serializers.UUIDField(help_text="ID for this change. Reuse it when retrying.")
+    command = HogChatEditField(help_text="The change requested by the person.")
+
+
+class HogProposalResponseSerializer(serializers.Serializer):
+    proposal_id = serializers.UUIDField(help_text="ID of the open proposal the person answered.")
+    approve = serializers.BooleanField(help_text="True to approve. False to decline.")
+
+
+class HogNeedResponseSerializer(serializers.Serializer):
+    need_id = serializers.UUIDField(help_text="Card ID the person is answering.")
+    option = serializers.CharField(max_length=32, help_text="An option offered by the card.")
+
+
+class HogStopWorkSerializer(serializers.Serializer):
+    task = serializers.UUIDField(required=False, help_text="A task in this Hog, or omit to stop its active work.")
 
 
 class HogCommandEnvelopeSerializer(serializers.Serializer):

@@ -9,16 +9,22 @@ import { apiMutator } from '../../../../frontend/src/lib/api-orval-mutator'
  * OpenAPI spec version: 1.0.0
  */
 import type {
-    GoalCheckResultApi,
     HogArtifactApi,
     HogBudgetApi,
     HogChangesApi,
+    HogChatEditApi,
     HogChatModelChoiceApi,
     HogChatModelsApi,
+    HogCommandReceiptApi,
     HogCommandsRequestApi,
     HogCommandsResponseApi,
+    HogNeedResponseApi,
+    HogProposalResponseApi,
+    HogReportNextStepApi,
+    HogReportStepReceiptApi,
     HogSnapshotApi,
     HogStopApi,
+    HogStopWorkApi,
     HogTaskConversationApi,
     HogTaskMessageApi,
     HogsContextAddApi,
@@ -34,10 +40,8 @@ import type {
     HogsScoutStatusApi,
     HogsSourceAddApi,
     HogsSourceApi,
-    HogsTaskAnswerApi,
     HogsTaskStartApi,
     HogsTaskStartOutcomeApi,
-    HogsTaskStartResultApi,
     HogsTaskWaitApi,
     HogsTaskWaitResultApi,
     HogsTopicApi,
@@ -164,6 +168,24 @@ export const hogsTopicsAddContext = async (
     })
 }
 
+export const getHogsTopicsEditInChatUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/hogs/topics/${id}/context/edit/`
+}
+
+export const hogsTopicsEditInChat = async (
+    projectId: string,
+    id: string,
+    hogChatEditApi: HogChatEditApi,
+    options?: RequestInit
+): Promise<HogCommandReceiptApi> => {
+    return apiMutator<HogCommandReceiptApi>(getHogsTopicsEditInChatUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(hogChatEditApi),
+    })
+}
+
 export const getHogsTopicsConversationCreateUrl = (projectId: string, id: string) => {
     return `/api/projects/${projectId}/hogs/topics/${id}/conversation/`
 }
@@ -228,6 +250,60 @@ export const hogsTopicsWriteFile = async (
     })
 }
 
+export const getHogsTopicsRespondToNeedUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/hogs/topics/${id}/needs/respond/`
+}
+
+export const hogsTopicsRespondToNeed = async (
+    projectId: string,
+    id: string,
+    hogNeedResponseApi: HogNeedResponseApi,
+    options?: RequestInit
+): Promise<HogCommandReceiptApi> => {
+    return apiMutator<HogCommandReceiptApi>(getHogsTopicsRespondToNeedUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(hogNeedResponseApi),
+    })
+}
+
+export const getHogsTopicsRespondToProposalUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/hogs/topics/${id}/proposals/respond/`
+}
+
+export const hogsTopicsRespondToProposal = async (
+    projectId: string,
+    id: string,
+    hogProposalResponseApi: HogProposalResponseApi,
+    options?: RequestInit
+): Promise<HogCommandReceiptApi> => {
+    return apiMutator<HogCommandReceiptApi>(getHogsTopicsRespondToProposalUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(hogProposalResponseApi),
+    })
+}
+
+export const getHogsTopicsReportNextStepUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/hogs/topics/${id}/reports/next-step/`
+}
+
+export const hogsTopicsReportNextStep = async (
+    projectId: string,
+    id: string,
+    hogReportNextStepApi: HogReportNextStepApi,
+    options?: RequestInit
+): Promise<HogReportStepReceiptApi> => {
+    return apiMutator<HogReportStepReceiptApi>(getHogsTopicsReportNextStepUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(hogReportNextStepApi),
+    })
+}
+
 export const getHogsTopicsBindRoutineUrl = (projectId: string, id: string) => {
     return `/api/projects/${projectId}/hogs/topics/${id}/routines/`
 }
@@ -282,6 +358,24 @@ export const hogsTopicsCreateScout = async (
     })
 }
 
+export const getHogsTopicsSetScoutEnabledFromChatUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/hogs/topics/${id}/scouts/status/`
+}
+
+export const hogsTopicsSetScoutEnabledFromChat = async (
+    projectId: string,
+    id: string,
+    hogsScoutStatusApi: HogsScoutStatusApi,
+    options?: RequestInit
+): Promise<HogsScoutApi> => {
+    return apiMutator<HogsScoutApi>(getHogsTopicsSetScoutEnabledFromChatUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(hogsScoutStatusApi),
+    })
+}
+
 export const getHogsTopicsAddSourceUrl = (projectId: string, id: string) => {
     return `/api/projects/${projectId}/hogs/topics/${id}/sources/`
 }
@@ -297,24 +391,6 @@ export const hogsTopicsAddSource = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(hogsSourceAddApi),
-    })
-}
-
-export const getHogsTopicsAnswerTaskUrl = (projectId: string, id: string) => {
-    return `/api/projects/${projectId}/hogs/topics/${id}/tasks/answer/`
-}
-
-export const hogsTopicsAnswerTask = async (
-    projectId: string,
-    id: string,
-    hogsTaskAnswerApi: HogsTaskAnswerApi,
-    options?: RequestInit
-): Promise<HogsTaskStartResultApi> => {
-    return apiMutator<HogsTaskStartResultApi>(getHogsTopicsAnswerTaskUrl(projectId, id), {
-        ...options,
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...options?.headers },
-        body: JSON.stringify(hogsTaskAnswerApi),
     })
 }
 
@@ -351,6 +427,24 @@ export const hogsTopicsWaitTasks = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(hogsTaskWaitApi),
+    })
+}
+
+export const getHogsTopicsStopWorkUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/hogs/topics/${id}/work/stop/`
+}
+
+export const hogsTopicsStopWork = async (
+    projectId: string,
+    id: string,
+    hogStopWorkApi?: HogStopWorkApi,
+    options?: RequestInit
+): Promise<HogCommandReceiptApi> => {
+    return apiMutator<HogCommandReceiptApi>(getHogsTopicsStopWorkUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(hogStopWorkApi),
     })
 }
 
@@ -689,24 +783,6 @@ export const hogsV1FileWrite = async (
         method: 'PUT',
         headers: { 'Content-Type': 'application/octet-stream', ...options?.headers },
         body: hogsV1FileWriteBody,
-    })
-}
-
-export const getHogsV1CheckGoalsUrl = (projectId: string, topicId: string) => {
-    return `/api/projects/${projectId}/hogs/v1/topics/${topicId}/goals/check/`
-}
-
-/**
- * @summary Check Hog goals
- */
-export const hogsV1CheckGoals = async (
-    projectId: string,
-    topicId: string,
-    options?: RequestInit
-): Promise<GoalCheckResultApi> => {
-    return apiMutator<GoalCheckResultApi>(getHogsV1CheckGoalsUrl(projectId, topicId), {
-        ...options,
-        method: 'POST',
     })
 }
 

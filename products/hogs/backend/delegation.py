@@ -2,18 +2,29 @@ from uuid import UUID, uuid4, uuid5
 
 from django.db import transaction
 from django.db.models import Q
+from django.utils.dateparse import parse_datetime
 
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
+from rest_framework.request import Request
 
 from posthog.models import Team, User
 
 from products.hogs.backend.board import TASK_START_NO_RUN, checked_repositories
 from products.hogs.backend.budget import BUDGET_USED
 from products.hogs.backend.chat import failed_run_text, run_answer, start_turn
+from products.hogs.backend.facade.contracts import CommandOutcome
 from products.hogs.backend.locks import lock_owner
-from products.hogs.backend.models import BoardRun, ChatTurn, ChildWait, Topic
+from products.hogs.backend.models import BoardRun, ChatTurn, ChildWait, CommandReceipt, Topic
 from products.hogs.backend.replication import apply_command
-from products.hogs.backend.setup import SETUP_LOCKED
+from products.hogs.backend.task_results import research_result
+from products.hogs.backend.topic_domain.needs import BUTTONS, open_needs
+from products.hogs.backend.topic_domain.research import (
+    MULTIPLE_PROPOSALS,
+    PROPOSAL_BUTTONS,
+    first_person_message_after,
+    open_proposals,
+    proposal_posted_at,
+)
 from products.tasks.backend.facade import api
 from products.tasks.backend.facade.contracts import TaskRunDTO
 
@@ -29,19 +40,134 @@ def _parent(team: Team, user: User, parent_task_id: UUID, topic_id: UUID, parent
     if topic is None:
         raise NotFound("This Hog is unavailable or archived.")
     if topic.conversation_id != parent_task_id:
-        raise PermissionDenied("Only the topic conversation can delegate work.")
-    if topic.state.get("setup_run"):
-        raise PermissionDenied(SETUP_LOCKED)
+        raise PermissionDenied("Start follow-up work from the main conversation.")
     if (
         str(parent_run_id) in topic.state.get("pending_chat_stops", [])
         or not topic.turns.filter(run_id=parent_run_id, finished_at__isnull=True).exists()
     ):
-        raise PermissionDenied("This topic conversation run is no longer active.")
+        raise PermissionDenied("This conversation run is no longer active.")
     return topic
 
 
 def _task(topic: Topic, item_id: str) -> dict | None:
     return next((item for item in topic.state.get("tasks", []) if item["id"] == item_id), None)
+
+
+@transaction.atomic
+def respond_to_proposal(
+    *,
+    team: Team,
+    user: User,
+    topic_id: UUID,
+    parent_task_id: UUID,
+    parent_run_id: UUID,
+    proposal_id: UUID,
+    approve: bool,
+) -> CommandOutcome:
+    topic = _parent(team, user, parent_task_id, topic_id, parent_run_id)
+    proposal = topic.state.get("goal_proposals", {}).get(str(proposal_id))
+    if not proposal:
+        raise NotFound("This proposal is unavailable.")
+    posted_at = proposal_posted_at(topic.state, proposal)
+    turn = topic.turns.filter(run_id=parent_run_id, finished_at=None, target_message_id=None).last()
+    if approve:
+        if proposal["status"] != "open":
+            raise PermissionDenied(f"This proposal is closed. {PROPOSAL_BUTTONS}")
+        if len(open_proposals(topic.state)) != 1:
+            raise PermissionDenied(MULTIPLE_PROPOSALS)
+        if len(open_needs(topic.state)) != 1:
+            raise PermissionDenied(f"More than one item is waiting. {BUTTONS}")
+        if (
+            turn is None
+            or posted_at is None
+            or turn.created_at <= posted_at
+            or first_person_message_after(topic.state, posted_at) != str(turn.message_id)
+        ):
+            raise PermissionDenied(f"Only the first reply can approve a proposal. {PROPOSAL_BUTTONS}")
+    if (
+        len(open_needs(topic.state)) != 1
+        or posted_at is None
+        or turn is None
+        or turn.created_at <= posted_at
+        or first_person_message_after(topic.state, posted_at) != str(turn.message_id)
+    ):
+        raise PermissionDenied(f"Only the first reply to the only open item can resolve a proposal. {PROPOSAL_BUTTONS}")
+    result = apply_command(
+        team.pk,
+        user,
+        uuid5(turn.message_id, f"proposal:{proposal_id}"),
+        topic_id,
+        {"kind": "ResolveNeed", "need_id": proposal["trigger_id"], "option": "approve" if approve else "decline"},
+        agent_task_id=parent_task_id,
+    )
+    return CommandOutcome(**result)
+
+
+@transaction.atomic
+def respond_to_need(
+    *,
+    team: Team,
+    user: User,
+    topic_id: UUID,
+    parent_task_id: UUID,
+    parent_run_id: UUID,
+    need_id: UUID,
+    option: str,
+    scout_request: Request | None = None,
+) -> CommandOutcome:
+    topic = _parent(team, user, parent_task_id, topic_id, parent_run_id)
+    open_items = open_needs(topic.state)
+    turn = topic.turns.filter(run_id=parent_run_id, finished_at=None, target_message_id=None).last()
+    if turn is None:
+        raise PermissionDenied(f"Answer from the person's current message. {BUTTONS}")
+    key = uuid5(turn.message_id, f"need:{need_id}")
+    command = {"kind": "ResolveNeed", "need_id": str(need_id), "option": option}
+    if option == "answer":
+        command["text"] = turn.text
+    if CommandReceipt.objects.filter(topic=topic, command_id=key).exists():
+        return CommandOutcome(**apply_command(team.pk, user, key, topic_id, command, agent_task_id=parent_task_id))
+    if len(open_items) != 1 or open_items[0]["id"] != str(need_id):
+        raise PermissionDenied(f"Exactly one item must be open. {BUTTONS}")
+    need = open_items[0]
+    posted_at = parse_datetime(need["opened_at"])
+    if posted_at is None or first_person_message_after(topic.state, posted_at) != str(turn.message_id):
+        raise PermissionDenied(f"Only the first reply can answer this card from the conversation. {BUTTONS}")
+    result = apply_command(
+        team.pk,
+        user,
+        key,
+        topic_id,
+        command,
+        agent_task_id=parent_task_id,
+        answer_message_id=turn.message_id if option == "answer" or need["kind"] == "goal_offer" else None,
+        scout_request=scout_request,
+    )
+    return CommandOutcome(**result)
+
+
+@transaction.atomic
+def stop_work_from_chat(
+    *,
+    team: Team,
+    user: User,
+    topic_id: UUID,
+    parent_task_id: UUID,
+    parent_run_id: UUID,
+    task: UUID | None = None,
+) -> CommandOutcome:
+    topic = _parent(team, user, parent_task_id, topic_id, parent_run_id)
+    turn = topic.turns.filter(run_id=parent_run_id, finished_at=None, target_message_id=None).last()
+    if turn is None:
+        raise PermissionDenied("Use Stop when the person asks you to stop in chat.")
+    result = apply_command(
+        team.pk,
+        user,
+        uuid5(turn.message_id, f"stop-work:{task}"),
+        topic_id,
+        {"kind": "StopWork", "task": str(task) if task else None},
+        agent_task_id=parent_task_id,
+    )
+    return CommandOutcome(**result)
 
 
 def _held(item_id: str) -> dict[str, str | None]:
@@ -94,8 +220,6 @@ def start_child(
     title: str,
     instructions: str,
     clone: tuple[str, ...] = (),
-    *,
-    goal_id: str | None = None,
 ) -> dict[str, str | None]:
     item_id = str(uuid5(request_id, "hogs-child"))
     result = apply_command(
@@ -108,11 +232,8 @@ def start_child(
             "id": item_id,
             "title": title,
             "instructions": instructions,
-            "model": topic.chat_model or None,
-            "reasoning_effort": topic.chat_effort or None,
             "start": True,
             "by_agent": True,
-            "goal_id": goal_id,
         },
         delegated_parent=turn,
         clone=clone,
@@ -133,6 +254,8 @@ def start_child(
         for thread in topic.state.get("threads", []):
             if thread["id"] == target:
                 thread.setdefault("outcomes", []).append({"Task": item_id})
+                if held:
+                    thread["held_followup_run"] = str(turn.run_id)
                 break
     topic.save(update_fields=["state"])
     if item.get("budget_blocked"):
@@ -168,7 +291,7 @@ def wait_for_children(
         return {"status": existing.status, "item_ids": existing.item_ids}
     turn = topic.turns.filter(finished_at__isnull=True).last()
     if not turn:
-        raise ValidationError("The topic conversation is not running.")
+        raise ValidationError("There is no active chat turn.")
     if ChildWait.objects.filter(turn=turn, parent_run_id=turn.run_id, status="waiting").exists():
         raise ValidationError("This conversation is already waiting for tasks.")
     held = [item for item in requested if (_task(topic, item) or {}).get("review_before_start")]
@@ -192,16 +315,21 @@ def _task_name(topic: Topic, item_id: str) -> str:
     return f"Task “{title}” (internal ID {item_id}, never show it to the person)"
 
 
-def _finding(name: str, run: TaskRunDTO) -> str:
+def _finding(name: str, run: TaskRunDTO) -> tuple[str, bool]:
     output = run.output if isinstance(run.output, dict) else {}
+    check = (
+        research_result(output, None) if run.status == "completed" and output.get("needs_input") is not True else None
+    )
     result = (
-        run_answer(run)
+        "\n\n".join(part for part in (check["conclusion"], check["details"]) if part)
+        if check
+        else run_answer(run)
         or (run.error_message and f"{failed_run_text(run, task=True)} Raw error: {run.error_message}")
         or "No findings."
     )
     if output.get("needs_input") is True and run.status == "completed":
-        return f"{name} needs input (question_run_id={run.id}): {result}"
-    return f"{name} ({run.status}): {result}"
+        return f"{name} needs input (question_run_id={run.id}): {result}", True
+    return f"{name} ({run.status}): {result}", False
 
 
 RESUME_RULES = (
@@ -290,8 +418,9 @@ def reconcile_wait(wait_id: int) -> None:
             selected.append((item_id, run_id, f"{name} was cancelled."))
             urgent = True
         elif job and job.finished and run and run.is_terminal:
-            selected.append((item_id, run_id, _finding(name, run)))
-            urgent |= run.status != "completed" or bool((run.output or {}).get("needs_input"))
+            finding, needs_input = _finding(name, run)
+            selected.append((item_id, run_id, finding))
+            urgent |= run.status != "completed" or needs_input
         else:
             pending = True
     if not selected and not pending:
@@ -320,8 +449,20 @@ def reconcile_notification(job_id: int) -> None:
     if any(str(job.run_id) in wait.child_run_ids for wait in topic.child_waits.filter(status="waiting")):
         return
     run = api.get_task_run(job.run_id, topic.team_id)
+    item = _task(topic, str(job.item_id))
+    if (
+        item
+        and item["column"] == "Done"
+        and run
+        and run.status == "completed"
+        and isinstance(run.output, dict)
+        and research_result(run.output, None)
+    ):
+        job.notified = True
+        job.save(update_fields=["notified"])
+        return
     name = _task_name(topic, str(job.item_id))
-    findings = f"{name} was cancelled." if not run or not run.is_terminal else _finding(name, run)
+    findings = f"{name} was cancelled." if not run or not run.is_terminal else _finding(name, run)[0]
     if _resume(topic, job.parent_turn, findings, {str(job.item_id)}):
         job.notified = True
         job.save(update_fields=["notified"])

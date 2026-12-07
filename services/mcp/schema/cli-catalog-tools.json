@@ -27747,6 +27747,133 @@
             "validators": []
         }
     },
+    "hogs-need-respond": {
+        "name": "hogs-need-respond",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/hogs/topics/{id}/needs/respond/",
+            "pathParams": ["id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "need_id",
+                    "key": "need_id"
+                },
+                {
+                    "param": "option",
+                    "key": "option"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "hogs-proposal-respond": {
+        "name": "hogs-proposal-respond",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/hogs/topics/{id}/proposals/respond/",
+            "pathParams": ["id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "proposal_id",
+                    "key": "proposal_id"
+                },
+                {
+                    "param": "approve",
+                    "key": "approve"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "hogs-report-next-step": {
+        "name": "hogs-report-next-step",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/hogs/topics/{id}/reports/next-step/",
+            "pathParams": ["id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "next_step",
+                    "key": "next_step"
+                },
+                {
+                    "param": "text",
+                    "key": "text"
+                },
+                {
+                    "param": "product_change",
+                    "key": "product_change"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "hogs-routine-bind": {
         "name": "hogs-routine-bind",
         "kind": "http",
@@ -27814,6 +27941,10 @@
                     "key": "instructions"
                 },
                 {
+                    "param": "insight_short_id",
+                    "key": "insight_short_id"
+                },
+                {
                     "param": "cron",
                     "key": "cron"
                 }
@@ -27845,7 +27976,7 @@
         "uiApp": null,
         "request": {
             "method": "POST",
-            "path": "/api/projects/{project_id}/hogs/topics/{id}/scout_status/",
+            "path": "/api/projects/{project_id}/hogs/topics/{id}/scouts/status/",
             "pathParams": ["id"],
             "fallbacks": [],
             "query": null,
@@ -27878,34 +28009,22 @@
             "validators": []
         }
     },
-    "hogs-task-answer": {
-        "name": "hogs-task-answer",
+    "hogs-stop-work": {
+        "name": "hogs-stop-work",
         "kind": "http",
         "requires": [],
         "hooks": null,
         "uiApp": null,
         "request": {
             "method": "POST",
-            "path": "/api/projects/{project_id}/hogs/topics/{id}/tasks/answer/",
+            "path": "/api/projects/{project_id}/hogs/topics/{id}/work/stop/",
             "pathParams": ["id"],
             "fallbacks": [],
             "query": null,
             "body": [
                 {
-                    "param": "request_id",
-                    "key": "request_id"
-                },
-                {
-                    "param": "item_id",
-                    "key": "item_id"
-                },
-                {
-                    "param": "question_run_id",
-                    "key": "question_run_id"
-                },
-                {
-                    "param": "answer",
-                    "key": "answer"
+                    "param": "task",
+                    "key": "task"
                 }
             ],
             "injectBody": {},
@@ -28035,6 +28154,14 @@
                     "key": "kind"
                 },
                 {
+                    "param": "origin",
+                    "key": "origin"
+                },
+                {
+                    "param": "fact_only",
+                    "key": "fact_only"
+                },
+                {
                     "param": "text",
                     "key": "text"
                 },
@@ -28053,6 +28180,14 @@
                 {
                     "param": "better_when",
                     "key": "better_when"
+                },
+                {
+                    "param": "role",
+                    "key": "role"
+                },
+                {
+                    "param": "period",
+                    "key": "period"
                 },
                 {
                     "param": "effect",
@@ -28110,6 +28245,47 @@
                 {
                     "param": "label",
                     "key": "label"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "hogs-topic-edit": {
+        "name": "hogs-topic-edit",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/hogs/topics/{id}/context/edit/",
+            "pathParams": ["id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "request_id",
+                    "key": "request_id"
+                },
+                {
+                    "param": "command",
+                    "key": "command"
                 }
             ],
             "injectBody": {},

@@ -11243,9 +11243,9 @@ export const PlacementEnumApi = {
  * * `primary` - Primary
  * * `secondary` - Secondary
  */
-export type StyleEnumApi = (typeof StyleEnumApi)[keyof typeof StyleEnumApi]
+export type HogGoalRoleEnumApi = (typeof HogGoalRoleEnumApi)[keyof typeof HogGoalRoleEnumApi]
 
-export const StyleEnumApi = {
+export const HogGoalRoleEnumApi = {
     Primary: 'primary',
     Secondary: 'secondary',
 } as const
@@ -11260,7 +11260,7 @@ export interface ButtonTileApi {
     text: string
     placement?: PlacementEnumApi
     readonly dashboard_tiles: readonly DashboardTileBasicApi[]
-    style?: StyleEnumApi
+    style?: HogGoalRoleEnumApi
     readonly last_modified_at: string
     team: number
 }

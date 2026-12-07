@@ -492,19 +492,48 @@ a.HogsListRow__main {
     }
 }
 
-.HogsGoalCheck {
-    display: inline-flex;
-    gap: 10px;
-    align-items: center;
-    font-size: 12px;
-    font-weight: 400;
+.HogsGoalsBlock {
+    gap: 32px;
+}
+
+.HogsGoalsBlock__error,
+.HogsGoalDialog__error {
+    margin: 0;
+    font-size: 13px;
+    color: var(--color-text-error);
+}
+
+.HogsGoalGroup {
+    display: flex;
+    flex-direction: column;
+}
+
+.HogsGoalGroup__intro {
+    margin: -2px 0 10px;
+    font-size: 13px;
+    line-height: 1.45;
     color: var(--muted-foreground);
 }
 
-.HogsGoalCheckNotice {
-    margin: 0 0 4px;
-    font-size: 12px;
+.HogsGoalGroup__empty {
+    padding: 14px 16px;
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.45;
     color: var(--muted-foreground);
+    border: 1px dashed var(--border);
+    border-radius: 8px;
+}
+
+.HogsGoalGroup[data-role='primary'] > .HogsGoals {
+    padding: 2px 16px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+}
+
+.HogsGoal[data-role='primary'] .HogsGoal__main {
+    font-size: 15px;
+    font-weight: 500;
 }
 
 .HogsGoals {
@@ -602,9 +631,54 @@ a.HogsListRow__main {
     }
 }
 
-.HogsGoal__remove {
+.HogsGoal__research {
+    display: inline-flex;
+    gap: 4px;
+    align-items: center;
+
+    svg {
+        width: 13px;
+        height: 13px;
+    }
+}
+
+.HogsGoal__suggestion {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 8px;
+    align-items: baseline;
+    font-size: 12px;
+    color: var(--muted-foreground);
+}
+
+.HogsGoal__suggestionAction {
+    color: var(--foreground);
+    text-decoration: underline;
+    text-decoration-color: var(--border);
+    text-underline-offset: 3px;
+}
+
+.HogsGoal__menu {
     flex-shrink: 0;
     margin-top: -2px;
+}
+
+.HogsGoalDialog__body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 0 1rem 1rem;
+}
+
+.HogsGoalDialog__goal {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--foreground);
+}
+
+.HogsGoalDialog__choices {
+    gap: 10px;
 }
 
 .HogsGoalForm__picker {

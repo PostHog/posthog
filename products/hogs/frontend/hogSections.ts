@@ -2,7 +2,7 @@ import { stripMarkdown } from 'lib/utils/markdown'
 import { urls } from 'scenes/urls'
 
 import type { HogFactApi, HogSnapshotApi, HogTopicStateApi } from './generated/api.schemas'
-import { groupedReviews, reportThreads, reviewThreads, unopenedScoutReports, visibleTask } from './hogWorkState'
+import { needTitle, reportThreads, reviewThreads, unopenedScoutReports, visibleTask } from './hogWorkState'
 
 export const sections = {
     needs: 'Needs you',
@@ -83,10 +83,10 @@ export function sectionItems(context: HogTopicStateApi, section: keyof typeof se
     const { tasks } = context
     switch (section) {
         case 'needs':
-            return [
-                ...groupedReviews(context).map((group) => ({ id: group.tasks[0].id, label: group.title })),
-                ...reviewThreads(context).map((thread) => ({ id: thread.id, label: thread.subject || thread.summary })),
-            ]
+            return reviewThreads(context).map((thread) => ({
+                id: thread.id,
+                label: thread.need ? needTitle(context, thread.need, thread.subject) : thread.subject,
+            }))
         case 'tasks':
             return tasks.filter(visibleTask).map((task) => ({ id: task.id, label: task.title }))
         case 'inbox':

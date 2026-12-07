@@ -1,7 +1,7 @@
 import { stripMarkdown } from 'lib/utils/markdown'
 
-import type { HogSnapshotApi, HogTaskApi } from './generated/api.schemas'
-import type { HogSection } from './hogSections'
+import type { HogSnapshotApi, HogTaskApi, HogTopicStateApi } from './generated/api.schemas'
+import { type HogSection, sectionItems } from './hogSections'
 import type { conversation } from './replica'
 
 export interface ChatReference {
@@ -17,8 +17,59 @@ function withoutFinalPeriod(text: string): string {
     return text.trim().replace(/\.([”"]?)$/, '$1')
 }
 
+function cutText(text: string): string | undefined {
+    return text.endsWith('…')
+        ? text
+              .slice(0, -1)
+              .replace(/^[“"]/, '')
+              .trimEnd()
+        : undefined
+}
+
 function unquoted(text: string): string {
     return /^[“"](.*)[”"]$/s.exec(text)?.[1].trim() ?? text
+}
+
+const SYSTEM_CHANGES: [RegExp, string, Parameters<typeof sectionItems>[1]][] = [
+    [/^Added the goal\s+(.+)$/s, 'Goal added', 'mission'],
+    [/^Set the mission to\s+(.+)$/s, 'Mission set', 'mission'],
+    [/^Learned\s+(.+)$/s, 'Fact learned', 'facts'],
+    [/^Removed the fact\s+(.+)$/s, 'Fact removed', 'facts'],
+    [/^Added the rule\s+(.+)$/s, 'Rule added', 'rules'],
+    [/^Removed the rule\s+(.+)$/s, 'Rule removed', 'rules'],
+    [/^Set up the Scout\s+(.+)$/s, 'Scout set up', 'routines'],
+    [/^Linked the routine\s+(.+)$/s, 'Routine linked', 'routines'],
+    [/^Linked\s+([“"].+)$/s, 'Source linked', 'sources'],
+]
+
+export function isChangeNotice(text: string): boolean {
+    return SYSTEM_CHANGES.some(([pattern]) => pattern.test(text.trim()))
+}
+
+export function systemReference(state: HogTopicStateApi, text: string): ChatReference {
+    const line = text.trim()
+    for (const [pattern, label, section] of SYSTEM_CHANGES) {
+        const match = pattern.exec(line)
+        if (match) {
+            const subject = withoutFinalPeriod(match[1])
+            const cut = cutText(subject)
+            const whole = withoutFinalPeriod(unquoted(subject))
+            const item = sectionItems(state, section).find((row) =>
+                cut ? row.label.startsWith(cut) : row.label === whole || withoutFinalPeriod(row.label) === whole
+            )
+            const shown = cut ? (item ? withoutFinalPeriod(item.label) : `${cut}…`) : whole
+            return { label, text: shown, section, item: item?.id }
+        }
+    }
+    return { text: line }
+}
+
+function plainLine(text: string): string {
+    return text.split(/\s+/).join(' ').trim()
+}
+
+function announces(notice: string, activity: string): boolean {
+    return notice === activity || (notice.endsWith('…') && activity.startsWith(notice.slice(0, -1)))
 }
 
 export function chatReferences(
@@ -55,9 +106,12 @@ export function chatReferences(
         }
     }
     const activities = [...(state.activity ?? [])].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+    const notices = messages.filter((message) => message.system).map((message) => plainLine(message.text))
     let i = 0
     let start = -Infinity
-    const turns = messages.filter((message) => message.fromUser || message.replyThread)
+    const turns = messages.filter(
+        (message) => message.fromUser || (message.replyThread && !message.background && !message.system)
+    )
     for (const [index, msg] of turns.entries()) {
         if (msg.fromUser) {
             start = msg.at ? Date.parse(msg.at) : -Infinity
@@ -67,10 +121,16 @@ export function chatReferences(
         if (next && !next.fromUser) {
             continue
         }
-        const end = next?.at ? Date.parse(next.at) : Infinity
+        const position = messages.indexOf(msg)
+        const interruption = messages.slice(position + 1).find((message) => message.thread !== msg.thread)
+        const end = Math.min(
+            next?.at ? Date.parse(next.at) : Infinity,
+            interruption?.at ? Date.parse(interruption.at) : Infinity
+        )
         while (i < activities.length && Date.parse(activities[i].at) < end) {
             const activity = activities[i++]
-            if (Date.parse(activity.at) <= start) {
+            const line = plainLine(activity.text)
+            if (Date.parse(activity.at) <= start || notices.some((notice) => announces(notice, line))) {
                 continue
             }
             const subject = activity.subject

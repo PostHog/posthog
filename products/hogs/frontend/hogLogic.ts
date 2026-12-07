@@ -1,7 +1,6 @@
 import { MakeLogicType, connect, kea, key, path, props, selectors } from 'kea'
 
 import type { HogSnapshotApi, HogTopicStateApi } from './generated/api.schemas'
-import { type SetupEntry, setupEntries } from './hogSetup'
 import { hogsLogic } from './hogsLogic'
 import { chatRunning, conversation, hogWorking, liveRuns } from './replica'
 
@@ -22,7 +21,6 @@ export interface hogLogicValues {
     loaded: boolean
     messages: HogMessage[]
     replying: boolean
-    setups: Map<string, SetupEntry>
     snapshot: HogSnapshotApi | undefined
     state: HogTopicStateApi | undefined
     working: boolean
@@ -41,7 +39,6 @@ export interface hogLogicMeta {
         messages: (snapshot: HogSnapshotApi | undefined) => HogMessage[]
         working: (snapshot: HogSnapshotApi | undefined) => boolean
         replying: (snapshot: HogSnapshotApi | undefined) => boolean
-        setups: (state: HogTopicStateApi | undefined) => Map<string, SetupEntry>
     }
 }
 
@@ -90,11 +87,6 @@ export const hogLogic = kea<hogLogicType>([
         replying: [
             (s) => [s.snapshot],
             (snapshot: HogSnapshotApi | undefined): boolean => !!snapshot && chatRunning(snapshot),
-        ],
-        setups: [
-            (s) => [s.state],
-            (state: HogTopicStateApi | undefined): Map<string, SetupEntry> =>
-                state ? setupEntries(state) : new Map<string, SetupEntry>(),
         ],
     }),
 ])

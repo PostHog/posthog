@@ -44,7 +44,6 @@ import { hogRunsLogic } from './hogRunsLogic'
 import { type HogSectionProps, hogUrl } from './hogSections'
 import { hogSettingsLogic } from './hogSettingsLogic'
 import { HogTaskAttempt } from './HogTaskAttempt'
-import { HogTaskGoal } from './HogTaskGoal'
 import { HogTaskMark } from './HogTaskMark'
 import { HogTaskReply } from './HogTaskReply'
 import { HogTime } from './HogTime'
@@ -351,12 +350,6 @@ export function HogTaskDetail(props: HogSectionProps & { task: HogTaskApi }): JS
                     </AlertDialogFooter>
                 </AlertDialogContent>
             </AlertDialog>
-            {task.goal_id && (
-                <HogTaskGoal
-                    hog={props.hog}
-                    goal={state?.topic.goals.find((goal) => goal.id === task.goal_id) ?? null}
-                />
-            )}
             <div className="HogsTaskTurn">
                 {request.body && (
                     <QuillHumanBubble>

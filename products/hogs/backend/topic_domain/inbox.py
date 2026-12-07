@@ -7,6 +7,20 @@ from rest_framework.exceptions import ValidationError
 from . import context, tasks
 from .common import ALREADY_DONE, CHANGED, NOT_OFFERED, TASK_MOVED, lookup, record
 
+MAX_CHAT_EVENT_THREADS = 100
+
+
+def compact_chat_events(state: dict) -> None:
+    events = [thread for thread in state["threads"] if thread["key"].startswith("chat-event:")]
+    excess = len(events) - MAX_CHAT_EVENT_THREADS
+    if excess <= 0:
+        return
+    handled = [thread["id"] for thread in events if thread["state"] == "Handled"]
+    removed = set(handled[:excess])
+    if removed:
+        state["threads"] = [thread for thread in state["threads"] if thread["id"] not in removed]
+        state["archived_threads"] = [thread_id for thread_id in state["archived_threads"] if thread_id not in removed]
+
 
 def _choices(thread: dict[str, Any]) -> dict[str, Any] | None:
     state = thread["state"]
@@ -40,6 +54,47 @@ def _message(
         "text": text,
         "external_id": external_id,
     }
+
+
+def conversation_event(
+    state: dict, event_id: str, text: str, now: str, *, system: bool = False, needs_you: dict | None = None
+) -> dict:
+    thread = {
+        "id": event_id,
+        "key": f"chat-event:{event_id}",
+        "subject": text.splitlines()[0][:255],
+        "summary": text,
+        "state": {"NeedsYou": needs_you} if needs_you else "Handled",
+        "review_version": 0,
+        "question_source": None,
+        "parent_task": None,
+        "pending_questions": [],
+        "messages": [],
+        "outcomes": [{"Reply": {"to": "User", "text": text, "at": now, "system": system}}],
+        "unseen": not system,
+        "created_at": now,
+        "updated_at": now,
+    }
+    state.setdefault("threads", []).append(thread)
+    compact_chat_events(state)
+    return thread
+
+
+def notice_line(text: str) -> str:
+    line = " ".join(text.split())
+    if len(line) > 200:
+        line = line[:197].rsplit(" ", 1)[0] + "…"
+    return line
+
+
+def conversation_notice(state: dict, event_id: str, thread_id: str | None, text: str, now: str) -> None:
+    line = notice_line(text)
+    thread = next((row for row in state.get("threads", []) if row["id"] == thread_id), None)
+    if thread is None:
+        conversation_event(state, event_id, line, now, system=True)
+    else:
+        thread["outcomes"].append({"Reply": {"to": "User", "text": line, "at": now, "system": True}})
+        thread.update(updated_at=now)
 
 
 def _check_message_id(state: dict[str, Any], message_id: str) -> None:
@@ -212,6 +267,8 @@ def _receive_report(state: dict[str, Any], command: dict[str, Any], now: str) ->
                 "external": {"provider": "posthog-scout", "id": report_id, "url": command["url"]},
             },
         )
+        if command.get("chat"):
+            thread["key"] = f"chat-event:{thread_id}"
 
 
 def _set_report_verdict(state: dict[str, Any], thread: dict[str, Any], command: dict[str, Any], now: str) -> None:

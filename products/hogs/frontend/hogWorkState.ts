@@ -1,4 +1,5 @@
 import type {
+    HogNeedApi,
     HogScoutReportApi,
     HogTaskApi,
     HogTaskColumnEnumApi,
@@ -71,6 +72,25 @@ export function movedByPerson(state: TaskHistory, task: HeldTask): boolean {
     })
 }
 
+export function needTitle(
+    state: Pick<HogTopicStateApi, 'goal_proposals'>,
+    need: HogNeedApi,
+    fallback?: string
+): string {
+    if (need.kind === 'proposal') {
+        return state.goal_proposals?.[need.source]?.step || fallback || need.question
+    }
+    return need.question.split('\n', 1)[0]
+}
+
+export function needContext(state: Pick<HogTopicStateApi, 'goal_proposals'>, need: HogNeedApi): string {
+    const proposal = state.goal_proposals?.[need.source]
+    if (need.kind === 'proposal') {
+        return proposal?.gap_label ?? ''
+    }
+    return ['change_live', 'change_retry'].includes(need.kind) ? (proposal?.step ?? '') : ''
+}
+
 export function heldOutcome(state: TaskHistory, task: HeldTask): HeldOutcome {
     if (task.column !== 'NeedsYou' || !task.result || task.input_question || task.action || task.budget_blocked) {
         return 'waiting'
@@ -113,10 +133,14 @@ export function groupedReviews(state: HogTopicStateApi): { kind: NeedsKind; titl
     }
     return [...groups.values()].sort((a, b) => attentionKinds.indexOf(a.kind) - attentionKinds.indexOf(b.kind))
 }
+
+export function openTaskQuestions(state: HogTopicStateApi): ReturnType<typeof groupedReviews> {
+    return groupedReviews(state).filter(({ kind }) => kind === 'Questions' || kind === 'Approvals')
+}
+
 export function reviewThreads(state: HogTopicStateApi): HogThreadApi[] {
     return state.threads.filter(
-        (thread) =>
-            typeof thread.state === 'object' && !!thread.state.NeedsYou && !state.archived_threads.includes(thread.id)
+        (thread) => thread.need?.status === 'open' && !state.archived_threads.includes(thread.id)
     )
 }
 

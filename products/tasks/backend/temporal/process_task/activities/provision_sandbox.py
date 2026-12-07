@@ -689,6 +689,8 @@ def _build_environment_variables(
     elif github_token:
         environment_variables["GITHUB_TOKEN"] = github_token
         environment_variables["GH_TOKEN"] = github_token
+    if profile and profile.restrict_github_workflow_changes:
+        environment_variables["POSTHOG_RESTRICT_GITHUB_WORKFLOW_CHANGES"] = "1"
     if gitlab_token:
         # The agent reads these to push with plain git and open merge requests through the GitLab API.
         environment_variables["POSTHOG_GIT_PROVIDER"] = "gitlab"

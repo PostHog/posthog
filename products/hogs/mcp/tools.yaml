@@ -3,6 +3,15 @@ feature: hogs
 url_prefix: /
 ui_apps: {}
 tools:
+    hogs-report-next-step:
+        operation: hogs_topics_report_next_step
+        enabled: true
+        annotations:
+            readOnly: true
+            destructive: false
+            idempotent: false
+        title: Validate a report follow-up
+        description: During a report review, validate one draft product change, deeper check, or question. If refused, correct the draft and try again. Finish with the report reply.
     hogs-task-start:
         operation: hogs_topics_start_task
         enabled: true
@@ -21,15 +30,6 @@ tools:
             idempotent: true
         title: Wait for tasks
         description: Wait for the selected tasks. The request ID can be any short text. Reuse it when retrying. If the status is needs_approval, the listed tasks wait for the person's approval and nothing was registered. Tell the person, and wait only for tasks that started.
-    hogs-task-answer:
-        operation: hogs_topics_answer_task
-        enabled: true
-        annotations:
-            readOnly: false
-            destructive: false
-            idempotent: true
-        title: Answer a task
-        description: Send the person's answer to a task asking for input. The request ID can be any short text. Reuse it when retrying.
     hogs-topic-list:
         operation: hogs_topics_list
         enabled: true
@@ -39,8 +39,8 @@ tools:
             readOnly: true
             destructive: false
             idempotent: true
-        title: List Hogs topics
-        description: List private topics for the signed-in member in this project.
+        title: List Hogs
+        description: List private Hogs for the signed-in member in this project.
     hogs-topic-get:
         operation: hogs_topics_retrieve
         enabled: true
@@ -50,8 +50,8 @@ tools:
             readOnly: true
             destructive: false
             idempotent: true
-        title: Read a Hogs topic
-        description: Read one topic with its mission, its conversation task ID and its context. Each goal includes what counts as better and the latest trend measured from its saved insight. The context also lists facts, rules, sources, routines, the newest routine result paths and the linked Scouts with their recent reports. Pass result_path to read one routine result.
+        title: Read a Hog
+        description: Read one Hog with its mission, its conversation task ID and its context. Each goal includes its role, preferred direction, normal range and latest trend measured from its saved insight. The context also lists facts, rules, sources, routines, the newest routine result paths and the linked Scouts with their recent reports. Pass result_path to read one routine result.
     hogs-scout-create:
         operation: hogs_topics_create_scout
         enabled: true
@@ -61,10 +61,10 @@ tools:
             readOnly: false
             destructive: false
             idempotent: true
-        title: Set up a Scout for this topic
-        description: Create a native PostHog Scout for a requested recurring investigation. Its findings appear in the assigned Hogs topic. Repeating the same definition returns the linked scout.
+        title: Set up a Scout for this Hog
+        description: Create a native PostHog Scout for a requested recurring investigation. If it checks a saved insight, pass that insight's short ID. Goals already check their own insights. Findings appear in the assigned Hog. Repeating the same definition returns the linked Scout.
     hogs-scout-set-enabled:
-        operation: hogs_topics_set_scout_enabled
+        operation: hogs_topics_set_scout_enabled_from_chat
         enabled: true
         scopes:
             - hogs_scout:write
@@ -72,7 +72,7 @@ tools:
             readOnly: false
             destructive: false
             idempotent: true
-        title: Pause or resume a topic Scout
+        title: Pause or resume a Hog Scout
         description: Set a linked native Scout's enabled state when the user asks to pause or resume monitoring.
     hogs-routine-bind:
         operation: hogs_topics_bind_routine
@@ -83,8 +83,8 @@ tools:
             readOnly: false
             destructive: false
             idempotent: true
-        title: Show a workflow as a topic routine
-        description: Link a PostHog workflow you created for this topic so it appears under the topic's Routines. Call it once, after the workflow exists. It does not enable or run the workflow.
+        title: Show a workflow as a Hog routine
+        description: Link a PostHog workflow you created for this Hog so it appears under the Hog's Routines. Call it once, after the workflow exists. It does not enable or run the workflow.
     hogs-topic-add-context:
         operation: hogs_topics_add_context
         enabled: true
@@ -94,8 +94,52 @@ tools:
             readOnly: false
             destructive: false
             idempotent: true
-        title: Save a mission, goal, fact or rule on this topic
-        description: Save context for later work. Set the mission when the person asks to change it. For a goal, find or create a saved insight, pass its short ID as insight_short_id, and set better_when to down if a lower value is better. The default is up. For a fact, give an evidence link or a source name. For a rule, choose an action from the list. The person can loosen an existing rule in the Hog's settings. During setup, return proposals in the setup output and wait for approval.
+        title: Save context or request access on this Hog
+        description: Save a mission, goal, fact, or standing rule, or request access. Save a mission as one sentence naming the area to own. Save standing limits separately. For one repository only, use kind rule, action github-other-repositories, effect deny, and text owner/repository. To leave merging to the person, use kind rule, action github-merge, and effect deny. Request repository access separately with kind repository_access and text owner/repository. For a goal, use the saved insight's short ID, role, direction, and requested period. Give the goal a short name without numbers. For a fact the person just stated, use origin owner_said and use fact_only only if they asked for nothing else. For data you checked, use origin data and give an evidence link or source name.
+    hogs-topic-edit:
+        operation: hogs_topics_edit_in_chat
+        enabled: true
+        scopes:
+            - hogs_scout:write
+        annotations:
+            readOnly: false
+            destructive: true
+            idempotent: true
+        title: Edit a Hog from its chat
+        description: Make a change the person requested in the active conversation. Use SetMission when the person gives the Hog an ongoing responsibility. Leave the mission alone for one-time questions and tasks. Use EditGoal to save the goal text, insight and direction together, optionally specifying a new period. Promote a different primary in the same RemoveGoal when other goals remain. Reuse the request ID for retries. Only the person can raise or remove a weekly limit in settings.
+    hogs-proposal-respond:
+        operation: hogs_topics_respond_to_proposal
+        enabled: true
+        scopes:
+            - hogs_task:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        title: Resolve a proposal from chat
+        description: Apply the person's clear approval or decline only on their first reply to the Hog's only open request. Pass the exact proposal ID. If this condition does not hold, ask them for an explicit decision on the proposal. Approval starts the proposed task under the Hog's rules and budget.
+    hogs-need-respond:
+        operation: hogs_topics_respond_to_need
+        enabled: true
+        scopes:
+            - hogs_task:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        title: Pass a reply to the open request
+        description: Use the request ID and offered option only when this is the person's first reply to the only open request and they clearly gave that answer. For a task or goal research question pass answer as the option. Hogs uses the person's own message. The person must directly authorize changes to their budget, rules, access, or model.
+    hogs-stop-work:
+        operation: hogs_topics_stop_work
+        enabled: true
+        scopes:
+            - hogs_task:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        title: Stop the Hog's work
+        description: Use only when the person asks to stop work in their current chat message. Pass a task ID only if they asked to stop that task. Omit it to stop work running in this Hog.
     hogs-topic-add-source:
         operation: hogs_topics_add_source
         enabled: true
@@ -105,8 +149,8 @@ tools:
             readOnly: false
             destructive: false
             idempotent: true
-        title: Link a source to this topic
-        description: Link a dashboard, insight, channel, project, page or another resource to the topic, so later work can read it. Find the resource first with the tools of its service and pass the ID that service uses. Use the MCP server name as the connection for a service outside PostHog. Linking the same resource twice changes nothing.
+        title: Link a source to this Hog
+        description: Link a dashboard, insight, channel, project, page or another resource to the Hog, so later work can read it. Find the resource first with the tools of its service and pass the ID that service uses. Use the MCP server name as the connection for a service outside PostHog. Linking the same resource twice changes nothing.
     hogs-topic-file-read:
         operation: hogs_topics_read_file
         enabled: true
@@ -116,8 +160,8 @@ tools:
             readOnly: true
             destructive: false
             idempotent: true
-        title: Read a file in this topic
-        description: Read the text of one file saved in the topic, such as a file the person attached or a note you saved. The topic's context.files from hogs-topic-get lists the paths. A response holds up to 16,000 characters; pass next_offset as offset to read the next part.
+        title: Read a file in this Hog
+        description: Read the text of one file saved in the Hog, such as a file the person attached or a note you saved. The Hog's context.files from hogs-topic-get lists the paths. A response holds up to 16,000 characters; pass next_offset as offset to read the next part.
     hogs-topic-file-write:
         operation: hogs_topics_write_file
         enabled: true
@@ -127,5 +171,5 @@ tools:
             readOnly: false
             destructive: false
             idempotent: true
-        title: Save a file in this topic
-        description: Save a text file in the topic's files, where the person can open it. Saving to a path that exists adds a new revision and keeps the earlier ones. Use a request ID for each write and reuse it when retrying; a retry with the same request ID and path saves nothing new.
+        title: Save a file in this Hog
+        description: Save a text file in the Hog's files, where the person can open it. Saving to a path that exists adds a new revision and keeps the earlier ones. Use a request ID for each write and reuse it when retrying; a retry with the same request ID and path saves nothing new.

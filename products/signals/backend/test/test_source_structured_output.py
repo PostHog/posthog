@@ -71,4 +71,10 @@ class TestLatestStructuredOutputForSource(ClickhouseTestMixin, APIBaseTest):
 
         assert record is not None
         assert record.payload == {"scanner_version": 1}
+        assert (
+            latest_structured_output_for_source(
+                self.team.id, _SOURCE_PRODUCT, "scanner-a", tag=_TAG, scout_run_id=str(second.id)
+            )
+            is None
+        )
         assert record.run_id == str(first.id)

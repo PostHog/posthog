@@ -176,7 +176,7 @@ def _assert_supported_constructs(node: Any) -> None:
     `$recursiveRef` would ask the validator to fetch an arbitrary URL at record time
     (SSRF) — only in-document `#...` references are supported, with the no-retrieval
     registry as the fail-closed backstop for schemas that predate this rule. Regex keywords
-    (`pattern`, `patternProperties`) are rejected outright: a catastrophic expression pins
+    (`pattern`, `patternProperties`) are rejected except for the fixed no-digits pattern: a catastrophic expression pins
     the worker during `iter_errors` and cannot be interrupted (see `_REGEX_KEYWORDS`).
     Name-map containers (`properties`, `$defs`, ...) and data positions (`default`,
     `enum`, ...) are walked without reading their user-chosen keys as keywords."""
@@ -193,7 +193,7 @@ def _assert_supported_constructs(node: Any) -> None:
                     f"structured_output_schema must not use remote references ({key}: {value!r}); "
                     "only in-document '#/...' references are supported"
                 )
-            if key in _REGEX_KEYWORDS:
+            if key in _REGEX_KEYWORDS and not (key == "pattern" and value == r"^[^\d]*$"):
                 raise StructuredOutputSchemaError(
                     f"structured_output_schema must not use regex keywords ({key}): a pathological "
                     "pattern can stall validation indefinitely. Express the constraint with enum, "

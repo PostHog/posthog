@@ -4,7 +4,7 @@ import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
 import { useEffect, useRef, useState } from 'react'
 
-import { IconArrowRight, IconBell, IconInfo, IconMessage, IconStopFilled } from '@posthog/icons'
+import { IconBell, IconCheck, IconMessage, IconStopFilled } from '@posthog/icons'
 import {
     Button,
     Callout,
@@ -16,11 +16,11 @@ import {
     CalloutTitle,
     ChatMessageFooter,
     ChatMessageScroller,
-    ChatMessageScrollerButton,
     ChatMessageScrollerContent,
     ChatMessageScrollerItem,
     ChatMessageScrollerProvider,
     ChatMessageScrollerViewport,
+    cn,
 } from '@posthog/quill'
 
 import { IconLink } from 'lib/lemon-ui/icons'
@@ -38,35 +38,59 @@ import {
 } from 'products/posthog_ai/frontend/api/primitives'
 
 import { ChatAttachment } from './ChatAttachment'
-import { ChatUserText, splitUserText, useChatMarkdown } from './chatMarkdown'
-import { chatReferences } from './chatReferences'
+import { watchEnd } from './chatEnd'
+import { ChatUserText, SNAKE_CODE, splitUserText, useChatMarkdown } from './chatMarkdown'
+import { chatReferences, systemReference } from './chatReferences'
 import { ChatResources } from './ChatResources'
+import type { HogCommandApi, HogGoalProposalApi, HogNeedApi } from './generated/api.schemas'
 import { HogAnswerReveal } from './HogAnswerReveal'
 import { budgetUsedNotice } from './hogBudget'
 import { hogBudgetLogic } from './hogBudgetLogic'
-import { HogChatActivity } from './HogChatActivity'
+import { HogButtonCard } from './HogButtonCard'
+import { HogChatArrival } from './HogChatArrival'
 import { HogChatComposer } from './HogChatComposer'
-import { HogChatRun } from './HogChatRun'
+import { chatEvent } from './hogChatEvent'
+import { HogChatFinding } from './HogChatFinding'
+import { HogChatFollowSent } from './HogChatFollowSent'
+import { HogChatLatestButton } from './HogChatLatestButton'
+import { HogChatNeed } from './HogChatNeed'
+import { HogChatProposal } from './HogChatProposal'
+import { HogChatQuestionPill } from './HogChatQuestionPill'
+import { HogChatReport } from './HogChatReport'
+import { HogChatResult } from './HogChatResult'
+import { timeMarks, turnStarts } from './hogChatRhythm'
 import { HogChatTasks } from './HogChatTasks'
+import { HogChatWorking } from './HogChatWorking'
 import { hogCommandLogic } from './hogCommandLogic'
 import { hogFilesLogic } from './hogFilesLogic'
 import { HogLoadError } from './HogLoadError'
 import { hogLogic } from './hogLogic'
+import { hogModelsLogic } from './hogModelsLogic'
+import { type HogNeedAnswer, needAnswer } from './hogNeedAnswer'
 import { HogPortrait } from './HogPortrait'
 import { HogReplyWork } from './HogReplyWork'
 import { hogUrl, sectionItems } from './hogSections'
-import { hogSettingsLogic } from './hogSettingsLogic'
-import { HogSetupCard } from './HogSetupCard'
 import { hogsLogic } from './hogsLogic'
 import { HogTime } from './HogTime'
 import { HogTranscriptSkeleton } from './HogTranscriptSkeleton'
-import { HogTurnWork } from './HogTurnWork'
-import { HogWorkReadingContext } from './hogWorkReading'
-import { emptyWork } from './runLog'
+import { useVisitMarker } from './hogVisit'
+import type { ConversationMessage } from './replica'
+import { useChatArrivals } from './useChatArrivals'
+import { useChatEndAnchor } from './useChatEndAnchor'
 
-function inertWhenHidden(active: boolean): Record<string, string | undefined> {
-    return { inert: active ? undefined : '' }
+const hasSteps = (message: ConversationMessage): boolean =>
+    Boolean(message.replyThread) && !message.system && !message.background && message.steps !== 0
+
+const takesChanges = (row: ChatRow | undefined, message: ConversationMessage): row is ChatRow =>
+    !!row && !row.changes && !row.messages[0].fromUser && !!message.thread && row.messages[0].thread === message.thread
+
+interface ChatRow {
+    id: string
+    messages: ConversationMessage[]
+    changes: boolean
 }
+
+const TAP_IGNORE = 'a, button, input, textarea, select, [role="button"], [contenteditable="true"]'
 
 function copyChatLink(item: string, label: string): void {
     const url = new URL(window.location.href)
@@ -81,9 +105,9 @@ export function HogConversation({ project, hog }: { project: number; hog: string
     const logic = hogsLogic({ project })
     const { error } = useValues(logic)
     const { refresh } = useActions(logic)
-    const { loaded, snapshot, state, messages, liveTasks, setups } = useValues(hogLogic({ project, hog }))
+    const { loaded, snapshot, state, messages, liveTasks } = useValues(hogLogic({ project, hog }))
     const { budget, reached: budgetUsed } = useValues(hogBudgetLogic({ project, hog }))
-    const { openSettings } = useActions(hogSettingsLogic({ project, hog }))
+    const { models } = useValues(hogModelsLogic({ project, hog }))
     const commandLogic = hogCommandLogic({ project, hog, intent: 'conversation' })
     const { busy: commandBusy, error: commandError } = useValues(commandLogic)
     const { runCommand } = useActions(commandLogic)
@@ -91,7 +115,11 @@ export function HogConversation({ project, hog }: { project: number; hog: string
     const { entries: files } = useValues(filesLogic)
     const { requestHogFiles } = useActions(filesLogic)
     const [hideBriefing, setHideBriefing] = useState(false)
-    const [readingSince, setReadingSince] = useState<string>()
+    const [latestDistance] = useState(() => Math.max(160, Math.round(window.innerHeight / 4)))
+    const [answering, setAnswering] = useState<string>()
+    const [replyTarget, setReplyTarget] = useState<string>()
+    const [untyped, setUntyped] = useState<string>()
+    const [tapped, setTapped] = useState<string>()
     const target = typeof searchParams.item === 'string' ? searchParams.item : undefined
     const hasFileLink = messages.some((message) =>
         message.fromUser ? message.text.includes('File · ') : message.text.includes('](')
@@ -103,11 +131,58 @@ export function HogConversation({ project, hog }: { project: number; hog: string
     }, [hasFileLink, requestHogFiles])
     const markdown = useChatMarkdown(hog, files)
     const lastId = messages.at(-1)?.id
+    const events = new Map(
+        snapshot ? messages.map((message) => [message.id, chatEvent(snapshot.state, message)] as const) : []
+    )
+    const rows: ChatRow[] = []
+    const receipts = new Map<string, string>()
+    for (const message of messages) {
+        if (message.needReceipt && message.thread) {
+            receipts.set(message.thread, message.text)
+            continue
+        }
+        const changes = Boolean(message.system && !message.need && !events.get(message.id))
+        const previous = rows.at(-1)
+        if (changes && (previous?.changes || takesChanges(previous, message))) {
+            previous!.messages.push(message)
+        } else {
+            rows.push({ id: message.id, messages: [message], changes })
+        }
+    }
+    const targetRow = target ? rows.find((row) => row.messages.some((message) => message.id === target))?.id : undefined
+    const arrivals = useChatArrivals(hog, loaded ? messages.map((message) => message.id) : null)
+    const sent = messages.findLast((message) => message.fromUser && arrivals.has(message.id))?.id
     const chat = useRef<HTMLElement>(null)
+    const startAtEnd = useRef(true)
+    const ready = loaded && !!snapshot
+    const visitMarker = useVisitMarker(project, hog, ready ? snapshot : undefined, ready ? lastId : undefined)
+    const newRow = visitMarker
+        ? rows.find((row) =>
+              row.messages.some(
+                  (message) => message.id === visitMarker.item_id && (message.thread ?? null) === visitMarker.thread_id
+              )
+          )?.id
+        : undefined
+    useEffect(() => {
+        const viewport = chat.current?.querySelector<HTMLElement>('.HogsChat__transcript')
+        return viewport ? watchEnd(viewport, startAtEnd.current) : undefined
+    }, [hog, ready])
+    const anchorEnd = useChatEndAnchor()
+    const shownNew = useRef<string>()
+    useEffect(() => {
+        if (target || !newRow || shownNew.current === hog) {
+            return
+        }
+        const row = document.getElementById(newRow)
+        if (row && chat.current?.contains(row)) {
+            shownNew.current = hog
+            row.scrollIntoView({ block: 'start' })
+        }
+    }, [hog, lastId, target, newRow])
     const lastTarget = useRef<string>()
     useEffect(() => {
         if (target && target !== lastTarget.current) {
-            const row = document.getElementById(target)
+            const row = targetRow && document.getElementById(targetRow)
             if (row && chat.current?.contains(row)) {
                 lastTarget.current = target
                 row.scrollIntoView({ block: 'center' })
@@ -118,7 +193,7 @@ export function HogConversation({ project, hog }: { project: number; hog: string
         if (!target) {
             lastTarget.current = undefined
         }
-    }, [hog, lastId, target])
+    }, [hog, lastId, target, targetRow])
     if (!loaded) {
         return error ? <HogLoadError project={project} /> : <HogTranscriptSkeleton label="Loading conversation" />
     }
@@ -130,20 +205,108 @@ export function HogConversation({ project, hog }: { project: number; hog: string
     const userParts = new Map(
         messages.filter((message) => message.fromUser).map((message) => [message.id, splitUserText(message.text)])
     )
-    const openSetups = new Set([...setups.values()].flatMap((entry) => (entry.proposal ? [entry.thread.id] : [])))
+    const questions = rows.flatMap((row) => {
+        const { need, thread } = row.messages[0]
+        return need?.status === 'open' && thread ? [{ message: row.id, thread, need }] : []
+    })
+    const replyNeed = questions.find((question) => question.need.id === replyTarget)?.need
+    const answerable = questions.filter(({ need }) => need.options.some((option) => option.input === 'text'))
+    const typedNeed = answerable.length === 1 && answerable[0].need.id !== untyped ? answerable[0].need : undefined
+    const composerNeed = replyNeed ?? typedNeed
+    const answers = new Map<string, HogNeedAnswer>()
+    const answerStatus = new Map<string, string>()
+    const shown = new Set(messages.map((message) => message.id))
+    for (const { need } of messages) {
+        const answer = snapshot && need && needAnswer(snapshot.state, need, shown)
+        if (answer) {
+            answers.set(need.id, answer)
+            if (answer.message && need.kind !== 'goal_offer') {
+                answerStatus.set(answer.message, need.resolution?.message ?? 'Answered.')
+            }
+        }
+    }
+    const resultMessages = new Map(
+        rows.flatMap((row) => {
+            const event = events.get(row.id)
+            return event?.kind === 'result' && event.task ? [[event.task.id, row.id] as const] : []
+        })
+    )
+    const goalOf = (row: ChatRow | undefined): string | undefined => {
+        const event = row && events.get(row.id)
+        if (event?.kind === 'finding') {
+            return event.finding.goal_id
+        }
+        const proposalId = event?.kind === 'result' ? event.task?.proposal_id : undefined
+        return proposalId ? (snapshot.state.goal_proposals?.[proposalId]?.goal_id ?? undefined) : undefined
+    }
+    const rhythm = rows.map((row) => ({
+        fromUser: row.messages[0].fromUser,
+        first: row.messages[0].at,
+        last: row.messages.at(-1)!.at,
+    }))
+    const timed = timeMarks(rhythm)
+    const turns = turnStarts(rhythm, timed)
+    const proposalRow = (proposalId: string): string | undefined =>
+        rows.find((row) => {
+            const event = events.get(row.id)
+            const shownOnFinding = event?.kind === 'finding' && event.proposal?.id === proposalId
+            return shownOnFinding || row.messages[0].proposal === proposalId
+        })?.id
+    const measuredLink = (proposal: HogGoalProposalApi): string | undefined => {
+        const row = proposalRow(proposal.id)
+        if (row) {
+            return hogUrl(hog, 'chat', row)
+        }
+        return proposal.task_id ? hogUrl(hog, 'tasks', proposal.task_id) : undefined
+    }
+    const latestArrivals = rows.flatMap((row) =>
+        !row.messages[0].fromUser && row.messages.some((entry) => arrivals.has(entry.id)) ? [row.id] : []
+    )
+    const questionThreads = new Set(questions.map((question) => question.thread))
+    const question = questions.at(-1)
     const needs = sectionItems(snapshot.state, 'needs').filter(
-        (item) => item.id !== session?.id && !openSetups.has(item.id)
+        (item) => item.id !== session?.id && !questionThreads.has(item.id)
     )
     const weekStart = budget?.week_start ?? ''
     const budgetNotice = budget
-        ? (messages.findLast((message) => message.system && (message.at ?? '') >= weekStart)?.text ??
-          budgetUsedNotice(budget.resets_at))
+        ? (messages.findLast(
+              (message) =>
+                  message.system &&
+                  message.text.startsWith('The weekly budget is used.') &&
+                  (message.at ?? '') >= weekStart
+          )?.text ?? budgetUsedNotice(budget.resets_at))
         : ''
     const showBriefing = needs.length > 0 && !hideBriefing
-    const approval = session?.column === 'NeedsYou' && session.action ? { task: session, action: session.action } : null
-    const markReading = (): void => setReadingSince(lastId)
-    const linkedTarget = messages.some((message) => message.id === target) ? target : undefined
+    const answerNeed = (value: HogCommandApi): void => {
+        setAnswering(value.kind === 'ResolveNeed' ? value.need_id : undefined)
+        runCommand(value)
+    }
+    const command: typeof runCommand = (value) => {
+        setAnswering(undefined)
+        return runCommand(value)
+    }
+    const answerError = questions.some((question) => question.need.id === answering) ? commandError : null
+    const modelChoices = models?.models ?? []
+    const proposalCard = (proposal: HogGoalProposalApi, need?: HogNeedApi, bare?: boolean): JSX.Element => (
+        <HogChatProposal
+            hog={hog}
+            proposal={proposal}
+            need={need}
+            state={snapshot.state}
+            live={liveTasks}
+            models={modelChoices}
+            busy={commandBusy}
+            error={answerError}
+            resultMessage={proposal.task_id ? resultMessages.get(proposal.task_id) : undefined}
+            replying={false}
+            bare={bare}
+            onCommand={answerNeed}
+            onReply={() => undefined}
+        />
+    )
+    const linkedTarget = targetRow
     const missingTarget = !!target && !linkedTarget
+    startAtEnd.current = !linkedTarget && !newRow
     const clearTarget = (): void => {
         router.actions.replace(
             router.values.location.pathname,
@@ -152,338 +315,422 @@ export function HogConversation({ project, hog }: { project: number; hog: string
     }
     const waitingThread = messages.filter((message) => message.waiting).at(-1)?.thread
     const waiting = Boolean(waitingThread)
-    const activeSession = snapshot.state.tasks.find(
-        (task) => task.assignment === 'ChatAnswer' && task.from_thread === waitingThread && liveTasks.has(task.id)
-    )
+    const researching =
+        !!snapshot.live?.scouts?.length ||
+        snapshot.state.pending_goal_research.some((trigger) => trigger.status === 'submitted')
+    const stopped = [
+        waiting && 'the reply',
+        liveTasks.size > 0 && `${liveTasks.size} running ${liveTasks.size > 1 ? 'tasks' : 'task'}`,
+        researching && 'goal research',
+    ].filter((part): part is string => !!part)
+    const stopping = stopped.length
+        ? `Stops ${stopped.length > 1 ? `${stopped.slice(0, -1).join(', ')} and ${stopped.at(-1)}` : stopped[0]}.`
+        : ''
     return (
         <section ref={chat} className="HogsChat" aria-label="Conversation">
-            <HogWorkReadingContext.Provider value={markReading}>
-                <ChatMessageScrollerProvider
-                    autoScroll={!linkedTarget && readingSince !== lastId}
-                    defaultScrollPosition={linkedTarget ? 'start' : 'end'}
-                >
-                    <ChatMessageScroller className="HogsChat__scroller flex-1">
-                        <ChatMessageScrollerViewport tabIndex={0} className="HogsChat__transcript">
-                            <ChatMessageScrollerContent aria-label="Messages" className="HogsChat__column pt-8 pb-4">
-                                {!messages.length && (
-                                    <div className="HogsChatIntro">
-                                        <span className="HogsChatIntro__title">
-                                            <HogPortrait topic={snapshot.state.topic} size={24} />
-                                            <strong>{snapshot.state.topic.name}</strong>
-                                        </span>
-                                        <p>
-                                            Ask a question or hand it something to do. It works on it and reports back
-                                            here.
-                                        </p>
-                                    </div>
-                                )}
-                                {messages.map((message) => (
+            <ChatMessageScrollerProvider
+                key={hog}
+                autoScroll={false}
+                defaultScrollPosition={linkedTarget ? 'start' : 'end'}
+                scrollEdgeThreshold={latestDistance}
+            >
+                <HogChatFollowSent sent={sent} />
+                <ChatMessageScroller className="HogsChat__scroller flex-1">
+                    <ChatMessageScrollerViewport tabIndex={0} className="HogsChat__transcript">
+                        <ChatMessageScrollerContent
+                            aria-label="Messages"
+                            className="HogsChat__column HogsChat__content pt-8 pb-2"
+                        >
+                            <HogChatArrival ids={latestArrivals} order={rows.map((row) => row.id)} />
+                            {!messages.length && (
+                                <div className="HogsChatIntro">
+                                    <span className="HogsChatIntro__title">
+                                        <HogPortrait topic={snapshot.state.topic} size={24} />
+                                        <strong>{snapshot.state.topic.name}</strong>
+                                    </span>
+                                    <p>
+                                        {snapshot.state.topic.mission.trim()
+                                            ? 'Ask a question or give me a task. I work on it and report back here.'
+                                            : 'Tell me what you want to improve. I set up the goals and checks, then report back here when I find something or need your answer.'}
+                                    </p>
+                                </div>
+                            )}
+                            {rows.map((row, index) => {
+                                const message = row.messages[0]
+                                const event = events.get(message.id)
+                                const proposal =
+                                    !event && message.proposal
+                                        ? snapshot.state.goal_proposals?.[message.proposal]
+                                        : undefined
+                                const arrived =
+                                    !message.fromUser && row.messages.some((entry) => arrivals.has(entry.id))
+                                const findingCard = event?.kind === 'finding'
+                                const needCard = message.need && message.need.kind !== 'proposal' && (
+                                    <HogChatNeed
+                                        hog={hog}
+                                        need={message.need}
+                                        state={snapshot.state}
+                                        live={liveTasks}
+                                        models={modelChoices}
+                                        busy={commandBusy}
+                                        error={answering === message.need.id ? answerError : null}
+                                        outcome={message.thread && receipts.get(message.thread)}
+                                        replying={replyNeed?.id === message.need.id}
+                                        typed={!replyNeed && typedNeed?.id === message.need.id}
+                                        bare={findingCard}
+                                        answer={answers.get(message.need.id)}
+                                        onCommand={answerNeed}
+                                        onReply={() => setReplyTarget(message.need?.id)}
+                                    />
+                                )
+                                const research =
+                                    event?.kind === 'finding' && event.finding.research_task_id
+                                        ? snapshot.state.tasks.find(
+                                              (task) => task.id === event.finding.research_task_id
+                                          )
+                                        : undefined
+                                const asking =
+                                    !!needCard && message.need?.status === 'open' && event?.kind !== 'finding'
+                                return (
                                     <ChatMessageScrollerItem
-                                        key={message.id}
-                                        messageId={message.id}
-                                        id={message.id}
+                                        key={row.id}
+                                        messageId={row.id}
+                                        id={row.id}
                                         tabIndex={-1}
-                                        data-selected={target === message.id || undefined}
-                                        aria-label={message.author}
+                                        data-selected={targetRow === row.id || undefined}
+                                        data-arrived={arrived || undefined}
+                                        data-need={asking || undefined}
+                                        data-turn={turns[index] || undefined}
+                                        data-tapped={tapped === row.id || undefined}
+                                        onClick={(event) => {
+                                            const target = event.target as HTMLElement
+                                            if (!target.closest(TAP_IGNORE)) {
+                                                setTapped(tapped === row.id ? undefined : row.id)
+                                            }
+                                        }}
+                                        aria-label={row.changes ? 'Changes' : message.author}
                                         className="group/hogs-turn focus-visible:outline"
                                     >
-                                        {message.replyThread && !message.system && (
-                                            <HogReplyWork
-                                                project={project}
-                                                hog={hog}
-                                                thread={message.replyThread}
-                                                run={message.run}
-                                            />
+                                        {newRow === row.id && (
+                                            <p className="HogsChatNew" data-attr="hogs-chat-new">
+                                                New since your last visit
+                                            </p>
                                         )}
-                                        <HogAnswerReveal turn={message.run ?? message.replyThread}>
-                                            {message.fromUser ? (
-                                                <>
-                                                    {userParts.get(message.id)!.body && (
-                                                        <QuillHumanBubble>
-                                                            <ChatUserText text={message.text} />
-                                                        </QuillHumanBubble>
-                                                    )}
-                                                    {userParts.get(message.id)!.attachments.length > 0 && (
-                                                        <div className="HogsChatAttachments">
-                                                            {userParts.get(message.id)!.attachments.map((path) => (
-                                                                <ChatAttachment
-                                                                    key={path}
-                                                                    hog={hog}
-                                                                    path={path}
-                                                                    file={files?.find((entry) => entry.path === path)}
-                                                                />
-                                                            ))}
-                                                        </div>
-                                                    )}
-                                                </>
-                                            ) : message.system ? (
-                                                <p className="HogsChatSystem">
-                                                    <IconInfo />
-                                                    <span>{message.text}</span>
-                                                </p>
-                                            ) : (
-                                                <>
-                                                    <QuillAssistantBubble>
-                                                        {message.text.includes('](') ? (
-                                                            <div className={QUILL_ASSISTANT_PROSE_CLASS}>
-                                                                <LazyLemonMarkdown
-                                                                    disableImages="all"
-                                                                    disableMentions
-                                                                    components={markdown}
-                                                                >
-                                                                    {message.text}
-                                                                </LazyLemonMarkdown>
-                                                            </div>
-                                                        ) : (
-                                                            <QuillAssistantMarkdown
-                                                                content={message.text}
-                                                                id={message.id}
-                                                            />
-                                                        )}
-                                                    </QuillAssistantBubble>
-                                                </>
-                                            )}
-                                            <ChatMessageFooter
-                                                className={
-                                                    message.fromUser ? 'HogsChatFooter justify-end' : 'HogsChatFooter'
-                                                }
-                                            >
-                                                {message.fromUser ? null : message.at ? (
-                                                    <HogTime time={message.at} />
-                                                ) : null}
-                                                <div className="HogsChatFooter__actions">
-                                                    <QuillCopyButton label="Copy message" value={message.text} />
-                                                    <QuillFooterButton
-                                                        label="Copy message link"
-                                                        onClick={() => copyChatLink(message.id, 'message link')}
-                                                    >
-                                                        <IconLink />
-                                                    </QuillFooterButton>
-                                                    {message.replyThread && (
-                                                        <QuillFooterButton
-                                                            label="Copy thread link"
-                                                            onClick={() =>
-                                                                copyChatLink(message.replyThread!, 'thread link')
-                                                            }
-                                                        >
-                                                            <IconMessage />
-                                                        </QuillFooterButton>
-                                                    )}
-                                                </div>
-                                                {message.fromUser && message.at && <HogTime time={message.at} />}
-                                            </ChatMessageFooter>
-                                            {setups.has(message.id) && (
-                                                <HogSetupCard
-                                                    key={setups.get(message.id)!.thread.id}
-                                                    project={project}
+                                        {timed[index] && message.at && (
+                                            <p className={cn('HogsChatMark', message.fromUser && 'HogsChatMark--end')}>
+                                                <HogTime time={message.at} />
+                                            </p>
+                                        )}
+                                        {row.changes ? (
+                                            <div className="HogsChatChanges">
+                                                <ChatResources
                                                     hog={hog}
-                                                    entry={setups.get(message.id)!}
+                                                    label="Changes"
+                                                    entries={row.messages.map((entry) =>
+                                                        systemReference(snapshot.state, entry.text)
+                                                    )}
                                                 />
-                                            )}
-                                            {references.get(message.id)?.some((ref) => ref.task) && (
-                                                <HogChatTasks
-                                                    hog={hog}
-                                                    live={liveTasks}
-                                                    state={state}
-                                                    tasks={references
-                                                        .get(message.id)!
-                                                        .flatMap((ref) => (ref.task ? [ref.task] : []))}
-                                                />
-                                            )}
-                                            <ChatResources
-                                                hog={hog}
-                                                entries={(references.get(message.id) ?? []).filter(
-                                                    (entry) => !entry.task
-                                                )}
-                                            />
-                                        </HogAnswerReveal>
-                                    </ChatMessageScrollerItem>
-                                ))}
-                                {waitingThread && (
-                                    <ChatMessageScrollerItem messageId={`${waitingThread}-work`}>
-                                        {activeSession ? (
-                                            <HogTurnWork
-                                                work={emptyWork()}
-                                                live
-                                                status={activeSession.worker || undefined}
-                                            />
+                                            </div>
                                         ) : (
-                                            <HogChatActivity
-                                                key={waitingThread}
-                                                project={project}
-                                                hog={hog}
-                                                thread={waitingThread}
-                                                revision={snapshot.revision}
-                                            />
+                                            <>
+                                                {hasSteps(message) && (
+                                                    <HogReplyWork
+                                                        project={project}
+                                                        hog={hog}
+                                                        thread={message.replyThread!}
+                                                        run={message.run}
+                                                        steps={message.steps}
+                                                        seconds={message.workSeconds}
+                                                    />
+                                                )}
+                                                <HogAnswerReveal turn={message.run ?? message.replyThread}>
+                                                    {message.fromUser ? (
+                                                        <>
+                                                            {userParts.get(message.id)!.body && (
+                                                                <QuillHumanBubble>
+                                                                    <ChatUserText text={message.text} />
+                                                                </QuillHumanBubble>
+                                                            )}
+                                                            {userParts.get(message.id)!.attachments.length > 0 && (
+                                                                <div className="HogsChatAttachments">
+                                                                    {userParts
+                                                                        .get(message.id)!
+                                                                        .attachments.map((path) => (
+                                                                            <ChatAttachment
+                                                                                key={path}
+                                                                                hog={hog}
+                                                                                path={path}
+                                                                                file={files?.find(
+                                                                                    (entry) => entry.path === path
+                                                                                )}
+                                                                            />
+                                                                        ))}
+                                                                </div>
+                                                            )}
+                                                        </>
+                                                    ) : needCard && event?.kind !== 'finding' ? (
+                                                        needCard
+                                                    ) : event?.kind === 'finding' ? (
+                                                        <HogChatFinding
+                                                            id={message.id}
+                                                            hog={hog}
+                                                            event={event}
+                                                            need={message.need}
+                                                            showGoal={goalOf(row) !== goalOf(rows[index - 1])}
+                                                            resultOf={event.measured && measuredLink(event.measured)}
+                                                            next={
+                                                                event.proposal
+                                                                    ? proposalCard(event.proposal, message.need, true)
+                                                                    : needCard
+                                                            }
+                                                            research={
+                                                                research && (
+                                                                    <HogChatTasks
+                                                                        hog={hog}
+                                                                        tasks={[research]}
+                                                                        live={liveTasks}
+                                                                        state={snapshot.state}
+                                                                    />
+                                                                )
+                                                            }
+                                                        />
+                                                    ) : event?.kind === 'result' ? (
+                                                        <HogChatResult id={message.id} hog={hog} event={event} />
+                                                    ) : event?.kind === 'report' ? (
+                                                        <HogChatReport id={message.id} event={event} />
+                                                    ) : message.text.trim() &&
+                                                      message.text.trim() !== proposal?.step ? (
+                                                        <QuillAssistantBubble>
+                                                            {message.text.includes('](') ||
+                                                            SNAKE_CODE.test(message.text) ? (
+                                                                <div className={QUILL_ASSISTANT_PROSE_CLASS}>
+                                                                    <LazyLemonMarkdown
+                                                                        disableImages="all"
+                                                                        disableMentions
+                                                                        components={markdown}
+                                                                    >
+                                                                        {message.text}
+                                                                    </LazyLemonMarkdown>
+                                                                </div>
+                                                            ) : (
+                                                                <QuillAssistantMarkdown
+                                                                    content={message.text}
+                                                                    id={message.id}
+                                                                />
+                                                            )}
+                                                        </QuillAssistantBubble>
+                                                    ) : null}
+                                                    {proposal && proposalCard(proposal, message.need)}
+                                                    {answerStatus.has(message.id) && (
+                                                        <p
+                                                            className="HogsChatProposal__resolved HogsChatAnswerStatus"
+                                                            data-attr="hogs-need-answer-status"
+                                                        >
+                                                            <IconCheck aria-hidden />
+                                                            <span>{answerStatus.get(message.id)}</span>
+                                                        </p>
+                                                    )}
+                                                    {references.get(message.id)?.some((ref) => ref.task) && (
+                                                        <HogChatTasks
+                                                            hog={hog}
+                                                            live={liveTasks}
+                                                            state={state}
+                                                            tasks={references
+                                                                .get(message.id)!
+                                                                .flatMap((ref) => (ref.task ? [ref.task] : []))}
+                                                        />
+                                                    )}
+                                                    <ChatResources
+                                                        hog={hog}
+                                                        entries={[
+                                                            ...(references.get(message.id) ?? []).filter(
+                                                                (entry) => !entry.task
+                                                            ),
+                                                            ...row.messages
+                                                                .slice(1)
+                                                                .map((entry) =>
+                                                                    systemReference(snapshot.state, entry.text)
+                                                                ),
+                                                        ]}
+                                                    />
+                                                    {!asking && (
+                                                        <ChatMessageFooter
+                                                            className={cn(
+                                                                'HogsChatFooter',
+                                                                message.fromUser && 'justify-end'
+                                                            )}
+                                                        >
+                                                            {!message.fromUser && message.at && (
+                                                                <HogTime time={message.at} />
+                                                            )}
+                                                            <div className="HogsChatFooter__actions">
+                                                                {message.text.trim() && (
+                                                                    <QuillCopyButton
+                                                                        label="Copy message"
+                                                                        value={message.text}
+                                                                    />
+                                                                )}
+                                                                <QuillFooterButton
+                                                                    label="Copy message link"
+                                                                    onClick={() =>
+                                                                        copyChatLink(message.id, 'message link')
+                                                                    }
+                                                                >
+                                                                    <IconLink />
+                                                                </QuillFooterButton>
+                                                                {message.replyThread && !message.background && (
+                                                                    <QuillFooterButton
+                                                                        label="Copy thread link"
+                                                                        onClick={() =>
+                                                                            copyChatLink(
+                                                                                message.replyThread!,
+                                                                                'thread link'
+                                                                            )
+                                                                        }
+                                                                    >
+                                                                        <IconMessage />
+                                                                    </QuillFooterButton>
+                                                                )}
+                                                            </div>
+                                                            {message.fromUser && message.at && (
+                                                                <HogTime time={message.at} />
+                                                            )}
+                                                        </ChatMessageFooter>
+                                                    )}
+                                                </HogAnswerReveal>
+                                            </>
                                         )}
                                     </ChatMessageScrollerItem>
-                                )}
-                            </ChatMessageScrollerContent>
-                        </ChatMessageScrollerViewport>
-                        <ChatMessageScrollerButton
-                            render={(props, scroller) => (
-                                <Button {...props} {...inertWhenHidden(scroller.active)} variant="outline" size="sm" />
+                                )
+                            })}
+                            {waitingThread && (
+                                <ChatMessageScrollerItem messageId={`${waitingThread}-work`}>
+                                    <HogChatWorking
+                                        project={project}
+                                        hog={hog}
+                                        thread={waitingThread}
+                                        revision={snapshot.revision}
+                                    />
+                                </ChatMessageScrollerItem>
                             )}
-                        >
-                            <IconArrowRight className="rotate-90" />
-                            Latest
-                        </ChatMessageScrollerButton>
-                    </ChatMessageScroller>
-                </ChatMessageScrollerProvider>
-            </HogWorkReadingContext.Provider>
-            <div className="HogsChat__column HogsChat__footer">
-                {missingTarget && (
-                    <Callout tone="info" role="status" className="mb-2">
-                        <CalloutIcon />
-                        <CalloutContent>
-                            <CalloutTitle>Message not found</CalloutTitle>
-                            <CalloutDescription>
-                                The linked message is not in this chat. It may have been deleted, or the link is out of
-                                date.
-                            </CalloutDescription>
-                        </CalloutContent>
-                        <CalloutClose aria-label="Dismiss" onClick={clearTarget} />
-                    </Callout>
-                )}
-                {showBriefing && (
-                    <Callout className="mb-2">
-                        <CalloutIcon>
-                            <IconBell />
-                        </CalloutIcon>
-                        <CalloutContent>
-                            <CalloutTitle>Needs you</CalloutTitle>
-                            <CalloutDescription>
-                                {needs.length} {needs.length === 1 ? 'item is' : 'items are'} waiting for your review.
-                            </CalloutDescription>
-                        </CalloutContent>
-                        <CalloutActions>
-                            <Button
-                                size="sm"
-                                variant="outline"
-                                nativeButton={false}
-                                render={<LinkPrimitive to={hogUrl(hog, 'needs')} />}
-                            >
-                                Review
-                            </Button>
-                        </CalloutActions>
-                        <CalloutClose aria-label="Not now" onClick={() => setHideBriefing(true)} />
-                    </Callout>
-                )}
-                {approval && (
-                    <Callout tone="warning" className="mb-2">
-                        <CalloutIcon />
-                        <CalloutContent>
-                            <CalloutTitle>The agent asks for your OK</CalloutTitle>
-                            <CalloutDescription>{approval.action.label}</CalloutDescription>
-                        </CalloutContent>
-                        <CalloutActions>
-                            <Button
-                                size="sm"
-                                variant="primary"
-                                disabled={commandBusy}
-                                onClick={() =>
-                                    runCommand({
-                                        kind: 'Approve',
-                                        task: approval.task.id,
-                                        expected_review: approval.task.review_version ?? 0,
-                                        edited_draft: null,
-                                        always: false,
-                                        rule_id: crypto.randomUUID(),
-                                    })
-                                }
-                            >
-                                Approve
-                            </Button>
-                            <Button
-                                size="sm"
-                                variant="outline"
-                                disabled={commandBusy}
-                                onClick={() =>
-                                    runCommand({
-                                        kind: 'SendBack',
-                                        task: approval.task.id,
-                                        expected_review: approval.task.review_version ?? 0,
-                                        note: 'Declined.',
-                                    })
-                                }
-                            >
-                                Decline
-                            </Button>
-                        </CalloutActions>
-                    </Callout>
-                )}
-                {commandError && (
-                    <Callout tone="destructive" role="alert" className="mb-2">
-                        <CalloutIcon />
-                        <CalloutContent>
-                            <CalloutDescription>{commandError}</CalloutDescription>
-                        </CalloutContent>
-                        <CalloutActions>
-                            <Button size="sm" variant="outline" onClick={refresh}>
-                                Retry
-                            </Button>
-                        </CalloutActions>
-                    </Callout>
-                )}
-                {budgetUsed && (
-                    <Callout tone="warning" role="status" className="mb-2" data-attr="hogs-budget-used">
-                        <CalloutIcon />
-                        <CalloutContent>
-                            <CalloutDescription>{budgetNotice}</CalloutDescription>
-                        </CalloutContent>
-                        <CalloutActions>
-                            <Button
-                                size="sm"
-                                variant="outline"
-                                data-attr="hogs-budget-change"
-                                onClick={() => openSettings('budget')}
-                            >
-                                Change budget
-                            </Button>
-                        </CalloutActions>
-                    </Callout>
-                )}
-                <HogChatComposer
-                    stop={
-                        waiting &&
-                        (activeSession ? (
-                            <Button
-                                className="HogsChatComposer__send"
-                                aria-label="Stop answering"
-                                tooltip="Stop answering"
-                                variant="secondary"
-                                size="icon"
-                                disabled={commandBusy}
-                                onClick={() => runCommand({ kind: 'MoveTask', task: activeSession.id, column: 'Done' })}
-                            >
-                                <IconStopFilled className="size-2.5" />
-                            </Button>
-                        ) : (
-                            <HogChatRun
-                                thread={waitingThread!}
-                                key={waitingThread}
-                                project={project}
-                                hog={hog}
-                                refresh={refresh}
-                            />
-                        ))
-                    }
-                    key={JSON.stringify([hog, draft])}
-                    hog={hog}
-                    project={project}
-                    waiting={waiting}
-                    draft={draft}
-                    starters={
-                        messages.length
-                            ? []
-                            : [
-                                  'What should I do first?',
-                                  'Plan the next steps toward the mission',
-                                  'Summarize what changed this week',
-                              ]
-                    }
-                />
-            </div>
+                        </ChatMessageScrollerContent>
+                    </ChatMessageScrollerViewport>
+                    <div className="HogsChatControls">
+                        {question && <HogChatQuestionPill message={question.message} count={questions.length} />}
+                        <HogChatLatestButton arrivals={latestArrivals} far={latestDistance} />
+                    </div>
+                </ChatMessageScroller>
+                <div ref={anchorEnd} className="HogsChat__column HogsChat__footer">
+                    {missingTarget && (
+                        <Callout tone="info" role="status" className="mb-2">
+                            <CalloutIcon />
+                            <CalloutContent>
+                                <CalloutTitle>Message not found</CalloutTitle>
+                                <CalloutDescription>
+                                    The linked message is not in this chat. It may have been deleted, or the link is out
+                                    of date.
+                                </CalloutDescription>
+                            </CalloutContent>
+                            <CalloutClose aria-label="Dismiss" onClick={clearTarget} />
+                        </Callout>
+                    )}
+                    {showBriefing && (
+                        <Callout className="mb-2">
+                            <CalloutIcon>
+                                <IconBell />
+                            </CalloutIcon>
+                            <CalloutContent>
+                                <CalloutTitle>Needs you</CalloutTitle>
+                                <CalloutDescription>
+                                    {needs.length} {needs.length === 1 ? 'item is' : 'items are'} waiting for your
+                                    review.
+                                </CalloutDescription>
+                            </CalloutContent>
+                            <CalloutActions>
+                                <Button
+                                    size="sm"
+                                    variant="outline"
+                                    nativeButton={false}
+                                    render={<LinkPrimitive to={hogUrl(hog, 'needs')} />}
+                                >
+                                    Review
+                                </Button>
+                            </CalloutActions>
+                            <CalloutClose aria-label="Not now" onClick={() => setHideBriefing(true)} />
+                        </Callout>
+                    )}
+                    {commandError && !answerError && (
+                        <Callout tone="destructive" role="alert" className="mb-2">
+                            <CalloutIcon />
+                            <CalloutContent>
+                                <CalloutDescription>{commandError}</CalloutDescription>
+                            </CalloutContent>
+                            <CalloutActions>
+                                <Button size="sm" variant="outline" onClick={refresh}>
+                                    Retry
+                                </Button>
+                            </CalloutActions>
+                        </Callout>
+                    )}
+                    {budgetUsed &&
+                        !snapshot.state.threads.some(
+                            (thread) => thread.need?.kind === 'budget' && thread.need.status === 'open'
+                        ) && (
+                            <Callout tone="warning" role="status" className="mb-2" data-attr="hogs-budget-used">
+                                <CalloutIcon />
+                                <CalloutContent>
+                                    <CalloutDescription>{budgetNotice}</CalloutDescription>
+                                </CalloutContent>
+                            </Callout>
+                        )}
+                    <HogChatComposer
+                        stop={
+                            stopping ? (
+                                <HogButtonCard card={stopping}>
+                                    <Button
+                                        className="HogsChatComposer__send"
+                                        aria-label="Stop work"
+                                        variant="secondary"
+                                        size="icon"
+                                        disabled={commandBusy}
+                                        onClick={() => command({ kind: 'StopWork' })}
+                                    >
+                                        <IconStopFilled className="size-2.5" />
+                                    </Button>
+                                </HogButtonCard>
+                            ) : undefined
+                        }
+                        key={JSON.stringify([hog, draft])}
+                        target={
+                            composerNeed && {
+                                id: composerNeed.id,
+                                label: composerNeed.question,
+                                aimed: composerNeed === replyNeed,
+                            }
+                        }
+                        onClearTarget={() => (replyNeed ? setReplyTarget(undefined) : setUntyped(typedNeed?.id))}
+                        hog={hog}
+                        project={project}
+                        waiting={waiting}
+                        draft={draft}
+                        starters={
+                            messages.length
+                                ? []
+                                : snapshot.state.topic.mission.trim()
+                                  ? [
+                                        'What should I do first?',
+                                        'Plan the next steps toward the mission',
+                                        'Summarize what changed this week',
+                                    ]
+                                  : [
+                                        'Help me choose a goal to work on',
+                                        'What can you watch for me?',
+                                        'Summarize what changed this week',
+                                    ]
+                        }
+                    />
+                </div>
+            </ChatMessageScrollerProvider>
         </section>
     )
 }

@@ -92,7 +92,7 @@ export const hogCommandLogic = kea<hogCommandLogicType>([
                     .then(actions.applied)
                     .catch(() => undefined)
                 actions.commandSettled(null)
-                return envelope.command
+                return envelope
             } catch (failure) {
                 actions.commandSettled(failureMessage(failure, 'Could not save your changes. Try again.'))
                 return null

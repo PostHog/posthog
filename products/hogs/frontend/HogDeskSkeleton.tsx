@@ -44,10 +44,10 @@ function FilePreviewSkeleton(): JSX.Element {
 }
 
 function PageSkeleton({ section, item }: { section: Exclude<HogSection, 'chat'>; item?: string }): JSX.Element {
-    const creating = !!item && item.startsWith('new')
-    const taskOpen = (section === 'tasks' || section === 'needs') && !!item && !creating
+    const creating = section === 'routines' && item === 'new'
+    const taskOpen = (section === 'tasks' || section === 'needs') && !!item
     const filePreview = section === 'files' && !!item && !item.endsWith('/')
-    const composer = (section !== 'needs' || !!item) && !creating && !filePreview
+    const composer = ((section !== 'needs' && section !== 'tasks') || !!item) && !creating && !filePreview
     const shape = shapes[section]
     return (
         <>

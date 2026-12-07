@@ -936,14 +936,9 @@ export async function createSignedCommit(
     }
   }
 
-  let tip = await remoteTip(ctx, branch);
-  if (tip === null) {
-    // New branch: create it from the local HEAD, which is already present —
-    // no fetch needed to diff against it.
-    const baseSha = await gitText(["rev-parse", "HEAD"], ctx.cwd);
-    await createRef(ctx, repo, branch, baseSha);
-    tip = baseSha;
-  } else {
+  const remoteOid = await remoteTip(ctx, branch);
+  const tip = remoteOid ?? (await gitText(["rev-parse", "HEAD"], ctx.cwd));
+  if (remoteOid !== null) {
     // Existing branch: make its tip object local so the staged diff (and any
     // later reset) can resolve it.
     await runGit(["fetch", "--no-tags", "origin", branch], ctx.cwd);
@@ -953,6 +948,14 @@ export async function createSignedCommit(
   }
 
   const changes = await buildFileChanges(ctx, tip);
+  if (
+    process.env.POSTHOG_RESTRICT_GITHUB_WORKFLOW_CHANGES === "1" &&
+    [...changes.additions, ...changes.deletions].some(({ path }) =>
+      path.startsWith(".github/"),
+    )
+  ) {
+    throw new Error("Remove the files under .github/ and commit again.");
+  }
   if (changes.additions.length === 0 && changes.deletions.length === 0) {
     // The staged tree already equals the branch tip. If the index differs from HEAD there ARE
     // staged changes — they're just already present on `branch` — so this is an idempotent
@@ -970,6 +973,9 @@ export async function createSignedCommit(
   }
 
   await assertNoBaseLeak(ctx, branch, tip, writeBase);
+  if (remoteOid === null) {
+    await createRef(ctx, repo, branch, tip);
+  }
 
   const body = [input.body, buildPostHogTrailers(ctx.taskId).join("\n")]
     .filter(Boolean)

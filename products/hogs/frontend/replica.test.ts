@@ -64,4 +64,16 @@ it('places a delegated task on the request, its fact receipt on the reply, and a
         ['Ready', undefined],
         ['Update', 'resume'],
     ])
+    hog.state.activity[0].text = 'Learned “Saved a finding about the upload page”.'
+    ask.outcomes.splice(1, 0, {
+        Reply: { to: 'User', text: 'Learned “Saved a finding about…', system: true, at: '2025-01-01T10:09:00Z' },
+    })
+    const noticed = conversation(hog)
+    expect(noticed.map(({ text }) => text)).toEqual([
+        'Read this\n\nFile · report.txt',
+        'Ready',
+        'Learned “Saved a finding about…',
+        'Update',
+    ])
+    expect([...chatReferences(hog, noticed).values()].flat()).toEqual([expect.objectContaining({ section: 'tasks' })])
 })

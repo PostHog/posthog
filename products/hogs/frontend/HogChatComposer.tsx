@@ -3,7 +3,7 @@ import './hogChat.scss'
 import { useActions, useValues } from 'kea'
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 
-import { IconDocument, IconFolder, IconPlus, IconUpload } from '@posthog/icons'
+import { IconCornerDownRight, IconDocument, IconFolder, IconPlus, IconUpload } from '@posthog/icons'
 import {
     Button,
     Callout,
@@ -12,6 +12,7 @@ import {
     CalloutDescription,
     CalloutIcon,
     Chip,
+    ChipClose,
     DropdownMenu,
     DropdownMenuContent,
     DropdownMenuItem,
@@ -96,6 +97,8 @@ export function HogChatComposer({
     placeholder = 'Message this Hog',
     onSent,
     draftScope = hog,
+    target,
+    onClearTarget,
 }: {
     project: number
     hog: string
@@ -107,6 +110,8 @@ export function HogChatComposer({
     placeholder?: string
     onSent?: () => void
     draftScope?: string
+    target?: { id: string; label: string; aimed: boolean }
+    onClearTarget?: () => void
 }): JSX.Element {
     const [text, setTextState] = useState(() => draft || readDraft(project, draftScope))
     const setText = (value: string): void => {
@@ -114,6 +119,8 @@ export function HogChatComposer({
         writeDraft(project, draftScope, value)
     }
     const [attachments, setAttachments] = useState<ChatAttachment[]>([])
+    const [contextDropped, setContextDropped] = useState(false)
+    const subject = contextDropped ? undefined : context
     const [paths, setPaths] = useState<string[]>()
     const logic = hogsLogic({ project })
     const { queuedChats, hogs } = useValues(logic)
@@ -129,7 +136,14 @@ export function HogChatComposer({
     const uploads = useRef<File[]>([])
     const picker = useRef<HTMLInputElement>(null)
     const field = useRef<HTMLTextAreaElement>(null)
-    const pending = useRef<{ text: string; envelope: QueuedChatEnvelope }>()
+    const pending = useRef<{ text: string; target?: string; envelope: QueuedChatEnvelope }>()
+    const targetId = target?.id
+    const aimed = !!target?.aimed
+    useEffect(() => {
+        if (targetId && aimed) {
+            field.current?.focus()
+        }
+    }, [targetId, aimed])
     useEffect(() => {
         const textarea = field.current
         if (draft && textarea) {
@@ -166,8 +180,8 @@ export function HogChatComposer({
             return
         }
         await perform(async () => {
-            if (pending.current?.text !== message) {
-                const fullText = [text.trim(), await context?.text(), ...attachments.map((file) => file.text)]
+            if (pending.current?.text !== message || pending.current.target !== target?.id) {
+                const fullText = [text.trim(), await subject?.text(), ...attachments.map((file) => file.text)]
                     .filter(Boolean)
                     .join('\n\n')
                 if (fullText.length > MAX_MESSAGE_LENGTH) {
@@ -177,6 +191,7 @@ export function HogChatComposer({
                 }
                 pending.current = {
                     text: message,
+                    target: target?.id,
                     envelope: {
                         id: crypto.randomUUID(),
                         topic: hog,
@@ -185,11 +200,12 @@ export function HogChatComposer({
                             text: fullText,
                             message_id: crypto.randomUUID(),
                             task_id: crypto.randomUUID(),
+                            ...(target ? { need_id: target.id } : {}),
                         },
                     },
                 }
             }
-            if (waiting) {
+            if (waiting && !target) {
                 const envelope = queued
                     ? {
                           ...queued.envelope,
@@ -207,6 +223,7 @@ export function HogChatComposer({
                     envelope,
                     attachments: [...(queued?.attachments ?? []), ...attachments],
                 })
+                steerQueuedChat(hog)
             } else {
                 await submitCommand(project, pending.current.envelope)
             }
@@ -216,6 +233,7 @@ export function HogChatComposer({
             setPaths(undefined)
             refresh()
             onSent?.()
+            onClearTarget?.()
         }, 'Could not send your message. Try again.')
         field.current?.focus()
     }
@@ -469,8 +487,7 @@ export function HogChatComposer({
                 busy={busy}
                 placeholder={placeholder}
                 hasAttachments={attachments.length > 0}
-                submitLabel={waiting ? 'Queue message' : undefined}
-                stop={waiting && !message ? stop : undefined}
+                stop={text.trim() || attachments.length ? undefined : stop}
                 textAreaRef={field}
                 onPaste={(event) => {
                     if (event.clipboardData.files.length) {
@@ -479,12 +496,27 @@ export function HogChatComposer({
                     }
                 }}
                 chips={
-                    (context || attachments.length > 0) && (
+                    (subject || target || attachments.length > 0) && (
                         <>
                             {' '}
-                            {context && (
-                                <Chip className="max-w-full">
-                                    <span className="truncate">{context.label}</span>
+                            {target && (
+                                <Chip className="HogsReplyTarget max-w-full" data-attr="hogs-reply-target">
+                                    <IconCornerDownRight aria-hidden />
+                                    <span className="truncate">Reply to: {target.label}</span>
+                                    <ChipClose aria-label="Stop replying to this question" onClick={onClearTarget} />
+                                </Chip>
+                            )}
+                            {subject && (
+                                <Chip className="max-w-full" data-attr="hogs-composer-subject">
+                                    <span className="truncate">{subject.label}</span>
+                                    <ChipClose
+                                        aria-label="Remove reference"
+                                        disabled={busy}
+                                        onClick={() => {
+                                            pending.current = undefined
+                                            setContextDropped(true)
+                                        }}
+                                    />
                                 </Chip>
                             )}
                             {attachments.map((attachment) => (

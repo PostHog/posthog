@@ -1165,11 +1165,24 @@ class TestScoutHarnessStructuredOutputAPI(APIBaseTest):
         run.refresh_from_db()
         assert (run.metadata or {}).get("structured_output_count") == 3
 
-    def test_record_output_is_all_or_nothing_on_invalid_record(self) -> None:
-        run = self._make_run_with_schema()
+    @parameterized.expand(
+        [
+            ("unknown_verdict", {"verdict": "terrible", "reason": "not in the enum"}),
+            ("digits_in_reason", {"verdict": "good", "reason": "contains 42"}),
+        ]
+    )
+    def test_record_output_is_all_or_nothing_on_invalid_record(self, _name: str, invalid: dict) -> None:
+        schema = {
+            **_STRUCTURED_OUTPUT_SCHEMA,
+            "properties": {
+                **_STRUCTURED_OUTPUT_SCHEMA["properties"],
+                "reason": {"type": "string", "pattern": r"^[^\d]*$"},
+            },
+        }
+        run = self._make_run_with_schema(structured_output_schema=schema)
         records = [
             {"payload": {"verdict": "good", "reason": "fine"}},
-            {"payload": {"verdict": "terrible", "reason": "not in the enum"}},
+            {"payload": invalid},
         ]
         with patch(
             "products.signals.backend.scout_harness.tools.structured_output.capture_batch_internal"
@@ -1417,6 +1430,11 @@ class TestStructuredOutputSchemaValidation(SimpleTestCase):
                 "regex_pattern_rejected",
                 {"type": "object", "properties": {"x": {"type": "string", "pattern": "^(a+)+$"}}},
                 False,
+            ),
+            (
+                "fixed_no_digits_pattern_allowed",
+                {"type": "object", "properties": {"x": {"type": "string", "pattern": r"^[^\d]*$"}}},
+                True,
             ),
             (
                 "property_named_pattern_allowed",

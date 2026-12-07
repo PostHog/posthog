@@ -81,8 +81,52 @@
     white-space: nowrap;
 }
 
-.HogsChatTasks__row strong {
+.HogsChatTasks__row {
+    position: relative;
+}
+
+.HogsChatTasks__open {
+    display: flex;
+    min-width: 0;
     max-width: 55%;
+    color: inherit;
+    text-decoration: none;
+
+    &::after {
+        position: absolute;
+        inset: 0;
+        content: '';
+        border-radius: inherit;
+    }
+
+    &:hover {
+        color: inherit;
+    }
+
+    &:focus-visible {
+        outline: none;
+    }
+
+    strong {
+        min-width: 0;
+    }
+}
+
+.HogsChatTasks__row:has(.HogsChatTasks__open:focus-visible) {
+    outline: 2px solid var(--primary);
+    outline-offset: -2px;
+}
+
+.HogsChatTasks__state {
+    flex: none;
+    color: var(--hogs-muted);
+    white-space: nowrap;
+}
+
+.HogsChatTasks__pull {
+    position: relative;
+    z-index: 1;
+    flex: none;
 }
 
 .HogsChatTasks__detail {
@@ -103,14 +147,90 @@
     color: var(--hogs-muted);
 }
 
+@container hogs-scene (max-width: 560px) {
+    .HogsChatTasks__row {
+        flex-wrap: wrap;
+        row-gap: 2px;
+        align-items: flex-start;
+        padding-block: 6px;
+
+        &::before {
+            flex: none;
+            order: 2;
+            width: 13px;
+            content: '';
+        }
+
+        > .HogsTaskMark {
+            margin-top: 1px;
+        }
+
+        > :last-child {
+            order: 1;
+            margin-top: 2px;
+        }
+
+        > :not(.HogsTaskMark, .HogsChatTasks__open, :last-child) {
+            order: 2;
+        }
+    }
+
+    .HogsChatTasks__open {
+        flex: 1 0 calc(100% - 48px);
+        max-width: none;
+
+        strong {
+            display: -webkit-box;
+            white-space: normal;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+        }
+    }
+
+    .HogsChatTasks__detail {
+        min-width: 0;
+    }
+}
+
 .HogsChatComposer__anchor {
     position: relative;
     height: 0;
 }
 
+.group\/hogs-turn {
+    position: relative;
+}
+
 .HogsChat .HogsChatFooter {
+    position: absolute;
+    top: 100%;
+    right: 0;
+    left: 0;
     gap: 2px;
-    min-height: 22px;
+    height: 24px;
+    min-height: 0;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 120ms ease;
+}
+
+@media (hover: hover) {
+    .group\/hogs-turn:hover .HogsChatFooter {
+        pointer-events: auto;
+        opacity: 1;
+    }
+}
+
+.group\/hogs-turn:has(:focus-visible) .HogsChatFooter {
+    pointer-events: auto;
+    opacity: 1;
+}
+
+@media (hover: none) {
+    .group\/hogs-turn[data-tapped] .HogsChatFooter {
+        pointer-events: auto;
+        opacity: 1;
+    }
 }
 
 .HogsChat .HogsChatFooter:not(.justify-end) {
@@ -129,19 +249,22 @@ small > .HogsTime {
     color: inherit;
 }
 
-.HogsChatFooter__actions {
-    display: inline-flex;
-    opacity: 0;
-    transition: opacity 120ms ease;
+.HogsChatFooter__actions .quill-button--size-icon-xs {
+    width: 1.5rem;
+    height: 1.5rem;
+
+    svg:not([class*='size-']) {
+        width: 0.875rem;
+        height: 0.875rem;
+    }
 }
 
-.group\/hogs-turn:hover .HogsChatFooter__actions,
-.group\/hogs-turn:focus-within .HogsChatFooter__actions {
-    opacity: 1;
+.HogsChatFooter__actions {
+    display: inline-flex;
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .HogsChatFooter__actions {
+    .HogsChat .HogsChatFooter {
         transition: none;
     }
 }
@@ -149,6 +272,32 @@ small > .HogsTime {
 .group\/hogs-turn[data-selected] {
     border-radius: 10px;
     animation: HogsTurn__highlight 2.4s ease-out;
+}
+
+.HogsChat__content {
+    position: relative;
+    isolation: isolate;
+}
+
+.HogsChatArrival {
+    position: absolute;
+    right: calc(var(--hogs-gutter) - 8px);
+    left: calc(var(--hogs-gutter) - 8px);
+    z-index: -1;
+    pointer-events: none;
+    border-radius: 10px;
+    animation: HogsArrival__glow 2.4s ease-out forwards;
+}
+
+@keyframes HogsArrival__glow {
+    0%,
+    30% {
+        background: color-mix(in oklab, var(--color-accent) 14%, transparent);
+    }
+
+    100% {
+        background: transparent;
+    }
 }
 
 @keyframes HogsTurn__highlight {
@@ -221,22 +370,69 @@ small > .HogsTime {
     }
 }
 
-.HogsChatSystem {
-    display: flex;
-    gap: 8px;
-    align-items: flex-start;
-    padding: 8px 12px;
-    margin: 0;
-    font-size: 13px;
-    line-height: 1.45;
-    color: var(--muted-foreground);
-    background: var(--fill-hover);
-    border-radius: 8px;
+.HogsChat .quill-chat-message-scroller__item {
+    content-visibility: visible;
+    contain-intrinsic-size: none;
+}
 
-    > svg {
-        flex-shrink: 0;
-        width: 16px;
-        height: 16px;
-        margin-top: 1px;
+.HogsChat .HogsChat__column.quill-chat-message-scroller__content {
+    row-gap: 24px;
+}
+
+.HogsChat .quill-chat-message-scroller__item[data-turn] {
+    margin-top: 12px;
+}
+
+.HogsChat .HogsChatMark {
+    display: flex;
+    margin: 0 0 6px;
+    font-size: 12px;
+    line-height: 18px;
+}
+
+.HogsChatMark--end {
+    justify-content: flex-end;
+}
+
+.HogsChat .quill-chat-message-scroller__item > .HogsReplyWork:first-child,
+.HogsChat .HogsChatMark + .HogsReplyWork {
+    margin-top: -5px;
+}
+
+.HogsChat .HogsChatEvent > .HogsDetails:last-child > .HogsDetails__toggle[aria-expanded='false'] {
+    margin-bottom: -4px;
+}
+
+.HogsChat .quill-chat-bubble--variant-ghost > .quill-chat-bubble__content {
+    border-block-width: 0;
+}
+
+.HogsChat .HogsChatChanges .HogsChatResource {
+    margin-block: -2.5px;
+
+    li {
+        display: flex;
     }
+}
+
+.HogsChat .HogsChatNew {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    margin: 0 0 12px;
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--hogs-muted);
+
+    &::before,
+    &::after {
+        flex: 1;
+        height: 1px;
+        content: '';
+        background: var(--border);
+    }
+}
+
+.HogsChat .quill-chat-message-scroller__item:has(> .HogsChatNew) {
+    scroll-margin-top: 24px;
 }

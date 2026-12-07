@@ -16,7 +16,23 @@ from posthog.oauth_provenance import get_oauth_access_token, is_sandbox_oauth_re
 from posthog.permissions import scopes_caller_lacks
 
 from products.hogs.backend.facade import api
-from products.hogs.backend.facade.contracts import HogGoalDirection
+from products.hogs.backend.facade.contracts import (
+    HogFactOrigin,
+    HogGoalDirection,
+    HogGoalPeriod,
+    HogGoalProductEffect,
+    HogGoalRole,
+    HogReportNextStep,
+    HogReportProductChange,
+    HogReportStep,
+)
+from products.hogs.backend.presentation.replica_serializers import (
+    HogChatEditSerializer,
+    HogCommandReceiptSerializer,
+    HogNeedResponseSerializer,
+    HogProposalResponseSerializer,
+    HogStopWorkSerializer,
+)
 from products.hogs.backend.presentation.scout_access import canonical_scout_access, show_scouts
 from products.mcp_store.backend.facade.api import workflow_connector_catalog
 from products.mcp_store.backend.facade.run_scope_hooks import run_installation_allowlist
@@ -28,9 +44,32 @@ from products.workflows.backend.facade.api import can_edit_workflows
 _RULE_OPTIONS = api.rule_options()
 
 
+class HogReportProductChangeSerializer(serializers.Serializer):
+    text = serializers.CharField(max_length=400, help_text="The product change and the condition where it applies.")
+    effect = serializers.ChoiceField(choices=HogGoalProductEffect.choices, help_text="What the change should do.")
+    basis_id = serializers.CharField(max_length=250, help_text="The ID of the report being reviewed.")
+
+
+class HogReportNextStepSerializer(serializers.Serializer):
+    next_step = serializers.ChoiceField(choices=HogReportStep.choices, help_text="Choose one follow-up to suggest.")
+    text = serializers.CharField(
+        required=False, max_length=200, help_text="For a question or a check, give one short sentence."
+    )
+    product_change = HogReportProductChangeSerializer(required=False, help_text="Use for a product change.")
+
+
+class HogReportStepReceiptSerializer(serializers.Serializer):
+    accepted = serializers.BooleanField(help_text="Whether the follow-up was accepted for this review.")
+
+
 class HogsScoutCreateSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=100)
     instructions = serializers.CharField(max_length=16000)
+    insight_short_id = serializers.CharField(
+        required=False,
+        max_length=12,
+        help_text="Give the saved insight's short ID if this Scout checks one. Goals already check their own insights.",
+    )
     cron = serializers.CharField(
         required=False,
         max_length=100,
@@ -70,6 +109,8 @@ class HogsContextKind(models.TextChoices):
     GOAL = "goal", "goal"
     FACT = "fact", "fact"
     RULE = "rule", "rule"
+    CONNECTOR = "connector", "connector"
+    REPOSITORY_ACCESS = "repository_access", "repository access"
 
 
 class HogsRuleEffect(models.TextChoices):
@@ -81,12 +122,27 @@ class HogsRuleEffect(models.TextChoices):
 class HogsContextAddSerializer(serializers.Serializer):
     kind = serializers.ChoiceField(
         choices=HogsContextKind.choices,
+        help_text=("Save a mission, goal, fact or rule, or request connector or repository access from the person."),
+    )
+    origin = serializers.ChoiceField(
+        choices=HogFactOrigin.choices,
+        required=False,
+        help_text="Required for a fact. Use owner_said for what the person just told you, or data for what you found.",
+    )
+    fact_only = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text="Use true only if the person just shared a fact and asked for nothing else.",
+    )
+    text = serializers.CharField(
+        max_length=500,
         help_text=(
-            "What to save: a new mission that replaces the current one, a goal, a fact, or a rule about what you "
-            "may do."
+            "For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. "
+            "For the github-other-repositories rule, give just owner/repository. "
+            "For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the "
+            "context sentence, exact connector name, or GitHub repository as owner/repository."
         ),
     )
-    text = serializers.CharField(max_length=500, help_text="The mission, goal, fact or rule, as one clear sentence.")
     source_url = serializers.CharField(
         required=False,
         allow_blank=True,
@@ -104,7 +160,7 @@ class HogsContextAddSerializer(serializers.Serializer):
         max_length=120,
         help_text=(
             "Fact only: the name of the evidence, such as the insight name or a source the person named. "
-            "You can give a name without a URL."
+            "A name without a URL is enough."
         ),
     )
     insight_short_id = serializers.CharField(
@@ -117,8 +173,15 @@ class HogsContextAddSerializer(serializers.Serializer):
     better_when = serializers.ChoiceField(
         choices=HogGoalDirection.choices,
         required=False,
-        default="up",
-        help_text="Goal only. Use up if a higher value is better or down if a lower value is better.",
+        help_text="Required for a goal. Use up if a higher value is better or down if a lower value is better.",
+    )
+    role = serializers.ChoiceField(
+        choices=HogGoalRole.choices, required=False, help_text="Required for a goal. Choose primary or secondary."
+    )
+    period = serializers.ChoiceField(
+        choices=HogGoalPeriod.choices,
+        required=False,
+        help_text="Goal only: use day, week, or month if the person asked for it. Otherwise omit it.",
     )
     effect = serializers.ChoiceField(
         choices=HogsRuleEffect.choices,
@@ -131,10 +194,12 @@ class HogsContextAddSerializer(serializers.Serializer):
         required=False,
         allow_blank=True,
         default="",
-        help_text="Required for a rule. Choose an action Hogs can enforce.",
+        help_text="Required for a rule. For one repository only, use github-other-repositories and deny. To leave merging to the person, use github-merge and deny.",
     )
 
     def validate(self, attrs: dict) -> dict:
+        if attrs["kind"] == "fact" and "origin" not in attrs:
+            raise serializers.ValidationError("Choose owner_said or data for the fact’s origin.")
         if attrs["kind"] == "goal" and not attrs["insight_short_id"]:
             raise serializers.ValidationError("Choose a saved insight in this project.")
         if attrs["kind"] == "rule" and not attrs["action"]:
@@ -256,13 +321,6 @@ class HogsTaskWaitSerializer(serializers.Serializer):
     )
 
 
-class HogsTaskAnswerSerializer(serializers.Serializer):
-    request_id = request_id_field("answer")
-    item_id = serializers.UUIDField(help_text="The board item asking for input.")
-    question_run_id = serializers.UUIDField(help_text="The run ID that asked the question.")
-    answer = serializers.CharField(max_length=16000, help_text="The person's answer to the child task.")
-
-
 class HogsTaskWaitResultSerializer(serializers.Serializer):
     status = serializers.CharField(
         help_text=(
@@ -331,7 +389,7 @@ def file_text(team_id: int, owner_id: int, topic_id: UUID, path: str, offset: in
 class HogsTopicSerializer(serializers.Serializer):
     id = serializers.UUIDField(read_only=True)
     title = serializers.CharField(max_length=255)
-    mission = serializers.CharField()
+    mission = serializers.CharField(allow_blank=True)
     conversation_id = serializers.UUIDField(read_only=True, allow_null=True)
     created_at = serializers.DateTimeField(read_only=True)
 
@@ -346,6 +404,13 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     serializer_class = HogsTopicSerializer
     path_parameters = {"pk": UUID}
     records_have_object_access_rules = False
+
+    def dangerously_get_required_scopes(self, request: Request, view: viewsets.ViewSet) -> list[str] | None:
+        if self.action != "scout_status":
+            return None
+        if is_sandbox_oauth_request(request):
+            return ["hogs_scout:write"]
+        return ["hogs:write", "signal_scout:write"]
 
     def _conversation(self, request: Request) -> UUID | None:
         if is_sandbox_oauth_request(request):
@@ -380,7 +445,7 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     @extend_schema(
         responses=HogsTopicDetailsSerializer,
         parameters=[
-            OpenApiParameter("result_path", str, description="Read a routine result file from this topic."),
+            OpenApiParameter("result_path", str, description="Read a routine result file from this Hog."),
             OpenApiParameter("offset", int, description="Character offset in the requested routine result."),
             OpenApiParameter(
                 "workflow_server_id",
@@ -410,14 +475,14 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             detail["context"]["workflow_mcp"] = workflow_connector_catalog(self.team_id, selected)
         if path:
             if not path.startswith("Routine results/"):
-                raise serializers.ValidationError("Choose a routine result from this topic.")
+                raise serializers.ValidationError("Choose a routine result from this Hog.")
             offset = serializers.IntegerField(min_value=0).run_validation(request.query_params.get("offset", 0))
             detail["context"]["routine_result"] = file_text(self.team_id, request.user.pk, topic.id, path, offset)
         return Response(detail)
 
     def create(self, request: Request, **kwargs: Any) -> Response:
         if is_sandbox_oauth_request(request):
-            raise PermissionDenied("Only a person can create a topic.")
+            raise PermissionDenied("Only a person can create a Hog.")
         data = HogsTopicSerializer(data=request.data)
         data.is_valid(raise_exception=True)
         topic = api.create_topic(self.team_id, request.user.pk, **data.validated_data)
@@ -432,6 +497,30 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         data.is_valid(raise_exception=True)
         topic = api.bind_conversation(self.team_id, request.user.pk, pk, data.validated_data["task_id"])
         return Response(HogsTopicSerializer(topic).data)
+
+    @extend_schema(
+        operation_id="hogs_topics_report_next_step",
+        request=HogReportNextStepSerializer,
+        responses=HogReportStepReceiptSerializer,
+    )
+    @action(methods=["post"], detail=True, url_path="reports/next-step", required_scopes=["hogs:read"])
+    def report_next_step(self, request: Request, pk: UUID, **kwargs: Any) -> Response:
+        actor = self._delegating_run(request)
+        payload = HogReportNextStepSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        data = payload.validated_data
+        change = data.get("product_change")
+        step = HogReportNextStep(
+            next_step=HogReportStep(data["next_step"]),
+            text=data.get("text"),
+            product_change=HogReportProductChange(
+                text=change["text"], effect=HogGoalProductEffect(change["effect"]), basis_id=change["basis_id"]
+            )
+            if change is not None
+            else None,
+        )
+        api.submit_report_next_step(self.team_id, request.user.pk, pk, actor, step)
+        return Response(HogReportStepReceiptSerializer({"accepted": True}).data)
 
     @extend_schema(
         operation_id="hogs_topics_start_task", request=HogsTaskStartSerializer, responses=HogsTaskStartOutcomeSerializer
@@ -477,29 +566,6 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         return Response(HogsTaskWaitResultSerializer(result).data)
 
     @extend_schema(
-        operation_id="hogs_topics_answer_task",
-        request=HogsTaskAnswerSerializer,
-        responses=HogsTaskStartResultSerializer,
-    )
-    @action(methods=["post"], detail=True, url_path="tasks/answer", required_scopes=["hogs_task:write"])
-    def answer_task(self, request: Request, pk: UUID, **kwargs: Any) -> Response:
-        starter = self._delegating_run(request)
-        payload = HogsTaskAnswerSerializer(data=request.data)
-        payload.is_valid(raise_exception=True)
-        result = api.answer_child(
-            team=self.team,
-            user=request.user,
-            parent_task_id=starter.parent_task_id,
-            parent_run_id=starter.parent_run_id,
-            topic_id=pk,
-            request_id=request_key(pk, payload.validated_data["request_id"]),
-            item_id=payload.validated_data["item_id"],
-            question_run_id=payload.validated_data["question_run_id"],
-            answer=payload.validated_data["answer"],
-        )
-        return Response(HogsTaskStartResultSerializer(result).data)
-
-    @extend_schema(
         operation_id="hogs_topics_create_scout",
         request=HogsScoutCreateSerializer,
         responses={200: HogsScoutSerializer, 201: HogsScoutSerializer},
@@ -508,7 +574,7 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     def create_scout(self, request: Request, pk: UUID, **kwargs: Any) -> Response:
         task_id = self._conversation(request)
         if task_id is None or not canonical_scout_access(self):
-            raise PermissionDenied("Create this scout from its Hogs topic in a project you can access.")
+            raise PermissionDenied("Create this scout from the Hog it belongs to in a project you can access.")
         payload = HogsScoutCreateSerializer(data=request.data)
         payload.is_valid(raise_exception=True)
         scout, created = api.create_topic_scout(
@@ -520,17 +586,32 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             instructions=payload.validated_data["instructions"],
             cron=payload.validated_data.get("cron"),
             request=request,
+            insight_short_id=payload.validated_data.get("insight_short_id"),
         )
         return Response(HogsScoutSerializer(scout).data, status=201 if created else 200)
 
     @extend_schema(
         operation_id="hogs_topics_set_scout_enabled", request=HogsScoutStatusSerializer, responses=HogsScoutSerializer
     )
-    @action(methods=["post"], detail=True, required_scopes=["hogs_scout:write"])
+    @action(methods=["post"], detail=True)
     def scout_status(self, request: Request, pk: UUID, **kwargs: Any) -> Response:
+        return self._scout_status(request, pk, self._conversation(request))
+
+    @extend_schema(
+        operation_id="hogs_topics_set_scout_enabled_from_chat",
+        request=HogsScoutStatusSerializer,
+        responses=HogsScoutSerializer,
+    )
+    @action(methods=["post"], detail=True, url_path="scouts/status", required_scopes=["hogs_scout:write"])
+    def scout_status_from_chat(self, request: Request, pk: UUID, **kwargs: Any) -> Response:
         task_id = self._conversation(request)
-        if task_id is None or not canonical_scout_access(self):
-            raise PermissionDenied("Manage this scout from its Hogs topic in a project you can access.")
+        if task_id is None:
+            raise PermissionDenied("Use this tool from a Hogs run.")
+        return self._scout_status(request, pk, task_id)
+
+    def _scout_status(self, request: Request, pk: UUID, task_id: UUID | None) -> Response:
+        if not canonical_scout_access(self):
+            raise PermissionDenied("Manage this scout from the Hog it belongs to in a project you can access.")
         payload = HogsScoutStatusSerializer(data=request.data)
         payload.is_valid(raise_exception=True)
         scout = api.set_topic_scout_enabled(
@@ -551,7 +632,7 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     def bind_routine(self, request: Request, pk: UUID, **kwargs: Any) -> Response:
         task_id = self._conversation(request)
         if task_id is None or not canonical_scout_access(self):
-            raise PermissionDenied("Link this routine from its Hogs topic in a project you can access.")
+            raise PermissionDenied("Link this routine from the Hog it belongs to in a project you can access.")
         payload = HogsRoutineBindSerializer(data=request.data)
         payload.is_valid(raise_exception=True)
         routine = api.bind_topic_routine(
@@ -572,7 +653,7 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     def add_source(self, request: Request, pk: UUID, **kwargs: Any) -> Response:
         task_id = self._conversation(request)
         if task_id is None:
-            raise PermissionDenied("Add this from its Hogs topic.")
+            raise PermissionDenied("Add this from the Hog it belongs to.")
         payload = HogsSourceAddSerializer(data=request.data)
         payload.is_valid(raise_exception=True)
         source = api.add_topic_source(
@@ -587,10 +668,12 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     def add_context(self, request: Request, pk: UUID, **kwargs: Any) -> Response:
         task_id = self._conversation(request)
         if task_id is None:
-            raise PermissionDenied("Add this from its Hogs topic.")
+            raise PermissionDenied("Add this from the Hog it belongs to.")
         payload = HogsContextAddSerializer(data=request.data)
         payload.is_valid(raise_exception=True)
         data = payload.validated_data
+        if data["kind"] == "goal" and scopes_caller_lacks(request, ["insight:read"]):
+            raise PermissionDenied("You need permission to read the insight.")
         result = api.add_topic_context(
             team=self.team,
             user=request.user,
@@ -599,13 +682,111 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             kind=data["kind"],
             text=data["text"],
             insight_short_id=data["insight_short_id"],
-            better_when=data["better_when"],
+            better_when=data.get("better_when"),
+            role=data.get("role"),
+            period=data.get("period"),
             effect=data["effect"],
             action=data["action"],
             source_url=data["source_url"],
             source_label=data["source_label"],
+            origin=data.get("origin", "data"),
+            fact_only=data["fact_only"],
+            scout_request=self._scout_request(request) if data["kind"] == "goal" else None,
         )
         return Response(HogsContextSerializer(result).data)
+
+    def _scout_request(self, request: Request) -> Request | None:
+        if not scopes_caller_lacks(request, ["signal_scout:write", "llm_skill:write"]) and canonical_scout_access(self):
+            return request
+        return None
+
+    @extend_schema(
+        operation_id="hogs_topics_edit_in_chat", request=HogChatEditSerializer, responses=HogCommandReceiptSerializer
+    )
+    @action(methods=["post"], detail=True, url_path="context/edit", required_scopes=["hogs_scout:write"])
+    def edit_in_chat(self, request: Request, pk: UUID, **kwargs: Any) -> Response:
+        task_id = self._conversation(request)
+        if task_id is None:
+            raise PermissionDenied("Edit this from its Hog conversation.")
+        payload = HogChatEditSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        data = payload.validated_data
+        if data["command"].get("kind") == "EditGoal" and scopes_caller_lacks(request, ["insight:read"]):
+            raise PermissionDenied("You need permission to read the insight.")
+        result = api.edit_topic_from_chat(
+            team=self.team,
+            user=request.user,
+            task_id=task_id,
+            topic_id=pk,
+            request_id=data["request_id"],
+            command=data["command"],
+            scout_request=self._scout_request(request),
+        )
+        return Response(HogCommandReceiptSerializer(result).data)
+
+    @extend_schema(
+        operation_id="hogs_topics_respond_to_proposal",
+        request=HogProposalResponseSerializer,
+        responses=HogCommandReceiptSerializer,
+    )
+    @action(methods=["post"], detail=True, url_path="proposals/respond", required_scopes=["hogs_task:write"])
+    def respond_to_proposal(self, request: Request, pk: UUID, **kwargs: Any) -> Response:
+        starter = self._delegating_run(request)
+        payload = HogProposalResponseSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        result = api.respond_to_proposal(
+            team=self.team,
+            user=request.user,
+            topic_id=pk,
+            parent_task_id=starter.parent_task_id,
+            parent_run_id=starter.parent_run_id,
+            **payload.validated_data,
+        )
+        return Response(HogCommandReceiptSerializer(result).data)
+
+    @extend_schema(
+        operation_id="hogs_topics_respond_to_need",
+        request=HogNeedResponseSerializer,
+        responses=HogCommandReceiptSerializer,
+    )
+    @action(methods=["post"], detail=True, url_path="needs/respond", required_scopes=["hogs_task:write"])
+    def respond_to_need(self, request: Request, pk: UUID, **kwargs: Any) -> Response:
+        starter = self._delegating_run(request)
+        payload = HogNeedResponseSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        accepts_goal = payload.validated_data["option"] == "check_daily"
+        if accepts_goal and scopes_caller_lacks(request, ["insight:read"]):
+            raise PermissionDenied("You need permission to read the insight.")
+        result = api.respond_to_need(
+            team=self.team,
+            user=request.user,
+            topic_id=pk,
+            parent_task_id=starter.parent_task_id,
+            parent_run_id=starter.parent_run_id,
+            scout_request=self._scout_request(request) if accepts_goal else None,
+            **payload.validated_data,
+        )
+        return Response(HogCommandReceiptSerializer(result).data)
+
+    @extend_schema(
+        operation_id="hogs_topics_stop_work",
+        request=HogStopWorkSerializer,
+        responses=HogCommandReceiptSerializer,
+    )
+    @action(methods=["post"], detail=True, url_path="work/stop", required_scopes=["hogs_task:write"])
+    def stop_work(self, request: Request, pk: UUID, **kwargs: Any) -> Response:
+        starter = self._delegating_run(request)
+        payload = HogStopWorkSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        result = api.stop_work_from_chat(
+            team=self.team,
+            user=request.user,
+            topic_id=pk,
+            parent_task_id=starter.parent_task_id,
+            parent_run_id=starter.parent_run_id,
+            **payload.validated_data,
+        )
+        return Response(HogCommandReceiptSerializer(result).data)
 
     @extend_schema(
         operation_id="hogs_topics_read_file", parameters=[HogsFileReadSerializer], responses=HogsFileTextSerializer
@@ -627,7 +808,7 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     def write_file(self, request: Request, pk: UUID, **kwargs: Any) -> Response:
         task_id = self._conversation(request)
         if task_id is None:
-            raise PermissionDenied("Save this from its Hogs topic.")
+            raise PermissionDenied("Save this from the Hog it belongs to.")
         payload = HogsFileWriteSerializer(data=request.data)
         payload.is_valid(raise_exception=True)
         file = api.write_topic_file(

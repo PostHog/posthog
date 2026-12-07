@@ -53,7 +53,10 @@ export function NewHogRoutine(props: HogSectionProps): JSX.Element {
     }
     return (
         <section className="HogsCreateForm">
-            <p>The Hog sets up a PostHog workflow and reports back in chat.</p>
+            <p>
+                A routine follows fixed steps and always returns a result. The Hog sets it up as a PostHog workflow and
+                reports back in chat.
+            </p>
             <HogComposerFrame
                 value={prompt}
                 onChange={setPrompt}

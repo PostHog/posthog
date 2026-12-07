@@ -250,6 +250,7 @@ class TaskProfile:
     finish_in_flight: bool
 
     agent_policy: AgentPolicy = AgentPolicy()
+    restrict_github_workflow_changes: bool = False
     enforced_checks: frozenset[ContractCheck] = frozenset()
     resume_snapshot_ttl_days: int = DEFAULT_RESUME_SNAPSHOT_TTL_DAYS
 

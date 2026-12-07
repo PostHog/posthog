@@ -1,3 +1,4 @@
+import re
 from typing import Any
 
 from rest_framework.exceptions import APIException, ValidationError
@@ -7,6 +8,30 @@ CHANGED = "This item changed since you opened it. Reload and try again."
 NOT_OFFERED = "This choice is no longer offered. Reload and choose again."
 TASK_MOVED = "This task moved since you opened it. Reload and try again."
 _NOUNS = {"thread": "item"}
+QUESTION_MAX_LENGTH = 200
+SENTENCE_END = re.compile(r"""[.?!][*_"'”’)\]]*(?=\s|$)""")
+
+
+def split_question(text: str, details: str = "") -> tuple[str, str]:
+    text = text.strip()
+    sentence = SENTENCE_END.search(text)
+    if sentence and sentence.end() <= QUESTION_MAX_LENGTH:
+        end = sentence.end()
+        suffix = ""
+    elif 0 < (line_end := text.find("\n")) <= QUESTION_MAX_LENGTH:
+        end = line_end
+        suffix = ""
+    elif len(text) > QUESTION_MAX_LENGTH:
+        end = text.rfind(" ", 0, QUESTION_MAX_LENGTH)
+        if end <= 0:
+            end = QUESTION_MAX_LENGTH - 1
+        suffix = "…"
+    else:
+        end = len(text)
+        suffix = ""
+    question = " ".join(text[:end].split()) + suffix
+    body = "\n\n".join(part for part in (text[end:].strip(), details.strip()) if part)
+    return question, body
 
 
 def lookup(items: list[dict], item_id: str, noun: str) -> dict:

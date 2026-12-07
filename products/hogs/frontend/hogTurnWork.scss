@@ -81,6 +81,10 @@
     }
 }
 
+.HogsWork__icon[data-status='running'] {
+    color: var(--color-blue-500);
+}
+
 .HogsWork__icon[data-status='failed'] {
     color: var(--color-text-error);
 }
@@ -94,17 +98,16 @@
     }
 }
 
-.HogsWork__icon[data-status='running'] .HogsWork__glyph svg {
-    width: 12px;
-    height: 12px;
-}
-
 .HogsWork__swap {
     display: inline-grid;
     min-width: 0;
 
     > * {
         grid-area: 1 / 1;
+    }
+
+    &:has(> .HogsWork__lead) {
+        flex: none;
     }
 }
 
@@ -358,4 +361,8 @@
     .HogsWork__icon {
         margin-top: 1px;
     }
+}
+
+.HogsReplyWork .HogsWork__retry {
+    margin-bottom: 6px;
 }

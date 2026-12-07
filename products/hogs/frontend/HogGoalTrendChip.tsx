@@ -1,120 +1,170 @@
 import './hogGoalTrend.scss'
 
-import { IconArrowRight, IconArrowUpRight, IconGraph, IconListCheck } from '@posthog/icons'
-import { Badge, Popover, PopoverContent, PopoverTrigger } from '@posthog/quill'
+import { useState } from 'react'
+
+import { IconArrowRight, IconArrowUpRight, IconGraph, IconSearch } from '@posthog/icons'
+import { Badge, Button, Popover, PopoverContent, PopoverTrigger } from '@posthog/quill'
 
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { urls } from 'scenes/urls'
 
 import type { InsightShortId } from '~/types'
 
-import type { HogGoalApi, HogGoalTrendApi, HogTaskApi } from './generated/api.schemas'
+import type { HogGoalApi, HogGoalTrendApi, HogPendingGoalResearchApi } from './generated/api.schemas'
 import {
     DIRECTION_LABELS,
-    periodLabels,
-    trendChange,
+    PERIOD_LABELS,
+    canAcceptBaseline,
+    flatText,
+    goalValue,
+    latestLabel,
+    normalRange,
+    researchReason,
     trendHeadline,
     trendLabel,
-    trendMovement,
-    trendValue,
+    windowLabel,
 } from './hogGoalTrend'
-import { hogUrl } from './hogSections'
 import { HogTime } from './HogTime'
 
 const BADGE_VARIANTS = {
     better: 'success',
     worse: 'destructive',
     flat: 'default',
+    learning: 'default',
     unknown: 'default',
 } as const
 
-function trendSummary(goal: HogGoalApi, trend: HogGoalTrendApi): string {
-    if (trend.direction === 'unknown') {
-        return trend.reason || 'Not enough data yet.'
+type Movement = 'up' | 'down' | 'none'
+
+function movement(goal: HogGoalApi, trend: HogGoalTrendApi): Movement {
+    const center = goal.baseline?.center
+    if (trend.state === 'flat' || trend.value === null || center === undefined || trend.value === center) {
+        return 'none'
     }
-    return [trendChange(trend), DIRECTION_LABELS[goal.better_when]].filter(Boolean).join('. ') + '.'
+    return trend.value > center ? 'up' : 'down'
+}
+
+function trendSummary(goal: HogGoalApi, trend: HogGoalTrendApi): string {
+    if (trend.state === 'learning') {
+        return 'The Hog needs more complete periods before it can compare.'
+    }
+    if (trend.state === 'unknown') {
+        return trend.reason || 'This insight cannot be compared yet.'
+    }
+    return `${DIRECTION_LABELS[goal.better_when]}.`
 }
 
 export function HogGoalTrendChip({
     goal,
-    hog,
-    investigation,
+    research,
+    onAccept,
 }: {
     goal: HogGoalApi
-    hog: string
-    investigation?: HogTaskApi | null
+    research?: HogPendingGoalResearchApi | null
+    onAccept?: () => void
 }): JSX.Element | null {
+    const [open, setOpen] = useState(false)
     const { trend } = goal
     if (!trend) {
         return null
     }
-    const known = trend.direction !== 'unknown'
-    const movement = trend.direction === 'flat' ? 'none' : trendMovement(trend)
-    const Movement = movement === 'none' ? IconArrowRight : IconArrowUpRight
-    const periods = periodLabels(trend)
-    const hasNumbers = trend.current !== null || trend.previous !== null
+    const moved = movement(goal, trend)
+    const compared = trend.state !== 'learning' && trend.state !== 'unknown'
+    const Arrow = moved === 'none' ? IconArrowRight : IconArrowUpRight
+    const normal = normalRange(goal)
+    const flat = flatText(goal)
+    const accept = onAccept && canAcceptBaseline(goal)
     return (
-        <Popover>
+        <Popover open={open} onOpenChange={setOpen}>
             <PopoverTrigger
                 openOnHover
                 delay={200}
                 closeDelay={150}
                 render={
                     <Badge
-                        variant={BADGE_VARIANTS[trend.direction]}
+                        variant={BADGE_VARIANTS[trend.state]}
                         className="HogsGoalTrend"
-                        data-direction={trend.direction}
-                        data-movement={movement}
+                        data-state={trend.state}
+                        data-movement={moved}
                         data-attr="hogs-goal-trend"
                         render={<button type="button" />}
                     />
                 }
             >
-                {known && <Movement />}
+                {compared && <Arrow />}
                 {trendLabel(trend)}
             </PopoverTrigger>
             <PopoverContent side="bottom" align="end" className="HogsGoalTrendCard">
                 <header>
-                    <p className="HogsGoalTrendCard__title" data-direction={trend.direction} data-movement={movement}>
-                        {known && <Movement />}
+                    <p className="HogsGoalTrendCard__title" data-state={trend.state} data-movement={moved}>
+                        {compared && <Arrow />}
                         {trendHeadline(trend)}
                     </p>
                     <p className="HogsGoalTrendCard__summary">{trendSummary(goal, trend)}</p>
                 </header>
-                {hasNumbers && (
+                {(trend.value !== null || normal) && (
                     <dl className="HogsGoalTrendCard__numbers">
-                        <div>
-                            <dt>{periods.current}</dt>
-                            <dd>{trendValue(trend, trend.current)}</dd>
-                        </div>
-                        <div>
-                            <dt>{periods.previous}</dt>
-                            <dd>{trendValue(trend, trend.previous)}</dd>
-                        </div>
+                        {trend.value !== null && (
+                            <div>
+                                <dt>
+                                    {latestLabel(goal.rhythm.period)}
+                                    {trend.window && <small>{windowLabel(trend.window, goal.rhythm.period)}</small>}
+                                </dt>
+                                <dd>{goalValue(goal, trend.value)}</dd>
+                            </div>
+                        )}
+                        {normal && (
+                            <>
+                                <div>
+                                    <dt>Normal level</dt>
+                                    <dd>{normal.level}</dd>
+                                </div>
+                                <div>
+                                    <dt>Normal range</dt>
+                                    <dd>{normal.range}</dd>
+                                </div>
+                            </>
+                        )}
                     </dl>
                 )}
+                {(flat || research || goal.baseline_requested) && (
+                    <div className="HogsGoalTrendCard__notes">
+                        {flat && <p>{flat}</p>}
+                        {research && (
+                            <p data-attr="hogs-goal-research-due">
+                                <IconSearch />
+                                <span>{researchReason(research)} It has not started yet.</span>
+                            </p>
+                        )}
+                        {goal.baseline_requested && <p>The Hog will learn a new normal range on its next check.</p>}
+                    </div>
+                )}
                 <p className="HogsGoalTrendCard__meta">
-                    Checked <HogTime time={trend.checked_at} popover={false} />
-                    {!known && ` · ${DIRECTION_LABELS[goal.better_when]}`}
+                    Checked <HogTime time={trend.checked_at} popover={false} /> ·{' '}
+                    {PERIOD_LABELS[goal.rhythm.period].toLowerCase()}
+                    {!compared && ` · ${DIRECTION_LABELS[goal.better_when]}`}
                 </p>
                 <footer className="HogsGoalTrendCard__links">
-                    {goal.insight && (
-                        <LinkPrimitive
-                            to={urls.insightView(goal.insight.short_id as InsightShortId)}
-                            data-attr="hogs-goal-trend-insight"
+                    <LinkPrimitive
+                        to={urls.insightView(goal.insight.short_id as InsightShortId)}
+                        data-attr="hogs-goal-trend-insight"
+                    >
+                        <IconGraph />
+                        {goal.insight.name}
+                    </LinkPrimitive>
+                    {accept && (
+                        <Button
+                            size="sm"
+                            variant="outline"
+                            className="HogsGoalTrendCard__accept"
+                            data-attr="hogs-goal-trend-accept"
+                            onClick={() => {
+                                setOpen(false)
+                                onAccept()
+                            }}
                         >
-                            <IconGraph />
-                            {goal.insight.name}
-                        </LinkPrimitive>
-                    )}
-                    {investigation && (
-                        <LinkPrimitive
-                            to={hogUrl(hog, 'tasks', investigation.id)}
-                            data-attr="hogs-goal-trend-investigation"
-                        >
-                            <IconListCheck />
-                            {investigation.title}
-                        </LinkPrimitive>
+                            Accept as the new normal
+                        </Button>
                     )}
                 </footer>
             </PopoverContent>

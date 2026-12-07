@@ -16,11 +16,17 @@ import {
     FieldLabel,
 } from '@posthog/quill'
 
-import type { HogGoalApi, HogGoalInsightApi } from './generated/api.schemas'
+import type { HogCommandApi, HogGoalApi, HogGoalInsightApi } from './generated/api.schemas'
 import { hogCommandLogic } from './hogCommandLogic'
 import { HogGoalDirectionChoice } from './HogGoalDirectionChoice'
-import type { GoalDirection } from './hogGoalTrend'
+import { HogGoalRhythmChoice } from './HogGoalRhythmChoice'
+import type { GoalDirection, GoalPeriod } from './hogGoalTrend'
 import { HogInsightPicker } from './HogInsightPicker'
+
+const RHYTHM_SOURCES = {
+    derived: 'The Hog picked this from the insight and its data.',
+    person: 'You picked this.',
+} as const
 
 export function HogGoalEditForm({
     project,
@@ -36,30 +42,32 @@ export function HogGoalEditForm({
     const commandLogic = hogCommandLogic({ project, hog, intent: 'goal-edit' })
     const { busy, error } = useValues(commandLogic)
     const { runCommand: run } = useAsyncActions(commandLogic)
-    const [insight, setInsight] = useState<HogGoalInsightApi | null>(goal.insight ?? null)
+    const [insight, setInsight] = useState<HogGoalInsightApi | null>(goal.insight)
     const [direction, setDirection] = useState<GoalDirection>(goal.better_when)
-    const linking = !goal.insight
-    const insightChanged = !!insight && insight.short_id !== goal.insight?.short_id
+    const [period, setPeriod] = useState<GoalPeriod>(goal.rhythm.period)
+    const insightChanged = !!insight && insight.short_id !== goal.insight.short_id
     const directionChanged = direction !== goal.better_when
-    const missing = !insight
-        ? 'Choose a saved insight'
-        : !insightChanged && !directionChanged
-          ? 'Change the insight or what counts as better'
-          : undefined
+    const periodChanged = period !== goal.rhythm.period
+    const changes: HogCommandApi[] = [
+        ...(insight && insightChanged
+            ? [{ kind: 'SetGoalInsight' as const, goal: goal.id, insight_short_id: insight.short_id }]
+            : []),
+        ...(directionChanged ? [{ kind: 'SetGoalDirection' as const, goal: goal.id, better_when: direction }] : []),
+        ...(periodChanged ? [{ kind: 'SetGoalRhythm' as const, goal: goal.id, period }] : []),
+    ]
+    const relearns = insightChanged || periodChanged
+    const missing = !insight ? 'Choose a saved insight' : changes.length === 0 ? 'Change something to save' : undefined
 
     const save = async (): Promise<void> => {
-        if (!insight || missing || busy) {
+        if (missing || busy) {
             return
         }
-        const insightSaved =
-            !insightChanged ||
-            !!(await run({ kind: 'SetGoalInsight', goal: goal.id, insight_short_id: insight.short_id }))
-        const directionSaved =
-            insightSaved &&
-            (!directionChanged || !!(await run({ kind: 'SetGoalDirection', goal: goal.id, better_when: direction })))
-        if (directionSaved) {
-            onClose()
+        for (const command of changes) {
+            if (!(await run(command))) {
+                return
+            }
         }
+        onClose()
     }
 
     return (
@@ -73,7 +81,7 @@ export function HogGoalEditForm({
         >
             <CredenzaContent className="sm:max-w-115">
                 <CredenzaHeader>
-                    <CredenzaTitle>{linking ? 'Link an insight' : 'Edit goal'}</CredenzaTitle>
+                    <CredenzaTitle>Edit goal</CredenzaTitle>
                     <CredenzaDescription>{goal.text}</CredenzaDescription>
                 </CredenzaHeader>
                 <CredenzaBody>
@@ -104,9 +112,20 @@ export function HogGoalEditForm({
                                 disabled={busy}
                                 onChange={setDirection}
                             />
-                            {!linking && (
-                                <FieldDescription>A change clears the trend until the next check.</FieldDescription>
-                            )}
+                        </Field>
+                        <Field>
+                            <FieldLabel id="hogs-goal-edit-rhythm-label">How often to check</FieldLabel>
+                            <HogGoalRhythmChoice
+                                labelledBy="hogs-goal-edit-rhythm-label"
+                                value={period}
+                                disabled={busy}
+                                onChange={(next) => next && setPeriod(next)}
+                            />
+                            <FieldDescription>
+                                {relearns
+                                    ? 'After you save, the Hog learns the normal range again.'
+                                    : RHYTHM_SOURCES[goal.rhythm.source]}
+                            </FieldDescription>
                         </Field>
                     </form>
                 </CredenzaBody>
@@ -122,7 +141,7 @@ export function HogGoalEditForm({
                         disabledReason={missing}
                         data-attr="hogs-goal-edit-save"
                     >
-                        {linking ? 'Link insight' : 'Save'}
+                        Save
                     </Button>
                 </CredenzaFooter>
             </CredenzaContent>

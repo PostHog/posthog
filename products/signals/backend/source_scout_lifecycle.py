@@ -1,12 +1,19 @@
 import uuid
-from typing import TYPE_CHECKING, cast
+import hashlib
+from importlib import import_module
+from typing import TYPE_CHECKING, Any, cast
 
 from django.db import transaction
+from django.utils import timezone
 
 from rest_framework.request import Request
 
 from posthog.models import Team, User
 
+from products.signals.backend.facade.source_scouts import (
+    SOURCE_TEMPLATE_HASH_METADATA_KEY,
+    SOURCE_TEMPLATE_METADATA_KEY,
+)
 from products.signals.backend.models import SignalScoutConfig
 
 if TYPE_CHECKING:
@@ -64,3 +71,46 @@ def set_source_scout_enabled(
                 serializer_context={"team": team, "project_id": team.project_id, "request": request},
             )
     return config
+
+
+def publish_source_scout_body(
+    *,
+    team_id: int,
+    skill_name: str,
+    base_version: int,
+    body: str,
+    template: str,
+    source_product: str | None = None,
+    source_id: str | None = None,
+    structured_output_schema: dict[str, Any] | None = None,
+) -> bool:
+    service = import_module("products.skills.backend.api.skill_services")
+
+    if structured_output_schema is not None:
+        if not source_product or not source_id:
+            return False
+        import_module(
+            "products.signals.backend.scout_harness.tools.structured_output"
+        ).validate_structured_output_schema(structured_output_schema)
+    try:
+        with transaction.atomic():
+            service.publish_skill_version(
+                Team.objects.get(pk=team_id),
+                user=None,
+                skill_name=skill_name,
+                body=body,
+                base_version=base_version,
+                version_description="Updated to the latest template",
+                system_metadata={
+                    SOURCE_TEMPLATE_METADATA_KEY: template,
+                    SOURCE_TEMPLATE_HASH_METADATA_KEY: hashlib.sha256(body.encode("utf-8")).hexdigest(),
+                },
+            )
+            if structured_output_schema is not None and not SignalScoutConfig.objects.for_team(team_id).filter(
+                skill_name=skill_name, source_product=source_product, source_id=source_id
+            ).update(structured_output_schema=structured_output_schema, updated_at=timezone.now()):
+                transaction.set_rollback(True)
+                return False
+    except (service.LLMSkillNotFoundError, service.LLMSkillVersionConflictError):
+        return False
+    return True

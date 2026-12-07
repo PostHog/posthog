@@ -48,14 +48,14 @@
     }
 
     &[data-state='InProgress'] {
-        color: var(--color-text-warning);
+        color: var(--color-blue-500);
+        border: 0;
     }
 
     &[data-state='NeedsYou'] {
         color: var(--link);
     }
 
-    &[data-state='InProgress']::after,
     &[data-state='NeedsYou']::after {
         width: 6px;
         height: 6px;
@@ -83,17 +83,6 @@
     }
 }
 
-.HogsWorkGroup {
-    min-width: 0;
-}
-
-.HogsWorkEmpty {
-    padding: 7px 20px;
-    margin: 0;
-    font-size: 12px;
-    color: var(--color-text-tertiary);
-}
-
 .HogsWorkZero {
     display: flex;
     flex-direction: column;
@@ -113,131 +102,6 @@
     }
 }
 
-.HogsWorkRow__meta {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-}
-
-.HogsWorkBoard {
-    --hogs-board-edge: min(var(--hogs-gutter), 32px);
-
-    display: flex;
-    flex: 1;
-    gap: 10px;
-    align-items: start;
-    min-height: 0;
-    padding: 0 var(--hogs-gutter) 16px;
-    overflow-x: auto;
-    scroll-snap-type: x proximity;
-    scroll-padding-inline: var(--hogs-gutter);
-    mask-image: linear-gradient(
-        to right,
-        transparent,
-        #000 var(--hogs-board-fade-start),
-        #000 calc(100% - var(--hogs-board-fade-end)),
-        transparent
-    );
-
-    &::-webkit-scrollbar {
-        height: 8px;
-    }
-
-    &::-webkit-scrollbar-track {
-        margin-inline: var(--hogs-gutter);
-        background: var(--color-bg-fill-highlight-100);
-        border-radius: 4px;
-    }
-
-    &::-webkit-scrollbar-thumb {
-        background: var(--color-border-primary);
-        border-radius: 4px;
-
-        &:hover {
-            background: var(--muted-foreground);
-        }
-    }
-
-    &::after {
-        flex: 0 0 calc(var(--hogs-gutter) - 10px);
-        content: '';
-    }
-
-    .HogsWorkGroup {
-        --hogs-board-span: calc(100cqi - 2 * var(--hogs-gutter));
-
-        flex: 0 0 calc((var(--hogs-board-span) - 30px) / 4);
-        scroll-snap-align: start;
-        max-height: 100%;
-        padding: 6px;
-        overflow-y: auto;
-        overscroll-behavior: contain;
-        background: var(--color-bg-surface-secondary);
-        border-radius: 10px;
-    }
-
-    .HogsGroupChevron {
-        display: none;
-    }
-
-    .HogsWorkGroup__heading {
-        position: sticky;
-        top: -6px;
-        z-index: 1;
-        gap: 4px;
-        padding-inline: 3px;
-        padding-top: 6px;
-        margin-top: -6px;
-        cursor: default;
-        background: var(--color-bg-surface-secondary);
-    }
-
-    .HogsWorkGroup > .HogsWorkRow {
-        display: grid;
-        grid-template-columns: 14px minmax(0, 1fr);
-        gap: 6px 8px;
-        align-items: start;
-        padding: 12px;
-        margin-top: 6px;
-        background: var(--color-bg-surface-primary);
-        border: 1px solid var(--color-border-primary);
-        border-radius: 8px;
-
-        .HogsTaskMark {
-            margin-top: 3px;
-        }
-
-        strong {
-            line-height: 1.4;
-            overflow-wrap: break-word;
-        }
-
-        &:hover {
-            background: var(--color-bg-fill-button-tertiary-hover);
-        }
-    }
-
-    .HogsWorkRow__meta {
-        flex-wrap: wrap;
-        grid-column: 2;
-        gap: 4px 8px;
-    }
-
-    .HogsWorkGroup > .HogsWorkEmpty {
-        padding-left: 12px;
-    }
-
-    @supports (animation-timeline: scroll()) {
-        animation: HogsWorkBoard__fade linear both;
-        animation-timeline: scroll(self inline);
-    }
-
-    @supports not selector(::-webkit-scrollbar) {
-        scrollbar-color: var(--color-border-primary) transparent;
-        scrollbar-width: thin;
-    }
-}
-
 .HogsWorkDetail {
     width: 100%;
 }
@@ -246,11 +110,6 @@
     display: flex;
     flex-direction: column;
     gap: 14px;
-}
-
-.HogsSubtaskMark {
-    font-weight: 400;
-    color: var(--color-text-tertiary);
 }
 
 .HogsRoutineCard,
@@ -339,95 +198,15 @@
     background: var(--color-text-success);
 }
 
-.HogsModelMark {
-    display: inline-grid;
-    flex: none;
-    place-items: center;
-    width: 18px;
-    height: 18px;
-    color: var(--color-text-tertiary);
-    border: 1px solid var(--color-border-primary);
-    border-radius: 50%;
-
-    svg {
-        width: 10px;
-        height: 10px;
-    }
-}
-
-.HogsTaskTools,
-.HogsWorkGroup__heading,
-.HogsReportRow {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-}
-
-.HogsTaskTools {
-    gap: 6px;
-    justify-content: flex-end;
-}
-
-.HogsTaskDisplay {
-    display: grid;
-    gap: 8px;
-    min-width: 220px;
-}
-
-.HogsTaskDisplay__row {
-    display: flex;
-    gap: 12px;
-    align-items: center;
-    justify-content: space-between;
-    font-size: 13px;
-}
-
-.HogsTaskDisplay__row .quill-select__trigger {
-    min-width: 110px;
-}
-
-.HogsTaskDisplay__properties {
-    display: grid;
-    gap: 6px;
-    padding-top: 8px;
-    font-size: 13px;
-    border-top: 1px solid var(--border);
-}
-
-.HogsWorkGroup__heading {
-    min-height: 32px;
-    padding: 5px 8px;
-    cursor: pointer;
-    background: transparent;
-    border-radius: 0;
-
-    button {
-        margin-left: auto;
-    }
-
-    &::-webkit-details-marker {
-        display: none;
-    }
-}
-
 .HogsGroupChevron {
     width: 12px;
     color: var(--color-text-tertiary);
 }
 
-.HogsWorkGroup[open] > summary .HogsGroupChevron {
-    transform: rotate(90deg);
-}
-
-.HogsWorkGroup > .HogsWorkRow {
-    padding-left: 28px;
-}
-
-.HogsWorkGroup > .HogsWorkEmpty {
-    padding-left: 50px;
-}
-
 .HogsReportRow {
+    display: flex;
+    gap: 8px;
+    align-items: center;
     width: 100%;
     min-height: 60px;
     padding: 8px;
@@ -666,7 +445,9 @@
     flex: 1;
     flex-direction: column;
     gap: 2px;
+    justify-content: center;
     min-width: 0;
+    min-height: 28px;
 
     strong {
         overflow: hidden;
@@ -742,54 +523,6 @@
 
     &:first-child {
         margin-top: 0;
-    }
-}
-
-@property --hogs-board-fade-start {
-    syntax: '<length>';
-    inherits: false;
-    initial-value: 0;
-}
-
-@property --hogs-board-fade-end {
-    syntax: '<length>';
-    inherits: false;
-    initial-value: 0;
-}
-
-@container hogs-board (width < 900px) {
-    .HogsWorkBoard .HogsWorkGroup {
-        flex-basis: calc(var(--hogs-board-span) / 3 - 10px);
-    }
-}
-
-@container hogs-board (width < 690px) {
-    .HogsWorkBoard .HogsWorkGroup {
-        flex-basis: calc(var(--hogs-board-span) / 2 - 10px);
-    }
-}
-
-@container hogs-board (width < 480px) {
-    .HogsWorkBoard .HogsWorkGroup {
-        flex-basis: calc(var(--hogs-board-span) - 10px);
-    }
-}
-
-@keyframes HogsWorkBoard__fade {
-    0% {
-        --hogs-board-fade-start: 0px;
-        --hogs-board-fade-end: var(--hogs-board-edge);
-    }
-
-    6%,
-    94% {
-        --hogs-board-fade-start: var(--hogs-board-edge);
-        --hogs-board-fade-end: var(--hogs-board-edge);
-    }
-
-    100% {
-        --hogs-board-fade-start: var(--hogs-board-edge);
-        --hogs-board-fade-end: 0px;
     }
 }
 

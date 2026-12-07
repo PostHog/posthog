@@ -1,4 +1,6 @@
 from collections import defaultdict
+from collections.abc import Iterable
+from datetime import timedelta
 from typing import Any, cast
 from uuid import UUID, uuid4, uuid5
 
@@ -23,13 +25,20 @@ from products.hogs.backend.domain import transition
 from products.hogs.backend.facade.contracts import ChangesPage, CommandOutcome, FileData, TopicBudget, TopicDetails
 from products.hogs.backend.files import write_file
 from products.hogs.backend.github import repository_catalog
+from products.hogs.backend.goal_findings import describe_evidence, evidence_label, plain_research_text, proposal_label
+from products.hogs.backend.goal_status import goal_status
 from products.hogs.backend.locks import lock_owner
 from products.hogs.backend.model_selection import available_chat_models, resolve_run_model
 from products.hogs.backend.models import BoardRun, ChatTurn, CommandReceipt, FileRevision, Topic
 from products.hogs.backend.routines import sync_routine_status
+from products.hogs.backend.scout_registry import scout_team_id
+from products.hogs.backend.topic_domain import research
 from products.hogs.backend.topic_domain.commands import timestamp
 from products.hogs.backend.topic_domain.common import error_text
-from products.hogs.backend.topic_domain.rules import enforced_rule
+from products.hogs.backend.topic_domain.inbox import notice_line
+from products.hogs.backend.topic_domain.needs import project_needs
+from products.hogs.backend.topic_domain.timeline import first_unseen
+from products.signals.backend.facade import api as signals
 from products.tasks.backend.facade.api import get_task_run_completed_at, task_owned_by_user
 
 logger = structlog.get_logger(__name__)
@@ -69,7 +78,7 @@ def create_topic(team_id: int, owner_id: int, title: str, mission: str) -> Topic
     owner = User.objects.get(pk=owner_id)
     topic_id = uuid4()
     replication.apply_command(
-        team_id, owner, uuid4(), topic_id, {"kind": "CreateTopicWithoutSort", "name": title, "mission": mission}
+        team_id, owner, uuid4(), topic_id, {"kind": "CreateTopic", "name": title, "mission": mission}
     )
     topic = _topics(team_id, owner_id).get(pk=topic_id)
     return _details(topic)
@@ -84,13 +93,13 @@ def bind_conversation(team_id: int, owner_id: int, topic_id: UUID, task_id: UUID
     if topic.conversation_id == task_id:
         return _details(topic)
     if topic.conversation_id or not task_owned_by_user(task_id, team_id, owner_id):
-        raise ValidationError("This task cannot be bound to the topic.")
+        raise ValidationError("This task can't be linked here.")
     try:
         with transaction.atomic():
             topic.conversation_id = task_id
             topic.save(update_fields=["conversation_id"])
     except IntegrityError as error:
-        raise ValidationError("This task is already bound to a topic.") from error
+        raise ValidationError("This task is already linked to a Hog.") from error
     return _details(topic)
 
 
@@ -102,13 +111,13 @@ def command(
     body: dict[str, JsonValue],
     *,
     steer: bool = False,
-    setup_request: Request | None = None,
+    scout_request: Request | None = None,
 ) -> CommandOutcome:
     try:
-        if body.get("kind") == "SetGoalTrends" or (body.get("kind") == "AddConfiguredTask" and "goal_id" in body):
+        if body.get("kind") == "StoreGoalChecks":
             raise ValidationError("This change can only be made by Hogs.")
         result = replication.apply_command(
-            team_id, User.objects.get(pk=owner_id), command_id, topic_id, body, steer=steer, setup_request=setup_request
+            team_id, User.objects.get(pk=owner_id), command_id, topic_id, body, steer=steer, scout_request=scout_request
         )
     except (PermissionDenied, ValidationError) as error:
         return CommandOutcome(status="rejected", id=command_id, reason=error_text(error))
@@ -134,21 +143,33 @@ def changes(
                 if run_id not in completed_at or completed_at[run_id] is not None:
                     finish(run_id, team_id)
         sync_routine_status(team_id, owner_id)
+    live_scouts = {}
+    if include_scouts:
+        registries = topics.filter(archived=False, deleted=False, state__has_key="scout_registry").values_list(
+            "pk", "team__parent_team_id", "state__scout_registry"
+        )
+        live_scouts = _live_scout_runs(
+            (key, canonical_id or team_id, registry) for key, canonical_id, registry in registries
+        )
     receipts = CommandReceipt.objects.filter(topic__in=topics, pk__gt=after)
     if compact:
         latest = receipts.aggregate(latest=Max("id"))["latest"]
         changed = receipts.filter(pk__lte=latest).values("topic_id") if latest else []
         return ChangesPage(
-            topics=_snapshots(list(topics.filter(pk__in=changed).select_related("team")), include_scouts),
+            topics=_snapshots(list(topics.filter(pk__in=changed).select_related("team")), include_scouts, live_scouts),
             cursor=latest or after,
             more=False,
+            live_scouts=live_scouts,
         )
     entries = list(receipts.order_by("pk").values_list("pk", "topic_id")[:65])
     page = entries[:64]
     return ChangesPage(
-        topics=_snapshots(list(topics.filter(pk__in=[i for _, i in page]).select_related("team")), include_scouts),
+        topics=_snapshots(
+            list(topics.filter(pk__in=[i for _, i in page]).select_related("team")), include_scouts, live_scouts
+        ),
         cursor=page[-1][0] if page else after,
         more=len(entries) > 64,
+        live_scouts=live_scouts,
     )
 
 
@@ -180,6 +201,25 @@ def _live_runs(topic_ids: list[UUID]) -> dict[UUID, dict[str, list[str]]]:
     return live
 
 
+def _live_scout_runs(registries: Iterable[tuple[UUID, int, dict]]) -> dict[str, list[str]]:
+    owners: dict[int, dict[str, str]] = defaultdict(dict)
+    for topic_id, team_id, registry in registries:
+        owners[team_id].update((skill, str(topic_id)) for skill in registry)
+    now = timezone.now()
+    live: dict[str, list[str]] = defaultdict(list)
+    for team_id, skills in owners.items():
+        if not skills:
+            continue
+        runs = signals.scout_runs_for_skills(team_id, skills.keys(), start=now - timedelta(days=1), end=now)
+        if not runs:
+            continue
+        completed = get_task_run_completed_at((run.task_run_id for run in runs), team_id)
+        for run in runs:
+            if run.task_run_id in completed and completed[run.task_run_id] is None:
+                live[skills[run.skill_name]].append(run.run_id)
+    return dict(live)
+
+
 def _is_reply(outcome: object) -> bool:
     return isinstance(outcome, dict) and isinstance((outcome.get("Reply") or {}).get("text"), str)
 
@@ -203,8 +243,13 @@ def _replied_turns(topics: list[Topic]) -> dict[UUID, dict[str, list[tuple[str, 
     return replied
 
 
-def _snapshots(topics: list[Topic], include_scouts: bool) -> list[dict[str, JsonValue]]:
+def _snapshots(
+    topics: list[Topic], include_scouts: bool, live_scouts: dict[str, list[str]]
+) -> list[dict[str, JsonValue]]:
     live = _live_runs([topic.pk for topic in topics])
+    for topic in topics:
+        if scout_run_ids := live_scouts.get(str(topic.pk)):
+            live[topic.pk]["scouts"] = scout_run_ids
     replied = _replied_turns(topics)
     return [
         {**_snapshot(topic, include_scouts, replied.get(topic.pk, {})), "live": cast(JsonValue, live[topic.pk])}
@@ -229,41 +274,194 @@ def _plain_outcomes(outcomes: list[Any], turns: list[tuple[str, str]]) -> list[A
     return plain
 
 
+def _research_copy(state: dict, threads: list[dict]) -> dict:
+    stored = state.get("goal_findings", {})
+    followups = {
+        row["continuation_id"]: "I used your answer." if row.get("answer_fact_id") else "I used the follow-up check."
+        for row in stored.values()
+        if row.get("continuation_id")
+    }
+    proposal_threads = {row["trigger_id"] for row in state.get("goal_proposals", {}).values()}
+    findings = {}
+    for key, row in stored.items():
+        if "cause" not in row:
+            continue
+        finding = {
+            field: value
+            for field, value in row.items()
+            if field
+            not in {
+                "check_brief",
+                "research_seed",
+                "continuation_wait",
+                "recorded_events",
+                "measurement_summary",
+                "measurement_comparison",
+                "measured_at",
+            }
+        }
+        finding.update(cause=plain_research_text(row["cause"]), not_proven=plain_research_text(row["not_proven"]))
+        if note := followups.get(key):
+            has_card = key in proposal_threads or "question_status" in row or "check_status" in row
+            finding.update(finding="" if has_card else note, cause="", evidence=[])
+            if row["idea"]:
+                finding["not_proven"] = ""
+            if has_card:
+                finding.pop("details", None)
+        elif row["finding"].startswith("Research follow-up: "):
+            finding.update(
+                finding=f"The follow-up check is complete. {finding['cause']}", cause="", evidence=[], not_proven=""
+            )
+        elif row["evidence"]:
+            headline = describe_evidence(row["evidence"], recorded_events=row.get("recorded_events", False))
+            finding.update(
+                finding=" ".join(line for line in (headline, row.get("measurement_summary")) if line),
+                evidence=[{**entry, "what": evidence_label(entry["what"])} for entry in row["evidence"]],
+            )
+        if idea := row["idea"]:
+            finding["idea"] = {**idea, "step": plain_research_text(idea["step"]), "gap_label": ""}
+        findings[key] = finding
+
+    for thread in threads:
+        key = thread["id"]
+        if key in findings:
+            before, after = research.finding_text(stored[key]), research.finding_text(findings[key])
+            if thread.get("summary", "").startswith(before):
+                summary = (after + plain_research_text(thread["summary"][len(before) :])).strip()
+                thread.update(summary=summary, subject=summary.partition("\n")[0][:255])
+                for outcome in thread["outcomes"]:
+                    if "Reply" in outcome and outcome["Reply"]["text"].startswith(before):
+                        outcome["Reply"]["text"] = (
+                            after + plain_research_text(outcome["Reply"]["text"][len(before) :])
+                        ).strip()
+        elif thread.get("summary") == "Stop requested." and thread["key"] == f"chat-event:{key}":
+            line = "Asked the running work to stop."
+            thread.update(summary=line, subject=line)
+            for outcome in thread["outcomes"]:
+                if "Reply" in outcome and outcome["Reply"]["text"] == "Stop requested.":
+                    outcome["Reply"]["text"] = line
+
+    goals = {goal["id"]: goal for goal in state["topic"]["goals"]}
+    proposals = {
+        key: {
+            **{
+                field: value
+                for field, value in row.items()
+                if field not in {"build_result", "result_run_id", "normal_range", "basis_id", "basis_kind"}
+            },
+            **(
+                {"build_result": {field: value for field, value in result.items() if field != "pending_pr_url"}}
+                if (result := row.get("build_result"))
+                else {}
+            ),
+            "step": plain_research_text(row["step"]),
+            "gap_label": proposal_label(goals.get(row["goal_id"]), row.get("effect"), row.get("basis_kind")),
+            "secondary_effects": {
+                goal: effect
+                for goal, effect in row["secondary_effects"].items()
+                if goal != row["goal_id"] or effect != "may improve"
+            },
+        }
+        for key, row in state.get("goal_proposals", {}).items()
+        if row.get("kind") == "change_product"
+    }
+    return {"goal_findings": findings, "goal_proposals": proposals}
+
+
 def _plain_state(state: dict, replied: dict[str, list[tuple[str, str]]]) -> dict:
     threads = [
         {**thread, "outcomes": _plain_outcomes(thread.get("outcomes", []), replied.get(thread["id"], []))}
         for thread in state.get("threads", [])
     ]
-    tasks = [
-        {**task, "result": plain_reply(task["result"], task=task.get("assignment") != "ChatAnswer")}
-        if isinstance(task.get("result"), str)
-        else task
-        for task in state.get("tasks", [])
-    ]
+    project_needs(state, threads, timezone.now())
+    for thread in threads:
+        disposition = thread["state"]
+        if isinstance(disposition, dict) and any(
+            isinstance(suggestion, dict) and "Setup" in suggestion
+            for suggestion in disposition.get("NeedsYou", {}).get("suggestions", [])
+        ):
+            thread.update(state="Handled", unseen=False)
+    tasks = []
+    for item in state.get("tasks", []):
+        task = dict(item)
+        if isinstance(task.get("result"), str):
+            task["result"] = plain_reply(task["result"], task=task.get("assignment") != "ChatAnswer")
+        tasks.append(task)
     topic = state["topic"]
     public = {
-        key: value for key, value in state.items() if key not in {"setup_pending", "setup_run", "pending_chat_stops"}
+        key: value
+        for key, value in state.items()
+        if key
+        not in {
+            "setup_pending",
+            "setup_run",
+            "pending_chat_stops",
+            "goal_scout_runs",
+            "scout_registry",
+            "scout_stop",
+            "chat_goal_status_output",
+            "last_visited_at",
+            "insight_interest",
+            "daily_goal_offer",
+        }
     }
     return {
         **public,
+        "activity": [
+            {**row, "text": notice_line(row["text"])}
+            if row["actor"] == "Agent" and row["text"].startswith("Set the mission to ")
+            else row
+            for row in state.get("activity", [])
+        ],
         "topic": {
             **topic,
-            "rules": [rule for rule in topic["rules"] if enforced_rule(rule)],
             "goals": [
                 {
                     "id": goal["id"],
                     "text": goal["text"],
-                    "insight": goal.get("insight"),
-                    "better_when": goal.get("better_when", "up"),
-                    "trend": goal.get("trend"),
+                    **{
+                        key: goal[key]
+                        for key in (
+                            "insight",
+                            "better_when",
+                            "role",
+                            "rhythm",
+                            "revision",
+                            "baseline",
+                            "baseline_requested",
+                            "trend",
+                            "flat_periods",
+                            "suggested_rhythm",
+                            "episode",
+                        )
+                    },
                 }
                 for goal in topic["goals"]
             ],
             "budget": topic.get("budget", {"weekly_usd": None}),
         },
-        "removed_rules": {key: row for key, row in state.get("removed_rules", {}).items() if enforced_rule(row[2])},
         "threads": threads,
         "tasks": tasks,
+        "pending_goal_research": [
+            {
+                **{key: value for key, value in trigger.items() if key != "followup"},
+                **(
+                    {
+                        "reason": "The check ended without a usable result."
+                        if not trigger.get("retry_at")
+                        else "The check ended without a usable result. I’ll try again."
+                    }
+                    if trigger["status"] == "record_refused"
+                    else {}
+                ),
+            }
+            for trigger in state.get("pending_goal_research", [])
+        ],
+        **_research_copy(state, threads),
+        "goal_scout_runs": {
+            key: {field: row[field] for field in ("state", "submitted_at", "task_run_id")}
+            for key, row in state.get("goal_scout_runs", {}).items()
+        },
     }
 
 
@@ -271,7 +469,10 @@ def _snapshot(topic: Topic, include_scouts: bool, replied: dict[str, list[tuple[
     snapshot = replication.snapshot(topic)
     state = snapshot["state"]
     snapshot["state"] = _plain_state(state if include_scouts else _without_scout_reports(state), replied)
-    if topic.scout_digest:
+    snapshot["first_unseen"] = first_unseen(
+        snapshot["state"], state.get("last_visited_at", state["topic"]["created_at"])
+    )
+    if topic.scout_digest or topic.state.get("scout_registry"):
         # The Signals projection is read-only; it never enters the replicated command state.
         snapshot["state"] = {**snapshot["state"], "scouts": scouts.linked_scouts(topic) if include_scouts else []}
     return snapshot
@@ -310,7 +511,12 @@ def _without_scout_reports(state: dict) -> dict:
 
 def topic_snapshot(team_id: int, owner_id: int, topic_id: UUID, include_scouts: bool = False) -> dict[str, JsonValue]:
     topic = get_object_or_404(_topics(team_id, owner_id).select_related("team"), pk=topic_id)
-    return _snapshots([topic], include_scouts)[0]
+    live_scouts = (
+        _live_scout_runs([(topic.pk, scout_team_id(topic), topic.state.get("scout_registry", {}))])
+        if include_scouts and not topic.archived and not topic.deleted
+        else {}
+    )
+    return _snapshots([topic], include_scouts, live_scouts)[0]
 
 
 def topic_budget(team_id: int, owner_id: int, topic_id: UUID) -> TopicBudget:
@@ -471,9 +677,15 @@ def chat_models(
 def topic_context(
     team_id: int, owner_id: int, topic_id: UUID, conversation: UUID | None, include_scouts: bool = False
 ) -> dict[str, JsonValue]:
-    topic = read_topic(team_id, owner_id, topic_id, conversation)
+    topic = get_object_or_404(_active_topics(team_id, owner_id, conversation), pk=topic_id)
     state = topic_snapshot(team_id, owner_id, topic_id, include_scouts)["state"]
     context = {k: state["topic"][k] for k in ("goals", "facts", "rules", "context_sources")}
+    context["goal_status"] = goal_status(topic)
+    context["open_proposals"] = [
+        {"id": row["id"], "step": row["step"]}
+        for row in state.get("goal_proposals", {}).values()
+        if row["status"] == "open"
+    ]
     context["routines"] = [
         {key: routine[key] for key in ("id", "name", "backend", "external_id", "trigger")}
         for routine in state["topic"].get("routines", [])

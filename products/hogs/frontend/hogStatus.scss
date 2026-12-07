@@ -1,0 +1,99 @@
+.HogsStatus {
+    position: relative;
+    display: inline-flex;
+    flex: none;
+    border-radius: 999px;
+}
+
+.HogsStatus__badge {
+    position: absolute;
+    right: -1px;
+    bottom: -1px;
+    width: 9px;
+    height: 9px;
+    pointer-events: none;
+    background: var(--primary);
+    border-radius: 999px;
+    box-shadow: 0 0 0 2px var(--background);
+
+    [data-status='blocked'] > &,
+    [data-status='working'] > & {
+        right: -3px;
+        bottom: -3px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 13px;
+        height: 13px;
+    }
+
+    [data-status='blocked'] > & {
+        font-size: 10px;
+        font-weight: 800;
+        line-height: 1;
+        color: var(--background);
+        background: var(--destructive-foreground);
+    }
+
+    [data-status='working'] > & {
+        color: var(--primary);
+        background: var(--background);
+        box-shadow: 0 0 0 1px var(--background);
+
+        .HogsDotsSpinner {
+            transform: translateY(-0.5px);
+        }
+    }
+}
+
+.HogsStatusCard {
+    max-width: 320px;
+}
+
+.HogsStatusCard__body {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 13px;
+    line-height: 18px;
+}
+
+.HogsStatusCard__state {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    margin: 0;
+    font-weight: 600;
+}
+
+.HogsStatusCard__dot {
+    width: 7px;
+    height: 7px;
+    background: var(--muted-foreground);
+    border-radius: 999px;
+
+    [data-status='working'] > & {
+        background: var(--primary);
+    }
+
+    [data-status='waiting'] > & {
+        background: var(--primary);
+    }
+
+    [data-status='blocked'] > & {
+        background: var(--destructive-foreground);
+    }
+}
+
+.HogsStatusCard__spinner {
+    color: var(--primary);
+}
+
+.HogsStatusCard__line {
+    margin: 0;
+    color: var(--muted-foreground);
+}
+
+.HogsChatWorking {
+    min-width: 0;
+}

@@ -10,7 +10,6 @@ import {
     IconChevronRight,
     IconFlag,
     IconFolder,
-    IconListCheck,
     IconMessage,
     IconPause,
     IconPlus,
@@ -35,14 +34,10 @@ import { HogLoadError } from './HogLoadError'
 import { HogPortrait } from './HogPortrait'
 import { hogUrl, sectionItems } from './hogSections'
 import { HogSectionSkeleton } from './HogSectionSkeleton'
-import { proposalSummary, setupMessageId, setupProposal } from './hogSetup'
 import { hogsLogic } from './hogsLogic'
-import { heldOutcome } from './hogWorkState'
+import { heldOutcome, needContext } from './hogWorkState'
 
-function needsRowIcon(task: HogTaskApi | undefined, outcome: string, setup: boolean): JSX.Element {
-    if (setup) {
-        return <IconListCheck />
-    }
+function needsRowIcon(task: HogTaskApi | undefined, outcome: string): JSX.Element {
     if (task?.input_question) {
         return <IconMessage />
     }
@@ -138,22 +133,22 @@ export function HogsHome({ project, area }: { project: number; area?: string }):
                                             typeof thread?.state === 'object' && thread.state?.NeedsYou
                                                 ? thread.state.NeedsYou.reason
                                                 : undefined
-                                        const setup = thread ? setupProposal(thread) : null
-                                        const target =
-                                            thread && setup
-                                                ? hogUrl(context.topic.id, 'chat', setupMessageId(thread))
-                                                : hogUrl(context.topic.id, 'needs', entry.id)
+                                        const target = thread?.need
+                                            ? hogUrl(context.topic.id, 'chat', `${thread.id}-reply-0`)
+                                            : hogUrl(context.topic.id, 'needs', entry.id)
                                         const outcome =
                                             task && task.assignment !== 'Human' && !task.review_before_start
                                                 ? heldOutcome(context, task)
                                                 : 'waiting'
-                                        const detail =
-                                            task?.input_question ??
-                                            reason ??
-                                            task?.result ??
-                                            task?.instructions ??
-                                            thread?.summary ??
-                                            ''
+                                        const detail = thread?.need
+                                            ? needContext(context, thread.need)
+                                            : (task?.input_question ??
+                                              reason ??
+                                              task?.result ??
+                                              task?.instructions ??
+                                              thread?.summary ??
+                                              '')
+                                        const line = stripMarkdown(detail)
                                         return (
                                             <Link
                                                 to={target}
@@ -162,13 +157,11 @@ export function HogsHome({ project, area }: { project: number; area?: string }):
                                                 key={entry.id}
                                             >
                                                 <span className="HogsNeedsRow__icon">
-                                                    {needsRowIcon(task, outcome, !!setup)}
+                                                    {needsRowIcon(task, outcome)}
                                                 </span>
                                                 <span className="HogsNeedsRow__text">
-                                                    <strong>{setup ? 'Review the proposed setup' : entry.label}</strong>
-                                                    <small>
-                                                        {setup ? proposalSummary(setup) : stripMarkdown(detail)}
-                                                    </small>
+                                                    <strong>{entry.label}</strong>
+                                                    {line && <small>{line}</small>}
                                                 </span>
                                                 <span className="HogsNeedsRow__meta">
                                                     <IconChevronRight />

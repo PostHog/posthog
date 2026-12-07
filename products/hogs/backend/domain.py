@@ -1,4 +1,3 @@
-from collections.abc import Collection
 from copy import deepcopy
 from datetime import datetime
 from typing import Any
@@ -8,7 +7,7 @@ from django.utils import timezone
 
 from rest_framework.exceptions import ValidationError
 
-from products.hogs.backend.topic_domain import commands, context, inbox, setup, tasks
+from products.hogs.backend.topic_domain import commands, context, goals, inbox, research, tasks
 from products.hogs.backend.topic_domain.common import record
 
 _PORTRAITS = (
@@ -68,13 +67,12 @@ def _new_topic(topic_id: str, name: str, now: str, weekly_usd: float | None = No
         "threads": [],
         "tasks": [],
         "activity": [],
+        "pending_goal_research": [],
         "history": [],
     }
 
 
-def _edit_topic(
-    state: dict, envelope: dict, now: str, goal_insight: dict | None, setup_scout_names: Collection[str]
-) -> None:
+def _edit_topic(state: dict, envelope: dict, now: str, goal_insight: dict | None) -> None:
     topic = state["topic"]
     command = envelope["command"]
     kind = command["kind"]
@@ -83,25 +81,28 @@ def _edit_topic(
     if (
         state["deleted"]
         or state["archived"]
-        and kind not in {"ArchiveTopic", "UnarchiveTopic", "DeleteTopic", "RenameTopic", "SetTopicIcon"}
+        and kind not in {"ArchiveTopic", "UnarchiveTopic", "DeleteTopic", "RenameTopic", "SetTopicIcon", "MarkVisited"}
     ):
         raise ValidationError("This Hog is archived or deleted. Unarchive it to make changes.")
     match kind:
+        case "MarkVisited":
+            state["last_visited_at"] = now
+            return
         case "SetTopicIcon":
             icon = command["icon"]
             if icon["hedgehog"] not in _PORTRAITS or icon["color"] not in _COLORS:
                 raise ValidationError("Choose a supported icon and color.")
             topic["icon"] = icon
-            message = "Changed topic icon."
+            message = "Changed the Hog icon."
         case "RenameTopic":
             name = command["name"].strip()
             if not name:
                 raise ValidationError("Enter a name.")
             topic["name"] = name
-            message = f"Renamed topic to {name}."
+            message = f"Renamed the Hog to {name}."
         case "ArchiveTopic" | "UnarchiveTopic":
             state["archived"] = kind == "ArchiveTopic"
-            message = "Archived topic." if state["archived"] else "Unarchived topic."
+            message = "Archived the Hog." if state["archived"] else "Unarchived the Hog."
         case "DeleteTopic":
             state.clear()
             state.update(_new_topic(topic["id"], "", now))
@@ -112,10 +113,11 @@ def _edit_topic(
         case _:
             count = len(state["history"])
             if not (
-                context.apply(state, {**command, "id": envelope["id"], "insight": goal_insight}, now)
+                context.apply(state, command, now)
+                or goals.apply(state, {**command, "id": envelope["id"], **(goal_insight or {})}, now)
+                or research.apply(state, command, now)
                 or tasks.apply(state, command, now)
                 or inbox.apply(state, command, now)
-                or setup.apply(state, command, envelope["id"], now, setup_scout_names)
             ):
                 raise AssertionError(f"Missing transition for {kind}")
             for change in state["history"][count:]:
@@ -132,7 +134,12 @@ _FILE = commands.fields(
     candidate=commands.nullable(commands.unsigned),
     id=commands.identifier,
 )
-_BOARD = commands.fields(id=commands.identifier, stage=commands.text, text=commands.default(commands.text, ""))
+_BOARD = commands.fields(
+    id=commands.identifier,
+    stage=commands.text,
+    text=commands.default(commands.text, ""),
+    details=commands.default(commands.text, ""),
+)
 
 
 def transition(
@@ -142,7 +149,6 @@ def transition(
     *,
     now: str | datetime | None = None,
     goal_insight: dict | None = None,
-    setup_scout_names: Collection[str] = (),
 ) -> dict[str, Any]:
     at = commands.timestamp(timezone.now() if now is None else now)
     if operation == "topic":
@@ -152,15 +158,14 @@ def transition(
             if command["kind"] not in {"CreateTopic", "CreateTopicWithoutSort"}:
                 raise ValidationError("This Hog no longer exists. Reload and try again.")
             created = _new_topic(request["topic"], command["name"], at, command.get("weekly_usd"))
-            created["setup_pending"] = True
-            context.apply(created, {"kind": "SetMission", "mission": command["mission"]}, at)
+            record(created, at, "User", "Topic", "Created the Hog.", [{"TopicUpdated": request["topic"]}])
             return created
         updated = deepcopy(state)
-        _edit_topic(updated, request, at, goal_insight, setup_scout_names)
+        _edit_topic(updated, request, at, goal_insight)
         return updated
 
     if state is None:
-        raise ValidationError("A topic is required.")
+        raise ValidationError("Choose a Hog.")
     updated = deepcopy(state)
     match operation:
         case "file":

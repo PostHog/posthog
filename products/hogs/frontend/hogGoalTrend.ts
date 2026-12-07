@@ -1,107 +1,184 @@
 import type {
+    CalendarUnitEnumApi,
     HogGoalApi,
     HogGoalDirectionEnumApi,
+    HogGoalResearchModeEnumApi,
+    HogGoalRoleEnumApi,
     HogGoalTrendApi,
-    HogTaskApi,
+    HogGoalWindowApi,
+    HogPendingGoalResearchApi,
     HogTopicStateApi,
 } from './generated/api.schemas'
-import { visibleTask } from './hogWorkState'
 
 export type GoalDirection = HogGoalDirectionEnumApi
-
-export const GOAL_DIRECTIONS: GoalDirection[] = ['up', 'down']
+export type GoalPeriod = CalendarUnitEnumApi
+export type GoalRole = HogGoalRoleEnumApi
+export type GoalState = HogGoalTrendApi['state']
 
 export const DIRECTION_LABELS: Record<GoalDirection, string> = {
     up: 'Higher is better',
     down: 'Lower is better',
 }
 
-const TREND_LABELS: Record<HogGoalTrendApi['direction'], string> = {
+export const ROLE_LABELS: Record<GoalRole, string> = {
+    primary: 'Primary goal',
+    secondary: 'Secondary goal',
+}
+
+export const GOAL_PERIODS: GoalPeriod[] = ['day', 'week', 'month']
+
+export const PERIOD_LABELS: Record<GoalPeriod, string> = {
+    day: 'Each day',
+    week: 'Each week',
+    month: 'Each month',
+}
+
+const TREND_LABELS: Record<GoalState, string> = {
     better: 'Better',
     worse: 'Worse',
     flat: 'Flat',
-    unknown: 'No trend yet',
+    learning: 'Learning',
+    unknown: 'Cannot compare',
 }
 
-const count = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 })
+const TREND_HEADLINES: Record<GoalState, string> = {
+    better: 'Better than normal',
+    worse: 'Worse than normal',
+    flat: 'Within the normal range',
+    learning: 'Learning the normal range',
+    unknown: 'Cannot compare yet',
+}
+
+const RESEARCH_REASONS: Record<HogGoalResearchModeEnumApi, string> = {
+    recover: 'Research is due to find why it got worse.',
+    explain: 'Research is due to explain the change.',
+    opportunity: 'Research is due to look for a way to move it.',
+    measure: 'Research is due to measure the result.',
+}
+
+const counts = [0, 1, 2].map((digits) => new Intl.NumberFormat('en-US', { maximumFractionDigits: digits }))
 const rate = new Intl.NumberFormat('en-US', { style: 'percent', maximumFractionDigits: 1 })
-const change = new Intl.NumberFormat('en-US', { style: 'percent', maximumFractionDigits: 0 })
+const day = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
+const month = new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' })
 
 export function goalDirection(value: string | undefined): GoalDirection {
     return value === 'down' ? 'down' : 'up'
 }
 
+export function goalPeriod(value: string | undefined): GoalPeriod {
+    return value === 'day' || value === 'month' ? value : 'week'
+}
+
+export function rhythmText(period: GoalPeriod): string {
+    return `Checked ${PERIOD_LABELS[period].toLowerCase()}`
+}
+
 export function trendLabel(trend: HogGoalTrendApi): string {
-    return TREND_LABELS[trend.direction]
+    return TREND_LABELS[trend.state]
 }
 
 export function trendHeadline(trend: HogGoalTrendApi): string {
-    const before = `the ${trend.period_days} days before`
-    switch (trend.direction) {
-        case 'better':
-            return `Better than ${before}`
-        case 'worse':
-            return `Worse than ${before}`
-        case 'flat':
-            return `About the same as ${before}`
-        case 'unknown':
-            return 'No trend yet'
+    return TREND_HEADLINES[trend.state]
+}
+
+export function researchReason(research: HogPendingGoalResearchApi): string {
+    return RESEARCH_REASONS[research.mode]
+}
+
+function isRate(goal: HogGoalApi): boolean {
+    const sample = goal.baseline?.representative
+    if (sample) {
+        return sample.entrants !== null
     }
+    const value = goal.trend?.value ?? null
+    return value !== null && value > 0 && value < 1 && !Number.isInteger(value)
 }
 
-function measured(trend: HogGoalTrendApi): number[] {
-    return [trend.current, trend.previous].filter((value): value is number => value !== null)
-}
-
-function isRate(trend: HogGoalTrendApi): boolean {
-    const values = measured(trend)
-    const withinUnit = values.every((value) => value >= 0 && value <= 1)
-    const fractional = values.some((value) => !Number.isInteger(value))
-    return values.length > 0 && withinUnit && fractional
-}
-
-export function trendValue(trend: HogGoalTrendApi, value: number | null): string {
+export function goalValue(goal: HogGoalApi, value: number | null): string {
     if (value === null) {
         return 'No data'
     }
-    return isRate(trend) ? rate.format(value) : count.format(value)
-}
-
-export function trendMovement(trend: HogGoalTrendApi): 'up' | 'down' | 'none' {
-    const { current, previous } = trend
-    if (current === null || previous === null || current === previous) {
-        return 'none'
+    if (isRate(goal)) {
+        return rate.format(value)
     }
-    return current > previous ? 'up' : 'down'
+    const size = Math.abs(value)
+    return counts[size >= 100 ? 0 : size >= 10 ? 1 : 2].format(value)
 }
 
-export function trendChange(trend: HogGoalTrendApi): string | null {
-    if (trend.change_pct === null) {
+export function normalRange(goal: HogGoalApi): { level: string; range: string } | null {
+    const { baseline } = goal
+    if (!baseline) {
         return null
     }
-    const size = change.format(Math.abs(trend.change_pct))
-    const movement = trendMovement(trend)
-    if (movement === 'none' || size === '0%') {
-        return 'No change'
+    const low = goalValue(goal, Math.max(0, baseline.center - baseline.band))
+    const high = goalValue(goal, baseline.center + baseline.band)
+    return { level: goalValue(goal, baseline.center), range: `${low} to ${high}` }
+}
+
+function lastDay(window: HogGoalWindowApi): Date {
+    const end = new Date(`${window.end}T00:00:00Z`)
+    end.setUTCDate(end.getUTCDate() - 1)
+    return end
+}
+
+export function windowLabel(window: HogGoalWindowApi, period: GoalPeriod): string {
+    const start = new Date(`${window.start}T00:00:00Z`)
+    const end = lastDay(window)
+    if (period === 'month') {
+        return month.format(start)
     }
-    return movement === 'up' ? `Up ${size}` : `Down ${size}`
+    if (period === 'day' || start.getTime() === end.getTime()) {
+        return day.format(start)
+    }
+    return `${day.format(start)} to ${day.format(end)}`
 }
 
-export function periodLabels(trend: HogGoalTrendApi): { current: string; previous: string } {
-    return { current: `Last ${trend.period_days} days`, previous: `${trend.period_days} days before` }
+export function latestLabel(period: GoalPeriod): string {
+    return `Latest ${period}`
 }
 
-export function worseFirst(goals: HogGoalApi[]): HogGoalApi[] {
-    const isWorse = (goal: HogGoalApi): boolean => goal.trend?.direction === 'worse'
-    return [...goals.filter(isWorse), ...goals.filter((goal) => !isWorse(goal))]
+export function flatText(goal: HogGoalApi): string | null {
+    const periods = goal.flat_periods
+    if (goal.trend?.state !== 'flat' || periods < 2) {
+        return null
+    }
+    return `Within the normal range for ${periods} ${goal.rhythm.period}s in a row.`
 }
 
-export function goalInvestigation(context: HogTopicStateApi, goal: string): HogTaskApi | null {
-    const tasks = context.tasks.filter((task) => task.goal_id === goal && visibleTask(task))
-    return tasks.sort((a, b) => b.created_at.localeCompare(a.created_at))[0] ?? null
+export function canAcceptBaseline(goal: HogGoalApi): boolean {
+    const changed = goal.trend?.state === 'better' || goal.trend?.state === 'worse'
+    return changed && goal.baseline !== null && !goal.baseline_requested
 }
 
-export function lastChecked(goals: HogGoalApi[]): string | null {
-    const times = goals.map((goal) => goal.trend?.checked_at).filter((time): time is string => !!time)
-    return times.sort().at(-1) ?? null
+export function suggestedRhythm(goal: HogGoalApi): GoalPeriod | null {
+    const suggestion = goal.suggested_rhythm
+    return suggestion && suggestion !== goal.rhythm.period ? suggestion : null
+}
+
+export function goalResearch(context: HogTopicStateApi, goal: HogGoalApi): HogPendingGoalResearchApi | null {
+    return (
+        context.pending_goal_research.find(
+            (research) =>
+                research.goal_id === goal.id &&
+                research.goal_revision === goal.revision &&
+                research.status === 'pending'
+        ) ?? null
+    )
+}
+
+export function goalRoles(goals: HogGoalApi[]): { primary: HogGoalApi | null; secondary: HogGoalApi[] } {
+    return {
+        primary: goals.find((goal) => goal.role === 'primary') ?? null,
+        secondary: goals.filter((goal) => goal.role === 'secondary'),
+    }
+}
+
+export function overviewGoals(goals: HogGoalApi[]): HogGoalApi[] {
+    const { primary, secondary } = goalRoles(goals)
+    const isWorse = (goal: HogGoalApi): boolean => goal.trend?.state === 'worse'
+    return [...(primary ? [primary] : []), ...secondary.filter(isWorse), ...secondary.filter((goal) => !isWorse(goal))]
+}
+
+export function hasDigits(text: string): boolean {
+    return /\d/.test(text)
 }

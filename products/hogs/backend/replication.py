@@ -1,5 +1,7 @@
+import re
 import json
 from hashlib import sha256
+from importlib import import_module
 from typing import Any
 from uuid import UUID, uuid5
 
@@ -13,35 +15,42 @@ from posthog.event_usage import report_user_action
 from posthog.models import User
 
 from products.hogs.backend.board import apply_board_action
-from products.hogs.backend.budget import BudgetUsed, chat_budget_reply
-from products.hogs.backend.chat import start_turn
+from products.hogs.backend.budget import BudgetUsed, chat_budget_reply, weekly_limit
+from products.hogs.backend.chat import notice_thread, start_turn
 from products.hogs.backend.domain import transition
 from products.hogs.backend.files import choose_revision
 from products.hogs.backend.github import selected_repositories
-from products.hogs.backend.knowledge import require_insight, resolve_source
+from products.hogs.backend.goal_queries import goal_rhythm
+from products.hogs.backend.goal_scouts import provision_missing_goal_scouts
+from products.hogs.backend.knowledge import require_insight
 from products.hogs.backend.locks import lock_owner
 from products.hogs.backend.models import ChatTurn, CommandReceipt, Topic
-from products.hogs.backend.scouts import create_approved_scouts, pause_scouts, validate_scout_creator
-from products.hogs.backend.setup import topic_scout_names
+from products.hogs.backend.scouts import enforce_scout_budget, pause_scouts, remove_goal_scout
+from products.hogs.backend.tasks import schedule_topic_reconciliation
+from products.hogs.backend.tasks.tasks import check_topic_goals
 from products.hogs.backend.topic_domain import commands
 from products.hogs.backend.topic_domain.common import error_text
-from products.hogs.backend.topic_domain.setup import new_setup_items, selected_setup
+from products.hogs.backend.topic_domain.inbox import conversation_notice
+from products.hogs.backend.topic_domain.needs import hold_for_budget
+from products.hogs.backend.topic_domain.research import MULTIPLE_PROPOSALS, open_proposals
 from products.tasks.backend.facade.api import personal_repository_available
 
 
 def snapshot(topic: Topic) -> dict[str, Any]:
-    state = topic.state or transition(
-        "topic",
-        None,
-        {
-            "id": topic.pk,
-            "topic": topic.pk,
-            "issued_at": topic.created_at,
-            "command": {"kind": "CreateTopicWithoutSort", "name": topic.title, "mission": topic.mission},
-        },
-    )
-    if not topic.state:
-        state["topic"]["budget"] = {"weekly_usd": None}
+    state = topic.state
+    if "topic" not in state:
+        initial = transition(
+            "topic",
+            None,
+            {
+                "id": topic.pk,
+                "topic": topic.pk,
+                "issued_at": topic.created_at,
+                "command": {"kind": "CreateTopicWithoutSort", "name": topic.title, "mission": topic.mission},
+            },
+        )
+        initial["topic"]["mission"] = topic.mission
+        state = {**initial, **state}
     return {"revision": topic.revision, "state": state}
 
 
@@ -53,10 +62,14 @@ def _reply_without_run(state: dict, message_id: UUID, text: str) -> None:
 
 
 def _start_chat(topic: Topic, owner: User, state: dict, message_id: UUID, text: str, *, steer: bool = False) -> bool:
+    if re.fullmatch(r"yes[.!]?", text.strip(), re.IGNORECASE) and len(open_proposals(state)) > 1:
+        _reply_without_run(state, message_id, MULTIPLE_PROPOSALS)
+        return True
     try:
         return start_turn(topic, owner, message_id, text, steer=steer, state=state)
     except BudgetUsed:
         _reply_without_run(state, message_id, chat_budget_reply(topic))
+        hold_for_budget(state, "chat", str(message_id), timezone.now())
         return True
 
 
@@ -72,7 +85,10 @@ def apply_command(
     clone: tuple[str, ...] = (),
     steer: bool = False,
     verify_replay: bool = True,
-    setup_request: Request | None = None,
+    scout_request: Request | None = None,
+    agent_task_id: UUID | None = None,
+    answer_message_id: UUID | None = None,
+    fact_only: bool = False,
 ) -> dict[str, Any]:
     lock_owner(owner.pk)
     topic = Topic.objects.for_team(team_id).filter(owner=owner, pk=topic_id).first()
@@ -91,29 +107,36 @@ def apply_command(
             raise ValidationError("This request ID already names a different change. Use a new request ID.")
         return {"status": "applied", "id": command_id, "topic": topic_id, "revision": receipt.revision}
 
+    kind = command["kind"]
+    if kind in {"ResolveNeed", "StopWork"} or (kind == "Chat" and command.get("need_id")):
+        if topic is None or topic.deleted or topic.archived:
+            raise ValidationError("This Hog is unavailable.")
+        need_actions = import_module("products.hogs.backend.need_actions")
+        if kind == "StopWork":
+            return need_actions.stop_work(topic, command_id, fingerprint, command.get("task"))
+        return need_actions.resolve(
+            topic,
+            command_id,
+            fingerprint,
+            command,
+            agent=agent_task_id is not None,
+            request=scout_request,
+            answer_message_id=answer_message_id,
+        )
+
     previous_state = snapshot(topic)["state"] if topic else None
+    previous_limit = weekly_limit(topic) if topic else None
     insight = None
-    scouts = []
-    scout_names: set[str] = set()
     if topic and not topic.deleted and not topic.archived:
         assert previous_state is not None
-        if command["kind"] in {"AddGoal", "SetGoalInsight"}:
-            insight = require_insight(topic.team, owner, command["insight_short_id"])
-        if command["kind"] == "ApproveSetup":
-            selected = selected_setup(previous_state, command)
-            if selected["scouts"]:
-                scout_names = topic_scout_names(topic)
-            items = new_setup_items(previous_state["topic"], selected, scout_names)
-            for goal in items["goals"]:
-                require_insight(topic.team, owner, goal["insight"]["short_id"])
-            for source in items["sources"]:
-                if resolve_source(topic.team, owner, source["kind"], source["key"]) is None:
-                    raise ValidationError("A source is no longer available. Ask the Hog to update the setup.")
-            scouts = items["scouts"]
-            if scouts:
-                if setup_request is None:
-                    raise ValidationError("You need permission to create scouts. Uncheck the scouts to continue.")
-                validate_scout_creator(topic)
+        if command["kind"] in {"AddGoal", "EditGoal", "SetGoalInsight"}:
+            short_id = command["insight_short_id"]
+            insight = {
+                "insight": require_insight(topic.team, owner, short_id),
+                **goal_rhythm(topic.team, owner, short_id),
+            }
+            if command["kind"] == "AddGoal" and (period := command.get("period")):
+                insight.update(rhythm={"period": period, "source": "person"}, rhythm_pending=False)
     state = transition(
         "topic",
         previous_state,
@@ -124,8 +147,24 @@ def apply_command(
             "command": command,
         },
         goal_insight=insight,
-        setup_scout_names=scout_names,
     )
+    if agent_task_id and topic and previous_state and len(state["activity"]) > len(previous_state["activity"]):
+        notice = state["activity"][-1]
+        notice["actor"] = "Agent"
+        thread_id = notice_thread(topic, agent_task_id)
+        conversation_notice(state, str(command_id), thread_id, notice["text"], notice["at"])
+        if agent_task_id == topic.conversation_id and thread_id:
+            turn = topic.turns.filter(finished_at=None).last()
+            if turn:
+                thread = next(row for row in state["threads"] if row["id"] == thread_id)
+                if kind == "SetMission":
+                    thread["mission_recap_run"] = str(turn.run_id)
+                if kind == "AddRule":
+                    thread.setdefault("setup_rules", []).append(command["rule"]["id"])
+                if kind == "AddGoal":
+                    thread.setdefault("setup_goals", []).append(state["topic"]["goals"][-1]["id"])
+                if kind == "AddFact" and fact_only:
+                    thread["fact_ack_run"] = str(turn.run_id)
     title = state["topic"]["name"]
     if not state["deleted"] and (not title.strip() or len(title) > 255):
         raise ValidationError("Enter a Hog name of up to 255 characters.")
@@ -133,14 +172,14 @@ def apply_command(
     previous_repositories = set(selected_repositories(topic.state)) if topic else set()
     if topic is None:
         if Topic.objects.unscoped().filter(pk=topic_id).exists():
-            raise ValidationError("Topic unavailable.")
+            raise ValidationError("This Hog is unavailable.")
         topic = Topic(id=topic_id, team_id=team_id, owner=owner)
     else:
         for repository in set(selected_repositories(state)) - previous_repositories:
             if not personal_repository_available(owner.pk, repository):
                 raise ValidationError("Reconnect GitHub or choose a repository you can access.")
         if command["kind"] in {"DeleteTopic", "ArchiveTopic"}:
-            pause_scouts(topic)
+            pause_scouts(topic, state)
         state = apply_board_action(topic, state, command, delegated_parent=delegated_parent, clone=clone)
         if command.get("kind") == "Answer":
             choose_revision(topic, state, command, command_id)
@@ -168,29 +207,37 @@ def apply_command(
     topic.deleted = state["deleted"]
     topic.state = state
     topic.save(force_insert=topic._state.adding)
-    if created and command["kind"] == "CreateTopic" and topic.mission.strip():
+    if created and command["kind"] == "CreateTopic" and command["mission"].strip():
+        first_message = command["mission"]
         # Provisioning is part of the accepted command and therefore shares its replay identity.
         message_id = uuid5(command_id, "mission")
         initial = {
             "kind": "Chat",
             "message_id": str(message_id),
             "task_id": str(uuid5(command_id, "setup-task")),
-            "text": topic.mission,
+            "text": first_message,
         }
         state = transition(
             "topic", state, {"topic": topic_id, "id": message_id, "issued_at": timezone.now(), "command": initial}
         )
         try:
             with transaction.atomic():
-                _start_chat(topic, owner, state, message_id, topic.mission)
+                _start_chat(topic, owner, state, message_id, first_message)
         except ValidationError as error:
             _reply_without_run(state, message_id, error_text(error))
         topic.state = state
         topic.save(update_fields=["state"])
     CommandReceipt.objects.create(command_id=command_id, topic=topic, revision=topic.revision, fingerprint=fingerprint)
-    if scouts and setup_request is not None:
-        transaction.on_commit(
-            lambda: create_approved_scouts(team_id, owner.pk, topic_id, command["thread"], scouts, setup_request),
-            robust=True,
-        )
+    if command["kind"] == "SetBudget" and previous_limit is not None:
+        limit = weekly_limit(topic)
+        if limit is None or limit > previous_limit:
+            transaction.on_commit(lambda: enforce_scout_budget(topic), robust=True)
+            if topic.state.get("budget_wait"):
+                transaction.on_commit(lambda: schedule_topic_reconciliation(team_id, topic.pk), robust=True)
+    if command["kind"] == "RemoveGoal":
+        transaction.on_commit(lambda: remove_goal_scout(team_id, owner.pk, topic_id, command["goal"]), robust=True)
+    if scout_request is not None and kind in {"AddGoal", "EditGoal", "SetGoalRhythm"}:
+        transaction.on_commit(lambda: provision_missing_goal_scouts(topic, scout_request), robust=True)
+    if kind == "AddGoal":
+        transaction.on_commit(lambda: check_topic_goals.delay(team_id, owner.pk, str(topic_id)), robust=True)
     return {"status": "applied", "id": command_id, "topic": topic_id, "revision": topic.revision}

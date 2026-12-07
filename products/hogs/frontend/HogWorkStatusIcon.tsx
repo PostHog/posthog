@@ -3,8 +3,8 @@ import './hogTurnWork.scss'
 import { AnimatePresence, motion } from 'motion/react'
 
 import { IconCheck, IconClock, IconLightBulb, IconStopFilled, IconX } from '@posthog/icons'
-import { Spinner } from '@posthog/quill'
 
+import { HogDotsSpinner } from './HogDotsSpinner'
 import { EASE_OUT } from './hogTurnWorkUtils'
 
 export function HogWorkStatusIcon({
@@ -24,7 +24,7 @@ export function HogWorkStatusIcon({
                     transition={{ duration: 0.18, ease: EASE_OUT }}
                 >
                     {status === 'running' ? (
-                        <Spinner />
+                        <HogDotsSpinner />
                     ) : status === 'failed' ? (
                         <IconX aria-label="Failed" />
                     ) : status === 'stopped' ? (

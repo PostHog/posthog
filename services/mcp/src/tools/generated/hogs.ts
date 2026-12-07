@@ -5,6 +5,36 @@ import type { Schemas } from '@/api/generated'
 import * as orvalSchemas from '@/generated/hogs/api'
 import type { Context, ToolBase, ZodObjectAny } from '@/tools/types'
 
+const HogsReportNextStepSchema = () => {
+    const HogsTopicsReportNextStepBody = orvalSchemas.HogsTopicsReportNextStepBody()
+    const HogsTopicsReportNextStepParams = orvalSchemas.HogsTopicsReportNextStepParams()
+    return HogsTopicsReportNextStepParams.omit({ project_id: true }).extend(HogsTopicsReportNextStepBody.shape)
+}
+
+const hogsReportNextStep = (): ToolBase<ReturnType<typeof HogsReportNextStepSchema>, Schemas.HogReportStepReceipt> => ({
+    name: 'hogs-report-next-step',
+    schema: HogsReportNextStepSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof HogsReportNextStepSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.next_step !== undefined) {
+            body['next_step'] = params.next_step
+        }
+        if (params.text !== undefined) {
+            body['text'] = params.text
+        }
+        if (params.product_change !== undefined) {
+            body['product_change'] = params.product_change
+        }
+        const result = await context.api.request<Schemas.HogReportStepReceipt>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/hogs/topics/${encodeURIComponent(String(params.id))}/reports/next-step/`,
+            body,
+        })
+        return result
+    },
+})
+
 const HogsTaskStartSchema = () => {
     const HogsTopicsStartTaskBody = orvalSchemas.HogsTopicsStartTaskBody()
     const HogsTopicsStartTaskParams = orvalSchemas.HogsTopicsStartTaskParams()
@@ -59,39 +89,6 @@ const hogsTaskWait = (): ToolBase<ReturnType<typeof HogsTaskWaitSchema>, Schemas
         const result = await context.api.request<Schemas.HogsTaskWaitResult>({
             method: 'POST',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/hogs/topics/${encodeURIComponent(String(params.id))}/tasks/wait/`,
-            body,
-        })
-        return result
-    },
-})
-
-const HogsTaskAnswerSchema = () => {
-    const HogsTopicsAnswerTaskBody = orvalSchemas.HogsTopicsAnswerTaskBody()
-    const HogsTopicsAnswerTaskParams = orvalSchemas.HogsTopicsAnswerTaskParams()
-    return HogsTopicsAnswerTaskParams.omit({ project_id: true }).extend(HogsTopicsAnswerTaskBody.shape)
-}
-
-const hogsTaskAnswer = (): ToolBase<ReturnType<typeof HogsTaskAnswerSchema>, Schemas.HogsTaskStartResult> => ({
-    name: 'hogs-task-answer',
-    schema: HogsTaskAnswerSchema(),
-    handler: async (context: Context, params: z.infer<ReturnType<typeof HogsTaskAnswerSchema>>) => {
-        const projectId = await context.stateManager.getProjectId()
-        const body: Record<string, unknown> = {}
-        if (params.request_id !== undefined) {
-            body['request_id'] = params.request_id
-        }
-        if (params.item_id !== undefined) {
-            body['item_id'] = params.item_id
-        }
-        if (params.question_run_id !== undefined) {
-            body['question_run_id'] = params.question_run_id
-        }
-        if (params.answer !== undefined) {
-            body['answer'] = params.answer
-        }
-        const result = await context.api.request<Schemas.HogsTaskStartResult>({
-            method: 'POST',
-            path: `/api/projects/${encodeURIComponent(String(projectId))}/hogs/topics/${encodeURIComponent(String(params.id))}/tasks/answer/`,
             body,
         })
         return result
@@ -162,6 +159,9 @@ const hogsScoutCreate = (): ToolBase<ReturnType<typeof HogsScoutCreateSchema>, S
         if (params.instructions !== undefined) {
             body['instructions'] = params.instructions
         }
+        if (params.insight_short_id !== undefined) {
+            body['insight_short_id'] = params.insight_short_id
+        }
         if (params.cron !== undefined) {
             body['cron'] = params.cron
         }
@@ -175,9 +175,11 @@ const hogsScoutCreate = (): ToolBase<ReturnType<typeof HogsScoutCreateSchema>, S
 })
 
 const HogsScoutSetEnabledSchema = () => {
-    const HogsTopicsSetScoutEnabledBody = orvalSchemas.HogsTopicsSetScoutEnabledBody()
-    const HogsTopicsSetScoutEnabledParams = orvalSchemas.HogsTopicsSetScoutEnabledParams()
-    return HogsTopicsSetScoutEnabledParams.omit({ project_id: true }).extend(HogsTopicsSetScoutEnabledBody.shape)
+    const HogsTopicsSetScoutEnabledFromChatBody = orvalSchemas.HogsTopicsSetScoutEnabledFromChatBody()
+    const HogsTopicsSetScoutEnabledFromChatParams = orvalSchemas.HogsTopicsSetScoutEnabledFromChatParams()
+    return HogsTopicsSetScoutEnabledFromChatParams.omit({ project_id: true }).extend(
+        HogsTopicsSetScoutEnabledFromChatBody.shape
+    )
 }
 
 const hogsScoutSetEnabled = (): ToolBase<ReturnType<typeof HogsScoutSetEnabledSchema>, Schemas.HogsScout> => ({
@@ -194,7 +196,7 @@ const hogsScoutSetEnabled = (): ToolBase<ReturnType<typeof HogsScoutSetEnabledSc
         }
         const result = await context.api.request<Schemas.HogsScout>({
             method: 'POST',
-            path: `/api/projects/${encodeURIComponent(String(projectId))}/hogs/topics/${encodeURIComponent(String(params.id))}/scout_status/`,
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/hogs/topics/${encodeURIComponent(String(params.id))}/scouts/status/`,
             body,
         })
         return result
@@ -246,6 +248,12 @@ const hogsTopicAddContext = (): ToolBase<ReturnType<typeof HogsTopicAddContextSc
         if (params.kind !== undefined) {
             body['kind'] = params.kind
         }
+        if (params.origin !== undefined) {
+            body['origin'] = params.origin
+        }
+        if (params.fact_only !== undefined) {
+            body['fact_only'] = params.fact_only
+        }
         if (params.text !== undefined) {
             body['text'] = params.text
         }
@@ -261,6 +269,12 @@ const hogsTopicAddContext = (): ToolBase<ReturnType<typeof HogsTopicAddContextSc
         if (params.better_when !== undefined) {
             body['better_when'] = params.better_when
         }
+        if (params.role !== undefined) {
+            body['role'] = params.role
+        }
+        if (params.period !== undefined) {
+            body['period'] = params.period
+        }
         if (params.effect !== undefined) {
             body['effect'] = params.effect
         }
@@ -270,6 +284,111 @@ const hogsTopicAddContext = (): ToolBase<ReturnType<typeof HogsTopicAddContextSc
         const result = await context.api.request<Schemas.HogsContext>({
             method: 'POST',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/hogs/topics/${encodeURIComponent(String(params.id))}/context/`,
+            body,
+        })
+        return result
+    },
+})
+
+const HogsTopicEditSchema = () => {
+    const HogsTopicsEditInChatBody = orvalSchemas.HogsTopicsEditInChatBody()
+    const HogsTopicsEditInChatParams = orvalSchemas.HogsTopicsEditInChatParams()
+    return HogsTopicsEditInChatParams.omit({ project_id: true }).extend(HogsTopicsEditInChatBody.shape)
+}
+
+const hogsTopicEdit = (): ToolBase<ReturnType<typeof HogsTopicEditSchema>, Schemas.HogCommandReceipt> => ({
+    name: 'hogs-topic-edit',
+    schema: HogsTopicEditSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof HogsTopicEditSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.request_id !== undefined) {
+            body['request_id'] = params.request_id
+        }
+        if (params.command !== undefined) {
+            body['command'] = params.command
+        }
+        const result = await context.api.request<Schemas.HogCommandReceipt>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/hogs/topics/${encodeURIComponent(String(params.id))}/context/edit/`,
+            body,
+        })
+        return result
+    },
+})
+
+const HogsProposalRespondSchema = () => {
+    const HogsTopicsRespondToProposalBody = orvalSchemas.HogsTopicsRespondToProposalBody()
+    const HogsTopicsRespondToProposalParams = orvalSchemas.HogsTopicsRespondToProposalParams()
+    return HogsTopicsRespondToProposalParams.omit({ project_id: true }).extend(HogsTopicsRespondToProposalBody.shape)
+}
+
+const hogsProposalRespond = (): ToolBase<ReturnType<typeof HogsProposalRespondSchema>, Schemas.HogCommandReceipt> => ({
+    name: 'hogs-proposal-respond',
+    schema: HogsProposalRespondSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof HogsProposalRespondSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.proposal_id !== undefined) {
+            body['proposal_id'] = params.proposal_id
+        }
+        if (params.approve !== undefined) {
+            body['approve'] = params.approve
+        }
+        const result = await context.api.request<Schemas.HogCommandReceipt>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/hogs/topics/${encodeURIComponent(String(params.id))}/proposals/respond/`,
+            body,
+        })
+        return result
+    },
+})
+
+const HogsNeedRespondSchema = () => {
+    const HogsTopicsRespondToNeedBody = orvalSchemas.HogsTopicsRespondToNeedBody()
+    const HogsTopicsRespondToNeedParams = orvalSchemas.HogsTopicsRespondToNeedParams()
+    return HogsTopicsRespondToNeedParams.omit({ project_id: true }).extend(HogsTopicsRespondToNeedBody.shape)
+}
+
+const hogsNeedRespond = (): ToolBase<ReturnType<typeof HogsNeedRespondSchema>, Schemas.HogCommandReceipt> => ({
+    name: 'hogs-need-respond',
+    schema: HogsNeedRespondSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof HogsNeedRespondSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.need_id !== undefined) {
+            body['need_id'] = params.need_id
+        }
+        if (params.option !== undefined) {
+            body['option'] = params.option
+        }
+        const result = await context.api.request<Schemas.HogCommandReceipt>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/hogs/topics/${encodeURIComponent(String(params.id))}/needs/respond/`,
+            body,
+        })
+        return result
+    },
+})
+
+const HogsStopWorkSchema = () => {
+    const HogsTopicsStopWorkBody = orvalSchemas.HogsTopicsStopWorkBody()
+    const HogsTopicsStopWorkParams = orvalSchemas.HogsTopicsStopWorkParams()
+    return HogsTopicsStopWorkParams.omit({ project_id: true }).extend(HogsTopicsStopWorkBody.shape)
+}
+
+const hogsStopWork = (): ToolBase<ReturnType<typeof HogsStopWorkSchema>, Schemas.HogCommandReceipt> => ({
+    name: 'hogs-stop-work',
+    schema: HogsStopWorkSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof HogsStopWorkSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.task !== undefined) {
+            body['task'] = params.task
+        }
+        const result = await context.api.request<Schemas.HogCommandReceipt>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/hogs/topics/${encodeURIComponent(String(params.id))}/work/stop/`,
             body,
         })
         return result
@@ -363,15 +482,19 @@ const hogsTopicFileWrite = (): ToolBase<ReturnType<typeof HogsTopicFileWriteSche
 })
 
 export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
+    'hogs-report-next-step': hogsReportNextStep,
     'hogs-task-start': hogsTaskStart,
     'hogs-task-wait': hogsTaskWait,
-    'hogs-task-answer': hogsTaskAnswer,
     'hogs-topic-list': hogsTopicList,
     'hogs-topic-get': hogsTopicGet,
     'hogs-scout-create': hogsScoutCreate,
     'hogs-scout-set-enabled': hogsScoutSetEnabled,
     'hogs-routine-bind': hogsRoutineBind,
     'hogs-topic-add-context': hogsTopicAddContext,
+    'hogs-topic-edit': hogsTopicEdit,
+    'hogs-proposal-respond': hogsProposalRespond,
+    'hogs-need-respond': hogsNeedRespond,
+    'hogs-stop-work': hogsStopWork,
     'hogs-topic-add-source': hogsTopicAddSource,
     'hogs-topic-file-read': hogsTopicFileRead,
     'hogs-topic-file-write': hogsTopicFileWrite,

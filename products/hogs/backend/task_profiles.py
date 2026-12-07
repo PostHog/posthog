@@ -1,8 +1,11 @@
+from dataclasses import replace
+from json import dumps
 from pathlib import Path
 
 from posthog.temporal.oauth import resolve_scopes
 
 from products.hogs.backend.budget import task_budget_refusal
+from products.hogs.backend.github import linked_repositories, proposal_repository
 from products.hogs.backend.topic_domain.rules import enforced_rule
 from products.tasks.backend.facade.profiles import (
     DrivePolicy,
@@ -31,17 +34,24 @@ START_ASK_DECISION = "Call hogs-task-start at once without asking; Hogs holds th
 
 
 def rule_instructions(state: dict) -> str:
-    lines = []
+    effective = {}
     for rule in (state.get("topic") or {}).get("rules", []):
         if not enforced_rule(rule):
             continue
         effect, kind = next(iter(rule["effect"].items()))
-        if effect in RULE_DECISIONS:
-            decision = START_ASK_DECISION if (effect, kind) == ("Ask", "start-follow-up") else RULE_DECISIONS[effect]
-            lines.append(f"- {decision}, action kind `{kind}`: {rule['text']}")
-    if not lines:
-        return "This topic has no rules."
-    return "Rules of this topic, oldest first:\n" + "\n".join(lines)
+        effective[kind] = (effect, rule["text"])
+    if not effective:
+        return "This Hog has no rules."
+    lines = []
+    for kind, (effect, text) in effective.items():
+        decision = START_ASK_DECISION if (effect, kind) == ("Ask", "start-follow-up") else RULE_DECISIONS[effect]
+        lines.append(f"- {decision}, action kind `{kind}`: {text}")
+    return "Current rules for this Hog:\n" + "\n".join(lines)
+
+
+def routine_model_instructions(model: str, effort: str | None) -> str:
+    choice = {"model": model, **({"reasoning_effort": effort} if effort else {})}
+    return f"For each Create AI task step you set up in a routine, save inputs.model.value as {dumps(choice)}."
 
 
 HOGS_READ_SCOPES = [
@@ -84,7 +94,7 @@ HOGS = TaskProfile(
     mcp_exclude_tools=(),
     oauth_app=OAuthApp.ARRAY,
     github_resolution=GithubResolution.ALWAYS,
-    github_access=GithubAccess.WRITE,
+    github_access=GithubAccess.READ,
     user_authorable_prs=False,
     default_pr_authorship=PrAuthorship.BOT,
     create_pr=False,
@@ -102,12 +112,29 @@ HOGS = TaskProfile(
     finish_in_flight=True,
 )
 
-PROFILES = (HOGS,)
+HOGS_CHAT = replace(
+    HOGS,
+    key="hogs.chat",
+    network=NetworkPolicy(levels=(NetworkAccess.CUSTOM,)),
+    github_resolution=GithubResolution.NEVER,
+    github_access=GithubAccess.NONE,
+)
+
+HOGS_BUILD = replace(
+    HOGS,
+    key="hogs.build",
+    network=NetworkPolicy(levels=(NetworkAccess.FULL,)),
+    github_resolution=GithubResolution.WITH_REPOSITORY,
+    github_access=GithubAccess.WRITE,
+    create_pr=True,
+    restrict_github_workflow_changes=True,
+)
+
+PROFILES = (HOGS, HOGS_CHAT, HOGS_BUILD)
 
 
 def register() -> None:
-    from products.hogs.backend.github import linked_repositories  # noqa: PLC0415
-
     register_task_profiles(PROFILES)
     register_task_run_start_guard(task_budget_refusal, name="hogs_weekly_budget")
     register_profile_repositories(HOGS.key, linked_repositories)
+    register_profile_repositories(HOGS_BUILD.key, proposal_repository)

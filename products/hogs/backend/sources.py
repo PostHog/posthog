@@ -132,7 +132,7 @@ def add_topic_source(
     *, team: Team, user: User, task_id: UUID, topic_id: UUID, connection: str, kind: str, key: str, label: str
 ) -> SourceCandidate:
     if connection == "github" and kind == "repository":
-        raise ValidationError("A person must approve each repository. Return its full name in suggested_repository.")
+        raise ValidationError("A person must approve each repository. Request it with kind repository_access.")
     topic = bound_topic(team, user, task_id, topic_id)
     source = {
         "id": str(uuid5(topic.pk, f"source:{connection}:{kind}:{key}")),
@@ -148,6 +148,7 @@ def add_topic_source(
         topic.pk,
         {"kind": "AddContextSource", "source": source, "by_agent": True},
         verify_replay=False,
+        agent_task_id=task_id,
     )
     return SourceCandidate(connection=connection, kind=kind, key=key, label=label)
 

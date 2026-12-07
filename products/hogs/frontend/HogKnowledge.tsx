@@ -6,22 +6,17 @@ import { useAsyncActions, useValues } from 'kea'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
-import { IconGraph, IconPlus, IconTrash } from '@posthog/icons'
+import { IconPlus } from '@posthog/icons'
 import { Button, Field, FieldError, Textarea } from '@posthog/quill'
-
-import { LinkPrimitive } from 'lib/lemon-ui/Link'
-import { urls } from 'scenes/urls'
-
-import type { InsightShortId } from '~/types'
 
 import type { HogGoalApi, HogTopicStateApi } from './generated/api.schemas'
 import { hogCommandLogic } from './hogCommandLogic'
-import { HogGoalCheck } from './HogGoalCheck'
-import { hogGoalCheckLogic } from './hogGoalCheckLogic'
+import { HogGoalAcceptDialog } from './HogGoalAcceptDialog'
 import { HogGoalEditForm } from './HogGoalEditForm'
 import { HogGoalForm } from './HogGoalForm'
-import { goalInvestigation } from './hogGoalTrend'
-import { HogGoalTrendChip } from './HogGoalTrendChip'
+import { HogGoalRemoveDialog } from './HogGoalRemoveDialog'
+import { HogGoalRow } from './HogGoalRow'
+import { type GoalRole, goalResearch, goalRoles } from './hogGoalTrend'
 import { HogNotFound } from './HogNotFound'
 import { HogSectionProps } from './hogSections'
 import { useHogHeaderActions } from './useHogHeaderActions'
@@ -47,15 +42,42 @@ export function HogKnowledge({
     const { busy, error } = useValues(commandLogic)
     const { runCommand: run } = useAsyncActions(commandLogic)
     const goalsLogic = hogCommandLogic({ project, hog, intent: 'goals' })
-    const { busy: removing, error: goalsError } = useValues(goalsLogic)
+    const { busy: goalsBusy, error: goalsError } = useValues(goalsLogic)
     const { runCommand: runGoal } = useAsyncActions(goalsLogic)
-    const [creatingGoal, setCreatingGoal] = useState(false)
-    const [editingGoal, setEditingGoal] = useState<HogGoalApi | null>(null)
-    const { checkNotice, checkError } = useValues(hogGoalCheckLogic({ project, hog }))
+    const [creatingGoal, setCreatingGoal] = useState<GoalRole | null>(null)
+    const [editingGoal, setEditingGoal] = useState<string | null>(null)
+    const [acceptingGoal, setAcceptingGoal] = useState<string | null>(null)
+    const [removingGoal, setRemovingGoal] = useState<string | null>(null)
     const header = useHogHeaderActions()
     const { topic } = context
     const goals = topic.goals
-    const unlinked = goals.filter((g) => !g.insight).length
+    const { primary, secondary } = goalRoles(goals)
+    const nextRole: GoalRole = primary ? 'secondary' : 'primary'
+    const liveGoal = (id: string | null): HogGoalApi | null => goals.find((g) => g.id === id) ?? null
+    const editTarget = liveGoal(editingGoal)
+    const acceptTarget = liveGoal(acceptingGoal)
+    const removeTarget = liveGoal(removingGoal)
+    const removeGoal = (goal: HogGoalApi): void => {
+        if (goal.role === 'primary' && secondary.length > 0) {
+            setRemovingGoal(goal.id)
+        } else {
+            void runGoal({ kind: 'RemoveGoal', goal: goal.id })
+        }
+    }
+    const goalRow = (goal: HogGoalApi): JSX.Element => (
+        <HogGoalRow
+            key={goal.id}
+            goal={goal}
+            research={goalResearch(context, goal)}
+            selected={goal.id === item}
+            busy={goalsBusy}
+            onSelect={() => onItem(goal.id === item ? null : goal.id)}
+            onEdit={() => setEditingGoal(goal.id)}
+            onAccept={() => setAcceptingGoal(goal.id)}
+            onRemove={() => removeGoal(goal)}
+            onCommand={(command) => void runGoal(command)}
+        />
+    )
 
     useEffect(() => {
         if (item) {
@@ -80,21 +102,35 @@ export function HogKnowledge({
                     {error}
                 </p>
             )}
-            {goalsError && (
-                <p role="alert" className="text-danger">
-                    {goalsError}
-                </p>
-            )}
             {header &&
                 createPortal(
-                    <Button variant="outline" data-attr="hogs-goal-new" onClick={() => setCreatingGoal(true)}>
+                    <Button variant="outline" data-attr="hogs-goal-new" onClick={() => setCreatingGoal(nextRole)}>
                         <IconPlus /> New goal
                     </Button>,
                     header
                 )}
-            {creatingGoal && <HogGoalForm project={project} hog={hog} onClose={() => setCreatingGoal(false)} />}
-            {editingGoal && (
-                <HogGoalEditForm project={project} hog={hog} goal={editingGoal} onClose={() => setEditingGoal(null)} />
+            {creatingGoal && (
+                <HogGoalForm project={project} hog={hog} role={creatingGoal} onClose={() => setCreatingGoal(null)} />
+            )}
+            {editTarget && (
+                <HogGoalEditForm project={project} hog={hog} goal={editTarget} onClose={() => setEditingGoal(null)} />
+            )}
+            {acceptTarget && (
+                <HogGoalAcceptDialog
+                    project={project}
+                    hog={hog}
+                    goal={acceptTarget}
+                    onClose={() => setAcceptingGoal(null)}
+                />
+            )}
+            {removeTarget && (
+                <HogGoalRemoveDialog
+                    project={project}
+                    hog={hog}
+                    goal={removeTarget}
+                    candidates={secondary}
+                    onClose={() => setRemovingGoal(null)}
+                />
             )}
             <section className="HogsMissionBlock">
                 <h3 className="HogsKnowledgeLabel">
@@ -160,94 +196,53 @@ export function HogKnowledge({
                 )}
             </section>
             <section className="HogsGoalsBlock">
-                <h3 className="HogsKnowledgeLabel">
-                    <span>
-                        Goals {goals.length > 0 && <small>{goals.length}</small>}
-                        {unlinked > 0 && <small> · {unlinked} without an insight</small>}
-                    </span>
-                    {goals.length > 0 && <HogGoalCheck project={project} hog={hog} goals={goals} />}
-                </h3>
-                {checkNotice && (
-                    <p role="status" className="HogsGoalCheckNotice">
-                        {checkNotice}
+                {goalsError && (
+                    <p role="alert" className="HogsGoalsBlock__error">
+                        {goalsError}
                     </p>
                 )}
-                {checkError && (
-                    <p role="alert" className="HogsGoalCheckNotice text-danger">
-                        {checkError}
-                    </p>
-                )}
-                {goals.length ? (
-                    <div className="HogsGoals">
-                        {goals.map((g) => (
-                            <div className="HogsGoal" id={`hogs-goal-${g.id}`} key={g.id}>
-                                <div className="HogsGoal__body">
-                                    <button
-                                        type="button"
-                                        className="HogsGoal__main"
-                                        aria-pressed={g.id === item}
-                                        data-attr="hogs-goal-select"
-                                        onClick={() => onItem(g.id === item ? null : g.id)}
+                <div className="HogsGoalGroup" data-role="primary">
+                    <h3 className="HogsKnowledgeLabel">Primary goal</h3>
+                    <p className="HogsGoalGroup__intro">The number this Hog works to move.</p>
+                    {primary ? (
+                        <div className="HogsGoals">{goalRow(primary)}</div>
+                    ) : (
+                        <p className="HogsGoalGroup__empty">
+                            No primary goal yet. Each goal links to a saved insight that measures it.{' '}
+                            <Button
+                                size="inline"
+                                variant="link"
+                                data-attr="hogs-goal-empty-add"
+                                onClick={() => setCreatingGoal('primary')}
+                            >
+                                Add a primary goal
+                            </Button>
+                        </p>
+                    )}
+                </div>
+                {(primary || secondary.length > 0) && (
+                    <div className="HogsGoalGroup" data-role="secondary">
+                        <h3 className="HogsKnowledgeLabel">
+                            <span>Secondary goals {secondary.length > 0 && <small>{secondary.length}</small>}</span>
+                        </h3>
+                        <p className="HogsGoalGroup__intro">
+                            Numbers that must not get worse while the primary goal moves.
+                            {secondary.length === 0 && (
+                                <>
+                                    {' '}
+                                    <Button
+                                        size="inline"
+                                        variant="link"
+                                        data-attr="hogs-goal-empty-add-secondary"
+                                        onClick={() => setCreatingGoal('secondary')}
                                     >
-                                        <span>{g.text}</span>
-                                    </button>
-                                    <span className="HogsGoal__measure">
-                                        {g.insight ? (
-                                            <LinkPrimitive
-                                                className="HogsGoal__insight"
-                                                data-attr="hogs-goal-insight"
-                                                to={urls.insightView(g.insight.short_id as InsightShortId)}
-                                            >
-                                                <IconGraph />
-                                                <span>{g.insight.name}</span>
-                                            </LinkPrimitive>
-                                        ) : (
-                                            <span className="HogsGoal__unlinked">No insight</span>
-                                        )}
-                                        <Button
-                                            size="inline"
-                                            variant={g.insight ? 'link-muted' : 'link'}
-                                            data-attr={g.insight ? 'hogs-goal-edit' : 'hogs-goal-link-insight'}
-                                            onClick={() => setEditingGoal(g)}
-                                        >
-                                            {g.insight ? 'Edit goal' : 'Link an insight'}
-                                        </Button>
-                                    </span>
-                                </div>
-                                <HogGoalTrendChip
-                                    goal={g}
-                                    hog={hog}
-                                    investigation={
-                                        g.trend?.direction === 'worse' ? goalInvestigation(context, g.id) : null
-                                    }
-                                />
-                                <Button
-                                    size="icon-sm"
-                                    variant="link-muted"
-                                    className="HogsGoal__remove"
-                                    aria-label="Remove goal"
-                                    tooltip="Remove goal"
-                                    data-attr="hogs-goal-remove"
-                                    disabled={removing}
-                                    onClick={() => void runGoal({ kind: 'RemoveGoal', goal: g.id })}
-                                >
-                                    <IconTrash />
-                                </Button>
-                            </div>
-                        ))}
+                                        Add a secondary goal
+                                    </Button>
+                                </>
+                            )}
+                        </p>
+                        {secondary.length > 0 && <div className="HogsGoals">{secondary.map(goalRow)}</div>}
                     </div>
-                ) : (
-                    <p className="HogsSectionIntro">
-                        No goals yet. Each goal links to a saved insight that measures it.{' '}
-                        <Button
-                            size="inline"
-                            variant="link"
-                            data-attr="hogs-goal-empty-add"
-                            onClick={() => setCreatingGoal(true)}
-                        >
-                            Add a goal
-                        </Button>
-                    </p>
                 )}
             </section>
         </div>

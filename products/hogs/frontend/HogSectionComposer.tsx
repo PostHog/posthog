@@ -13,8 +13,9 @@ import { hogFilesLogic } from './hogFilesLogic'
 import { hogLogic } from './hogLogic'
 import { type HogSection, hogUrl, sectionItems } from './hogSections'
 
-const placeholders: Record<HogSection, string> = {
-    tasks: 'Ask about tasks, or start a new one',
+type ComposerSection = Exclude<HogSection, 'chat' | 'tasks'>
+
+const placeholders: Record<ComposerSection, string> = {
     inbox: 'Ask about the inbox',
     files: 'Ask about these files',
     routines: 'Ask for a Scout or a routine',
@@ -23,7 +24,6 @@ const placeholders: Record<HogSection, string> = {
     sources: 'Link a dashboard, flag or channel',
     rules: 'Ask which actions need your approval',
     needs: 'Ask, or tell it what to do',
-    chat: 'Message this Hog',
 }
 
 export function HogSectionComposer({
@@ -34,7 +34,7 @@ export function HogSectionComposer({
 }: {
     project: number
     hog: string
-    section: HogSection
+    section: ComposerSection
     item?: string
 }): JSX.Element | null {
     const { state, replying } = useValues(hogLogic({ project, hog }))
@@ -49,7 +49,7 @@ export function HogSectionComposer({
             requestHogFiles()
         }
     }, [fileSelected, requestHogFiles])
-    if (!state || state.archived || section === 'chat') {
+    if (!state || state.archived) {
         return null
     }
     const entry = item ? sectionItems(state, section).find((row) => row.id === item) : undefined
@@ -76,7 +76,6 @@ export function HogSectionComposer({
             rules: 'rule',
             needs: 'item needing review',
             sources: 'source',
-            tasks: 'task',
             routines: 'routine',
             inbox: 'inbox report',
         }
