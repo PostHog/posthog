@@ -66,13 +66,6 @@ class MeteostatSource(ResumableSource[MeteostatSourceConfig, MeteostatResumeConf
             INVALID_LOCATIONS_ERROR: "Fix the locations in the source settings to sync this table.",
         }
 
-    def get_retryable_errors(self) -> set[str]:
-        # `_fetch_data` reads over the tracked session, whose `DEFAULT_RETRY` adapter already
-        # retries a 429 three times with backoff. A response that still reaches `raise_for_status()`
-        # here is an exhausted RapidAPI rate limit, not a PostHog bug — Temporal retries the whole
-        # activity from the saved resume state, so the sync self-recovers.
-        return {"429 Client Error"}
-
     def get_canonical_descriptions(self) -> CanonicalDescriptions:
         from products.warehouse_sources.sources.meteostat.canonical_descriptions import CANONICAL_DESCRIPTIONS
 
