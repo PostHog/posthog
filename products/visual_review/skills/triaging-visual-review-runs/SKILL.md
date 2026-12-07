@@ -209,6 +209,7 @@ Ship tool (irreversible, outward-facing — requires explicit per-run human conf
 | Tool                                         | Purpose                                                                                                                                                                                  |
 | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `posthog:visual-review-runs-finalize-create` | Commit the approved baseline to the PR branch and green the GitHub `visual-review` check. On a `commit_status` run it records the approval instead of committing. This ships the change. |
+| `posthog:visual-review-runs-reopen-create`   | Undo the finalize of the PR's newest `commit_status` run, so decisions can change without a push. The status waits for a finalize again.                                                 |
 
 Decision call shapes (`approve-create`, `reject-create`, `clear-create`):
 
@@ -243,6 +244,11 @@ Finalize call shape (`finalize-create`) — the all-or-nothing ship action:
 
 If finalize fails with `409 stale_run`, the run has been superseded: the error names `head_run_id`. Ask again before you finalize that run, because a yes covers one run. A successful finalize often kicks off a fresh CI run, which is normal.
 On a `commit_status` run finalize commits nothing and starts no CI run: the status turns green at once, and `metadata.baseline_commit_sha` stays absent.
+
+After finalize the decisions on the pull request are fixed. To change one without a push, `reopen-create` undoes the finalize of the pull request's newest `commit_status` run: its approvals close, the status turns red until the run is finalized again, and the accepts and rejects stay as they are.
+Reopen needs the same explicit human yes for that run as finalize.
+It refuses with `409` once the pull request is merged or closed (`pr_closed`), in the merge queue (`in_merge_queue`), or already in the baseline (`already_landed`); then push a new commit instead.
+A reopened run whose only accepted changes are on quarantined snapshots passes without a new finalize, and those pictures do not reach the baseline until it is finalized again.
 
 ### The finalize gate
 

@@ -51,6 +51,7 @@ from ..logic import (
     owners,
     quarantine,
     quarantine_lifts,
+    reopen,
     repos,
     review_decisions,
     run_queries,
@@ -94,6 +95,7 @@ _RESERVED_RUN_METADATA_KEYS = frozenset(
         # The frozen baseline record names the approvals a run counted. A client that could send it
         # would make another pull request's approvals land with its own.
         baseline_record.METADATA_KEY,
+        reopen.METADATA_KEY,
     }
 )
 
@@ -135,6 +137,7 @@ RunNotFullyResolvedError = errors.RunNotFullyResolvedError
 DecisionRefusedError = errors.DecisionRefusedError
 SnapshotRejectedError = errors.SnapshotRejectedError
 DecidedByPersonError = errors.DecidedByPersonError
+RunFinalizedError = errors.RunFinalizedError
 BaselineFilePathNotConfiguredError = errors.BaselineFilePathNotConfiguredError
 CommitStatusNotPostedError = errors.CommitStatusNotPostedError
 BaselineRepairError = errors.BaselineRepairError
@@ -1149,6 +1152,15 @@ def finalize_run(
             for group in groups
         ],
     )
+
+
+def reopen_run(run_id: UUID, user_id: int, team_id: int, via: DecisionChannel) -> contracts.Run:
+    """Undo the finalize of a ledger-mode pull request's newest run, so its decisions can change again.
+
+    Raises `DecisionRefusedError` with a code that says why the run cannot be reopened.
+    """
+    reopen.reopen_run(run_id, user_id, team_id=team_id, via=via)
+    return get_run(run_id, team_id=team_id)
 
 
 # --- Quarantine ---

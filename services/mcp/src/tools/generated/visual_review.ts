@@ -584,6 +584,34 @@ const visualReviewRunsFinalizeCreate = (): ToolBase<
     },
 })
 
+const VisualReviewRunsReopenCreateSchema = () => {
+    const VisualReviewRunsReopenCreateParams = orvalSchemas.VisualReviewRunsReopenCreateParams()
+    return z.preprocess(
+        normalizeParamAliases({ id: ['run_id'] }),
+        VisualReviewRunsReopenCreateParams.omit({ project_id: true }).extend({
+            id: VisualReviewRunsReopenCreateParams.shape['id'].describe(
+                "The UUID of the finalized run, the pull request's newest run."
+            ),
+        })
+    )
+}
+
+const visualReviewRunsReopenCreate = (): ToolBase<
+    ReturnType<typeof VisualReviewRunsReopenCreateSchema>,
+    Schemas.Run
+> => ({
+    name: 'visual-review-runs-reopen-create',
+    schema: VisualReviewRunsReopenCreateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof VisualReviewRunsReopenCreateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.Run>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/visual_review/runs/${encodeURIComponent(String(params.id))}/reopen/`,
+        })
+        return result
+    },
+})
+
 const VisualReviewRunsLiftOnMergeCreateSchema = () => {
     const VisualReviewRunsLiftOnMergeCreateBody = orvalSchemas.VisualReviewRunsLiftOnMergeCreateBody()
     const VisualReviewRunsLiftOnMergeCreateParams = orvalSchemas.VisualReviewRunsLiftOnMergeCreateParams()
@@ -977,6 +1005,7 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'visual-review-runs-clear-create': visualReviewRunsClearCreate,
     'visual-review-runs-counts-retrieve': visualReviewRunsCountsRetrieve,
     'visual-review-runs-finalize-create': visualReviewRunsFinalizeCreate,
+    'visual-review-runs-reopen-create': visualReviewRunsReopenCreate,
     'visual-review-runs-lift-on-merge-create': visualReviewRunsLiftOnMergeCreate,
     'visual-review-runs-list': visualReviewRunsList,
     'visual-review-runs-quarantine-lifts-cancel-create': visualReviewRunsQuarantineLiftsCancelCreate,

@@ -716,6 +716,31 @@ export const visualReviewRunsRejectCreate = async (
     })
 }
 
+export const getVisualReviewRunsReopenCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/visual_review/runs/${id}/reopen/`
+}
+
+/**
+ * Reopen a finalized run, so the decisions on its pull request can change without a push.
+ *
+ * Only for the newest run of an open ledger-mode pull request that is not in the merge queue.
+ * Takes back the approvals the finalize recorded, and the check waits for a finalize again.
+ * The accepts and rejects stay as they are, so finalizing again without changes records the
+ * same approvals. A reopened run whose only accepted changes are on quarantined snapshots
+ * passes its check without a new finalize, and those accepted pictures do not reach the
+ * baseline until the run is finalized again.
+ */
+export const visualReviewRunsReopenCreate = async (
+    projectId: string,
+    id: string,
+    options?: RequestInit
+): Promise<RunApi> => {
+    return apiMutator<RunApi>(getVisualReviewRunsReopenCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+    })
+}
+
 export const getVisualReviewRunsSnapshotHistoryListUrl = (
     projectId: string,
     id: string,

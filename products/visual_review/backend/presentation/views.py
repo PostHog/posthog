@@ -652,6 +652,7 @@ class RunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         "recompute",
         "mark_tolerated",
         "finalize",
+        "reopen",
         "lift_on_merge",
         "cancel_quarantine_lift",
     ]
@@ -807,6 +808,8 @@ class RunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             return Response({"detail": str(e), "code": "rejected"}, status=status.HTTP_409_CONFLICT)
         except api.DecidedByPersonError as e:
             return Response({"detail": str(e), "code": "decided_by_person"}, status=status.HTTP_409_CONFLICT)
+        except api.RunFinalizedError as e:
+            return Response({"detail": str(e), "code": "run_finalized"}, status=status.HTTP_409_CONFLICT)
         except ValueError:
             return Response({"detail": "Snapshot cannot be marked as tolerated"}, status=status.HTTP_400_BAD_REQUEST)
         return Response(SnapshotSerializer(instance=snapshot).data)
@@ -1052,6 +1055,45 @@ class RunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             return Response({"detail": "GitHub commit failed"}, status=status.HTTP_502_BAD_GATEWAY)
         except ValueError as e:
             return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+    @extend_schema(
+        request=None,
+        responses={
+            200: OpenApiResponse(response=RunSerializer),
+            400: OpenApiResponse(
+                response=DecisionErrorSerializer,
+                description="`not_ledger_mode` or `not_status_gate`: this kind of run cannot be reopened.",
+            ),
+            404: OpenApiResponse(response=ErrorDetailSerializer, description="Run not found"),
+            409: OpenApiResponse(
+                response=DecisionErrorSerializer,
+                description=(
+                    "`not_finalized`, `not_head_run`, `pr_closed`, `in_merge_queue`, `already_landed`, "
+                    "`approvals_closed` or `github_unavailable`. `detail` says what to do instead."
+                ),
+            ),
+        },
+    )
+    @action(detail=True, methods=["post"])
+    def reopen(self, request: Request, pk: UUID, **kwargs) -> Response:
+        """Reopen a finalized run, so the decisions on its pull request can change without a push.
+
+        Only for the newest run of an open ledger-mode pull request that is not in the merge queue.
+        Takes back the approvals the finalize recorded, and the check waits for a finalize again.
+        The accepts and rejects stay as they are, so finalizing again without changes records the
+        same approvals. A reopened run whose only accepted changes are on quarantined snapshots
+        passes its check without a new finalize, and those accepted pictures do not reach the
+        baseline until the run is finalized again.
+        """
+        try:
+            run = api.reopen_run(pk, user_id=cast(int, request.user.id), team_id=self.team_id, via=_channel(request))
+        except api.RunNotFoundError:
+            return Response({"detail": "Run not found"}, status=status.HTTP_404_NOT_FOUND)
+        except api.DecisionRefusedError as e:
+            return _decision_error(e)
+        except ValueError as e:
+            return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(RunSerializer(instance=run).data)
 
     @extend_schema(
         request=None,

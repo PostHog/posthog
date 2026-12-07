@@ -25,6 +25,7 @@ from products.visual_review.backend.facade.enums import (
     ActorType,
     BaselineMode,
     ReviewState,
+    RunGate,
     RunPurpose,
     RunStatus,
     RunType,
@@ -1275,3 +1276,51 @@ class TestRunFinalizePersonalAPIKeyScopes(VisualReviewTeamScopedTestMixin, APIBa
         url = f"/api/projects/{self.team.id}/visual_review/runs/{uuid4()}/finalize/"
         response = self.client.post(url, {}, format="json", **self._auth(key))
         assert response.status_code == 403, response.json()
+
+
+class TestReopenRun(VisualReviewTeamScopedTestMixin, APIBaseTest):
+    databases = PRODUCT_DATABASES
+
+    def _finalized_run(self) -> Run:
+        repo = api.create_repo(team_id=self.team.id, repo_external_id=88888, repo_full_name="org/reopen")
+        Repo.objects.filter(id=repo.id).update(baseline_mode=BaselineMode.LEDGER, commit_status_gate_enabled=True)
+        return Run.objects.create(
+            team_id=self.team.id,
+            repo_id=repo.id,
+            run_type=RunType.STORYBOOK,
+            branch="feat",
+            commit_sha="abc123",
+            pr_number=7,
+            status=RunStatus.COMPLETED,
+            gate=RunGate.COMMIT_STATUS,
+            approved=True,
+            approved_by_id=self.user.id,
+            approved_at=timezone.now(),
+        )
+
+    @parameterized.expand([("browser_session", False, "web"), ("mcp_agent", True, "mcp")])
+    def test_reopen_unfinalizes_the_run_once_and_records_who_and_how(self, _name: str, via_mcp: bool, channel: str):
+        run = self._finalized_run()
+        headers = {}
+        if via_mcp:
+            key = self.create_personal_api_key_with_scopes(["visual_review:write"])
+            self.client.logout()
+            headers = {"HTTP_AUTHORIZATION": f"Bearer {key}", "HTTP_USER_AGENT": "posthog/mcp-server"}
+        open_pull_request = github_api.PullRequestState(
+            state="open", merged=False, merge_commit_sha=None, base_ref="master", head_sha="abc123"
+        )
+        url = f"/api/projects/{self.team.id}/visual_review/runs/{run.id}/reopen/"
+
+        with (
+            patch.object(github_api, "pull_request_state", return_value=open_pull_request),
+            patch.object(github_api, "merge_queue_branch_heads", return_value=[]),
+        ):
+            reopened = self.client.post(url, format="json", **headers)
+            again = self.client.post(url, format="json", **headers)
+
+        assert reopened.status_code == status.HTTP_200_OK, reopened.json()
+        assert reopened.json()["approved"] is False
+        run.refresh_from_db()
+        assert [(entry["by"], entry["via"]) for entry in run.metadata["reopened"]] == [(self.user.id, channel)]
+        assert again.status_code == status.HTTP_409_CONFLICT
+        assert again.json()["code"] == "not_finalized"
