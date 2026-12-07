@@ -138,6 +138,14 @@ def all_saved_query_names(team_id: int, *, ids: Collection[UUID] | None = None) 
     return {str(saved_query_id): name for saved_query_id, name in saved_queries.values_list("id", "name")}
 
 
+def deleted_saved_query_names(team_id: int) -> set[str]:
+    """The names of this team's deleted saved queries that no saved query that still resolves uses. One query."""
+    names: dict[str, bool] = {}
+    for name, deleted in DataWarehouseSavedQuery.objects.filter(team_id=team_id).values_list("name", "deleted"):
+        names[name] = names.get(name, True) and bool(deleted)
+    return {name for name, only_deleted in names.items() if only_deleted}
+
+
 def hogql_referenceable_saved_query_ids(team_id: int) -> frozenset[UUID]:
     """The saved queries every HogQL database of this team exposes by name, whatever its feature flags. One query."""
     saved_queries = (

@@ -62,6 +62,7 @@ _LAZY = {
     "saved_query_ids_upstream_first": "logic.saved_query_reads",
     "all_saved_query_columns": "logic.saved_query_reads",
     "all_saved_query_names": "logic.saved_query_reads",
+    "deleted_saved_query_names": "logic.saved_query_reads",
     "allowed_saved_query_ids": "logic.saved_query_reads",
     "allowed_saved_query_ids_for": "logic.saved_query_reads",
     "hogql_referenceable_saved_query_ids": "logic.saved_query_reads",

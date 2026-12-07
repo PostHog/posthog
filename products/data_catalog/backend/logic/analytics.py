@@ -167,7 +167,8 @@ def relationship_event_properties(proposal: "RelationshipProposal") -> dict[str,
 def _origin(evidence: object) -> str | None:
     """The origin that the join check stores. A person can write any evidence, so other values are left out."""
     origin = evidence.get("origin") if isinstance(evidence, dict) else None
-    return origin if origin in {member.value for member in JoinCandidateOrigin} else None
+    # A person can store a list or an object there, which a set lookup cannot hash.
+    return origin if isinstance(origin, str) and origin in {member.value for member in JoinCandidateOrigin} else None
 
 
 def _report(

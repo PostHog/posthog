@@ -16,7 +16,12 @@ from posthog.schema import HogQLQueryResponse
 from posthog.hogql.query import execute_hogql_query
 
 from posthog.constants import AvailableFeature
-from posthog.exceptions import ClickHouseAtCapacity, ClickHouseQueryMemoryLimitExceeded, ClickHouseQueryTimeOut
+from posthog.exceptions import (
+    ClickHouseAtCapacity,
+    ClickHouseClusterMemoryLimitExceeded,
+    ClickHouseQueryMemoryLimitExceeded,
+    ClickHouseQueryTimeOut,
+)
 from posthog.models import OrganizationMembership, Team
 from posthog.test.persons import create_person
 
@@ -416,6 +421,18 @@ class TestJoinProbe(ClickhouseTestMixin, BaseTest):
         earlier.refresh_from_db()
         later.refresh_from_db()
         assert (earlier.status, later.status) == (JoinCandidateStatus.PENDING, JoinCandidateStatus.DROPPED)
+
+    def test_a_cluster_out_of_memory_keeps_the_join_for_the_retry(self) -> None:
+        candidate = self._send()
+
+        with (
+            patch.object(join_probe, "execute_hogql_query", side_effect=ClickHouseClusterMemoryLimitExceeded()),
+            pytest.raises(ProbeIncomplete),
+        ):
+            self._probe()
+
+        candidate.refresh_from_db()
+        assert candidate.status == JoinCandidateStatus.PENDING
 
     @parameterized.expand(
         [("time limit", ClickHouseQueryTimeOut), ("memory limit", ClickHouseQueryMemoryLimitExceeded)]

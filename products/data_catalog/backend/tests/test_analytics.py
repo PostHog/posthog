@@ -152,7 +152,13 @@ class TestDataCatalogAnalyticsAttribution(APIBaseTest):
 
 @pytest.mark.parametrize(
     "evidence, origin",
-    [({"origin": "identify"}, "identify"), ({"origin": "customer@example.com"}, None), (["identify"], None)],
+    [
+        ({"origin": "identify"}, "identify"),
+        ({"origin": "customer@example.com"}, None),
+        ({"origin": ["identify"]}, None),
+        ({"origin": {"kind": "identify"}}, None),
+        (["identify"], None),
+    ],
 )
 def test_relationship_events_carry_only_a_known_origin(evidence: object, origin: str | None) -> None:
     proposal = RelationshipProposal(source_table_name="a", joining_table_name="b", evidence=evidence)

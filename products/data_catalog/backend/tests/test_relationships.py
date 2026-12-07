@@ -25,6 +25,7 @@ from products.data_catalog.backend.logic import metrics, relationships
 from products.data_catalog.backend.logic.exceptions import CatalogConflict
 from products.data_catalog.backend.logic.relationships import accept_proposal, propose_relationship, reject_proposal
 from products.data_catalog.backend.models import JoinCandidate, RelationshipProposal
+from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.data_tools.backend.facade.models import DataWarehouseJoin
 
 # events and persons always exist in the HogQL database, so propose-time existence checks pass.
@@ -389,6 +390,26 @@ class TestRelationshipAPI(APIBaseTest):
 
         with patch.object(metrics, "denied_tables_for_user", return_value={"events"}):
             assert self.client.get(self.url).json()["results"] == []
+
+    def test_a_proposal_on_a_deleted_view_is_hidden(self) -> None:
+        view = DataWarehouseSavedQuery.objects.create(
+            team=self.team, name="paying_users", query={"kind": "HogQLQuery", "query": "SELECT distinct_id FROM events"}
+        )
+        propose_relationship(
+            team=self.team,
+            user=self.user,
+            source_table_name="paying_users",
+            source_table_key="distinct_id",
+            joining_table_name="persons",
+            joining_table_key="id",
+            field_name="person",
+        )
+        assert len(self.client.get(self.url).json()["results"]) == 1
+
+        DataWarehouseSavedQuery.objects.filter(id=view.id).update(deleted=True)
+        cache.clear()
+
+        assert self.client.get(self.url).json()["results"] == []
 
     def test_reject_via_api(self) -> None:
         proposal = propose_relationship(team=self.team, user=self.user, **_JOIN)

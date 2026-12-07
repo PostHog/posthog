@@ -33,7 +33,11 @@ from posthog.cloud_utils import is_cloud
 from posthog.dataclasses import frozen
 from posthog.errors import ExposedCHQueryError
 from posthog.event_usage import groups
-from posthog.exceptions import ClickHouseQueryMemoryLimitExceeded, ClickHouseQueryTimeOut
+from posthog.exceptions import (
+    ClickHouseClusterMemoryLimitExceeded,
+    ClickHouseQueryMemoryLimitExceeded,
+    ClickHouseQueryTimeOut,
+)
 from posthog.exceptions_capture import capture_exception
 from posthog.models import Team, User
 from posthog.models.scoping.manager import resolve_effective_team_id
@@ -352,6 +356,9 @@ class _SourceProber:
                 return self._store_failed(candidate, join, JoinCandidateDropReason.ALREADY_JOINED, measures)
             self._require_room()
             measures = self._measure(join)
+        except ClickHouseClusterMemoryLimitExceeded:
+            # The cluster had no memory left, which can pass. The candidate stays pending for the retry.
+            raise
         except (
             ExposedHogQLError,
             ExposedCHQueryError,

@@ -43,6 +43,7 @@ from products.access_control.backend.facade.user_access_control import UserAcces
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
+from products.data_modeling.backend.facade.api import deleted_saved_query_names
 from products.data_tools.backend.facade.models import DataWarehouseJoin
 from products.warehouse_sources.backend.facade.api import all_queryable_table_keys, unqueryable_table_names
 
@@ -376,7 +377,7 @@ def relationships_visible_to_user(
     }
     # A deleted table leaves the names that the access rules know, so a proposal on it stays hidden. A measured
     # proposal also has to name tables that exist now.
-    gone = unqueryable_table_names(team.id)
+    gone = unqueryable_table_names(team.id) | deleted_saved_query_names(team.id)
     known = _known_table_names(team) if measured else set()
     readable = [
         proposal_id
