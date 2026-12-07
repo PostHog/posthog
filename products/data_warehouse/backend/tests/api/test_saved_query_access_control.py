@@ -10,15 +10,18 @@ from parameterized import parameterized
 from rest_framework import status
 from temporalio.service import RPCError, RPCStatusCode
 
+from posthog.constants import AvailableFeature
 from posthog.models.organization import OrganizationMembership
 from posthog.models.user import User
 
+from products.access_control.backend.facade.testing import create_property_access_control
 from products.access_control.backend.models.access_control import AccessControl
 from products.data_modeling.backend.facade.api import mark_node_suspended, set_declared_target, suspension_state
 from products.data_modeling.backend.facade.contracts import Bound, SavedQueryFrequencyBounds, TargetBounds
 from products.data_modeling.backend.facade.models import DAG, DataWarehouseSavedQuery, Edge, Node, NodeType
 from products.data_tools.backend.models.datawarehouse_saved_query_folder import DataWarehouseSavedQueryFolder
 from products.data_warehouse.backend.presentation.views.saved_query.sync_cadence import _frequency_bounds_payload
+from products.event_definitions.backend.facade.testing import create_property_definition
 from products.warehouse_sources.backend.facade.models import (
     DataWarehouseCredential,
     DataWarehouseTable,
@@ -637,6 +640,54 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
         response = self.client.post(f"{self._base()}/materialize/")
 
         self.assertNotEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def _deny_event_property_to_editor(self, name: str) -> None:
+        self.organization.available_product_features = [
+            *self.organization.available_product_features,
+            {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        definition = create_property_definition(team_id=self.team.pk, name=name)
+        create_property_access_control(
+            team_id=self.team.pk,
+            property_definition_id=definition.id,
+            access_level="none",
+            organization_member_id=OrganizationMembership.objects.get(user=self.editor_user).id,
+        )
+
+    @parameterized.expand(
+        [
+            ("reads_the_property", "select properties.secret_field from events", True),
+            ("skips_the_property", "select event from events", False),
+        ]
+    )
+    def test_materialize_checks_properties_denied_to_the_member(self, _name, sql, denied):
+        self._deny_event_property_to_editor("secret_field")
+        self.view.query = {"kind": "HogQLQuery", "query": sql}
+        self.view.save()
+
+        response = self.client.post(f"{self._base()}/materialize/")
+
+        self.assertEqual(response.status_code == status.HTTP_403_FORBIDDEN, denied, response.content)
+
+    def test_editing_a_materialized_view_to_read_a_denied_property_is_denied(self):
+        self._deny_event_property_to_editor("secret_field")
+        self.view.query = {"kind": "HogQLQuery", "query": "select event from events"}
+        self.view.is_materialized = True
+        self.view.save()
+
+        response = self.client.patch(
+            f"{self._base()}/",
+            {
+                "query": {"kind": "HogQLQuery", "query": "select properties.secret_field from events"},
+                "edited_history_id": str(self.view.query_revision),
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.content)
+        self.view.refresh_from_db()
+        self.assertEqual(self.view.query["query"], "select event from events")
 
     def _view_node(self, dag: DAG, name: str, sql: str, *, reads: Node | None = None) -> Node:
         saved_query = DataWarehouseSavedQuery.objects.create(

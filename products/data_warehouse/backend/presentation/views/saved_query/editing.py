@@ -743,10 +743,19 @@ class DataWarehouseSavedQuerySerializer(
         if sync_frequency not in (None, "never") and not engine.can_materialize.available:
             raise serializers.ValidationError(engine.can_materialize.reason)
 
-        if sync_frequency and sync_frequency != "never":
+        schedules = bool(sync_frequency) and sync_frequency != "never"
+        edits_a_materialized_query = (
+            "query" in validated_data
+            and engine.can_materialize.available
+            and modeling_api.saved_query_still_materializes(instance.team_id, instance.id)
+        )
+        if schedules or edits_a_materialized_query:
             # Scheduling a view is the same grant as materializing it directly.
             modeling_api.assert_user_can_read_saved_query(
-                instance, cast(User, self.context["request"].user), database=self.context.get("database")
+                instance,
+                cast(User, self.context["request"].user),
+                sql=validated_data["query"]["query"] if "query" in validated_data else None,
+                database=self.context.get("database"),
             )
 
         # Setting a cadence needs the view's DAG node. Clearing one does not, because a direct-connection view
