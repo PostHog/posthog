@@ -32,6 +32,7 @@ def _billing(
     events: int | None = 100_000_000,
     events_amount: str = "10000",
     identified_amount: str | None = None,
+    group_amount: str | None = None,
     limit_usd: int | None = None,
     with_limit_amount: str | None = None,
     total_after_discount: str | None = None,
@@ -41,7 +42,9 @@ def _billing(
         addons.append(
             {"key": "enhanced_persons", "projected_usage": 40_000_000, "projected_amount_usd": identified_amount}
         )
-    total = sum(float(a) for a in [events_amount, identified_amount] if a is not None)
+    if group_amount is not None:
+        addons.append({"key": "group_analytics", "projected_usage": 40_000_000, "projected_amount_usd": group_amount})
+    total = sum(float(a) for a in [events_amount, identified_amount, group_amount] if a is not None)
     forecast = {
         "products": [
             {
@@ -69,6 +72,12 @@ def test_tiered_cost_walks_the_schedule() -> None:
     # 1M free, 1M at 0.0001, 1M at 0.00005.
     assert tiered_cost(3_000_000, tiers) == pytest.approx(150.0)
     assert tiered_cost(500_000, tiers) == 0
+    # A tier's flat fee is charged once any unit lands in it.
+    flat = [
+        PriceTier(unit_amount_usd=Decimal(0), up_to=1_000_000),
+        PriceTier(unit_amount_usd=Decimal(0), up_to=None, flat_amount_usd=Decimal(50)),
+    ]
+    assert (tiered_cost(1_500_000, flat), tiered_cost(500_000, flat)) == (50, 0)
 
 
 def test_events_build_at_a_table_row_matches_the_hand_worked_ledger() -> None:
@@ -147,11 +156,12 @@ def test_reductions_reprice_on_the_org_tiers_and_add_up() -> None:
     savings = {r.key: r.monthly_saving_usd for r in result.reductions}
 
     # The bill is $12,000 at list and $9,600 paid, so every saving is scaled by 0.8.
-    # Sampling: 100M -> 50M saves 50M x 0.00005 = $2,500 at list. Dropping 20%: 50M -> 40M saves $500.
-    assert savings["sampling"] == 2_000
-    assert savings["drop_unused_events"] == 400
+    # Sampling: 100M -> 50M saves 50M x 0.00005 = $2,500 at list, and halves the untiered $2,000 identified line.
+    # Dropping 20%: 50M -> 40M saves $500, and the identified line drops from $1,000 to $800.
+    assert savings["sampling"] == (2_500 + 1_000) * 0.8
+    assert savings["drop_unused_events"] == (500 + 200) * 0.8
     assert result.posthog_current.monthly_usd == 9_600
-    assert result.posthog_after_reductions.monthly_usd == 9_600 - 2_000 - 400
+    assert result.posthog_after_reductions.monthly_usd == 9_600 - 2_800 - 560
 
 
 def test_an_existing_billing_limit_is_reported_as_already_applied() -> None:
@@ -210,7 +220,7 @@ def test_no_usage_on_the_bill_falls_back_to_the_floor_and_says_so() -> None:
         ({"identified_amount": "2000"}, {}, 1_960, 12_000, PERSON_PROCESSING_UNPRICED_CAVEAT, (1, 9)),
         # The user needs no person processing: both sides leave identified events out.
         (
-            {"identified_amount": "2000"},
+            {"identified_amount": "2000", "group_amount": "1000"},
             {"person_processing": False},
             1_400,
             10_000,
@@ -284,6 +294,7 @@ def test_replay_and_flags_count_people_only_and_add_up_for_a_build() -> None:
             products_replaced=("session_replay", "feature_flags"),
             flag_needs=("toggles", "stored_properties"),
             mobile_platforms=1,
+            sampling_rate=0.5,
         ),
         billing,
     )
@@ -295,6 +306,8 @@ def test_replay_and_flags_count_people_only_and_add_up_for_a_build() -> None:
     assert (result.self_build.maintenance_fte, result.self_build.build_engineer_months) == (3.15, 27)
     assert _input(result, "infra_monthly_usd").value == 0
     assert result.posthog_current.monthly_usd == 5_000
+    # Sampling halves recordings and leaves flag requests alone.
+    assert result.posthog_after_reductions.lines == {"session_replay": 1_500, "feature_flags": 2_000}
     assert not {PERSON_PROCESSING_OFF_CAVEAT, PERSON_PROCESSING_UNPRICED_CAVEAT} & set(result.caveats)
 
 

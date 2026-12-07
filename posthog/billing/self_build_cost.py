@@ -56,7 +56,12 @@ SCOPE_LINES: dict[ProductKey, tuple[str, ...]] = {
     "session_replay": ("session_replay", "mobile_replay"),
     "feature_flags": ("feature_flags",),
 }
-# Lines whose usage is the product's volume, and that sampling and dropping events reprice.
+# Lines billed per event. Sampling or dropping events shrinks all of them, and without person processing only
+# the first one is left.
+EVENT_LINES: tuple[str, ...] = SCOPE_LINES["product_analytics"]
+# Lines sampling shrinks. Feature flag requests are not sampled.
+SAMPLED_LINES: tuple[str, ...] = (*EVENT_LINES, "session_replay", "mobile_replay")
+# Lines whose usage is the product's volume.
 VOLUME_LINES: dict[ProductKey, tuple[str, ...]] = {
     "product_analytics": ("product_analytics",),
     "session_replay": ("session_replay", "mobile_replay"),
@@ -199,6 +204,7 @@ FLAG_ONE_OFF: dict[FlagNeed, Span] = {
 class PriceTier:
     unit_amount_usd: Decimal
     up_to: Optional[int]
+    flat_amount_usd: Decimal = Decimal(0)
 
 
 @frozen
@@ -415,7 +421,12 @@ def _tiers(raw: Any) -> Optional[tuple[PriceTier, ...]]:
     if not raw:
         return None
     return tuple(
-        PriceTier(unit_amount_usd=Decimal(str(t.get("unit_amount_usd") or "0")), up_to=t.get("up_to")) for t in raw
+        PriceTier(
+            unit_amount_usd=Decimal(str(t.get("unit_amount_usd") or "0")),
+            up_to=t.get("up_to"),
+            flat_amount_usd=Decimal(str(t.get("flat_amount_usd") or "0")),
+        )
+        for t in raw
     )
 
 
@@ -462,7 +473,7 @@ def tiered_cost(units: float, tiers: Sequence[PriceTier]) -> float:
         cap = target if tier.up_to is None else min(target, Decimal(tier.up_to))
         in_tier = cap - counted
         if in_tier > 0:
-            cost += in_tier * tier.unit_amount_usd
+            cost += in_tier * tier.unit_amount_usd + tier.flat_amount_usd
             counted += in_tier
         if counted >= target:
             break
@@ -944,8 +955,21 @@ _DROP_LABEL = "Stop sending events nobody uses"
 _LIMIT_LABEL = "Billing limits"
 
 
-def _sampling(r: _Reductions, volume_lines: Sequence[BilledLine], sampling: Optional[float]) -> None:
-    if not volume_lines:
+def _keep(r: _Reductions, keys: Sequence[str], kept_share: float) -> dict[str, float]:
+    amounts = {}
+    for key in keys:
+        units = r.reduced_units[key]
+        if units > 0:
+            amounts[key] = _reprice(r.lines[key], r.reduced[key], units, units * kept_share)
+        else:
+            amounts[key] = r.reduced[key] * kept_share
+        r.reduced_units[key] = units * kept_share
+    return amounts
+
+
+def _sampling(r: _Reductions, sampling: Optional[float]) -> None:
+    keys = [key for key in SAMPLED_LINES if key in r.lines]
+    if not keys:
         return
     if sampling is None:
         r.unpriced(
@@ -955,16 +979,18 @@ def _sampling(r: _Reductions, volume_lines: Sequence[BilledLine], sampling: Opti
             "Pass sampling_rate (the share kept) to price this on the organization's tiers.",
         )
         return
-    amounts = {}
-    for line in volume_lines:
-        units = r.reduced_units[line.key]
-        amounts[line.key] = _reprice(line, r.reduced[line.key], units, units * sampling)
-        r.reduced_units[line.key] = units * sampling
-    r.apply("sampling", _SAMPLING_LABEL, "estimated", f"Keeps {sampling:.0%} of volume, priced on your tiers.", amounts)
+    r.apply(
+        "sampling",
+        _SAMPLING_LABEL,
+        "estimated",
+        f"Keeps {sampling:.0%} of events and recordings, priced on your tiers.",
+        _keep(r, keys, sampling),
+    )
 
 
-def _drop_unused(r: _Reductions, analytics_line: Optional[BilledLine], drop_share: Optional[float]) -> None:
-    if analytics_line is None:
+def _drop_unused(r: _Reductions, drop_share: Optional[float]) -> None:
+    keys = [key for key in EVENT_LINES if key in r.lines]
+    if "product_analytics" not in keys:
         return
     if drop_share is None:
         r.unpriced(
@@ -974,15 +1000,12 @@ def _drop_unused(r: _Reductions, analytics_line: Optional[BilledLine], drop_shar
             "Pass drop_events_share after finding unused events with billing-usage-get and event definitions.",
         )
         return
-    units = r.reduced_units[analytics_line.key]
-    amount = _reprice(analytics_line, r.reduced[analytics_line.key], units, units * (1 - drop_share))
-    r.reduced_units[analytics_line.key] = units * (1 - drop_share)
     r.apply(
         "drop_unused_events",
         _DROP_LABEL,
         "estimated",
         f"Drops {drop_share:.0%} of events, priced on your tiers.",
-        {analytics_line.key: amount},
+        _keep(r, keys, 1 - drop_share),
     )
 
 
@@ -994,7 +1017,7 @@ def _replaced_part(
     replaced = dict(amounts)
     if share >= 1:
         return replaced
-    for key in SCOPE_LINES["product_analytics"]:
+    for key in EVENT_LINES:
         if key not in replaced:
             continue
         if units[key] > 0:
@@ -1031,7 +1054,7 @@ def _reductions(
     products: Sequence[ProductKey],
     person_processing: _PersonProcessing,
 ) -> _Reductions:
-    left_out = set() if person_processing.identified_share else {"enhanced_persons"}
+    left_out = set() if person_processing.identified_share else set(EVENT_LINES) - {"product_analytics"}
     scope = [billing.lines[k] for p in products for k in SCOPE_LINES[p] if k in billing.lines and k not in left_out]
     r = _Reductions(scope, billing.discount_factor)
     sampling = log.resolve(
@@ -1040,9 +1063,8 @@ def _reductions(
     drop_share = log.resolve(
         "drop_events_share", request.drop_events_share, None, "default", "Share of events dropped. Not applied."
     )
-    analytics = "product_analytics" in products
-    _sampling(r, [line for line in scope if any(line.key in VOLUME_LINES[p] for p in products)], sampling)
-    _drop_unused(r, billing.lines.get("product_analytics") if analytics else None, drop_share)
+    _sampling(r, sampling)
+    _drop_unused(r, drop_share)
     _billing_limit(r, scope)
     if "feature_flags" in products:
         r.unpriced(
