@@ -459,9 +459,9 @@ if [[ -d "$UV_PROJECT_ENVIRONMENT/bin" ]]; then
 fi
 
 # ── Background housekeeping (hogli watch) ───────────────────────────
-# Runs the daily stale worktree cleanup and stops an unused local ClickHouse.
+# Runs the daily stale worktree cleanup, caps the caches on a devbox, and stops an unused local ClickHouse.
 # One watcher runs per machine, so skip the spawn when the pid in its lock file is alive.
-# POSTHOG_WATCH=0 opts out of all of it; POSTHOG_WORKTREES_AUTOCLEAN=0 and
+# POSTHOG_WATCH=0 opts out of all of it; POSTHOG_WORKTREES_AUTOCLEAN=0, POSTHOG_DEVBOX_CACHE_CAPS=0 and
 # POSTHOG_CLICKHOUSE_IDLE_STOP_MINUTES=0 turn off one job each.
 _WATCH_PID="$(cat "$HOME/.config/posthog/watch.lock" 2>/dev/null || true)"
 _WATCH_ALIVE=0
@@ -572,6 +572,22 @@ if [[ -x "$_rustup_rustc" ]] && [[ -n "$_flox_rustc_ver" ]]; then
   fi
 elif [[ -n "$_flox_rustc_ver" ]]; then
   done_step "Rust toolchain (rustc ${_flox_rustc_ver})"
+fi
+
+# ── Disk space check ───────────────────────────────────────────────
+# A full disk breaks installs, builds and Docker in confusing ways, so say so before it gets there.
+_disk_used_pct=$(df -P "$HOME" 2>/dev/null | awk 'NR == 2 { sub("%", "", $5); print $5 }')
+if [[ "$_disk_used_pct" =~ ^[0-9]+$ ]] && (( _disk_used_pct >= 90 )); then
+  _disk_free=$(df -Ph "$HOME" 2>/dev/null | awk 'NR == 2 { print $4 }')
+  warn_step "Disk ${_disk_used_pct}% full (${_disk_free} free)"
+  echo -e "    ${C_DIM}See what can go: ${C_BOLD}hogli doctor:disk --dry-run${C_RESET}${C_DIM} and ${C_BOLD}hogli worktrees:clean --before 7d --mode deps,build --dry-run${C_RESET}"
+fi
+
+# ── Devbox cache sizes ─────────────────────────────────────────────
+# A devbox refills a dropped cache quickly from the cloud, and its disk is fixed at creation.
+# The other devbox caps run in `hogli watch`. sccache caps itself, so it only needs a smaller size.
+if [[ -n "${CODER:-}" ]] && [[ -z "${SCCACHE_CACHE_SIZE:-}" ]]; then
+  export SCCACHE_CACHE_SIZE="2G"
 fi
 
 # ── macOS SDK check for lld (aarch64-darwin only) ──────────────────

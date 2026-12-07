@@ -206,9 +206,17 @@ class TestUnattendedLock:
         lock.close()
         return True
 
-    def test_unattended_tiers_skip_hand_made_worktrees_and_still_clean_the_old_cargo_target(
-        self, tmp_path, monkeypatch
+    @pytest.mark.parametrize(
+        ("environment", "expect_hand_made", "expected_tiers"),
+        [
+            ("local", False, ["--mode full --before 14d", "--mode deps,build --before 7d"]),
+            ("devbox", True, ["--mode full --before 7d", "--mode deps,build --before 3d"]),
+        ],
+    )
+    def test_unattended_tiers_reap_hand_made_worktrees_only_on_a_devbox_and_still_clean_the_old_cargo_target(
+        self, tmp_path, monkeypatch, environment: str, expect_hand_made: bool, expected_tiers: list[str]
     ) -> None:
+        monkeypatch.setattr(worktrees, "_detect_environment", lambda: environment)
         hand_made = tmp_path / "projects" / "repo-wt-feature"
         hand_made.mkdir(parents=True)
         discovered_sources: list[str] = []
@@ -234,7 +242,8 @@ class TestUnattendedLock:
         result = CliRunner().invoke(worktrees.worktrees_clean, ["--unattended", "--dry-run"])
 
         assert result.exit_code == 0, result.output
-        assert "other" not in discovered_sources
+        assert ("other" in discovered_sources) is expect_hand_made
+        assert all(tier in result.output for tier in expected_tiers)
         assert len(legacy_cleanups) == 1
 
     def test_second_run_same_day_is_refused(self) -> None:

@@ -74,6 +74,7 @@ from .devbox.config import (
 )
 from .disk_usage import NO_USAGE, DiskUsage, measure_disk_usage
 from .doctor import _format_size
+from .telemetry_props import _detect_environment
 
 WORKTREE_SOURCES = ("claude", "claude-scratchpad", "codex", "posthog-code", "phw", "other")
 
@@ -327,7 +328,7 @@ class WorktreeBox:
     "--unattended",
     is_flag=True,
     help="For a scheduler: once a day, remove worktrees idle for 14 days, then strip deps and build output from worktrees "
-    "idle for 7 days. Implies --yes and --keep-boxes.",
+    "idle for 7 days. On a devbox: 7 and 3 days, and hand-made worktrees too. Implies --yes and --keep-boxes.",
 )
 @click.option("--skip-hand-made", is_flag=True, hidden=True)
 @click.pass_context
@@ -358,7 +359,8 @@ def worktrees_clean(
         if lock is None:
             click.echo("Skipped: an unattended run is in progress or happened in the last 24 hours.")
             return
-        for age, tier in _UNATTENDED_SCHEDULE:
+        on_devbox = _detect_environment() == "devbox"
+        for age, tier in _DEVBOX_UNATTENDED_SCHEDULE if on_devbox else _UNATTENDED_SCHEDULE:
             click.echo(f"--- {datetime.now():%Y-%m-%d %H:%M} --mode {tier} --before {age}")
             # A saved `--on-clean delete` default must not delete devboxes from a
             # background run that nobody watches.
@@ -368,8 +370,10 @@ def worktrees_clean(
                 mode=tier,
                 repo=repo,
                 sources=sources,
-                # A worktree outside every tool folder is often a long-lived checkout that a person made by hand.
-                skip_hand_made=True,
+                # On a laptop, a worktree outside every tool folder is often a long-lived checkout that a person
+                # made by hand. On a devbox it is usually agent scratch, and the full tier still keeps every
+                # worktree with uncommitted or unpushed work.
+                skip_hand_made=not on_devbox,
                 orphans=orphans,
                 dry_run=dry_run,
                 yes=True,
@@ -943,6 +947,8 @@ def _resolve_orphan_policy(explicit: str | None, mode: str) -> str:
 
 
 _UNATTENDED_SCHEDULE = (("14d", "full"), ("7d", "deps,build"))
+# A devbox disk is smaller than a laptop's and fills with unattended agent work, so it reaps sooner.
+_DEVBOX_UNATTENDED_SCHEDULE = (("7d", "full"), ("3d", "deps,build"))
 # `hogli watch` (watch.py) checks this file's mtime before it runs the unattended clean.
 _UNATTENDED_LOCK = Path.home() / ".config" / "posthog" / "worktrees-clean.lock"
 _PRUNE_LOCK_TIMEOUT_SECONDS = 300.0
