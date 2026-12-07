@@ -207,6 +207,7 @@ describe('MessagingOverviewScene', () => {
     let statsReply: Reply
     let serverTags: Record<string, string[]>
     let tagSaves: { id: string; tags: string[]; release: () => void }[]
+    let tagSaveFails: boolean
     const appContextBeforeTest = window.POSTHOG_APP_CONTEXT
 
     function open(url: string, flags: string[] = [FEATURE_FLAGS.EMAIL_MESSAGING_HOME]): void {
@@ -262,6 +263,7 @@ describe('MessagingOverviewScene', () => {
         statsReply = [200, { results: [] }]
         serverTags = {}
         tagSaves = []
+        tagSaveFails = false
         window.localStorage.clear()
         const other = (name: string, reply: () => Reply) => (): Reply => {
             otherHubRequests.push(name)
@@ -294,6 +296,9 @@ describe('MessagingOverviewScene', () => {
                     const id = String(params.id)
                     const { tags } = (await request.json()) as { tags: string[] }
                     await new Promise<void>((release) => tagSaves.push({ id, tags, release }))
+                    if (tagSaveFails) {
+                        return [500, { detail: 'Server error' }]
+                    }
                     serverTags = { ...serverTags, [id]: tags }
                     return [200, { tags }]
                 },
@@ -353,6 +358,44 @@ describe('MessagingOverviewScene', () => {
         await waitFor(() => expect(router.values.searchParams).toEqual({}))
         await expectLogic(messagingOverviewLogic).toFinishAllListeners()
         expect(overviewRequests).toHaveLength(1)
+    })
+
+    it('checks no email domain on Overview until the person opens the channels, then each domain once', async () => {
+        const domainChecks: string[] = []
+        useMocks({
+            get: {
+                '/api/projects/:team_id/integrations/': () => [
+                    200,
+                    {
+                        count: 2,
+                        next: null,
+                        previous: null,
+                        results: ['mail0.example.com', 'mail1.example.com'].map((domain, index) => ({
+                            id: index + 1,
+                            kind: 'email',
+                            config: { domain, email: `hello@${domain}`, name: 'Example' },
+                            display_name: `hello@${domain}`,
+                            errors: '',
+                            created_at: '2026-11-02T09:00:00Z',
+                            created_by: null,
+                        })),
+                    },
+                ],
+                '/api/projects/:team_id/integrations/:id/email/status/': ({ params }) => {
+                    domainChecks.push(String(params.id))
+                    return [200, { status: 'verified', verified: true, checked_at: null, steps: [], records: [] }]
+                },
+            },
+        })
+        open('/messaging')
+        await waitFor(() => element('messaging-hub-view-channels'))
+        await expectLogic(messagingOverviewLogic).toFinishAllListeners()
+        const checksBeforeChannels = [...domainChecks]
+
+        fireEvent.click(element('messaging-hub-view-channels'))
+
+        await waitFor(() => expect(domainChecks).toHaveLength(2))
+        expect([checksBeforeChannels, [...domainChecks].sort()]).toEqual([[], ['1', '2']])
     })
 
     it('shows an error, not the last overview, when a refresh for new filters fails', async () => {
@@ -741,6 +784,62 @@ describe('MessagingOverviewScene', () => {
         tagSaves[2].release()
     })
 
+    it('puts back the saved tags at once when a save fails, and the next pick saves on top of them', async () => {
+        serverTags = { [WORKFLOW_ID]: ['alpha', 'beta'] }
+        grantWorkflowEditing()
+        open('/messaging?section=messages')
+        await waitFor(() => element('messaging-hub-messages-table'))
+        fireEvent.click(within(messageRow('Welcome series')).getByLabelText('Edit tags'))
+        const input = await waitFor(() => element('workflow-list-tags-input'))
+        await userEvent.type(input, '{Backspace}')
+        await waitFor(() => expect(tagSaves).toHaveLength(1))
+        const shownWhileSaving = within(messageRow('Welcome series')).queryByText('beta') !== null
+        overviewReply = () => new Promise<Reply>(() => {})
+        tagSaveFails = true
+
+        tagSaves[0].release()
+
+        await waitFor(() => expect(within(messageRow('Welcome series')).queryByText('beta')).toBeInTheDocument())
+        tagSaveFails = false
+        await userEvent.type(element('workflow-list-tags-input'), 'gamma{Enter}')
+        await waitFor(() => expect(tagSaves).toHaveLength(2))
+        expect([shownWhileSaving, tagSaves.map(({ tags }) => tags)]).toEqual([
+            false,
+            [['alpha'], ['alpha', 'beta', 'gamma']],
+        ])
+        tagSaves[1].release()
+    })
+
+    it('puts back the filters of the saved view that Back returns to', async () => {
+        open('/messaging?section=messages')
+        await waitFor(() => element('messaging-hub-messages-table'))
+        const search = element('messaging-hub-messages-search-input')
+        const saveAndOpen = async (name: string): Promise<void> => {
+            fireEvent.click(element('messaging-hub-messages-view-save'))
+            fireEvent.change(await screen.findByPlaceholderText('Name this view'), { target: { value: name } })
+            fireEvent.click(screen.getByText('Submit'))
+            fireEvent.click(await screen.findByText(name))
+        }
+        fireEvent.change(search, { target: { value: 'tag:alpha ' } })
+        await waitFor(() => expect(overviewRequests.at(-1)?.getAll('filter')).toEqual(['tag:alpha']))
+        await saveAndOpen('Alpha')
+        await waitFor(() => expect(router.values.searchParams.mview).toBeTruthy())
+        const alphaView = router.values.searchParams.mview
+        const alphaUrl = `${router.values.location.pathname}${router.values.location.search}`
+        fireEvent.keyDown(search, { key: 'Backspace' })
+        fireEvent.change(search, { target: { value: 'tag:beta ' } })
+        await waitFor(() => expect(overviewRequests.at(-1)?.getAll('filter')).toEqual(['tag:beta']))
+        await saveAndOpen('Beta')
+        await waitFor(() => expect(router.values.searchParams.mview).not.toEqual(alphaView))
+
+        // The test router keeps its history in memory and fires no popstate, so Back is the push of the earlier URL.
+        router.actions.push(alphaUrl)
+
+        await waitFor(() => expect(router.values.searchParams.mview).toEqual(alphaView))
+        await waitFor(() => expect(overviewRequests.at(-1)?.getAll('filter')).toEqual(['tag:alpha']))
+        expect(element('messaging-hub-messages-search-chip')).toHaveTextContent('alpha')
+    })
+
     it('puts back the filters of a saved view that the link cannot carry when the page loads again', async () => {
         open('/messaging?section=messages')
         await waitFor(() => element('messaging-hub-messages-table'))
@@ -854,6 +953,131 @@ describe('MessagingOverviewScene', () => {
             within(element('workflows-reputation-workflow-table')).queryByText('Renewal'),
             within(element('workflows-reputation-workflow-table')).queryByText('Welcome series') !== null,
         ]).toEqual([null, true, null, true])
+    })
+
+    it('shows the project status as unavailable, with a retry, when only the unfiltered Health load fails', async () => {
+        const welcome = healthWorkflow('wf-welcome', 'Welcome series', false)
+        let projectFails = true
+        reputationReply = (search) =>
+            search
+                ? [200, { workflows: [welcome], isps: [] }]
+                : projectFails
+                  ? [500, { detail: 'Server error' }]
+                  : [200, { workflows: [healthWorkflow('wf-renewal', 'Renewal', true), welcome], isps: [] }]
+        open('/messaging?section=health')
+        await waitFor(() => element('messaging-hub-reputation-status-retry'))
+
+        fireEvent.change(element('messaging-hub-health-workflow-search'), { target: { value: 'welcome' } })
+
+        await waitFor(() =>
+            expect(
+                within(element('workflows-reputation-workflow-table')).queryByText('Welcome series')
+            ).toBeInTheDocument()
+        )
+        await waitFor(() => expect(reputationSearches.filter((search) => !search)).toHaveLength(2))
+        await waitFor(() => element('messaging-hub-reputation-status-retry'))
+        const shown = [
+            element('messaging-hub-reputation-status').textContent,
+            document.querySelector('[data-attr="messaging-hub-reputation-retry"]') !== null,
+        ]
+        projectFails = false
+        fireEvent.click(element('messaging-hub-reputation-status-retry'))
+
+        await waitFor(() => expect(element('messaging-hub-reputation-status')).toHaveTextContent('At risk'))
+        expect(shown).toEqual([expect.stringContaining('Unavailable'), true])
+    })
+
+    it('keeps the newest unfiltered Health answer when an older one arrives late', async () => {
+        let releaseFirst = (): void => {}
+        let unfiltered = 0
+        reputationReply = async (search) => {
+            if (search) {
+                return [200, { workflows: [], isps: [] }]
+            }
+            unfiltered += 1
+            if (unfiltered === 1) {
+                await new Promise<void>((resolve) => {
+                    releaseFirst = resolve
+                })
+                return [200, { workflows: [healthWorkflow('wf-renewal', 'Renewal', true)], isps: [] }]
+            }
+            return [200, { workflows: [healthWorkflow('wf-welcome', 'Welcome series', false)], isps: [] }]
+        }
+        open('/messaging?section=health')
+        await waitFor(() => expect(reputationSearches).toEqual(['']))
+        const searchBox = element('messaging-hub-health-workflow-search')
+        fireEvent.change(searchBox, { target: { value: 'w' } })
+        fireEvent.change(searchBox, { target: { value: '' } })
+        await waitFor(() => expect(element('messaging-hub-reputation-status')).toHaveTextContent('Healthy'))
+
+        releaseFirst()
+
+        await expectLogic(messagingOverviewLogic).toFinishAllListeners()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect([element('messaging-hub-reputation-status').textContent, unfiltered]).toEqual([
+            expect.stringContaining('Healthy'),
+            2,
+        ])
+    })
+
+    it('keeps the project status loading when the Health search is cleared before the unfiltered load answers', async () => {
+        const welcome = healthWorkflow('wf-welcome', 'Welcome series', false)
+        let releaseProject = (): void => {}
+        const projectLoaded = new Promise<void>((resolve) => {
+            releaseProject = resolve
+        })
+        reputationReply = async (search) => {
+            if (search) {
+                return [200, { workflows: [welcome], isps: [] }]
+            }
+            await projectLoaded
+            return [200, { workflows: [healthWorkflow('wf-renewal', 'Renewal', true), welcome], isps: [] }]
+        }
+        open('/messaging?section=health')
+        await waitFor(() => expect(reputationSearches).toEqual(['']))
+        const searchBox = element('messaging-hub-health-workflow-search')
+        fireEvent.change(searchBox, { target: { value: 'welcome' } })
+        await waitFor(() =>
+            expect(
+                within(element('workflows-reputation-workflow-table')).queryByText('Welcome series')
+            ).toBeInTheDocument()
+        )
+
+        fireEvent.change(searchBox, { target: { value: '' } })
+
+        await waitFor(() => expect(reputationSearches).toEqual(['', 'welcome', '']))
+        const statusAfterClear =
+            document.querySelector('[data-attr="messaging-hub-reputation-status"]')?.textContent ?? null
+        releaseProject()
+        await waitFor(() => expect(element('messaging-hub-reputation-status')).toHaveTextContent('At risk'))
+        expect(statusAfterClear).toBeNull()
+    })
+
+    it('shows an error with a retry, not the unfiltered rows, when a Health search fails', async () => {
+        const welcome = healthWorkflow('wf-welcome', 'Welcome series', false)
+        let searchFails = true
+        reputationReply = (search) =>
+            !search
+                ? [200, { workflows: [healthWorkflow('wf-renewal', 'Renewal', true), welcome], isps: [] }]
+                : searchFails
+                  ? [500, { detail: 'Server error' }]
+                  : [200, { workflows: [welcome], isps: [] }]
+        open('/messaging?section=health')
+        await screen.findByText('Renewal stopped sending email')
+
+        fireEvent.change(element('messaging-hub-health-workflow-search'), { target: { value: 'welcome' } })
+
+        await screen.findByText("Couldn't search the workflows.")
+        const tableShown = document.querySelector('[data-attr="workflows-reputation-workflow-table"]') !== null
+        searchFails = false
+        fireEvent.click(element('messaging-hub-health-search-retry'))
+        const table = await waitFor(() => element('workflows-reputation-workflow-table'))
+        await waitFor(() => expect(within(table).queryByText('Welcome series')).toBeInTheDocument())
+        expect([
+            tableShown,
+            within(table).queryByText('Renewal'),
+            element('messaging-hub-reputation-status').textContent,
+        ]).toEqual([false, null, expect.stringContaining('At risk')])
     })
 
     it('marks a 90-day Engagement table as 30 days, and names a deleted email', async () => {

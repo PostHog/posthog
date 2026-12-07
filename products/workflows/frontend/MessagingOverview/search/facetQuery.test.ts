@@ -58,6 +58,12 @@ describe('facetQuery', () => {
             { filters: [], text: '' },
         ],
         [
+            'an emoji counts as one character toward the limit',
+            `tag:${'🚀'.repeat(128)}`,
+            { filters: [{ key: 'tag', value: '🚀'.repeat(128), negated: false }], text: '' },
+        ],
+        ['emoji past the length limit are dropped', `tag:${'🚀'.repeat(256)}`, { filters: [], text: '' }],
+        [
             'a repeated filter appears once',
             'tag:alpha tag:alpha',
             { filters: [{ key: 'tag', value: 'alpha', negated: false }], text: '' },
@@ -133,6 +139,8 @@ describe('facetQuery', () => {
         ['a long plain value', `tag:${'a'.repeat(MAX_FILTER_VALUE_LENGTH + 1)} status:paused`, true],
         ['a long quoted value', `tag:"${'a b'.repeat(MAX_FILTER_VALUE_LENGTH)}"`, true],
         ['a value at the limit', `tag:${'a'.repeat(MAX_FILTER_VALUE_LENGTH)}`, false],
+        ['emoji under the limit in characters', `tag:${'🚀'.repeat(128)}`, false],
+        ['emoji past the limit in characters', `tag:${'🚀'.repeat(256)}`, true],
         ['a long value of an unknown key', `colour:${'a'.repeat(MAX_FILTER_VALUE_LENGTH + 1)}`, false],
     ])('flags %s as oversized: %p', (_, input, expected) => {
         expect(hasOversizedFacetValue(input, MESSAGE_FACETS)).toBe(expected)

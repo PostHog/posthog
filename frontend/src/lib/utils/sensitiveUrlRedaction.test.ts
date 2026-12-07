@@ -104,6 +104,17 @@ describe('redactSensitiveUrl', () => {
             '/login?next=%252Fproject%252F2%252Fmessaging%253F%25256dq%253Dperson',
             '/login?next=%252Fproject%252F2%252Fmessaging?:query',
         ],
+        [
+            'a messaging hub search under an encoded path',
+            '/project/2/%6dessaging?mq=secret@example.com',
+            '/project/2/%6dessaging?:query',
+        ],
+        [
+            'a messaging hub search whose path and separator are double-encoded',
+            '/project/2/%256dessaging%253Fmq%253Dsecret',
+            '/project/2/%256dessaging?:query',
+        ],
+        ['a messaging hub fragment', '/project/2/messaging#secret=1', '/project/2/messaging#:fragment'],
     ])('replaces the secret in %s', (_name, text, expected) => {
         expect(redactSensitiveUrl(text)).toBe(expected)
     })
@@ -119,6 +130,8 @@ describe('redactSensitiveUrl', () => {
         'https://us.posthog.com/project/1/insights',
         '/project/1/insights?mq=kept',
         '/project/2/insights?search=funnel',
+        '/project/2/workflows?tab=all',
+        '/project/2/messaging_preferences?limit=10',
         '/project/1/messaging',
     ])('keeps %s', (text) => {
         expect(redactSensitiveUrl(text)).toBe(text)

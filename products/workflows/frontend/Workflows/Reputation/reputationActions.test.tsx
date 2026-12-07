@@ -1,8 +1,12 @@
 import '@testing-library/jest-dom'
 
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { Provider } from 'kea'
 
+import { supportLogic } from 'lib/components/Support/supportLogic'
+import { billingLogic } from 'lib/logic/billing/billingLogic'
+
+import { billingJson } from '~/mocks/fixtures/_billing'
 import { useMocks } from '~/mocks/jest'
 import type { Mocks } from '~/mocks/utils'
 import { initKeaTests } from '~/test/init'
@@ -14,10 +18,10 @@ import type {
     WorkflowEmailSendingRatesApi,
 } from 'products/workflows/frontend/generated/api.schemas'
 
+import { messagingOverviewLogic } from '../../MessagingOverview/messagingOverviewLogic'
 import { ReputationActionInbox } from '../../MessagingOverview/sections/health/ReputationActionInbox'
 import { ReputationStatusStrip } from '../../MessagingOverview/sections/health/ReputationStatusStrip'
 import { useDomainChecks } from '../../MessagingOverview/useDomainChecks'
-import { ReputationContextInput, buildReputationContext, reputationActions } from './reputationActions'
 
 jest.mock('posthog-js')
 
@@ -68,6 +72,8 @@ type HealthResponse = Partial<Omit<TeamEmailReputationResponseApi, 'reputation'>
 
 interface HealthInput {
     response?: HealthResponse
+    /** Whether the organization's plan lets it ask support for a higher sending allowance. */
+    paidPlan?: boolean
     /** Each sender domain, with whether its DNS check says it is verified, or null when the check fails. */
     domains?: Record<string, boolean | null>
 }
@@ -82,7 +88,7 @@ function DomainChecks(): null {
     return null
 }
 
-function healthMocks({ response = {}, domains = {} }: HealthInput): Mocks {
+function healthMocks({ response = {}, domains = {}, paidPlan = true }: HealthInput): Mocks {
     const senders = Object.entries(domains)
     return {
         get: {
@@ -135,6 +141,10 @@ function healthMocks({ response = {}, domains = {} }: HealthInput): Mocks {
                       ]
             },
             '/api/projects/:team_id/hog_flows/messaging_overview/': () => [500, { detail: 'Server error' }],
+            '/api/organizations/:organization_id/billing/': () => [
+                200,
+                { ...billingJson, subscription_level: paidPlan ? 'paid' : 'free', trial: null },
+            ],
         },
     }
 }
@@ -148,6 +158,17 @@ function renderHealth(): void {
             <ReputationActionInbox />
         </Provider>
     )
+    billingLogic.actions.loadBilling()
+}
+
+/** The title and urgency of the action row with this title, as shown, or null when there is none. */
+function shownAction(title: string): string[] | null {
+    const row = screen.queryByTitle(title)?.closest<HTMLElement>('[data-attr="messaging-hub-reputation-action"]')
+    return row ? [title, within(row).getByText(/^Fix (now|soon)$/).textContent ?? ''] : null
+}
+
+function ctaButton(kind: string): HTMLElement | null {
+    return document.querySelector<HTMLElement>(`[data-attr="messaging-hub-reputation-cta-${kind}"]`)
 }
 
 function shownHealth(): ShownHealth {
@@ -252,44 +273,101 @@ describe('reputationActions', () => {
         await waitFor(() => expect(shownHealth()).toEqual(expected))
     })
 
-    it.each<[string, Partial<EmailSendingAllowanceApi>, boolean, { severity: string; cta: string | null } | null]>([
-        ['under the warning share', { emails_sent_last_day: 700 }, true, null],
-        ['near the allowance', { emails_sent_last_day: 850 }, true, { severity: 'warning', cta: 'tier_increase' }],
-        ['over the allowance', { emails_sent_last_day: 1200 }, true, { severity: 'critical', cta: 'tier_increase' }],
+    it.each<[string, Partial<EmailSendingAllowanceApi>, boolean, string[] | null, boolean]>([
+        ['under the warning share', { emails_sent_last_day: 700 }, true, null, false],
         [
-            'near it without a plan that can ask for more',
+            'near the allowance',
+            { emails_sent_last_day: 850 },
+            true,
+            ["Near today's sending allowance", 'Fix soon'],
+            true,
+        ],
+        [
+            'over the allowance',
+            { emails_sent_last_day: 1200 },
+            true,
+            ["Over today's sending allowance", 'Fix now'],
+            true,
+        ],
+        [
+            'near it on a plan that cannot ask for more',
             { emails_sent_last_day: 850 },
             false,
-            { severity: 'warning', cta: null },
+            ["Near today's sending allowance", 'Fix soon'],
+            false,
         ],
-        ['near it on the top tier', { emails_sent_last_day: 850, tier: 4 }, true, { severity: 'warning', cta: null }],
-        ['near it while the allowance is not enforced', { emails_sent_last_day: 1200, enforced: false }, true, null],
-    ])('flags the allowance %s', (_, overrides, canRequestTierIncrease, expected) => {
-        const actions = reputationActions(
-            buildReputationContext({ allowance: { ...ALLOWANCE, ...overrides }, canRequestTierIncrease })
-        )
-        const allowance = actions.find((action) => action.id === 'allowance')
+        [
+            'near it on the top tier',
+            { emails_sent_last_day: 850, tier: 4 },
+            true,
+            ["Near today's sending allowance", 'Fix soon'],
+            false,
+        ],
+        [
+            'near it while the allowance is not enforced',
+            { emails_sent_last_day: 1200, enforced: false },
+            true,
+            null,
+            false,
+        ],
+    ])('flags the allowance %s', async (_, overrides, paidPlan, row, offersIncrease) => {
+        useMocks(healthMocks({ response: { sending_allowance: { ...ALLOWANCE, ...overrides } }, paidPlan }))
+        renderHealth()
+        await waitFor(() => expect(billingLogic.values.billing?.subscription_level).toEqual(paidPlan ? 'paid' : 'free'))
+        await waitFor(() => expect(shownHealth().status).not.toBeNull())
 
-        expect(allowance ? { severity: allowance.severity, cta: allowance.cta?.kind ?? null } : null).toEqual(expected)
+        expect([
+            shownAction("Over today's sending allowance") ?? shownAction("Near today's sending allowance"),
+            ctaButton('tier_increase')?.textContent ?? null,
+        ]).toEqual([row, offersIncrease ? 'Request a higher allowance' : null])
     })
 
-    it.each<[string, string, string | null]>([
-        ['DKIM', 'LOW', 'channels'],
-        ['BOUNCE', 'HIGH', 'suppression'],
-        ['COMPLAINT', 'HIGH', 'topics'],
-        ['IP_LISTING', 'LOW', null],
-    ])('sends a %s finding to the place that fixes it', (findingType, impact, cta) => {
-        const [action] = reputationActions(
-            buildReputationContext({
-                aws: {
-                    health: 'warning',
-                    sending_status: 'ENABLED',
-                    findings: [{ finding_type: findingType, impact, description: '', last_updated_at: null }],
-                } as ReputationContextInput['aws'],
+    it('opens a support request for a higher allowance from the allowance row', async () => {
+        useMocks(healthMocks({ response: { sending_allowance: { ...ALLOWANCE, emails_sent_last_day: 1200 } } }))
+        renderHealth()
+        const button = await waitFor(() => {
+            expect(ctaButton('tier_increase')).not.toBeNull()
+            return ctaButton('tier_increase') as HTMLElement
+        })
+
+        fireEvent.click(button)
+
+        expect([supportLogic.values.isSupportFormOpen, supportLogic.values.sendSupportRequest.kind]).toEqual([
+            true,
+            'support',
+        ])
+    })
+
+    it.each<[string, string, string[], [string, string, string | null] | null]>([
+        ['DKIM', 'LOW', ['DKIM setup', 'Fix soon'], ['Check DNS records', 'channels', null]],
+        ['BOUNCE', 'HIGH', ['Bounces', 'Fix now'], ['View suppression list', 'audience', 'suppression']],
+        ['COMPLAINT', 'HIGH', ['Spam complaints', 'Fix now'], ['Review topics', 'audience', 'topics']],
+        ['IP_LISTING', 'LOW', ['Blocklist listing', 'Fix soon'], null],
+    ])('sends a %s finding to the place that fixes it', async (findingType, impact, row, destination) => {
+        useMocks(
+            healthMocks({
+                response: {
+                    aws: {
+                        health: 'warning',
+                        sending_status: 'ENABLED',
+                        findings: [{ finding_type: findingType, impact, description: '', last_updated_at: null }],
+                    } as TeamEmailReputationResponseApi['aws'],
+                },
             })
         )
+        renderHealth()
+        await waitFor(() => expect(shownAction(row[0])).not.toBeNull())
+        const actionRow = screen
+            .getByTitle(row[0])
+            .closest<HTMLElement>('[data-attr="messaging-hub-reputation-action"]') as HTMLElement
+        const button = actionRow.querySelector<HTMLElement>('[data-attr^="messaging-hub-reputation-cta-"]')
+        const label = button?.textContent ?? null
+        if (button) {
+            fireEvent.click(button)
+        }
 
-        expect([action.severity, action.cta?.kind ?? null]).toEqual([impact === 'HIGH' ? 'critical' : 'warning', cta])
+        const { section, sub } = messagingOverviewLogic.values.hub
+        expect([shownAction(row[0]), destination && [label, section, sub]]).toEqual([row, destination])
     })
 
     it('keeps the rows that name a workflow or a domain out of recordings', async () => {

@@ -51,7 +51,7 @@ function domainStatus(verified: boolean): EmailDomainStatusApi {
 
 describe('messagingChannelsLogic', () => {
     let senders: Sender[]
-    let checks: { id: number; teamId: number }[]
+    let checks: { id: number; teamId: number; refresh: boolean }[]
     let reply: (id: number, teamId: number) => Reply | Promise<Reply>
 
     beforeEach(() => {
@@ -83,8 +83,12 @@ describe('messagingChannelsLogic', () => {
                         })),
                     },
                 ],
-                '/api/projects/:team_id/integrations/:id/email/status/': ({ params }) => {
-                    const check = { id: Number(params.id), teamId: Number(params.team_id) }
+                '/api/projects/:team_id/integrations/:id/email/status/': ({ params, request }) => {
+                    const check = {
+                        id: Number(params.id),
+                        teamId: Number(params.team_id),
+                        refresh: new URL(request.url).searchParams.get('refresh') === 'true',
+                    }
                     checks.push(check)
                     return reply(check.id, check.teamId)
                 },
@@ -134,16 +138,6 @@ describe('messagingChannelsLogic', () => {
         })
         return { promise, release }
     }
-
-    it('checks no email domain until a view asks for the statuses', async () => {
-        const logic = messagingChannelsLogic()
-        logic.mount()
-
-        await expectLogic(logic).toDispatchActions(['loadIntegrationsSuccess']).toFinishAllListeners()
-
-        expect(checks).toEqual([])
-        logic.unmount()
-    })
 
     it('checks four domains at a time, shows every domain, and offers a retry on a failed check', async () => {
         let running = 0
@@ -246,9 +240,10 @@ describe('messagingChannelsLogic', () => {
 
             await waitFor(() => expect(checks).toHaveLength(3))
             await settled()
-            expect([afterInFlightChange, row('mail0.example.com')]).toEqual([
+            expect([afterInFlightChange, row('mail0.example.com'), checks.map(({ refresh }) => refresh)]).toEqual([
                 expect.stringContaining('DKIM verified'),
                 expect.stringContaining('DKIM verified'),
+                [false, true, true],
             ])
         }
     )
@@ -313,6 +308,19 @@ describe('messagingChannelsLogic', () => {
         await new Promise((resolve) => setTimeout(resolve, 0))
 
         expect(checks).toHaveLength(4)
+    })
+
+    it('skips the status cache on Retry, but not on the first check', async () => {
+        senders = SENDERS.slice(0, 1)
+        reply = () => [500, { detail: 'Server error' }]
+        renderCard()
+        const retry = await screen.findByText('Retry')
+        reply = () => [200, domainStatus(true)]
+
+        fireEvent.click(retry)
+
+        await waitFor(() => expect(row('mail0.example.com')).toContain('DKIM verified'))
+        expect(checks.map(({ refresh }) => refresh)).toEqual([false, true])
     })
 
     it('disables Retry on a failed domain check while the check runs again', async () => {

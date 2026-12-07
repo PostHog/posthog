@@ -43,23 +43,29 @@ function everythingStored(): string {
         .join('\n')
 }
 
-/** A lock that queues every request in order, and grants the first only when the test releases it. */
-function heldLocks(): () => void {
-    let release = (): void => {}
-    let tail: Promise<unknown> = new Promise<void>((resolve) => {
-        release = resolve
-    })
+/** Web Locks with one queue per lock name. Each queue grants its first request only when the test releases that name. */
+function heldLocks(): { names: string[]; release: (name: string) => void } {
+    const names: string[] = []
+    const tails = new Map<string, Promise<unknown>>()
+    const gates = new Map<string, () => void>()
     Object.defineProperty(navigator, 'locks', {
         configurable: true,
         value: {
-            request: (_name: string, callback: () => unknown): Promise<unknown> => {
-                const run = tail.then(callback)
-                tail = run.catch(() => null)
+            request: (name: string, callback: () => unknown): Promise<unknown> => {
+                if (!tails.has(name)) {
+                    tails.set(name, new Promise<void>((resolve) => gates.set(name, resolve)))
+                }
+                names.push(name)
+                const run = (tails.get(name) as Promise<unknown>).then(callback)
+                tails.set(
+                    name,
+                    run.catch(() => null)
+                )
                 return run
             },
         },
     })
-    return release
+    return { names, release: (name) => gates.get(name)?.() }
 }
 
 function views(count: number): { id: string; name: string; query: string }[] {
@@ -198,18 +204,36 @@ describe('savedViewsLogic', () => {
         ]).toEqual([['Launch'], [{ name: 'Launch', query: saved }], false])
     })
 
-    it('keeps both views when two saves wait on the lock at once', async () => {
-        const release = heldLocks()
+    it('keeps both views when two saves of one table wait on its lock at once', async () => {
+        const locks = heldLocks()
         renderTabs('messages', 'status:paused')
 
         await saveViewNamed('First')
         await waitFor(() => expect(screen.queryByPlaceholderText('Name this view')).not.toBeInTheDocument())
         await saveViewNamed('Second')
         await waitFor(() => expect(screen.queryByPlaceholderText('Name this view')).not.toBeInTheDocument())
-        release()
+        locks.release(locks.names[0])
 
         await waitFor(() => expect(savedTabNames()).toEqual(['First', 'Second']))
-        expect(everyStoredView().map((view) => view.name)).toEqual(['First', 'Second'])
+        expect([new Set(locks.names).size, everyStoredView().map((view) => view.name)]).toEqual([
+            1,
+            ['First', 'Second'],
+        ])
+    })
+
+    it("saves a table's view while another table's lock is still held", async () => {
+        const locks = heldLocks()
+        renderTabs('messages', 'status:paused')
+        renderTabs('activity', 'status:bounced')
+        await saveViewNamed('Paused', 'messages')
+        await waitFor(() => expect(screen.queryByPlaceholderText('Name this view')).not.toBeInTheDocument())
+        await saveViewNamed('Bounced', 'activity')
+        await waitFor(() => expect(locks.names).toHaveLength(2))
+
+        locks.release(locks.names[1])
+
+        await waitFor(() => expect(savedTabNames('activity')).toEqual(['Bounced']))
+        expect(savedTabNames('messages')).toEqual([])
     })
 
     it('keeps a view another tab saved while this tab saves its own', async () => {
