@@ -252,25 +252,38 @@ export const BillingSelfBuildCostCreateParams = () => zod.object({
         ),
 })
 
+export const billingSelfBuildCostCreateBodyProductsReplacedMax = 3
+
 export const billingSelfBuildCostCreateBodyEventsPerMonthMin = 0
+export const billingSelfBuildCostCreateBodyEventsPerMonthMax = 2147483647
 
 export const billingSelfBuildCostCreateBodyRecordingsPerMonthMin = 0
+export const billingSelfBuildCostCreateBodyRecordingsPerMonthMax = 2147483647
 
 export const billingSelfBuildCostCreateBodyFeatureFlagRequestsPerMonthMin = 0
+export const billingSelfBuildCostCreateBodyFeatureFlagRequestsPerMonthMax = 2147483647
 
 export const billingSelfBuildCostCreateBodyRetentionMonthsMax = 120
 
+export const billingSelfBuildCostCreateBodyEngineerCostPerYearUsdMax = 10000000
+
 export const billingSelfBuildCostCreateBodyEngineerCountryRegExp = new RegExp('^[A-Za-z]{2}$')
 export const billingSelfBuildCostCreateBodyBuildEngineerMonthsMin = 0
+export const billingSelfBuildCostCreateBodyBuildEngineerMonthsMax = 10000
 
 export const billingSelfBuildCostCreateBodyMaintenanceFteMin = 0
+export const billingSelfBuildCostCreateBodyMaintenanceFteMax = 1000
 
 export const billingSelfBuildCostCreateBodyInfraMonthlyUsdMin = 0
+export const billingSelfBuildCostCreateBodyInfraMonthlyUsdMax = 1000000000
 
 export const billingSelfBuildCostCreateBodyStorageMonthlyUsdMin = 0
+export const billingSelfBuildCostCreateBodyStorageMonthlyUsdMax = 1000000000
 
 export const billingSelfBuildCostCreateBodyMobilePlatformsMin = 0
 export const billingSelfBuildCostCreateBodyMobilePlatformsMax = 2
+
+export const billingSelfBuildCostCreateBodyFlagNeedsMax = 3
 
 export const billingSelfBuildCostCreateBodySamplingRateMin = 0.01
 export const billingSelfBuildCostCreateBodySamplingRateMax = 1
@@ -297,6 +310,7 @@ export const BillingSelfBuildCostCreateBody = () => zod
                         '\* `product_analytics` - Product analytics\n\* `session_replay` - Session replay\n\* `feature_flags` - Feature flags'
                     )
             )
+            .max(billingSelfBuildCostCreateBodyProductsReplacedMax)
             .optional()
             .describe(
                 "The PostHog products the build or self-host would replace. Omit to use every product with spend on the organization's current bill. Pass it when the user asks about fewer products."
@@ -311,6 +325,7 @@ export const BillingSelfBuildCostCreateBody = () => zod
         events_per_month: zod
             .number()
             .min(billingSelfBuildCostCreateBodyEventsPerMonthMin)
+            .max(billingSelfBuildCostCreateBodyEventsPerMonthMax)
             .optional()
             .describe(
                 "Events a month. Omit to use this billing period's projected events from the organization's bill."
@@ -318,11 +333,13 @@ export const BillingSelfBuildCostCreateBody = () => zod
         recordings_per_month: zod
             .number()
             .min(billingSelfBuildCostCreateBodyRecordingsPerMonthMin)
+            .max(billingSelfBuildCostCreateBodyRecordingsPerMonthMax)
             .optional()
             .describe('Web and mobile recordings a month. Omit to use the projected recordings from the bill.'),
         feature_flag_requests_per_month: zod
             .number()
             .min(billingSelfBuildCostCreateBodyFeatureFlagRequestsPerMonthMin)
+            .max(billingSelfBuildCostCreateBodyFeatureFlagRequestsPerMonthMax)
             .optional()
             .describe('Feature flag requests a month. Omit to use the projected requests from the bill.'),
         retention_months: zod
@@ -336,6 +353,7 @@ export const BillingSelfBuildCostCreateBody = () => zod
         engineer_cost_per_year_usd: zod
             .number()
             .min(1)
+            .max(billingSelfBuildCostCreateBodyEngineerCostPerYearUsdMax)
             .optional()
             .describe(
                 'What one engineer costs the company a year, all in (salary, taxes, benefits, equipment), in USD. Omit to use the default for engineer_location.'
@@ -365,6 +383,7 @@ export const BillingSelfBuildCostCreateBody = () => zod
         build_engineer_months: zod
             .number()
             .min(billingSelfBuildCostCreateBodyBuildEngineerMonthsMin)
+            .max(billingSelfBuildCostCreateBodyBuildEngineerMonthsMax)
             .optional()
             .describe(
                 "Engineer-months to build or set up the alternative. Omit to use the guide's default. Pass 0 to check the result when the user expects a very fast build."
@@ -372,6 +391,7 @@ export const BillingSelfBuildCostCreateBody = () => zod
         maintenance_fte: zod
             .number()
             .min(billingSelfBuildCostCreateBodyMaintenanceFteMin)
+            .max(billingSelfBuildCostCreateBodyMaintenanceFteMax)
             .optional()
             .describe(
                 "The team's own estimate of ongoing headcount, in full-time engineers, including on-call. Omit to use the guide's staffing default for the volume."
@@ -379,6 +399,7 @@ export const BillingSelfBuildCostCreateBody = () => zod
         infra_monthly_usd: zod
             .number()
             .min(billingSelfBuildCostCreateBodyInfraMonthlyUsdMin)
+            .max(billingSelfBuildCostCreateBodyInfraMonthlyUsdMax)
             .optional()
             .describe(
                 "Monthly infrastructure cost of the alternative, in USD. Omit to use the guide's default, which exists only for events."
@@ -386,6 +407,7 @@ export const BillingSelfBuildCostCreateBody = () => zod
         storage_monthly_usd: zod
             .number()
             .min(billingSelfBuildCostCreateBodyStorageMonthlyUsdMin)
+            .max(billingSelfBuildCostCreateBodyStorageMonthlyUsdMax)
             .optional()
             .describe(
                 "Monthly storage cost in USD, on top of infra_monthly_usd. The infrastructure default already includes storage, so pass this only with the team's own figure."
@@ -413,6 +435,7 @@ export const BillingSelfBuildCostCreateBody = () => zod
                         '\* `toggles` - Toggles, rollouts and targeting on sent properties\n\* `stored_properties` - Stored person and group properties and static cohorts\n\* `flag_call_events` - Flag call events for analysis'
                     )
             )
+            .max(billingSelfBuildCostCreateBodyFlagNeedsMax)
             .optional()
             .describe(
                 'Feature flags only. What the flag build must do. toggles is always included. Defaults to toggles only.'

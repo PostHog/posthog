@@ -4,6 +4,7 @@
     "properties": {
         "build_engineer_months": {
             "description": "Engineer-months to build or set up the alternative. Omit to use the guide's default. Pass 0 to check the result when the user expects a very fast build.",
+            "maximum": 10000,
             "minimum": 0,
             "type": "number"
         },
@@ -15,6 +16,7 @@
         },
         "engineer_cost_per_year_usd": {
             "description": "What one engineer costs the company a year, all in (salary, taxes, benefits, equipment), in USD. Omit to use the default for engineer_location.",
+            "maximum": 10000000,
             "minimum": 1,
             "type": "number"
         },
@@ -36,6 +38,7 @@
         },
         "events_per_month": {
             "description": "Events a month. Omit to use this billing period's projected events from the organization's bill.",
+            "maximum": 2147483647,
             "minimum": 0,
             "type": "number"
         },
@@ -47,6 +50,7 @@
         },
         "feature_flag_requests_per_month": {
             "description": "Feature flag requests a month. Omit to use the projected requests from the bill.",
+            "maximum": 2147483647,
             "minimum": 0,
             "type": "number"
         },
@@ -57,15 +61,18 @@
                 "enum": ["toggles", "stored_properties", "flag_call_events"],
                 "type": "string"
             },
+            "maxItems": 3,
             "type": "array"
         },
         "infra_monthly_usd": {
             "description": "Monthly infrastructure cost of the alternative, in USD. Omit to use the guide's default, which exists only for events.",
+            "maximum": 1000000000,
             "minimum": 0,
             "type": "number"
         },
         "maintenance_fte": {
             "description": "The team's own estimate of ongoing headcount, in full-time engineers, including on-call. Omit to use the guide's staffing default for the volume.",
+            "maximum": 1000,
             "minimum": 0,
             "type": "number"
         },
@@ -103,10 +110,12 @@
                 "enum": ["product_analytics", "session_replay", "feature_flags"],
                 "type": "string"
             },
+            "maxItems": 3,
             "type": "array"
         },
         "recordings_per_month": {
             "description": "Web and mobile recordings a month. Omit to use the projected recordings from the bill.",
+            "maximum": 2147483647,
             "minimum": 0,
             "type": "number"
         },
@@ -129,6 +138,7 @@
         },
         "storage_monthly_usd": {
             "description": "Monthly storage cost in USD, on top of infra_monthly_usd. The infrastructure default already includes storage, so pass this only with the team's own figure.",
+            "maximum": 1000000000,
             "minimum": 0,
             "type": "number"
         }

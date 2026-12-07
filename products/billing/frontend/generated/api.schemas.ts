@@ -1336,7 +1336,10 @@ export const SelfBuildCostFlagNeedEnumApi = {
  * defaults in PostHog's build-vs-buy guide, and the response labels which.
  */
 export interface SelfBuildCostRequestApi {
-    /** The PostHog products the build or self-host would replace. Omit to use every product with spend on the organization's current bill. Pass it when the user asks about fewer products. */
+    /**
+     * The PostHog products the build or self-host would replace. Omit to use every product with spend on the organization's current bill. Pass it when the user asks about fewer products.
+     * @maxItems 3
+     */
     products_replaced?: SelfBuildCostProductEnumApi[]
     /** build: replace PostHog with their own system. self_host: run PostHog on their own infrastructure. Defaults to build. Use self_host only when the user asks about self-hosting.
      *
@@ -1346,16 +1349,19 @@ export interface SelfBuildCostRequestApi {
     /**
      * Events a month. Omit to use this billing period's projected events from the organization's bill.
      * @minimum 0
+     * @maximum 2147483647
      */
     events_per_month?: number
     /**
      * Web and mobile recordings a month. Omit to use the projected recordings from the bill.
      * @minimum 0
+     * @maximum 2147483647
      */
     recordings_per_month?: number
     /**
      * Feature flag requests a month. Omit to use the projected requests from the bill.
      * @minimum 0
+     * @maximum 2147483647
      */
     feature_flag_requests_per_month?: number
     /**
@@ -1367,6 +1373,7 @@ export interface SelfBuildCostRequestApi {
     /**
      * What one engineer costs the company a year, all in (salary, taxes, benefits, equipment), in USD. Omit to use the default for engineer_location.
      * @minimum 1
+     * @maximum 10000000
      */
     engineer_cost_per_year_usd?: number
     /** Where the engineers are based, or would be hired. Picks the engineer cost default.
@@ -1385,21 +1392,25 @@ export interface SelfBuildCostRequestApi {
     /**
      * Engineer-months to build or set up the alternative. Omit to use the guide's default. Pass 0 to check the result when the user expects a very fast build.
      * @minimum 0
+     * @maximum 10000
      */
     build_engineer_months?: number
     /**
      * The team's own estimate of ongoing headcount, in full-time engineers, including on-call. Omit to use the guide's staffing default for the volume.
      * @minimum 0
+     * @maximum 1000
      */
     maintenance_fte?: number
     /**
      * Monthly infrastructure cost of the alternative, in USD. Omit to use the guide's default, which exists only for events.
      * @minimum 0
+     * @maximum 1000000000
      */
     infra_monthly_usd?: number
     /**
      * Monthly storage cost in USD, on top of infra_monthly_usd. The infrastructure default already includes storage, so pass this only with the team's own figure.
      * @minimum 0
+     * @maximum 1000000000
      */
     storage_monthly_usd?: number
     /** Session replay only. two_step: another analytics tool finds sessions. native: filtering inside the replay tool. Defaults to two_step.
@@ -1413,7 +1424,10 @@ export interface SelfBuildCostRequestApi {
      * @maximum 2
      */
     mobile_platforms?: number
-    /** Feature flags only. What the flag build must do. toggles is always included. Defaults to toggles only. */
+    /**
+     * Feature flags only. What the flag build must do. toggles is always included. Defaults to toggles only.
+     * @maxItems 3
+     */
     flag_needs?: SelfBuildCostFlagNeedEnumApi[]
     /**
      * Share of events and recordings the user would keep with sampling, between 0.01 and 1. Used to price the sampling reduction on the organization's own tiers.

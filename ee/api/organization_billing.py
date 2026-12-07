@@ -528,6 +528,7 @@ class SelfBuildCostRequestSerializer(serializers.Serializer):
 
     products_replaced = serializers.ListField(
         child=serializers.ChoiceField(choices=SelfBuildCostProduct.choices),
+        max_length=len(SelfBuildCostProduct.choices),
         required=False,
         allow_empty=False,
         help_text="The PostHog products the build or self-host would replace. Omit to use every product with spend "
@@ -541,16 +542,19 @@ class SelfBuildCostRequestSerializer(serializers.Serializer):
     )
     events_per_month = serializers.IntegerField(
         min_value=0,
+        max_value=10**15,
         required=False,
         help_text="Events a month. Omit to use this billing period's projected events from the organization's bill.",
     )
     recordings_per_month = serializers.IntegerField(
         min_value=0,
+        max_value=10**15,
         required=False,
         help_text="Web and mobile recordings a month. Omit to use the projected recordings from the bill.",
     )
     feature_flag_requests_per_month = serializers.IntegerField(
         min_value=0,
+        max_value=10**15,
         required=False,
         help_text="Feature flag requests a month. Omit to use the projected requests from the bill.",
     )
@@ -563,6 +567,7 @@ class SelfBuildCostRequestSerializer(serializers.Serializer):
     )
     engineer_cost_per_year_usd = serializers.FloatField(
         min_value=1,
+        max_value=10_000_000,
         required=False,
         help_text="What one engineer costs the company a year, all in (salary, taxes, benefits, equipment), in USD. "
         "Omit to use the default for engineer_location.",
@@ -582,24 +587,28 @@ class SelfBuildCostRequestSerializer(serializers.Serializer):
     )
     build_engineer_months = serializers.FloatField(
         min_value=0,
+        max_value=10_000,
         required=False,
         help_text="Engineer-months to build or set up the alternative. Omit to use the guide's default. Pass 0 to "
         "check the result when the user expects a very fast build.",
     )
     maintenance_fte = serializers.FloatField(
         min_value=0,
+        max_value=1_000,
         required=False,
         help_text="The team's own estimate of ongoing headcount, in full-time engineers, including on-call. Omit to "
         "use the guide's staffing default for the volume.",
     )
     infra_monthly_usd = serializers.FloatField(
         min_value=0,
+        max_value=1_000_000_000,
         required=False,
         help_text="Monthly infrastructure cost of the alternative, in USD. Omit to use the guide's default, which "
         "exists only for events.",
     )
     storage_monthly_usd = serializers.FloatField(
         min_value=0,
+        max_value=1_000_000_000,
         required=False,
         help_text="Monthly storage cost in USD, on top of infra_monthly_usd. The infrastructure default already "
         "includes storage, so pass this only with the team's own figure.",
@@ -618,6 +627,7 @@ class SelfBuildCostRequestSerializer(serializers.Serializer):
     )
     flag_needs = serializers.ListField(
         child=serializers.ChoiceField(choices=SelfBuildCostFlagNeed.choices),
+        max_length=len(SelfBuildCostFlagNeed.choices),
         required=False,
         allow_empty=False,
         help_text="Feature flags only. What the flag build must do. toggles is always included. Defaults to "
@@ -666,6 +676,12 @@ class SelfBuildCostRequestSerializer(serializers.Serializer):
         help_text="The team's estimate of extra engineer-months to build person processing. Has no default. Ask "
         "the team.",
     )
+
+    def validate_products_replaced(self, value: list[str]) -> list[str]:
+        return list(dict.fromkeys(value))
+
+    def validate_flag_needs(self, value: list[str]) -> list[str]:
+        return list(dict.fromkeys(value))
 
 
 class SelfBuildCostBySalarySerializer(serializers.Serializer):

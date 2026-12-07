@@ -6,6 +6,7 @@ import time_machine
 from unittest.mock import MagicMock, patch
 
 from django.db import models
+from django.test import SimpleTestCase
 from django.utils import timezone
 
 import jwt
@@ -22,7 +23,12 @@ from posthog.models.project_secret_api_key import ProjectSecretAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.rate_limit import BillingReadBurstRateThrottle
 
-from ee.api.organization_billing import SelfBuildCostEngineerLocation, SelfBuildCostFlagNeed, SelfBuildCostProduct
+from ee.api.organization_billing import (
+    SelfBuildCostEngineerLocation,
+    SelfBuildCostFlagNeed,
+    SelfBuildCostProduct,
+    SelfBuildCostRequestSerializer,
+)
 from ee.api.test.base import APILicensedTest
 from ee.billing.grants import BillingEntitlement, EffectiveBillingGrants, entitlements_for
 
@@ -1276,3 +1282,27 @@ class TestOrganizationBillingSelfBuildCost(OrganizationBillingTestMixin, APILice
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         mock_get.assert_not_called()
+
+
+class TestSelfBuildCostRequestValidation(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("events_per_month", 10**400),
+            ("recordings_per_month", 10**16),
+            ("engineer_cost_per_year_usd", float("inf")),
+            ("products_replaced", ["product_analytics"] * 4),
+            ("flag_needs", ["toggles"] * 4),
+        ]
+    )
+    def test_rejects_inputs_the_model_cannot_price(self, field: str, value: Any) -> None:
+        serializer = SelfBuildCostRequestSerializer(data={field: value})
+        assert not serializer.is_valid()
+        assert field in serializer.errors
+
+    def test_repeated_choices_count_once(self) -> None:
+        serializer = SelfBuildCostRequestSerializer(
+            data={"products_replaced": ["session_replay", "session_replay"], "flag_needs": ["toggles", "toggles"]}
+        )
+        assert serializer.is_valid(), serializer.errors
+        assert serializer.validated_data["products_replaced"] == ["session_replay"]
+        assert serializer.validated_data["flag_needs"] == ["toggles"]
