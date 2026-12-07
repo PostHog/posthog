@@ -26,7 +26,7 @@ from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.scheduled_change import ScheduledChange
 
 EMAIL_CONDITION = {"key": "email", "type": "person", "operator": "icontains", "value": "@example.com"}
-SALARY_CONDITION_PAYLOAD = {
+SALARY_CONDITION_PAYLOAD: dict[str, Any] = {
     "operation": "add_release_condition",
     "value": {"groups": [{"properties": [{"key": "salary", "type": "person", "value": "100000", "operator": "gt"}]}]},
 }
