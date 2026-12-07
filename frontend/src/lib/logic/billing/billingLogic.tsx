@@ -835,7 +835,8 @@ export interface billingLogicMeta {
             billing: BillingType | null,
             billingPlan: BillingPlan | null,
             showCreditCTAHero: boolean,
-            selfServeBillingDisabledReason: string | null
+            selfServeBillingDisabledReason: string | null,
+            isAnnualPlanCustomer: boolean
         ) => boolean
         isManagedAccount: (billing: BillingType | null) => boolean
         isExternallyBilled: (billing: BillingType | null) => boolean
@@ -1581,12 +1582,19 @@ export const billingLogic = kea<billingLogicType>([
             },
         ],
         showBillingHero: [
-            (s) => [s.billing, s.billingPlan, s.showCreditCTAHero, s.selfServeBillingDisabledReason],
+            (s) => [
+                s.billing,
+                s.billingPlan,
+                s.showCreditCTAHero,
+                s.selfServeBillingDisabledReason,
+                s.isAnnualPlanCustomer,
+            ],
             (
                 billing: BillingType | null,
                 billingPlan: BillingPlan | null,
                 showCreditCTAHero: boolean,
-                selfServeBillingDisabledReason: string | null
+                selfServeBillingDisabledReason: string | null,
+                isAnnualPlanCustomer: boolean
             ): boolean => {
                 const platformAndSupportProduct = billing?.products?.find(
                     (product) => product.type === ProductKey.PLATFORM_AND_SUPPORT
@@ -1595,7 +1603,9 @@ export const billingLogic = kea<billingLogicType>([
                     !!billingPlan &&
                     !!platformAndSupportProduct &&
                     !showCreditCTAHero &&
-                    !selfServeBillingDisabledReason
+                    !selfServeBillingDisabledReason &&
+                    // Annual contracts are not pay-as-you-go, so the plan copy would be wrong
+                    !isAnnualPlanCustomer
                 )
             },
         ],

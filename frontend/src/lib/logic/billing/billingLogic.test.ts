@@ -496,6 +496,24 @@ describe('billingLogic', () => {
             },
         },
         {
+            name: 'PostHog with an annual plan',
+            answer: [
+                200,
+                {
+                    ...billingJson,
+                    billing_provider: BillingProvider.PostHog,
+                    has_active_subscription: true,
+                    is_annual_plan_customer: true,
+                },
+            ],
+            expected: {
+                isBillingManagedByVercel: false,
+                billingManagedByVercelNotice: null,
+                billingManagedByVercelDisabledReason: null,
+                showBillingHero: false,
+            },
+        },
+        {
             name: 'no billing loaded',
             answer: [200, null],
             expected: {
