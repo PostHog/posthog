@@ -363,6 +363,7 @@ export const InlineEditField = ({
             )}
         >
             {/* Spacer to offset button padding */}
+            {/* oxlint-disable-next-line react-doctor/no-tailwind-layout-transition */}
             <div
                 className="h-[var(--lemon-tree-button-height)] bg-transparent pointer-events-none flex-shrink-0 transition-[width] duration-50"
                 // eslint-disable-next-line react/forbid-dom-props

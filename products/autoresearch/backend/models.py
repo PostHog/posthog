@@ -6,6 +6,7 @@ if TYPE_CHECKING:
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
+from posthog.models.activity_logging.model_activity import ModelActivityMixin
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin
 from posthog.models.utils import UUIDModel, uuid7
 
@@ -604,3 +605,40 @@ class AutoresearchRun(PipelineScopedModel):
         constraints = [
             min_value_constraint("rows_scored", 0, "autoresearch_run_rows_scored_nonnegative", nullable=True),
         ]
+
+
+class AutoresearchProjectSettings(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
+    """Choices a project makes for autoresearch as a whole, one row per project.
+
+    No row and a null value both mean the project has made no choice, so the limits from the
+    `autoresearch-limits` flag payload apply unchanged (see `limits.py`).
+    """
+
+    # See AutoresearchPipeline.all_teams.
+    all_teams = models.Manager()
+
+    id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
+    # See AutoresearchPipeline.team: no FK constraint and no reverse accessor on the core model.
+    team = models.OneToOneField("posthog.Team", on_delete=models.CASCADE, related_name="+", db_constraint=False)
+    max_training_spend_usd_per_month = models.IntegerField(
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(0)],
+        help_text="Whole US dollars. Applies only below the staff ceiling. 0 stops sandbox training.",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        default_manager_name = "all_teams"
+        constraints = [
+            min_value_constraint(
+                "max_training_spend_usd_per_month",
+                0,
+                "autoresearch_project_training_spend_nonnegative",
+                nullable=True,
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"Autoresearch settings ({self.team_id})"

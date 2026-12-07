@@ -138,6 +138,24 @@ describe('emailDomainStatusLogic', () => {
         expect(logic.values.status?.verified).toBe(true)
     })
 
+    it('does not hold setup on the optional SPF record of the sending domain, and counts it once it is found', async () => {
+        backend.publishRecords(DOMAIN, (record) => record.kind !== 'spf')
+        await mountAndLoad()
+        await jest.advanceTimersByTimeAsync(31 * MINUTE)
+
+        expect(logic.values.pollingStopped).toBe(true)
+        expect(logic.values.allRecordsFound).toBe(true)
+        expect(logic.values.missingRecords).toEqual([])
+        expect(logic.values.expectedRecords.map((record) => record.kind)).not.toContain('spf')
+        expect(logic.values.foundCount).toBe(logic.values.expectedRecords.length)
+
+        backend.publishRecords(DOMAIN)
+        logic.actions.recheck()
+        await jest.advanceTimersByTimeAsync(0)
+        expect(logic.values.expectedRecords).toEqual(logic.values.records)
+        expect(logic.values.foundCount).toBe(logic.values.records.length)
+    })
+
     it('records a verification the provider reports through email verify, once', async () => {
         backend.verifyAtProviderOnly(DOMAIN)
 

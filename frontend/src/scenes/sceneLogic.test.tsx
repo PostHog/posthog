@@ -381,6 +381,7 @@ describe('sceneLogic', () => {
         ['/messaging/campaigns', urls.workflows()],
         ['/messaging/opt-outs', urls.workflows('opt-outs')],
         ['/messaging/broadcasts', urls.broadcasts()],
+        ['/workflows/library/templates', urls.workflows('library')],
         [
             '/messaging/broadcasts/01a1f39d-0000-7000-8000-000000000001',
             urls.broadcast('01a1f39d-0000-7000-8000-000000000001'),

@@ -68,6 +68,7 @@ from ..limits import (
     check_training_run_cap,
     limits_for_team,
     live_pipeline_count,
+    set_training_spend_cap,
     training_run_usage,
     training_spend,
 )
@@ -144,6 +145,7 @@ from .contracts import (
     TrainingRunHistory,
     TrainingRunHistoryEntry,
     TrainingRunNotFound,
+    TrainingSpendCapAboveCeiling,
     TrainingTrendPoint,
     ValidationWarning,
 )
@@ -949,6 +951,7 @@ def get_project_limits(team_id: int) -> ProjectLimits:
         max_live_pipelines=limits.max_live_pipelines,
         live_pipelines=live_pipeline_count(team_id),
         max_training_spend_usd_per_month=limits.max_training_spend_usd_per_month,
+        training_spend_ceiling_usd_per_month=limits.training_spend_ceiling_usd_per_month,
         training_spend_usd=spend.spent_usd,
         training_spend_resets_at=spend.resets_at,
         max_training_runs_per_day_source=limits.sources.max_training_runs_per_day,
@@ -956,6 +959,18 @@ def get_project_limits(team_id: int) -> ProjectLimits:
         max_live_pipelines_source=limits.sources.max_live_pipelines,
         max_training_spend_usd_per_month_source=limits.sources.max_training_spend_usd_per_month,
     )
+
+
+def set_project_training_spend_cap(team_id: int, cap_usd: int | None) -> ProjectLimits:
+    """Store the project's own monthly training spend cap, and return the limits it now has.
+
+    ``None`` clears the cap, so the staff ceiling applies. A cap above the ceiling raises
+    ``TrainingSpendCapAboveCeiling``, so a project cannot store a cap that would never apply.
+    """
+    refused = set_training_spend_cap(team_id, cap_usd)
+    if refused is not None:
+        raise TrainingSpendCapAboveCeiling(ceiling_usd=refused.ceiling_usd)
+    return get_project_limits(team_id)
 
 
 def _queue_property_cleanup(

@@ -263,7 +263,7 @@ from products.product_analytics.backend.presentation.insight import (
     memoize_last_call,
     viewable_insight_or_404,
 )
-from products.session_replay.backend.api.session_recording_api import get_replay_listing_throttle_error
+from products.session_replay.backend.facade import api as session_replay_api
 from products.subscriptions.backend.facade.api import dashboard_ids_with_subscriptions
 
 from ee.hogai.utils.aio import async_to_sync
@@ -4667,7 +4667,7 @@ class DashboardsViewSet(
                 or get_widget_api_scope_error(plan.required_scopes, request)
                 or get_dashboard_widget_query_throttle_error(request, self)
                 or (
-                    get_replay_listing_throttle_error(request, self)
+                    session_replay_api.listing_rate_limit_error(request, self)
                     if plan.widget_type == DashboardWidgetType.SESSION_REPLAY_LIST
                     else None
                 )

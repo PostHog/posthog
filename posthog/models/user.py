@@ -98,6 +98,9 @@ class Notifications(TypedDict, total=False):
     pipeline_notifications_disabled: dict[
         str, bool
     ]  # Maps pipeline ID (e.g. "hog_function:<uuid>", "plugin_config:<id>", "batch_export:<uuid>") to disabled status (True = do not email for this pipeline)
+    messaging_failures_disabled: dict[
+        str, bool
+    ]  # Maps team_id (str) to disabled status (True = no messaging failure emails for that project). Absent = on.
 
 
 NOTIFICATION_DEFAULTS: Notifications = {

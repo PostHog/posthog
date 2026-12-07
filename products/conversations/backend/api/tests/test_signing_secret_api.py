@@ -25,12 +25,14 @@ class TestSigningSecretAPI(APIBaseTest):
         self.organization_membership.save()
 
     def test_get_returns_the_secret(self):
+        self._make_admin()
         SigningSecret.objects.for_team(self.team.id).create(team=self.team, secret="phs_existing_secret")
         response = self.client.get(self._url())
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["secret"] == "phs_existing_secret"
 
     def test_get_without_a_row_returns_null(self):
+        self._make_admin()
         response = self.client.get(self._url())
         assert response.status_code == status.HTTP_200_OK
         assert response.json() == {"secret": None, "updated_at": None, "previous_secret_valid_until": None}
@@ -82,10 +84,21 @@ class TestSigningSecretAPI(APIBaseTest):
         )
         assert "phs_old_secret" not in str(log.detail)
 
-    def test_rotate_requires_admin(self):
-        response = self.client.post(self._url("rotate/"))
+    @parameterized.expand([("get", ""), ("post", "rotate/"), ("post", "expire_previous/")])
+    def test_every_action_requires_admin(self, method, suffix):
+        SigningSecret.objects.for_team(self.team.id).create(
+            team=self.team,
+            secret="phs_existing_secret",
+            previous_secret="phs_old_secret",
+            previous_secret_rotated_at=timezone.now(),
+        )
+
+        response = getattr(self.client, method)(self._url(suffix))
+
         assert response.status_code == status.HTTP_403_FORBIDDEN
-        assert not SigningSecret.objects.for_team(self.team.id).exists()
+        assert "phs_" not in response.content.decode()
+        row = SigningSecret.objects.for_team(self.team.id).get()
+        assert (row.secret, row.previous_secret) == ("phs_existing_secret", "phs_old_secret")
 
     def test_rotate_requires_fresh_session(self):
         self._make_admin()

@@ -6,12 +6,15 @@ from unittest.mock import MagicMock, patch
 
 import psycopg
 
+from posthog.test.test_psycopg_helpers import _FakeUserDatabaseServer
+
 from products.warehouse_sources.backend.temporal.data_imports.external_data_job import Any_Source_Errors
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import error_message_matches
 from products.warehouse_sources.backend.temporal.data_imports.sources.postgres import client_deadline
 from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.client_deadline import (
     ClientDeadlineExceededError,
     client_side_deadline,
+    deadline_cursor_factory,
     deadline_server_cursor_factory,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source import PostgresSource
@@ -182,3 +185,26 @@ def test_the_deadline_error_is_retryable_for_the_postgres_source() -> None:
     assert not error_message_matches(message, {**Any_Source_Errors, **source.get_non_retryable_errors()})
     assert error_message_matches(message, source.get_retryable_errors())
     assert error_message_matches(message, source.get_retry_exhausted_errors())
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda cursor: cursor.execute("SELECT a FROM example").fetchall(),
+        lambda cursor: list(cursor.stream("SELECT a FROM example")),
+    ],
+    ids=["execute", "stream"],
+)
+def test_the_deadline_cursor_refuses_a_binary_format_result(read) -> None:
+    server = _FakeUserDatabaseServer(binary_column_format=1)
+    try:
+        with psycopg.connect(
+            host="127.0.0.1", port=server.port, sslmode="disable", cursor_factory=deadline_cursor_factory(30)
+        ) as connection:
+            with connection.cursor() as cursor:
+                with pytest.raises(psycopg.errors.ProtocolViolation, match="binary-format result"):
+                    read(cursor)
+                with pytest.raises(psycopg.ProgrammingError):
+                    cursor.fetchall()
+    finally:
+        server.close()

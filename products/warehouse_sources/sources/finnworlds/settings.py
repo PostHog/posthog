@@ -12,6 +12,10 @@ class FanoutDimension(StrEnum):
     COUNTRY = "country"
     # One request per configured base currency (exchange rates are listed per base currency).
     CURRENCY = "currency"
+    # One request per configured ETF ticker (fund holdings are listed per fund).
+    ETF = "etf"
+    # One request per configured mutual fund ticker.
+    MUTUAL_FUND = "mutual_fund"
     # A single request returns the whole dataset (bond yields).
     NONE = "none"
 
@@ -38,6 +42,10 @@ class ResponseMode(StrEnum):
     INSIDER_FILING = "insider_filing"
     # <data_key> is a top-level list, outside the result envelope (SEC filings).
     TOP_LEVEL = "top_level"
+    # result.output is a list of fund filings; rows are each filing's holdings (ETF and mutual fund holdings).
+    FUND_HOLDINGS = "fund_holdings"
+    # result.output is one bond's series; rows are its dated prices (historical bond yields).
+    BOND_HISTORY = "bond_history"
 
 
 @dataclass(frozen=True)
@@ -49,6 +57,8 @@ class FinnworldsEndpointConfig:
     # Most endpoints return data for a single identifier per call, so a full sync fans out over the
     # identifiers the user configured. The fan-out value is injected onto every row.
     fanout: FanoutDimension = FanoutDimension.TICKER
+    # Query param and row column for the fan-out value, when it differs from the dimension name.
+    fanout_param: Optional[str] = None
     # Send the fan-out value lower-cased. The benchmark endpoint documents lower-case country names.
     lowercase_fanout_param: bool = False
     # Inject result.basics.period into each row so fundamentals from different reporting periods don't
@@ -204,6 +214,37 @@ FINNWORLDS_ENDPOINTS: dict[str, FinnworldsEndpointConfig] = {
         fanout=FanoutDimension.NONE,
         primary_keys=["country", "type", "datetime"],
         partition_key="datetime",
+        should_sync_default=False,
+    ),
+    "historical_bond_yields": FinnworldsEndpointConfig(
+        name="historical_bond_yields",
+        path="bondshistorical",
+        response_mode=ResponseMode.BOND_HISTORY,
+        # The history endpoint takes one country and bond type per call, so the bonds of each configured
+        # country are listed first through the bond_yields endpoint.
+        fanout=FanoutDimension.COUNTRY,
+        primary_keys=["country", "bond_type", "date_time"],
+        partition_key="date_time",
+        should_sync_default=False,
+    ),
+    "etf_holdings": FinnworldsEndpointConfig(
+        name="etf_holdings",
+        path="etfholdings",
+        response_mode=ResponseMode.FUND_HOLDINGS,
+        fanout=FanoutDimension.ETF,
+        fanout_param="ticker",
+        # Holdings carry no identifier of their own (cash and derivatives have no ISIN or CUSIP), so the
+        # holding's position in the response separates them.
+        primary_keys=["ticker", "holding_index"],
+        should_sync_default=False,
+    ),
+    "mutual_fund_holdings": FinnworldsEndpointConfig(
+        name="mutual_fund_holdings",
+        path="mutualfundholdings",
+        response_mode=ResponseMode.FUND_HOLDINGS,
+        fanout=FanoutDimension.MUTUAL_FUND,
+        fanout_param="ticker",
+        primary_keys=["ticker", "holding_index"],
         should_sync_default=False,
     ),
 }
