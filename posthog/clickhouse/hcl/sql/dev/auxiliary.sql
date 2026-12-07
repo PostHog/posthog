@@ -846,13 +846,6 @@ CREATE TABLE posthog.sharded_warehouse_object_reads_daily_staging (
   read_bytes_quantiles AggregateFunction(quantiles(0.5, 0.9), UInt64),
   max_event_time SimpleAggregateFunction(max, DateTime)
 ) ENGINE = ReplicatedAggregatingMergeTree('/clickhouse/tables/noshard/posthog.sharded_warehouse_object_reads_daily_staging', '{replica}-{shard}') ORDER BY (team_id, day, read_kind, subject_kind, subject_id, workflow_id, lc_kind, lc_product, lc_feature, lc_access_method, source, scene, has_user_id, read_alone) PARTITION BY toYYYYMMDD(day) TTL day + toIntervalDay(60) SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1;
-CREATE TABLE posthog.sharded_web_bot_definition (
-  id UInt64,
-  parent_id UInt64,
-  regexp String,
-  keys Array(String),
-  values Array(String)
-) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/posthog.sharded_web_bot_definition', '{replica}') ORDER BY (id) SETTINGS index_granularity = 8192;
 CREATE TABLE posthog.sharded_web_bounces_dimensional_preaggregated (
   team_id Int64,
   job_id UUID,
@@ -1050,13 +1043,6 @@ CREATE TABLE posthog.warehouse_object_reads_daily (
   read_bytes_quantiles AggregateFunction(quantiles(0.5, 0.9), UInt64),
   max_event_time SimpleAggregateFunction(max, DateTime)
 ) ENGINE = Distributed('aux', 'posthog', 'sharded_warehouse_object_reads_daily');
-CREATE TABLE posthog.web_bot_definition (
-  id UInt64,
-  parent_id UInt64,
-  regexp String,
-  keys Array(String),
-  values Array(String)
-) ENGINE = Distributed('aux', 'posthog', 'sharded_web_bot_definition', sipHash64(id));
 CREATE TABLE posthog.web_bounces_dimensional_preaggregated (
   team_id Int64,
   job_id UUID,
@@ -1680,7 +1666,6 @@ CREATE VIEW posthog.custom_metrics_test AS SELECT
   1 AS value,
   'Test to check that the metric endpoint is working' AS help,
   'gauge' AS type;
-CREATE OR REPLACE DICTIONARY posthog.web_bot_definition_dict (`regexp` String, `name` String, `category` String, `traffic_type` String, `operator` String) PRIMARY KEY regexp SOURCE(CLICKHOUSE(USER 'default' DB 'posthog' TABLE 'web_bot_definition')) LAYOUT(REGEXP_TREE()) LIFETIME(MIN 3000 MAX 3600);
 CREATE TABLE posthog.conversion_goal_attributed_preaggregated (
   team_id Int64,
   job_id UUID,

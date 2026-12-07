@@ -3667,32 +3667,6 @@ database "posthog" {
     }
   }
 
-  table "sharded_web_bot_definition" {
-    order_by = ["id"]
-    settings = {
-      index_granularity = "8192"
-    }
-    column "id" {
-      type = "UInt64"
-    }
-    column "parent_id" {
-      type = "UInt64"
-    }
-    column "regexp" {
-      type = "String"
-    }
-    column "keys" {
-      type = "Array(String)"
-    }
-    column "values" {
-      type = "Array(String)"
-    }
-    engine "replicated_merge_tree" {
-      zoo_path     = "/clickhouse/tables/{shard}/posthog.sharded_web_bot_definition"
-      replica_name = "{replica}"
-    }
-  }
-
   table "sharded_web_bounces_dimensional_preaggregated" {
     primary_key  = ["team_id", "job_id", "period_bucket", "host", "device_type", "entry_pathname", "end_pathname", "browser", "os", "viewport_width", "viewport_height", "referring_domain", "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "country_code", "city_name", "region_code", "region_name", "has_gclid", "has_gad_source_paid_search", "has_fbclid", "mat_metadata_backend", "mat_metadata_loggedIn"]
     order_by     = ["team_id", "job_id", "period_bucket", "host", "device_type", "entry_pathname", "end_pathname", "browser", "os", "viewport_width", "viewport_height", "referring_domain", "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "country_code", "city_name", "region_code", "region_name", "has_gclid", "has_gad_source_paid_search", "has_fbclid", "mat_metadata_backend", "mat_metadata_loggedIn", "channel_type", "session_hosts"]
@@ -4397,30 +4371,6 @@ database "posthog" {
       cluster_name    = "aux"
       remote_database = "posthog"
       remote_table    = "sharded_warehouse_object_reads_daily"
-    }
-  }
-
-  table "web_bot_definition" {
-    column "id" {
-      type = "UInt64"
-    }
-    column "parent_id" {
-      type = "UInt64"
-    }
-    column "regexp" {
-      type = "String"
-    }
-    column "keys" {
-      type = "Array(String)"
-    }
-    column "values" {
-      type = "Array(String)"
-    }
-    engine "distributed" {
-      cluster_name    = "aux"
-      remote_database = "posthog"
-      remote_table    = "sharded_web_bot_definition"
-      sharding_key    = "sipHash64(id)"
     }
   }
 
@@ -6391,36 +6341,6 @@ SELECT
   'gauge' AS type
 SQL
 
-  }
-
-  dictionary "web_bot_definition_dict" {
-    primary_key = ["regexp"]
-    lifetime {
-      min = 3000
-      max = 3600
-    }
-    attribute "regexp" {
-      type = "String"
-    }
-    attribute "name" {
-      type = "String"
-    }
-    attribute "category" {
-      type = "String"
-    }
-    attribute "traffic_type" {
-      type = "String"
-    }
-    attribute "operator" {
-      type = "String"
-    }
-    source "clickhouse" {
-      user  = "default"
-      db    = "posthog"
-      table = "web_bot_definition"
-    }
-    layout "regexp_tree" {
-    }
   }
 }
 

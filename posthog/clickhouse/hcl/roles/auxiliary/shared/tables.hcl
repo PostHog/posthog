@@ -526,17 +526,6 @@ database "posthog" {
       version_column = "inserted_at"
     }
   }
-  table "sharded_web_bot_definition" {
-    order_by = ["id"]
-    settings = {
-      index_granularity = "8192"
-    }
-    extend = "_web_bot_definition_columns"
-    engine "replicated_merge_tree" {
-      zoo_path     = "/clickhouse/tables/{shard}/posthog.sharded_web_bot_definition"
-      replica_name = "{replica}"
-    }
-  }
   table "sharded_web_sessions_dimensional_preaggregated" {
     order_by     = ["team_id", "job_id", "person_id", "start_timestamp", "session_id_v7"]
     partition_by = "toYYYYMMDD(expires_at)"

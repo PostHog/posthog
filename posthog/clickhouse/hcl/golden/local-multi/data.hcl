@@ -7559,30 +7559,6 @@ database "posthog" {
     }
   }
 
-  table "web_bot_definition" {
-    column "id" {
-      type = "UInt64"
-    }
-    column "parent_id" {
-      type = "UInt64"
-    }
-    column "regexp" {
-      type = "String"
-    }
-    column "keys" {
-      type = "Array(String)"
-    }
-    column "values" {
-      type = "Array(String)"
-    }
-    engine "distributed" {
-      cluster_name    = "aux"
-      remote_database = "posthog"
-      remote_table    = "sharded_web_bot_definition"
-      sharding_key    = "sipHash64(id)"
-    }
-  }
-
   table "web_bounces_dimensional_preaggregated" {
     column "team_id" {
       type = "Int64"
@@ -12839,36 +12815,6 @@ SQL
     }
     layout "complex_key_hashed" {
       preallocate = 1
-    }
-  }
-
-  dictionary "web_bot_definition_dict" {
-    primary_key = ["regexp"]
-    lifetime {
-      min = 3000
-      max = 3600
-    }
-    attribute "regexp" {
-      type = "String"
-    }
-    attribute "name" {
-      type = "String"
-    }
-    attribute "category" {
-      type = "String"
-    }
-    attribute "traffic_type" {
-      type = "String"
-    }
-    attribute "operator" {
-      type = "String"
-    }
-    source "clickhouse" {
-      user  = "default"
-      db    = "posthog"
-      table = "web_bot_definition"
-    }
-    layout "regexp_tree" {
     }
   }
 

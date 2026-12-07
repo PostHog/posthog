@@ -1699,13 +1699,6 @@ CREATE TABLE posthog.warehouse_object_reads_daily (
   read_bytes_quantiles AggregateFunction(quantiles(0.5, 0.9), UInt64),
   max_event_time SimpleAggregateFunction(max, DateTime)
 ) ENGINE = Distributed('aux', 'posthog', 'sharded_warehouse_object_reads_daily');
-CREATE TABLE posthog.web_bot_definition (
-  id UInt64,
-  parent_id UInt64,
-  regexp String,
-  keys Array(String),
-  values Array(String)
-) ENGINE = Distributed('aux', 'posthog', 'sharded_web_bot_definition', sipHash64(id));
 CREATE TABLE posthog.web_bounces_daily_distributed (
   period_bucket DateTime,
   team_id UInt64,
@@ -3018,7 +3011,6 @@ FROM posthog.sessions
 GROUP BY
   session_id, team_id;
 CREATE OR REPLACE DICTIONARY posthog.channel_definition_dict (`domain` String, `kind` String, `domain_type` Nullable(String), `type_if_paid` Nullable(String), `type_if_organic` Nullable(String)) PRIMARY KEY domain, kind SOURCE(CLICKHOUSE(USER 'dict_reader' TABLE 'channel_definition')) LAYOUT(COMPLEX_KEY_HASHED()) LIFETIME(MIN 3000 MAX 3600);
-CREATE OR REPLACE DICTIONARY posthog.web_bot_definition_dict (`regexp` String, `name` String, `category` String, `traffic_type` String, `operator` String) PRIMARY KEY regexp SOURCE(CLICKHOUSE(USER 'default' DB 'posthog' TABLE 'web_bot_definition')) LAYOUT(REGEXP_TREE()) LIFETIME(MIN 3000 MAX 3600);
 CREATE OR REPLACE DICTIONARY posthog.web_pre_aggregated_teams_dict (`team_id` UInt64) PRIMARY KEY team_id SOURCE(CLICKHOUSE(USER 'dict_reader' QUERY 'SELECT     team_id FROM     `web_pre_aggregated_teams` FINAL WHERE version > 0')) LAYOUT(HASHED()) LIFETIME(MIN 3000 MAX 3600);
 CREATE TABLE posthog.app_metrics2 (
   team_id Int64,
