@@ -15,17 +15,20 @@ import {
     optionSlug,
 } from './chartOptionFields'
 import type { ChartConfig } from './chartSpec'
+import { type DisplayOptions, displayOptionsFor } from './options/displayOptions'
 import { type OptionValue, VIZ_SECTIONS, type VizDefinition, type VizSpec } from './vizTypes'
 
 type MenuViz = VizSpec & Pick<VizDefinition, 'optionEditors'>
 
 function optionActions(
     viz: MenuViz,
-    { panel, setConfig, disabledReason }: PanelMenuContext<ChartConfig>
+    { panel, setConfig, disabledReason }: PanelMenuContext<ChartConfig>,
+    displayOptions: DisplayOptions | undefined
 ): MenuAction[] {
     const options = vizOptionsOf(panel.config)
     // Grouped options are set in the Edit panel only, so the menu stays short.
-    const fields = chartOptionFields(viz, options).filter((field) => field.group === DEFAULT_OPTION_GROUP)
+    const host = displayOptionsFor(displayOptions, viz)
+    const fields = chartOptionFields(viz, options, host).filter((field) => field.group === DEFAULT_OPTION_GROUP)
     return fields.flatMap((field): MenuAction[] => {
         const { key, label } = field
         const dataAttr = `dashboard-v2-chart-option-${optionSlug(key)}`
@@ -106,7 +109,8 @@ export function chartMenuActions(
     vizTypes: MenuViz[],
     context: PanelMenuContext<ChartConfig>,
     clickActions: ChartClickAction[] = [],
-    defaultClick?: string
+    defaultClick?: string,
+    displayOptions?: DisplayOptions
 ): MenuAction[] {
     const { panel, setConfig, disabledReason } = context
     const current = vizTypes.find((viz) => viz.type === panel.config.viz.type)
@@ -135,7 +139,7 @@ export function chartMenuActions(
     if (current?.clickable && clickActions.length > 0) {
         actions.push(clickChoiceAction(clickActions, defaultClick, context))
     }
-    const options = current ? optionActions(current, context) : []
+    const options = current ? optionActions(current, context, displayOptions) : []
     if (options.length > 0) {
         actions.push({
             key: 'chart-options',

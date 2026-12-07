@@ -6,6 +6,7 @@ import type { PanelEditorProps } from '../../core/panelDefinition'
 import { changeVizOption, changeVizType, vizOptionsOf } from '../chartConfigEdits'
 import { DEFAULT_OPTION_GROUP, chartOptionFields, optionSections, withOption } from '../chartOptionFields'
 import type { ChartConfig } from '../chartSpec'
+import { type DisplayOptions, displayOptionsFor } from '../options/displayOptions'
 import type { OptionValue, VizDefinition } from '../vizTypes'
 import { ChartOptions } from './ChartOptions'
 import { ChartTypePicker } from './ChartTypePicker'
@@ -16,12 +17,13 @@ export function ChartEditor({
     panel,
     setConfig,
     vizTypes,
-}: PanelEditorProps<ChartConfig> & { vizTypes: VizDefinition[] }): JSX.Element {
+    displayOptions,
+}: PanelEditorProps<ChartConfig> & { vizTypes: VizDefinition[]; displayOptions?: DisplayOptions }): JSX.Element {
     const { config } = panel
     const frames = useShownFrames(panel)
     const current = vizTypes.find((viz) => viz.type === config.viz.type)
     const options = vizOptionsOf(config)
-    const fields = current ? chartOptionFields(current, options) : []
+    const fields = current ? chartOptionFields(current, options, displayOptionsFor(displayOptions, current)) : []
     const sections = optionSections(fields)
     const main = sections.find((section) => section.group === DEFAULT_OPTION_GROUP)
     const groups = sections.filter((section) => section !== main)

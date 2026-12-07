@@ -63,6 +63,8 @@ export const scene: SceneExport = {
     paramsToProps: ({ params: { uid } }): DashboardSceneLogicProps => ({ uid }),
 }
 
+const SHOW_EVERY_OPTION = { shown: 'all' } as const
+
 function eventPropertyIs(label: string, key: string, value: string): FilterPreset['filters'][number] {
     return {
         filter: { type: 'property', label, config: { key, source: 'event' } },
@@ -219,7 +221,14 @@ function DashboardV2(): JSX.Element {
                   })
                 : runSampleQuery
         return [
-            createChartPanel({ runQuery, sampleData, editor: true, backgroundColor: kitchenSinkBackgroundColor }),
+            createChartPanel({
+                runQuery,
+                sampleData,
+                editor: true,
+                // Every option, so this page can show what a host may offer.
+                displayOptions: SHOW_EVERY_OPTION,
+                backgroundColor: kitchenSinkBackgroundColor,
+            }),
             markdownPanel,
             KITCHEN_SINK_CUSTOM_PANEL,
         ]

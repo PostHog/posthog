@@ -68,17 +68,31 @@ function fieldsOf(
     })
 }
 
+export type ShownOptions = 'all' | readonly string[]
+
+export type HostOptions = { shown: ShownOptions; defaults: VizOptions }
+
+function covers(names: readonly string[], key: string): boolean {
+    return names.some((name) => key === name || key.startsWith(`${name}.`))
+}
+
 export function chartOptionFields(
     viz: VizSpec & Pick<VizDefinition, 'optionEditors'>,
-    options: VizOptions = {}
+    options: VizOptions = {},
+    host?: HostOptions
 ): ChartOptionField[] {
     if (!(viz.optionsSchema instanceof z.ZodObject)) {
         return []
     }
     const unused = viz.unusedOptions?.(options) ?? []
-    return fieldsOf(viz.optionsSchema.shape as Shape, null, DEFAULT_OPTION_GROUP, viz.optionEditors).filter(
-        (field) => !unused.some((key) => field.key === key || field.key.startsWith(`${key}.`))
-    )
+    const offered = (field: ChartOptionField): boolean =>
+        !host || host.shown === 'all' || field.group === DEFAULT_OPTION_GROUP || covers(host.shown, field.key)
+    return fieldsOf(viz.optionsSchema.shape as Shape, null, DEFAULT_OPTION_GROUP, viz.optionEditors)
+        .filter((field) => !covers(unused, field.key) && offered(field))
+        .map((field) => {
+            const hostDefault = host && optionAt(host.defaults, field.key)
+            return hostDefault === undefined ? field : { ...field, default: hostDefault }
+        })
 }
 
 export function optionSections(fields: ChartOptionField[]): { group: string; fields: ChartOptionField[] }[] {

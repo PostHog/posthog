@@ -6,6 +6,7 @@ import { userEvent } from 'storybook/test'
 
 import type { ChartConfig } from '../chartSpec'
 import { DEFAULT_VIZ_TYPES } from '../createChartPanel'
+import type { DisplayOptions } from '../options/displayOptions'
 import { lineSpec } from '../viz/line/lineSpec'
 import { thresholdsSchema } from '../viz/metric/metricSpec'
 import { ThresholdsEditor } from '../viz/metric/ThresholdsEditor'
@@ -39,9 +40,11 @@ const EVERY_CONTROL = defineViz<z.infer<typeof everyControlOptionsSchema>>({
 function Editable({
     viz,
     vizTypes = DEFAULT_VIZ_TYPES,
+    displayOptions,
 }: {
     viz: ChartConfig['viz']
     vizTypes?: VizDefinition[]
+    displayOptions?: DisplayOptions
 }): JSX.Element {
     const [config, setConfig] = useState<ChartConfig>({
         query: { language: 'hogql', query: 'select count() from events' },
@@ -49,7 +52,12 @@ function Editable({
     })
     return (
         <div data-quill className="w-[21rem]">
-            <ChartEditor panel={{ type: 'chart', config }} setConfig={setConfig} vizTypes={vizTypes} />
+            <ChartEditor
+                panel={{ type: 'chart', config }}
+                setConfig={setConfig}
+                vizTypes={vizTypes}
+                displayOptions={displayOptions}
+            />
         </div>
     )
 }
@@ -90,5 +98,8 @@ export const EveryControl: Story = {
             options: { thresholds: [{ above: 100, color: 'red' }], yAxis: { label: 'Requests', max: 500 } },
         },
         vizTypes: [EVERY_CONTROL],
+        displayOptions: { shown: 'all' },
     },
 }
+
+export const EveryOption: Story = { ...Opened, args: { ...Closed.args, displayOptions: { shown: 'all' } } }

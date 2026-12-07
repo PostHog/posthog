@@ -19,6 +19,7 @@ import { type ChartConfig, chartSpec } from './chartSpec'
 import { categoriesFromFrames, hasNoScatterAxis, hasSlopeEnds } from './data/frameShapes'
 import { framesToCsv } from './data/framesToCsv'
 import { RETENTION_SAMPLE_FRAMES } from './data/sampleFrames'
+import { type DisplayOptions, displayOptionsFor, drawnOptions } from './options/displayOptions'
 import { shownFramesOf } from './shownFrames'
 import { AreaLoading } from './viz/area/AreaLoading'
 import { areaSpec } from './viz/area/areaSpec'
@@ -58,7 +59,7 @@ import { scatterSpec } from './viz/scatter/scatterSpec'
 import { SlopeLoading } from './viz/slope/SlopeLoading'
 import { slopeSpec } from './viz/slope/slopeSpec'
 import { tableSpec } from './viz/table/tableSpec'
-import { type ChartStates, type VizDefinition, defineViz } from './vizTypes'
+import { type ChartStates, type VizDefinition, type VizOptions, defineViz } from './vizTypes'
 
 // Each kind of chart loads its drawing code the first time a tile draws it, so a page fetches only the kinds it shows.
 const MetricViz = lazyWithRetry(() =>
@@ -210,6 +211,8 @@ function withExtraVizTypes(extra: VizDefinition[], states: ChartStates | undefin
  *   "Open in traces" or remove ones it does not want.
  * - `editor` gives every chart tile an Edit button. It opens a panel beside the dashboard where a person changes the
  *   kind of chart and its options.
+ * - `displayOptions` sets which display options the page offers and what they default to, for every kind of chart or
+ *   for one. Left out, a chart offers its main options, its legend and its y-axis scale.
  */
 export function createChartPanel({
     extraVizTypes = [],
@@ -219,6 +222,7 @@ export function createChartPanel({
     backgroundColor,
     menuActions,
     editor = false,
+    displayOptions,
     clickActions = DEFAULT_CHART_CLICK_ACTIONS,
     defaultClick,
 }: {
@@ -229,6 +233,7 @@ export function createChartPanel({
     backgroundColor?: ChartBackgroundColor
     menuActions?: (actions: MenuAction[], context: PanelMenuContext<ChartConfig>) => MenuAction[]
     editor?: boolean
+    displayOptions?: DisplayOptions
     /** What a click on a chart's item can do. Each tile picks one, all of them as a menu, or none. */
     clickActions?: ChartClickAction[]
     /** What a click does on a chart that doesn't set its own `click`: `menu` or an action's key. Left out, nothing. */
@@ -236,15 +241,17 @@ export function createChartPanel({
 } = {}): PanelType {
     const vizTypes = withExtraVizTypes(extraVizTypes, states)
     // Shaped like the chart's own kind, so a tile waiting to mount or load already looks like its chart.
+    const drawn = (viz: VizDefinition, panel: ContentPanel<ChartConfig>): VizOptions =>
+        drawnOptions(displayOptionsFor(displayOptions, viz).defaults, (panel.config.viz.options ?? {}) as VizOptions)
     function ChartLoading({ panel }: { panel: ContentPanel<ChartConfig> }): JSX.Element {
         const viz = vizTypes.find((candidate) => candidate.type === panel.config.viz.type)
-        const options = viz?.optionsSchema.safeParse(panel.config.viz.options ?? {})
+        const options = viz?.optionsSchema.safeParse(drawn(viz, panel))
         const Loading = viz?.Loading ?? states?.Loading
         return Loading && options?.success ? <Loading options={options.data} /> : <PanelLoading />
     }
     function ChartSample({ panel }: { panel: ContentPanel<ChartConfig> }): JSX.Element | null {
         const viz = vizTypes.find((candidate) => candidate.type === panel.config.viz.type)
-        const options = viz?.optionsSchema.safeParse(panel.config.viz.options ?? {})
+        const options = viz?.optionsSchema.safeParse(drawn(viz, panel))
         if (!viz || !options?.success) {
             return null
         }
@@ -265,6 +272,7 @@ export function createChartPanel({
                 vizTypes={vizTypes}
                 runQuery={runQuery}
                 states={states}
+                displayOptions={displayOptions}
                 backgroundColor={backgroundColor}
                 clickActions={clickActions}
                 defaultClick={defaultClick}
@@ -272,7 +280,7 @@ export function createChartPanel({
         )
     }
     function Editor({ panel, setConfig }: PanelEditorProps<ChartConfig>): JSX.Element {
-        return <ChartEditor panel={panel} setConfig={setConfig} vizTypes={vizTypes} />
+        return <ChartEditor panel={panel} setConfig={setConfig} vizTypes={vizTypes} displayOptions={displayOptions} />
     }
     const firstType = vizTypes.find((viz) => viz.type === 'line')?.type ?? vizTypes[0]?.type ?? 'line'
     return definePanel<ChartConfig, 'chart'>({
@@ -300,7 +308,7 @@ export function createChartPanel({
             const offersCsv = !!runQuery && !sampleData
             const withChart = [
                 ...(offersCsv ? actions.map((action) => withCsv(action, context.panel)) : actions),
-                ...chartMenuActions(vizTypes, context, clickActions, defaultClick),
+                ...chartMenuActions(vizTypes, context, clickActions, defaultClick, displayOptions),
             ]
             return menuActions ? menuActions(withChart, context) : withChart
         },

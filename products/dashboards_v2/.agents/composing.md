@@ -279,6 +279,29 @@ Pass `editor: true` to give every chart tile an Edit button beside its menu butt
 
 Use `setConfig` from the second argument for an entry that changes the chart. It saves as one undo step. Pass the context's `disabledReason` on that entry, so it is disabled when the person cannot edit.
 
+### Choose the display options a page offers
+
+`displayOptions` on `createChartPanel` sets which options the Edit panel offers and what they default to.
+
+```ts
+createChartPanel({
+  runQuery: runApmQuery,
+  editor: true,
+  displayOptions: {
+    shown: 'all',
+    defaults: { legend: { position: 'right' }, stroke: { width: 1 } },
+    byType: { pie: { defaults: { legend: { position: 'bottom' } } } },
+  },
+})
+```
+
+- `shown` is `'all'` or a list of option names. A name such as `legend` covers everything under it. Left out, it is `ESSENTIAL_DISPLAY_OPTIONS`: the legend and the y-axis scale.
+- A chart's main options, the ones without a group, always show.
+- Hiding an option only hides its control. A dashboard that sets it still draws with it.
+- `defaults` apply while a dashboard has not set the option, and the control shows them. A default reaches every kind of chart that has the option.
+- `byType` sets either one for a single kind, by its `type`. Its `shown` replaces the general list, and its `defaults` go on top of the general ones.
+- The same dashboard can look different on two hosts, because each brings its own defaults.
+
 ## Charts outside the app theme
 
 Charts take their theme from the nearest quill `ChartThemeProvider`, or else from the quill CSS variables.

@@ -31,8 +31,9 @@ import {
     rejectedOverrideCount,
 } from './chartSpec'
 import { type TargetFailure, combineTargetResults } from './data/targetResults'
+import { type DisplayOptions, displayOptionsFor, drawnOptions } from './options/displayOptions'
 import { showFrames } from './shownFrames'
-import type { ChartStates, VizDefinition } from './vizTypes'
+import type { ChartStates, VizDefinition, VizOptions } from './vizTypes'
 
 function DefaultEmpty(): JSX.Element {
     return (
@@ -116,6 +117,7 @@ function ChartData({
     viz,
     runQuery,
     states,
+    displayOptions,
     backgroundColor,
     clickActions,
     defaultClick,
@@ -124,6 +126,7 @@ function ChartData({
     viz: VizDefinition
     runQuery: RunQuery
     states?: ChartStates
+    displayOptions?: DisplayOptions
     backgroundColor?: ChartBackgroundColor
     clickActions?: ChartClickAction[]
     defaultClick?: string
@@ -213,7 +216,11 @@ function ChartData({
     )
 
     // The panel's config check already parsed them, and a transforming schema must not run twice.
-    const options = panel.config.viz.options ?? {}
+    const saved = panel.config.viz.options
+    const options = useMemo(
+        () => drawnOptions(displayOptionsFor(displayOptions, viz).defaults, (saved ?? {}) as VizOptions),
+        [displayOptions, viz, saved]
+    )
     if (result.status === 'loading') {
         return <Loading options={options} />
     }
@@ -287,6 +294,7 @@ export function ChartPanel({
     vizTypes,
     runQuery,
     states,
+    displayOptions,
     backgroundColor,
     clickActions,
     defaultClick,
@@ -295,6 +303,7 @@ export function ChartPanel({
     vizTypes: VizDefinition[]
     runQuery?: RunQuery
     states?: ChartStates
+    displayOptions?: DisplayOptions
     backgroundColor?: ChartBackgroundColor
     clickActions?: ChartClickAction[]
     defaultClick?: string
@@ -329,6 +338,7 @@ export function ChartPanel({
             viz={viz}
             runQuery={runQuery}
             states={states}
+            displayOptions={displayOptions}
             backgroundColor={backgroundColor}
             clickActions={clickActions}
             defaultClick={defaultClick}

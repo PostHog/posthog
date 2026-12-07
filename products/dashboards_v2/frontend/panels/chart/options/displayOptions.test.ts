@@ -1,0 +1,46 @@
+import { chartOptionFields } from '../chartOptionFields'
+import { barSpec } from '../viz/bar/barSpec'
+import { lineSpec } from '../viz/line/lineSpec'
+import { ESSENTIAL_DISPLAY_OPTIONS, displayOptionsFor, drawnOptions } from './displayOptions'
+
+describe('displayOptions', () => {
+    const display = {
+        shown: ['legend'],
+        defaults: { legend: { position: 'right' }, stroke: { width: 1 }, barCornerRadius: 0 },
+        byType: { line: { shown: 'all', defaults: { legend: { show: false } } } },
+    } as const
+
+    it('gives a kind the general settings, with its own on top, and only the defaults for options it has', () => {
+        expect(displayOptionsFor(display, barSpec)).toEqual({
+            shown: ['legend'],
+            defaults: { legend: { position: 'right' }, barCornerRadius: 0 },
+        })
+        expect(displayOptionsFor(display, lineSpec)).toEqual({
+            shown: 'all',
+            defaults: { legend: { position: 'right', show: false }, stroke: { width: 1 } },
+        })
+        expect(displayOptionsFor(undefined, barSpec)).toEqual({ shown: ESSENTIAL_DISPLAY_OPTIONS, defaults: {} })
+    })
+
+    it("draws a chart with what its dashboard saved, on top of the host's defaults", () => {
+        const saved = { legend: { position: 'top' }, stack: true }
+        expect(drawnOptions({ legend: { position: 'right', show: false }, barCornerRadius: 0 }, saved)).toEqual({
+            legend: { position: 'top', show: false },
+            barCornerRadius: 0,
+            stack: true,
+        })
+        expect(drawnOptions({}, saved)).toBe(saved)
+    })
+
+    it("offers a kind's main options and the grouped ones the host shows, with the host's defaults", () => {
+        const fields = chartOptionFields(barSpec, {}, displayOptionsFor(display, barSpec))
+        expect(fields.map((field) => field.key)).toEqual([
+            'stack',
+            'orientation',
+            'valueLabels',
+            'legend.show',
+            'legend.position',
+        ])
+        expect(fields.find((field) => field.key === 'legend.position')?.default).toBe('right')
+    })
+})
