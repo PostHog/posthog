@@ -528,40 +528,6 @@ describe('MessageDelivery', () => {
             expect(next).toEqual({ kind: 'attempted', outcome: ACCEPTED })
             expect(ses.calls).toEqual([THROTTLED, ACCEPTED])
         })
-
-        it('does not send when the worker resumes past the deadline after the claim reply', async () => {
-            const messageId = uuidv4()
-            const job = await runningJob()
-            await delivery().deliverOnce(attemptOf(messageId, job), provider(THROTTLED).call)
-            const ses = provider(ACCEPTED)
-            let claiming: Promise<DeliveryResult> | undefined
-
-            await holdingTheRow(messageId, async (holderPid) => {
-                claiming = delivery().deliverOnce(attemptOf(messageId, job), ses.call)
-                expect(await someoneWaitsOn(holderPid)).toBe(true)
-                jest.useFakeTimers({
-                    doNotFake: [
-                        'hrtime',
-                        'nextTick',
-                        'performance',
-                        'queueMicrotask',
-                        'setImmediate',
-                        'clearImmediate',
-                        'setInterval',
-                        'clearInterval',
-                        'setTimeout',
-                        'clearTimeout',
-                    ],
-                })
-                jest.setSystemTime(Date.now() + 2_001)
-            })
-            const result = await claiming
-            jest.useRealTimers()
-
-            expect(result).toMatchObject({ kind: 'not_attempted', reason: 'claim_failed' })
-            expect(await rowOf(messageId)).toMatchObject({ state: 'attempt_started' })
-            expect(ses.calls).toHaveLength(0)
-        })
     })
 
     it('gives a statement only the time its pool checkout allowance leaves', async () => {

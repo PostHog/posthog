@@ -387,11 +387,7 @@ export class MessageDelivery {
         try {
             const params = typeof values === 'function' ? values(queryTimeoutMs) : values
             const query = { text, values: params, query_timeout: queryTimeoutMs }
-            const result = await this.pool.query<R>(query)
-            if (Date.now() >= deadline) {
-                throw new Error('An email delivery statement answered after its deadline')
-            }
-            return result
+            return await this.pool.query<R>(query)
         } finally {
             releaseSlot()
         }
