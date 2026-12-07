@@ -78,6 +78,7 @@ from products.metrics.backend.facade.contracts import (
     MetricQueryRequest,
     MetricSeries,
     PromQLQueryError,
+    PromQLQueryTimeoutError,
 )
 from products.metrics.backend.facade.enums import (
     AttributeScope,
@@ -258,6 +259,11 @@ class _PromQLBackendUnavailable(APIException):
     status_code = 503
     default_code = "promql_backend_unavailable"
     default_detail = "The PromQL query backend failed. Try again later."
+
+
+class _PromQLQueryTimeout(APIException):
+    status_code = 504
+    default_code = "timeout"
 
 
 _PROMQL_EXCLUDED_FIELDS = (
@@ -1870,6 +1876,8 @@ class MetricsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 )
         except ConcurrencyLimitExceeded as exc:
             raise Throttled(wait=CONCURRENCY_LIMIT_RETRY_AFTER_SECONDS, detail=CONCURRENCY_LIMIT_USER_MESSAGE) from exc
+        except PromQLQueryTimeoutError as exc:
+            raise _PromQLQueryTimeout(str(exc)) from exc
         except PromQLQueryError as exc:
             if exc.transient:
                 raise _PromQLBackendUnavailable(str(exc)) from exc

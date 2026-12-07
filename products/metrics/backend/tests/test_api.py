@@ -610,6 +610,29 @@ class TestMetricsPromqlQueryApi(APIBaseTest):
         assert request.call_args.args[1] == "http://snuffle.test:9091/api/v1/query"
         assert [s["value"] for s in response.json()["results"]] == [3.0]
 
+    @parameterized.expand(
+        [
+            ("clickhouse_deadline", "read: context deadline exceeded", 504, "timeout"),
+            ("engine_deadline", "query timed out in expression evaluation", 504, "timeout"),
+            (
+                "clickhouse_down",
+                "dial tcp: connect: connection refused",
+                503,
+                "promql_backend_unavailable",
+            ),
+            ("bad_query", "parse error at char 5", 400, "parse_error"),
+        ]
+    )
+    def test_promql_execution_errors_keep_their_cause(
+        self, _name: str, error: str, status_code: int, code: str
+    ) -> None:
+        upstream = MagicMock(spec=requests.Response, status_code=422, headers={})
+        upstream.json.return_value = {"status": "error", "errorType": "execution", "error": error}
+        with patch("posthog.api.snuffle_proxy.internal_requests.request", return_value=upstream):
+            response = self._post({"promql": "up", "time": "-1h"})
+
+        assert (response.status_code, response.json()["code"]) == (status_code, code), response.json()
+
     def test_instant_promql_query_rejects_a_range_vector(self) -> None:
         upstream = self._snuffle({"resultType": "matrix", "result": []})
         with patch("posthog.api.snuffle_proxy.internal_requests.request", return_value=upstream):

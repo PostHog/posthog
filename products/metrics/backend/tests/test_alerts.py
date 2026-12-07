@@ -645,6 +645,16 @@ class TestMetricsAlertEvaluation(APIBaseTest):
             ("backend_failure_is_transient", _response(503, {"status": "error"}), 0),
             ("timeout_is_transient", requests.Timeout(), 0),
             (
+                "deadline_counts_toward_broken",
+                _response(422, {"status": "error", "error": "context deadline exceeded"}),
+                1,
+            ),
+            (
+                "backend_connection_refused_is_transient",
+                _response(422, {"status": "error", "error": "connect: connection refused"}),
+                0,
+            ),
+            (
                 "too_many_series_counts_toward_broken",
                 _response(200, _vector(*(({"group": str(index)}, "1") for index in range(1001)))),
                 1,
