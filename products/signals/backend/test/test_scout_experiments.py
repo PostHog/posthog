@@ -1,0 +1,98 @@
+from unittest.mock import Mock, patch
+
+from django.test import SimpleTestCase
+
+from parameterized import parameterized
+
+from products.signals.backend.scout_experiments import (
+    CONTROL_VARIANT,
+    ExperimentUnit,
+    ExperimentVaries,
+    ScoutExperiment,
+    ScoutExperimentAssignment,
+    assignment_from_flag_response,
+    resolve_scout_experiments,
+    validated_registry,
+)
+
+_FLAG_PATH = "products.signals.backend.scout_experiments.posthoganalytics.get_feature_flag"
+
+
+def _experiment(
+    flag_key: str = "scout-writing-style",
+    variants: tuple[str, ...] = (CONTROL_VARIANT, "plain"),
+    scouts: frozenset[str] = frozenset(),
+) -> ScoutExperiment:
+    return ScoutExperiment(
+        flag_key=flag_key,
+        variants=variants,
+        unit=ExperimentUnit.PROJECT,
+        varies=ExperimentVaries.PROMPT_SECTION,
+        description="Report writing style",
+        scouts=scouts,
+    )
+
+
+class TestScoutExperimentRegistry(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("no_flag_key", "", (CONTROL_VARIANT, "plain")),
+            ("no_control", "scout-writing-style", ("plain", "posthog-voice")),
+            ("control_only", "scout-writing-style", (CONTROL_VARIANT,)),
+            ("repeated_variant", "scout-writing-style", (CONTROL_VARIANT, "plain", "plain")),
+        ]
+    )
+    def test_rejects_an_entry_that_cannot_run_as_an_experiment(
+        self, _name: str, flag_key: str, variants: tuple[str, ...]
+    ) -> None:
+        with self.assertRaises(ValueError):
+            _experiment(flag_key=flag_key, variants=variants)
+
+    def test_rejects_two_entries_on_one_flag(self) -> None:
+        with self.assertRaisesRegex(ValueError, "scout-writing-style"):
+            validated_registry(_experiment(), _experiment(variants=(CONTROL_VARIANT, "posthog-voice")))
+
+
+class TestScoutExperimentResolver(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("test_arm", "plain", "plain", True),
+            ("control_arm", CONTROL_VARIANT, CONTROL_VARIANT, True),
+            ("not_in_rollout", None, CONTROL_VARIANT, False),
+            ("flag_off", False, CONTROL_VARIANT, False),
+            ("boolean_flag", True, CONTROL_VARIANT, False),
+            ("undeclared_arm", "posthog-voice", CONTROL_VARIANT, False),
+        ]
+    )
+    def test_only_a_declared_arm_is_exposed(self, _name: str, response: object, variant: str, exposed: bool) -> None:
+        assert assignment_from_flag_response(_experiment(), response) == ScoutExperimentAssignment(
+            flag_key="scout-writing-style", variant=variant, exposed=exposed
+        )
+
+    def test_resolves_in_scope_experiments_and_a_flag_outage_falls_back_to_control(self) -> None:
+        fleet_wide = _experiment(flag_key="scout-fleet-wide")
+        general_only = _experiment(flag_key="scout-general-only", scouts=frozenset({"signals-scout-general"}))
+        broken = _experiment(flag_key="scout-broken")
+
+        def flag_response(flag_key: str, *_args: object, **_kwargs: object) -> str:
+            if flag_key == "scout-broken":
+                raise RuntimeError("flags unavailable")
+            return "plain"
+
+        with (
+            patch(_FLAG_PATH, side_effect=flag_response) as flag,
+            patch("products.signals.backend.scout_experiments.capture_exception"),
+        ):
+            resolution = resolve_scout_experiments(
+                Mock(id=123, uuid="project-uuid"),
+                skill_name="signals-scout-error-tracking",
+                experiments=(fleet_wide, general_only, broken),
+            )
+
+        assert resolution.variant_for(fleet_wide) == "plain"
+        assert resolution.variant_for(general_only) == CONTROL_VARIANT
+        assert resolution.variant_for(broken) == CONTROL_VARIANT
+        assert [assignment.flag_key for assignment in resolution.exposed] == ["scout-fleet-wide"]
+        assert [call.args[0] for call in flag.call_args_list] == ["scout-fleet-wide", "scout-broken"]
+        assert flag.call_args.kwargs["groups"] == {"project": "project-uuid"}
+        assert flag.call_args.kwargs["send_feature_flag_events"] is False

@@ -8,9 +8,11 @@ import type {
     AEOPromptCheckApi,
     AEOPromptCitationApi,
     AEOPromptSetCountsApi,
+    AEOPromptSetHeadToHeadPromptsApi,
     AEOPromptSetMoversApi,
     AEOPromptSetOverviewApi,
     AEOPromptSetRankingsApi,
+    AEOPromptSetTopicBrandPromptsApi,
     AEOPromptStatsApi,
     AEOPromptTopicApi,
     AEOPromptVersionApi,
@@ -63,16 +65,6 @@ const EXAMPLE_PROMPT: AEOPromptApi = {
             mentioned: true,
             check_failed: false,
             target_best_position: 3,
-            search_queries: [],
-            checked_at: '2026-09-29T09:00:00Z',
-        },
-        {
-            engine: 'claude-no-search',
-            mode: 'no_search',
-            cited: false,
-            mentioned: true,
-            check_failed: false,
-            target_best_position: null,
             search_queries: [],
             checked_at: '2026-09-29T09:00:00Z',
         },
@@ -612,7 +604,11 @@ const RANKED_BRANDS: AEOPromptSetRankingsApi['brands'] = [
         answers_mentioning: 1012,
         visibility: 0.41,
         previous_visibility: 0.371,
+        sentiment_scored: 804,
         positive_share: 0.82,
+        neutral_share: 0.15,
+        negative_share: 0.03,
+        head_to_head: null,
     },
     {
         domain: 'rival.example.org',
@@ -622,7 +618,57 @@ const RANKED_BRANDS: AEOPromptSetRankingsApi['brands'] = [
         answers_mentioning: 457,
         visibility: 0.185,
         previous_visibility: 0.158,
-        positive_share: null,
+        sentiment_scored: 212,
+        positive_share: 0.34,
+        neutral_share: 0.52,
+        negative_share: 0.14,
+        head_to_head: {
+            shared_answers: 214,
+            own_first: 92,
+            own_first_share: 0.43,
+            topics: [
+                {
+                    topic: 'Session replay',
+                    shared_answers: 88,
+                    own_first: 61,
+                    own_first_share: 0.693,
+                    own_average_place: 1.4,
+                    rival_average_place: 1.9,
+                },
+                {
+                    topic: 'Product analytics',
+                    shared_answers: 71,
+                    own_first: 18,
+                    own_first_share: 0.254,
+                    own_average_place: 2.3,
+                    rival_average_place: 1.3,
+                },
+                {
+                    topic: 'Feature flags',
+                    shared_answers: 40,
+                    own_first: 12,
+                    own_first_share: 0.3,
+                    own_average_place: 2.1,
+                    rival_average_place: 1.6,
+                },
+                {
+                    topic: 'Pricing',
+                    shared_answers: 13,
+                    own_first: 1,
+                    own_first_share: 0.077,
+                    own_average_place: 2.8,
+                    rival_average_place: 1.2,
+                },
+                {
+                    topic: 'Surveys',
+                    shared_answers: 2,
+                    own_first: 0,
+                    own_first_share: 0,
+                    own_average_place: 2,
+                    rival_average_place: 1,
+                },
+            ],
+        },
     },
     {
         domain: 'metrics.example.net',
@@ -632,7 +678,41 @@ const RANKED_BRANDS: AEOPromptSetRankingsApi['brands'] = [
         answers_mentioning: 425,
         visibility: 0.172,
         previous_visibility: 0.154,
+        sentiment_scored: 0,
         positive_share: null,
+        neutral_share: null,
+        negative_share: null,
+        head_to_head: {
+            shared_answers: 133,
+            own_first: 101,
+            own_first_share: 0.759,
+            topics: [
+                {
+                    topic: 'Product analytics',
+                    shared_answers: 97,
+                    own_first: 80,
+                    own_first_share: 0.825,
+                    own_average_place: 1.2,
+                    rival_average_place: 2.6,
+                },
+                {
+                    topic: 'Pricing',
+                    shared_answers: 34,
+                    own_first: 21,
+                    own_first_share: 0.618,
+                    own_average_place: 1.6,
+                    rival_average_place: 2.1,
+                },
+                {
+                    topic: '',
+                    shared_answers: 2,
+                    own_first: 0,
+                    own_first_share: 0,
+                    own_average_place: 2,
+                    rival_average_place: 1,
+                },
+            ],
+        },
     },
     {
         domain: 'flagship.example.io',
@@ -642,7 +722,11 @@ const RANKED_BRANDS: AEOPromptSetRankingsApi['brands'] = [
         answers_mentioning: 306,
         visibility: 0.124,
         previous_visibility: 0.141,
+        sentiment_scored: 0,
         positive_share: null,
+        neutral_share: null,
+        negative_share: null,
+        head_to_head: null,
     },
 ]
 
@@ -651,6 +735,50 @@ const RANKED_DAYS = Array.from({ length: 30 }, (_, index) => {
     const date = new Date(Date.UTC(2026, 8, 1 + index))
     return date.toISOString().slice(0, 10)
 })
+
+// Per topic: its answers, then each ranked brand's answers naming it, answers naming it in the text and average place.
+const TOPIC_MATRIX: [string, number, [number, number, number | null][]][] = [
+    [
+        'Product analytics',
+        820,
+        [
+            [541, 498, 1.4],
+            [205, 190, 2.1],
+            [262, 240, 1.9],
+            [41, 33, 3.2],
+        ],
+    ],
+    [
+        'Session replay',
+        610,
+        [
+            [183, 160, 2.3],
+            [311, 297, 1.3],
+            [12, 9, 3.8],
+            [0, 0, null],
+        ],
+    ],
+    [
+        'Feature flags',
+        574,
+        [
+            [126, 101, 2.6],
+            [23, 18, 3.1],
+            [96, 90, 2.2],
+            [241, 233, 1.1],
+        ],
+    ],
+    [
+        '',
+        464,
+        [
+            [162, 150, 1.7],
+            [28, 25, 2.4],
+            [55, 51, 2.0],
+            [24, 20, 2.9],
+        ],
+    ],
+]
 
 export const EXAMPLE_PROMPT_SET_RANKINGS: AEOPromptSetRankingsApi = {
     days: 30,
@@ -705,6 +833,83 @@ export const EXAMPLE_PROMPT_SET_RANKINGS: AEOPromptSetRankingsApi = {
             is_target: false,
         },
         { url: 'https://example.com/pricing', answers: 47, share_of_answers: 0.019, is_target: true },
+    ],
+    topic_brands: TOPIC_MATRIX.flatMap(([topic, answers, cells]) =>
+        cells.map(([mentioning, placed, place], index) => ({
+            topic,
+            domain: RANKED_BRANDS[index].domain,
+            answers,
+            answers_mentioning: mentioning,
+            visibility: Math.round((mentioning / answers) * 1000) / 1000,
+            answers_placed: placed,
+            average_place: place,
+        }))
+    ),
+}
+
+// Per prompt: its text and answers, then your brand's answers naming it and place, then the compared brand's.
+const TOPIC_BRAND_PROMPTS: [string, number, number, number | null, number, number | null][] = [
+    ['Which session replay tool is easiest to set up on a single-page app?', 96, 12, 2.5, 81, 1.2],
+    ['How can I watch recordings of users who hit an error?', 88, 40, 1.8, 52, 1.6],
+    ['What are the best open source session replay tools?', 74, 61, 1.3, 47, 1.9],
+    ['Can I mask sensitive inputs in session recordings by default?', 70, 9, 3.0, 38, 1.4],
+    ['Session replay that works with feature flags and experiments', 62, 55, 1.1, 0, null],
+]
+
+export const EXAMPLE_TOPIC_BRAND_PROMPTS: AEOPromptSetTopicBrandPromptsApi = {
+    days: 30,
+    window_from: RANKED_DAYS[0],
+    window_to: RANKED_DAYS[RANKED_DAYS.length - 1],
+    branded: 'non_branded',
+    engine: null,
+    topic: 'Session replay',
+    domain: 'rival.example.org',
+    name: 'rival',
+    is_target: false,
+    prompts: TOPIC_BRAND_PROMPTS.map(([prompt, answers, target, targetPlace, brand, brandPlace], index) => ({
+        prompt_id: `00000000-0000-4000-8000-00000000041${index}`,
+        prompt,
+        answers,
+        target_answers_mentioning: target,
+        target_visibility: Math.round((target / answers) * 1000) / 1000,
+        target_average_place: targetPlace,
+        brand_answers_mentioning: brand,
+        brand_visibility: Math.round((brand / answers) * 1000) / 1000,
+        brand_average_place: brandPlace,
+    })),
+}
+
+export const EXAMPLE_HEAD_TO_HEAD_PROMPTS: AEOPromptSetHeadToHeadPromptsApi = {
+    days: 30,
+    window_from: RANKED_DAYS[0],
+    window_to: RANKED_DAYS[RANKED_DAYS.length - 1],
+    branded: 'non_branded',
+    engine: null,
+    topic: 'Product analytics',
+    domain: 'rival.example.org',
+    name: 'rival',
+    prompts: [
+        {
+            prompt_id: '0193a0c4-0000-7000-8000-00000000a001',
+            prompt: 'best product analytics tool for a small team',
+            shared_answers: 31,
+            own_first: 6,
+            own_first_share: 0.194,
+        },
+        {
+            prompt_id: '0193a0c4-0000-7000-8000-00000000a002',
+            prompt: 'how do I track retention without writing SQL',
+            shared_answers: 24,
+            own_first: 9,
+            own_first_share: 0.375,
+        },
+        {
+            prompt_id: '0193a0c4-0000-7000-8000-00000000a003',
+            prompt: 'open source alternatives for funnel analysis',
+            shared_answers: 16,
+            own_first: 3,
+            own_first_share: 0.188,
+        },
     ],
 }
 
@@ -993,10 +1198,6 @@ export const EXAMPLE_KEYWORD_MODIFIERS: AEOKeywordModifierReportApi = {
 export const EXAMPLE_ENGINE_SETTINGS: AEOEngineSettingApi[] = [
     { engine: 'claude-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
     { engine: 'openai-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
-    { engine: 'perplexity-web-search', mode: 'web_search', available: false, enabled: true, frequency: 'daily' },
-    { engine: 'exa-answer', mode: 'web_search', available: true, enabled: false, frequency: 'daily' },
-    { engine: 'claude-no-search', mode: 'no_search', available: true, enabled: true, frequency: 'weekly' },
-    { engine: 'openai-no-search', mode: 'no_search', available: true, enabled: false, frequency: 'daily' },
 ]
 
 // Rows the overview's two HogQL tiles read. Rates follow a fixed pattern, so every render draws the same chart.

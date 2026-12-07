@@ -1,3 +1,5 @@
+from datetime import UTC, date, datetime, timedelta, timezone
+
 import pytest
 from unittest.mock import patch
 
@@ -8,12 +10,18 @@ from posthog.llm.gateway_internal_client import (
     IDEMPOTENCY_KEY_HEADER,
     INTERNAL_ACTOR_HEADER,
     USAGE_REPORT_TIMEOUT_SECONDS,
+    AdminAction,
     AIGatewayInternalError,
     AIGatewayNotConfigured,
+    OrgProductSpend,
+    PricingPolicy,
     add_credit,
+    get_org_spend,
+    get_pricing_policies,
     get_usage_report,
     get_usage_report_rows,
     get_wallet,
+    list_admin_actions,
 )
 
 ORG_ID = "0190b3a1-1111-7000-8000-000000000001"
@@ -221,6 +229,242 @@ class TestGetUsageReport:
         with patch("posthog.llm.gateway_internal_client.httpx.get", return_value=_response(200, {"rows": []})):
             with pytest.raises(AIGatewayInternalError, match="no truncated flag"):
                 get_usage_report({"group_by": "obo"})
+
+
+class TestGetOrgSpend:
+    PAYLOAD = {
+        "balance_usd": "-3.500000",
+        "spend_usd": "12.000000",
+        "free_usd": "1.000000",
+        "products": [{"product": "posthog_code", "spend_usd": "12.000000", "free_usd": "1.000000"}],
+        "days": [],
+        "truncated": True,
+    }
+
+    @patch("posthog.llm.gateway_internal_client.settings")
+    def test_reads_the_utc_days_and_parses_the_products(self, mock_settings):
+        _configured(mock_settings)
+        with patch(
+            "posthog.llm.gateway_internal_client.httpx.get", return_value=_response(200, self.PAYLOAD)
+        ) as mock_get:
+            spend = get_org_spend(ORG_ID, date(2026, 3, 1), date(2026, 4, 1))
+
+        assert mock_get.call_args.args[0] == f"http://gw/internal/accounts/{ORG_ID}/spend"
+        assert mock_get.call_args.kwargs["params"] == {"start": "2026-03-01", "end": "2026-04-01"}
+        assert mock_get.call_args.kwargs["headers"][INTERNAL_ACTOR_HEADER] == ADMIN_ACTOR
+        assert (spend.balance_usd, spend.spend_usd, spend.free_usd) == ("-3.500000", "12.000000", "1.000000")
+        assert spend.products == [OrgProductSpend(product="posthog_code", spend_usd="12.000000", free_usd="1.000000")]
+        assert spend.truncated is True
+
+    @pytest.mark.parametrize(
+        "response,match",
+        [
+            (_response(400, {"error": "end must be after start"}), "end must be after start"),
+            (_response(500), "organization spend read failed"),
+            (_response(200, {**PAYLOAD, "balance_usd": None}), "no balance_usd"),
+            (_response(200, {**PAYLOAD, "products": None}), "no products"),
+            (httpx.Response(200, text="<html>", request=httpx.Request("GET", "http://gw")), "read failed"),
+        ],
+    )
+    @patch("posthog.llm.gateway_internal_client.settings")
+    def test_raises_on_a_refusal_or_a_response_it_cannot_read(self, mock_settings, response, match):
+        _configured(mock_settings)
+        with patch("posthog.llm.gateway_internal_client.httpx.get", return_value=response):
+            with pytest.raises(AIGatewayInternalError, match=match):
+                get_org_spend(ORG_ID, date(2026, 3, 1), date(2026, 4, 1))
+
+
+class TestListAdminActions:
+    APPLIED = {
+        "seq": 7,
+        "when": "2026-03-02T10:00:00Z",
+        "actor": "staff@example.com",
+        "action": "routing_policy.set",
+        "target": "global",
+        "status": "applied",
+        "reason": "Shift traffic",
+        "before": {"version": 1},
+        "after": {"version": 2},
+    }
+    BARE = {
+        "seq": 6,
+        "when": "2026-03-01T09:00:00Z",
+        "actor": "anonymous",
+        "action": "catalog.refresh",
+        "status": "failed",
+    }
+
+    @pytest.mark.parametrize(
+        "filters,expected_params",
+        [
+            ({}, {"limit": "50"}),
+            ({"action_prefix": "team.cap."}, {"limit": "50", "action_prefix": "team.cap."}),
+            ({"actor": "staff@example.com"}, {"limit": "50", "actor": "staff@example.com"}),
+            ({"target": "posthog_code"}, {"limit": "50", "target": "posthog_code"}),
+            (
+                {
+                    "start": datetime(2026, 3, 1, tzinfo=UTC),
+                    "end": datetime(2026, 3, 31, 2, 30, tzinfo=timezone(timedelta(hours=2))),
+                },
+                {"limit": "50", "from": "2026-03-01T00:00:00Z", "to": "2026-03-31T00:30:00Z"},
+            ),
+            ({"cursor": "c1"}, {"limit": "50", "cursor": "c1"}),
+            (
+                {"action_prefix": "", "actor": "", "target": "", "start": None, "end": None, "cursor": ""},
+                {"limit": "50"},
+            ),
+        ],
+    )
+    @patch("posthog.llm.gateway_internal_client.settings")
+    def test_sends_only_the_filters_that_have_a_value(self, mock_settings, filters, expected_params):
+        _configured(mock_settings)
+        with patch(
+            "posthog.llm.gateway_internal_client.httpx.get", return_value=_response(200, {"rows": []})
+        ) as mock_get:
+            list_admin_actions(limit=50, **filters)
+
+        assert mock_get.call_args.args[0] == "http://gw/internal/admin/api/actions"
+        assert mock_get.call_args.kwargs["params"] == expected_params
+
+    @patch("posthog.llm.gateway_internal_client.settings")
+    def test_reads_rows_without_their_before_and_after(self, mock_settings):
+        _configured(mock_settings)
+        payload = {"rows": [self.APPLIED, self.BARE], "next_cursor": "c1"}
+        with patch("posthog.llm.gateway_internal_client.httpx.get", return_value=_response(200, payload)):
+            page = list_admin_actions(limit=2)
+
+        assert page.rows == [
+            AdminAction(
+                seq=7,
+                when="2026-03-02T10:00:00Z",
+                actor="staff@example.com",
+                action="routing_policy.set",
+                target="global",
+                status="applied",
+                reason="Shift traffic",
+            ),
+            AdminAction(
+                seq=6,
+                when="2026-03-01T09:00:00Z",
+                actor="anonymous",
+                action="catalog.refresh",
+                target="",
+                status="failed",
+                reason="",
+            ),
+        ]
+        assert page.next_cursor == "c1"
+
+    @pytest.mark.parametrize(
+        "response,match",
+        [
+            (_response(502, {"error": "failed to list actions"}), "failed to list actions"),
+            (_response(400, {"error": 'cursor is malformed, got "x"'}), 'cursor is malformed, got "x"'),
+            (_response(200, {"next_cursor": "c1"}), "no rows"),
+            (_response(200, {"rows": ["x"]}), "row that is not an object, got str"),
+            (_response(200, {"rows": [{**APPLIED, "seq": "7"}]}), "seq that is not an integer, got str"),
+            (_response(200, {"rows": [{**APPLIED, "actor": None}]}), "no actor for seq 7"),
+            (_response(200, {"rows": [{**APPLIED, "reason": 3}]}), "reason that is not a string for seq 7, got int"),
+            (_response(200, {"rows": [], "next_cursor": 7}), "next_cursor that is not a string, got int"),
+            (httpx.Response(200, text="<html>", request=httpx.Request("GET", "http://gw")), "read failed"),
+        ],
+    )
+    @patch("posthog.llm.gateway_internal_client.settings")
+    def test_raises_on_a_refusal_or_a_response_it_cannot_read(self, mock_settings, response, match):
+        _configured(mock_settings)
+        with patch("posthog.llm.gateway_internal_client.httpx.get", return_value=response):
+            with pytest.raises(AIGatewayInternalError, match=match):
+                list_admin_actions(limit=50)
+
+    @pytest.mark.parametrize(
+        "response,expected",
+        [
+            (_response(500, {"rows": [APPLIED]}), "admin actions read failed: HTTP 500"),
+            (_response(500, {"error": {"rows": [APPLIED]}}), "admin actions read failed: HTTP 500"),
+            (
+                _response(200, {"rows": [[APPLIED]]}),
+                "admin actions response had a row that is not an object, got list",
+            ),
+        ],
+    )
+    @patch("posthog.llm.gateway_internal_client.settings")
+    def test_an_error_never_carries_the_response_body(self, mock_settings, response, expected):
+        _configured(mock_settings)
+        with patch("posthog.llm.gateway_internal_client.httpx.get", return_value=response):
+            with pytest.raises(AIGatewayInternalError) as raised:
+                list_admin_actions(limit=50)
+        assert str(raised.value) == expected
+
+    @patch("posthog.llm.gateway_internal_client.settings")
+    def test_raises_on_a_timeout(self, mock_settings):
+        _configured(mock_settings)
+        with patch("posthog.llm.gateway_internal_client.httpx.get", side_effect=httpx.ReadTimeout("timed out")):
+            with pytest.raises(AIGatewayInternalError, match="admin actions read failed: timed out"):
+                list_admin_actions(limit=50)
+
+
+class TestGetPricingPolicies:
+    POLICY = {
+        "product": "alpha_product",
+        "kind": "percentage",
+        "rate_bps": 250,
+        "effective_at": "2026-03-01T00:00:00Z",
+        "version": 2,
+        "updated_by": "staff@example.com",
+        "updated_at": "2026-03-01T00:00:00Z",
+    }
+
+    @patch("posthog.llm.gateway_internal_client.settings")
+    def test_reads_the_policies_with_the_internal_token(self, mock_settings):
+        _configured(mock_settings)
+        payload = {"has_backend": True, "policies": [self.POLICY, {"product": "beta_product", "kind": "flat"}]}
+        with patch("posthog.llm.gateway_internal_client.httpx.get", return_value=_response(200, payload)) as mock_get:
+            policies = get_pricing_policies()
+
+        assert mock_get.call_args.args[0] == "http://gw/internal/admin/api/pricing-policies"
+        assert mock_get.call_args.kwargs["headers"]["Authorization"] == "Bearer tok"
+        assert mock_get.call_args.kwargs["trust_env"] is False
+        assert policies == [
+            PricingPolicy(product="alpha_product", kind="percentage", rate_bps=250),
+            PricingPolicy(product="beta_product", kind="flat", rate_bps=None),
+        ]
+
+    @pytest.mark.parametrize(
+        "response,match",
+        [
+            (_response(403, {"error": "forbidden"}), "pricing policies read failed: forbidden"),
+            (_response(500), "pricing policies read failed"),
+            (_response(200, {"has_backend": False}), "no policies"),
+            (_response(200, {"policies": ["alpha_product"]}), "not an object"),
+            (_response(200, {"policies": [{**POLICY, "product": None}]}), "no product"),
+            (_response(200, {"policies": [{**POLICY, "kind": None}]}), "no kind for alpha_product"),
+            (_response(200, {"policies": [{**POLICY, "rate_bps": "250"}]}), "invalid rate_bps for alpha_product"),
+            (_response(200, {"policies": [{**POLICY, "rate_bps": True}]}), "invalid rate_bps for alpha_product"),
+            (httpx.Response(200, text="<html>", request=httpx.Request("GET", "http://gw")), "read failed"),
+        ],
+    )
+    @patch("posthog.llm.gateway_internal_client.settings")
+    def test_raises_on_a_refusal_or_a_response_it_cannot_read(self, mock_settings, response, match):
+        _configured(mock_settings)
+        with patch("posthog.llm.gateway_internal_client.httpx.get", return_value=response):
+            with pytest.raises(AIGatewayInternalError, match=match):
+                get_pricing_policies()
+
+    @patch("posthog.llm.gateway_internal_client.settings")
+    def test_raises_on_a_transport_error(self, mock_settings):
+        _configured(mock_settings)
+        with patch("posthog.llm.gateway_internal_client.httpx.get", side_effect=httpx.ConnectError("refused")):
+            with pytest.raises(AIGatewayInternalError, match="pricing policies read failed: refused"):
+                get_pricing_policies()
+
+    @patch("posthog.llm.gateway_internal_client.settings")
+    def test_raises_when_unconfigured(self, mock_settings):
+        mock_settings.AI_GATEWAY_INTERNAL_URL = ""
+        mock_settings.AI_GATEWAY_INTERNAL_TOKEN = "tok"
+        with patch("posthog.llm.gateway_internal_client.httpx.get") as mock_get:
+            with pytest.raises(AIGatewayNotConfigured):
+                get_pricing_policies()
+        mock_get.assert_not_called()
 
 
 class TestNotConfigured:

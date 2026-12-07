@@ -58,7 +58,7 @@ deny:
                 - '\.pem'
     migrations:
         description: 'Database and schema migrations.'
-        rationale: 'Schema and data migrations always need human review.'
+        rationale: 'Schema and data migrations need a second pair of eyes. A repo attestation may lift this only for migrations its check proves simple and safe; the models and code around them are still reviewed as usual.'
         match:
             paths:
                 - 'migrations/'
@@ -127,6 +127,8 @@ deny:
                 # runs the previous engine needs this exact literal.
                 - 'tools/pr-approval-agent/'
                 - 'CODEOWNERS'
+                # Their marks decide which files the size gate skips and which diffs git shows as binary.
+                - '(?:^|/)\.gitattributes$'
 allow:
     path_patterns:
         - 'docs/'

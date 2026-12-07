@@ -1,9 +1,10 @@
 import { useActions, useValues } from 'kea'
 
-import { IconArrowRight } from '@posthog/icons'
+import { IconArrowRight, IconTrash } from '@posthog/icons'
 import { LemonBanner, LemonButton, LemonCheckbox, LemonDialog, LemonSelect, LemonTag, Link } from '@posthog/lemon-ui'
 
 import { OrganizationMembershipLevel } from 'lib/constants'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
 import { IconSync } from 'lib/lemon-ui/icons'
 import { LemonTable, LemonTableColumn, LemonTableColumns } from 'lib/lemon-ui/LemonTable'
@@ -16,7 +17,10 @@ import { cohortsModel } from '~/models/cohortsModel'
 import { type Noun, groupsModel } from '~/models/groupsModel'
 import { OrganizationFeatureFlag, OrganizationType } from '~/types'
 
+import { orgFeatureFlagsDeleteInProjectsBodyProjectIdsMax } from 'products/feature_flags/frontend/generated/api.zod'
+
 import { organizationLogic } from '../organizationLogic'
+import { featureFlagDeleteInProjectsLogic } from './featureFlagDeleteInProjectsLogic'
 import {
     dependencyActionLabel,
     dependencyDisabledReason,
@@ -311,8 +315,17 @@ function FeatureFlagCopySection(): JSX.Element {
     )
 }
 
+// The endpoint deletes only in a project's main environment, so a row of another environment cannot be selected.
+function canDeleteInProject(record: OrganizationFeatureFlag, currentOrganization: OrganizationType | null): boolean {
+    const team = currentOrganization?.teams?.find((t) => t.id === record.team_id)
+    return !!team && team.id === team.project_id && record.flag_id !== null
+}
+
 export default function FeatureFlagProjects(): JSX.Element {
-    const { projectsWithCurrentFlag, featureFlag, projectFlagsToggling } = useValues(featureFlagLogic)
+    const { props, projectsWithCurrentFlag, featureFlag, projectFlagsToggling } = useValues(featureFlagLogic)
+    const { deleteInProjectsResultLoading } = useValues(featureFlagDeleteInProjectsLogic({ id: props.id }))
+    const { confirmDeleteInProjects } = useActions(featureFlagDeleteInProjectsLogic({ id: props.id }))
+    const deleteInProjectsEnabled = useFeatureFlag('FEATURE_FLAG_DELETE_IN_PROJECTS')
     const { loadProjectsWithCurrentFlag, loadScheduledChanges, toggleProjectFlagActive } = useActions(featureFlagLogic)
     const { currentTeamId } = useValues(teamLogic)
     const { currentOrganization } = useValues(organizationLogic)
@@ -345,6 +358,43 @@ export default function FeatureFlagProjects(): JSX.Element {
             <LemonTable
                 loading={false}
                 dataSource={projectsWithCurrentFlag}
+                rowKey={(record) => record.team_id ?? -1}
+                bulkSelection={
+                    deleteInProjectsEnabled
+                        ? {
+                              isRowSelectable: (record) => canDeleteInProject(record, currentOrganization),
+                              rowAriaLabel: (record) =>
+                                  `Select ${currentOrganization?.teams?.find((t) => t.id === record.team_id)?.name ?? 'project'}`,
+                              headerAriaLabel: 'Select all projects',
+                              noun: ['project', 'projects'],
+                              // Other tables get this space from the scene's `gap-y-4`, which this tab does not have.
+                              barClassName: 'mb-4',
+                              // A reload after a delete drops the deleted rows, so the selection must not outlive it.
+                              // Keyed on the row set, because a status toggle also replaces the array.
+                              clearSelectionKey: projectsWithCurrentFlag
+                                  .map((record) => `${record.team_id}:${record.flag_id}`)
+                                  .join(','),
+                              renderActions: (ctx) => (
+                                  <LemonButton
+                                      type="secondary"
+                                      status="danger"
+                                      size="small"
+                                      icon={<IconTrash />}
+                                      loading={deleteInProjectsResultLoading}
+                                      disabledReason={
+                                          ctx.selectedCount > orgFeatureFlagsDeleteInProjectsBodyProjectIdsMax
+                                              ? `Select up to ${orgFeatureFlagsDeleteInProjectsBodyProjectIdsMax} projects at a time`
+                                              : undefined
+                                      }
+                                      onClick={() => confirmDeleteInProjects(ctx.selectedKeys.map(Number))}
+                                      data-attr="feature-flag-delete-in-projects"
+                                  >
+                                      Delete in selected projects
+                                  </LemonButton>
+                              ),
+                          }
+                        : undefined
+                }
                 columns={getColumns({
                     currentTeamId,
                     currentOrganization,

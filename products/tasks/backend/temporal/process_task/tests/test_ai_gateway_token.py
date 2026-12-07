@@ -1764,6 +1764,10 @@ def test_support_reply_mint_requires_server_provenance(settings: Settings, inter
 
 
 class TestPosthogCodeSandboxMint:
+    @pytest.fixture(autouse=True)
+    def billing_decides_the_plan(self, settings):
+        settings.DEBUG = False
+
     def _team(self, *, paid: bool) -> Team:
         organization = Organization.objects.create(name="Code Org")
         if paid:
@@ -2067,6 +2071,14 @@ class TestPosthogCodeSandboxMint:
         with patch(_CREDIT_LOOKUP, return_value=None):
             refusal = mint_refusal("posthog_code", team_id=team.id, state=None, model=model, runtime="acp")
         assert refusal == "model_outside_free_pin"
+
+    @pytest.mark.django_db
+    def test_debug_lifts_the_free_plan_refusal(self, settings):
+        settings.DEBUG = True
+        team = self._team(paid=False)
+        with patch(_CREDIT_LOOKUP, return_value=None):
+            refusal = mint_refusal("posthog_code", team_id=team.id, state=None, model="claude-opus-5", runtime="acp")
+        assert refusal is None
 
     @pytest.mark.django_db
     def test_free_plan_mints_the_free_pin_and_stamps_it(self, mint_settings):

@@ -5,6 +5,7 @@ on:
         branches:
             - master
     pull_request:
+        types: [opened, synchronize, reopened, ready_for_review]
     schedule:
         # Where master's coverage for these checks comes from. The merge queue's
         # trunk-merge/** run gates every commit before it lands, so the push lane does
@@ -36,14 +37,16 @@ jobs:
             github.repository == 'PostHog/posthog' &&
             github.event.pull_request.head.repo.full_name == github.repository &&
             github.actor != 'dependabot[bot]' &&
-            !startsWith(github.head_ref, 'trunk-merge/')
+            !startsWith(github.head_ref, 'trunk-merge/') &&
+            (github.event.pull_request.draft != true ||
+            !contains(github.event.pull_request.labels.*.name, 'no-ci'))
         runs-on: ubuntu-24.04
         timeout-minutes: 5
         permissions: {}
         steps:
             - name: Ask Trunk which jobs this diff needs
               continue-on-error: true
-              uses: trunk-io/dynamic-ci@5bfe63e878e3ec8bf14c0fa3b7e250685e668d75 # v0.1.6
+              uses: trunk-io/dynamic-ci@09739668b8d766d05e3dbf6f3eb0159da6597aaf # v0.1.12
               with:
                   token: ${{ secrets.TRUNK_API_TOKEN }}
 
@@ -51,7 +54,13 @@ jobs:
     # See .github/actions/paths-filter/README.md for filter semantics
     changes:
         # Push and schedule runs only belong in this repo. Mirrors run CI on their own PRs only.
-        if: github.repository == 'PostHog/posthog' || (github.event_name != 'push' && github.event_name != 'schedule')
+        if: >-
+            (github.repository == 'PostHog/posthog' || (github.event_name != 'push' && github.event_name != 'schedule')) && (
+            github.event_name != 'pull_request'
+            || github.event.pull_request.draft != true
+            || startsWith(github.head_ref, 'trunk-merge/')
+            || !contains(github.event.pull_request.labels.*.name, 'no-ci')
+            )
         runs-on: ubuntu-24.04
         timeout-minutes: 5
         name: Determine need to run python checks
@@ -74,12 +83,12 @@ jobs:
         steps:
             # For pull requests it's not necessary to checkout the code, but we
             # also want this to run on master so we need to checkout
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   sparse-checkout: .github/actions/paths-filter
                   sparse-checkout-cone-mode: false
 
-            - uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+            - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               id: app-token
               if: github.repository == 'PostHog/posthog' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
               with:
@@ -249,6 +258,8 @@ jobs:
                       stamphog:
                         - 'tools/pr-approval-agent/**'
                         - 'products/stamphog/packages/pr-approval-agent/**'
+                        # Its pytest_configure adds --ignore entries that apply to the engine's tests.
+                        - 'products/conftest.py'
                         - '.stamphog/**'
                         - '**/AGENT_APPROVALS.md'
                         # The ownership gate runs the real resolver
@@ -289,6 +300,8 @@ jobs:
                         - 'uv.lock'
                         - 'pytest.ini'
                         - 'conftest.py'
+                        # Its pytest_configure adds --ignore entries that apply to the vendor tests.
+                        - 'products/conftest.py'
                         - hoglint.toml
                         - hoglint.ledger
                         - hoglint.exceptions.toml
@@ -332,7 +345,7 @@ jobs:
         # to 52 s and the `parallel:` group 64 s to 50 s (n=17 on two vCPU against n=14 on
         # four), and the job wall 161 s to 132 s. The type check beside it is the only other
         # job the fan-in gate waits on, so these two jobs are the workflow's wall.
-        runs-on: depot-ubuntu-24.04-4
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
         # Read by shell guards on the pytest steps below. Those steps sit in a
         # `parallel:` block, where step-level `if:` is untested in this repo.
         env:
@@ -348,7 +361,7 @@ jobs:
         steps:
             # Depth 2 brings the merge commit's parents, so the touched-typing check can diff
             # the merge commit against its first parent, which is master at merge time.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   fetch-depth: 2
 
@@ -356,16 +369,16 @@ jobs:
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_SETUP_ACTIONS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
                   skip-token-revoke: true
 
             - name: Set up Python
-              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+              uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
               with:
-                  python-version: 3.14.7
+                  python-version: 3.14.10
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
 
             - name: Install uv
@@ -666,10 +679,10 @@ jobs:
         # this job is the other half of the wall the fan-in gate waits on. Over the same runs
         # the type check went 139 s to 102 s and the job wall 166 s to 133 s. The worker count
         # below follows this label: the 16 GB runner fits two workers.
-        runs-on: depot-ubuntu-24.04-4
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
 
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   fetch-depth: 1
 
@@ -677,16 +690,16 @@ jobs:
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_SETUP_ACTIONS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
                   skip-token-revoke: true
 
             - name: Set up Python
-              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+              uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
               with:
-                  python-version: 3.14.7
+                  python-version: 3.14.10
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
 
             - name: Install uv
@@ -723,7 +736,7 @@ jobs:
 
             - name: Restore mypy cache
               id: mypy-cache
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: .mypy_cache
                   key: ${{ steps.mypy-cache-key.outputs.prefix }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -744,7 +757,7 @@ jobs:
 
             - name: Save mypy cache
               if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
-              uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: .mypy_cache
                   key: ${{ steps.mypy-cache.outputs.cache-primary-key }}
@@ -758,7 +771,7 @@ jobs:
         runs-on: ubuntu-24.04
         timeout-minutes: 10
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   persist-credentials: false
                   # So `HEAD^1` (the pull request's base commit) resolves below, letting
@@ -767,7 +780,7 @@ jobs:
                   fetch-depth: 2
 
             - name: Set up Python
-              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+              uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
               with:
                   python-version-file: 'pyproject.toml'
 
@@ -798,23 +811,28 @@ jobs:
     # runs these jobs, and Backend CI does not start (its `backend` filter excludes that
     # directory). code-quality and mypy already run ruff, ty and mypy on the vendors.
     #
-    # Two jobs, not one. The boundary checks read the whole tree and share nothing with the
+    # Two jobs, not one. The boundary check reads the whole tree and shares nothing with the
     # vendor pytest suites, and a serial job adds the two up: measured over 9 pull-request
-    # runs, the checks are 80 s and the suites 104 s of a 206 s job. On two runners both
-    # halves run at once, so the job stops ending the pull-request lane ~80 s late.
+    # runs, the boundary check is 80 s and the suites 104 s of a 206 s job. On two runners
+    # both halves run at once, so the job stops ending the pull-request lane ~80 s late.
     # Overlapping them as steps in one job does not work: this runner has 2 vCPUs and a
     # `parallel:` block of CPU-bound steps regresses on it (see "Run the python static
     # checks in a `parallel:` block" in docs/internal/ci-things-already-tried.md).
+    #
+    # Hoglint replaced tach and import-linter, so this job carries the boundary check alone:
+    # the two steps those tools used are gone from here with them.
     warehouse-boundaries:
         needs: changes
         # Same condition as the suites: a vendor-only diff is the one that needs this, and a
         # master push already ran it in the merge queue.
         if: needs.changes.outputs.warehouse_sources == 'true' && github.event_name != 'push'
         name: Warehouse source boundaries
-        runs-on: depot-ubuntu-24.04
+        # A pull request that changes only vendors runs this in place of Backend CI, so it takes
+        # the fork fallback the suites job takes: a forked pull request cannot reach Depot.
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 15
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   # hoglint compares the pull request against its first parent, the base.
                   fetch-depth: 2
@@ -823,7 +841,7 @@ jobs:
             - name: Set up Python
               uses: ./.github/actions/setup-python-cached
               with:
-                  python-version: 3.14.7
+                  python-version: 3.14.10
 
             - name: Install uv
               id: setup-uv
@@ -836,22 +854,30 @@ jobs:
             - name: Install Python dependencies
               run: UV_PROJECT_ENVIRONMENT=$pythonLocation uv sync --frozen --dev
 
-            - name: Check module boundaries (tach)
-              run: ./bin/hogli lint:tach
-
-            # tach leaves test files out of its dependency pass. The import-linter contracts
-            # for the vendors also check the vendor tests, and one of them fails a vendor that
-            # imports a sibling vendor.
-            - name: Check vendor imports (import-linter)
-              run: lint-imports
-
             # A vendor-only diff does not start Backend CI, so the boundary check runs here too. The
             # vendor rules read every import, tests included, and fail a vendor that imports a sibling
             # vendor or anything but the SDK. A finding on a line the pull request adds or edits
             # becomes a warning annotation, an advisory row on such a line becomes a notice, and the
             # step summary lists the rest. Hoglint's exit decides the step.
             #
-            # Shadow is over, since master promoted the check, so this leg blocks like the rest.
+            # Hoglint keeps a fact per file in a SQLite database and extracts again every file it
+            # has no fact for. `hoglint compare` reads the base tree and the head tree, so a cold
+            # run extracts both; that extraction is most of this step. Backend CI's repo-checks
+            # already installs the database master publishes and reads facts instead. This job ran
+            # the same command cold. A pull request only: the merge queue and the scheduled run
+            # stay cold. The artifact is untrusted, so `hoglint_fact_cache.py` checks every member
+            # and each database before Hoglint's root sees it, and any failure starts cold.
+            - name: Install the Hoglint fact database
+              id: hoglint-facts
+              if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/')
+              timeout-minutes: 4
+              continue-on-error: true
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  python .github/scripts/hoglint_fact_cache.py download "$RUNNER_TEMP/hoglint-facts.zip"
+                  python .github/scripts/hoglint_fact_cache.py install "$RUNNER_TEMP/hoglint-facts.zip" "$RUNNER_TEMP/hoglint-facts"
+
             - name: Check boundaries (hoglint)
               run: |
                   output="$RUNNER_TEMP/hoglint.txt"
@@ -875,10 +901,10 @@ jobs:
         # posthog/ change that breaks a vendor through the SDK, which no filter above sees.
         if: needs.changes.outputs.warehouse_sources == 'true' && github.event_name != 'push'
         name: Warehouse sources checks and tests
-        runs-on: depot-ubuntu-24.04
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 20
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   # The pull request merge commit and its first parent, the base, so the
                   # vendor selection below can diff the two without the GitHub API.
@@ -888,7 +914,7 @@ jobs:
             - name: Set up Python
               uses: ./.github/actions/setup-python-cached
               with:
-                  python-version: 3.14.7
+                  python-version: 3.14.10
 
             - name: Install uv
               id: setup-uv
@@ -966,7 +992,9 @@ jobs:
 
             # These tests load the full vendor catalog, so a change to one vendor can fail them.
             # A vendors run keeps the tests of the whole catalog and runs the tests that check one
-            # source at a time only for the selected vendors.
+            # source at a time only for the selected vendors. They read the tree and write nothing,
+            # so a full run's 36,000 rows spread over the runner's cores: the collection is done
+            # once, by the controller, and each worker imports only the modules it runs.
             - name: Run vendor catalog tests
               env:
                   MODE: ${{ steps.select.outputs.mode }}
@@ -976,7 +1004,7 @@ jobs:
                   if [ "$MODE" = "vendors" ]; then
                       narrow=("--source-vendors=${VENDORS// /,}")
                   fi
-                  pytest -p no:cacheprovider products/warehouse_sources/backend/temporal/data_imports/sources/tests --tb=short "${narrow[@]}"
+                  pytest -p no:cacheprovider -n auto products/warehouse_sources/backend/temporal/data_imports/sources/tests --tb=short "${narrow[@]}"
 
             # These suites check that every vendor declares a valid, unique credential kind and an
             # auth type. A vendors run skips Backend CI, so they run in both modes. The check that
@@ -1015,7 +1043,7 @@ jobs:
     python_tests:
         needs: [changes, code-quality, mypy, api-ratchet, warehouse-sources, warehouse-boundaries]
         name: Python code quality checks
-        runs-on: ubuntu-24.04
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:

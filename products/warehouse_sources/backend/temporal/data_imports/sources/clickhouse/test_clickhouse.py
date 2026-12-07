@@ -38,6 +38,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.clickhouse
     _get_incremental_row_count,
     _get_partition_settings,
     _has_duplicate_primary_keys,
+    _is_retryable_connect_error,
     _parse_mv_target,
     _project_columns,
     _quote_identifier,
@@ -582,6 +583,34 @@ class TestGetClientTransientRetry:
 
     @parameterized.expand(
         [
+            (
+                "tunnel_500",
+                "ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed: 500 Error'))",
+                True,
+            ),
+            (
+                "refused",
+                "ProxyError('Unable to connect to proxy', NewConnectionError(\"HTTPSConnection(host='p', port=3128): "
+                'Failed to establish a new connection: [Errno 111] Connection refused"))',
+                True,
+            ),
+            (
+                "reset",
+                "ProxyError('Unable to connect to proxy', ConnectionResetError(104, 'Connection reset by peer'))",
+                True,
+            ),
+            (
+                "proxy_auth",
+                "ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed: 407 Proxy Authentication Required'))",
+                False,
+            ),
+        ]
+    )
+    def test_egress_proxy_blips_redial_and_proxy_auth_does_not(self, _name, message, retryable):
+        assert _is_retryable_connect_error(f"Error HTTPSConnectionPool(host='h', port=8443): {message}") is retryable
+
+    @parameterized.expand(
+        [
             # clickhouse-connect's construction-time probe unpacks the reply into two values;
             # a non-ClickHouse 2xx body raises a bare ValueError.
             ("value_error", ValueError("too many values to unpack (expected 2)")),
@@ -925,14 +954,22 @@ class TestHasDuplicatePrimaryKeys:
     @parameterized.expand(
         [
             (
-                "remote_disconnected",
-                "Caused by ProxyError('Cannot connect to proxy.', "
-                "RemoteDisconnected('Remote end closed connection without response'))",
+                "proxy_dropped_connect",
+                "Caused by ProxyError('Unable to connect to proxy', EgressProxyTunnelDropped(\"Proxy dropped the "
+                "CONNECT: RemoteDisconnected('Remote end closed connection without response')\"))",
             ),
-            ("timeout", "Caused by ProxyError('Cannot connect to proxy.', TimeoutError('timed out'))"),
+            (
+                "timeout",
+                "Caused by ProxyError('Unable to connect to proxy', ConnectTimeoutError(None, 'Connection to 10.0.0.1 timed out. (connect timeout=10)'))",
+            ),
             (
                 "new_connection_error",
-                "Caused by ProxyError('Cannot connect to proxy.', NewConnectionError('could not connect'))",
+                "Caused by ProxyError('Unable to connect to proxy', NewConnectionError('could not connect'))",
+            ),
+            (
+                "proxy_unresolvable",
+                "Caused by ProxyError('Unable to connect to proxy', NameResolutionError(\"<HTTPConnection("
+                "host='proxy.example.com', port=4750)>: Failed to resolve 'proxy.example.com'\"))",
             ),
         ]
     )

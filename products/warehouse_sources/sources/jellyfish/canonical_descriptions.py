@@ -188,4 +188,16 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "person_id": "Jellyfish id of the engineer this row was exported for (added by PostHog when absent).",
         },
     },
+    "devex_insights_by_team": {
+        "description": "Developer experience (DevEx) survey insights per team for each calendar-month window.",
+        "docs_url": "https://github.com/Jellyfish-AI/jellyfish-mcp",
+        "columns": {
+            **_WINDOW_COLUMNS,
+            "team_id": "Jellyfish id of the team this row was exported for (added by PostHog when absent).",
+        },
+    },
+    "allocations_filter_fields": {
+        "description": "The fields and known values (such as role, location and custom fields) that allocation exports can be filtered by.",
+        "docs_url": "https://github.com/Jellyfish-AI/jellyfish-mcp",
+    },
 }

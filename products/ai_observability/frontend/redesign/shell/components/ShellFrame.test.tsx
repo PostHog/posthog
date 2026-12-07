@@ -12,22 +12,15 @@ const NOWHERE: ShellLocation = { tab: null, scope: null }
 function renderFrame({
     location = NOWHERE,
     linkParams = {},
-    todayRailNav = false,
     onScopeChange = () => {},
 }: {
     location?: ShellLocation
     linkParams?: Record<string, unknown>
-    todayRailNav?: boolean
     onScopeChange?: (scope: ShellScope) => void
 } = {}): HTMLElement {
     initKeaTests()
     return render(
-        <ShellFrame
-            location={location}
-            linkParams={linkParams}
-            todayRailNav={todayRailNav}
-            onScopeChange={onScopeChange}
-        >
+        <ShellFrame location={location} linkParams={linkParams} onScopeChange={onScopeChange}>
             <div data-attr="body" />
         </ShellFrame>
     ).container
@@ -128,7 +121,7 @@ describe('ShellFrame', () => {
         const offsetWidth = jest.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(120)
         initKeaTests()
         const frame = (location: ShellLocation): JSX.Element => (
-            <ShellFrame location={location} linkParams={{}} todayRailNav={false} onScopeChange={() => {}}>
+            <ShellFrame location={location} linkParams={{}} onScopeChange={() => {}}>
                 <div />
             </ShellFrame>
         )
@@ -145,8 +138,8 @@ describe('ShellFrame', () => {
         offsetWidth.mockRestore()
     })
 
-    it.each([true, false])('links Documentation to the scope docs page with todayRailNav %s', (todayRailNav) => {
-        renderFrame({ location: { tab: 'activity', scope: 'sessions' }, todayRailNav })
+    it('links Documentation to the scope docs page', () => {
+        renderFrame({ location: { tab: 'activity', scope: 'sessions' } })
 
         expect(screen.getByText('Documentation').closest('a')?.getAttribute('href')).toBe(
             'https://posthog.com/docs/ai-observability/sessions'

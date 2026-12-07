@@ -98,6 +98,9 @@ Create a user token under **Organization settings → Tokens** in Dagster+, then
         return {
             "401 Client Error": "Your Dagster+ API token is invalid or has been revoked. Create a new user token in your organization settings, then reconnect.",
             "403 Client Error": "Your Dagster+ API token cannot access this deployment. Check the token's permissions and the organization/deployment names, then reconnect.",
+            # Dagster+'s webserver schema varies by deployment, so some deployments never expose
+            # this field; retrying re-sends the same request and fails GraphQL validation again.
+            "Cannot query field 'slasForAssets'": "Your Dagster+ deployment does not support asset SLA data. Disable the Asset SLAs table for this source.",
         }
 
     def get_schemas(
