@@ -236,6 +236,8 @@ def test_invalid_region_never_sends_token(config: HarnessSourceConfig, region: s
         ("services", {"data": {"content": [{"service": None}]}}, "without an identifier"),
         ("environments", {"data": {"content": [{"environment": {}}]}}, "without an identifier"),
         ("projects", {"data": {"content": [{"project": {"identifier": "web"}}]}}, "without an identifier"),
+        ("license_usage", {"status": "ERROR"}, "Required data_selector"),
+        ("license_usage", {"data": [{"module": "CD"}, {"module": "CD"}]}, "returned 2 license usage objects"),
     ],
 )
 def test_malformed_response_fails(driver: SourceDriver, name: str, body: dict[str, Any], error: str) -> None:
@@ -275,6 +277,71 @@ def test_account_tables_page_across_the_account(
     assert result.params("accountIdentifier") == ["example-account", "example-account"]
     assert result.params("orgIdentifier") == [None, None]
     assert result.params("projectIdentifier") == [None, None]
+
+
+def license_usage_responder(instances_data: Any) -> Any:
+    def respond(request: RecordedRequest) -> ScriptedResponse:
+        if request.param("CDLicenseType") == "SERVICE_INSTANCES":
+            return ScriptedResponse(json={"status": "SUCCESS", "data": instances_data})
+        return ScriptedResponse(
+            json={
+                "status": "SUCCESS",
+                "data": {
+                    "accountIdentifier": "example-account",
+                    "timestamp": int(request.param("timestamp") or 0),
+                    "className": "CDLicenseUsageDTO",
+                    "activeServices": {"count": 3, "displayName": "Last 30 Days"},
+                },
+            }
+        )
+
+    return respond
+
+
+def test_license_usage_requests_each_license_type(driver: SourceDriver) -> None:
+    result = driver.run("license_usage", license_usage_responder({"module": "CD", "activeServiceInstances": 12}))
+    assert result.raised is None
+    assert [(row["module"], row["cdLicenseType"]) for row in result.rows] == [
+        ("CD", "SERVICES"),
+        ("CD", "SERVICE_INSTANCES"),
+    ]
+    assert result.rows[0]["activeServices"]["count"] == 3
+    assert result.rows[1]["activeServiceInstances"] == 12
+    assert result.paths == ["/ng/api/usage/CD", "/ng/api/usage/CD"]
+    assert result.params("CDLicenseType") == ["SERVICES", "SERVICE_INSTANCES"]
+    assert result.params("accountIdentifier") == ["example-account", "example-account"]
+    assert result.params("projectIdentifier") == [None, None]
+    [timestamp] = set(result.params("timestamp"))
+    assert int(timestamp or 0) > 0
+
+
+@pytest.mark.parametrize("instances_data", [None, []])
+def test_license_usage_fails_when_a_license_type_is_missing(driver: SourceDriver, instances_data: Any) -> None:
+    result = driver.run("license_usage", license_usage_responder(instances_data))
+    assert isinstance(result.raised, ValueError)
+    assert "0 license usage objects for SERVICE_INSTANCES" in str(result.raised)
+
+
+@pytest.mark.parametrize(
+    ("status", "data", "message"),
+    [
+        (200, {"module": "CD", "className": "CDLicenseUsageDTO"}, None),
+        (200, None, "no Continuous Delivery license usage"),
+        (403, {}, "in your account for the organizations, projects, and license usage tables"),
+    ],
+)
+def test_license_usage_probe_reads_one_license_type(
+    config: HarnessSourceConfig, status: int, data: Any, message: str | None
+) -> None:
+    with scripted_network([ScriptedResponse(status=status, json={"data": data})]) as network:
+        result, error = HarnessSource().validate_credentials(config, 1, "license_usage")
+    assert result is (message is None)
+    assert error is None if message is None else message in (error or "")
+    [request] = network.requests_log
+    assert request.path == "/ng/api/usage/CD"
+    assert request.param("CDLicenseType") == "SERVICES"
+    assert int(request.param("timestamp") or 0) > 0
+    assert request.param("page") is None
 
 
 def infrastructure_responder(request: RecordedRequest) -> ScriptedResponse:

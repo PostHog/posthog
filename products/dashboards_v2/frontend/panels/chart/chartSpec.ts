@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import type { AppliedFilter } from '../../filters/filtersContext'
 import type { TimeRange } from '../../filters/time/timeRangeSchema'
 import {
     type PanelFiltersConfig,
@@ -8,6 +9,7 @@ import {
     withOwnTime,
 } from '../../query/panelFilters'
 import { type PanelQuery, panelQuerySchema } from '../../query/querySchema'
+import type { QueryRequest } from '../../query/queryTypes'
 import { UNKNOWN_PANEL_SIZE, type PanelSpec } from '../core/panelSpec'
 import { areaSpec } from './viz/area/areaSpec'
 import { barSpec } from './viz/bar/barSpec'
@@ -73,6 +75,35 @@ export function chartTargets(config: ChartConfig): ChartTarget[] {
         return config.targets
     }
     return config.query ? [{ refId: 'A', query: config.query }] : []
+}
+
+const WRAPPER_KINDS = new Set(['InsightVizNode', 'DataVisualizationNode', 'DataTableNode', 'BIVisualizationNode'])
+
+function isSqlQuery(query: PanelQuery): boolean {
+    if (query.language !== 'query') {
+        return query.language === 'hogql'
+    }
+    const node = query.query as { kind: string; source?: { kind?: string } }
+    return (WRAPPER_KINDS.has(node.kind) ? node.source?.kind : node.kind) === 'HogQLQuery'
+}
+
+/** What a chart asks its runner to run, one request per target. */
+export function chartRequests(
+    config: ChartConfig,
+    viz: Pick<VizSpec, 'queryFormat'>,
+    time: TimeRange | undefined,
+    filters: AppliedFilter[]
+): QueryRequest[] {
+    // Filters are left out when empty, so a chart's cached result from before any filter existed still matches.
+    return chartTargets(config).map(({ query, legend, project = config.project }) => ({
+        query,
+        time,
+        ...(project ? { project } : {}),
+        ...(legend ? { legend } : {}),
+        // Other sources, such as span aggregations and retention, already return the frames their table draws.
+        ...(viz.queryFormat && isSqlQuery(query) ? { format: viz.queryFormat } : {}),
+        ...(filters.length > 0 ? { filters } : {}),
+    }))
 }
 
 /** Boards saved before panel filters kept a chart's own range in `timeOverride`, or earlier still in `time`. */

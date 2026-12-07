@@ -75,6 +75,8 @@ export type CdpConfig = ClickhouseConfig & {
     // Off loads every active workflow of a team, on loads only those whose trigger type the consumer runs.
     CDP_HOGFLOW_LOAD_ONLY_RUNNABLE: boolean
     CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN: boolean
+    // Never on for a deployment that runs workflow steps (the hogflow, email and email sandbox workers, cdp-api): they send these bodies.
+    CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_BODIES: boolean
     CDP_HOGFLOW_SUBSCRIPTION_MATCHER_REALTIME_ONLY_EVENTS_TOPIC: string
     CDP_SUBSCRIPTION_MATCHER_LOAD_ONLY_NEEDED: boolean
     // How long the matcher holds an event batch to look it up together with the batches after it.
@@ -101,6 +103,8 @@ export type CdpConfig = ClickhouseConfig & {
     CDP_CYCLOTRON_RELEASE_WRITE_RETRY_UNTIL_LIMIT_TEAMS: string
     // Off until Django emits `$workflow_step_resume`, or parked steps never wake.
     CDP_HOGFLOW_AWAITED_STEPS_ENABLED: boolean
+    // Where ab_test steps ask for a person's variant. Same service and setting as Django's.
+    FEATURE_FLAGS_SERVICE_URL: string
     WORKFLOWS_SANDBOX_SENDER_ENABLED: boolean
     SES_SANDBOX_CONFIGURATION_SET: string
     SES_SANDBOX_TENANT_NAME: string
@@ -435,6 +439,7 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS: 0,
         CDP_HOGFLOW_LOAD_ONLY_RUNNABLE: false,
         CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN: false,
+        CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_BODIES: false,
         CDP_HOGFLOW_SUBSCRIPTION_MATCHER_REALTIME_ONLY_EVENTS_TOPIC: '',
         CDP_SUBSCRIPTION_MATCHER_LOAD_ONLY_NEEDED: false,
         CDP_HOGFLOW_SUBSCRIPTION_MATCHER_EVENTS_COALESCE_MS: 0,
@@ -455,6 +460,7 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_CYCLOTRON_RELEASE_WRITE_RETRY: false,
         CDP_CYCLOTRON_RELEASE_WRITE_RETRY_UNTIL_LIMIT_TEAMS: '',
         CDP_HOGFLOW_AWAITED_STEPS_ENABLED: isProdEnv() ? false : true,
+        FEATURE_FLAGS_SERVICE_URL: 'http://localhost:3001',
         WORKFLOWS_SANDBOX_SENDER_ENABLED: false,
         SES_SANDBOX_CONFIGURATION_SET: '',
         SES_SANDBOX_TENANT_NAME: '',
