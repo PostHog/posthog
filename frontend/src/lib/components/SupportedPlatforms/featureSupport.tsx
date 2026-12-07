@@ -11,7 +11,7 @@ const REACT_NATIVE_EXCEPTION_AUTOCAPTURE: SdkSupport = {
             <Link to="https://posthog.com/docs/error-tracking/installation/react-native#set-up-exception-autocapture">
                 Exception autocapture is supported on React Native
             </Link>{' '}
-            and can be controlled remotely using this toggle when running SDK version 4.35.0 or higher.
+            and is enabled in your SDK config. This toggle can turn it off when running SDK version 4.35.0 or higher.
         </>
     ),
 }
@@ -111,8 +111,8 @@ export const FEATURE_SUPPORT: Record<Feature, PlatformSupportConfig> = {
                     <Link to="https://posthog.com/docs/error-tracking/installation/ios#set-up-exception-autocapture">
                         Exception autocapture is supported on iOS
                     </Link>{' '}
-                    and can be controlled remotely using this toggle when running SDK version 3.50.0 or higher. To
-                    capture crashes on the first app launch, also enable it in your SDK config.
+                    and is enabled in your SDK config. This toggle can turn it off when running SDK version 3.50.0 or
+                    higher.
                 </>
             ),
             hybridSdks: EXCEPTION_AUTOCAPTURE_HYBRID_SDKS,
@@ -124,7 +124,8 @@ export const FEATURE_SUPPORT: Record<Feature, PlatformSupportConfig> = {
                     <Link to="https://posthog.com/docs/error-tracking/installation/android#set-up-exception-autocapture">
                         Exception autocapture is supported on Android
                     </Link>{' '}
-                    and can be controlled remotely using this toggle when running SDK version 3.32.0 or higher.
+                    and is enabled in your SDK config. This toggle can turn it off when running SDK version 3.32.0 or
+                    higher.
                 </>
             ),
             hybridSdks: EXCEPTION_AUTOCAPTURE_HYBRID_SDKS,
