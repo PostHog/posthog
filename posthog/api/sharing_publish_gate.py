@@ -7,6 +7,7 @@ escalation channel - save a query over a restricted table, publish, read it thro
 public link.
 """
 
+from collections.abc import Sequence
 from typing import Any, Protocol
 
 from django.db.models import Q
@@ -176,7 +177,7 @@ FilterLayers = tuple[dict[str, Any] | None, dict[str, Any] | None]
 
 
 def table_reached_through_dashboard_filters(
-    user: User, team: Team, tiles: list[tuple[dict[str, Any], FilterLayers, FilterLayers]]
+    user: User, team: Team, tiles: Sequence[tuple[dict[str, Any], FilterLayers, FilterLayers]]
 ) -> str | None:
     """A table the user cannot read that a tile's query reaches only under its new filters, or
     None. Each tile is (insight query, filters before, filters after), and each filters value is

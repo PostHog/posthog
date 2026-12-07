@@ -2688,10 +2688,13 @@ class DashboardSerializer(DashboardMetadataSerializer):
                 f"Can't save these filters: you don't have access to `{table}`, and this dashboard is {exposure}."
             )
         request_filters = request_data.get("filters")
+        # Keyed by the integer id the stored tile has, because the save accepts an id sent as a string.
         overrides = {
-            tile["id"]: DashboardSerializer._validated_filters(tile["filters_overrides"])
+            int(tile["id"]): DashboardSerializer._validated_filters(tile["filters_overrides"])
             for tile in (tiles if isinstance(tiles, list) else [])
-            if isinstance(tile, dict) and tile.get("id") is not None and isinstance(tile.get("filters_overrides"), dict)
+            if isinstance(tile, dict)
+            and str(tile.get("id")).isdecimal()
+            and isinstance(tile.get("filters_overrides"), dict)
         }
         stored_tiles = DashboardTile.objects.filter(dashboard=dashboard, insight__deleted=False)
         if not isinstance(request_filters, dict):

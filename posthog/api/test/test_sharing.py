@@ -3248,6 +3248,7 @@ class TestSaveTimeAccessBlock(APIBaseTest):
     @parameterized.expand(
         [
             ("tile_overrides", False, status.HTTP_400_BAD_REQUEST),
+            ("tile_overrides_with_string_id", False, status.HTTP_400_BAD_REQUEST),
             ("dashboard_filters", False, status.HTTP_400_BAD_REQUEST),
             # The insight reads the table without the filter, so the filter adds nothing.
             ("tile_overrides", True, status.HTTP_200_OK),
@@ -3276,7 +3277,14 @@ class TestSaveTimeAccessBlock(APIBaseTest):
             f"/api/projects/{self.team.id}/dashboards/{dashboard.id}",
             {"filters": filters}
             if target == "dashboard_filters"
-            else {"tiles": [{"id": tile.id, "filters_overrides": filters}]},
+            else {
+                "tiles": [
+                    {
+                        "id": str(tile.id) if target == "tile_overrides_with_string_id" else tile.id,
+                        "filters_overrides": filters,
+                    }
+                ]
+            },
         )
 
         assert response.status_code == expected, response.content
