@@ -2295,10 +2295,17 @@ class TestTracingQueryStatusRetrieval(APIBaseTest):
             ("restricted_reader_of_a_run_without_recorded_restrictions", True, True, False, 403),
             ("reader_with_the_same_restriction", True, True, True, 200),
             ("unrestricted_reader", False, False, True, 200),
+            ("reader_with_the_same_restriction_labelled_in_another_project", True, True, True, 403, True),
         ]
     )
     def test_a_result_is_readable_only_by_members_without_extra_hidden_properties(
-        self, _name: str, reader_restricted: bool, submitter_restricted: bool, recorded: bool, expected: int
+        self,
+        _name: str,
+        reader_restricted: bool,
+        submitter_restricted: bool,
+        recorded: bool,
+        expected: int,
+        labelled_in_another_project: bool = False,
     ):
         self.organization.available_product_features = [
             *(self.organization.available_product_features or []),
@@ -2321,7 +2328,8 @@ class TestTracingQueryStatusRetrieval(APIBaseTest):
         if submitter_restricted:
             labels.append(
                 restricted_property_query_status_label(
-                    RestrictedProperty(name="secret_prop", property_type=PropertyDefinition.Type.EVENT.value)
+                    RestrictedProperty(name="secret_prop", property_type=PropertyDefinition.Type.EVENT.value),
+                    team_id=self.team.id + 1 if labelled_in_another_project else self.team.id,
                 )
             )
         if recorded:
