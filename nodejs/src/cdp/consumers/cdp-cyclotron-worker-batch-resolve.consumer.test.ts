@@ -412,6 +412,37 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
                 expect(deserializeResolverState(parkedState).abTest?.phase).toBe('parked')
                 expect(scheduledAt.getTime()).toBeGreaterThan(Date.now() + 3600 * 1000)
             })
+
+            it('fails the run when the pilot report keeps failing, as nothing would release the held members', async () => {
+                const reschedule = jest.fn().mockResolvedValue(undefined)
+                Object.assign(consumer, {
+                    internalFetchService: { fetch: jest.fn().mockResolvedValue({ fetchResponse: { status: 500 } }) },
+                })
+                Object.assign((consumer as any).hogFunctionMonitoringService, {
+                    flush: jest.fn().mockResolvedValue(undefined),
+                })
+
+                await (consumer as any).processResolverJob({
+                    id: 'job-ab',
+                    teamId: team.id,
+                    functionId: hogFlow.id,
+                    parentRunId: BATCH_JOB_ID,
+                    cancelRequestedAt: null,
+                    state: serializeResolverState({
+                        ...state,
+                        attempts: MAX_RESOLVER_ATTEMPTS - 1,
+                        abTest: { mode: 'pilot', flagKey: 'broadcast-ab', phase: 'parking' },
+                    }),
+                    heartbeat: jest.fn().mockResolvedValue(undefined),
+                    bulkCreateAndCheckIn,
+                    reschedule,
+                })
+
+                expect(deserializeResolverState(reschedule.mock.calls[0][0].state)).toMatchObject({
+                    pendingTerminal: 'failed',
+                    terminalReason: 'fetch_failure',
+                })
+            })
         })
 
         it('counts each enrolled person as a triggered run against the batch job', async () => {

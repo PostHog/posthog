@@ -297,11 +297,26 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
             try {
                 await this.putBatchJobStatus(state.teamId, state.batchJobId, 'pilot_enqueued')
             } catch (err) {
+                const nextAttempts = state.attempts + 1
+                if (nextAttempts >= MAX_RESOLVER_ATTEMPTS) {
+                    // Django never learns the pilot went out, so nothing would release the held members.
+                    await this.transitionToFailedTerminal(
+                        job,
+                        state,
+                        'fetch_failure',
+                        `The A/B test pilot could not be reported after ${MAX_RESOLVER_ATTEMPTS} attempts`
+                    )
+                    return
+                }
                 logger.warn('⚠️', `${this.name} - A/B test pilot report failed, will retry`, {
                     batchJobId: state.batchJobId,
+                    attempts: nextAttempts,
                     error: serializeError(err),
                 })
-                await job.reschedule({ scheduledAt: new Date(Date.now() + AB_TEST_REPORT_RETRY_MS) })
+                await job.reschedule({
+                    scheduledAt: new Date(Date.now() + AB_TEST_REPORT_RETRY_MS),
+                    state: serializeResolverState({ ...state, attempts: nextAttempts }),
+                })
                 return
             }
         }
