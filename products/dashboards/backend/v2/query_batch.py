@@ -523,11 +523,15 @@ def _typed_pick(value: str | list[str], variable_type: Optional[str]) -> Any:
 
 def _picked_ids(item: QueryBatchInput, query: ResolvedQuery) -> set[str]:
     sent = item.variables or {}
+    named = named_variables(sent)
     return {
         variable_id
         for variable_id, override in (query.variables or {}).items()
-        # An override the request sent keyed by SQL variable ID keeps its value. Every other one is a named pick.
+        # Only a named pick changes type. An override sent keyed by SQL variable ID, or saved in an insight target,
+        # keeps its value.
         if override is not sent.get(variable_id)
+        and isinstance(override, dict)
+        and override.get("code_name") in named
         # The lookup raises on an ID that is not a UUID, and a query node can declare any key.
         and UUIDT.is_valid_uuid(variable_id)
     }

@@ -57,6 +57,7 @@ from products.dashboards.backend.v2.frames import MAX_PROMETHEUS_SERIES, frames_
 from products.dashboards.backend.v2.query_batch import (
     InvalidTarget,
     QueryBatch,
+    _picked_ids,
     _typed_pick,
     resolve_query,
     to_posthog_date,
@@ -1505,6 +1506,17 @@ class TestQueryBatchTelemetryTargets(_QueryBatchMixin, NonAtomicAPIBaseTest):
 
 
 class TestResolveQuery(SimpleTestCase):
+    def test_only_a_named_pick_is_typed_never_a_variable_an_insight_target_saved(self) -> None:
+        variable_id = str(uuid4())
+        saved = {variable_id: {"variableId": variable_id, "code_name": "count", "value": "10"}}
+        node = {"kind": "HogQLQuery", "query": "select {variables.count}", "variables": saved}
+        target = QueryBatchTarget(
+            ref_id="a", language=QueryBatchLanguage.INSIGHT, query=json.dumps({"query": node, "variables": saved})
+        )
+        item = QueryBatchInput(target=target)
+
+        self.assertEqual(_picked_ids(item, resolve_query(item)), set())
+
     @parameterized.expand(
         [
             ("whole_number", "Number", "10", 10),
