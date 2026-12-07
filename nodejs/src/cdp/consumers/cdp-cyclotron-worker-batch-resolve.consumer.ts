@@ -24,6 +24,7 @@ import {
 import { hasSensitiveMessageStep } from '../services/hogflows/hogflow-sensitivity'
 import { RealtimeCohortAudienceService } from '../services/hogflows/realtime-cohort-audience.service'
 import { invocationToV2JobInit } from '../services/job-queue/job-queue-postgres-v2'
+import { createInvocationSanitizer } from '../services/job-queue/shared'
 import { CyclotronJobInvocationHogFlow } from '../types'
 import {
     convertAccountBatchHogFlowRequestToHogFunctionInvocationGlobals,
@@ -107,9 +108,11 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
     ) {
         super(config, deps)
         this.realtimeCohortAudience = new RealtimeCohortAudienceService(deps.postgres)
+        this.seal = createInvocationSanitizer(config).seal
     }
 
     private realtimeCohortAudience: RealtimeCohortAudienceService
+    private seal: (invocation: CyclotronJobInvocationHogFlow) => CyclotronJobInvocationHogFlow
 
     public override async start(): Promise<void> {
         await super.start()
@@ -591,7 +594,9 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
             this.invocationResultsService.invocationResultsRowsService.queueLifecycleRow(invocation, 'running')
         }
 
-        const children: CyclotronV2JobInit[] = notMasked.map((invocation) => invocationToV2JobInit(invocation))
+        const children: CyclotronV2JobInit[] = notMasked.map((invocation) =>
+            invocationToV2JobInit(this.seal(invocation))
+        )
 
         const newState: BatchResolverState = {
             ...state,

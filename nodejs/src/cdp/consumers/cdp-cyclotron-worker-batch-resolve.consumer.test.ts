@@ -15,6 +15,7 @@ import {
     serializeResolverState,
 } from '../services/hogflows/batch-resolver.types'
 import { AudienceFetchTimeoutError } from '../services/hogflows/hogflow-batch-person-query.service'
+import { createInvocationSanitizer } from '../services/job-queue/shared'
 import {
     HogInvocationResultRow,
     HogInvocationResultsService,
@@ -177,6 +178,11 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
             consumer = Object.create(CdpCyclotronWorkerBatchResolve.prototype)
             Object.assign(consumer, {
                 config: { SITE_URL: 'https://us.posthog.com' },
+                seal: createInvocationSanitizer({
+                    CDP_CYCLOTRON_STRIP_PERSON_FROM_STATE_TEAMS: '',
+                    CDP_SEALED_STATE_KEYS: '00feed0000feed0000feed0000feed00',
+                    ENCRYPTION_SALT_KEYS: '00beef0000beef0000beef0000beef00',
+                }).seal,
                 deps: { teamManager: { getTeam: jest.fn().mockResolvedValue(team) } },
                 hogFlowManager: { getHogFlowCheckingPrimaryOnMiss: jest.fn().mockResolvedValue(hogFlow) },
                 hogFlowBatchPersonQueryService: {
@@ -370,13 +376,15 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
             const { newJobs } = bulkCreateAndCheckIn.mock.calls[0][0]
             expect(newJobs).toHaveLength(2)
             for (const job of newJobs) {
-                const jobState = parseJSON(job.state.toString()).state
+                const stored = parseJSON(job.state.toString())
+                const jobState = stored.state
                 expect(jobState).toMatchObject({
                     firstScheduledAt: expect.any(String),
                     actionStepCount: 0,
                     customerTaskIdempotencyVersion: 1,
                 })
                 expect(jobState.sensitive).toBe(stamp)
+                expect(stored.sealed !== undefined).toBe(sensitive)
             }
         })
 
