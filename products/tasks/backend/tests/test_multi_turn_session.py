@@ -1791,6 +1791,13 @@ class TestMultiTurnSessionRetry:
             ("budget_first_visible_in_terminal_drain", _BUDGET_STOP_LINE, "task_spend_limit", True, True),
             ("refusal_without_partial_text", _REJECTED_REFUSAL_LINE, "upstream_request_rejected", False, False),
             ("refusal_with_partial_text", _REJECTED_REFUSAL_LINE, "upstream_request_rejected", True, False),
+            (
+                "refusal_first_visible_in_terminal_drain",
+                _REJECTED_REFUSAL_LINE,
+                "upstream_request_rejected",
+                True,
+                True,
+            ),
         ]
     )
     @pytest.mark.asyncio
