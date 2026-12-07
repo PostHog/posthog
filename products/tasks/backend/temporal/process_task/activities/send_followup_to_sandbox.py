@@ -83,6 +83,9 @@ class SandboxRebindFailure(StrEnum):
 
 
 REFRESH_RETRY_DELAY_SECONDS = 0.5
+REFRESH_RETRY_MAX_DELAY_SECONDS = 8.0
+# Each activity attempt starts retries for this long, so the attempts together ride out a few minutes' outage.
+REFRESH_RETRY_WINDOW_SECONDS = 90
 
 SANDBOX_STOPPED_MESSAGE = (
     "This run's sandbox has stopped, so your message wasn't delivered. Start a new run to continue."
@@ -598,8 +601,8 @@ def _refresh_sandbox_mcp(
     the mint or refresh fails and the binding is not known to be this actor's,
     including an *unknown* binding: the marker self-expires at half the token
     lifetime, so an absent marker can mean the previous actor's session is still
-    live, not that the sandbox is fresh. Retries the refresh once before giving
-    up.
+    live, not that the sandbox is fresh. Retries a transient refresh failure with
+    backoff for up to ``REFRESH_RETRY_WINDOW_SECONDS`` before giving up.
     """
     run_id = str(task_run.id)
     if actor_user is None:
@@ -703,40 +706,39 @@ def _refresh_sandbox_mcp(
 
     mcp_servers = [config.to_dict() for config in mcp_configs]
 
-    result = send_refresh_session(
-        task_run,
-        mcp_servers,
-        auth_token=auth_token,
-        timeout=REFRESH_TIMEOUT_SECONDS,
-    )
-    if result.success:
-        mark_sandbox_mcp_session(scope, actor_user.id)
-        logger.info("refresh_mcp_delivered", run_id=run_id, attempts=1)
-        return None
-
-    logger.info(
-        "refresh_mcp_retrying",
-        run_id=run_id,
-        error=result.error,
-        status_code=result.status_code,
-    )
-    time.sleep(REFRESH_RETRY_DELAY_SECONDS)
-    retry: CommandResult = send_refresh_session(
-        task_run,
-        mcp_servers,
-        auth_token=auth_token,
-        timeout=REFRESH_TIMEOUT_SECONDS,
-    )
-    if retry.success:
-        mark_sandbox_mcp_session(scope, actor_user.id)
-        logger.info("refresh_mcp_delivered", run_id=run_id, attempts=2)
-        return None
+    deadline = time.monotonic() + REFRESH_RETRY_WINDOW_SECONDS
+    delay = REFRESH_RETRY_DELAY_SECONDS
+    attempts = 0
+    while True:
+        attempts += 1
+        result: CommandResult = send_refresh_session(
+            task_run,
+            mcp_servers,
+            auth_token=auth_token,
+            timeout=REFRESH_TIMEOUT_SECONDS,
+        )
+        if result.success:
+            mark_sandbox_mcp_session(scope, actor_user.id)
+            logger.info("refresh_mcp_delivered", run_id=run_id, attempts=attempts)
+            return None
+        if not result.retryable or time.monotonic() + delay > deadline:
+            break
+        logger.info(
+            "refresh_mcp_retrying",
+            run_id=run_id,
+            error=result.error,
+            status_code=result.status_code,
+            attempts=attempts,
+        )
+        time.sleep(delay)
+        delay = min(delay * 2, REFRESH_RETRY_MAX_DELAY_SECONDS)
 
     logger.warning(
         "refresh_mcp_failed",
         run_id=run_id,
-        error=retry.error,
-        status_code=retry.status_code,
+        error=result.error,
+        status_code=result.status_code,
+        attempts=attempts,
         user_id=actor_user.id,
         previous_user_id=bound_user_id,
         server_count=len(mcp_servers),
