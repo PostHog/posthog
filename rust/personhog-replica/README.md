@@ -8,9 +8,8 @@
 
 ### Person deletes
 
-`DeletePersons` tombstones person and distinct-id rows, and rejects `DELETE_PERSONS_MODE_HARD` with `INVALID_ARGUMENT`.
-A hard delete would leave the live ClickHouse rows above a re-created person's version 0.
-A tombstone keeps the rows with `is_deleted = true`, the version bumped by one, and person properties scrubbed, and the response reports the versions written so the caller can publish ClickHouse tombstones at exactly those versions.
+The replica never tombstones a live person: the identity server's delete saga does, after it fences the person on its leader.
+A tombstone keeps the rows with `is_deleted = true`, the version bumped by one, and person properties scrubbed.
 The row's version counter survives, so a later create on the same key revives it above its own ClickHouse tombstone instead of restarting at version 0.
 The tombstone cleanup drain (`DeleteTombstonedPersons`) removes the rows later, once their ClickHouse history is gone.
 `DeletePersonsBatchForTeam` always hard-deletes, tombstoned rows included: it serves team teardown, where no sweep would ever clean the tombstones up.
@@ -37,6 +36,7 @@ With `FOLLOWER_ENABLED=true` the replica follows the changelog: it registers for
 The router sends it `GetPerson`, `GetPersonByUuid` and `GetFlagContext` when the call carries the `x-team-id` and `x-person-id` routing headers; without them the call is answered from Postgres as before.
 A read the follower cannot answer is answered from Postgres too: a person the cache does not hold, a partition it has not confirmed current within `FOLLOWER_STALENESS_THRESHOLD_MS`, or a replica that is not following yet.
 Current means it holds every record Kafka shows as committed, so a write is visible once its transaction's commit marker reaches the partition.
+`FOLLOWER_FETCH_MIN_BYTES` makes a broker hold each changelog fetch until it has that many bytes or 100 ms have passed, so a busy changelog costs fewer requests and a record is read up to 100 ms later.
 `personhog_follower_reads_total` counts each routed read by how it was answered.
 The code is in `personhog-leader/src/follow/` and `src/follower_mode.rs`.
 

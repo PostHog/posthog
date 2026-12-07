@@ -104,7 +104,9 @@ export const normalizeProviderKey = (provider: string): string =>
 export const resolveProviderAliases = (provider: string): string => {
     const normalizedProvider = normalizeProviderKey(provider)
 
-    return PROVIDER_ALIASES[normalizedProvider] ?? normalizedProvider
+    return Object.hasOwn(PROVIDER_ALIASES, normalizedProvider)
+        ? PROVIDER_ALIASES[normalizedProvider]
+        : normalizedProvider
 }
 
 /**
@@ -121,7 +123,7 @@ export const resolveProviderAliases = (provider: string): string => {
 // Tier-key suffixes per served service tier, in probe order. Naming is per-provider:
 // google-ai-studio-priority and xai-priority are literal, while openai-fast and
 // anthropic-fast are those providers' names for their priority tier.
-const SERVICE_TIER_KEY_SUFFIXES: Record<string, string[]> = {
+export const SERVICE_TIER_KEY_SUFFIXES: Record<string, string[]> = {
     flex: ['-flex'],
     priority: ['-priority', '-fast'],
 }

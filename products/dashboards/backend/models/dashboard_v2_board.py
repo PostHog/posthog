@@ -3,6 +3,7 @@ from django.db import models
 from django.db.models import Q
 from django.utils import timezone
 
+from posthog.models.activity_logging.model_activity import ModelActivityMixin
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin
 from posthog.models.utils import UUIDModel
 from posthog.utils import generate_short_id
@@ -10,7 +11,7 @@ from posthog.utils import generate_short_id
 from products.dashboards.backend.facade.enums import BoardManagedBy
 
 
-class DashboardV2Board(TeamScopedRootMixin, UUIDModel):
+class DashboardV2Board(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
     """A `dashboard-v2` board: one row holds the whole document in `spec`, as a notebook holds its content.
 
     The document never names a project; the row's team does. `title`, `tags` and `folder` repeat values from the

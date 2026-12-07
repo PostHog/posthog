@@ -48,6 +48,7 @@ from products.access_control.backend.property_access_control import PropertyAcce
 from products.dashboards.backend.facade.api import query_batch_stream
 from products.dashboards.backend.facade.contracts import QueryBatchInput, QueryBatchTarget
 from products.dashboards.backend.facade.enums import QueryBatchEngine, QueryBatchLanguage
+from products.dashboards.backend.presentation.views.dashboard_v2 import QueryBatchPropertySerializer
 from products.dashboards.backend.v2 import (
     observability,
     query_batch as query_batch_module,
@@ -1425,6 +1426,33 @@ class TestQueryBatchTelemetryTargets(_QueryBatchMixin, NonAtomicAPIBaseTest):
 
         self.assertEqual(lines, [{"i": 0, "refId": "promql", "error": "Unsupported time expression: 'now-99999999y'."}])
 
+    @parameterized.expand([("success", 200, False), ("rejected", 400, True)])
+    def test_a_logql_item_reports_query_executed(self, _name: str, status_code: int, has_error: bool) -> None:
+        payload = _matrix(0) if status_code == 200 else {"status": "error", "error": "parse error"}
+        with (
+            _snuffle_requests(status_code, payload),
+            patch("products.dashboards.backend.v2.query_batch.report_user_or_team_action") as report,
+        ):
+            self._lines([_telemetry("logql", 'sum(rate({service_name="api"}[1m]))')])
+
+        (properties,) = [call.args[1] for call in report.call_args_list if call.args[0] == "query executed"]
+        self.assertEqual(properties["query_type"], "LogQLQuery")
+        self.assertEqual(properties["has_error"], has_error)
+        self.assertTrue(properties["query_id"].startswith("dashboard-v2-batch-"))
+
+    def test_a_logql_item_still_answers_when_reporting_fails(self) -> None:
+        with (
+            _snuffle_requests(200, _matrix(0)),
+            patch(
+                "products.dashboards.backend.v2.query_batch.report_user_or_team_action",
+                side_effect=RuntimeError("capture down"),
+            ),
+        ):
+            lines = self._lines([_telemetry("logql", 'sum(rate({service_name="api"}[1m]))')])
+
+        self.assertEqual(len(lines), 1)
+        self.assertNotIn("error", lines[0])
+
     @parameterized.expand([("no_access", "none", False), ("viewer", "viewer", True)])
     def test_a_member_runs_logql_only_with_logs_access(self, _name: str, access_level: str, runs: bool) -> None:
         self.organization.available_product_features = [
@@ -1505,6 +1533,34 @@ class TestResolveQuery(SimpleTestCase):
         self.assertEqual(resolved_hogql.query["filters"]["properties"], [browser])
         assert resolved_node.filters is not None
         self.assertEqual(resolved_node.filters["properties"], [own, browser])
+
+    @parameterized.expand(
+        [
+            ("in", {"key": "12", "type": "cohort", "operator": "in"}, {"value": 12, "operator": "in"}, None),
+            (
+                "not_in",
+                {"key": "12", "type": "cohort", "operator": "not_in"},
+                {"value": 12, "operator": "not_in"},
+                None,
+            ),
+            ("key_is_not_an_id", {"key": "paying", "type": "cohort", "operator": "in"}, None, "key"),
+            ("key_is_a_digit_int_rejects", {"key": "²", "type": "cohort", "operator": "in"}, None, "key"),
+            ("key_overflows_an_id", {"key": "9" * 19, "type": "cohort", "operator": "in"}, None, "key"),
+            ("operator_compares_values", {"key": "12", "type": "cohort", "operator": "exact"}, None, "operator"),
+        ]
+    )
+    def test_a_cohort_property_becomes_the_filter_queries_read(
+        self, _name: str, sent: dict[str, str], applied: dict[str, Any] | None, error_field: str | None
+    ) -> None:
+        serializer = QueryBatchPropertySerializer(data=sent)
+
+        if error_field:
+            self.assertFalse(serializer.is_valid())
+            self.assertIn(error_field, serializer.errors)
+        else:
+            assert applied is not None
+            self.assertTrue(serializer.is_valid(), serializer.errors)
+            self.assertEqual(dict(serializer.validated_data), {"type": "cohort", "key": "id", **applied})
 
     def test_dashboard_variables_reach_promql_and_the_sql_variables_a_query_declares(self) -> None:
         picked = {"service": {"values": ["api"]}, "region": {"values": ["eu", "us"], "all": True}}

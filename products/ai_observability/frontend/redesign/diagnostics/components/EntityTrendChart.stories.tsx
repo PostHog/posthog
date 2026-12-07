@@ -13,6 +13,7 @@ const meta: Meta<typeof EntityTrendChart> = {
         series: [12, 15, 9, 20, 22, 25, 31],
         previousSeries: [8, 10, 7, 9, 12, 11, 14],
         bucketStarts: DAYS,
+        lastBucketPartial: false,
         timezone: 'UTC',
     },
     decorators: [withWidth(360)],
@@ -22,5 +23,7 @@ export default meta
 type Story = StoryObj<typeof EntityTrendChart>
 
 export const AgainstPreviousPeriod: Story = {}
+
+export const PartialLastDay: Story = { args: { lastBucketPartial: true } }
 
 export const NoPreviousPeriod: Story = { args: { previousSeries: [] } }

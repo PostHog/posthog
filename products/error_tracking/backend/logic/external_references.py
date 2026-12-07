@@ -13,12 +13,15 @@ from posthog.dataclasses import frozen
 from posthog.egress.limiter.policies import Priority
 from posthog.integrations import IntegrationKind, IntegrationManager, IntegrationNotFound, IntegrationRecord
 from posthog.models.integration import (
+    EXTERNAL_ISSUE_IDENTIFIER_FIELDS,
     GitHubIntegration,
     GitHubIntegrationError,
     GitLabIntegration,
     GitLabIntegrationError,
+    InvalidExternalIssueIdentifiers,
     JiraIntegration,
     LinearIntegration,
+    clean_external_issue_identifiers,
     external_issue_url,
     is_supported_external_issue_provider,
 )
@@ -108,17 +111,6 @@ EXTERNAL_REFERENCE_NON_BLANK_CONFIG_FIELDS = {
     IntegrationKind.JIRA.value: ("project_key", "title"),
 }
 
-# Keys build_external_issue_url reads per provider, with the identifier type each expects —
-# the minimal external_context we need to persist when linking an issue that already exists
-# rather than creating a new one. References cannot be deleted, so a malformed identifier
-# would persist a permanently broken link.
-LINK_EXISTING_REQUIRED_CONTEXT_FIELDS: dict[str, dict[str, type]] = {
-    IntegrationKind.GITHUB.value: {"repository": str, "number": int},
-    IntegrationKind.GITLAB.value: {"issue_id": int},
-    IntegrationKind.LINEAR.value: {"id": str},
-    IntegrationKind.JIRA.value: {"key": str},
-}
-
 
 def _validate_github_assignee(integration: IntegrationRecord, repository: str, login: str) -> None:
     # GitHub creates the issue and silently drops a login it cannot assign, so check before creating.
@@ -199,38 +191,10 @@ def _clean_existing_external_context(integration: IntegrationRecord, external_co
     Keeps the provider identifier fields and an optional title, so we never persist arbitrary
     client-supplied data on the reference.
     """
-    if not isinstance(external_context, dict):
-        raise ErrorTrackingExternalReferenceValidationError("External context must be an object.")
-
-    required_fields = LINK_EXISTING_REQUIRED_CONTEXT_FIELDS.get(integration.kind)
-    if required_fields is None:
-        raise ErrorTrackingExternalReferenceValidationError("Provider not supported")
-
-    error = ErrorTrackingExternalReferenceValidationError(
-        f"Missing required external context fields for {integration.kind}: {', '.join(required_fields)}."
-    )
-
-    cleaned: dict[str, Any] = {}
-    for field, expected_type in required_fields.items():
-        value = external_context.get(field)
-        # build_external_issue_url interpolates these into URLs, so enforce the identifier
-        # type each provider expects (digit strings are accepted for numeric identifiers),
-        # and restrict strings to URL-path-safe characters so a crafted value (e.g. a
-        # "repository" of "../../settings") cannot redirect the stored link.
-        if isinstance(value, str):
-            value = value.strip()
-        if expected_type is int:
-            # Explicit ASCII-digit check: str.isdigit() accepts values int() rejects (e.g. "²"),
-            # and the length bound avoids Python's large-int conversion limit.
-            if isinstance(value, str) and re.fullmatch(r"[0-9]{1,10}", value):
-                value = int(value)
-            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-                raise error
-        elif not isinstance(value, str) or not re.fullmatch(r"(?!\.+$)[A-Za-z0-9._-]+", value):
-            # The lookahead rejects all-dot values ("." / ".."), which are URL path
-            # segments with traversal semantics.
-            raise error
-        cleaned[field] = value
+    try:
+        cleaned = clean_external_issue_identifiers(integration.kind, external_context)
+    except InvalidExternalIssueIdentifiers as e:
+        raise ErrorTrackingExternalReferenceValidationError(str(e))
 
     title = external_context.get("title")
     if title is not None:
@@ -323,7 +287,7 @@ def create_external_reference(
             raise ErrorTrackingExternalReferenceValidationError("Provider not supported")
         stored_context = _clean_existing_external_context(integration, external_context)
         identifier_context = {
-            field: stored_context[field] for field in LINK_EXISTING_REQUIRED_CONTEXT_FIELDS[integration.kind]
+            field: stored_context[field] for field in EXTERNAL_ISSUE_IDENTIFIER_FIELDS[integration.kind]
         }
         # Linking is idempotent: retries and double-clicks must not duplicate the
         # reference (references cannot be deleted) or re-attach in the provider.

@@ -81,6 +81,35 @@ CLOUDINARY_ENDPOINTS: dict[str, CloudinaryEndpointConfig] = {
         params={"max_results": MAX_RESULTS},
         partition_key="created_at",
     ),
+    "tags": CloudinaryEndpointConfig(
+        name="tags",
+        path="/tags/{resource_type}",
+        data_key="tags",
+        primary_keys=["resource_type", "tag"],
+        params={"max_results": MAX_RESULTS},
+    ),
+    "metadata_fields": CloudinaryEndpointConfig(
+        name="metadata_fields",
+        path="/metadata_fields",
+        data_key="metadata_fields",
+        primary_keys=["external_id"],
+    ),
+    "metadata_rules": CloudinaryEndpointConfig(
+        name="metadata_rules",
+        path="/metadata_rules",
+        data_key="metadata_rules",
+        primary_keys=["external_id"],
+    ),
+    # People Search is an Assets Enterprise add-on. Without `name_status`, Cloudinary does not document
+    # whether unnamed people are included.
+    "people": CloudinaryEndpointConfig(
+        name="people",
+        path="/people",
+        data_key="people",
+        primary_keys=["id"],
+        params={"name_status": "all"},
+        partition_key="created_at",
+    ),
     "usage": CloudinaryEndpointConfig(
         name="usage",
         path="/usage/{date}",
@@ -93,6 +122,9 @@ CLOUDINARY_ENDPOINTS: dict[str, CloudinaryEndpointConfig] = {
 ENDPOINTS = tuple(CLOUDINARY_ENDPOINTS.keys())
 
 LAST_ACCESS_REPORTS_PATH = "/resources_last_access_reports"
+
+# The tags list is per resource type, so the tags table reads each one.
+TAG_RESOURCE_TYPES = ("image", "video", "raw")
 
 # The usage endpoint only answers for dates in the last 3 months, and the shortest 3-month span is 89 days.
 USAGE_HISTORY_DAYS = 89

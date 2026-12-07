@@ -308,6 +308,15 @@ echo -e "\n${C_CYAN}PostHog dev${C_RESET} ${C_DIM}── ${_branch}${C_RESET}\n"
 
 _activation_start=$(date +%s)
 
+# ── Disk space check ───────────────────────────────────────────────
+# A full disk breaks installs, builds and Docker in confusing ways, so say so before the installs below run.
+_disk_used_pct=$(df -P "$HOME" 2>/dev/null | awk 'NR == 2 { sub("%", "", $5); print $5 }' || true)
+if [[ "$_disk_used_pct" =~ ^[0-9]+$ ]] && (( _disk_used_pct >= 90 )); then
+  _disk_free=$(df -Ph "$HOME" 2>/dev/null | awk 'NR == 2 { print $4 }' || true)
+  warn_step "Disk ${_disk_used_pct}% full (${_disk_free} free)"
+  echo -e "    ${C_DIM}See what can go: ${C_BOLD}hogli doctor:disk --dry-run${C_RESET}${C_DIM} and ${C_BOLD}hogli worktrees:clean --before 7d --mode deps,build --dry-run${C_RESET}"
+fi
+
 # ── Steps 1, 1b, 2 (kicked off in parallel; uv and pnpm have an AMI cache-skip) ───
 # uv sync, pnpm install, and `make phrocs build` are independent -- none
 # of them reads or writes the other's outputs. Kick the other two

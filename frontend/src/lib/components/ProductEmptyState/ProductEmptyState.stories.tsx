@@ -22,7 +22,6 @@ import { cohortsEmptyState } from 'products/cohorts/frontend/emptyState/cohortsE
 import { supportEmptyState } from 'products/conversations/frontend/emptyState/supportEmptyState'
 import { customerAnalyticsEmptyState } from 'products/customer_analytics/frontend/emptyState/customerAnalyticsEmptyState'
 import { dashboardsEmptyState } from 'products/dashboards/frontend/emptyState/dashboardsEmptyState'
-import { dataCatalogEmptyState } from 'products/data_catalog/frontend/emptyState/dataCatalogEmptyState'
 import { dataWarehouseEmptyState } from 'products/data_warehouse/frontend/emptyState/dataWarehouseEmptyState'
 import { earlyAccessFeaturesEmptyState } from 'products/early_access_features/frontend/emptyState/earlyAccessFeaturesEmptyState'
 import { endpointsEmptyState } from 'products/endpoints/frontend/emptyState/endpointsEmptyState'
@@ -37,8 +36,8 @@ import { metricsEmptyState } from 'products/metrics/frontend/emptyState/metricsE
 import { notebooksEmptyState } from 'products/notebooks/frontend/emptyState/notebooksEmptyState'
 import { productAnalyticsEmptyState } from 'products/product_analytics/frontend/emptyState/productAnalyticsEmptyState'
 import { pulseEmptyState } from 'products/pulse/frontend/emptyState/pulseEmptyState'
-import { sessionReplayEmptyState } from 'products/replay/frontend/emptyState/sessionReplayEmptyState'
 import { replayVisionEmptyState } from 'products/replay_vision/frontend/emptyState/replayVisionEmptyState'
+import { sessionReplayEmptyState } from 'products/session_replay/frontend/emptyState/sessionReplayEmptyState'
 import { llmSkillsEmptyState } from 'products/skills/frontend/emptyState/llmSkillsEmptyState'
 import { subscriptionsEmptyState } from 'products/subscriptions/frontend/emptyState/subscriptionsEmptyState'
 import { surveysEmptyState } from 'products/surveys/frontend/emptyState/surveysEmptyState'
@@ -452,13 +451,6 @@ export const SubscriptionsNeedsSetup: ProductEmptyStateStory = productEmptyState
     subscriptionsEmptyState,
     'needs-setup',
     { mocks: { get: { '/api/projects/:team_id/subscriptions/': [200, emptyEntityList] } } }
-)
-
-// Data catalog detection counts metrics on mount - answer "none yet".
-export const DataCatalogNeedsSetup: ProductEmptyStateStory = productEmptyStateStory(
-    dataCatalogEmptyState,
-    'needs-setup',
-    { mocks: { get: { '/api/projects/:team_id/data_catalog/metrics/': [200, emptyEntityList] } } }
 )
 
 // Notebooks detection counts notebooks on mount - answer "none yet".

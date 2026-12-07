@@ -111,6 +111,8 @@ class OnboardingStep:
     key: OnboardingStepKey
     title: str
     done_text: str
+    # One sentence the reminder adds after the step title, to say why the step is worth finishing.
+    reminder_hint: str | None = None
     skippable: bool = True
     # The buttons that ``apply_action`` handles. Skip and Continue are the same for each step.
     action_ids: frozenset[str] = frozenset()
@@ -127,6 +129,11 @@ class OnboardingStep:
 
     def render(self, ctx: OnboardingContext) -> list[dict]:
         raise NotImplementedError
+
+    def reminder_blocks(self, ctx: OnboardingContext) -> list[dict]:
+        """Blocks the reminder shows under its text. A step that returns blocks lets the person act from the
+        reminder, so the reminder does not tell them to scroll up to the step."""
+        return []
 
     def handles(self, action_id: str) -> bool:
         return action_id in self.action_ids

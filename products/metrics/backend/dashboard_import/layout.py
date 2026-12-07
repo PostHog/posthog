@@ -39,14 +39,20 @@ class GridPacker:
     def __init__(self) -> None:
         self._bottoms = [0] * GRID_COLUMNS
 
-    def place(self, *, x: int, w: int, h: int) -> GridLayout:
+    def place(self, *, x: int, w: int, h: int, floor: int = 0) -> GridLayout:
         width = min(max(w, 1), GRID_COLUMNS)
         left = min(max(x, 0), GRID_COLUMNS - width)
-        top = max(self._bottoms[left : left + width])
+        top = max(*self._bottoms[left : left + width], floor)
         height = max(h, 1)
         for column in range(left, left + width):
             self._bottoms[column] = top + height
         return GridLayout(x=left, y=top, w=width, h=height)
+
+    def top(self, *, x: int, w: int) -> int:
+        return max(self._bottoms[x : x + w])
+
+    def is_free(self, column: int, *, top: int) -> bool:
+        return self._bottoms[column] <= top
 
     def place_full_width(self, *, h: int) -> GridLayout:
         top = max(self._bottoms)
@@ -67,6 +73,68 @@ class RequestedBox:
     layout: GridLayout
     min_w: int = 1
     min_h: int = 1
+
+
+def _wrap(widths: list[int], room: int) -> list[list[int]]:
+    """Split the box indexes into lines of at most `room` columns. A line always takes at least one box."""
+    lines: list[list[int]] = [[]]
+    used = 0
+    for index, width in enumerate(widths):
+        if lines[-1] and used + width > room:
+            lines.append([])
+            used = 0
+        lines[-1].append(index)
+        used += width
+    return lines
+
+
+def place_grafana_row(packer: GridPacker, boxes: list[RequestedBox]) -> dict[str, GridLayout]:
+    """Place Grafana panels that share a top edge, so that panels side by side stay side by side.
+
+    A panel narrower than its minimum width grows over its right neighbour. Each group of panels that
+    overlap for that reason moves apart into the free columns beside it. When the free columns are too
+    few, because a taller panel from a row above or a panel of this row uses them, the group wraps onto
+    more lines inside the columns it has.
+    """
+    row = sorted(boxes, key=lambda box: box.layout.x)
+    widths = [min(max(box.layout.w, box.min_w), GRID_COLUMNS) for box in row]
+    groups: list[list[int]] = []
+    right = 0
+    for index, box in enumerate(row):
+        if groups and box.layout.x < right:
+            groups[-1].append(index)
+        else:
+            groups.append([index])
+        right = max(right, box.layout.x) + widths[index]
+    placed: dict[str, GridLayout] = {}
+    left_limit = 0
+    for position, group in enumerate(groups):
+        first = row[group[0]]
+        if len(group) == 1:
+            layout = packer.place(x=first.layout.x, w=widths[group[0]], h=max(first.layout.h, first.min_h))
+            placed[first.key] = layout
+            left_limit = layout.x + layout.w
+            continue
+        last = row[group[-1]]
+        start = min(max(first.layout.x, left_limit), GRID_COLUMNS - 1)
+        end = min(max(last.layout.x + max(last.layout.w, 1), start + 1), GRID_COLUMNS)
+        right_limit = row[groups[position + 1][0]].layout.x if position + 1 < len(groups) else GRID_COLUMNS
+        right_limit = min(max(right_limit, end), GRID_COLUMNS)
+        top = packer.top(x=start, w=end - start)
+        need = sum(widths[index] for index in group)
+        while end - start < need and end < right_limit and packer.is_free(end, top=top):
+            end += 1
+        while end - start < need and start > left_limit and packer.is_free(start - 1, top=top):
+            start -= 1
+        for line in _wrap([widths[index] for index in group], end - start):
+            cursor = start
+            for offset in line:
+                box, width = row[group[offset]], widths[group[offset]]
+                # The floor keeps a box in a column that is free above the group on the row of the group.
+                placed[box.key] = packer.place(x=cursor, w=width, h=max(box.layout.h, box.min_h), floor=top)
+                cursor += width
+        left_limit = end
+    return placed
 
 
 def _fit_widths(wanted: list[int], minimums: list[int]) -> list[int]:

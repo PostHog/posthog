@@ -589,6 +589,11 @@
         "params": [],
         "scope": "project"
     },
+    "dashboardsV2": {
+        "template": "/dashboards-v2",
+        "params": [],
+        "scope": "project"
+    },
     "dataCatalog": {
         "template": "/data-catalog",
         "params": [],
@@ -1766,6 +1771,11 @@
     },
     "subscriptions": {
         "template": "/subscriptions",
+        "params": [],
+        "scope": "project"
+    },
+    "supportAiHandoffs": {
+        "template": "/support/handoffs",
         "params": [],
         "scope": "project"
     },

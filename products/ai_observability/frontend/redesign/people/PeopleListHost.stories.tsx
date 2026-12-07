@@ -92,7 +92,7 @@ export const NoPeopleMatch: Story = {
 export const SetupCard: Story = {
     parameters: {
         msw: { mocks: { get: { [PEOPLE_URL]: makePersonListPage([], { needsIdentification: true }) } } },
-        testOptions: { snapshotBrowsers: [], waitForSelector: 'text=Link traces to people' },
+        testOptions: { snapshotBrowsers: [], waitForSelector: 'text=See who uses your AI' },
     },
 }
 

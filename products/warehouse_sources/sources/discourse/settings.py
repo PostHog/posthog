@@ -69,6 +69,9 @@ class DiscourseEndpointConfig:
     extra_params: dict[str, Any] = field(default_factory=dict)
     # Set on endpoints that are fetched once per row of a parent endpoint.
     fanout: Optional[DependentEndpointConfig] = None
+    # Save the parent page in the fan-out checkpoint, so a checkpoint holds only the parents of the
+    # last two pages instead of every finished parent.
+    resume_parent_pagination: bool = False
 
 
 # Members are addressed by group name, and Discourse restricts group names to word characters,
@@ -106,6 +109,20 @@ USER_ACTIONS_FANOUT = DependentEndpointConfig(
     # after the response instead.
     # Discourse answers 404 (not 403) both for a profile the key cannot see and for a user
     # deleted between the listing and this fetch.
+    child_response_actions=[{"status_code": 404, "action": "ignore"}],
+)
+
+# `/user-badges/{username}.json` returns one user's grants, so it is also fetched once per user.
+USER_BADGES_FANOUT = DependentEndpointConfig(
+    parent_name="admin_users",
+    resolve_param="username",
+    resolve_field="username",
+    # The grant rows carry no user reference of their own.
+    include_from_parent=["id", "username"],
+    parent_field_renames={"id": "user_id", "username": "username"},
+    parent_params=dict(ADMIN_USERS_PARAMS),
+    # Discourse answers 404 when badges are turned off on the site, and for a user deleted between
+    # the listing and this fetch.
     child_response_actions=[{"status_code": 404, "action": "ignore"}],
 )
 
@@ -225,6 +242,24 @@ DISCOURSE_ENDPOINTS: dict[str, DiscourseEndpointConfig] = {
         name="badges",
         path="/admin/badges.json",
         data_selector="badges",
+        paginated=False,
+    ),
+    "user_badges": DiscourseEndpointConfig(
+        name="user_badges",
+        path="/user-badges/{username}.json",
+        # The endpoint returns every grant in one response. `badges` and `granted_bies` beside it
+        # are lookups that the badges and admin_users tables already hold.
+        data_selector="user_badges",
+        primary_keys=["user_id", "id"],
+        paginated=False,
+        partition_key="granted_at",
+        fanout=USER_BADGES_FANOUT,
+        resume_parent_pagination=True,
+    ),
+    "tag_groups": DiscourseEndpointConfig(
+        name="tag_groups",
+        path="/tag_groups.json",
+        data_selector="tag_groups",
         paginated=False,
     ),
 }

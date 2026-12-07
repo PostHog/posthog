@@ -1,7 +1,10 @@
+import re
 import uuid
 import socket
+from contextlib import nullcontext
 
 import pytest
+from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
 import psycopg
@@ -9,9 +12,13 @@ import psycopg.errors
 from parameterized import parameterized
 from sshtunnel import BaseSSHTunnelForwarderError
 
+from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
+from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
+from products.warehouse_sources.backend.temporal.data_imports.cdc.adapters import add_table_failure_message
 from products.warehouse_sources.backend.temporal.data_imports.cdc.types import CDCLag
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.mixins import HostNotAllowedError
 from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter import (
+    ManagedPublicationMissingError,
     PostgresCDCAdapter,
     _slot_setup_error_message,
 )
@@ -417,6 +424,117 @@ class TestAlterPublicationMembership:
         source = _source(cdc_enabled=True, cdc_management_mode="posthog", cdc_publication_name="pub")
         PostgresCDCAdapter().remove_table(source, "public", "orders")
         mock_remove.assert_called_once()
+
+
+class _PublicationCatalog:
+    """Answers the publication statements of slot_manager the way Postgres does, so a test
+    can assert which publications and members the source database ends with."""
+
+    def __init__(self, publications: dict[str, set[str]]) -> None:
+        self.publications = publications
+        self._row: tuple | None = None
+
+    def cursor(self) -> "_PublicationCatalog":
+        return self
+
+    def __enter__(self) -> "_PublicationCatalog":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        return None
+
+    def commit(self) -> None:
+        return None
+
+    def rollback(self) -> None:
+        return None
+
+    def fetchone(self) -> tuple | None:
+        return self._row
+
+    def execute(self, query) -> None:
+        statement = query.as_string(None)
+        if match := re.fullmatch(r"SELECT 1 FROM pg_publication WHERE pubname = '(\w+)'", statement):
+            self._row = (1,) if match.group(1) in self.publications else None
+        elif match := re.fullmatch(r'CREATE PUBLICATION "(\w+)"', statement):
+            if match.group(1) in self.publications:
+                raise psycopg.errors.DuplicateObject(f'publication "{match.group(1)}" already exists')
+            self.publications[match.group(1)] = set()
+        elif match := re.fullmatch(r'ALTER PUBLICATION "(\w+)" ADD TABLE "(\w+)"\."(\w+)"', statement):
+            name, table = match.group(1), f"{match.group(2)}.{match.group(3)}"
+            if name not in self.publications:
+                raise psycopg.errors.UndefinedObject(f'publication "{name}" does not exist')
+            if table in self.publications[name]:
+                raise psycopg.errors.DuplicateObject(f'relation "{match.group(3)}" is already member')
+            self.publications[name].add(table)
+        else:
+            raise AssertionError(f"The publication catalog does not answer this statement: {statement}")
+
+
+class TestAddTableWhenManagedPublicationIsMissing(BaseTest):
+    def _source(self) -> ExternalDataSource:
+        return ExternalDataSource.objects.create(
+            team=self.team,
+            source_type="Postgres",
+            job_inputs={
+                "schema": "public",
+                "cdc_enabled": True,
+                "cdc_management_mode": "posthog",
+                "cdc_slot_name": "posthog_slot",
+                "cdc_publication_name": "posthog_pub",
+            },
+        )
+
+    def _schema(self, source: ExternalDataSource, name: str, **fields) -> None:
+        ExternalDataSchema.objects.create(team=self.team, source=source, name=name, **fields)
+
+    def _add_orders(self, source: ExternalDataSource, catalog: _PublicationCatalog) -> None:
+        with patch(f"{_ADAPTER}.cdc_pg_connection", side_effect=lambda *_, **__: nullcontext(catalog)):
+            PostgresCDCAdapter().add_table(source, "public", "orders")
+
+    @parameterized.expand(
+        [
+            ("no_other_schemas", []),
+            ("the_enabled_table_itself", [("orders", {"should_sync": True, "sync_type": "cdc"})]),
+            ("other_cdc_table_with_sync_off", [("users", {"should_sync": False, "sync_type": "cdc"})]),
+            ("other_deleted_cdc_table", [("users", {"should_sync": True, "sync_type": "cdc", "deleted": True})]),
+            ("other_incremental_table", [("users", {"should_sync": True, "sync_type": "incremental"})]),
+        ]
+    )
+    def test_recreates_the_publication_when_no_other_table_streams(self, _name, schemas) -> None:
+        source = self._source()
+        for name, fields in schemas:
+            self._schema(source, name, **fields)
+        catalog = _PublicationCatalog({})
+
+        self._add_orders(source, catalog)
+
+        assert catalog.publications == {"posthog_pub": {"public.orders"}}
+
+    def test_points_to_repair_when_another_table_streams_through_the_publication(self) -> None:
+        source = self._source()
+        self._schema(source, "users", should_sync=True, sync_type="cdc")
+        catalog = _PublicationCatalog({})
+
+        with pytest.raises(ManagedPublicationMissingError) as exc_info:
+            self._add_orders(source, catalog)
+        with patch(
+            "products.warehouse_sources.backend.temporal.data_imports.cdc.adapters.capture_exception"
+        ) as mock_capture:
+            message = add_table_failure_message(PostgresCDCAdapter(), exc_info.value, source, "public", "orders")
+
+        assert catalog.publications == {}
+        assert "Repair CDC" in message
+        mock_capture.assert_not_called()
+
+    def test_adds_the_table_when_the_publication_exists(self) -> None:
+        source = self._source()
+        self._schema(source, "users", should_sync=True, sync_type="cdc")
+        catalog = _PublicationCatalog({"posthog_pub": {"public.users"}})
+
+        self._add_orders(source, catalog)
+
+        assert catalog.publications == {"posthog_pub": {"public.users", "public.orders"}}
 
 
 class TestGetStatus:

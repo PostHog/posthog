@@ -52,11 +52,11 @@ class TestCheckEndpointAccess:
         [
             (
                 "invalid_consumer_endpoint",
-                "The users and sessions tables only exist for Stytch consumer projects, and this is a B2B project. Sync the organizations and members tables instead.",
+                "The users, sessions and user_connected_apps tables only exist for Stytch consumer projects, and this is a B2B project. Sync the organizations and members tables instead.",
             ),
             (
                 "invalid_b2b_endpoint",
-                "The organizations, members, sso_connections, organization_connected_apps and member_connected_apps tables only exist for Stytch B2B projects, and this is a consumer project. Sync the users and sessions tables instead.",
+                "The organizations, members, sso_connections, organization_connected_apps, member_connected_apps, scim_connections and scim_groups tables only exist for Stytch B2B projects, and this is a consumer project. Sync the users and sessions tables instead.",
             ),
             ("some_other_denial", "Not available for this Stytch project (some_other_denial)"),
         ],
@@ -266,6 +266,35 @@ class TestGetRowsOrganizationFanOut:
             (org_id, "app-1") for org_id in expected_org_paths if org_id != "org-b"
         ]
 
+    @pytest.mark.parametrize(
+        "connection_response, expected_rows",
+        [
+            (
+                _response({"connection": {"connection_id": "scim-1", "status": "active"}}),
+                [{"connection_id": "scim-1", "status": "active", "organization_id": "org-a"}],
+            ),
+            (_response({"status_code": 200}), []),
+            (_response({"connection": None}), []),
+            (_response({"error_type": "organization_not_found"}, 404), []),
+        ],
+        ids=["has_connection", "no_connection_field", "null_connection", "deleted_organization"],
+    )
+    def test_scim_connections_yield_one_row_per_organization_with_a_connection(
+        self, connection_response, expected_rows
+    ):
+        result = _driver().run(
+            "scim_connections",
+            route(
+                {
+                    "/v1/b2b/organizations/search": [_org_search(["org-a"])],
+                    "/v1/b2b/scim/org-a/connection": [connection_response],
+                }
+            ),
+        )
+
+        assert result.raised is None
+        assert result.rows == expected_rows
+
     def test_stages_the_next_organization_before_yielding(self):
         apps = {"connected_apps": [{"connected_app_id": "app-1"}]}
         result = _driver().run(
@@ -280,6 +309,122 @@ class TestGetRowsOrganizationFanOut:
         )
 
         assert [state.org_bookmark for state in result.saved_states] == ["org-b"]
+
+
+class TestGetRowsScimGroups:
+    def test_pages_groups_per_connection_and_skips_organizations_without_one(self):
+        result = _driver().run(
+            "scim_groups",
+            route(
+                {
+                    "/v1/b2b/organizations/search": [_org_search(["org-b", "org-a", "org-c"])],
+                    "/v1/b2b/scim/org-a/connection": [_response({"connection": {"connection_id": "scim-a"}})],
+                    "/v1/b2b/scim/org-a/connection/scim-a": [
+                        _response({"scim_groups": [{"group_id": "g-1", "group_name": "Eng"}], "next_cursor": "c-2"}),
+                        _response({"scim_groups": [{"group_id": "g-2", "group_name": "Ops"}], "next_cursor": None}),
+                    ],
+                    "/v1/b2b/scim/org-b/connection": [_response({})],
+                    "/v1/b2b/scim/org-c/connection": [_response({"connection": {"connection_id": "scim-c"}})],
+                    "/v1/b2b/scim/org-c/connection/scim-c": [_response({"scim_groups": [{"group_id": "g-3"}]})],
+                }
+            ),
+        )
+
+        assert result.raised is None
+        assert [(row["organization_id"], row["connection_id"], row["group_id"]) for row in result.rows] == [
+            ("org-a", "scim-a", "g-1"),
+            ("org-a", "scim-a", "g-2"),
+            ("org-c", "scim-c", "g-3"),
+        ]
+        group_pages = [request for request in result.requests if request.path == "/v1/b2b/scim/org-a/connection/scim-a"]
+        assert [(request.param("limit"), request.param("cursor")) for request in group_pages] == [
+            ("500", None),
+            ("500", "c-2"),
+        ]
+        # The next organization is staged only before the last page of the current one.
+        assert [state.org_bookmark for state in result.saved_states] == ["org-b", "org-c"]
+
+    def test_resumes_at_the_bookmarked_organization(self):
+        result = _driver().run(
+            "scim_groups",
+            route(
+                {
+                    "/v1/b2b/organizations/search": [_org_search(["org-a", "org-b"])],
+                    "/v1/b2b/scim/org-b/connection": [_response({"connection": {"connection_id": "scim-b"}})],
+                    "/v1/b2b/scim/org-b/connection/scim-b": [_response({"scim_groups": [{"group_id": "g-9"}]})],
+                }
+            ),
+            resume_state=StytchResumeConfig(org_bookmark="org-b"),
+        )
+
+        assert result.raised is None
+        assert [row["group_id"] for row in result.rows] == ["g-9"]
+        assert not any(request.path.startswith("/v1/b2b/scim/org-a") for request in result.requests)
+
+
+class TestGetRowsUserConnectedApps:
+    @pytest.mark.parametrize(
+        "resume_state, expected_users, expected_cursor",
+        [
+            (None, ["u-1", "u-3"], None),
+            (StytchResumeConfig(cursor="page-2", user_bookmark="u-2"), ["u-3"], "page-2"),
+            # The bookmarked user was deleted between attempts: re-read the whole page.
+            (StytchResumeConfig(cursor="page-2", user_bookmark="u-gone"), ["u-1", "u-3"], "page-2"),
+        ],
+        ids=["fresh_run", "resume_at_bookmark", "bookmark_deleted"],
+    )
+    def test_fetches_each_user_from_the_bookmark_and_skips_deleted_users(
+        self, resume_state, expected_users, expected_cursor
+    ):
+        apps = {"connected_apps": [{"connected_app_id": "app-1", "scopes_granted": "openid"}]}
+        result = _driver().run(
+            "user_connected_apps",
+            route(
+                {
+                    "/v1/users/search": [
+                        _response(_search_page("results", [{"user_id": u} for u in ["u-1", "u-2", "u-3"]], None))
+                    ],
+                    "/v1/users/u-1/connected_apps": [_response(apps)],
+                    # Deleted after the users search ran.
+                    "/v1/users/u-2/connected_apps": [_response({"error_type": "user_not_found"}, 404)],
+                    "/v1/users/u-3/connected_apps": [_response(apps)],
+                }
+            ),
+            resume_state=resume_state,
+        )
+
+        assert result.raised is None
+        assert [(row["user_id"], row["connected_app_id"]) for row in result.rows] == [
+            (user_id, "app-1") for user_id in expected_users
+        ]
+        searches = [request.json() for request in result.requests if request.path == "/v1/users/search"]
+        assert [body.get("cursor") for body in searches] == [expected_cursor]
+
+    def test_stages_the_next_user_and_then_the_next_page(self):
+        result = _driver().run(
+            "user_connected_apps",
+            route(
+                {
+                    "/v1/users/search": [
+                        _response(_search_page("results", [{"user_id": "u-1"}, {"user_id": "u-2"}], "page-2")),
+                        _response(_search_page("results", [{"user_id": "u-3"}], None)),
+                    ],
+                    **{
+                        f"/v1/users/{user_id}/connected_apps": [
+                            _response({"connected_apps": [{"connected_app_id": "app-1"}]})
+                        ]
+                        for user_id in ["u-1", "u-2", "u-3"]
+                    },
+                }
+            ),
+        )
+
+        assert result.raised is None
+        assert [row["user_id"] for row in result.rows] == ["u-1", "u-2", "u-3"]
+        assert [(state.cursor, state.user_bookmark) for state in result.saved_states] == [
+            (None, "u-2"),
+            ("page-2", None),
+        ]
 
 
 class TestGetRowsMemberConnectedApps:

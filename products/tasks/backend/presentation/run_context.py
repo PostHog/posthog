@@ -7,6 +7,7 @@ from posthog.permissions import get_authenticator_scopes
 
 from products.tasks.backend.facade import access
 from products.tasks.backend.facade.client_provenance import is_sandbox_oauth_request
+from products.tasks.backend.facade.contracts import TaskRunContextViewer
 
 
 def analytics_context_reader(*, request: Request, team_id: int) -> Callable[[object], bool]:
@@ -14,6 +15,14 @@ def analytics_context_reader(*, request: Request, team_id: int) -> Callable[[obj
         team_id=team_id,
         user_id=getattr(request.user, "id", None),
         token_scopes=get_authenticator_scopes(request.successful_authenticator),
+    )
+
+
+def context_viewer(*, request: Request) -> TaskRunContextViewer:
+    token_scopes = get_authenticator_scopes(request.successful_authenticator)
+    return TaskRunContextViewer(
+        user_id=getattr(request.user, "id", None),
+        token_scopes=None if token_scopes is None else tuple(token_scopes),
     )
 
 

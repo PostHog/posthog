@@ -98,6 +98,9 @@ class GitHubClient(EgressClient):
     observability = github_egress
     egress_domain = "github"
     span_name = "github.http.request"
+    # PAT and public-token callers have no installation, so they record volume without drawing on a
+    # budget. See "Identity-blind callers and the PAT scope decision" in github/README.md.
+    unscoped_calls_skip_gate = True
 
     def _span_attributes(
         self,

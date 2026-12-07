@@ -243,6 +243,19 @@ def _without_post_content(row: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
+# Discourse shows the admin identity the post behind every grant, also in a private message or a
+# restricted category, where a member's own badge page shows none of it. The badge still says
+# what was granted and when.
+_BADGE_POST_FIELDS = ("topic_id", "topic_title", "post_number")
+
+
+def _without_badge_post(row: dict[str, Any]) -> dict[str, Any]:
+    """`_BADGE_POST_FIELDS` explains why the post reference is dropped."""
+    for field_name in _BADGE_POST_FIELDS:
+        row.pop(field_name, None)
+    return row
+
+
 def _coerce_incremental_cursor(value: Any) -> Optional[int]:
     if value is None:
         return None
@@ -369,6 +382,8 @@ def discourse_source(
         resource = build_resource()
         if endpoint == "user_actions":
             resource.add_filter(_is_public_activity).add_map(_without_post_content)
+        elif endpoint == "user_badges":
+            resource.add_map(_without_badge_post)
         return resource
 
     return SourceResponse(
@@ -480,6 +495,7 @@ def _fanout_resource(
         child_endpoint_extra=_endpoint_extra(endpoint_config, watermark),
         # Every paginator here sends its own page size, so the builder must not add one.
         page_size_param=None,
+        resume_parent_pagination=endpoint_config.resume_parent_pagination,
         resume_hook=resume_hook,
         initial_paginator_state=initial_paginator_state,
     )

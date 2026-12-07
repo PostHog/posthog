@@ -36,6 +36,7 @@ const UNGROUPED_ALERT: LogsAlertConfigurationApi = {
     destination_types: [],
     grouping: { mode: 'single', keys: [], max_instances: 100, on_overflow: 'degrade_visible' },
     platform_owned: true,
+    managed_via: {},
     first_enabled_at: '2026-10-01T09:00:00Z',
     created_at: '2026-10-01T09:00:00Z',
     created_by: {

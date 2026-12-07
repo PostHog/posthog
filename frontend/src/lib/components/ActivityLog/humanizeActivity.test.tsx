@@ -246,6 +246,40 @@ describe('humanizeActivity', () => {
         expect(text(result.summary?.action)).toBe(action)
     })
 
+    it.each<{ itemId: string; action: 'created' | 'deleted'; description: string }>([
+        { itemId: '1', action: 'created', description: 'A user started sending feature flags to project 2 on Example' },
+        {
+            itemId: '2',
+            action: 'deleted',
+            description: 'A user stopped receiving feature flags from project 1 on Example',
+        },
+    ])('describes a feature flag replication link $action on project $itemId', ({ itemId, action, description }) => {
+        const value = { source_project: 1, target_project: 2 }
+        const logItem = makeLogItem({
+            scope: ActivityScope.TEAM,
+            activity: 'updated',
+            item_id: itemId,
+            detail: {
+                merge: null,
+                trigger: null,
+                name: 'Example',
+                changes: [
+                    {
+                        type: ActivityScope.TEAM,
+                        action,
+                        field: 'feature_flag_replication_link',
+                        before: action === 'deleted' ? value : null,
+                        after: action === 'created' ? value : null,
+                    },
+                ],
+            },
+        })
+        const text = (rendered: Description | undefined): string =>
+            (render(<>{rendered}</>).container.textContent || '').replace(/\s+/g, ' ').trim()
+
+        expect(text(teamActivityDescriber(logItem).description)).toBe(description)
+    })
+
     it.each<{
         name: string
         before: Record<string, any> | null

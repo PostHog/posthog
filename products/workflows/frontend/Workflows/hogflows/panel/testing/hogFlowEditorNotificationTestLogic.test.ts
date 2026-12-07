@@ -1,6 +1,8 @@
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
+import { lemonToast } from '@posthog/lemon-ui'
+
 import { useMocks } from '~/mocks/jest'
 import { membersLogic } from '~/models/membersLogic'
 import { initKeaTests } from '~/test/init'
@@ -443,6 +445,35 @@ describe('hogFlowEditorNotificationTestLogic', () => {
             expect(logic.values.nextActionId).toBe('wait_step')
             await runTestOn('wait_step')
             expect(logic.values.nextActionId).toBe(expectedNextActionId)
+        })
+    })
+
+    describe('a failed test run', () => {
+        it('shows the reason the executor gave', async () => {
+            const toastSpy = jest.spyOn(lemonToast, 'error').mockReturnValue(undefined as any)
+            useMocks({
+                post: {
+                    '/api/environments/:team_id/hog_flows/:id/invocations': () => [
+                        500,
+                        { status: 'error', message: ['Function timed out'] },
+                    ],
+                },
+            })
+            logic.actions.setTestInvocationValue('globals', '{}')
+
+            await expectLogic(logic, () => logic.actions.submitTestInvocation()).toDispatchActions([
+                'submitTestInvocationFailure',
+            ])
+
+            expect(toastSpy).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    props: {
+                        className: 'ph-no-capture ph-replay-block',
+                        children: 'Error testing workflow: Function timed out',
+                    },
+                }),
+                { capturedMessage: 'Error testing workflow' }
+            )
         })
     })
 

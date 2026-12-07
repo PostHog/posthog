@@ -12,7 +12,6 @@ import structlog
 from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.models.team import Team
 from posthog.models.user import User
-from posthog.session_recordings.queries.session_replay_events import SessionReplayEvents
 from posthog.sync import database_sync_to_async
 
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
@@ -22,6 +21,7 @@ from products.replay_vision.backend.scope.load import scope_for
 from products.replay_vision.backend.temporal.errors import FailureKind, IneligibleSessionError, ScannerFailureError
 from products.replay_vision.backend.temporal.snapshots import ScannerSnapshot
 from products.replay_vision.backend.temporal.types import ResolveExperimentVariantInputs, ResolveExperimentVariantOutput
+from products.session_replay.backend.queries.session_replay_events import SessionReplayEvents
 
 logger = structlog.get_logger(__name__)
 

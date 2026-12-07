@@ -191,8 +191,8 @@ describe('resolveProviderAliases()', () => {
     })
 
     describe('unknown providers', () => {
-        it('returns the normalized provider when no alias is found', () => {
-            expect(resolveProviderAliases('unknown-provider')).toBe('unknown-provider')
+        it.each(['unknown-provider', 'constructor'])('returns %s unchanged when no alias is found', (provider) => {
+            expect(resolveProviderAliases(provider)).toBe(provider)
         })
 
         it('normalizes unknown providers', () => {

@@ -11,7 +11,7 @@ from django.test.utils import CaptureQueriesContext
 from parameterized import parameterized
 from rest_framework import status
 
-from posthog.api.event_definition import REFERENCES_FLAG
+from posthog.api.event_definition import DEFINITION_USAGE_SECTION_FLAG
 from posthog.constants import AvailableFeature
 from posthog.models import Team
 from posthog.models.organization import OrganizationMembership
@@ -217,7 +217,7 @@ class TestEventReferences(APIBaseTest):
         super().setUp()
         flag = patch(
             "posthog.api.event_definition.posthoganalytics.feature_enabled",
-            side_effect=lambda key, *args, **kwargs: key == REFERENCES_FLAG,
+            side_effect=lambda key, *args, **kwargs: key == DEFINITION_USAGE_SECTION_FLAG,
         )
         self.feature_enabled = flag.start()
         self.addCleanup(flag.stop)

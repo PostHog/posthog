@@ -101,6 +101,9 @@ PLAN_FLOOR_REFUSAL_EVENT = "data modeling refresh refused by plan floor"
 PLAN_FLOOR_CLAMP_EVENT = "data modeling refresh clamped to plan floor"
 PLAN_FLOOR_CLAMP_ACTIVITY = "sync_frequency_plan_floor"
 
+TIER_RUN_TIMEOUT_FLOOR = timedelta(hours=6)
+TIER_RUN_TIMEOUT_CAP = timedelta(hours=24)
+
 
 class StaleScheduleDeleteError(Exception):
     pass
@@ -684,6 +687,16 @@ async def _list_execute_dag_schedule_ids(temporal: Client, dag_id: str) -> set[s
     return ids
 
 
+def tier_run_timeout(interval: timedelta) -> timedelta:
+    """How long one tier run may stay open before Temporal times it out.
+
+    Tier schedules skip a fire while the previous run is still open, so a run that never ends stops
+    the tier for good. The timeout ends such a run. Its children start with REQUEST_CANCEL, so each
+    running materialization is cancelled and marks its job CANCELLED, and the next fire runs.
+    """
+    return min(max(interval * 3, TIER_RUN_TIMEOUT_FLOOR), TIER_RUN_TIMEOUT_CAP)
+
+
 def _build_tier_schedule(
     dag_id: str, team_id: int, team_timezone: str, tier: Tier, node_ids: Iterable[str]
 ) -> Schedule:
@@ -707,6 +720,7 @@ def _build_tier_schedule(
             dataclasses.asdict(inputs),
             id=f"execute-dag-{tier_schedule_id(dag_id, tier.interval, tier.anchor_minutes)}",
             task_queue=str(settings.DATA_MODELING_TASK_QUEUE),
+            execution_timeout=tier_run_timeout(tier.interval),
             retry_policy=RetryPolicy(
                 initial_interval=timedelta(seconds=10),
                 maximum_interval=timedelta(seconds=60),

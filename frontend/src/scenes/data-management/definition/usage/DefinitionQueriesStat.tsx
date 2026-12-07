@@ -10,8 +10,8 @@ export function DefinitionQueriesStat({ logicProps }: { logicProps: DefinitionQu
 
     return (
         <DefinitionHeaderStat
-            title="Queries · 30 days"
-            tooltip={`Query executions that used this ${logicProps.definitionType} in the last 30 days in the project's timezone, including today and cached insight views.`}
+            title="Queries (last 30 days)"
+            tooltip={`Query executions that used this ${logicProps.definitionType} in the last 30 days.`}
             dataAttr="definition-queries-stat"
             loading={queryUsageLoading}
             failedMessage="Couldn't load the query count. Refresh the page to try again."

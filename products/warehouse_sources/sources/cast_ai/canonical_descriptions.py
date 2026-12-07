@@ -224,4 +224,37 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "usage": "Usage of the feature by the entity on that day.",
         },
     },
+    "audit_events": {
+        "description": (
+            "Audit trail of user actions and automated changes across the CAST AI organization, such as autoscaler "
+            "actions, policy changes and node events. CAST AI keeps audit events for 90 days."
+        ),
+        "docs_url": "https://api.cast.ai/v1/spec/#/AuditV2API/AuditV2API_ListAuditEvents",
+        "columns": {
+            "eventId": "Unique identifier of the event.",
+            "requestId": "Identifier of the request that triggered the event.",
+            "correlationId": "Identifier that links related events.",
+            "tenantId": "Identifier of the organization or enterprise.",
+            "tenantName": "Name of the organization that owns the event.",
+            "occurredAt": "When the action happened.",
+            "ingestedAt": "When CAST AI recorded the event.",
+            "sourceService": "Service that emitted the event.",
+            "sourceVersion": "Version of the service that emitted the event.",
+            "eventDomain": "Top-level category code of the event (for example autoscaler).",
+            "eventDomainText": "Display name of the event category.",
+            "eventResource": "Entity type within the domain (for example cluster or policy).",
+            "eventResourceText": "Display name of the entity type.",
+            "eventAction": "Action that happened (for example paused or executed).",
+            "eventActionText": "Display name of the action.",
+            "eventSeverity": "Numeric severity level of the event.",
+            "eventSeverityText": "Severity level as text (for example info or error).",
+            "description": "Readable summary of the event.",
+            "actor": "User or system that performed the action.",
+            "resource": "Resource that the action changed.",
+            "labels": "Key-value labels of the event.",
+            "clusterId": "Identifier of the cluster, if the event belongs to one.",
+            "correlatedEventCount": "Number of events that share the correlation identifier.",
+            "product": "Product that emitted the event.",
+        },
+    },
 }
