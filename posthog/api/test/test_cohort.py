@@ -10850,7 +10850,6 @@ class TestCohortMembershipAccessControl(ClickhouseTestMixin, APIBaseTest):
     def test_query_save_needs_access_to_everything_it_reads(
         self, _name: str, sql: str, saver_is_creator: bool, expected_status: int, _mock_delay: MagicMock
     ) -> None:
-
         target = Cohort.objects.create(
             team=self.team, name="Target", is_static=True, created_by=self.user if saver_is_creator else self.owner
         )

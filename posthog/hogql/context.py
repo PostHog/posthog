@@ -185,7 +185,7 @@ class HogQLContext:
     # Ids of the cohorts the user can't read whose members the query reads for a reader who can read them. Read it
     # through `cohort_access.reads_hidden_cohort`.
     hidden_cohort_ids: set[int] = field(default_factory=set)
-    # Whether the query text, or a saved view's body, names a cohort membership table.
+    # Whether the query text, or the body of a view that isn't materialized, names a cohort membership table.
     reads_cohort_membership_directly: bool = False
 
     # Per-query cache of CTE synthetic tables, keyed by id() of the CTE's SelectQueryType. Value pins a
