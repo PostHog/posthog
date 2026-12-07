@@ -254,13 +254,17 @@ local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
 local existing = redis.call('hmget', key, 'ts', 'pool', 'cap')
 local available = capacity
 local highestCap = capacity
-if existing[3] ~= false then
-    highestCap = math.max(capacity, tonumber(existing[3]))
-end
 if existing[1] ~= false then
     local currentTokens = capacity
     if existing[2] ~= false then
         currentTokens = tonumber(existing[2])
+    end
+    if existing[3] ~= false then
+        if capacity > tonumber(existing[3]) then
+            currentTokens = currentTokens + capacity - tonumber(existing[3])
+        else
+            highestCap = tonumber(existing[3])
+        end
     end
     local elapsedMs = math.max(0, now - tonumber(existing[1]))
     available = math.min(math.max(capacity, currentTokens), currentTokens + (elapsedMs / 1000.0) * refillPerSecond)

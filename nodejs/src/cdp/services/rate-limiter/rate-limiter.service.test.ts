@@ -381,14 +381,20 @@ describe('RateLimiterService', () => {
             expect(await workerClaims(200)).toBe(197)
         })
 
-        it('keeps its debit after its own capacity was raised before the worker claimed', async () => {
-            expect(await testSendClaims(50)).toBe('granted')
-            at(1_000)
+        it.each([
+            { name: 'after a refill', spent: 50, elapsedMs: 1_000, workerGets: 197 },
+            { name: 'with no refill', spent: 1, elapsedMs: 0, workerGets: 196 },
+        ])(
+            'charges exactly its debits when its own capacity was raised $name before the worker claimed',
+            async ({ spent, elapsedMs, workerGets }) => {
+                expect(await testSendClaims(spent)).toBe('granted')
+                at(elapsedMs)
 
-            expect(await testSendClaims(3, 100)).toBe('granted')
+                expect(await testSendClaims(3, 100)).toBe('granted')
 
-            expect(await workerClaims(200)).toBe(197)
-        })
+                expect(await workerClaims(200)).toBe(workerGets)
+            }
+        )
 
         it('denies a cold claim above its own capacity without starting the bucket', async () => {
             expect(await testSendClaims(51)).toBe('denied')
