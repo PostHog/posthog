@@ -20,9 +20,6 @@ WHOLE_DOCUMENT_USE_ERROR = (
 )
 
 
-WHOLE_DOCUMENT_CALCULATION_TEAMS_SETTING = "HOGQL_WHOLE_PROPERTIES_CALCULATION_TEAMS"
-
-
 def may_calculate_on_whole_document(team_id: int | None) -> bool:
     """Says whether the query being compiled may calculate on a whole JSON document of the events table.
 
@@ -33,20 +30,19 @@ def may_calculate_on_whole_document(team_id: int | None) -> bool:
     no sign-in, and it would stop working with nobody there to read the error. So a job that nobody listed here keeps
     working, and a sign-in method added later is rejected until this function allows it.
 
-    A project in the instance setting HOGQL_WHOLE_PROPERTIES_CALCULATION_TEAMS is never rejected. Staff list a project
-    there when its queries have to keep running.
+    A project in the feature flag new-events-table-whole-properties-calculations is never rejected. Staff add a
+    project to the flag when its queries have to keep running.
     """
     tags = get_query_tags()
     # The task that runs a request's query on a worker inherits the request's tags, so the query of an API-key
     # request is rejected there as well.
     if tags.access_method in (None, AccessMethod.SHARING_TOKEN) and tags.product != Product.MAX_AI:
         return True
-    from posthog.models.instance_setting import (  # noqa: PLC0415 -- keeps the printer importable without Django
-        get_instance_setting,
+    from posthog.models.event.new_events_schema import (  # noqa: PLC0415 -- keeps the printer importable without Django
+        project_may_calculate_on_whole_properties,
     )
 
-    listed = str(get_instance_setting(WHOLE_DOCUMENT_CALCULATION_TEAMS_SETTING) or "")
-    return team_id in {int(part) for part in listed.split(",") if part.strip()}
+    return project_may_calculate_on_whole_properties(team_id)
 
 
 # The nodes that hand the value of a child on unchanged, so a document below one is still only being returned.

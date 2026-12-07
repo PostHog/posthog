@@ -1,7 +1,5 @@
 import re
 import json
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
@@ -61,7 +59,6 @@ from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.resolver import resolve_types
 from posthog.hogql.test.utils import json_dynamic_read_sql, native_stored_document, pretty_print_in_tests
 from posthog.hogql.transforms.property_types import PropertySwapper, build_property_swapper
-from posthog.hogql.transforms.whole_document_use import WHOLE_DOCUMENT_CALCULATION_TEAMS_SETTING
 from posthog.hogql.type_system import ComparisonCompatibility
 
 from posthog.clickhouse.client import sync_execute
@@ -69,6 +66,7 @@ from posthog.clickhouse.events_json import EVENTS_JSON_DATA_TABLE, TEMPORARY_PRO
 from posthog.clickhouse.query_tagging import AccessMethod, Product, tags_context
 from posthog.errors import ExposedCHQueryError
 from posthog.models import Team
+from posthog.models.event.new_events_schema import EVENTS_TABLE_WHOLE_PROPERTIES_FLAG
 from posthog.models.event.sql import EVENTS_DATA_TABLE, EVENTS_PROPERTIES_JSON_TYPE, PERSON_PROPERTIES_JSON_TYPE
 from posthog.models.group.util import create_group
 from posthog.models.property.util import get_property_string_expr
@@ -97,19 +95,6 @@ def _normalize_snapshot_sql(sql: str) -> str:
 
 
 QUERY_API_ROUTE = "api/environments/<team_id>/query/"
-
-
-@contextmanager
-def instance_setting_lists(projects: str) -> Iterator[None]:
-    setting = {WHOLE_DOCUMENT_CALCULATION_TEAMS_SETTING: projects}
-    with patch("posthog.models.instance_setting.get_instance_setting", setting.__getitem__):
-        yield
-
-
-@contextmanager
-def api_key_query() -> Iterator[None]:
-    with tags_context(access_method=AccessMethod.PERSONAL_API_KEY), instance_setting_lists(""):
-        yield
 
 
 class _NewEventsSchemaArraySubcolumnsHelpers:
@@ -719,7 +704,7 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
             ),
         ]
     )
-    @api_key_query()
+    @tags_context(access_method=AccessMethod.PERSONAL_API_KEY)
     def test_native_events_table_rejects_whole_document_calculations(self, _name: str, select: str) -> None:
         with pytest.raises(QueryError, match="Can't filter, sort or calculate on the whole properties column"):
             self._print_select(select, use_new_events_schema=True)
@@ -727,7 +712,7 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
         legacy = self._print_select(select, use_new_events_schema=False)
         assert "properties" in legacy, legacy
 
-    @api_key_query()
+    @tags_context(access_method=AccessMethod.PERSONAL_API_KEY)
     def test_native_events_table_rejects_a_whole_document_calculation_on_events_read_with_flag_calls(self) -> None:
         context = self._context(use_new_events_schema=True)
         database = context.database
@@ -751,30 +736,36 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
 
     @parameterized.expand(
         [
-            ("job_with_no_origin", {}, "", True),
-            ("batch_export_run", {"product": Product.BATCH_EXPORT, "query_type": "batch_export"}, "", True),
-            ("person_in_the_app", {"route_id": QUERY_API_ROUTE}, "", True),
-            ("shared_link", {"route_id": QUERY_API_ROUTE, "access_method": AccessMethod.SHARING_TOKEN}, "", True),
-            ("personal_api_key", {"access_method": AccessMethod.PERSONAL_API_KEY}, "", False),
-            ("endpoint_call", {"access_method": AccessMethod.PROJECT_SECRET_API_KEY}, "", False),
-            ("oauth_token", {"access_method": AccessMethod.OAUTH}, "", False),
-            ("identity_assertion_token", {"access_method": AccessMethod.ID_JAG}, "", False),
-            ("posthog_ai_in_the_app", {"route_id": QUERY_API_ROUTE, "product": Product.MAX_AI}, "", False),
-            ("personal_api_key_of_a_listed_project", {"access_method": AccessMethod.PERSONAL_API_KEY}, "7, 1", True),
-            (
-                "personal_api_key_of_an_unlisted_project",
-                {"access_method": AccessMethod.PERSONAL_API_KEY},
-                "7, 11",
-                False,
-            ),
-            ("posthog_ai_in_a_listed_project", {"product": Product.MAX_AI}, "1", True),
+            ("job_with_no_origin", {}, None, True),
+            ("batch_export_run", {"product": Product.BATCH_EXPORT, "query_type": "batch_export"}, None, True),
+            ("person_in_the_app", {"route_id": QUERY_API_ROUTE}, None, True),
+            ("shared_link", {"route_id": QUERY_API_ROUTE, "access_method": AccessMethod.SHARING_TOKEN}, None, True),
+            ("personal_api_key", {"access_method": AccessMethod.PERSONAL_API_KEY}, None, False),
+            ("endpoint_call", {"access_method": AccessMethod.PROJECT_SECRET_API_KEY}, None, False),
+            ("oauth_token", {"access_method": AccessMethod.OAUTH}, None, False),
+            ("identity_assertion_token", {"access_method": AccessMethod.ID_JAG}, None, False),
+            ("posthog_ai_in_the_app", {"route_id": QUERY_API_ROUTE, "product": Product.MAX_AI}, None, False),
+            ("personal_api_key_of_a_listed_project", {"access_method": AccessMethod.PERSONAL_API_KEY}, 1, True),
+            ("personal_api_key_of_an_unlisted_project", {"access_method": AccessMethod.PERSONAL_API_KEY}, 11, False),
+            ("posthog_ai_in_a_listed_project", {"product": Product.MAX_AI}, 1, True),
         ]
     )
     def test_native_events_table_rejects_whole_document_calculations_by_sender_and_listed_project(
-        self, _name: str, tags: dict[str, Any], listed_projects: str, allowed: bool
+        self, _name: str, tags: dict[str, Any], listed_project: int | None, allowed: bool
     ) -> None:
         select = "SELECT toString(properties) FROM events"
-        with tags_context(**tags), instance_setting_lists(listed_projects):
+
+        def project_is_in_the_flag(flag: str, *args: Any, **kwargs: Any) -> bool:
+            return flag == EVENTS_TABLE_WHOLE_PROPERTIES_FLAG and kwargs["groups"] == {"project": str(listed_project)}
+
+        with (
+            tags_context(**tags),
+            patch("posthog.models.event.new_events_schema.is_cloud", return_value=True),
+            patch(
+                "posthog.models.event.new_events_schema.posthoganalytics.feature_enabled",
+                side_effect=project_is_in_the_flag,
+            ),
+        ):
             if allowed:
                 assert "events.properties" in self._print_select(select, use_new_events_schema=True)
             else:
@@ -815,7 +806,7 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
             ),
         ]
     )
-    @api_key_query()
+    @tags_context(access_method=AccessMethod.PERSONAL_API_KEY)
     def test_native_events_table_keeps_key_reads_and_selected_documents(self, _name: str, select: str) -> None:
         printed = self._print_select(select, use_new_events_schema=True)
 

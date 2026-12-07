@@ -118,6 +118,11 @@ EVENTS_TABLE_ROLLOUT_FLAG = "new-events-table-rollout"
 # every project or to projects listed by id, never to a percentage, or the browser and the API disagree. The
 # browser sends no region, so this flag gets none here either, and a condition on region matches nowhere.
 EVENTS_TABLE_SELF_SERVE_FLAG = "new-events-table-self-serve"
+# Staff list in this flag's release conditions, by the group properties id and region, the projects that may
+# calculate on the whole properties column on events_json. HogQL rejects such a query from every other project
+# when an API key, an OAuth token or PostHog AI sends it. A listed project runs these queries at that table's
+# higher cost.
+EVENTS_TABLE_WHOLE_PROPERTIES_FLAG = "new-events-table-whole-properties-calculations"
 
 
 def _flag_enabled_for_project(flag: str, team_id: int, region: str | None = None) -> bool:
@@ -152,6 +157,12 @@ def project_moved_to_new_events_table(team_id: int | None) -> bool:
         return False
     return team_id in _allowlisted_team_ids() or _flag_enabled_for_project(
         EVENTS_TABLE_ROLLOUT_FLAG, team_id, region=get_instance_region()
+    )
+
+
+def project_may_calculate_on_whole_properties(team_id: int | None) -> bool:
+    return team_id is not None and _flag_enabled_for_project(
+        EVENTS_TABLE_WHOLE_PROPERTIES_FLAG, team_id, region=get_instance_region()
     )
 
 

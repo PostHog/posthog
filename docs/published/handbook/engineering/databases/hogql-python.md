@@ -368,8 +368,8 @@ The sender of such a query gets the error back and can rewrite the query.
 Every other query is allowed.
 A person in the app or on a shared link runs a query a few times and sees the result.
 A job that runs unattended, such as a batch export, an alert check, a view build or a subscription delivery, would stop working with nobody there to read the error, so a query with no sender is allowed as well.
-A project listed in the instance setting `HOGQL_WHOLE_PROPERTIES_CALCULATION_TEAMS` is never rejected.
-Staff list a project there when its queries have to keep running, and each listed project runs them at the native table's higher cost.
+A project in the feature flag `new-events-table-whole-properties-calculations` is never rejected.
+Staff add a project to the flag's release conditions, by the group properties `id` and `region`, when its queries have to keep running, and each listed project runs them at the native table's higher cost.
 A query that a test compiles directly has no sender, so a test of the rejection tags its query as an API-key query with `tags_context`.
 Grouping keys and expressions evaluated after grouping use the general property reader so conversions reference the same expression as GROUP BY.
 This includes window inputs, HAVING, ORDER BY and LIMIT BY; ordinary aggregate inputs and row-level predicates retain direct-path optimizations.
