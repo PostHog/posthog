@@ -3,13 +3,17 @@ import time
 import uuid
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urljoin, urlparse
 
 from django.conf import settings
 
 import structlog
 
-from posthog.egress.slack.transport import slack_file_request
+from posthog.egress.slack.transport import (
+    SlackFileRefusal,
+    SlackFileRequestRefused,
+    is_slack_file_url,
+    slack_file_request,
+)
 
 from products.slack_app.backend.services.slack_messages import SlackFileRef, SlackThreadMessage
 from products.slack_app.backend.services.slack_scopes import has_scopes
@@ -25,7 +29,6 @@ MAX_SLACK_ATTACHMENTS_PER_MESSAGE = 15
 # the one the thread opened with.
 MAX_SLACK_ATTACHMENTS_PER_THREAD = 15
 SLACK_DOWNLOAD_TIMEOUT_SECONDS = 15
-MAX_SLACK_DOWNLOAD_REDIRECTS = 5
 
 # What one turn may spend fetching attachments, across the triggering message and the
 # rest of the thread together. The per-file caps bound a single download, but the
@@ -39,7 +42,6 @@ SLACK_ATTACHMENT_BATCH_SECONDS = 240
 
 _MAX_ATTACHMENT_NAME_CHARS = 120
 
-_ALLOWED_SLACK_FILE_HOST_SUFFIXES = ("slack.com", "slack-edge.com", "slack-files.com")
 
 # Slack applies no file type rule of its own. The task artifact store decides what a
 # user may attach, so Slack, PostHog Desktop, and PostHog AI accept the same files.
@@ -143,14 +145,6 @@ def attachment_display_name(file: SlackFileRef) -> str:
     return name[:_MAX_ATTACHMENT_NAME_CHARS] or "slack-attachment"
 
 
-def _is_allowed_slack_file_url(url: str) -> bool:
-    parsed = urlparse(url)
-    hostname = parsed.hostname or ""
-    if parsed.scheme != "https":
-        return False
-    return any(hostname == suffix or hostname.endswith(f".{suffix}") for suffix in _ALLOWED_SLACK_FILE_HOST_SUFFIXES)
-
-
 def _is_html_file(filename: str, content_type: str, slack_filetype: str) -> bool:
     extension = os.path.splitext(filename.lower())[1]
     return extension in _HTML_EXTENSIONS or content_type in _HTML_MIME_TYPES or slack_filetype.lower() == "html"
@@ -168,82 +162,66 @@ def _download_slack_file(
     max_file_bytes: int,
     expects_html: bool,
 ) -> bytes | None:
-    next_url = url
     max_bytes = min(max_file_bytes, budget.remaining_bytes)
-    for _ in range(MAX_SLACK_DOWNLOAD_REDIRECTS + 1):
-        if budget.is_expired():
-            logger.warning("slack_attachment_download_deadline_reached")
-            return None
-
-        if not _is_allowed_slack_file_url(next_url):
-            parsed = urlparse(next_url)
-            logger.warning("slack_attachment_download_rejected_host", host=parsed.hostname)
-            return None
-
+    try:
         response = slack_file_request(
-            "GET",
-            next_url,
+            url,
             source="slack_app_attachments",
             endpoint="files.download",
             app_id="posthog",
             headers={"Authorization": f"Bearer {bot_token}"},
-            # `requests` applies a scalar timeout to the connect and to each socket read,
-            # not to the whole response, so a slow-drip body can hold a streamed download
-            # far past it. Clamping to what is left of the batch keeps one such download
-            # from consuming time the remaining files need.
-            timeout=min(SLACK_DOWNLOAD_TIMEOUT_SECONDS, budget.seconds_left()),
-            allow_redirects=False,
+            timeout=SLACK_DOWNLOAD_TIMEOUT_SECONDS,
+            deadline=time.monotonic() + budget.seconds_left(),
             stream=True,
         )
-        try:
-            if response.is_redirect:
-                location = response.headers.get("Location")
-                if not location:
+    except SlackFileRequestRefused as refused:
+        if refused.reason is SlackFileRefusal.DEADLINE:
+            logger.warning("slack_attachment_download_deadline_reached")
+        elif refused.reason is SlackFileRefusal.HOST:
+            logger.warning("slack_attachment_download_rejected_host", host=refused.host)
+        elif refused.reason is SlackFileRefusal.TOO_MANY_REDIRECTS:
+            logger.warning("slack_attachment_download_too_many_redirects")
+        return None
+
+    try:
+        if response.status_code != 200:
+            logger.warning("slack_attachment_download_failed_status", status_code=response.status_code)
+            return None
+
+        # Slack answers HTTP 200 with its HTML login page when the bot cannot read a
+        # file, for example a file with access restrictions. An HTML body for a file
+        # that is not HTML is that page, and forwarding it would give the agent a
+        # login page in place of the file.
+        response_content_type = _normalize_content_type(response.headers.get("Content-Type"))
+        if response_content_type in _HTML_MIME_TYPES and not expects_html:
+            logger.warning("slack_attachment_download_html_interstitial", content_type=response_content_type)
+            return None
+
+        content_length = response.headers.get("Content-Length")
+        if content_length:
+            try:
+                if int(content_length) > max_bytes:
+                    logger.warning("slack_attachment_download_rejected_size", content_length=content_length)
                     return None
-                next_url = urljoin(next_url, location)
+            except ValueError:
+                return None
+
+        chunks: list[bytes] = []
+        total = 0
+        for chunk in response.iter_content(chunk_size=64 * 1024):
+            if not chunk:
                 continue
-
-            if response.status_code != 200:
-                logger.warning("slack_attachment_download_failed_status", status_code=response.status_code)
+            if budget.is_expired():
+                logger.warning("slack_attachment_download_deadline_reached_mid_body", total=total)
                 return None
-
-            # Slack answers HTTP 200 with its HTML login page when the bot cannot read a
-            # file, for example a file with access restrictions. An HTML body for a file
-            # that is not HTML is that page, and forwarding it would give the agent a
-            # login page in place of the file.
-            response_content_type = _normalize_content_type(response.headers.get("Content-Type"))
-            if response_content_type in _HTML_MIME_TYPES and not expects_html:
-                logger.warning("slack_attachment_download_html_interstitial", content_type=response_content_type)
+            total += len(chunk)
+            if total > max_bytes:
+                logger.warning("slack_attachment_download_rejected_body_size", total=total)
                 return None
-
-            content_length = response.headers.get("Content-Length")
-            if content_length:
-                try:
-                    if int(content_length) > max_bytes:
-                        logger.warning("slack_attachment_download_rejected_size", content_length=content_length)
-                        return None
-                except ValueError:
-                    return None
-
-            chunks: list[bytes] = []
-            total = 0
-            for chunk in response.iter_content(chunk_size=64 * 1024):
-                if not chunk:
-                    continue
-                if budget.is_expired():
-                    logger.warning("slack_attachment_download_deadline_reached_mid_body", total=total)
-                    return None
-                total += len(chunk)
-                if total > max_bytes:
-                    logger.warning("slack_attachment_download_rejected_body_size", total=total)
-                    return None
-                chunks.append(chunk)
-            return b"".join(chunks)
-        finally:
-            response.close()
-
-    logger.warning("slack_attachment_download_too_many_redirects")
-    return None
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        response.close()
 
 
 def _file_dedupe_key(file: SlackFileRef) -> str:
@@ -398,7 +376,7 @@ def _prepare_files(
         if not url:
             skipped_messages.append(f"{filename} was skipped because Slack did not provide a download URL.")
             continue
-        if not _is_allowed_slack_file_url(url):
+        if not is_slack_file_url(url):
             skipped_messages.append(f"{filename} was skipped because its download URL was not a Slack file URL.")
             continue
 

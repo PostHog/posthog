@@ -44,7 +44,6 @@ from products.security.backend.facade.api import is_signup_risk_exempt
 
 logger = structlog.get_logger(__name__)
 
-WORKOS_RADAR_ATTEMPTS_PATH = "/attempts"
 WORKOS_RADAR_TIMEOUT = 5.0
 # Every login waits on this call, so login gets a shorter timeout than signup
 WORKOS_RADAR_LOGIN_TIMEOUT = 2.0
@@ -411,7 +410,6 @@ def _decide_outcome(verdict: RadarVerdict, email: str, action: RadarAction = Rad
 
 def _post_attempt(payload: dict[str, str], timeout: float, action: RadarAction) -> requests.Response:
     return workos_radar_check(
-        WORKOS_RADAR_ATTEMPTS_PATH,
         api_key=settings.WORKOS_RADAR_API_KEY,
         source=action.value,
         timeout=timeout,
@@ -506,7 +504,7 @@ def send_attempt_success(attempt_id: str, challenge_completed: bool = False) -> 
     if challenge_completed:
         body["challenge_status"] = "success"
     response = workos_radar_report(
-        f"{WORKOS_RADAR_ATTEMPTS_PATH}/{attempt_id}",
+        attempt_id,
         api_key=settings.WORKOS_RADAR_API_KEY,
         timeout=WORKOS_RADAR_TIMEOUT,
         json=body,

@@ -71,7 +71,6 @@ def system_one(
         endpoint=SYSTEM_ONE_ENDPOINT,
         priority=priority,
         timeout=timeout,
-        allow_redirects=False,
         json=build_system_one_body(state=state, questions=questions, model=model),
     )
 

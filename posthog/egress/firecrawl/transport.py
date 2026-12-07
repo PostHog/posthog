@@ -65,6 +65,7 @@ def firecrawl_request(
     return _firecrawl_client.request(
         method,
         api_url(_API_URL, path),
+        allow_redirects=False,
         source=source,
         headers={"Authorization": f"Bearer {api_key}"},
         scope=ACCOUNT_SCOPE_ID,

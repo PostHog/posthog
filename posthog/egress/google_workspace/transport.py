@@ -58,6 +58,7 @@ def google_workspace_request(
     return _google_workspace_client.request(
         method,
         api_url(_API_URLS[api], path),
+        allow_redirects=False,
         source=source,
         headers={"Authorization": f"Bearer {access_token}"},
         scope=account_id,
