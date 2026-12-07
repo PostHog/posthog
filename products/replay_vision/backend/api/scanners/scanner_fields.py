@@ -10,7 +10,7 @@ from rest_framework import serializers
 from posthog.models.team import Team
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
-from products.replay_vision.backend.scanner_draft import readable_entity_kinds
+from products.replay_vision.backend.scanner_draft.goal_matching import readable_entity_kinds
 from products.replay_vision.backend.scanner_query import (
     ScannerQueryError,
     clean_scanner_query,
