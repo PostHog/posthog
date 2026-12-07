@@ -95,6 +95,7 @@ let segmenter: Intl.Segmenter | null | undefined
 /** Older browsers (e.g. Firefox before 125) have no `Intl.Segmenter`, so build it on first use and only if it exists. */
 function graphemeSegmenter(): Intl.Segmenter | null {
     if (segmenter === undefined) {
+        // oxlint-disable-next-line react-doctor/js-hoist-intl
         segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('und', { granularity: 'grapheme' }) : null
     }
     return segmenter

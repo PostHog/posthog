@@ -29,8 +29,8 @@ const placementKeys = PLACEMENTS.map((placement) => placement.key) as [
 
 const guidanceRuleBase = z.object({
     id: z.string().regex(/^[a-z0-9-]+$/),
-    /** The feature flag that turns the rule on for a caller. Every rule ships off. */
-    flag: z.string().min(1),
+    /** The feature flag that turns the rule on for a caller. Every rule ships behind one; see AGENTS.md. */
+    flag: z.string().min(1).optional(),
     trigger: z.object({
         /** Effective tool name (the inner tool for exec calls). A trailing `*` matches a prefix. */
         tool: z.string().min(1).optional(),
@@ -69,6 +69,7 @@ const textRuleSchema = guidanceRuleBase
 
 const experimentRuleSchema = guidanceRuleBase
     .extend({
+        flag: z.string().min(1),
         experiment: z.object({
             placement: z.enum(placementKeys),
             text: z.custom<ExperimentText>((value) => typeof value === 'function'),

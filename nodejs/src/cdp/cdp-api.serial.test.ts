@@ -1414,7 +1414,7 @@ describe('CDP API', () => {
         })
     })
 
-    it('redacts a flow function action secret from mocked async function logs', async () => {
+    it('redacts a flow function action secret from mocked async function logs and a crashed step', async () => {
         const SECRET_TOKEN = 'super-secret-flow-token-xyz'
 
         await insertHogFunctionTemplate(hub.postgres, {
@@ -1451,18 +1451,29 @@ describe('CDP API', () => {
             ],
         }
 
-        const res = await supertest(app).post(`/api/projects/${team.id}/hog_flows/new/invocations`).send({
-            globals,
-            mock_async_functions: true,
-            configuration: flowConfiguration,
-            current_action_id: 'fetch_node',
-        })
+        const testRun = (): supertest.Test =>
+            supertest(app).post(`/api/projects/${team.id}/hog_flows/new/invocations`).send({
+                globals,
+                mock_async_functions: true,
+                configuration: flowConfiguration,
+                current_action_id: 'fetch_node',
+            })
+
+        const res = await testRun()
 
         expect(res.status).toEqual(200)
         const allLogText = res.body.logs.map((log: any) => log.message).join('\n')
         expect(allLogText).not.toContain(SECRET_TOKEN)
         // Confirm redaction actually ran, rather than passing because no fetch log was emitted.
         expect(allLogText).toContain('***REDACTED***')
+
+        jest.spyOn(api['hogFlowExecutor'], 'executeCurrentAction').mockRejectedValueOnce(
+            new Error(`Request with Bearer ${SECRET_TOKEN} failed`)
+        )
+        const crashed = await testRun()
+
+        expect(crashed.status).toEqual(500)
+        expect(crashed.body.error).toEqual(['Request with Bearer ***REDACTED*** failed'])
     })
 
     it('gives a function step in a test of an unsaved workflow the workflow id new', async () => {

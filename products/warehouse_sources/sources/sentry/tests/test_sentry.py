@@ -325,21 +325,36 @@ class TestSentryTransport:
         for scope in REQUIRED_SENTRY_SCOPES:
             assert scope in error
 
-    def test_validate_credentials_404_does_not_echo_org_slug(self) -> None:
-        with scripted_network(always(ScriptedResponse(status=404))):
+    @parameterized.expand(
+        [
+            (
+                "rejected_token",
+                401,
+                "Your Sentry auth token is invalid or has been revoked. "
+                "Create a new personal token in your Sentry account settings, then reconnect.",
+            ),
+            (
+                "unknown_org",
+                404,
+                "Sentry organization not found. Verify your organization slug, then reconnect.",
+            ),
+            (
+                "unexpected_status",
+                500,
+                "Could not connect to Sentry. Check your auth token and organization slug, then reconnect.",
+            ),
+        ]
+    )
+    def test_validate_credentials_error_status_shows_actionable_message(
+        self, _name: str, status: int, expected_error: str
+    ) -> None:
+        # The raw body and the org slug must never reach the customer.
+        with scripted_network(always(ScriptedResponse(status=status, json={"detail": "internal sentry detail"}))):
             valid, error = validate_credentials(auth_token="token", organization_slug="secret-org-slug")
 
         assert not valid
-        assert error == "Sentry organization not found. Verify your organization slug, then reconnect."
+        assert error == expected_error
         assert "secret-org-slug" not in (error or "")
-
-    def test_validate_credentials_unexpected_status_hides_vendor_detail(self) -> None:
-        # The raw body must never reach the customer.
-        with scripted_network(always(ScriptedResponse(status=500, json={"detail": "internal sentry detail"}))):
-            valid, error = validate_credentials(auth_token="token", organization_slug="acme")
-
-        assert not valid
-        assert error == "Could not connect to Sentry. Check your auth token and organization slug, then reconnect."
 
     def test_sentry_source_rejects_unknown_api_base_url_at_runtime(self) -> None:
         with pytest.raises(

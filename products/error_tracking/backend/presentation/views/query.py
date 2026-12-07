@@ -20,6 +20,7 @@ from posthog.schema import (
     EventsQuery,
 )
 
+from posthog.hogql.database.request_scope import SharedDatabases, sharing_databases
 from posthog.hogql.errors import ResolutionError
 
 from posthog.api.mixins import ValidatedRequest, validated_request
@@ -262,27 +263,34 @@ class ErrorTrackingQueryViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 missing_symbols_frames=None,
             )
         issue = cast(dict[str, object], raw_results[0])
-        event_properties = self._issue_event_properties(
-            request,
-            issue_id,
-            after=date_range.get("date_from"),
-            before=date_range.get("date_to"),
-            order="DESC",
-            filter_test_accounts=filter_test_accounts,
-            select=CONTEXT_EVENT_SELECTS,
-        )
-        first_event_properties: dict[str, object] = {}
-        if (window := first_event_window(issue_basics.first_seen)) is not None:
-            # Test accounts stay in, because first_seen counts their events too.
-            first_event_properties = self._issue_event_properties(
+        # The event and breakdown queries run as the requesting user, and each would build its own HogQL database,
+        # which is slow for a team with many warehouse tables. Inside this scope they share one. The issue query
+        # above runs without a user, so it cannot share and stays outside.
+        breakdown: dict[str, object] | None = None
+        with sharing_databases(SharedDatabases()):
+            event_properties = self._issue_event_properties(
                 request,
                 issue_id,
-                after=window.after,
-                before=window.before,
-                order="ASC",
-                filter_test_accounts=False,
-                select=RELEASE_EVENT_SELECTS,
+                after=date_range.get("date_from"),
+                before=date_range.get("date_to"),
+                order="DESC",
+                filter_test_accounts=filter_test_accounts,
+                select=CONTEXT_EVENT_SELECTS,
             )
+            first_event_properties: dict[str, object] = {}
+            if (window := first_event_window(issue_basics.first_seen)) is not None:
+                # Test accounts stay in, because first_seen counts their events too.
+                first_event_properties = self._issue_event_properties(
+                    request,
+                    issue_id,
+                    after=window.after,
+                    before=window.before,
+                    order="ASC",
+                    filter_test_accounts=False,
+                    select=RELEASE_EVENT_SELECTS,
+                )
+            if include_breakdown:
+                breakdown = self._issue_breakdown(request, issue_id, date_range, filter_test_accounts)
         missing_symbols = self._missing_symbols(issue_id, event_properties)
         payload = compact_dict(
             {
@@ -300,8 +308,8 @@ class ErrorTrackingQueryViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 "sparkline": build_sparkline(issue, volume_resolution) if include_sparkline else None,
             }
         )
-        if include_breakdown:
-            payload["breakdown"] = self._issue_breakdown(request, issue_id, date_range, filter_test_accounts)
+        if breakdown is not None:
+            payload["breakdown"] = breakdown
         return self._issue_response(
             request,
             issue_id,
