@@ -72,7 +72,7 @@ import { TeamWorkflowsConfigService } from '../managers/team-workflows-config.se
 import { HogFunctionMonitoringService } from '../monitoring/hog-function-monitoring.service'
 import { MAX_PENDING_EMAIL_REPORTS, WorkflowsActivationReporter } from '../monitoring/workflows-activation-reporter'
 import { OPTIONAL_VALKEY_TIMEOUT_MS, createSesRateLimiterValkeyPool } from '../rate-limiter/rate-limiter-valkey-pool'
-import { RateLimiterService } from '../rate-limiter/rate-limiter.service'
+import { CLAIM_DEADLINE_MS, RateLimiterService } from '../rate-limiter/rate-limiter.service'
 import { AttachmentStore } from './attachment-store'
 import { selectEmailSenderIntegrationId } from './email-sender-selection'
 import { EmailStatus, EmailStatusService } from './email-status.service'
@@ -322,14 +322,14 @@ describe('EmailService', () => {
                 )
             ),
     })
-    const limiterValkeyPool = (poolMaxSize: number): RedisV2 =>
+    const limiterValkeyPool = (poolMaxSize: number, keyPrefix = ''): RedisV2 =>
         createRedisV2PoolFromConfig({
             connection: hub.CDP_REDIS_HOST
                 ? {
                       url: hub.CDP_REDIS_HOST,
-                      options: { port: hub.CDP_REDIS_PORT, password: hub.CDP_REDIS_PASSWORD },
+                      options: { port: hub.CDP_REDIS_PORT, password: hub.CDP_REDIS_PASSWORD, keyPrefix },
                   }
-                : { url: hub.REDIS_URL },
+                : { url: hub.REDIS_URL, options: { keyPrefix } },
             poolMinSize: hub.REDIS_POOL_MIN_SIZE,
             poolMaxSize,
         })
@@ -1768,6 +1768,7 @@ describe('EmailService', () => {
         describe('global SES bucket', () => {
             let bucket: SesBucket
             let chargesBeforeReadsValkey: RedisV2 | undefined
+            let isolatedValkey: RedisV2 | undefined
 
             const bucketOn = (valkey: RedisV2): SesBucket => ({
                 limiter: new RateLimiterService(valkey, { name: 'ses-copies-test' }),
@@ -2016,12 +2017,11 @@ describe('EmailService', () => {
                             return Promise.reject(new Error('metering is off'))
                         },
                     }
-                    const realValkey = chargesBeforeReadsValkey!
+                    const realValkey = (isolatedValkey ??= limiterValkeyPool(1, `@posthog-test/${randomUUID()}/`))
                     const globalBucket = async (): Promise<Record<string, string> | null> =>
                         await realValkey.useClient({ name: 'test-read' }, (client) =>
                             client.hgetall(SES_GLOBAL_BUCKET_KEY)
                         )
-                    await realValkey.useClient({ name: 'test-reset' }, (client) => client.del(SES_GLOBAL_BUCKET_KEY))
                     const { emailService } = createCdpCoreServices(
                         {
                             ...hub,
@@ -2112,7 +2112,7 @@ describe('EmailService', () => {
                             expect(result.error).toBeUndefined()
                             expect(ses.sent).toHaveLength(1)
                             expect(await testSendTokens('error')).toBe(before + 3)
-                            expect(elapsedMs).toBeLessThan(1_500)
+                            expect(elapsedMs).toBeLessThan(CLAIM_DEADLINE_MS)
                         } finally {
                             await valkey.close()
                         }

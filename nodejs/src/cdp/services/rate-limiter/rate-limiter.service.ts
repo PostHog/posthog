@@ -45,6 +45,7 @@ const claimLatency = new Histogram({
 //                  a bucket that cannot cover the whole request grants nothing and
 //                  consumes nothing, so a caller retrying a multi-token claim cannot
 //                  drain the bucket while never succeeding. 2 grants it all as debt.
+//   ARGV[7]      = 1 records ARGV[2] and ARGV[3] as `lcap` and `lrate`.
 //
 // `now` is sourced via `redis.call('TIME')` so all pods share a single
 // monotonic clock — NTP drift between workers can't over- or under-refill
@@ -76,6 +77,7 @@ local refillPerSecond = tonumber(ARGV[3])
 local ttlSeconds = tonumber(ARGV[4])
 local reserveOnDenyMaxMs = tonumber(ARGV[5])
 local grantMode = tonumber(ARGV[6])
+local recordSettings = ARGV[7] == '1'
 
 local time = redis.call('TIME')
 -- TIME returns {seconds, microseconds}; flatten to epoch ms.
@@ -127,7 +129,11 @@ end
 local granted = math.floor(rawGranted)
 local tokensAfter = available - granted
 
-redis.call('hset', key, 'ts', now, 'pool', tokensAfter, 'cap', highestCap, 'lcap', capacity, 'lrate', refillPerSecond)
+if recordSettings then
+    redis.call('hset', key, 'ts', now, 'pool', tokensAfter, 'cap', highestCap, 'lcap', capacity, 'lrate', refillPerSecond)
+else
+    redis.call('hset', key, 'ts', now, 'pool', tokensAfter, 'cap', highestCap)
+end
 redis.call('expire', key, ttlSeconds)
 
 if granted > 0 or reserveOnDenyMaxMs <= 0 or refillPerSecond <= 0 then
@@ -241,15 +247,10 @@ redis.call('expire', claimKey, claimTtlSeconds)
 return 1
 `
 
-// All-or-nothing claim for a caller that shares a bucket with a primary caller of CLAIM_UP_TO_LUA,
-// such as cdp-api beside the email worker. `lcap` and `lrate` are the capacity and refill rate of
-// the last primary claim. The script first refills the bucket the way the primary would, at `lrate`
-// up to `lcap`, so it drops none of the primary's refill. Then it debits the claim and moves `ts`
-// forward, so the primary's next refill starts after the debit and cannot fill the debit back in.
-// `ts` never moves back when the Valkey clock steps backward. Before a primary claim records
-// `lrate`, the script refills at the caller's own rate, which is never faster than the primary's.
-// It returns 1 when granted, 0 when the bucket is short, and -1 when the request is larger than the
-// bucket can ever hold. A denial writes nothing, and a cold claim above capacity creates no key.
+// All-or-nothing claim beside the caller that records `lcap` and `lrate` through CLAIM_UP_TO_LUA.
+// It refills at those settings so it drops none of that caller's refill, and moves `ts` forward so
+// that caller cannot refill the debit back. Returns 1 when granted, 0 when the bucket is short, and
+// -1 when the request is larger than the bucket can hold. A denial writes nothing.
 const CLAIM_SECONDARY_ALL_OR_NOTHING_LUA = `
 local key = KEYS[1]
 local requested = tonumber(ARGV[1])
@@ -271,9 +272,17 @@ if existing[1] == false then
 end
 
 local lastTs = tonumber(existing[1])
+local currentTokens = capacity
+if existing[2] ~= false then
+    currentTokens = tonumber(existing[2])
+end
 local highestCap = capacity
 if existing[3] ~= false then
-    highestCap = math.max(capacity, tonumber(existing[3]))
+    if existing[4] == false and capacity > tonumber(existing[3]) then
+        currentTokens = currentTokens + capacity - tonumber(existing[3])
+    else
+        highestCap = math.max(capacity, tonumber(existing[3]))
+    end
 end
 local effectiveCap = highestCap
 if existing[4] ~= false then
@@ -281,10 +290,6 @@ if existing[4] ~= false then
 end
 if requested > effectiveCap then
     return -1
-end
-local currentTokens = effectiveCap
-if existing[2] ~= false then
-    currentTokens = tonumber(existing[2])
 end
 local rate = refillPerSecond
 if existing[5] ~= false then
@@ -316,6 +321,7 @@ export interface ClaimRequest {
     refillPerSecond: number
     /** Bucket TTL in seconds — long enough that an idle bucket can cold-start at full capacity. */
     ttlSeconds?: number
+    recordSettings?: boolean
 }
 
 export class RateLimiterService {
@@ -378,15 +384,22 @@ export class RateLimiterService {
         if (!(req.requested > 0) || !Number.isFinite(req.requested)) {
             return 'granted'
         }
-        return await this.evalGrantOrDeny('claimAllOrNothingUnreserved', [req.key], this.config.claimDeadlineMs, [
-            CLAIM_SECONDARY_ALL_OR_NOTHING_LUA,
-            1,
-            req.key,
-            String(req.requested),
-            String(req.capacity),
-            String(req.refillPerSecond),
-            String(req.ttlSeconds ?? 3600),
-        ])
+        const reply = await this.evalGrantOrDeny(
+            'claimAllOrNothingUnreserved',
+            [req.key],
+            this.config.claimDeadlineMs,
+            [-1, 0, 1],
+            [
+                CLAIM_SECONDARY_ALL_OR_NOTHING_LUA,
+                1,
+                req.key,
+                String(req.requested),
+                String(req.capacity),
+                String(req.refillPerSecond),
+                String(req.ttlSeconds ?? 3600),
+            ]
+        )
+        return reply === null ? 'unavailable' : reply === 1 ? 'granted' : reply === 0 ? 'denied' : 'exceeds_capacity'
     }
 
     public async chargeWithDebt(req: ClaimRequest): Promise<boolean> {
@@ -460,10 +473,11 @@ export class RateLimiterService {
         reqs: ClaimRequest[],
         claim: { key: string; attempt: string; ttlSeconds: number }
     ): Promise<'granted' | 'denied' | 'unavailable'> {
-        const outcome = await this.evalGrantOrDeny(
+        const reply = await this.evalGrantOrDeny(
             'claimAllOrNothingAcross',
             reqs.map((req) => req.key),
             CLAIM_DEADLINE_MS,
+            [0, 1],
             [
                 CLAIM_ALL_OR_NOTHING_ACROSS_LUA,
                 reqs.length + 1,
@@ -479,35 +493,36 @@ export class RateLimiterService {
                 String(claim.ttlSeconds),
             ]
         )
-        return outcome === 'exceeds_capacity' ? 'denied' : outcome
+        return reply === null ? 'unavailable' : reply === 1 ? 'granted' : 'denied'
     }
 
     private async evalGrantOrDeny(
         operation: string,
         keys: string[],
         deadlineMs: number | undefined,
+        validReplies: number[],
         [script, numKeys, ...args]: [string, number, ...string[]]
-    ): Promise<'granted' | 'denied' | 'exceeds_capacity' | 'unavailable'> {
+    ): Promise<number | null> {
         const endTimer = claimLatency.startTimer({ limiter: this.config.name })
         try {
             const result = await this.valkey.useClient(
                 { name: `rate-limiter:${this.config.name}:${operation}`, timeout: 1000, deadlineMs },
                 (client) => client.eval(script, numKeys, ...args)
             )
-            if (result !== 0 && result !== 1 && result !== -1) {
+            if (typeof result !== 'number' || !validReplies.includes(result)) {
                 logger.warn('🪙', `RateLimiterService(${this.config.name}) returned invalid grant`, {
                     keys,
                     raw: result,
                 })
                 claimCounter.inc({ limiter: this.config.name, result: 'valkey_error' })
-                return 'unavailable'
+                return null
             }
             claimCounter.inc({ limiter: this.config.name, result: result === 1 ? 'granted_full' : 'denied' })
-            return result === 1 ? 'granted' : result === 0 ? 'denied' : 'exceeds_capacity'
+            return result
         } catch (err) {
             logger.warn('🪙', `RateLimiterService(${this.config.name}) claim threw`, { keys, error: String(err) })
             claimCounter.inc({ limiter: this.config.name, result: 'valkey_error' })
-            return 'unavailable'
+            return null
         } finally {
             endTimer()
         }
@@ -560,7 +575,8 @@ export class RateLimiterService {
                         String(req.refillPerSecond),
                         String(ttlSeconds),
                         String(reserveOnDenyMs),
-                        { upTo: '0', allOrNothing: '1', debt: '2' }[grantMode]
+                        { upTo: '0', allOrNothing: '1', debt: '2' }[grantMode],
+                        req.recordSettings ? '1' : '0'
                     )
             )
 
