@@ -333,6 +333,34 @@ export const RefreshSlowedByPlan: Story = {
     },
 }
 
+export const RefreshSkippedBySlowRun: Story = {
+    parameters: {
+        msw: {
+            mocks: {
+                get: {
+                    '/api/environments/:team_id/data_modeling_nodes/:id/': () => [200, { ...node, type: 'matview' }],
+                    '/api/environments/:team_id/warehouse_saved_queries/:id/': () => [
+                        200,
+                        {
+                            ...savedQuery,
+                            is_materialized: true,
+                            status: 'Completed',
+                            sync_frequency: '15min',
+                            schedule_overrun: {
+                                interval_seconds: 900,
+                                duration_seconds: 2460,
+                                at: '2026-09-13T21:00:00Z',
+                            },
+                        },
+                    ],
+                    '/api/projects/:team_id/data_modeling_jobs/': () => [200, { results: [], count: 0, next: null }],
+                },
+            },
+        },
+        testOptions: { snapshotBrowsers: [] },
+    },
+}
+
 export const NarrowMaterializedView: Story = {
     ...MaterializedView,
     decorators: NarrowView.decorators,

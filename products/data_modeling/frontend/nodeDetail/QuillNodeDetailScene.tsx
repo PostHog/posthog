@@ -23,6 +23,7 @@ import { QuillNodeDetailQuery } from './QuillNodeDetailQuery'
 import { QuillNodeDetailTests } from './QuillNodeDetailTests'
 import { QuillNodeDetailTestsTabLabel } from './QuillNodeDetailTestsTabLabel'
 import { QuillPlanFloorClampNotice } from './QuillPlanFloorClampNotice'
+import { QuillScheduleOverrunNotice } from './QuillScheduleOverrunNotice'
 
 const TAB_LABELS: Record<NodeDetailSceneTab, string> = {
     query: 'Query',
@@ -117,6 +118,7 @@ export function QuillNodeDetailScene({ id }: { id: string }): JSX.Element {
         <SceneContent>
             <QuillNodeDetailHeader id={id} />
             <QuillPlanFloorClampNotice id={id} />
+            <QuillScheduleOverrunNotice id={id} />
             <NodeDetailOverview id={id} />
             {!effectiveTab ? (
                 <Skeleton className="h-8 w-96 max-w-full" />

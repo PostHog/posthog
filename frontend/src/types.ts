@@ -6141,6 +6141,7 @@ export interface DataWarehouseSavedQuery {
     sync_frequency_bounds?: SyncFrequencyBoundsApi
     /** Set while a plan floor rewrite of the cadence stands. Single fetches only */
     plan_clamp?: DataWarehouseSavedQueryApi['plan_clamp']
+    schedule_overrun?: DataWarehouseSavedQueryApi['schedule_overrun']
     status?: string
     managed_viewset_kind: DataWarehouseManagedViewsetKind | null
     folder_id?: string | null

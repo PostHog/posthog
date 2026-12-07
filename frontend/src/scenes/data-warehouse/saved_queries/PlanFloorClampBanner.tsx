@@ -8,7 +8,7 @@ const CADENCE_UNITS: [seconds: number, singular: string][] = [
     [60, 'minute'],
 ]
 
-function everyCadence(seconds: number): string {
+export function everyCadence(seconds: number): string {
     const [unitSeconds, unit] = CADENCE_UNITS.find(([unitSeconds]) => seconds % unitSeconds === 0) ?? [1, 'second']
     const count = seconds / unitSeconds
     return count === 1 ? `every ${unit}` : `every ${count} ${unit}s`
