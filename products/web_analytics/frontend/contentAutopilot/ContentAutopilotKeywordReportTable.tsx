@@ -166,7 +166,7 @@ const KeywordDetails = ({ row, totalAnswers }: { row: AEOKeywordReportRowApi; to
                 </span>
             </Hint>
         </Detail>
-        <Detail label="Citation position">
+        <Detail label="Link position">
             <Hint title="Where your site ranks among the cited sources, on average, in answers that contain this keyword and cite you. 1 is first.">
                 <span>
                     <Decimal value={row.avg_citation_position} />
@@ -273,7 +273,7 @@ export const ContentAutopilotKeywordReportTable = (): JSX.Element => {
             title: (
                 <GroupTitle
                     title="AI answers"
-                    description={`An answer or search counts for a keyword when its text contains the keyword. A share needs at least ${MIN_RATED_ANSWERS} answers; below that the count shows instead. Expand a row for prompts, uses per answer, citation position and first mention.`}
+                    description={`An answer or search counts for a keyword when its text contains the keyword. A share needs at least ${MIN_RATED_ANSWERS} answers; below that the count shows instead. Expand a row for prompts, uses per answer, link position and first mention.`}
                 />
             ),
             children: aiColumns(totalAnswers, sorting?.order ?? -1),

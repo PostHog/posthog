@@ -1,5 +1,6 @@
-import type { AEOPromptSetRankingsApi } from 'products/web_analytics/frontend/generated/api.schemas'
+import type { AEOPromptSetRankingsApi, AEORankedBrandApi } from 'products/web_analytics/frontend/generated/api.schemas'
 
+import { shareChange } from './shares'
 import { daysFromFirstData } from './visibilityChart'
 
 export interface RankingsChartSeries {
@@ -47,3 +48,12 @@ export function rankingsChart(rankings: AEOPromptSetRankingsApi): RankingsChart 
         hasData: series.some(({ data }) => data.some(Number.isFinite)),
     }
 }
+
+/** The note that replaces the change column when no brand has an earlier period to compare with, or null when the
+ *  column has something to show. An empty table needs neither. */
+export const rankingsChangeNote = (
+    brands: Pick<AEORankedBrandApi, 'visibility' | 'previous_visibility'>[]
+): string | null =>
+    brands.length === 0 || brands.some((brand) => shareChange(brand.visibility, brand.previous_visibility) !== null)
+        ? null
+        : 'Change appears once the earlier period has enough answers.'

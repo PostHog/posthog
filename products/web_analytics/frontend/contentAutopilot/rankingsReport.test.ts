@@ -1,6 +1,6 @@
 import type { AEOPromptSetRankingsApi } from '../generated/api.schemas'
 import { EXAMPLE_PROMPT_SET_RANKINGS } from './contentAutopilotStoryFixtures'
-import { rankingsChart } from './rankingsReport'
+import { rankingsChangeNote, rankingsChart } from './rankingsReport'
 
 describe('rankingsReport', () => {
     it('starts at the first day with answers and breaks the line of a brand on a day it has no value', () => {
@@ -67,5 +67,22 @@ describe('rankingsReport', () => {
             ['example.com', 0],
             ['rival.example.org', 2],
         ])
+    })
+
+    const NOTE = 'Change appears once the earlier period has enough answers.'
+    it.each([
+        ['every earlier share is missing', [{ visibility: 0.4, previous_visibility: null }], NOTE],
+        ['the current share is missing', [{ visibility: null, previous_visibility: 0.2 }], NOTE],
+        [
+            'one brand has both shares',
+            [
+                { visibility: 0.4, previous_visibility: null },
+                { visibility: 0.3, previous_visibility: 0.2 },
+            ],
+            null,
+        ],
+        ['no brand is ranked', [], null],
+    ])('replaces the change column with a note only when no brand has a change: %s', (_, brands, expected) => {
+        expect(rankingsChangeNote(brands)).toBe(expected)
     })
 })
