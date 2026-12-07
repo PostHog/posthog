@@ -708,6 +708,48 @@ class TestCampaignApi:
             ("adg1", "cmp1", "aaa111bbb222"),
         ]
 
+    def test_sublinks_retry_continues_a_throttled_walk_instead_of_restarting(self) -> None:
+        app_path = "/public/v2/apps/aaa111bbb222/trackers"
+        net1_page2 = f"https://api.adjust.com{app_path}/net1/children?cursor=p2"
+
+        def answer(request: RecordedRequest, throttle_net1_page2: bool) -> ScriptedResponse:
+            if request.path == app_path:
+                return _campaign_page(
+                    [{"token": "net1", "has_subtrackers": True}, {"token": "net2", "has_subtrackers": True}]
+                )
+            if request.path == f"{app_path}/net1/children":
+                if request.param("cursor") == "p2":
+                    if throttle_net1_page2:
+                        return ScriptedResponse(status=429)
+                    return _campaign_page([{"token": "cmp2", "has_subtrackers": False}])
+                return _campaign_page([{"token": "cmp1", "has_subtrackers": True}], next_url=net1_page2)
+            if request.path == f"{app_path}/net2/children":
+                return _campaign_page([{"token": "cmp3", "has_subtrackers": False}])
+            if request.path == f"{app_path}/cmp1/children":
+                return _campaign_page([{"token": "adg1", "has_subtrackers": False}])
+            raise AssertionError(f"unexpected request {request.url}")
+
+        first = _driver(app_tokens="aaa111bbb222").run("sublinks", lambda request: answer(request, True))
+
+        assert isinstance(first.raised, AdjustRetryableError)
+        assert first.response is not None and first.response.supports_resume
+        assert [row["token"] for row in first.rows] == ["cmp3", "cmp1"]
+        assert first.final_state is not None
+
+        second = _driver(app_tokens="aaa111bbb222").run(
+            "sublinks", lambda request: answer(request, False), resume_state=first.final_state
+        )
+
+        assert second.raised is None
+        # The link list and the finished net2 subtree are not requested again.
+        assert app_path not in second.paths
+        assert f"{app_path}/net2/children" not in second.paths
+        assert [(row["token"], row["parent_token"]) for row in second.rows] == [
+            ("cmp1", "net1"),
+            ("cmp2", "net1"),
+            ("adg1", "cmp1"),
+        ]
+
     def test_page_cap_fails_the_sync_instead_of_truncating(self) -> None:
         looping = "https://api.adjust.com/public/v2/partners?cursor=again"
         with mock.patch.object(adjust, "MAX_CAMPAIGN_API_PAGES", 3):
