@@ -511,6 +511,8 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
             ("platform_unsnooze_granted", "platform", "granted", None, 200),
             ("logs_clear_without_snooze_restricted", "logs", "restricted", None, 200, False),
             ("platform_clear_without_snooze_restricted", "platform", "restricted", None, 200, False),
+            ("logs_clear_without_snooze_on_broken_restricted", "logs", "restricted", None, 403, False, True),
+            ("logs_clear_without_snooze_on_broken_granted", "logs", "granted", None, 200, False, True),
         ]
     )
     def test_ending_a_pipeline_log_alert_snooze_early_follows_property_access(
@@ -521,6 +523,7 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
         days: int | None,
         expected: int,
         snoozed_first: bool = True,
+        broken: bool = False,
     ) -> None:
         condition = {"threshold_count": 0, "threshold_operator": "above", "window_minutes": 5}
         filters = {"serviceNames": [_PIPELINE]}
@@ -531,9 +534,23 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
         ):
             if api == "logs":
                 base = f"/api/projects/{self.team.pk}/logs/alerts/"
-                alert_id = self.client.post(
-                    base, {"name": "Pipeline alert", "filters": filters, **condition}, format="json"
-                ).json()["id"]
+                if broken:
+                    # Only an alert with its own logs row stores the broken state here.
+                    alert_id = str(
+                        LogsAlertConfiguration.objects.create(
+                            team=self.team,
+                            created_by=self.user,
+                            name="Pipeline alert",
+                            filters=filters,
+                            state=LogsAlertConfiguration.State.BROKEN,
+                            consecutive_failures=5,
+                            **condition,
+                        ).id
+                    )
+                else:
+                    alert_id = self.client.post(
+                        base, {"name": "Pipeline alert", "filters": filters, **condition}, format="json"
+                    ).json()["id"]
 
                 def snooze(until: str | None) -> Any:
                     return self.client.patch(f"{base}{alert_id}/", {"snooze_until": until}, format="json")
@@ -556,6 +573,9 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
             response = snooze(snooze_until)
 
         assert response.status_code == expected, response.json()
+        if broken:
+            alert = LogsAlertConfiguration.objects.get(id=alert_id)
+            assert (alert.state == LogsAlertConfiguration.State.BROKEN) == (expected == 403)
 
     @parameterized.expand(
         [
