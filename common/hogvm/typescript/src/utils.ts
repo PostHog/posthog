@@ -38,8 +38,8 @@ export class HogVMStateException extends HogVMException {
     reason: HogVMStateRejection
 
     constructor(message: string, reason: HogVMStateRejection) {
+        // Keeps the HogVMException name, so the message a user sees does not change.
         super(message, 'contract')
-        this.name = 'HogVMStateException'
         this.reason = reason
     }
 }

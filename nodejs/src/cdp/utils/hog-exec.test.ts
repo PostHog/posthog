@@ -32,7 +32,8 @@ describe('hog-exec', () => {
 
         const before = await rejectedCount('bytecode_vm_state', 'hog_function')
         const refused = await execHog(vmState, { functions: { print } }, { source: 'hog_function' })
-        expect(refused.error?.message).toBe('Invalid Hog bytecode: expected an array')
+        // Function logs print the whole error, so its name must not change.
+        expect(String(refused.error)).toBe('Error: Invalid Hog bytecode: expected an array')
         expect(print).not.toHaveBeenCalled()
         expect(await rejectedCount('bytecode_vm_state', 'hog_function')).toBe(before + 1)
 

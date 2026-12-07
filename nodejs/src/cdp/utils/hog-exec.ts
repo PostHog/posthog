@@ -46,13 +46,11 @@ const hogVMRejectedInput = new Counter({
     labelNames: ['reason', 'source'],
 })
 
-/** Input refused before the VM ran. The refusal is already counted and logged where it is created. */
-export class HogInputRejectedError extends Error {
-    constructor(message: string) {
-        super(message)
-        this.name = 'HogInputRejectedError'
-    }
-}
+/**
+ * Input refused before the VM ran. The refusal is already counted and logged where it is created.
+ * It keeps the default name, so the error a user sees reads the same as before it was counted.
+ */
+export class HogInputRejectedError extends Error {}
 
 function describeShape(value: unknown): { inputType: string; inputSize?: number } {
     if (Array.isArray(value)) {
@@ -89,7 +87,7 @@ function looksLikeVMState(value: object): boolean {
 // exec() also accepts a VMState and resumes from it, and a VMState is trusted VM internals. Bytecode
 // comes from stored config, so anything that is not an array is refused here instead of being resumed.
 // Missing bytecode is not counted: a filter that failed to compile has none.
-function refuseNonArrayBytecode(bytecode: unknown, context: HogExecContext): HogExecOutcome | undefined {
+export function refuseNonArrayBytecode(bytecode: unknown, context: HogExecContext): HogExecOutcome | undefined {
     if (Array.isArray(bytecode)) {
         return undefined
     }
