@@ -11,7 +11,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from uuid import UUID
 
 from django.db import transaction
-from django.db.models import QuerySet
+from django.db.models import Q, QuerySet
 
 from posthog.dataclasses import frozen
 from posthog.models import User
@@ -235,7 +235,7 @@ def listed_source_tables(
     """
     sources = list(ExternalDataSource.objects.filter(team_id=team_id, id__in=list(names)).exclude(deleted=True))
     visible = {source.id for source in _viewable(sources, subject)}
-    schemas = _listed_schemas(team_id, visible, {name for source_id in visible for name in names[source_id]})
+    schemas = _listed_schemas(team_id, {source_id: names[source_id] for source_id in visible})
     # A table has its own access rules once it has synced. Before that, the source's rules cover it.
     synced = [schema.table for schema in schemas if schema.table is not None]
     hidden = {table.id for table in synced} - {table.id for table in _viewable(synced, subject)}
@@ -254,15 +254,18 @@ def _viewable[M: (ExternalDataSource, DataWarehouseTable)](objects: Sequence[M],
 
 
 def _source_tables(team_id: int, source_id: UUID, names: set[str]) -> dict[str, SourceTable]:
-    return _tables_by_name(_listed_schemas(team_id, {source_id}, names))
+    return _tables_by_name(_listed_schemas(team_id, {source_id: names}))
 
 
-def _listed_schemas(team_id: int, source_ids: Collection[UUID], names: set[str]) -> list[ExternalDataSchema]:
-    return list(
-        ExternalDataSchema.objects.select_related("table").filter(
-            team_id=team_id, source_id__in=source_ids, deleted=False, name__in=candidate_table_names(names)
-        )
-    )
+def _listed_schemas(team_id: int, names: Mapping[UUID, Collection[str]]) -> list[ExternalDataSchema]:
+    # Each source looks up only its own names, so the batch size bounds the rows that the query loads.
+    by_source = Q()
+    for source_id, listed in names.items():
+        if listed:
+            by_source |= Q(source_id=source_id, name__in=candidate_table_names(listed))
+    if not by_source:
+        return []
+    return list(ExternalDataSchema.objects.select_related("table").filter(by_source, team_id=team_id, deleted=False))
 
 
 def _tables_by_name(schemas: Iterable[ExternalDataSchema]) -> dict[str, SourceTable]:

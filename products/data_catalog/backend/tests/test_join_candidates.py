@@ -403,6 +403,17 @@ class TestJoinCandidatesEndpoint(APIBaseTest):
             status.HTTP_429_TOO_MANY_REQUESTS,
         ]
 
+    def test_each_source_looks_up_only_its_own_names(self) -> None:
+        other = _source(self.team, "Postgres")
+        for name in ("orders", "invoices"):
+            ExternalDataSchema.objects.create(name=name, team_id=self.team.pk, source=other)
+        names = {self.app.id: {"invoices"}, other.id: {"orders"}}
+
+        listed = listed_source_tables(self.team.pk, names, subject=Subject(user_id=self.user.id))
+
+        # A name sent for one source does not load the table of that name in another source.
+        assert set(listed[other.id]) == {"orders"}
+
     def test_the_lookup_cost_does_not_grow_with_the_number_of_target_sources(self) -> None:
         targets = {}
         for _ in range(3):
