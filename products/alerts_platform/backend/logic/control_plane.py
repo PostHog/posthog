@@ -183,20 +183,25 @@ def resolve_instance(
 def announce_after_commit(pending: PendingClose | None) -> None:
     """Writes the history and starts the resolve's delivery once the change commits."""
     if pending is not None:
-        transaction.on_commit(lambda: _announce(pending, inline=False), robust=True)
+        transaction.on_commit(
+            lambda: _announce(pending, inline=False, send_receive_timeout=REQUEST_INSERT_TIMEOUT_SECONDS),
+            robust=True,
+        )
 
 
 def announce_now(pending: PendingClose | None) -> None:
     """Writes the history and sends the resolve before returning, for a change about to remove the
-    destinations a later delivery would look up."""
+    destinations a later delivery would look up.
+
+    The history insert has no time bound here, because a Temporal activity also deletes through this
+    path and nothing retries a close that a timed-out insert dropped."""
     if pending is not None:
-        _announce(pending, inline=True)
+        _announce(pending, inline=True, send_receive_timeout=None)
 
 
-def _announce(pending: PendingClose, *, inline: bool) -> None:
-    # A delivery reads its rows back from history, so the rows go first. Every caller is a request,
-    # so a stalled ClickHouse costs it the timeout at most.
-    record_history(pending.team_id, pending.rows, send_receive_timeout=REQUEST_INSERT_TIMEOUT_SECONDS)
+def _announce(pending: PendingClose, *, inline: bool, send_receive_timeout: int | None) -> None:
+    # A delivery reads its rows back from history, so the rows go first.
+    record_history(pending.team_id, pending.rows, send_receive_timeout=send_receive_timeout)
     delivery = _resolve_delivery(pending)
     if delivery is None:
         return
