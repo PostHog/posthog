@@ -16,6 +16,7 @@ from parameterized import parameterized
 from posthog.schema import DateRange, FilterLogicalOperator, LogsQuery, PropertyGroupFilter
 
 from posthog.models import Team, User
+from posthog.models.scoping import team_scope
 
 from products.access_control.backend.facade.testing import PropertyAccess, set_member_property_access
 from products.alerts_platform.backend.facade import testing as platform_testing
@@ -344,6 +345,53 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
 
         assert response.status_code == 200, response.json()
 
+    def test_restricted_member_cannot_create_a_pipeline_log_alert_by_naming_another_project_in_the_form(
+        self,
+    ) -> None:
+        other = Team.objects.create(organization=self.organization, name="Unrestricted project")
+        set_member_property_access(team=self.team, membership=self.organization_membership, access="restricted")
+
+        with patch("posthoganalytics.feature_enabled", return_value=True):
+            response = self.client.post(
+                "/api/projects/@current/logs/alerts/",
+                {"name": "Pipeline draft", "enabled": "false", "api_key": other.api_token},
+                format="multipart",
+            )
+
+        assert response.status_code == 403, response.json()
+
+    @parameterized.expand([("logs",), ("platform",)])
+    def test_restricted_member_cannot_swap_a_filter_value_for_an_equal_one_of_another_type(self, api: str) -> None:
+        def message_contains(value: object) -> dict[str, Any]:
+            leaf = {"key": "message", "value": value, "operator": "icontains", "type": "log"}
+            return {
+                "serviceNames": [_PIPELINE],
+                "filterGroup": {"type": "AND", "values": [{"type": "AND", "values": [leaf]}]},
+            }
+
+        filters, swapped = message_contains(True), message_contains(1)
+        condition = {"threshold_count": 0, "threshold_operator": "above", "window_minutes": 5}
+        if api == "logs":
+            url = f"/api/projects/{self.team.pk}/logs/alerts/"
+            created = {"name": "Pipeline alert", "filters": filters, **condition}
+            change: dict[str, Any] = {"filters": swapped}
+        else:
+            url = f"/api/projects/{self.team.pk}/platform_alerts/"
+            created = {"source_kind": "logs", "source_config": {"filters": filters, "condition": condition}}
+            change = {"source_config": {"filters": swapped, "condition": condition}}
+
+        with (
+            patch("posthoganalytics.feature_enabled", return_value=True),
+            patch("posthog.permissions.posthog_feature_flag_enabled", return_value=True),
+        ):
+            alert = self.client.post(url, created, format="json")
+            assert alert.status_code == 201, alert.json()
+            set_member_property_access(team=self.team, membership=self.organization_membership, access="restricted")
+
+            response = self.client.patch(f"{url}{alert.json()['id']}/", change, format="json")
+
+        assert response.status_code == 403, response.json()
+
     @parameterized.expand(
         [
             ("restricted_pipeline", "restricted", [_PIPELINE], 403),
@@ -506,6 +554,89 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
             set_member_property_access(team=self.team, membership=self.organization_membership, access=access)
 
             response = snooze(snooze_until)
+
+        assert response.status_code == expected, response.json()
+
+    @parameterized.expand(
+        [
+            ("logs_restricted", "logs", "restricted", 403),
+            ("logs_granted", "logs", "granted", 204),
+            ("platform_restricted", "platform", "restricted", 403),
+            ("platform_granted", "platform", "granted", 204),
+        ]
+    )
+    def test_deleting_a_pipeline_log_alert_follows_property_access(
+        self, _name: str, api: str, access: PropertyAccess, expected: int
+    ) -> None:
+        condition = {"threshold_count": 0, "threshold_operator": "above", "window_minutes": 5}
+        filters = {"serviceNames": [_PIPELINE]}
+        with (
+            patch("posthoganalytics.feature_enabled", return_value=True),
+            patch("posthog.permissions.posthog_feature_flag_enabled", return_value=True),
+        ):
+            if api == "logs":
+                base = f"/api/projects/{self.team.pk}/logs/alerts/"
+                created = self.client.post(
+                    base, {"name": "Pipeline alert", "filters": filters, **condition}, format="json"
+                )
+            else:
+                base = f"/api/projects/{self.team.pk}/platform_alerts/"
+                created = self.client.post(
+                    base,
+                    {"source_kind": "logs", "source_config": {"filters": filters, "condition": condition}},
+                    format="json",
+                )
+            set_member_property_access(team=self.team, membership=self.organization_membership, access=access)
+
+            response = self.client.delete(f"{base}{created.json()['id']}/")
+            still_there = self.client.get(f"{base}{created.json()['id']}/").status_code
+
+        assert response.status_code == expected
+        assert still_there == (200 if expected == 403 else 404)
+
+    @parameterized.expand(
+        [
+            ("unmute_restricted", "restricted", None, 403),
+            ("shorten_restricted", "restricted", 10, 403),
+            ("extend_restricted", "restricted", 25, 200),
+            ("unmute_granted", "granted", None, 200),
+            ("clear_without_mute_restricted", "restricted", None, 200, False),
+        ]
+    )
+    def test_ending_a_pipeline_log_alert_group_mute_early_follows_property_access(
+        self, _name: str, access: PropertyAccess, days: int | None, expected: int, muted_first: bool = True
+    ) -> None:
+        base = f"/api/projects/{self.team.pk}/platform_alerts/"
+        with patch("posthog.permissions.posthog_feature_flag_enabled", return_value=True):
+            alert_id = self.client.post(
+                base,
+                {
+                    "source_kind": "logs",
+                    "grouping": {"mode": "by_result_labels", "keys": ["service_name"]},
+                    "source_config": {
+                        "filters": {"serviceNames": [_PIPELINE]},
+                        "condition": {"threshold_count": 0, "threshold_operator": "above", "window_minutes": 5},
+                    },
+                },
+                format="json",
+            ).json()["id"]
+            with team_scope(self.team.pk):
+                platform_testing.mute_group(
+                    alert_id,
+                    team_id=self.team.pk,
+                    grouping_key=_PIPELINE,
+                    until=timezone.now() + dt.timedelta(days=20 if muted_first else -1),
+                )
+            set_member_property_access(team=self.team, membership=self.organization_membership, access=access)
+
+            response = self.client.post(
+                f"{base}{alert_id}/snooze_group/",
+                {
+                    "grouping_key": _PIPELINE,
+                    "snooze_until": None if days is None else (timezone.now() + dt.timedelta(days=days)).isoformat(),
+                },
+                format="json",
+            )
 
         assert response.status_code == expected, response.json()
 

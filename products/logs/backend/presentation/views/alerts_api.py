@@ -1,3 +1,4 @@
+import json
 import datetime as dt
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
@@ -538,6 +539,13 @@ def require_pipeline_log_access(*, team_id: int, user: object, filters: dict) ->
         )
 
 
+def _same_value(a: object, b: object) -> bool:
+    # Python counts 1, 1.0 and True as equal, but a filter matches each as different text.
+    if isinstance(a, dict | list) or isinstance(b, dict | list):
+        return json.dumps(a, sort_keys=True, default=str) == json.dumps(b, sort_keys=True, default=str)
+    return a == b
+
+
 # What a member who cannot see pipeline logs may still change on an alert that reads them. Anything that
 # moves when or how a check decides would show the hidden counts through the alert's state.
 _NAME_AND_PAUSE_FIELDS = frozenset({"name", "enabled", "snooze_until"})
@@ -1064,7 +1072,10 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
     def _require_pipeline_log_access(self, filters: dict) -> None:
         request = self.context.get("request")
         require_pipeline_log_access(
-            team_id=self.context["get_team"]().id, user=request.user if request is not None else None, filters=filters
+            # The project the alert is saved in, which a token in the request body can make differ from get_team().
+            team_id=self.context["team_id"],
+            user=request.user if request is not None else None,
+            filters=filters,
         )
 
     def _changes_reads_or_recipients(self, attrs: dict, stored: Mapping[str, Any] | None) -> bool:
@@ -1086,7 +1097,7 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
                 sent = self.fields[name].to_representation(value) if value is not None else None
                 if (sent or None) != (stored_runtime or None):
                     return True
-            elif value != stored.get(name):
+            elif not _same_value(value, stored.get(name)):
                 return True
         return False
 
@@ -2730,6 +2741,9 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         self._track("updated", serializer.save())
 
     def perform_destroy(self, instance: LogsAlertConfiguration) -> None:
+        # Checked before the delete, which for an alert with no logs row must run outside a transaction.
+        with transaction.atomic():
+            self._require_pipeline_log_access(instance)
         deleted = (
             delete_native(team_id=instance.team_id, alert_id=instance.id)
             if instance.has_no_logs_row
