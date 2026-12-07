@@ -5,6 +5,7 @@ from collections.abc import Collection, Mapping
 from datetime import datetime
 from typing import Literal
 
+from django.db import IntegrityError, transaction
 from django.db.models import Count, IntegerField, OuterRef, Q, Subquery
 from django.db.models.functions import Coalesce
 
@@ -23,6 +24,7 @@ from products.authorization.backend.presentation.resources import resource_for_o
 from products.session_replay.backend.facade.contracts import (
     Recording,
     RecordingBlock,
+    RecordingNotFoundError,
     RecordingViewers,
     SavedFilterViews,
 )
@@ -183,9 +185,49 @@ def saved_filter_view_counts(
     ]
 
 
+def get_or_create_recordings(team_id: int, session_ids: Collection[str]) -> dict[str, SessionRecording]:
+    """The team's rows for these sessions, keyed by session id, created for sessions the team recorded.
+
+    A session with no row is created only when ClickHouse holds a recording of it for this team.
+    Sessions the team never recorded, and sessions whose row belongs to another team, are left out.
+    """
+    from products.session_replay.backend.queries.session_replay_events import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        SessionReplayEvents,
+    )
+
+    wanted = list(dict.fromkeys(session_ids))
+    rows = {row.session_id: row for row in SessionRecording.objects.filter(team_id=team_id, session_id__in=wanted)}
+    missing = [session_id for session_id in wanted if session_id not in rows]
+    if not missing:
+        return rows
+
+    recorded = SessionReplayEvents().batch_exists(missing, Team.objects.get(pk=team_id))
+    for session_id in missing:
+        if not recorded.get(session_id, False):
+            continue
+        try:
+            with transaction.atomic():
+                rows[session_id] = SessionRecording.objects.create(team_id=team_id, session_id=session_id)
+        except IntegrityError:
+            # session_id is unique across all teams, so the conflicting row can belong to another team.
+            # A concurrent request of this team can also have created it, and then the row is ours to use.
+            existing = SessionRecording.objects.filter(team_id=team_id, session_id=session_id).first()
+            if existing is not None:
+                rows[session_id] = existing
+    return rows
+
+
+def get_or_create_recording(team_id: int, session_id: str) -> SessionRecording:
+    """The team's row for the session, created if the team recorded it. Raises RecordingNotFoundError otherwise."""
+    recording = get_or_create_recordings(team_id, [session_id]).get(session_id)
+    if recording is None:
+        raise RecordingNotFoundError(session_id)
+    return recording
+
+
 def ensure_recording(team_id: int, session_id: str) -> None:
     """Persist the recording's row if it has none yet; sharing and exports link to it by session id."""
-    SessionRecording.objects.get_or_create(session_id=session_id, team_id=team_id)
+    get_or_create_recording(team_id, session_id)
 
 
 def recording_access_satisfied(
@@ -211,7 +253,10 @@ def shared_recording_data(
     )
 
     if create_missing:
-        recording, _ = SessionRecording.objects.get_or_create(session_id=session_id, team_id=team_id)
+        created = get_or_create_recordings(team_id, [session_id]).get(session_id)
+        if created is None:
+            return None
+        recording = created
     else:
         found = SessionRecording.objects.filter(team_id=team_id, session_id=session_id).first()
         if found is None:

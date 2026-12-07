@@ -39,6 +39,7 @@ from products.session_replay.backend.facade.contracts import (
     RecordingsPage,
 )
 from products.session_replay.backend.logic import playlist_counts, recording_listing
+from products.session_replay.backend.logic.recordings import get_or_create_recording, get_or_create_recordings
 from products.session_replay.backend.models import (
     SessionRecording,
     SessionRecordingPlaylist,
@@ -642,11 +643,7 @@ def _require_pin_target(playlist: Playlist) -> None:
 def add_recording(*, team_id: int, playlist: Playlist, session_id: str) -> None:
     _require_project(playlist, team_id)
     _require_pin_target(playlist)
-    recording, _ = SessionRecording.objects.get_or_create(
-        session_id=session_id,
-        team_id=team_id,
-        defaults={"deleted": False},
-    )
+    recording = get_or_create_recording(team_id, session_id)
     # nosemgrep: idor-lookup-without-team (the playlist came from a team-scoped read)
     _, created = SessionRecordingPlaylistItem.objects.get_or_create(playlist_id=playlist.id, recording=recording)
     if created:
@@ -664,13 +661,9 @@ def add_recordings(*, team_id: int, playlist: Playlist, session_ids: list[str]) 
     _require_pin_target(playlist)
     added_count = 0
     pinned_recordings: list[SessionRecording] = []
-    for session_recording_id in session_ids:
+    team_recordings = get_or_create_recordings(team_id, session_ids)
+    for session_recording_id, recording in team_recordings.items():
         try:
-            recording, _ = SessionRecording.objects.get_or_create(
-                session_id=session_recording_id,
-                team_id=team_id,
-                defaults={"deleted": False},
-            )
             # nosemgrep: idor-lookup-without-team (the playlist came from a team-scoped read)
             _, created = SessionRecordingPlaylistItem.objects.get_or_create(
                 playlist_id=playlist.id, recording=recording

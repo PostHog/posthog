@@ -94,6 +94,7 @@ from products.product_analytics.backend.facade.api import insight_variables_for_
 from products.product_analytics.backend.facade.models import Insight
 from products.product_analytics.backend.presentation.insight import InsightSerializer
 from products.session_replay.backend.facade import api as session_replay_api
+from products.session_replay.backend.facade.contracts import RecordingNotFoundError
 
 logger = structlog.get_logger(__name__)
 
@@ -468,6 +469,12 @@ class SharingConfigurationViewSet(
 
         return context
 
+    def _ensure_recording(self, session_id: str) -> None:
+        try:
+            session_replay_api.ensure_recording(self.team_id, session_id)
+        except RecordingNotFoundError:
+            raise NotFound("Recording not found.")
+
     def _get_sharing_configuration(self, context: dict[str, Any], dedupe: bool = False):
         """
         Gets but does not create a SharingConfiguration. Only once enabled do we actually store it.
@@ -570,7 +577,7 @@ class SharingConfigurationViewSet(
 
         with transaction.atomic():
             if context.get("recording_session_id"):
-                session_replay_api.ensure_recording(self.team_id, context["recording_session_id"])
+                self._ensure_recording(context["recording_session_id"])
 
             instance.lock_resource()
             instance = self._get_sharing_configuration(context, dedupe=True)
@@ -680,7 +687,7 @@ class SharingConfigurationViewSet(
 
         if context.get("recording_session_id"):
             # Only after the access check: rotating the token locks the recording's row, which may not exist yet.
-            session_replay_api.ensure_recording(self.team_id, context["recording_session_id"])
+            self._ensure_recording(context["recording_session_id"])
 
         # Create new sharing configuration and expire the old one
         new_instance = instance.rotate_access_token()
@@ -1275,6 +1282,8 @@ class SharingViewerPageViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSe
                 recording_data = session_replay_api.shared_recording_data(
                     resource.team_id, session_recording_id, serializer_context=context, create_missing=True
                 )
+                if recording_data is None:
+                    raise NotFound("No recording found")
 
                 exported_data.update(
                     {

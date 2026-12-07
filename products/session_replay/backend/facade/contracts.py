@@ -342,6 +342,10 @@ class RecordingApiConfigurationError(RuntimeError):
     callers that tolerate a failed call must still let this one through."""
 
 
+class RecordingNotFoundError(LookupError):
+    """The project has no recording with this session id."""
+
+
 class RecordingDeletedError(Exception):
     """Raised when attempting to access a recording that has been deleted."""
 

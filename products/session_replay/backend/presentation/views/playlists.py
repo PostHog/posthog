@@ -7,7 +7,7 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter
 from opentelemetry import trace
 from rest_framework import serializers, status, viewsets
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 
@@ -405,7 +405,10 @@ class SessionRecordingPlaylistViewSet(
         if request.method == "POST":
             if playlist.type == contracts.PlaylistType.FILTERS:
                 raise ValidationError("Cannot add recordings to a playlist that is type 'filters'.")
-            api.add_recording_to_playlist(team_id=self.team.id, playlist=playlist, session_id=session_recording_id)
+            try:
+                api.add_recording_to_playlist(team_id=self.team.id, playlist=playlist, session_id=session_recording_id)
+            except contracts.RecordingNotFoundError:
+                raise NotFound("Recording not found.")
             return Response({"success": True})
 
         api.remove_recording_from_playlist(team_id=self.team.id, playlist=playlist, session_id=session_recording_id)

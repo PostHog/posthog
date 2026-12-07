@@ -80,6 +80,36 @@ class TestSessionRecordingsSharing(APIBaseTest, ClickhouseTestMixin, QueryMatchi
 
     @parameterized.expand(
         [
+            ("recorded_by_another_team", "enable"),
+            ("recorded_by_another_team", "refresh"),
+            ("row_held_by_another_team", "enable"),
+            ("row_held_by_another_team", "refresh"),
+        ]
+    )
+    @time_machine.travel("2023-01-01T12:00:00Z", tick=False)
+    def test_sharing_refuses_a_recording_the_project_does_not_own(self, case: str, write: str) -> None:
+        other_team = create_team(organization=self.organization)
+        session_id = str(uuid7())
+        if case == "recorded_by_another_team":
+            self.produce_replay_summary("other_user", session_id, now() - relativedelta(days=1), team_id=other_team.pk)
+        else:
+            self.produce_replay_summary("user", session_id, now() - relativedelta(days=1))
+            SessionRecording.objects.create(team=other_team, session_id=session_id)
+
+        url = f"/api/projects/{self.team.id}/session_recordings/{session_id}/sharing"
+        if write == "enable":
+            response = self.client.patch(url, {"enabled": True})
+        else:
+            response = self.client.post(f"{url}/refresh")
+
+        assert response.status_code == status.HTTP_404_NOT_FOUND, response.json()
+        assert list(SessionRecording.objects.filter(session_id=session_id).values_list("team_id", flat=True)) == (
+            [other_team.pk] if case == "row_held_by_another_team" else []
+        )
+        assert not SharingConfiguration.objects.filter(team=self.team, recording_id=session_id).exists()
+
+    @parameterized.expand(
+        [
             (
                 "accessing a different session ID than the one shared",
                 "recording",

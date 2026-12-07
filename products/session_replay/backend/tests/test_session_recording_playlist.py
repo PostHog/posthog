@@ -1074,6 +1074,8 @@ class TestSessionRecordingPlaylist(APIBaseTest, QueryMatchingTest):
 
         recording1_session_id = "1"
         recording2_session_id = "2"
+        for session_id in (recording1_session_id, recording2_session_id):
+            produce_replay_summary(team_id=self.team.id, session_id=session_id)
 
         # Add recording 1 to playlist 1
         response = self.client.post(
@@ -1273,7 +1275,6 @@ class TestSessionRecordingPlaylist(APIBaseTest, QueryMatchingTest):
         )
         # ClickHouse rows outlive each test case, so each case needs its own session IDs
         in_clickhouse = f"in-clickhouse-{mode}"
-        not_in_clickhouse = f"not-in-clickhouse-{mode}"
         start_time = (datetime.now(UTC) - timedelta(days=3)).replace(microsecond=0)
         produce_replay_summary(
             team_id=self.team.id,
@@ -1284,21 +1285,52 @@ class TestSessionRecordingPlaylist(APIBaseTest, QueryMatchingTest):
         )
 
         base_url = f"/api/projects/{self.team.id}/session_recording_playlists/{playlist.short_id}/recordings"
-        session_ids = [in_clickhouse, not_in_clickhouse]
         with self.captureOnCommitCallbacks(execute=True):
             if mode == "single_pin":
-                for session_id in session_ids:
-                    assert self.client.post(f"{base_url}/{session_id}").status_code == status.HTTP_200_OK
+                response = self.client.post(f"{base_url}/{in_clickhouse}")
             else:
                 response = self.client.post(
-                    f"{base_url}/bulk_add", {"session_recording_ids": session_ids}, format="json"
+                    f"{base_url}/bulk_add", {"session_recording_ids": [in_clickhouse]}, format="json"
                 )
-                assert response.status_code == status.HTTP_200_OK
+            assert response.status_code == status.HTTP_200_OK
 
         pinned = SessionRecording.objects.get(team=self.team, session_id=in_clickhouse)
         assert pinned.start_time == start_time
         assert pinned.retention_period_days is not None
-        assert SessionRecording.objects.get(team=self.team, session_id=not_in_clickhouse).start_time is None
+
+    @parameterized.expand(
+        [
+            ("recorded_by_another_team", "single_pin"),
+            ("recorded_by_another_team", "bulk_add"),
+            ("row_held_by_another_team", "single_pin"),
+            ("row_held_by_another_team", "bulk_add"),
+        ]
+    )
+    def test_pins_only_recordings_of_the_project(self, case: str, mode: str) -> None:
+        playlist = SessionRecordingPlaylist.objects.create(
+            team=self.team, name="pins", created_by=self.user, type=SessionRecordingPlaylist.PlaylistType.COLLECTION
+        )
+        other_team = Team.objects.create(organization=self.organization)
+        session_id = f"{case}-{mode}-{uuid4()}"
+        if case == "recorded_by_another_team":
+            produce_replay_summary(team_id=other_team.id, session_id=session_id)
+        else:
+            produce_replay_summary(team_id=self.team.id, session_id=session_id)
+            SessionRecording.objects.create(team=other_team, session_id=session_id)
+
+        base_url = f"/api/projects/{self.team.id}/session_recording_playlists/{playlist.short_id}/recordings"
+        if mode == "single_pin":
+            response = self.client.post(f"{base_url}/{session_id}")
+            assert response.status_code == status.HTTP_404_NOT_FOUND, response.json()
+        else:
+            response = self.client.post(f"{base_url}/bulk_add", {"session_recording_ids": [session_id]}, format="json")
+            assert response.status_code == status.HTTP_200_OK, response.json()
+            assert response.json()["added_count"] == 0
+
+        assert not SessionRecordingPlaylistItem.objects.filter(playlist=playlist).exists()
+        assert list(SessionRecording.objects.filter(session_id=session_id).values_list("team_id", flat=True)) == (
+            [other_team.id] if case == "row_held_by_another_team" else []
+        )
 
     @parameterized.expand([["single_pin"], ["bulk_add"]])
     def test_repinning_does_not_queue_metadata_lookup(self, mode: str) -> None:
@@ -1309,6 +1341,7 @@ class TestSessionRecordingPlaylist(APIBaseTest, QueryMatchingTest):
             type=SessionRecordingPlaylist.PlaylistType.COLLECTION,
         )
         base_url = f"/api/projects/{self.team.id}/session_recording_playlists/{playlist.short_id}/recordings"
+        produce_replay_summary(team_id=self.team.id, session_id="repinned")
 
         with (
             patch("posthog.tasks.tasks.store_pinned_recording_metadata.delay") as mock_delay,
@@ -1341,6 +1374,8 @@ class TestSessionRecordingPlaylist(APIBaseTest, QueryMatchingTest):
         )
 
         recording_ids = [f"bulk_session_{i}" for i in range(count)]
+        for recording_id in recording_ids:
+            produce_replay_summary(team_id=self.team.id, session_id=recording_id)
 
         # Test bulk add
         response = self.client.post(
@@ -1438,6 +1473,8 @@ class TestSessionRecordingPlaylist(APIBaseTest, QueryMatchingTest):
 
         # Add one recording first
         existing_id = "existing_session"
+        for session_id in (existing_id, "new_session_1", "new_session_2"):
+            produce_replay_summary(team_id=self.team.id, session_id=session_id)
         self.client.post(
             f"/api/projects/{self.team.id}/session_recording_playlists/{playlist.short_id}/recordings/{existing_id}"
         )
@@ -1735,6 +1772,7 @@ class TestSessionRecordingPlaylistPersonalAPIKey(APIBaseTest):
             type=SessionRecordingPlaylist.PlaylistType.COLLECTION,
         )
         personal_api_key = self._create_personal_api_key(["session_recording_playlist:write"])
+        produce_replay_summary(team_id=self.team.id, session_id="test_session_id")
         url = (
             f"/api/projects/{self.team.pk}/session_recording_playlists{path_suffix.format(short_id=playlist.short_id)}"
         )

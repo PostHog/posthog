@@ -95,6 +95,8 @@ class SessionRecordingExternalReferenceViewSet(TeamAndOrgViewSetMixin, viewsets.
             )
         except contracts.ExternalReferenceRejectedError as rejected:
             raise ValidationError(str(rejected))
+        except contracts.RecordingNotFoundError:
+            raise NotFound("Recording not found.")
         return Response(SessionRecordingExternalReferenceSerializer(reference).data, status=status.HTTP_201_CREATED)
 
     def _check_access(self, request: Request, session_id: str, integration: IntegrationRecord) -> None:
@@ -111,6 +113,3 @@ class SessionRecordingExternalReferenceViewSet(TeamAndOrgViewSetMixin, viewsets.
             resource=resource, action=Action.VIEW, subject=request_subject(request)
         ):
             raise PermissionDenied("You do not have access to this integration.")
-        # Session ids are unique across projects, so linking one this project never recorded would claim its row.
-        if not api.batch_session_exists(self.team, [session_id]).get(session_id, False):
-            raise NotFound("Recording not found.")

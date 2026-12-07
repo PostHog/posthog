@@ -19,7 +19,7 @@ from products.session_replay.backend.facade.contracts import (
     ExternalReferenceIntegration,
     ExternalReferenceRejectedError,
 )
-from products.session_replay.backend.models.session_recording import SessionRecording
+from products.session_replay.backend.logic.recordings import get_or_create_recording
 from products.session_replay.backend.models.session_recording_external_reference import (
     SessionRecordingExternalReference,
 )
@@ -152,7 +152,7 @@ def create_external_reference(
 
     team = Team.objects.select_related("organization").get(pk=team_id)
     # Recordings are created lazily, so the first linked issue may be what creates the row.
-    session_recording, _ = SessionRecording.objects.get_or_create(session_id=session_id, team=team)
+    session_recording = get_or_create_recording(team_id, session_id)
 
     issue_config: dict[str, Any] = dict(config)
     recording_url = _recording_url(team_id, session_id, issue_config)

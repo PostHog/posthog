@@ -251,7 +251,10 @@ def recordings_query_has_event_filters(query: RecordingsQuery) -> bool:
 
 
 def ensure_recording(team_id: int, session_id: str) -> None:
-    """Persist the recording's row if it has none yet, so a share or export can link to it."""
+    """Persist the recording's row if it has none yet, so a share or export can link to it.
+
+    Raises `RecordingNotFoundError` when the team has no recording of the session.
+    """
     recordings.ensure_recording(team_id, session_id)
 
 
@@ -356,7 +359,10 @@ def playlist_recordings(
 
 
 def add_recording_to_playlist(*, team_id: int, playlist: Playlist, session_id: str) -> None:
-    """Pin a recording to a saved playlist the caller read for this team."""
+    """Pin a recording to a saved playlist the caller read for this team.
+
+    Raises `RecordingNotFoundError` when the team has no recording of the session.
+    """
     playlists.add_recording(team_id=team_id, playlist=playlist, session_id=session_id)
 
 
@@ -366,7 +372,7 @@ def remove_recording_from_playlist(*, team_id: int, playlist: Playlist, session_
 
 
 def add_recordings_to_playlist(*, team_id: int, playlist: Playlist, session_ids: list[str]) -> int:
-    """Pin recordings to a saved playlist, skipping any that fail. Returns how many were newly pinned."""
+    """Pin recordings to a saved playlist, skipping any the team has no recording of. Returns how many were newly pinned."""
     return playlists.add_recordings(team_id=team_id, playlist=playlist, session_ids=session_ids)
 
 
