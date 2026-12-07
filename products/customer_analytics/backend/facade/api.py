@@ -1952,21 +1952,28 @@ def _assert_can_read_account_view_columns(
     if not _can_access(_warehouse_resource(ResourceType.WAREHOUSE_VIEW, saved_query), access, Action.VIEW):
         raise ResourceForbiddenError()
     from posthog.hogql import ast  # noqa: PLC0415
+    from posthog.hogql.database.database import Database  # noqa: PLC0415
     from posthog.hogql.errors import ExposedHogQLError, ResolutionError, TableAccessDeniedError  # noqa: PLC0415
 
     from posthog.models import User  # noqa: PLC0415
-    from posthog.rbac.query_access import resolve_select_as_user  # noqa: PLC0415
+    from posthog.rbac.query_access import reads_properties_masked_for_user, resolve_select_as_user  # noqa: PLC0415
 
+    user = User.objects.get(pk=access.subject.user_id)
+    database = Database.create_for(team_id=team_id, user=user)
+    if database.is_table_access_denied(saved_query.name):
+        raise ResourceForbiddenError()
     view_read = ast.SelectQuery(
         select=[ast.Field(chain=[column]) for column in columns],
         select_from=ast.JoinExpr(table=ast.Field(chain=[saved_query.name])),
     )
     try:
-        resolve_select_as_user(view_read, team_id, User.objects.get(pk=access.subject.user_id))
+        resolve_select_as_user(view_read, team_id, user, database=database)
     except TableAccessDeniedError:
         raise ResourceForbiddenError()
     except (ExposedHogQLError, ResolutionError) as err:
         raise CustomPropertySourceValidationError(f"Saved query can't be read: {err}")
+    if reads_properties_masked_for_user(view_read, team_id, user, database=database):
+        raise ResourceForbiddenError()
 
 
 def _warehouse_resource(resource_type: ResourceType, obj: Any) -> Resource:

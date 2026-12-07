@@ -20,6 +20,7 @@ from posthog.models.tagged_item import TaggedItem
 from posthog.paging import PageRequest
 from posthog.test.warehouse_access import WAREHOUSE_ACCESS_CONTROL_FLAG
 
+from products.access_control.backend.facade.testing import create_property_access_control
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.access_control.backend.models.access_control import AccessControl
 from products.authorization.backend.facade.contracts import Subject
@@ -41,6 +42,7 @@ from products.customer_analytics.backend.models import (
 from products.customer_analytics.backend.models.account import AccountProperties
 from products.customer_analytics.backend.models.team_scoped_test_base import TeamScopedTestMixin
 from products.customer_analytics.backend.test.factories import create_account, saved_query_columns
+from products.event_definitions.backend.facade.testing import create_property_definition
 from products.notebooks.backend.models import Notebook, ResourceNotebook
 from products.product_analytics.backend.facade.models import Insight
 
@@ -931,6 +933,50 @@ class TestCustomPropertySourceFacade(TeamScopedTestMixin, BaseTest):
             self._create(saved_query_id=view.id, access=access)
 
         assert not CustomPropertySource.objects.for_team(self.team.id).exists()
+
+    def test_create_account_source_refuses_a_view_named_like_a_table_the_caller_cannot_read(self):
+        logs_named_view = apps.get_model("data_modeling", "DataWarehouseSavedQuery").objects.create(
+            team=self.team,
+            name="logs",
+            query={"kind": "HogQLQuery", "query": "select 'acme' as org_id, '10' as mrr"},
+            columns=saved_query_columns(["org_id", "mrr"]),
+        )
+        access = self._access_without_warehouse_view(resource="logs")
+
+        with pytest.raises(facade.ResourceForbiddenError):
+            self._create(saved_query_id=logs_named_view.id, access=access)
+
+    @parameterized.expand(
+        [
+            ("reads_the_property", "select distinct_id as org_id, properties.secret_field as mrr from events", True),
+            ("skips_the_property", "select distinct_id as org_id, event as mrr from events", False),
+        ]
+    )
+    def test_create_account_source_checks_properties_masked_for_the_caller(self, _name, sql, expect_denied):
+        events_view = apps.get_model("data_modeling", "DataWarehouseSavedQuery").objects.create(
+            team=self.team,
+            name="events_view",
+            query={"kind": "HogQLQuery", "query": sql},
+            columns=saved_query_columns(["org_id", "mrr"]),
+        )
+        access = self._access_without_warehouse_view(resource="logs")
+        self.organization.available_product_features = [
+            *self.organization.available_product_features,
+            {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL},
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        create_property_access_control(
+            team_id=self.team.pk,
+            property_definition_id=create_property_definition(team_id=self.team.pk, name="secret_field").id,
+            access_level="none",
+            organization_member_id=OrganizationMembership.objects.get(user_id=access.subject.user_id).id,
+        )
+
+        if not expect_denied:
+            self._create(saved_query_id=events_view.id, access=access)
+            return
+        with pytest.raises(facade.ResourceForbiddenError):
+            self._create(saved_query_id=events_view.id, access=access)
 
     @parameterized.expand(
         [
