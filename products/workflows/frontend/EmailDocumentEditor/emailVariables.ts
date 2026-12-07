@@ -160,17 +160,65 @@ const LINK_PATTERN = `^((?:(?i:https?:|tel:)|#|/)${ATTRIBUTE_SAFE}|(?i:mailto:)$
 const RESOURCE_PATTERN = `^((?:(?i:https?:)|/)${ATTRIBUTE_SAFE})$`
 const VARIABLE = /\{[^{}]*\}/g
 
-function hogString(value: string, encodeValues = false): string {
+type ExpressionCheck = (expression: string, index: number) => string
+
+function hogString(value: string, check?: ExpressionCheck): string {
     return value
         .split(HOG_EXPRESSION)
         .map((part, index) =>
             index % 2 === 1
-                ? encodeValues
-                    ? `{encodeURLComponent(toString((${part.slice(1, -1)}) ?? ''))}`
+                ? check
+                    ? `{${check(part.slice(1, -1), index)}}`
                     : part
                 : part.replace(/\\(?!\{)/g, '\\\\').replace(/'/g, "\\'")
         )
         .join('')
+}
+
+const encodedValue: ExpressionCheck = (expression) => `encodeURLComponent(toString((${expression}) ?? ''))`
+// Inside a written host a value can only add letters, digits and hyphens. At the end of the host it can only start the
+// path, query or fragment, since anything else, like `-other.example` or `:x@other.example`, would change the host.
+const HOST_LABEL_PATTERN = '^([A-Za-z0-9-]*)$'
+const AFTER_HOST_PATTERN = `^((?:[/?#]${ATTRIBUTE_SAFE})?)$`
+
+/** For a url whose host is written out with a variable in it, checks each of those values on its own. */
+function hostChecks(value: string): ExpressionCheck | undefined {
+    const parts = value.split(HOG_EXPRESSION)
+    const scheme = parts[0].match(/^(?:https?:)?\/\//i)
+    if (!scheme) {
+        return undefined
+    }
+    const variables: number[] = []
+    let hasWrittenHost = false
+    let endsWithVariable = false
+    for (let index = 0; index < parts.length; index++) {
+        if (index % 2 === 1) {
+            variables.push(index)
+            endsWithVariable = true
+            continue
+        }
+        const text = index === 0 ? parts[0].slice(scheme[0].length) : parts[index]
+        const hostEnd = text.search(/[/?#\\]/)
+        if ((hostEnd === -1 ? text : text.slice(0, hostEnd)) !== '') {
+            hasWrittenHost = true
+            endsWithVariable = false
+        }
+        if (hostEnd !== -1) {
+            break
+        }
+    }
+    // A host that is only a variable was chosen by whoever wrote the email.
+    if (!hasWrittenHost || variables.length === 0) {
+        return undefined
+    }
+    const last = variables[variables.length - 1]
+    return (expression, index) => {
+        if (!variables.includes(index)) {
+            return expression
+        }
+        const pattern = endsWithVariable && index === last ? AFTER_HOST_PATTERN : HOST_LABEL_PATTERN
+        return `extractRegex(toString((${expression}) ?? ''), '${pattern}')`
+    }
 }
 
 /** Rewrites one attribute whose value has a variable in it, so the send checks the value once it's filled in. */
@@ -189,7 +237,7 @@ function checkedAttribute(tagName: string, name: string, value: string): string 
     }
     // In a mailto link a filled-in `&bcc=` would add a recipient, so each value is sent encoded.
     const writtenMailto = LINK_ATTRIBUTES.has(key) && /^mailto:/i.test(trimmed)
-    const template = hogString(trimmed, writtenMailto)
+    const template = hogString(trimmed, writtenMailto ? encodedValue : isUrl ? hostChecks(trimmed) : undefined)
     if (!isUrl) {
         return `${name}="${CHECKED_VALUE}f'${template}', '${key === 'style' ? STYLE_PATTERN : PLAIN_PATTERN}')}"`
     }
@@ -273,7 +321,8 @@ function checkedTag(html: string, from: number): { text: string; end: number } {
             value = html.slice(valueStart, j)
         }
         const original = html.slice(attributeStart, j)
-        if (nameHasVariable) {
+        // Event handlers run what they hold, so none takes a filled-in value.
+        if (nameHasVariable || (value.includes('{') && /^on/i.test(name))) {
             text += ''
         } else {
             text += value.includes('{') && !isCheckedValue(value) ? checkedAttribute(tagKey, name, value) : original

@@ -509,6 +509,8 @@ describe('emailTemplaterLogic', () => {
                                 '<meta http-equiv="refresh" content="0;url={person.properties.url}">' +
                                 '<a href="mailto:help@example.com?subject={person.properties.order}">Mail</a>' +
                                 '<iframe srcdoc="{person.properties.order}"></iframe>' +
+                                '<a href="https://{person.properties.slug}.example.com/login">Workspace</a>' +
+                                '<img src="https://example.com/a.png" onerror="{person.properties.slug}" alt="">' +
                                 '<a href="{extractRegex(event.properties.text, \'(https://.*)\')}">Found</a>' +
                                 '<p style="color:{person.properties.color}" {person.properties.attrs}>Styled</p>',
                         },
@@ -549,6 +551,10 @@ describe('emailTemplaterLogic', () => {
                 `<a href="${checked("{extractRegex(event.properties.text, '(https://.*)')}")}">Found</a>`
             )
             expect(saved.html).toContain('<iframe srcdoc=""></iframe>')
+            expect(saved.html).toContain(
+                `<a href="${checked("https://{extractRegex(toString((person.properties.slug) ?? ''), '^([A-Za-z0-9-]*)$')}.example.com/login")}">Workspace</a>`
+            )
+            expect(saved.html).not.toContain('onerror')
             expect(saved.html).toContain(
                 `<p style="{extractRegex(f'color:{person.properties.color}', '^([^\\x22\\x26\\x3c\\x3e\\x28\\x29\\x5c]*)$')}">Styled</p>`
             )
