@@ -25,10 +25,8 @@ function nativeTint(variant: GlassVariant, { colors }: Theme): string | undefine
     switch (variant) {
         case 'accent':
             return colors.accent
-        case 'selection':
-            return `${colors.accent}4D`
         case 'thick':
-            return `${colors.surface}40`
+            return `${colors.surface}B8`
     }
 }
 
@@ -59,7 +57,11 @@ export function GlassSurface({
     const screenTarget = useScreenBlurTarget()
     const corners = { borderRadius: radius, borderCurve: 'continuous' } as const
 
-    if (supportsNativeGlass()) {
+    const isSelection = variant === 'selection'
+
+    // Native glass that sits inside the bar's own glass renders as a soft glow that spreads past the slot,
+    // so the selected slot always uses the drawn fill and rim.
+    if (supportsNativeGlass() && !isSelection) {
         return (
             <GlassView
                 style={[corners, style]}
@@ -76,8 +78,14 @@ export function GlassSurface({
     const target = Platform.OS === 'android' ? (blurTarget ?? screenTarget) : undefined
     const canBlur = Platform.OS !== 'android' || (target !== undefined && Number(Platform.Version) >= 31)
     const dark = theme.scheme === 'dark' || variant === 'clear'
-    const isSelection = variant === 'selection'
-    const shade = isSelection ? undefined : theme.shadows.floatingBar
+    const shade = isSelection ? undefined : Platform.OS === 'android' ? styles.androidShade : theme.shadows.floatingBar
+    const rim = isSelection
+        ? { borderColor: `${theme.colors.accent}80` }
+        : {
+              borderColor: dark ? '#FFFFFF30' : '#FFFFFFB3',
+              borderTopColor: dark ? '#FFFFFF59' : '#FFFFFF',
+              borderBottomColor: dark ? '#00000052' : '#1F1F1C26',
+          }
 
     return (
         <View style={[corners, shade, style]}>
@@ -96,12 +104,8 @@ export function GlassSurface({
                         StyleSheet.absoluteFill,
                         corners,
                         styles.rim,
-                        {
-                            backgroundColor: fallbackFill(variant, theme, canBlur),
-                            borderColor: isSelection ? `${theme.colors.accent}80` : dark ? '#FFFFFF30' : '#FFFFFFB3',
-                            borderTopColor: dark ? '#FFFFFF59' : '#FFFFFF',
-                            borderBottomColor: dark ? '#00000052' : '#1F1F1C26',
-                        },
+                        rim,
+                        { backgroundColor: fallbackFill(variant, theme, canBlur) },
                     ]}
                 />
             </View>
@@ -134,4 +138,7 @@ export function GlassGroup({ children, style, spacing = 8 }: GlassGroupProps): R
 const styles = StyleSheet.create({
     backdrop: { ...StyleSheet.absoluteFill, overflow: 'hidden' },
     rim: { borderWidth: 1 },
+    // Android draws an elevation shadow under the whole view, and a translucent fill shows it as a gray smudge.
+    // A box shadow draws only outside the surface.
+    androidShade: { boxShadow: '0px 8px 24px rgba(0,0,0,0.12)' },
 })

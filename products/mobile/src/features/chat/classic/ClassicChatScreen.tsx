@@ -28,7 +28,7 @@ import { ChatEmptyState } from '../ChatEmptyState'
 import { ChatErrorNotice } from '../ChatErrorNotice'
 import { CHAT_HEADER_HEIGHT, ChatHeader } from '../ChatHeader'
 import { type ChatSheetSource, useChatSheetEvents } from '../chatSheetEvents'
-import { GlassComposerBackdrop } from '../GlassChatComposer'
+import { GlassComposerBackdrop, GlassComposerDismissArea } from '../GlassChatComposer'
 import { SessionThread, type SessionThreadState } from '../session/SessionThread'
 import { useChatDraft } from '../useChatDraft'
 import { ClassicComposer } from './ClassicComposer'
@@ -194,7 +194,7 @@ export function ClassicChatScreen({
                         pointerEvents={floating ? 'box-none' : undefined}
                     >
                         {floating ? (
-                            <View style={styles.fill} pointerEvents="none" />
+                            <GlassComposerDismissArea onClose={close} />
                         ) : !chat.loading && !chat.historyError && items.length === 0 ? (
                             <ScrollView
                                 style={styles.fill}

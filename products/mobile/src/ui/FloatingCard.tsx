@@ -17,6 +17,7 @@ interface FloatingCardProps {
     transformOrigin?: string
     accessory?: ReactNode
     surface?: ReactNode
+    scrimColor?: string
     initialScale?: number
     accessibilityLabel?: string
     testID?: string
@@ -30,6 +31,7 @@ export function FloatingCard({
     transformOrigin = 'top',
     accessory,
     surface,
+    scrimColor,
     initialScale = 0.92,
     accessibilityLabel,
     testID,
@@ -51,7 +53,7 @@ export function FloatingCard({
     return (
         <OverlayPortal>
             <View style={styles.overlay} testID={testID}>
-                <Scrim color={colors.scrimLight} progress={progress} onPress={onClose} />
+                <Scrim color={scrimColor ?? colors.scrimLight} progress={progress} onPress={onClose} />
                 <Animated.View
                     accessibilityViewIsModal
                     accessibilityLabel={accessibilityLabel}

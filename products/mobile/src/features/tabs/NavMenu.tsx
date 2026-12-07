@@ -136,6 +136,7 @@ export function NavMenu({
                 onClose={onClose}
                 transformOrigin="top right"
                 initialScale={glass ? 0.45 : undefined}
+                scrimColor={glass ? 'transparent' : undefined}
                 accessibilityLabel="Menu"
                 testID="nav-menu"
                 style={[styles.card, glass && styles.glassCard, cardStyle]}

@@ -50,7 +50,7 @@ import {
 } from './chatRunOptions'
 import { type ChatSheetSource, useChatSheetEvents } from './chatSheetEvents'
 import { inboxContextItem, reportContextFromItem, reportContextFromView } from './contextPrompt'
-import { GlassComposerBackdrop } from './GlassChatComposer'
+import { GlassComposerBackdrop, GlassComposerDismissArea } from './GlassChatComposer'
 import { MentionPopover } from './MentionPopover'
 import {
     canDrain,
@@ -670,7 +670,7 @@ export function ChatScreen({
                                 </View>
                             ) : null}
                             {floating ? (
-                                <View style={styles.empty} pointerEvents="none" />
+                                <GlassComposerDismissArea onClose={close} />
                             ) : showEmptyState ? (
                                 <ScrollView
                                     style={styles.empty}

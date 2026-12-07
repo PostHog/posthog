@@ -1,5 +1,5 @@
 import { type ReactElement, type ReactNode, useState } from 'react'
-import { type StyleProp, StyleSheet, View, type ViewStyle } from 'react-native'
+import { Pressable, type StyleProp, StyleSheet, View, type ViewStyle } from 'react-native'
 import Animated, { FadeIn, useAnimatedStyle } from 'react-native-reanimated'
 import { GlassSurface } from '@/ui/GlassSurface'
 import { ExpandIcon } from '@/ui/icons/ExpandIcon'
@@ -82,6 +82,15 @@ export function GlassComposerBackdrop({ onClose }: { onClose: () => void }): Rea
             />
         </Animated.View>
     )
+}
+
+/**
+ * Fills the space above the floating composer. Android's blur target view takes touches even with
+ * `pointerEvents="box-none"`, so the backdrop below it never gets the press. This area closes the composer instead.
+ */
+export function GlassComposerDismissArea({ onClose }: { onClose: () => void }): ReactElement {
+    const styles = useStyles()
+    return <Pressable onPress={onClose} accessible={false} importantForAccessibility="no" style={styles.fill} />
 }
 
 export function ExpandComposerButton({ onPress }: { onPress: () => void }): ReactElement {
