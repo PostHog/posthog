@@ -23,6 +23,18 @@ if TYPE_CHECKING:
     from products.experiments.backend.hogql_queries.experiment_query_builder import ExperimentQueryBuilder
 
 
+def _window_bound_expr(level: float | None, fallback: str, *, ignore_zeros: bool = False) -> ast.Expr:
+    """The outlier bound at the percentile `level` of entity_metrics.value over the bounds window. Without a level,
+    the bound is the `fallback` aggregate (min or max), so the clamp leaves that side of the values unchanged."""
+    if level is not None:
+        return winsorization_bound_expr(
+            level, "entity_metrics.value", ignore_zeros=ignore_zeros, window=WINSORIZATION_BOUNDS_WINDOW
+        )
+    return ast.WindowFunction(
+        name=fallback, exprs=[ast.Field(chain=["entity_metrics", "value"])], over_identifier=WINSORIZATION_BOUNDS_WINDOW
+    )
+
+
 class MeanQueryBuilder:
     """
     Builds mean-metric queries (count, sum, avg, etc.), including the
@@ -359,34 +371,14 @@ class MeanQueryBuilder:
         entity_metrics would scan the exposures and the metric events twice.
         """
         assert isinstance(self._b.metric, ExperimentMeanMetric)
-
-        if self._b.metric.lower_bound_percentile is not None:
-            lower_bound_expr = winsorization_bound_expr(
-                self._b.metric.lower_bound_percentile, "entity_metrics.value", window=WINSORIZATION_BOUNDS_WINDOW
-            )
-        else:
-            lower_bound_expr = ast.WindowFunction(
-                name="min",
-                exprs=[ast.Field(chain=["entity_metrics", "value"])],
-                over_identifier=WINSORIZATION_BOUNDS_WINDOW,
-            )
-
-        if self._b.metric.upper_bound_percentile is not None:
-            upper_bound_expr = winsorization_bound_expr(
-                self._b.metric.upper_bound_percentile,
-                "entity_metrics.value",
-                ignore_zeros=bool(getattr(self._b.metric, "ignore_zeros", False)),
-                window=WINSORIZATION_BOUNDS_WINDOW,
-            )
-        else:
-            upper_bound_expr = ast.WindowFunction(
-                name="max",
-                exprs=[ast.Field(chain=["entity_metrics", "value"])],
-                over_identifier=WINSORIZATION_BOUNDS_WINDOW,
-            )
+        metric = self._b.metric
 
         common_ctes = self.get_mean_query_common_ctes()
         placeholders = self.get_mean_query_common_placeholders()
+        placeholders["lower_bound"] = _window_bound_expr(metric.lower_bound_percentile, "min")
+        placeholders["upper_bound"] = _window_bound_expr(
+            metric.upper_bound_percentile, "max", ignore_zeros=bool(metric.ignore_zeros)
+        )
         winsorized_cuped_select = (
             """,
                     entity_metrics.covariate_value AS covariate_value"""
@@ -401,9 +393,6 @@ class MeanQueryBuilder:
             if self._b.cuped_config.enabled
             else ""
         )
-
-        placeholders["lower_bound"] = lower_bound_expr
-        placeholders["upper_bound"] = upper_bound_expr
 
         query = parse_select(
             f"""

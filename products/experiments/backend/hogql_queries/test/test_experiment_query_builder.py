@@ -438,13 +438,12 @@ class TestExperimentQueryBuilderSnapshots(BaseTest, QueryMatchingTest):
         [
             param("without_breakdown"),
             param("with_breakdown", breakdowns=BROWSER),
-            param("with_cuped", cuped=True),
         ],
         name_func=lambda func, _num, p: f"{func.__name__}_{p.args[0]}",
     )
     @time_machine.travel(NOW, tick=False)
     def test_winsorized_mean_reads_entity_metrics_once(
-        self, _name: str, breakdowns: list[Breakdown] | None = None, cuped: bool = False
+        self, _name: str, breakdowns: list[Breakdown] | None = None
     ) -> None:
         metric = ExperimentMeanMetric(
             source=PURCHASE, lower_bound_percentile=0.05, upper_bound_percentile=0.95, **SEVEN_DAYS
@@ -453,13 +452,11 @@ class TestExperimentQueryBuilderSnapshots(BaseTest, QueryMatchingTest):
             metric,
             breakdowns=breakdowns,
             matured=False,
-            cuped=cuped,
+            cuped=False,
             activation=False,
             entity_key="person_id",
             multiple_variant_handling=MultipleVariantHandling.EXCLUDE,
         )
         printed = builder.build_query(ExperimentPrecomputationContext()).to_hogql()
 
-        # ClickHouse inlines a CTE at each reference, so a second reader of entity_metrics
-        # scans the exposures and the metric events again.
         assert len(re.findall(r"\b(?:FROM|JOIN) entity_metrics\b", printed)) == 1

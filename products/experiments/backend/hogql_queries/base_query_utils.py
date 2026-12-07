@@ -241,10 +241,11 @@ WINSORIZATION_BOUNDS_WINDOW = "bounds_window"
 def winsorization_bound_expr(
     level: float, value: str, *, ignore_zeros: bool = False, window: str | None = None
 ) -> ast.Expr:
-    """The outlier bound at the percentile `level` of `value` across the entities. `value` and `window` are internal
-    names, never user input, because they are interpolated into the expression. With `window`, the bound is a window
-    aggregate over that named window, so each row carries the bound of its group. `quantile_exact_position` mirrors
-    the value that this function picks, so a change of the aggregate here must change that function too."""
+    """The outlier bound at the percentile `level` of `value` across the entities. `value` and `window` must be
+    internal names, never user input, because they are interpolated into the expression. With `window`, the bound is
+    a window aggregate over that named window, so each row carries the bound of its partition.
+    `quantile_exact_position` mirrors the value that this function picks, so a change of the aggregate here must
+    change that function too."""
     over = f"if({value} != 0, {value}, null)" if ignore_zeros else value
     window_clause = f" OVER {window}" if window is not None else ""
     return parse_expr(

@@ -28,6 +28,28 @@ def _cte_select(query: ast.SelectQuery, name: str) -> ast.SelectQuery:
     return cte.expr
 
 
+def _add_exposure_breakdowns_to_entity_metrics(query: ast.SelectQuery, aliases: list[str]) -> None:
+    cte = query.ctes.get("entity_metrics") if query.ctes else None
+    if not (isinstance(cte, ast.CTE) and isinstance(cte.expr, ast.SelectQuery)):
+        return
+    entity_metrics = cte.expr
+    entity_metrics.select.extend(
+        ast.Alias(alias=alias, expr=ast.Field(chain=["exposures", alias])) for alias in aliases
+    )
+    if entity_metrics.group_by is None:
+        entity_metrics.group_by = []
+    entity_metrics.group_by.extend(ast.Field(chain=["exposures", alias]) for alias in aliases)
+
+
+def _add_breakdowns_to_final_select(query: ast.SelectQuery, aliases: list[str], source: str) -> None:
+    """Selects the breakdown columns of `source` right after the variant column, and groups by them."""
+    for i, alias in enumerate(aliases):
+        query.select.insert(1 + i, ast.Alias(alias=alias, expr=ast.Field(chain=[source, alias])))
+    if query.group_by is None:
+        query.group_by = []
+    query.group_by.extend(ast.Field(chain=[source, alias]) for alias in aliases)
+
+
 class BreakdownInjector:
     """
     Adds breakdown columns to the intermediate CTEs and the final SELECT/GROUP BY of an
@@ -225,42 +247,20 @@ class BreakdownInjector:
                 for alias, expr in breakdown_exprs:
                     metric_events_cte.expr.select.append(ast.Alias(alias=alias, expr=expr))
 
-        if query.ctes and "entity_metrics" in query.ctes:
-            entity_metrics_cte = query.ctes["entity_metrics"]
-            if isinstance(entity_metrics_cte, ast.CTE) and isinstance(entity_metrics_cte.expr, ast.SelectQuery):
-                for alias in aliases:
-                    entity_metrics_cte.expr.select.append(
-                        ast.Alias(alias=alias, expr=ast.Field(chain=["exposures", alias]))
-                    )
-                if entity_metrics_cte.expr.group_by is None:
-                    entity_metrics_cte.expr.group_by = []
-                for alias in aliases:
-                    entity_metrics_cte.expr.group_by.append(ast.Field(chain=["exposures", alias]))
+        _add_exposure_breakdowns_to_entity_metrics(query, aliases)
 
-        if query.ctes and final_cte_name == "winsorized_entity_metrics":
-            winsorized_cte = query.ctes["winsorized_entity_metrics"]
-            if isinstance(winsorized_cte, ast.CTE) and isinstance(winsorized_cte.expr, ast.SelectQuery):
-                for alias in aliases:
-                    winsorized_cte.expr.select.append(
-                        ast.Alias(alias=alias, expr=ast.Field(chain=["entity_metrics", alias]))
-                    )
-                # Partition the bounds window by breakdown, so that each entity is capped at the
-                # thresholds of its own breakdown group, pooled across variations.
-                assert winsorized_cte.expr.window_exprs is not None
-                winsorized_cte.expr.window_exprs[WINSORIZATION_BOUNDS_WINDOW].partition_by = [
-                    ast.Field(chain=["entity_metrics", alias]) for alias in aliases
-                ]
-
-        for i, alias in enumerate(aliases):
-            query.select.insert(
-                1 + i,  # Position after variant column (index 0)
-                ast.Alias(alias=alias, expr=ast.Field(chain=[final_cte_name, alias])),
+        if final_cte_name == "winsorized_entity_metrics":
+            winsorized = _cte_select(query, "winsorized_entity_metrics")
+            winsorized.select.extend(
+                ast.Alias(alias=alias, expr=ast.Field(chain=["entity_metrics", alias])) for alias in aliases
             )
+            # Each breakdown group gets its own outlier bounds, pooled across variations.
+            assert winsorized.window_exprs is not None
+            winsorized.window_exprs[WINSORIZATION_BOUNDS_WINDOW].partition_by = [
+                ast.Field(chain=["entity_metrics", alias]) for alias in aliases
+            ]
 
-        if query.group_by is None:
-            query.group_by = []
-        for alias in aliases:
-            query.group_by.append(ast.Field(chain=[final_cte_name, alias]))
+        _add_breakdowns_to_final_select(query, aliases, final_cte_name)
 
     def inject_ratio_breakdown_columns(self, query: ast.SelectQuery, winsorized: bool = False) -> None:
         """
@@ -278,17 +278,7 @@ class BreakdownInjector:
         aliases = self._get_breakdown_aliases()
         final_cte_name = "winsorized_entity_metrics" if winsorized else "entity_metrics"
 
-        if query.ctes and "entity_metrics" in query.ctes:
-            entity_metrics_cte = query.ctes["entity_metrics"]
-            if isinstance(entity_metrics_cte, ast.CTE) and isinstance(entity_metrics_cte.expr, ast.SelectQuery):
-                for alias in aliases:
-                    entity_metrics_cte.expr.select.append(
-                        ast.Alias(alias=alias, expr=ast.Field(chain=["exposures", alias]))
-                    )
-                if entity_metrics_cte.expr.group_by is None:
-                    entity_metrics_cte.expr.group_by = []
-                for alias in aliases:
-                    entity_metrics_cte.expr.group_by.append(ast.Field(chain=["exposures", alias]))
+        _add_exposure_breakdowns_to_entity_metrics(query, aliases)
 
         # Group the winsorization percentiles by breakdown, so that each breakdown group gets its
         # own thresholds, pooled across variations.
@@ -335,16 +325,7 @@ class BreakdownInjector:
                             condition_expr = combined
                         join_expr.constraint = ast.JoinConstraint(expr=condition_expr, constraint_type="ON")
 
-        for i, alias in enumerate(aliases):
-            query.select.insert(
-                1 + i,  # Position after variant column (index 0)
-                ast.Alias(alias=alias, expr=ast.Field(chain=[final_cte_name, alias])),
-            )
-
-        if query.group_by is None:
-            query.group_by = []
-        for alias in aliases:
-            query.group_by.append(ast.Field(chain=[final_cte_name, alias]))
+        _add_breakdowns_to_final_select(query, aliases, final_cte_name)
 
     def inject_retention_breakdown_columns(self, query: ast.SelectQuery) -> None:
         """Breakdowns come from exposures, so only entity_metrics and the final SELECT need them."""
