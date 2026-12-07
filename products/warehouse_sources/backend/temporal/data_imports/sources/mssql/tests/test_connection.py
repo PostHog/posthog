@@ -182,7 +182,6 @@ def _send_reply(peer: socket.socket, payload: bytes) -> None:
 
 
 def _prelogin_reply(*, mars: bool) -> bytes:
-    # VERSION, ENCRYPTION (not supported, so the login goes in the clear) and MARS.
     options = [(0x00, struct.pack(">LH", 0x10000000, 0)), (0x01, b"\x02"), (0x04, bytes([mars]))]
     table, data = b"", b""
     for token, value in options:
@@ -221,10 +220,17 @@ def _varbinary_max_value_cut_short() -> bytes:
     return metadata + b"\xd1" + struct.pack("<QI", 100, 100) + b"x" * 10
 
 
+def _null_rows(rows: int, columns: int) -> bytes:
+    nullable_int = struct.pack("<IHBB", 0, 1, 0x26, 4)
+    metadata = b"\x81" + struct.pack("<H", columns) + (nullable_int + _b_varchar("c")) * columns
+    return metadata + (b"\xd2" + b"\xff" * ((columns + 7) // 8)) * rows + _DONE
+
+
 class _FakeSqlServer:
-    def __init__(self, login_reply: bytes, *, mars: bool = False) -> None:
+    def __init__(self, login_reply: bytes, *, mars: bool = False, query_reply: bytes | None = None) -> None:
         self._login_reply = login_reply
         self._mars = mars
+        self._query_reply = query_reply
         self.received_packet_types: list[int] = []
 
     def __call__(self, peer: socket.socket) -> None:
@@ -233,6 +239,9 @@ class _FakeSqlServer:
             _send_reply(peer, _prelogin_reply(mars=self._mars))
             self.received_packet_types.append(_read_message(peer))
             _send_reply(peer, self._login_reply)
+            if self._query_reply is not None:
+                self.received_packet_types.append(_read_message(peer))
+                _send_reply(peer, self._query_reply)
         except (ConnectionError, OSError):
             pass
 
@@ -245,7 +254,6 @@ class _FakeSqlServer:
         (_login_reply(_DONE, tds_version=0x70000000), False, "TDS version", _CONNECTION_DROPPED_ERROR),
         (_login_reply(_env_change(3, "rot13"), _DONE), False, "not a text encoding", _CONNECTION_DROPPED_ERROR),
         (_login_reply(_info("m") * 1001, _DONE), False, "messages in one reply", _CONNECTION_DROPPED_ERROR),
-        (_login_reply(_varbinary_max_value_cut_short()), False, "ended inside a value", _CONNECTION_DROPPED_ERROR),
         (_login_reply(_info("m" * 30_000) * 20, _DONE), False, "bytes", _RESPONSE_TOO_LARGE_MESSAGE),
     ],
     ids=[
@@ -253,7 +261,6 @@ class _FakeSqlServer:
         "tds_7_0",
         "non_text_charset",
         "message_limit",
-        "incomplete_value",
         "login_size_limit",
     ],
 )
@@ -280,3 +287,37 @@ def test_unsupported_login_reply_is_refused(login_reply, mars, expected_reason, 
     assert next(text for key, text in MSSQLErrors.items() if key in message) == expected_validation_message
     # MARS is refused at the pre-login, before the client sends its login.
     assert server.received_packet_types == ([0x12] if mars else [0x12, _LOGIN7])
+
+
+@pytest.mark.timeout(30)
+@pytest.mark.parametrize(
+    "query_reply, expected_error",
+    [
+        (_varbinary_max_value_cut_short(), pytds.ClosedConnectionError),
+        (_null_rows(6, 2), pytds.OperationalError),
+    ],
+    ids=["incomplete_value", "value_limit"],
+)
+def test_unsupported_query_reply_is_refused(query_reply, expected_error):
+    server = _FakeSqlServer(_login_reply(_DONE), query_reply=query_reply)
+    with _loopback_peer(server) as port:
+        connection = open_connection(
+            "127.0.0.1",
+            port,
+            server_name="db.example.com",
+            database="d",
+            user="u",
+            password="p",
+            login_timeout_seconds=5,
+            work_timeout_seconds=5,
+            work_max_bytes=1024 * 1024,
+            work_max_values=10,
+            require_encryption=False,
+        )
+        with pytest.raises(expected_error) as error, connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+            cursor.fetchall()
+
+    if expected_error is pytds.OperationalError:
+        assert next(text for key, text in MSSQLErrors.items() if key in str(error.value)) == _RESPONSE_TOO_LARGE_MESSAGE
+        assert error_message_matches(str(error.value), MSSQLSource().get_non_retryable_errors())

@@ -52,7 +52,6 @@ MSSQL_RESPONSE_TOO_LARGE_ERROR = "SQL Server sent more data than the limit for t
 
 # The largest packet the TDS protocol allows.
 _MAX_PACKET_SIZE = 32767
-# The login reply of SQL Server is a few kilobytes.
 _LOGIN_MAX_BYTES = 1024 * 1024
 # python-tds keeps every error and info message of a reply in memory. The queries of this source send
 # a few messages.
@@ -72,15 +71,16 @@ class MSSQLRedirectError(Exception):
 
 
 class _DeadlineSocket:
-    """The TCP socket of one connection, with a time limit and a size limit on a whole unit of work.
+    """The TCP socket of one connection, with a time limit and size limits on a whole unit of work.
 
     A socket timeout limits one wait for bytes. A peer that sends a few bytes inside each wait
     never reaches it, and so holds the thread, the socket and the SSH tunnel for as long as it
     likes. Here every wait gets only the time that is left of the unit of work, and the wait after
     that raises `TimeoutError`.
 
-    python-tds keeps a whole result set in memory for `fetchall`, so the size limit bounds the memory
-    that one unit of work can use.
+    python-tds keeps a whole result set in memory for `fetchall`, so the size limits bound the memory
+    that one unit of work can use. A row of nulls is a few bits on the wire and a tuple in memory,
+    so the bytes alone do not bound it, and the column values of the rows are counted too.
     """
 
     def __init__(self, sock: socket.socket, timeout_seconds: float, max_bytes: int | None) -> None:
@@ -88,16 +88,24 @@ class _DeadlineSocket:
         self._closed = False
         self.restart(timeout_seconds, max_bytes)
 
-    def restart(self, timeout_seconds: float, max_bytes: int | None = None) -> None:
-        """Start a new unit of work that has `timeout_seconds` to finish and may receive `max_bytes`."""
+    def restart(self, timeout_seconds: float, max_bytes: int | None = None, max_values: int | None = None) -> None:
+        """Start a new unit of work that has `timeout_seconds` to finish, may receive `max_bytes`, and may
+        read `max_values` column values."""
         self._deadline = time.monotonic() + timeout_seconds
         self._max_bytes = max_bytes
         self._received = 0
+        self._max_values = max_values
+        self._values = 0
 
     def _count(self, received: int) -> None:
         self._received += received
         if self._max_bytes is not None and self._received > self._max_bytes:
             raise pytds.OperationalError(f"{MSSQL_RESPONSE_TOO_LARGE_ERROR} ({self._max_bytes} bytes)")
+
+    def count_values(self, values: int) -> None:
+        self._values += values
+        if self._max_values is not None and self._values > self._max_values:
+            raise pytds.OperationalError(f"{MSSQL_RESPONSE_TOO_LARGE_ERROR} ({self._max_values} values)")
 
     def _arm(self) -> None:
         # python-tds closes the socket when a read fails, and its next statement still writes to
@@ -156,25 +164,42 @@ class _BoundedWriter(_TdsWriter):
 
 
 class _GuardedReader(_TdsReader):
-    """A packet reader that raises when a reply ends before a value is complete.
+    """A packet reader that raises `ClosedConnectionError` when a reply ends before a value is complete.
 
-    The stock reader returns no bytes there, and its callers expect bytes.
+    The stock reader returns no bytes there. Most of its callers raise that error on no bytes, and
+    the one that reads a `max` value loops forever.
     """
 
     def recv(self, size: int) -> bytes:
         data = super().recv(size)
         if size and not data and self.stream_finished():
-            self._session.bad_stream("The server reply ended inside a value")
+            self._session.close()
+            raise pytds.ClosedConnectionError()
         return data
 
 
 class _GuardedSession(_TdsSession):
-    """A session that refuses a reply with more messages than `_MAX_SERVER_MESSAGES`."""
+    """A session that refuses a reply with more messages than `_MAX_SERVER_MESSAGES`, and counts the
+    column values of each row against the limit of the unit of work."""
+
+    _work: _DeadlineSocket
 
     def process_msg(self, marker: int) -> None:
         if len(self.messages) >= _MAX_SERVER_MESSAGES:
             self.bad_stream(f"The server sent more than {_MAX_SERVER_MESSAGES} messages in one reply")
         super().process_msg(marker)
+
+    def process_row(self) -> None:
+        self._count_values()
+        super().process_row()
+
+    def process_nbcrow(self) -> None:
+        self._count_values()
+        super().process_nbcrow()
+
+    def _count_values(self) -> None:
+        if self.res_info is not None:
+            self._work.count_values(len(self.res_info.columns))
 
 
 class _GuardedTdsSocket(_TdsSocket):
@@ -188,6 +213,7 @@ class _GuardedTdsSocket(_TdsSocket):
         super().__init__(sock=sock, login=login, **kwargs)
         session = self._main_session
         session.__class__ = _GuardedSession
+        session._work = sock
         session._writer = _BoundedWriter(sock, login.blocksize, session)
         session._reader = _GuardedReader(session, sock)
 
@@ -267,6 +293,7 @@ def open_connection(
     login_timeout_seconds: float,
     work_timeout_seconds: float,
     work_max_bytes: int | None,
+    work_max_values: int | None = None,
     require_encryption: bool,
 ) -> pytds.Connection:
     """Connect to `address` and log in. The connection is in autocommit mode.
@@ -275,8 +302,8 @@ def open_connection(
     carry, so a gateway that routes on the name still sees it when `address` is a pinned IP.
 
     The TCP connect and the login each get `login_timeout_seconds`. All work after the login gets
-    `work_timeout_seconds` in total and may receive `work_max_bytes`, until the caller starts a new
-    unit with `restart_deadline`. `None` puts no limit on the bytes.
+    `work_timeout_seconds` in total, may receive `work_max_bytes` and may read `work_max_values` column
+    values, until the caller starts a new unit with `restart_deadline`. `None` puts no limit on either.
 
     Raises `pytds.OperationalError` with a stable prefix when the server cannot be reached or drops
     the login, and `MSSQLRedirectError` when it routes the login to another host.
@@ -365,7 +392,7 @@ def open_connection(
             ) from e
         if route is not None:
             raise MSSQLRedirectError(route["server"], route["port"])
-        transport.restart(work_timeout_seconds, work_max_bytes)
+        transport.restart(work_timeout_seconds, work_max_bytes, work_max_values)
         connection = NonMarsConnection(pooling=False, key=(), tds_socket=tds_socket)
         _deadline_sockets[connection] = transport
         return connection
