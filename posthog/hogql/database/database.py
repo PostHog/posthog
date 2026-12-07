@@ -2832,8 +2832,9 @@ class Database(BaseModel):
                     warehouse_tables = list(tables_query)
                     # Direct-query mode builds the direct-postgres tables, which read source.job_inputs, so
                     # keep it hydrated there instead of lazily reloading it per table.
+                    backing_tables = [sq.table for sq in saved_queries if sq.table is not None]
                     _attach_external_data_sources(
-                        warehouse_tables, team_id=team.pk, defer_job_inputs=not is_direct_query
+                        [*warehouse_tables, *backing_tables], team_id=team.pk, defer_job_inputs=not is_direct_query
                     )
                     _preload_active_external_data_schemas(warehouse_tables)
                     if is_direct_query:

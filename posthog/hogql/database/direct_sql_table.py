@@ -14,6 +14,7 @@ class DirectSQLTable(FunctionCallTable):
     requires_args: bool = False
     external_data_source_id: str
     connection_metadata: dict[str, object] | None = None
+    saved_query_id: str | None = None
     # True for engines that resolve unquoted identifiers case-insensitively, so the resolver
     # accepts any spelling of a table qualifier while the printer keeps the discovered names.
     case_insensitive_identifiers: ClassVar[bool] = False

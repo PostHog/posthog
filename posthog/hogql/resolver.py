@@ -15,6 +15,7 @@ from posthog.hogql.constants import SQL_TARGET_DIALECTS, HogQLDialect
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.database.direct_clickhouse_table import DirectClickHouseTable
+from posthog.hogql.database.direct_sql_table import DirectSQLTable
 from posthog.hogql.database.models import (
     DateDatabaseField,
     DateTimeDatabaseField,
@@ -3354,7 +3355,7 @@ class Resolver(CloningVisitor):
                 self._record_saved_query_read(database_table.id)
             else:
                 self.context.referenced_managed_view_ids.add(database_table.id)
-        elif isinstance(database_table, S3Table) and database_table.saved_query_id is not None:
+        elif isinstance(database_table, (S3Table, DirectSQLTable)) and database_table.saved_query_id is not None:
             self._record_saved_query_read(database_table.saved_query_id)
             self.context.materialized_saved_query_ids.add(database_table.saved_query_id)
         elif isinstance(database_table, S3Table) and database_table.table_id is not None:

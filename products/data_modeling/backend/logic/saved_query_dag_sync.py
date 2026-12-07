@@ -146,13 +146,12 @@ def resolve_dependency_to_node(
 def _direct_table_node(team: "Team", dag: DAG, dependency_name: str, table: DirectSQLTable) -> Node:
     from products.data_modeling.backend.models.datawarehouse_saved_query import DataWarehouseSavedQuery
 
-    view = (
-        DataWarehouseSavedQuery.objects.filter(
-            team=team, name=dependency_name, query__connectionId=table.external_data_source_id
-        )
-        .exclude(deleted=True)
-        .first()
+    view_lookup = (
+        {"id": table.saved_query_id}
+        if table.saved_query_id is not None
+        else {"name": dependency_name, "query__connectionId": table.external_data_source_id}
     )
+    view = DataWarehouseSavedQuery.objects.filter(team=team, **view_lookup).exclude(deleted=True).first()
     if view is not None:
         return _saved_query_node(team, dag, dependency_name, view)
     warehouse_table = _live_warehouse_table(

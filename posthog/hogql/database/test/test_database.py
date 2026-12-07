@@ -107,6 +107,7 @@ from posthog.test.test_utils import create_group_type_mapping_without_created_at
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.access_control.backend.models.access_control import AccessControl
+from products.data_modeling.backend.facade.flags import CONNECTION_MODELS_FEATURE_FLAG
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.data_tools.backend.models.expression import DataWarehouseExpression
 from products.data_tools.backend.models.join import DataWarehouseJoin
@@ -2024,6 +2025,43 @@ class TestDatabase(BaseTest, QueryMatchingTest):
         assert isinstance(direct_table, DirectPostgresTable)
         # The schema came from the source's job_inputs, proving that branch ran during the zero-query build.
         assert direct_table.postgres_schema == "myschema"
+
+    @patch("posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG)
+    def test_build_from_sources_performs_no_io_for_views_built_on_a_connection(self, _feature_enabled):
+        source = ExternalDataSource.objects.create(
+            team=self.team,
+            source_id="direct_source",
+            source_type=ExternalDataSourceType.POSTGRES,
+            access_method=ExternalDataSource.AccessMethod.DIRECT,
+            job_inputs={"schema": "myschema"},
+        )
+        views = {}
+        for name in ("paid_orders", "big_orders"):
+            built_table = DataWarehouseTable.objects.create(
+                name=f"posthog_models.{name}",
+                format="Parquet",
+                team=self.team,
+                external_data_source=source,
+                url_pattern="direct://postgres",
+                options={"direct_postgres_schema": "posthog_models", "direct_postgres_table": name},
+                columns={"id": {"clickhouse": "Int64", "hogql": "IntegerDatabaseField"}},
+            )
+            views[name] = DataWarehouseSavedQuery.objects.create(
+                team=self.team,
+                name=name,
+                query={"kind": "HogQLQuery", "query": "SELECT 1 AS id", "connectionId": str(source.id)},
+                table=built_table,
+                is_materialized=True,
+            )
+
+        sources = Database._fetch_sources(team=self.team, connection_id=str(source.id))
+
+        with self.assertNumQueries(0):
+            db = Database._build_from_sources(sources)
+
+        built_view = db.get_table("paid_orders")
+        assert isinstance(built_view, DirectPostgresTable)
+        assert built_view.saved_query_id == str(views["paid_orders"].id)
 
     @parameterized.expand([("ordinary", "TPCH_SF1"), ("models_namespace", "models")])
     @patch("posthog.hogql.query.sync_execute", return_value=([], []))

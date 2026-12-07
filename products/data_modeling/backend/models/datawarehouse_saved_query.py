@@ -33,6 +33,7 @@ from posthog.hogql.database.direct_mysql_table import DirectMySQLTable
 from posthog.hogql.database.direct_postgres_table import DirectPostgresTable
 from posthog.hogql.database.direct_redshift_table import DirectRedshiftTable
 from posthog.hogql.database.direct_snowflake_table import DirectSnowflakeTable
+from posthog.hogql.database.direct_sql_table import DirectSQLTable
 from posthog.hogql.database.direct_trino_table import DirectTrinoTable
 from posthog.hogql.database.models import DecimalDatabaseField, FieldOrTable, SavedQuery, clickhouse_decimal_scale
 from posthog.hogql.database.s3_table import (
@@ -645,7 +646,7 @@ class DataWarehouseSavedQuery(CreatedMetaFields, UUIDTModel, UpdatedMetaFields, 
             and modifiers.useMaterializedViews
         ):
             table = self.table.hogql_definition(modifiers)
-            if isinstance(table, S3Table):
+            if isinstance(table, (S3Table, DirectSQLTable)):
                 table.saved_query_id = str(self.id)
             return table
 

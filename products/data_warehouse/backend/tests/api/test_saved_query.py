@@ -472,9 +472,15 @@ class TestSavedQuery(APIBaseTest):
         )
         DataWarehouseSavedQuery.objects.filter(id=view_id).update(table=built_table, is_materialized=True)
 
-    @parameterized.expand([("plain_upstream", False), ("built_upstream", True)])
+    @parameterized.expand(
+        [
+            ("plain_upstream", False, "paid_orders"),
+            ("built_upstream", True, "paid_orders"),
+            ("built_upstream_by_its_models_name", True, "models.paid_orders"),
+        ]
+    )
     def test_views_on_a_direct_connection_are_in_its_schema_autocomplete_and_lineage(
-        self, _name: str, upstream_built: bool
+        self, _name: str, upstream_built: bool, upstream_reference: str
     ) -> None:
         source = self._direct_postgres_source_with_orders()
 
@@ -484,7 +490,9 @@ class TestSavedQuery(APIBaseTest):
             upstream = self._save_view_on_connection(source, "SELECT id FROM orders WHERE id > 1")
             if upstream_built:
                 self._link_built_table(source, upstream.json()["id"])
-            downstream = self._save_view_on_connection(source, "SELECT id FROM paid_orders", name="big_orders")
+            downstream = self._save_view_on_connection(
+                source, f"SELECT id FROM {upstream_reference}", name="big_orders"
+            )
             schema = cast(
                 DatabaseSchemaQueryResponse,
                 process_query_model(self.team, DatabaseSchemaQuery(connectionId=str(source.pk))),
@@ -518,6 +526,22 @@ class TestSavedQuery(APIBaseTest):
             },
             {("shop.orders", "paid_orders"), ("paid_orders", "big_orders")},
         )
+
+    def test_a_built_connection_view_keeps_its_table_hidden_when_the_flag_is_off(self) -> None:
+        source = self._direct_postgres_source_with_orders()
+        with patch(
+            "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG
+        ):
+            upstream = self._save_view_on_connection(source, "SELECT id FROM orders WHERE id > 1")
+        self._link_built_table(source, upstream.json()["id"])
+
+        schema = cast(
+            DatabaseSchemaQueryResponse,
+            process_query_model(self.team, DatabaseSchemaQuery(connectionId=str(source.pk))),
+        )
+
+        self.assertNotIn("posthog_models.paid_orders", schema.tables)
+        self.assertNotIn("paid_orders", schema.tables)
 
     @parameterized.expand(
         [
