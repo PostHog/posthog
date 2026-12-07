@@ -172,7 +172,7 @@ start_ingestion() {
     return 1
   fi
   launch ingestion-analytics-processor env PLUGIN_SERVER_MODE=ingestion-api INGESTION_PIPELINE=analytics \
-      HTTP_SERVER_PORT=6739 INGESTION_API_GRPC_PORT=6839 PERSONS_STORE_MODE=personhog \
+      HTTP_SERVER_PORT=6739 INGESTION_API_GRPC_PORT=6839 \
       PERSONHOG_ADDR=localhost:50054 PERSONHOG_IDENTITY_ADDR=localhost:50054 node nodejs/dist/index.js
   launch ingestion-heatmaps-processor env PLUGIN_SERVER_MODE=ingestion-api INGESTION_PIPELINE=heatmaps \
       HTTP_SERVER_PORT=6747 INGESTION_API_GRPC_PORT=6847 node nodejs/dist/index.js

@@ -200,6 +200,27 @@ class TestManagedWarehouseConsoleAPI(APIBaseTest):
 
     @parameterized.expand(
         [
+            ("default hides internal rows", "", None),
+            ("include_internal=true keeps them", "?include_internal=true", "true"),
+            ("include_internal=false is not sent", "?include_internal=false", None),
+        ]
+    )
+    def test_queries_hide_internal_rows_unless_asked(self, _name: str, query: str, sent: str | None) -> None:
+        discovery = {**HISTORY_ROW, "id": 7, "principal": "posthog:sql-editor-schema-discovery:team:1"}
+        flagged = {**HISTORY_ROW, "id": 6, "internal": True}
+        body = {"queries": [HISTORY_ROW, discovery, flagged], "next_cursor": "c-4"}
+        with self._send(200, body) as send:
+            response = self.client.get(self._url(f"queries/{query}"))
+
+        assert response.status_code == status.HTTP_200_OK
+        rows = {row["id"]: row["internal"] for row in response.json()["queries"]}
+        assert rows == ({9: False} if sent is None else {9: False, 7: True, 6: True})
+        assert response.json()["next_cursor"] == "c-4"
+        params = send.call_args.kwargs["params"]
+        assert params.get("include_internal") == sent
+
+    @parameterized.expand(
+        [
             ("too wide", "from=2026-10-01T00:00:00Z&to=2026-11-05T00:00:00Z", status.HTTP_400_BAD_REQUEST),
             ("31 days", "from=2026-10-01T00:00:00Z&to=2026-11-01T00:00:00Z", status.HTTP_200_OK),
             ("start only, too old", "from=2026-10-01T00:00:00Z", status.HTTP_400_BAD_REQUEST),
@@ -540,6 +561,23 @@ class TestManagedWarehouseConsoleAPI(APIBaseTest):
         assert (logins["root"]["kind"], logins["root"]["scope_label"]) == ("root", "Root")
         assert "password" not in response.content.decode()
 
+    @parameterized.expand(
+        [
+            ("project login without trino name", "project_reader", {"trino_username": ""}, False),
+            ("full-access login with trino name", "unrestricted", {"trino_username": "svc"}, True),
+            ("trino name missing on a full-access login", "unrestricted", {}, True),
+            ("trino name missing on a project login", "project_user", {}, False),
+            ("trino off for a full-access login", "unrestricted", {"trino_username": ""}, False),
+        ]
+    )
+    def test_logins_report_whether_they_work_with_trino(
+        self, _name: str, mode: str, extra: dict, expected: bool
+    ) -> None:
+        self._set_level(OrganizationMembership.Level.ADMIN)
+        with self._login_routes([{**_user("someone", mode, self.team.pk), **extra}]):
+            response = self.client.get(self._url("logins/"))
+        assert response.json()["logins"][0]["works_with_trino"] is expected
+
     def test_logins_list_survives_missing_activity(self) -> None:
         self._set_level(OrganizationMembership.Level.ADMIN)
 
@@ -599,6 +637,7 @@ class TestManagedWarehouseConsoleAPI(APIBaseTest):
     @parameterized.expand(
         [
             ("create", "post", "logins/", {"team_id": 1, "mode": "reader"}),
+            ("create full access", "post", "logins/full_access/", {"username": "analytics"}),
             ("rotate", "post", "logins/reader_team/rotate/", {}),
             ("disable", "patch", "logins/reader_team/", {"disabled": True}),
             ("delete", "delete", "logins/reader_team/", None),
@@ -635,12 +674,18 @@ class TestManagedWarehouseConsoleAPI(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json()["error"] == "project is not set up in the warehouse"
 
-    def test_rotate_disable_and_delete(self) -> None:
+    @parameterized.expand(
+        [
+            ("project login", "reader_team", "project_reader"),
+            ("full-access login", "analytics", "unrestricted"),
+        ]
+    )
+    def test_rotate_disable_and_delete(self, _name: str, username: str, mode: str) -> None:
         self._set_level(OrganizationMembership.Level.ADMIN)
-        user = _user("reader_team", "project_reader", self.team.pk)
+        user = _user(username, mode, self.team.pk if mode == "project_reader" else None)
         routes = {"PATCH": TranslatedResponse(200, {"user": user, "password": SECRET})}
         with self._login_routes([user], **routes) as send, capture_logs() as logs:
-            rotated = self.client.post(self._url("logins/reader_team/rotate/"), {}, format="json")
+            rotated = self.client.post(self._url(f"logins/{username}/rotate/"), {}, format="json")
         assert rotated.json()["password"] == SECRET
         assert rotated["Cache-Control"] == "no-store"
         assert send.call_args.kwargs["json_body"] == {"rotate_password": True}
@@ -648,19 +693,19 @@ class TestManagedWarehouseConsoleAPI(APIBaseTest):
 
         routes = {"PATCH": TranslatedResponse(200, {"user": {**user, "disabled": True}})}
         with self._login_routes([user], **routes) as send:
-            disabled = self.client.patch(self._url("logins/reader_team/"), {"disabled": True}, format="json")
+            disabled = self.client.patch(self._url(f"logins/{username}/"), {"disabled": True}, format="json")
         assert disabled.json()["disabled"] is True and "password" not in disabled.json()
         assert send.call_args.kwargs["json_body"] == {"disabled": True}
 
-        with self._login_routes([user], DELETE=TranslatedResponse(200, {"deleted": "reader_team"})) as send:
-            deleted = self.client.delete(self._url("logins/reader_team/"))
+        with self._login_routes([user], DELETE=TranslatedResponse(200, {"deleted": username})) as send:
+            deleted = self.client.delete(self._url(f"logins/{username}/"))
         assert deleted.status_code == status.HTTP_204_NO_CONTENT
         assert send.call_args.args[0] == "DELETE"
 
     @parameterized.expand(
         [
             (f"{login} {action}", login, method, path, body)
-            for login in ("root", "ROOT", "svc_admin")
+            for login in ("root", "ROOT")
             for action, method, path, body in (
                 ("rotate", "post", "rotate/", {}),
                 ("disable", "patch", "", {"disabled": True}),
@@ -668,15 +713,68 @@ class TestManagedWarehouseConsoleAPI(APIBaseTest):
             )
         ]
     )
-    def test_only_project_logins_can_be_changed(
+    def test_root_login_cannot_be_changed(
         self, _name: str, login: str, method: str, path: str, body: dict | None
     ) -> None:
         self._set_level(OrganizationMembership.Level.ADMIN)
         with self._login_routes([_user(login, "unrestricted")]) as send:
             response = getattr(self.client, method)(self._url(f"logins/{login}/{path}"), body, format="json")
         assert response.status_code == status.HTTP_400_BAD_REQUEST
-        assert "project logins" in response.json()["error"]
+        assert "root login can't be changed" in response.json()["error"]
         assert [c.args[0] for c in send.call_args_list] == ["GET"]
+
+    def test_create_full_access_login_returns_password_once(self) -> None:
+        self._set_level(OrganizationMembership.Level.ADMIN)
+        created = {"user": {**_user("analytics", "unrestricted"), "trino_username": "analytics"}, "password": SECRET}
+        with self._login_routes([], POST=TranslatedResponse(201, created)) as send, capture_logs() as logs:
+            response = self.client.post(self._url("logins/full_access/"), {"username": "analytics"}, format="json")
+        assert response.status_code == status.HTTP_200_OK
+        body = response.json()
+        assert body["password"] == SECRET and response["Cache-Control"] == "no-store"
+        assert (body["login"]["username"], body["login"]["kind"], body["login"]["works_with_trino"]) == (
+            "analytics",
+            "other",
+            True,
+        )
+        post = next(c for c in send.call_args_list if c.args[0] == "POST")
+        assert post.args[1].endswith("/users") and post.kwargs["json_body"] == {"username": "analytics"}
+        assert any(log["event"] == "managed_warehouse_login_created" for log in logs)
+        assert SECRET not in str(logs)
+
+    @parameterized.expand(
+        [
+            ("root", "root"),
+            ("root in capitals", "ROOT"),
+            ("project login prefix", "posthog_team_1"),
+            ("prefix in capitals", "PostHog_anything"),
+            ("route name", "full_access"),
+            ("route name in capitals", "Full_Access"),
+            ("space", "two words"),
+            ("leading hyphen", "-name"),
+            ("empty", ""),
+            ("too long", "a" * 64),
+        ]
+    )
+    def test_create_full_access_login_rejects_unusable_names(self, _name: str, username: str) -> None:
+        self._set_level(OrganizationMembership.Level.ADMIN)
+        with patch(_SEND) as send:
+            response = self.client.post(self._url("logins/full_access/"), {"username": username}, format="json")
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        send.assert_not_called()
+
+    def test_create_full_access_login_name_taken_is_409(self) -> None:
+        self._set_level(OrganizationMembership.Level.ADMIN)
+        with patch(_SEND, return_value=TranslatedResponse(409, {"error": "user already exists"})):
+            response = self.client.post(self._url("logins/full_access/"), {"username": "analytics"}, format="json")
+        assert response.status_code == status.HTTP_409_CONFLICT
+        assert "already has a login" in response.json()["error"]
+
+    def test_full_access_route_is_not_taken_by_the_login_name_route(self) -> None:
+        self._set_level(OrganizationMembership.Level.ADMIN)
+        with patch(_SEND) as send:
+            response = self.client.post(self._url("logins/full_access/"), {"username": "root"}, format="json")
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        send.assert_not_called()
 
     def test_missing_login_is_404_without_a_change(self) -> None:
         self._set_level(OrganizationMembership.Level.ADMIN)
@@ -695,6 +793,7 @@ class TestManagedWarehouseConsoleAPI(APIBaseTest):
         [
             ("list", "get", "logins/", None),
             ("create", "post", "logins/", {"team_id": 1, "mode": "reader"}),
+            ("create full access", "post", "logins/full_access/", {"username": "analytics"}),
             ("rotate", "post", "logins/reader_team/rotate/", {}),
             ("disable", "patch", "logins/reader_team/", {"disabled": True}),
             ("delete", "delete", "logins/reader_team/", None),
@@ -731,6 +830,7 @@ class TestManagedWarehouseConsoleTokenAuth(APIBaseTest):
     @parameterized.expand(
         [
             ("create", "post", "logins/", {"team_id": 1, "mode": "reader"}),
+            ("create full access", "post", "logins/full_access/", {"username": "analytics"}),
             ("rotate", "post", "logins/reader_team/rotate/", {}),
             ("disable", "patch", "logins/reader_team/", {"disabled": True}),
             ("delete", "delete", "logins/reader_team/", None),

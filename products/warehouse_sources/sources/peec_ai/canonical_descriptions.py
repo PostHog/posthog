@@ -196,4 +196,51 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "date": "The date of the chat run.",
         },
     },
+    "categories": {
+        "description": "The project's product categories as a flat tree.",
+        "docs_url": "https://docs.peec.ai/api-reference/products/list-categories",
+        "columns": {
+            "id": "The unique category ID.",
+            "name": "The category name.",
+            "path": "The full path of the category in the tree, such as Footwear > Shoes.",
+            "parent_id": "The parent category ID, or null for a top-level category.",
+        },
+    },
+    "facts": {
+        "description": "Facts that Peec uses to check claims in AI answers about the brand.",
+        "docs_url": "https://docs.peec.ai/api-reference/brand-perception/list-facts",
+        "columns": {
+            "id": "The unique fact ID.",
+            "text": "The statement that Peec checks AI claims against.",
+            "origin": "How the fact was added: manual by a person, or website when extracted from the project's website.",
+            "is_active": "Whether Peec uses the fact in future fact-checking.",
+            "edited_at": "When the wording was last changed, or null if it was never edited.",
+            "created_at": "When the fact was created.",
+        },
+    },
+    "source_tags": {
+        "description": "Tags that the project puts on cited URLs and domains. They are separate from prompt tags.",
+        "docs_url": "https://docs.peec.ai/api-reference/project/list-source-tags",
+        "columns": {
+            "id": "The unique source tag ID.",
+            "name": "The tag name.",
+            "color": "The badge color of the tag.",
+        },
+    },
+    "agent_logs": {
+        "description": "AI bot requests to your website, from your log provider integration or an uploaded access log.",
+        "docs_url": "https://docs.peec.ai/api-reference/project/list-agent-logs",
+        "columns": {
+            "log_id": "A hash of the log line's fields. Peec returns no ID, so identical lines share one log_id.",
+            "bot_id": "The AI bot that sent the request, such as GPTBot.",
+            "timestamp": "When the request arrived, in UTC.",
+            "request_method": "The HTTP method of the request.",
+            "request_host": "The host that received the request.",
+            "request_path": "The requested path.",
+            "response_status": "The HTTP status code of the response.",
+            "user_agent": "The user agent of the request.",
+            "client_ip": "The IP address of the client.",
+            "referer": "The referer of the request.",
+        },
+    },
 }

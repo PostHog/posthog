@@ -18,6 +18,8 @@ from posthog.admin.console.tools import (
     ConsoleTool,
     FieldGroup,
     Filters,
+    Link,
+    Links,
     Notice,
     Page,
     Row,
@@ -32,7 +34,11 @@ from posthog.models.user import User
 
 from products.ai_gateway.backend.facade import api
 from products.ai_gateway.backend.facade.contracts import (
+    ChangeLogQuery,
+    ChangeLogUnavailable,
     OrganizationWalletUnavailable,
+    ProductPricingRule,
+    ProductUsageUnavailable,
     TeamCreditRefused,
     TeamWallet,
     TeamWalletUnavailable,
@@ -43,9 +49,23 @@ AI_GATEWAY = Owner(name="AI gateway", crest="ai-gateway")
 RECENT_TOP_UPS = 3
 WALLET_TOOL_KEY = "ai-gateway-wallet"
 ORGANIZATION_WALLET_TOOL_KEY = "ai-gateway-organization-wallet"
+PRODUCTS_TOOL_KEY = "ai-gateway-products"
 LAST_30_DAYS = "last-30-days"
 THIS_MONTH = "this-month"
 LAST_MONTH = "last-month"
+CHANGE_LOG_TOOL_KEY = "ai-gateway-change-log"
+ALL_TIME = "all-time"
+LAST_90_DAYS = "last-90-days"
+# Period to its label and how many UTC days back it reaches, today included. None is every day.
+CHANGE_LOG_PERIODS: dict[str, tuple[str, int | None]] = {
+    ALL_TIME: ("All time", None),
+    LAST_30_DAYS: ("Last 30 days", 30),
+    LAST_90_DAYS: ("Last 90 days", 90),
+}
+CHANGES_PER_PAGE = 50
+CHANGE_LOG_FILTER_FIELDS = ("tool", "who", "target", "period")
+CHANGE_LOG_CURSOR_PARAM = "cursor"
+_CHANGE_STATUS_TONES = {"applied": Tone.SUCCESS, "failed": Tone.DESTRUCTIVE, "pending": Tone.WARNING}
 WALLET_PERIODS = {
     LAST_30_DAYS: "Last 30 days",
     THIS_MONTH: "This calendar month",
@@ -296,6 +316,22 @@ def _period_days(period: str, today: date) -> WalletDays:
     return WalletDays(start=today - timedelta(days=29), end=tomorrow)
 
 
+def _period_filter(request: HttpRequest) -> tuple[Filters, str | None]:
+    """The period filter and its period, which is None when the request names one the filter does not offer."""
+    form = WalletPeriodForm(request.GET if "period" in request.GET else None)
+    filters = Filters(
+        form=form,
+        groups=(FieldGroup(title="Period", field_names=("period",)),),
+        submit_label="Show period",
+        compact=True,
+    )
+    if not form.is_bound:
+        return filters, LAST_30_DAYS
+    if not form.is_valid():
+        return filters, None
+    return filters, form.cleaned_data["period"] or LAST_30_DAYS
+
+
 def _usd(amount: Decimal) -> str:
     sign = "-" if amount < 0 else ""
     if 0 < abs(amount) < Decimal("0.01"):
@@ -333,18 +369,9 @@ class AIGatewayOrganizationWalletTool(ConsoleTool):
                     ),
                 )
             )
-        form = WalletPeriodForm(request.GET if "period" in request.GET else None)
-        filters = Filters(
-            form=form,
-            groups=(FieldGroup(title="Period", field_names=("period",)),),
-            submit_label="Show period",
-            compact=True,
-        )
-        period = LAST_30_DAYS
-        if form.is_bound:
-            if not form.is_valid():
-                return Page(blocks=(filters,))
-            period = form.cleaned_data["period"] or LAST_30_DAYS
+        filters, period = _period_filter(request)
+        if period is None:
+            return Page(blocks=(filters,))
         days = _period_days(period, datetime.now(UTC).date())
         organization_url = RECORD_TYPES["organization"].url(organization)
         try:
@@ -400,6 +427,187 @@ class AIGatewayOrganizationWalletTool(ConsoleTool):
                 )
             )
         return Page(blocks=tuple(blocks))
+
+
+class ChangeLogFilterForm(forms.Form):
+    tool = forms.ChoiceField(
+        label="Tool",
+        required=False,
+        choices=[("", "All tools"), *((tool.key, tool.label) for tool in api.change_log_tools())],
+    )
+    who = forms.CharField(label="Who", required=False, max_length=200)
+    target = forms.CharField(label="Target", required=False, max_length=200)
+    period = forms.ChoiceField(
+        label="Period",
+        required=False,
+        choices=[(period, label) for period, (label, _days) in CHANGE_LOG_PERIODS.items()],
+        initial=ALL_TIME,
+    )
+
+
+@console.register_tool
+class AIGatewayChangeLogTool(ConsoleTool):
+    key = CHANGE_LOG_TOOL_KEY
+    title = "AI gateway change log"
+    owner = AI_GATEWAY
+    group = "AI"
+    description = "Every manual staff change to the gateway."
+
+    def page(self, request: HttpRequest) -> Page:
+        if not api.control_plane_enabled(cast(User, request.user)):
+            return Page(
+                blocks=(
+                    Notice(
+                        text="The change log is not turned on for your account. Ask the AI gateway team for access."
+                    ),
+                )
+            )
+        form = ChangeLogFilterForm(
+            request.GET if any(name in request.GET for name in CHANGE_LOG_FILTER_FIELDS) else None
+        )
+        filters = Filters(
+            form=form,
+            groups=(FieldGroup(title="Filters", field_names=CHANGE_LOG_FILTER_FIELDS),),
+            submit_label="Show",
+            compact=True,
+        )
+        chosen: dict[str, str] = {}
+        if form.is_bound:
+            if not form.is_valid():
+                return Page(blocks=(filters,))
+            chosen = form.cleaned_data
+        days = CHANGE_LOG_PERIODS[chosen.get("period") or ALL_TIME][1]
+        today = datetime.now(UTC).date()
+        cursor = request.GET.get(CHANGE_LOG_CURSOR_PARAM, "").strip() or None
+        columns = ("When", "Who", "Change", "Target", "Status", "Reason")
+        links = [Link(label="Newest changes", href=_change_log_url(request, None))] if cursor else []
+        try:
+            log = api.change_log(
+                ChangeLogQuery(
+                    limit=CHANGES_PER_PAGE,
+                    tool=chosen.get("tool") or None,
+                    actor=chosen.get("who", ""),
+                    target=chosen.get("target", ""),
+                    # Today counts, so a period that reaches it ends tomorrow.
+                    start=None if days is None else today - timedelta(days=days - 1),
+                    end=None if days is None else today + timedelta(days=1),
+                    cursor=cursor,
+                )
+            )
+        except ChangeLogUnavailable as unavailable:
+            table = Table(title="Changes", columns=columns, rows=(), empty_text=unavailable.detail)
+        else:
+            table = Table(
+                title="Changes",
+                columns=columns,
+                rows=tuple(
+                    Row(
+                        cells=(
+                            Cell(text=f"{entry.at:%b %-d, %Y %H:%M} UTC"),
+                            Cell(text=entry.actor),
+                            Cell(text=entry.change),
+                            Cell(text=entry.target, mono=True),
+                            Cell(text=entry.status, tone=_CHANGE_STATUS_TONES.get(entry.status)),
+                            Cell(text=entry.reason),
+                        )
+                    )
+                    for entry in log.entries
+                ),
+                empty_text="No older changes." if cursor else "No changes match.",
+            )
+            if log.next_cursor:
+                links.append(Link(label="Older changes", href=_change_log_url(request, log.next_cursor)))
+        blocks: list[Block] = [
+            filters,
+            Notice(
+                text="Newest first. Who is the name the caller sent with the change. The gateway does not check it. "
+                "Who and Target match the whole value."
+            ),
+            table,
+        ]
+        if links:
+            blocks.append(Links(items=tuple(links)))
+        return Page(blocks=tuple(blocks))
+
+
+def _change_log_url(request: HttpRequest, cursor: str | None) -> str:
+    """The gateway's cursor gives no total and no way back, so the pager links to older changes and to the newest."""
+    query = request.GET.copy()
+    query.pop(CHANGE_LOG_CURSOR_PARAM, None)
+    if cursor:
+        query[CHANGE_LOG_CURSOR_PARAM] = cursor
+    return f"{request.path}?{query.urlencode()}" if query else request.path
+
+
+def _pricing_rule(rule: ProductPricingRule | None) -> str:
+    if rule is None:
+        return "None"
+    if rule.kind == "percentage" and rule.rate_bps is not None:
+        # normalize() writes a whole rate such as 10 as 1E+1, so "f" is needed to print it as 10.
+        return f"Cost + {(Decimal(rule.rate_bps) / 100).normalize():f}%"
+    return rule.kind
+
+
+@console.register_tool
+class AIGatewayProductsTool(ConsoleTool):
+    key = PRODUCTS_TOOL_KEY
+    title = "AI gateway products"
+    owner = AI_GATEWAY
+    group = "Billing"
+    description = "The pricing rule, price and cost of each AI product."
+
+    def page(self, request: HttpRequest) -> Page:
+        if not api.control_plane_enabled(cast(User, request.user)):
+            return Page(
+                blocks=(
+                    Notice(
+                        text="The products report is not turned on for your account. "
+                        "Ask the AI gateway team for access."
+                    ),
+                )
+            )
+        filters, period = _period_filter(request)
+        if period is None:
+            return Page(blocks=(filters,))
+        days = _period_days(period, datetime.now(UTC).date())
+        try:
+            products = api.product_usage(days.start, days.end)
+        except ProductUsageUnavailable as unavailable:
+            return Page(blocks=(filters, Notice(text=unavailable.detail)))
+        last_day = days.end - timedelta(days=1)
+        return Page(
+            blocks=(
+                filters,
+                Notice(
+                    text=f"{WALLET_PERIODS[period]}: {days.start.strftime('%b %-d, %Y')} to "
+                    f"{last_day.strftime('%b %-d, %Y')}, in UTC days. Price is what customers were charged. "
+                    "Cost is the usage at list price. Usage that a free allocation covered has a price of $0.00 "
+                    "and still has a cost."
+                ),
+                Stats(
+                    items=(
+                        Stat(label="Price", value=_usd(sum((p.price_usd for p in products), Decimal(0)))),
+                        Stat(label="Cost", value=_usd(sum((p.cost_usd for p in products), Decimal(0)))),
+                    )
+                ),
+                Table(
+                    columns=("Product", "Pricing rule", "Price", "Cost"),
+                    rows=tuple(
+                        Row(
+                            cells=(
+                                Cell(text=product.product or "unattributed"),
+                                Cell(text=_pricing_rule(product.pricing_rule)),
+                                Cell(text=_usd(product.price_usd)),
+                                Cell(text=_usd(product.cost_usd)),
+                            )
+                        )
+                        for product in products
+                    ),
+                    numeric_columns=(2, 3),
+                    empty_text="No usage in this period, and no product has a pricing rule.",
+                ),
+            )
+        )
 
 
 # Old Django admin URLs of team actions that moved. Staff keep bookmarks to them, query parameters included.

@@ -11,6 +11,7 @@ the ref `HEAD` and keeps its own cache and its own six-hour staleness window.
 """
 
 import json
+import hashlib
 from collections.abc import Callable, Sequence
 from functools import cached_property, partial
 from http import HTTPStatus
@@ -22,7 +23,6 @@ from owners_yaml import PathKind
 
 from posthog.egress.github.transport import GitHubRateLimitError, github_request, raise_if_github_rate_limited
 from posthog.egress.limiter.policies import Priority
-from posthog.egress.observability.observability import scope_fingerprint
 from posthog.egress.transport.transport import EgressBudgetExhausted
 from posthog.integrations import IntegrationManager, IntegrationNotFound
 from posthog.models.github_integration_base import GitHubIntegrationBase
@@ -110,10 +110,9 @@ def _token_audience(token: str) -> str:
 
     Two credentials must never share cached file content: a private repository one installation can
     read is not readable by the next caller that names the same repository. The token itself must
-    stay out of the key, so the key carries the same digest the egress metrics use for an identity
-    that cannot appear in plain form.
+    stay out of the key, so the key carries a digest of it.
     """
-    return f"token:{scope_fingerprint(token)}"
+    return f"token:{hashlib.sha256(token.encode()).hexdigest()[:16]}"
 
 
 def _files_query(count: int, selection: str) -> str:

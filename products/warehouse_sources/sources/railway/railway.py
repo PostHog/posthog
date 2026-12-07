@@ -37,6 +37,10 @@ class RailwayRetryableError(Exception):
     pass
 
 
+class RailwayNotFoundError(Exception):
+    pass
+
+
 @dataclasses.dataclass(frozen=True)
 class RailwayResumeConfig:
     # Relay cursor (`pageInfo.endCursor`) to resume the current connection from. None means
@@ -93,6 +97,10 @@ def _raise_for_graphql_errors(payload: dict[str, Any]) -> None:
         raise RailwayRetryableError(
             f"Railway API error (retryable): Problem processing request. GraphQL errors: {messages}"
         )
+    if "Not Found" in messages:
+        # Railway answers a query for a deleted item, or one the token cannot read, with HTTP 200 + this
+        # error instead of a null. Callers that read one item of a listing skip it.
+        raise RailwayNotFoundError(f"Railway GraphQL error: {messages}")
     raise Exception(f"Railway GraphQL error: {messages}")
 
 
@@ -141,6 +149,21 @@ def _execute(
         raise Exception(f"Unexpected Railway response format. Keys: {list(payload.keys())}")
 
     return data
+
+
+def _execute_for_parent(
+    session: requests.Session,
+    headers: dict[str, str],
+    query: str,
+    variables: dict[str, Any],
+    logger: FilteringBoundLogger,
+) -> dict[str, Any] | None:
+    """Run a query for one parent (project, environment, volume instance). None when Railway cannot find it."""
+    try:
+        return _execute(session, headers, query, variables, logger)
+    except RailwayNotFoundError as error:
+        logger.warning(f"Railway: skipping a parent that Railway cannot find. variables={variables}, error={error}")
+        return None
 
 
 def _dig(data: dict[str, Any], path: tuple[str, ...]) -> Any:
@@ -192,15 +215,23 @@ def _iter_connection_pages(
     variables: dict[str, Any],
     start_cursor: str | None,
 ) -> Iterator[tuple[list[dict[str, Any]], str | None]]:
-    """Walk a Relay connection, yielding (rows, next_cursor) per page. next_cursor is None on the last page."""
+    """Walk a Relay connection, yielding (rows, next_cursor) per page. next_cursor is None on the last page.
+
+    A connection of one parent (the parent id is in `variables`) that Railway resolves to null or answers
+    with "Not Found" yields no more pages. Top-level listings keep raising, because there "Not Found" can
+    mean a bad token.
+    """
     cursor = start_cursor
+    page_variables = {**variables, "first": RAILWAY_PAGE_SIZE}
     while True:
-        data = _execute(
-            session, headers, endpoint_config.query, {**variables, "first": RAILWAY_PAGE_SIZE, "after": cursor}, logger
-        )
-        connection = _dig(data, endpoint_config.data_path)
+        query_variables = {**page_variables, "after": cursor}
+        if variables:
+            data = _execute_for_parent(session, headers, endpoint_config.query, query_variables, logger)
+        else:
+            data = _execute(session, headers, endpoint_config.query, query_variables, logger)
+        connection = _dig(data, endpoint_config.data_path) if data is not None else None
         if connection is None:
-            # A project deleted between enumeration and this fetch resolves to null. Nothing to read.
+            # A parent deleted between enumeration and this fetch resolves to null. Nothing to read.
             return
 
         rows = [edge["node"] for edge in connection.get("edges", []) if edge.get("node") is not None]
@@ -285,8 +316,8 @@ def _get_fan_out_rows(
         variables = {"projectId": project_id}
 
         if not endpoint_config.paginated:
-            data = _execute(session, headers, endpoint_config.query, variables, logger)
-            items = _dig(data, endpoint_config.data_path) or []
+            data = _execute_for_parent(session, headers, endpoint_config.query, variables, logger)
+            items = (_dig(data, endpoint_config.data_path) if data is not None else None) or []
             rows = [{"project_id": project_id, **item} for item in items]
             if rows:
                 yield rows
@@ -545,6 +576,7 @@ def _environment_connection_rows(
     after: RailwayResumeConfig,
 ) -> Iterator[list[dict[str, Any]]]:
     start_cursor = resume.cursor if resume is not None else None
+    position = here
     for rows, next_cursor in _iter_connection_pages(
         session, headers, logger, endpoint_config, {"environmentId": environment_id}, start_cursor
     ):
@@ -552,6 +584,9 @@ def _environment_connection_rows(
         # Service and volume instances carry no project id of their own.
         rows = [row if "projectId" in row else {"project_id": project_id, **row} for row in rows]
         yield from _stage_and_emit(resumable_source_manager, position, rows)
+    if position is not after:
+        # Railway stopped the walk before the last page, because it cannot find the environment.
+        yield from _stage_and_emit(resumable_source_manager, after, [])
 
 
 def _volume_instance_backup_rows(
@@ -568,6 +603,7 @@ def _volume_instance_backup_rows(
 ) -> Iterator[list[dict[str, Any]]]:
     volume_instances_config = RAILWAY_ENDPOINTS["volume_instances"]
     page_cursor = resume.cursor if resume is not None else None
+    position = here
     for instances, next_page_cursor in _iter_connection_pages(
         session, headers, logger, volume_instances_config, {"environmentId": environment_id}, page_cursor
     ):
@@ -578,7 +614,9 @@ def _volume_instance_backup_rows(
         resume = None
         for index in range(start_index, len(instances)):
             instance = instances[index]
-            data = _execute(session, headers, endpoint_config.query, {"volumeInstanceId": instance["id"]}, logger)
+            data = _execute_for_parent(
+                session, headers, endpoint_config.query, {"volumeInstanceId": instance["id"]}, logger
+            )
             if index + 1 < len(instances):
                 position = dataclasses.replace(
                     here, cursor=page_cursor, child_id=instance_ids[index + 1], child_index=index + 1
@@ -594,9 +632,15 @@ def _volume_instance_backup_rows(
                 "volume_id": instance.get("volumeId"),
                 "service_id": instance.get("serviceId"),
             }
-            backups = [{**context, **backup} for backup in _dig(data, endpoint_config.data_path) or []]
+            backups = [
+                {**context, **backup}
+                for backup in (_dig(data, endpoint_config.data_path) if data is not None else None) or []
+            ]
             yield from _stage_and_emit(resumable_source_manager, position, backups)
         page_cursor = next_page_cursor
+    if position is not after:
+        # Railway stopped the walk before the last page, because it cannot find the environment.
+        yield from _stage_and_emit(resumable_source_manager, after, [])
 
 
 def _get_workspace_rows(

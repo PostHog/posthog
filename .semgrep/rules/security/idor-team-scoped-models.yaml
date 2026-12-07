@@ -103,6 +103,7 @@ rules:
                               |AutoresearchIteration
                               |AutoresearchModel
                               |AutoresearchPipeline
+                              |AutoresearchProjectSettings
                               |AutoresearchRun
                               |AutoresearchSuggestion
                               |AutoresearchTrainingRun
@@ -249,6 +250,8 @@ rules:
                               |ExternalDataSourceDestination
                               |FeatureFlag
                               |FeatureFlagCodeAnalysis
+                              |FeatureFlagReplica
+                              |FeatureFlagReplicationLink
                               |FeatureRequest
                               |FeatureRequestAccountLink
                               |FeatureRequestEvidence
@@ -547,6 +550,7 @@ rules:
                               |SigningSecret
                               |Ticket
                               |TicketView
+                              |TicketExternalReference
                               |TicketMacro
                               |TicketViewFavorite
                               |ZendeskImportJob
@@ -679,6 +683,7 @@ rules:
                         |AutoresearchIteration
                         |AutoresearchModel
                         |AutoresearchPipeline
+                        |AutoresearchProjectSettings
                         |AutoresearchRun
                         |AutoresearchSuggestion
                         |AutoresearchTrainingRun
@@ -821,6 +826,8 @@ rules:
                         |ExternalDataSource
                         |FeatureFlag
                         |FeatureFlagCodeAnalysis
+                        |FeatureFlagReplica
+                        |FeatureFlagReplicationLink
                         |FeatureRequest
                         |FeatureRequestAccountLink
                         |FeatureRequestEvidence
@@ -1109,6 +1116,7 @@ rules:
                         |SigningSecret
                         |Ticket
                         |TicketView
+                        |TicketExternalReference
                         |TicketMacro
                         |TicketViewFavorite
                         |ZendeskImportJob
@@ -1559,7 +1567,6 @@ rules:
                               |Project
                               |ProxyRecord
                               |ReplayVisionAdmissionBudget
-                              |ReplayVisionOrgAdmissionBudget
                               |Role
                               |RoleExternalReference
                               |RoleMembership
@@ -1650,7 +1657,6 @@ rules:
                         |Project
                         |ProxyRecord
                         |ReplayVisionAdmissionBudget
-                        |ReplayVisionOrgAdmissionBudget
                         |Role
                         |RoleExternalReference
                         |RoleMembership

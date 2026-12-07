@@ -1,5 +1,5 @@
-import { IconChevronDown, IconEllipsis, IconTrash } from '@posthog/icons'
-import { LemonButton, LemonCard, LemonMenu, LemonSelect, LemonTag, Link, Spinner } from '@posthog/lemon-ui'
+import { IconChevronDown, IconTrash } from '@posthog/icons'
+import { LemonButton, LemonCard, LemonSelect, LemonTag, Link, Spinner } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
 import { dayjs } from 'lib/dayjs'
@@ -39,7 +39,6 @@ export function TicketSidebar({ ticketId, sendDisabledReason, className }: Ticke
         tags,
         snoozedUntil,
         ticketUpdating,
-        ticketDeleting,
         deleteDisabledReason,
         setStatus,
         setPriority,
@@ -98,28 +97,17 @@ export function TicketSidebar({ ticketId, sendDisabledReason, className }: Ticke
                         <h3 className="text-sm font-semibold">Ticket info</h3>
                         {ticketUpdating && <Spinner className="text-muted-alt" />}
                     </div>
-                    <LemonMenu
-                        items={[
-                            {
-                                label: 'Delete ticket',
-                                icon: <IconTrash />,
-                                status: 'danger',
-                                onClick: () => deleteTicket(),
-                                disabledReason:
-                                    deleteDisabledReason ?? (ticketDeleting ? 'Deleting ticket…' : undefined),
-                                'data-attr': 'ticket-delete',
-                            },
-                        ]}
-                        placement="bottom-end"
+                    <LemonButton
+                        size="xsmall"
+                        type="secondary"
+                        status="danger"
+                        icon={<IconTrash />}
+                        onClick={() => deleteTicket()}
+                        disabledReason={deleteDisabledReason}
+                        data-attr="ticket-delete"
                     >
-                        <LemonButton
-                            size="xsmall"
-                            icon={<IconEllipsis />}
-                            tooltip="More ticket actions"
-                            aria-label="More ticket actions"
-                            data-attr="ticket-more-menu"
-                        />
-                    </LemonMenu>
+                        Delete ticket
+                    </LemonButton>
                 </div>
                 <div className="space-y-2 text-xs">
                     {ticket?.created_at && (

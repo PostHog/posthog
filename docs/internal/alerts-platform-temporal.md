@@ -57,6 +57,31 @@ The separate `error-tracking-issue-change-log` flag no longer controls recording
 Target the alert flag by project group ID so local flag evaluation can enable recording.
 Disabling the flag stops new change-log writes; re-enabling it does not backfill changes from the disabled period.
 Ingestion-reopen notifications require the lifecycle workflow to record `previous_status`; manual reactivations do not depend on that producer.
+Error tracking settings includes an **Alerts** tab behind `platform-alerts-source-error-tracking`.
+It manages platform alerts separately from the existing **Alerting** setup, which keeps its HogFunction notifications.
+New alerts default to all three supported triggers: issue created, reopened, and assigned. Spiking alerts and incident-manager destinations are not supported.
+The error tracking flag also opens this source's configuration and destination APIs without requiring the global `platform-alerts` flag.
+The first version supports Slack, Microsoft Teams, Discord, and webhook destinations. Email and in-app destinations are not available in this settings editor.
+Error tracking owns its alert components and destination state. They use the generated platform API client and types, without importing platform frontend views or controllers.
+Destination listing and creation share keyed Error tracking logic, so navigation preserves pending destinations and partial-save retry state.
+Saving a new or existing alert retries pending destinations and keeps the editor open if any fail, including destination-only retries.
+The Alerts list shows the types of enabled destinations configured directly on each alert.
+An enabled alert that has been checked without matching changes shows **OK**, not **Not checked yet**. Check failures show **Errored** or **Broken**.
+New alerts are enabled by default. Enable or disable an alert from the list.
+The editor overview lists the alert's saved and pending destinations. **Add destination** opens a separate view, then returns to the overview after you add one.
+**Triggers** opens the trigger switches, and **Filters** opens the issue and exception filters. Configure cooldown under **Advanced options** next to the save controls.
+Issue filters read the change snapshot, and exception filters read the triggering event. All configured filters must match.
+Issue description and fingerprint filters are unsupported and are not offered in the picker.
+
+The `error-tracking-platform-alerts-*` MCP tools manage platform-backed alert configurations and their direct destinations.
+These tools retain call metrics but omit argument, result, and span payload capture, including calls routed through exec.
+Native Error tracking source configurations allow at most 20 property filters and 32 KiB of compact UTF-8 JSON.
+The platform validates these limits on create and source-config updates, and the evaluator validates stored configurations before compiling their filters. Legacy HogFunction filters are unchanged.
+They use the same `platform-alerts-source-error-tracking` flag and require both alert and Error tracking API scopes.
+The Error tracking flag alone opens this source's configuration and destination APIs; the global platform or warehouse flag is not required.
+Create the configuration first, then attach Slack, Microsoft Teams, Discord, or an HTTPS webhook. Creating a configuration alone sends no notification.
+These tools keep per-issue grouping and support issue-created, reopened, and assigned triggers. They do not expose spiking, resolution, email, in-app, or incident-manager destinations.
+Legacy `error-tracking-alerts-*` tools continue to manage HogFunction notifications separately.
 Source registration and configuration APIs alone do not evaluate alerts.
 An enabled configuration without its evaluation binding stays due and contributes to the overdue inventory.
 
@@ -237,7 +262,7 @@ The previous `workflow.patched` gate around discovery is gone: the loop cannot r
 The first orchestration activity, `alerts_platform_discover_demand_activity`, accepts a timezone-aware ISO-8601 cutoff.
 Scheduled runs use `TemporalScheduledStartTime`; manual runs use the workflow start time.
 Activity retries retain the same cutoff rather than reading the activity's clock.
-The activity returns an `AlertDemand` containing configuration IDs grouped by the shared `SourceKind` enum (`logs` and `insight`).
+The activity returns an `AlertDemand` containing configuration IDs grouped by the shared `SourceKind` enum in `products/alerts_platform/backend/facade/contracts.py`.
 Only nonempty groups are returned. Discovery does not reserve or claim IDs.
 Each source is bounded to its binding's `discovery_limit`, or to `DISCOVERY_LIMIT_PER_SOURCE` (1,000) without a binding, so the manifest stays near 55 KB per 1,000 keys, under the repository's 256 KB rule for Temporal payload fields.
 The insight binding allows up to 2,000 keys (`ALERTS_PLATFORM_INSIGHT_KEYS_PER_TICK`), about 110 KB.
@@ -292,7 +317,7 @@ A source in that map gets its own workflow started by name, carrying one batch k
 A source absent from it keeps the noop `alerts-platform-evaluate` path, which receives no key.
 The alerts product imports nothing from a source: the binding holds a name, and `test_every_source_evaluation_binding_names_a_registered_workflow` fails if that name is not registered on the evaluation queue.
 
-`logs` is bound to `logs-alert-evaluate`, which is the first real source evaluation.
+Every source kind has a binding, such as `logs` to `logs-alert-evaluate` and `traces` to `traces-alert-evaluate`.
 
 ### Start spread
 
@@ -381,6 +406,7 @@ Nothing is reaped while the configuration's checks fail, because a failed check 
 Logs is the first source that groups, by `service_name` and `severity_text` only.
 A grouped logs alert leaves the batched cohort and runs `GroupedAlertCheckQuery`, one query per alert, with its open groups ordered first and the rest worst first.
 A group with no instance whose check decides nothing is left out, so a quiet service costs no row, and an open group the query does not return is checked against a zero count so it can resolve.
+A grouped check that writes no group row writes one row for the whole configuration, with the empty grouping key and the nil `alert_id`, so its check time still moves.
 
 Insight groups by breakdown value, with `keys` set to `["breakdown"]`.
 `check_alert_per_series` judges every series on its own, where production's `check_alert_for_insight` stops at the first series that breaches, and the adapter runs each value through the shared machine against its own instance.
@@ -411,6 +437,13 @@ The write happens after the Postgres transaction commits, not inside it.
 ClickHouse outage costs a gap in history rather than an alert left due with its state unwritten.
 `alerts_platform_history_rows_dropped_total` counts that gap.
 
+Some rows come from no check.
+`copy_logs_alert_history_to_platform` and `copy_insight_alert_history_to_platform` copy a source stack's own alert history into the table, so it outlives the source's rows.
+A copied row's evaluation key is `legacy:<row id>`, after the source history row it came from, so a rerun copies only the rows the table lacks, and a copy never shares a key or a deduplication token with a row the platform recorded.
+Its condition and settings snapshots are empty, because the source kept no snapshot of what it checked against and today's settings would read as the ones the check ran under.
+It has no firing start, so delivery never reads a copy as the opening of a firing it resolves.
+These rows go through `insert_backfilled_events`, which raises on a ClickHouse failure, because a copy that dropped rows silently would report history that never landed.
+
 `platform_alert_events` is a plain `ReplicatedMergeTree`, because every row is a distinct check
 and nothing supersedes anything.
 A `ReplacingMergeTree` would have made every count over the table wrong on any part a merge had
@@ -419,11 +452,12 @@ not reached, and ClickHouse never promises a merge will run.
 ClickHouse has no unique constraint, so the insert carries an `insert_deduplication_token` naming
 the batch by its contents.
 A retried batch arrives under a token the engine has already seen and is dropped.
-A reader still deduplicates on `(alert_id, evaluation_key)`, because the token only covers a retry
+A reader still deduplicates on `(configuration_id, alert_id, evaluation_key)`, because the token only covers a retry
 of the same batch and the engine only remembers a bounded window of them.
+The key needs the configuration, because every configuration-wide row has the nil `alert_id` and alerts on one schedule share evaluation keys.
 
-`labels` lands empty and stays empty until a source groups its results.
-It is the group's identity, not the alert's filter scope; service and severity live in
+`labels` is empty for an alert that does not group.
+For a grouped alert it is the group's identity, not the alert's filter scope; service and severity live in
 `source_config_snapshot`, which is where a message should read them.
 
 ### A mute holds the announcement, not the check
@@ -586,10 +620,11 @@ python manage.py backfill_platform_alert_configurations
 Pass `--team-id` to copy one team's configurations only.
 Pass `--sample-percent` to copy a sample of teams. Logs samples whole teams, not alerts, because one query checks a cohort of a team's alerts, so a sample of alerts spread across every team costs nearly as many queries as copying all of them. The sample is chosen by team id, so a rerun copies the same teams and a larger percentage only adds teams.
 An alert the copy rejects is logged and counted as failed, and the run carries on.
-It is a seed, not a sync: the logs product keeps the control plane.
-Each logs check reads its logs alert's current filters, threshold, window, N-of-M, cooldown, quiet hours and snooze, so an edit counts from the next check without a rerun.
-A copy whose logs alert is deleted or disabled switches itself off on its next check.
-A logs alert created or turned back on is copied when the logs API commits it, but only in a team that already has an enabled logs copy. So a write in the logs product never widens a sample or undoes `--disable`, and those teams still wait for the next run.
+A copy the platform owns is the alert itself. Every edit, from the logs API or the platform's, writes the copy, and its check evaluates the copy as stored without reading the logs row.
+A copy the logs stack still owns is a seed, not a sync.
+Each of its checks reads the logs alert's current filters, threshold, window, N-of-M, cooldown, quiet hours and snooze, so an edit counts from the next check without a rerun.
+It switches itself off on its next check when its logs alert is deleted or disabled.
+A new logs alert gets its copy when the logs API creates it, and the platform owns it from the start, unless the alert belongs to an environment.
 A second run updates rather than duplicates, because `legacy_configuration_id` carries the row each copy came from.
 A second run of either backfill, logs or insight, leaves an enabled copy's `next_check_at` alone unless it has none yet or its cadence changed, because the platform owns its schedule once the row exists. The logs product parks its own next check at the end of quiet hours, while the platform checks through them and only mutes. A new or re-enabled copy still takes the source's due time, which spreads a large copy's first checks the way the source spreads them.
 Each run also copies the logs alert's snooze onto its platform alert row, so a snoozed alert stays silent, and an alert unsnoozed since the last run is unsnoozed here too.
@@ -610,16 +645,26 @@ Every other check gets one 12-minute attempt.
 AI and forecast detector checks call the AI gateway on both stacks while both run, and each call is billed to the project, so the backfill leaves those alerts out.
 Pass `--include-ai-detector` to copy both kinds, with `--team-id` or `--ids-file` for an internal project, until the insight cutover.
 An AI or forecast detector alert created or turned back on later waits for the next backfill run with the flag.
-A copy made without the flag is switched off at its next check when its alert has since moved to the AI or forecast detector.
+A copy the insight stack still owns is switched off at its next check, whatever its detector, because the insight cutover is final and its alert's edits no longer reach it.
 The AI queue's worker needs `CLICKHOUSE_ALERTS_PLATFORM_INSIGHT_USER` and its token file too, or those checks query as the worker's own ClickHouse user.
 Run it only after the evaluation worker's chart sets `CLICKHOUSE_ALERTS_PLATFORM_INSIGHT_USER` and its token file.
 Insight checks tag their queries with `ClickHouseUser.ALERTS_PLATFORM_INSIGHT`, a user of their own, so the parallel run never takes from the per-user budget of the user that production insight alerts query as.
 Without that env the tag resolves to the worker's default user, which other workloads on the same servers already push against its concurrent query limit.
 Logs checks use their own user, `alerts_platform_logs`, on the logs cluster.
+Traces checks use `ClickHouseUser.ALERTS_PLATFORM_TRACES` (`alerts_platform_traces`), also on the logs cluster. The worker needs `CLICKHOUSE_ALERTS_PLATFORM_TRACES_USER` and its password or token file, or those checks query as the logs cluster's own user.
 Logs checks also wait for room in a fleet-wide pool of batches, `ALERTS_PLATFORM_LOGS_MAX_INFLIGHT_BATCHES` (default 5). A batch runs its cohort queries one after another, so this bounds the parallel run's concurrent logs queries however many teams are copied. A batch the pool turns away waits on a workflow timer and tries again for up to 20 seconds, so it usually still runs within its own minute. The wait holds no worker slot, because it is a timer in the workflow rather than a sleep in the evaluation activity. A batch still without a slot after that keeps its due time and a later tick picks it up, so a pool that is too small shows up as scheduler lag for `source=logs` and as `alerts_platform_checks_deferred_total{source="logs"}`.
 
-Every copy adds ClickHouse load beside production's, so roll it out in steps.
-A full logs backfill hit ClickHouse's per-user concurrent query limit and had to be removed.
+Two pools bound insight checks:
+
+- `ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_EVALUATIONS` caps the queries that run in ClickHouse at once. A check holds one of these slots only while its query runs. A check that gets no slot within 45 seconds records nothing and stays due for a later tick. A stored series values shadow comparison takes a slot of its own after the check is recorded, without waiting, and is skipped when none is free. Shadow comparisons hold at most a fifth of these slots, rounded down, so the rest stay free for checks. A cold build runs under its precomputation job ID. If the comparison's attempt times out, the in-flight INSERT can finish within the build deadline and its result can serve other checks.
+- `ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_CHECKS` caps the checks admitted at once, and defaults to the query cap. An admitted check also locks itself, so a later run never starts the same check while it runs. An admitted check holds an evaluation worker slot until it ends, including while it waits for a query slot, so keep this cap inside the workers' activity slots.
+
+Each worker reads both caps from its own environment, so set them to the same values on every worker that runs insight checks, the AI detector worker included.
+A batch refills the check slots its finished checks free, in rounds within its tick, so the caps limit concurrency rather than checks per minute.
+`ALERTS_PLATFORM_INSIGHT_KEYS_PER_TICK` bounds how many teams' batches start each minute. Sixty times its value must cover the batch keys due per hour. Otherwise the checks due at the top of the hour start later and later, while ClickHouse stays idle.
+Raise the query cap from its default of 10 only while the daily count of refused queries, `exception_code = 202` in `query_log`, stays flat for `alerts_platform_insight`. Do not size it from per-second concurrency, which overcounts because short queries that run back to back inside one second read as concurrent. Code 202 also covers the server-wide limit, so a rise is a reason to look rather than proof that the cap caused it.
+Scheduler lag for `source=insight` and the `capacity` skip reason on the skipped-check counter show a pool that is too small. Capacity skips mean ClickHouse refused the query for load.
+The platform's insight queries carry a `client_query_id` that starts with `alerts-platform-insight:` in `query_log`.
 
 The stored series values shadow, behind the `alerts-series-values-precompute` flag, has a rollout condition of its own.
 Keep the flag at 0% until every evaluation worker runs the code that starts these comparisons, and turn it off before rolling that code back.
@@ -635,48 +680,43 @@ The alert code does what that decision says.
 A check is served only when the flag is on for its project and the flag's payload lists every filter kind its query uses.
 The payload also gives `settled_hours`, for example `{"kinds": ["event_name"], "settled_hours": 6}`.
 A stored day is read only when it was built at least that many hours after it ended.
-A check whose range holds a day built sooner runs on events, with the reason `not_settled`.
+A check reads the stored days from the start of its range up to the first day that is missing or was built sooner, and reads the rest from events.
+It then records `partly_served`, and `not_served_reason` says why the rest was not stored: `not_ready` or `not_settled`.
+Where `alerts-series-values-precompute` is on for the project, a partly served check still starts a comparison, because the comparison is what builds the missing days.
+That comparison records `served` and counts no buckets, because its reference already holds the stored days the check read.
+With the flag off no comparison starts, so turning the flag off stops every comparison and its build.
 A check whose range reaches today reads the day that ended at the last midnight UTC.
-That day ended less than 24 hours ago, so a value of 24 or more serves no such check.
+That day ended less than 24 hours ago, so a value of 24 or more always leaves it on events.
 With a lower value, a comparison must first rebuild that day at least `settled_hours` after midnight UTC.
-The check can then be served until the next midnight UTC.
+The check can then be served for its whole range until the next midnight UTC.
 A payload without `kinds` or without `settled_hours` serves nothing.
-Do not add `event_property_filters` to `kinds` yet.
-A stored count keeps the property types it was built with, so after a property's type changes it can differ from the count on events.
-Serving that kind is safe once a stored count's identity covers the types of the properties it filters on.
+A stored count belongs to the types of the properties its filter reads.
+After one of those types changes, the counts stored under the old type are no longer read, and a comparison builds new ones.
 Serving never builds stored values.
 Only a comparison builds them, so keep `alerts-series-values-precompute` on wherever serving is on.
-A served check is not compared.
+A check served for its whole range is not compared.
 It records the outcome `served` on the comparison event.
 A check that was not served although serving is on records the reason in `not_served_reason`.
-A check answered from the serving cache records the outcome of the check that filled the cache.
-When that outcome cannot be read, or was recorded for an earlier calculation than the cached result, the check records `unknown_outcome` and is not compared.
+A check answered from the serving cache records the outcome of the check that filled the cache, which is stored with the cached result.
+A cached result stored without an outcome records `unknown_outcome` and is not compared.
 The comparison event is recorded when either flag is on for the project.
+A comparison whose stored read runs out of time records `unavailable` with the reason `query_timed_out`, like one refused for load, and is not reported as an error.
 When a served read fails, the check runs again on events, unless the query was cancelled or refused for load.
 Served results are cached apart from results on events, so turning the flag off returns checks to the events path at once.
 A served check reads a stored day as it was last built.
 Events that arrive after that build are missing from the count until the day is rebuilt.
 Events deleted after that build stay in the count until then.
-Choose `settled_hours` from how late events arrive, and keep it below 24.
+Choose `settled_hours` from how late events arrive.
+With 24 or more, a check whose range reaches today is never served for its whole range, so it is still compared.
 
-1. Copy one internal team with `--team-id`, then a small sample with `--sample-percent`, for example 5. The sample is chosen by alert id, so a rerun copies the same alerts and a larger percentage only adds alerts.
-2. Watch the parallel run's ClickHouse cost in `query_log`: its `client_query_id` starts with `alerts-platform-insight:`.
-3. Watch scheduler lag for `source=insight`, and the `capacity` skip reason on the platform's skipped-check counter. Capacity skips mean ClickHouse refused the query for load.
-4. Widen the sample only while both stay flat. Two pools bound the parallel run, whatever the sample size:
-   - `ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_EVALUATIONS` caps the queries that run in ClickHouse at once. A check holds one of these slots only while its query runs. A check that gets no slot within 45 seconds records nothing and stays due for a later tick. A stored series values shadow comparison takes a slot of its own after the check is recorded, without waiting, and is skipped when none is free. Shadow comparisons hold at most a fifth of these slots, rounded down, so the rest stay free for checks. A cold build runs under its precomputation job ID. If the comparison's attempt times out, the in-flight INSERT can finish within the build deadline and its result can serve other checks.
-   - `ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_CHECKS` caps the checks admitted at once, and defaults to the query cap. An admitted check also locks itself, so a later run never starts the same check while it runs. An admitted check holds an evaluation worker slot until it ends, including while it waits for a query slot, so keep this cap inside the workers' activity slots.
+Both backfills first ran as parallel runs beside the logs and insight stacks' own checks, widened by `--sample-percent` in steps because a full logs backfill once hit ClickHouse's per-user concurrent query limit. The logs and insight cutovers ended both parallel runs.
 
-   Each worker reads both caps from its own environment, so set them to the same values on every worker that runs insight checks, the AI detector worker included.
-   A batch refills the check slots its finished checks free, in rounds within its tick, so the caps limit concurrency rather than checks per minute.
-   `ALERTS_PLATFORM_INSIGHT_KEYS_PER_TICK` bounds how many teams' batches start each minute, so a larger sample can need it raised. Sixty times its value must cover the batch keys due per hour. Otherwise the checks due at the top of the hour start later and later, while ClickHouse stays idle.
-
-5. Raise that cap from its default of 10 only while the daily count of refused queries, `exception_code = 202` in `query_log`, stays flat for both `alerts_platform_insight` and the user that production insight alerts query as. The first shows the parallel run's own contention. The second shows whether it reaches production through the server-wide limit. Do not size it from per-second concurrency, which overcounts because short queries that run back to back inside one second read as concurrent. Code 202 also covers the server-wide limit, so a rise is a reason to look rather than proof that the cap caused it.
-
-To stop either parallel run, logs or insight, pass `--disable` to its backfill, with `--team-id` to stop one team.
-Pass `--ids-file` to either backfill, with one alert id per line, to copy only those alerts or, with `--disable`, to switch only their copies off. A rollout uses it to retire the alerts a comparison has enough evidence for and spend the load on the ones it still lacks.
-It switches the copies off and keeps their rows, state and history. Checks already running finish.
-Running the backfill again turns them back on at the production alert's next due time.
-An hourly alert on the platform checks on a UTC grid, while production checks it at the alert's creation minute, so the two stacks check an hourly alert at different minutes.
+Pass `--disable` to either backfill, with `--team-id` for one team, to switch its copies off.
+Since the cutovers a copy is the alert itself, so this stops the alert's checks.
+It keeps their rows, state and history. Checks already running finish.
+Pass `--ids-file` to either backfill, with one alert id per line, to copy only those alerts or, with `--disable`, to switch only their copies off.
+Running the backfill again turns them back on at the source alert's next due time.
+An hourly alert on the platform checks on a UTC grid, where the insight stack checked it at the alert's creation minute.
 
 ## Evaluation fleet capacity
 
