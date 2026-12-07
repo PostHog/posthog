@@ -57,12 +57,12 @@ export async function recordCodexSessionThread(
     throw new Error("Invalid codex thread id");
   }
   const dir = sessionThreadDir(home);
-  await mkdir(dir, { recursive: true });
+  await mkdir(dir, { recursive: true, mode: 0o700 });
   if (!(await isRealDirectory(dir))) {
     throw new Error("Successor folder is not a directory");
   }
   const staging = path.join(dir, `.${sessionId}.${randomUUID()}`);
-  await writeFile(staging, threadId);
+  await writeFile(staging, threadId, { mode: 0o600 });
   await rename(staging, path.join(dir, sessionId));
 }
 

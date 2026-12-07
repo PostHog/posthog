@@ -4,6 +4,7 @@ import {
   mkdir,
   mkdtemp,
   rm,
+  stat,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -106,6 +107,13 @@ describe("resolveCodexSessionThread", () => {
       join(codexHome, "sessions", "posthog-thread-successors", "b"),
     ]);
     await expect(resolveCodexSessionThread(codexHome, "a")).resolves.toBe("b");
+  });
+
+  it("keeps the successor index private to the owner", async () => {
+    await recordCodexSessionThread(codexHome, "a", "b");
+    const dir = join(codexHome, "sessions", "posthog-thread-successors");
+    expect((await stat(dir)).mode & 0o077).toBe(0);
+    expect((await stat(join(dir, "a"))).mode & 0o077).toBe(0);
   });
 
   it("ignores a successor folder that is a symlink", async () => {
