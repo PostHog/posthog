@@ -2738,6 +2738,100 @@ describe("CodexAppServerAgent", () => {
     );
   });
 
+  it.each([{ forkSucceeds: true }, { forkSucceeds: false }])(
+    "recovers a turn whose replayed reasoning item the provider rejected (fork succeeds: $forkSucceeds)",
+    async ({ forkSucceeds }) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-rollout-"));
+      const threadId = "0190a000-0000-7000-8000-000000000001";
+      const rolloutPath = path.join(
+        dir,
+        `rollout-2026-01-01T00-00-00-${threadId}.jsonl`,
+      );
+      const entry = (type: string, payload: Record<string, unknown>) =>
+        JSON.stringify({
+          timestamp: "2026-01-01T00:00:00.000Z",
+          type,
+          payload,
+        });
+      fs.writeFileSync(
+        rolloutPath,
+        `${[
+          entry("session_meta", { id: threadId, session_id: threadId }),
+          entry("response_item", {
+            type: "message",
+            role: "user",
+            content: [{ type: "input_text", text: "first question" }],
+          }),
+          entry("response_item", {
+            type: "reasoning",
+            id: "rs_example",
+            summary: [],
+            encrypted_content: "opaque",
+          }),
+          entry("response_item", {
+            type: "message",
+            role: "assistant",
+            content: [{ type: "output_text", text: "first answer" }],
+          }),
+        ].join("\n")}\n`,
+      );
+      let forkedRollout = "";
+      let turns = 0;
+      const stub = makeStubRpc({
+        "thread/start": { thread: { id: threadId, path: rolloutPath } },
+        "turn/start": () => ({ turn: { id: `turn_${++turns}` } }),
+        "thread/fork": forkSucceeds
+          ? (params: { path: string }) => {
+              forkedRollout = fs.readFileSync(params.path, "utf8");
+              return { thread: { id: "t2", path: params.path } };
+            }
+          : new Error("fork failed"),
+      });
+      const { client, extNotifications } = makeFakeClient();
+      const agent = new CodexAppServerAgent(client, {
+        processOptions: { binaryPath: "/x/codex" },
+        rpcFactory: stub.factory,
+      });
+
+      await agent.newSession({
+        cwd: "/r",
+        _meta: { taskRunId: "run_1" },
+      } as unknown as NewSessionRequest);
+      const done = agent.prompt({
+        sessionId: threadId,
+        prompt: [{ type: "text", text: "second question" }],
+      } as unknown as PromptRequest);
+      await vi.waitFor(() => expect(turns).toBe(1));
+      stub.emit("error", {
+        willRetry: false,
+        error: {
+          message:
+            '{"error":{"message":"The encrypted content for item rs_example could not be verified.","type":"invalid_request_error","code":"invalid_encrypted_content"}}',
+        },
+      });
+
+      if (forkSucceeds) {
+        await vi.waitFor(() => expect(turns).toBe(2));
+        stub.emit("turn/completed", {
+          turn: { id: "turn_2", status: "completed" },
+        });
+        await expect(done).resolves.toMatchObject({ stopReason: "end_turn" });
+        expect(forkedRollout).toContain("first answer");
+        expect(forkedRollout).not.toContain("rs_example");
+        expect(
+          stub.requests.filter((r) => r.method === "turn/start").at(-1)?.params,
+        ).toMatchObject({ threadId: "t2" });
+      } else {
+        await expect(done).rejects.toThrow("could not be verified");
+      }
+      expect(
+        extNotifications
+          .filter((n) => n.method === "_posthog/turn_complete")
+          .map((n) => (n.params as { stopReason: string }).stopReason),
+      ).toEqual([forkSucceeds ? "end_turn" : "refusal"]);
+    },
+  );
+
   it("renders a non-retried policy error as agent output", async () => {
     const stub = makeStubRpc({
       "thread/start": { thread: { id: "t" } },
