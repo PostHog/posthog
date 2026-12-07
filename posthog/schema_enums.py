@@ -2307,6 +2307,7 @@ class MarketingAnalyticsRecommendationRule(StrEnum):
     STRIKING_DISTANCE = "striking_distance"
     KEYWORD_TRACKING = "keyword_tracking"
     CONVERSION_MISMATCH = "conversion_mismatch"
+    SEARCH_SETTINGS = "search_settings"
 
 
 class MarketingAnalyticsRecommendationsConversionSourceKind(StrEnum):
@@ -2514,6 +2515,11 @@ class MetricsReducer(StrEnum):
     MAX = "max"
     SUM = "sum"
     DELTA = "delta"
+
+
+class MetricsStatGoodDirection(StrEnum):
+    UP = "up"
+    DOWN = "down"
 
 
 class MetricsStatSummary(StrEnum):

@@ -20,6 +20,10 @@ DASHBOARD_VERSIONS_PAGE_SIZE = 50
 # `perPage` to keep a response well under MAX_RESPONSE_BYTES.
 LIBRARY_ELEMENTS_PAGE_SIZE = 100
 
+# `/api/annotations/tags` has no pagination, only a `limit` that defaults to 100, so one request asks
+# for every tag. Each row holds only a tag string and a count, so the response stays small.
+ANNOTATION_TAGS_LIMIT = 100_000
+
 PaginationStyle = Literal["page", "time_window", "continue_token", "none"]
 
 
@@ -50,11 +54,14 @@ class GrafanaEndpointConfig:
     # dotted for nested wrappers ("result.elements"). None when the endpoint returns a bare JSON array.
     data_key: str | None = None
     params: dict[str, str] = field(default_factory=dict)
-    primary_keys: list[str] = field(default_factory=lambda: ["id"])
+    # None when the rows have no identifier, so the table only supports full refresh.
+    primary_keys: list[str] | None = field(default_factory=lambda: ["id"])
     incremental_fields: list[IncrementalField] = field(default_factory=list)
     fan_out: GrafanaFanOutConfig | None = None
     # Rows are access-control resource permissions, keyed by the derived `subject` column.
     resource_permissions: bool = False
+    # The response is one JSON object, synced as one row.
+    single_object: bool = False
     # Reason reported by the table picker when the endpoint returns 404, e.g. an Enterprise-only API.
     not_found_reason: str | None = None
 
@@ -150,6 +157,15 @@ GRAFANA_ENDPOINTS: dict[str, GrafanaEndpointConfig] = {
         path="/api/datasources",
         primary_keys=["uid"],
     ),
+    # Correlation uids are only unique per source data source. Grafana clamps `limit` to 1000, so the
+    # page size must stay at or below 1000: a clamped page is shorter than the page size, which ends the walk.
+    "correlations": GrafanaEndpointConfig(
+        name="correlations",
+        path="/api/datasources/correlations",
+        pagination="page",
+        data_key="correlations",
+        primary_keys=["sourceUID", "uid"],
+    ),
     "service_accounts": GrafanaEndpointConfig(
         name="service_accounts",
         path="/api/serviceaccounts/search",
@@ -157,6 +173,13 @@ GRAFANA_ENDPOINTS: dict[str, GrafanaEndpointConfig] = {
         page_size_param="perpage",
         data_key="serviceAccounts",
         primary_keys=["id"],
+    ),
+    # Instance-wide counts with no identifier. Like `orgs`, only a server admin with basic auth can read it.
+    "instance_stats": GrafanaEndpointConfig(
+        name="instance_stats",
+        path="/api/admin/stats",
+        single_object=True,
+        primary_keys=None,
     ),
     "alert_rules": GrafanaEndpointConfig(
         name="alert_rules",
@@ -180,6 +203,13 @@ GRAFANA_ENDPOINTS: dict[str, GrafanaEndpointConfig] = {
                 "field_type": IncrementalFieldType.Integer,
             },
         ],
+    ),
+    "annotation_tags": GrafanaEndpointConfig(
+        name="annotation_tags",
+        path="/api/annotations/tags",
+        params={"limit": str(ANNOTATION_TAGS_LIMIT)},
+        data_key="result.tags",
+        primary_keys=["tag"],
     ),
 }
 
