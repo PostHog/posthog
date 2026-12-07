@@ -549,6 +549,7 @@ class SelfBuildCostThrottle(SimpleRateThrottle):
             count = self.cache.incr(self.key)
         return count <= self.num_requests
 
+    # nosemgrep: tuple-return-prefer-dataclass -- DRF's parse_rate contract is a (num_requests, duration) pair.
     def parse_rate(self, rate: str | None) -> tuple[int | None, int | None]:
         # DRF reads only the first letter of the period, so it cannot express a window of 15 seconds.
         if rate is not None and rate.endswith("s") and rate.split("/")[1][:-1].isdigit():
