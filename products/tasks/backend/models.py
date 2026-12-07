@@ -4342,6 +4342,15 @@ class TaskSearchDocument(TeamScopedRootMixin, UUIDModel):
         ]
 
 
+class SandboxProvisioningAttempt(TeamScopedRootMixin, UUIDModel):
+    team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+", db_constraint=False)
+    task_run_id = models.UUIDField(db_index=True)
+    sandbox_backend = models.CharField(max_length=32)
+    sandbox_id = models.CharField(max_length=255, null=True, blank=True)
+    created_at = models.DateTimeField(default=django_timezone.now, db_index=True)
+    teardown_attempts = models.PositiveIntegerField(default=0)
+
+
 class SandboxSession(TeamScopedRootMixin, UUIDModel):
     """Usage ledger for one cloud sandbox: when it ran, its resource shape, and which
     slice of its lifetime is attributable to a user.

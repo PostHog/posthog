@@ -72,6 +72,13 @@ from products.tasks.backend.logic.services.sandbox import (
     sandbox_repo_path,
     workload_for_origin_product,
 )
+from products.tasks.backend.logic.services.sandbox_teardown import (
+    PROVISIONING_ATTEMPT_TAG,
+    finish_provisioning_attempt,
+    record_provisioned_sandbox,
+    start_provisioning_attempt,
+    tear_down_earlier_attempts,
+)
 from products.tasks.backend.logic.services.sandbox_usage import close_sandbox_session, enforce_active_session_cap
 from products.tasks.backend.models import SANDBOX_CONNECTION_STATE_KEYS, SandboxSession, SandboxSnapshot, Task, TaskRun
 from products.tasks.backend.state_accessors import OwnershipVersion
@@ -995,6 +1002,9 @@ def _take_over_from_earlier_attempts(ctx: TaskProcessingContext) -> None:
             "sandbox_creation_discarding_abandoned_sandbox", extra={"run_id": ctx.run_id, "sandbox_id": sandbox_id}
         )
         cleanup_sandbox_now(CleanupSandboxInput(sandbox_id=sandbox_id, run_id=ctx.run_id))
+    tear_down_earlier_attempts(
+        team_id=ctx.team_id, run_id=ctx.run_id, since=info.scheduled_time, before=info.started_time
+    )
 
 
 def _raise_if_attempt_stale(
@@ -1038,6 +1048,22 @@ def _publish_attempt(
             state.pop(key, None)
         else:
             state[key] = value
+
+
+def _discard_own_sandbox(
+    ctx: TaskProcessingContext, sandbox: SandboxBase, provisioning_id: UUID, replaced_state: dict[str, Any]
+) -> None:
+    try:
+        sandbox.destroy()
+    except Exception:
+        activity.logger.warning(
+            "Failed to destroy sandbox after provisioning failure", extra={"sandbox_id": sandbox.id}
+        )
+    else:
+        finish_provisioning_attempt(provisioning_id)
+    finally:
+        close_sandbox_session(sandbox.id, reason=SandboxSession.EndedReason.CLEANUP)
+        TaskRun.clear_sandbox_connection_state_atomic(ctx.run_id, sandbox.id, restore=replaced_state)
 
 
 @asyncify
@@ -1134,6 +1160,10 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
         sandbox_class = get_sandbox_class_for_run_backend(ctx.sandbox_backend)
         _raise_if_attempt_stale(ctx, None)
         replaced_state: dict[str, Any] = {}
+        provisioning = start_provisioning_attempt(
+            team_id=ctx.team_id, run_id=ctx.run_id, sandbox_backend=ctx.sandbox_backend
+        )
+        config.metadata = {**(config.metadata or {}), PROVISIONING_ATTEMPT_TAG: str(provisioning.id)}
         try:
             with StepTimer(
                 "sandbox_creation",
@@ -1179,6 +1209,7 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
             raise
         custom_image_fallback_reason: str | None = None
         try:
+            record_provisioned_sandbox(provisioning, sandbox.id)
             if config.outbound_domain_allowlist is not None:
                 log_with_activity_context("Modal sandbox created with network policy requested", run_id=ctx.run_id)
                 record_network_enforcement(
@@ -1259,16 +1290,9 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
                         ),
                     )
             _raise_if_attempt_stale(ctx, sandbox.id)
+            finish_provisioning_attempt(provisioning.id)
         except Exception:
-            try:
-                sandbox.destroy()
-            except Exception:
-                activity.logger.warning(
-                    "Failed to destroy sandbox after provisioning failure", extra={"sandbox_id": sandbox.id}
-                )
-            finally:
-                close_sandbox_session(sandbox.id, reason=SandboxSession.EndedReason.CLEANUP)
-                TaskRun.clear_sandbox_connection_state_atomic(ctx.run_id, sandbox.id, restore=replaced_state)
+            _discard_own_sandbox(ctx, sandbox, provisioning.id, replaced_state)
             raise
 
         log_with_activity_context(f"Sandbox provisioned: {sandbox.id}", run_id=ctx.run_id)
@@ -1335,6 +1359,17 @@ async def create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) 
         )
         try:
             await asyncio.to_thread(sandbox.destroy)
+        except Exception:
+            await asyncio.to_thread(
+                functools.partial(
+                    start_provisioning_attempt,
+                    team_id=input.context.team_id,
+                    run_id=input.context.run_id,
+                    sandbox_backend=input.context.sandbox_backend,
+                    sandbox_id=creation_after_cancellation.sandbox_id,
+                )
+            )
+            raise
         finally:
             await asyncio.to_thread(
                 close_sandbox_session,

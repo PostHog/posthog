@@ -64,6 +64,13 @@ def organization_state(mocker):
     return state
 
 
+@pytest.fixture(autouse=True)
+def provisioning_records(mocker):
+    for name in ("record_provisioned_sandbox", "finish_provisioning_attempt", "tear_down_earlier_attempts"):
+        mocker.patch.object(provision_sandbox_module, name)
+    mocker.patch.object(provision_sandbox_module, "start_provisioning_attempt", return_value=mocker.Mock(id="attempt"))
+
+
 def _context_for_desktop_bootstrap(
     *, image_name: str | None = "posthog-dev-stack", warm_enabled: bool = True
 ) -> TaskProcessingContext:

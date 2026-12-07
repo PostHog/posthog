@@ -16,6 +16,7 @@ from pytest_mock import MockerFixture
 from posthog.test.waiting import wait_until
 
 from products.tasks.backend.exceptions import SandboxCreationAttemptTimedOutError
+from products.tasks.backend.logic.services import sandbox_teardown as sandbox_teardown_module
 from products.tasks.backend.logic.services.connection_token import reset_sandbox_jwt_key_cache
 from products.tasks.backend.logic.services.sandbox import AgentServerResult, Sandbox, SandboxConfig
 from products.tasks.backend.logic.services.sandbox_housekeeping import SandboxHousekeeping
@@ -89,6 +90,7 @@ def _run_create_attempt(
     create: MagicMock | None = None,
     existing: tuple[MagicMock, ...] = (),
     cancellation_scope: Callable[[object], contextlib.AbstractContextManager[None]] | None = None,
+    find_ids_by_tags: Callable[[dict[str, str]], list[str]] = lambda _: [],
     **info,
 ) -> CreateSandboxForRepositoryOutput:
     provider = {sandbox.id: sandbox for sandbox in (created, *existing)}
@@ -98,15 +100,15 @@ def _run_create_attempt(
         "get_sandbox_class_for_sandbox_id",
         return_value=mocker.Mock(get_by_id=lambda sandbox_id: provider[sandbox_id]),
     )
-    mocker.patch.object(
-        provision_sandbox_module,
-        "get_sandbox_class_for_run_backend",
-        return_value=mocker.Mock(
-            supports_creation_cancellation=cancellation_scope is not None,
-            creation_cancellation_scope=cancellation_scope,
-            create=create or mocker.Mock(return_value=created),
-        ),
+    sandbox_class = mocker.Mock(
+        supports_creation_cancellation=cancellation_scope is not None,
+        creation_cancellation_scope=cancellation_scope,
+        create=create or mocker.Mock(return_value=created),
+        get_by_id=lambda sandbox_id: provider[sandbox_id],
+        find_ids_by_tags=find_ids_by_tags,
     )
+    for module in (provision_sandbox_module, sandbox_teardown_module):
+        mocker.patch.object(module, "get_sandbox_class_for_run_backend", return_value=sandbox_class)
     activity_environment.info = dataclasses.replace(
         activity_environment.info, **{"start_to_close_timeout": timedelta(minutes=5), **info}
     )
@@ -337,3 +339,89 @@ def test_a_create_cancelled_mid_flight_destroys_its_sandbox_and_closes_its_sessi
     assert _open_sandbox_ids(test_task_run) == set()
     assert test_task_run.state.get("sandbox_id") == routing_left_on
     cancelled_sandbox.destroy.assert_called_once_with()
+
+
+class WorkerDied(BaseException):
+    pass
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("reclaimed_by", ["retry", "teardown_sweep"])
+def test_a_sandbox_whose_worker_died_before_recording_a_session_is_destroyed(
+    mocker: MockerFixture,
+    activity_environment,
+    task_context: TaskProcessingContext,
+    test_task_run: TaskRun,
+    reclaimed_by: str,
+) -> None:
+    now = timezone.now()
+    first_scheduled = now - timedelta(minutes=12)
+    orphan = _provider_sandbox(mocker, "sb-orphan-of-a-dead-worker")
+    provider_tags: dict[str, dict[str, str]] = {}
+
+    def create_then_die(config: SandboxConfig) -> None:
+        provider_tags[orphan.id] = dict(config.metadata or {})
+        raise WorkerDied
+
+    def find_ids_by_tags(tags: dict[str, str]) -> list[str]:
+        return [sandbox_id for sandbox_id, held in provider_tags.items() if tags.items() <= held.items()]
+
+    with time_machine.travel(first_scheduled + timedelta(minutes=1), tick=False), pytest.raises(WorkerDied):
+        _run_create_attempt(
+            mocker,
+            activity_environment,
+            task_context,
+            orphan,
+            create=mocker.Mock(side_effect=create_then_die),
+            find_ids_by_tags=find_ids_by_tags,
+            scheduled_time=first_scheduled,
+            started_time=first_scheduled,
+        )
+
+    if reclaimed_by == "retry":
+        retried = _provider_sandbox(mocker, "sb-retried-attempt")
+        _run_create_attempt(
+            mocker,
+            activity_environment,
+            task_context,
+            retried,
+            existing=(orphan,),
+            find_ids_by_tags=find_ids_by_tags,
+            attempt=2,
+            scheduled_time=first_scheduled,
+            started_time=now - timedelta(minutes=6),
+            start_to_close_timeout=timedelta(minutes=10),
+        )
+        orphan.destroy.assert_called_once_with()
+        with time_machine.travel(now + timedelta(hours=2), tick=False):
+            sandbox_teardown_module.retry_pending_sandbox_teardowns()
+        retried.destroy.assert_not_called()
+    else:
+        with time_machine.travel(now + timedelta(hours=2), tick=False):
+            sandbox_teardown_module.retry_pending_sandbox_teardowns()
+
+    orphan.destroy.assert_called_once_with()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_sandbox_whose_destroy_failed_is_destroyed_by_a_later_teardown_sweep(
+    mocker: MockerFixture, activity_environment, task_context: TaskProcessingContext, test_task_run: TaskRun
+) -> None:
+    late_sandbox = _provider_sandbox(mocker, "sb-late-attempt")
+    late_sandbox.destroy.side_effect = [RuntimeError("provider refused termination")] * 2 + [None]
+    late_sandbox.run_post_create_housekeeping.return_value = dataclasses.replace(
+        late_sandbox.run_post_create_housekeeping.return_value, cpu_usage_usec=None
+    )
+    now = timezone.now()
+    with time_machine.travel(now, tick=False) as traveller:
+        late_sandbox.read_cpu_usage_usec.side_effect = lambda: traveller.shift(timedelta(minutes=6))
+        with pytest.raises(SandboxCreationAttemptTimedOutError):
+            _run_create_attempt(
+                mocker, activity_environment, task_context, late_sandbox, scheduled_time=now, started_time=now
+            )
+
+    assert _open_sandbox_ids(test_task_run) == set()
+    with time_machine.travel(now + timedelta(hours=2), tick=False):
+        for _ in range(3):
+            sandbox_teardown_module.retry_pending_sandbox_teardowns()
+    assert late_sandbox.destroy.call_count == 3
