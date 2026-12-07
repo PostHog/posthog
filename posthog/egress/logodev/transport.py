@@ -6,6 +6,7 @@ endpoint-specific auth: image requests use a publishable key query parameter, wh
 requests use a secret key bearer token.
 """
 
+from enum import StrEnum
 from typing import Any
 
 import requests
@@ -13,7 +14,20 @@ import requests
 from posthog.egress.limiter.policies import Priority
 from posthog.egress.logodev.limiter import ACCOUNT_SCOPE_ID, consume_logodev_sync
 from posthog.egress.logodev.observability import logodev_egress
-from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClient
+from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClient, api_url
+
+_API_URL = "https://api.logo.dev"
+_IMG_URL = "https://img.logo.dev"
+
+
+class LogoDevHost(StrEnum):
+    """The logo.dev host a call goes to: the Search API or the image service."""
+
+    API = "api"
+    IMG = "img"
+
+
+_HOST_URLS = {LogoDevHost.API: _API_URL, LogoDevHost.IMG: _IMG_URL}
 
 
 class LogoDevEgressBudgetExhausted(EgressBudgetExhausted):
@@ -41,20 +55,22 @@ _logodev_client = LogoDevClient()
 
 def logodev_request(
     method: str,
-    url: str,
+    path: str,
     *,
+    host: LogoDevHost,
     source: str,
     priority: Priority = Priority.NORMAL,
     endpoint: str | None = None,
     timeout: float | tuple[float, float] | None = None,
     **kwargs: Any,
 ) -> requests.Response:
-    """Make a gated, recorded logo.dev request. ``source`` attributes the call to a subsystem;
+    """Make a gated, recorded request to ``path`` on the logo.dev ``host``. ``source`` attributes the call to a subsystem;
     callers pass the authentication required by their selected logo.dev endpoint."""
     # The whole instance shares one logo.dev account, so every call carries the same scope.
     return _logodev_client.request(
         method,
-        url,
+        api_url(_HOST_URLS[host], path),
+        allow_redirects=False,
         source=source,
         scope=ACCOUNT_SCOPE_ID,
         priority=priority,

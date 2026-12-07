@@ -13,11 +13,11 @@ from prometheus_client import REGISTRY
 from posthog.egress.vercel.observability import normalize_vercel_endpoint
 
 from ee.api.vercel.crypto import encrypt_payload
+from ee.api.vercel.test.base import VERCEL_OAUTH_TOKEN_URL
 from ee.vercel.client import (
     INSTALLATION_TOKEN_CACHE_PREFIX,
     INSTALLATION_TOKEN_CACHE_SALT,
     INSTALLATION_TOKEN_LOCK_PREFIX,
-    VERCEL_OAUTH_TOKEN_URL,
     OperationResult,
     VercelAPIClient,
     get_installation_access_token,
@@ -89,7 +89,7 @@ class TestVercelAPIClient:
         result = callable_func(*args)
 
         assert result == expected_result
-        expected_kwargs: dict = {"headers": {}, "timeout": 30, "data": None, "auth": None}
+        expected_kwargs: dict = {"headers": {}, "timeout": 30, "data": None, "auth": None, "allow_redirects": False}
         if "json" in kwargs:
             expected_kwargs.update(headers={"Content-Type": "application/json"}, data=json.dumps(kwargs["json"]))
         mock_request.assert_called_once_with(method, url, **expected_kwargs)
@@ -98,7 +98,6 @@ class TestVercelAPIClient:
     def test_client_initialization(self):
         client = VercelAPIClient("my_token")
         assert client.bearer_token == "my_token"
-        assert client.base_url == "https://api.vercel.com/v1"
         assert client.session.headers["Authorization"] == "Bearer my_token"
         assert client.session.headers["Content-Type"] == "application/json"
         assert client.timeout == 30
@@ -122,17 +121,13 @@ class TestVercelAPIClient:
         client = VercelAPIClient("test_token", timeout=60)
         assert client.timeout == 60
 
-    def test_client_with_custom_base_url(self):
-        client = VercelAPIClient("test_token", base_url="https://staging.vercel.com/v1")
-        assert client.base_url == "https://staging.vercel.com/v1"
-
     @patch("ee.vercel.client.requests.Session.request")
     def test_create_experimentation_items(self, mock_request, client, test_ids):
         items = [{"id": "test", "slug": "test-slug", "origin": "test-origin"}]
         self.assert_successful_request(
             mock_request,
             "POST",
-            f"{client.base_url}/installations/{test_ids['integration_config_id']}/resources/{test_ids['resource_id']}/experimentation/items",
+            f"https://api.vercel.com/v1/installations/{test_ids['integration_config_id']}/resources/{test_ids['resource_id']}/experimentation/items",
             client.create_experimentation_items,
             (test_ids["integration_config_id"], test_ids["resource_id"], items),
             OperationResult(success=True, item_count=1),
@@ -145,7 +140,7 @@ class TestVercelAPIClient:
         self.assert_successful_request(
             mock_request,
             "PATCH",
-            f"{client.base_url}/installations/{test_ids['integration_config_id']}/resources/{test_ids['resource_id']}/experimentation/items/{test_ids['item_id']}",
+            f"https://api.vercel.com/v1/installations/{test_ids['integration_config_id']}/resources/{test_ids['resource_id']}/experimentation/items/{test_ids['item_id']}",
             client.update_experimentation_item,
             (test_ids["integration_config_id"], test_ids["resource_id"], test_ids["item_id"], data),
             OperationResult(success=True, item_id=test_ids["item_id"]),
@@ -157,7 +152,7 @@ class TestVercelAPIClient:
         self.assert_successful_request(
             mock_request,
             "DELETE",
-            f"{client.base_url}/installations/{test_ids['integration_config_id']}/resources/{test_ids['resource_id']}/experimentation/items/{test_ids['item_id']}",
+            f"https://api.vercel.com/v1/installations/{test_ids['integration_config_id']}/resources/{test_ids['resource_id']}/experimentation/items/{test_ids['item_id']}",
             client.delete_experimentation_item,
             (test_ids["integration_config_id"], test_ids["resource_id"], test_ids["item_id"]),
             OperationResult(success=True, item_id=test_ids["item_id"]),
@@ -169,7 +164,7 @@ class TestVercelAPIClient:
         self.assert_successful_request(
             mock_request,
             "PUT",
-            f"{client.base_url}/installations/{test_ids['integration_config_id']}/resources/{test_ids['resource_id']}/secrets",
+            f"https://api.vercel.com/v1/installations/{test_ids['integration_config_id']}/resources/{test_ids['resource_id']}/secrets",
             client.update_resource_secrets,
             (test_ids["integration_config_id"], test_ids["resource_id"], secrets),
             OperationResult(success=True),
@@ -379,11 +374,12 @@ class TestVercelAPIClient:
 
         mock_request.assert_called_once_with(
             "POST",
-            f"{client.base_url}/integrations/sso/token",
+            f"https://api.vercel.com/v1/integrations/sso/token",
             data=urlencode(expected_data),
             headers={"Content-Type": "application/x-www-form-urlencoded"},
             timeout=30,
             auth=None,
+            allow_redirects=False,
         )
 
     @pytest.mark.parametrize(

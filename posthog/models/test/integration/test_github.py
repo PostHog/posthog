@@ -1122,8 +1122,8 @@ class TestGitHubIntegrationModel(BaseTest):
 
     @parameterized.expand(
         [
-            ("owner_repo", "PostHog/posthog", "https://api.github.com/repos/PostHog/posthog/pulls/123"),
-            ("bare_repo", "posthog", "https://api.github.com/repos/PostHog/posthog/pulls/123"),
+            ("owner_repo", "PostHog/posthog", "/repos/PostHog/posthog/pulls/123"),
+            ("bare_repo", "posthog", "/repos/PostHog/posthog/pulls/123"),
         ]
     )
     def test_close_pull_request_patches_state_closed(self, _name, repository, expected_url):
@@ -1156,7 +1156,7 @@ class TestGitHubIntegrationModel(BaseTest):
         with patch.object(github, "_installation_authenticated_patch", return_value=mock_response) as mock_patch:
             result = github.close_pull_request_from_url("https://github.com/PostHog/posthog/pull/42")
         assert result["success"] is True
-        assert mock_patch.call_args.args[0] == "https://api.github.com/repos/PostHog/posthog/pulls/42"
+        assert mock_patch.call_args.args[0] == "/repos/PostHog/posthog/pulls/42"
 
     def test_close_pull_request_from_url_rejects_non_pr_url(self):
         integration = self.create_integration(sensitive_config={"access_token": "ACCESS_TOKEN"})
@@ -1265,7 +1265,7 @@ class TestGitHubIntegrationModel(BaseTest):
             result = github.comment_on_pull_request("PostHog/posthog", 123, "hello")
         assert result == {"success": True}
         # PR comments go through the issues endpoint, not /pulls.
-        assert mock_post.call_args.args[0] == "https://api.github.com/repos/PostHog/posthog/issues/123/comments"
+        assert mock_post.call_args.args[0] == "/repos/PostHog/posthog/issues/123/comments"
         assert mock_post.call_args.kwargs["json_body"] == {"body": "hello"}
 
     def test_get_pull_request_includes_requested_reviewers_and_teams(self):
@@ -1315,7 +1315,7 @@ class TestGitHubIntegrationModel(BaseTest):
             second.json.return_value = last_page
         with patch.object(github, "_installation_authenticated_get", side_effect=[first, second]) as mock_get:
             assert github.get_removed_pull_request_reviewers("PostHog/posthog", 123) == expected
-        assert mock_get.call_args_list[0].args[0] == "https://api.github.com/repos/PostHog/posthog/issues/123/timeline"
+        assert mock_get.call_args_list[0].args[0] == "/repos/PostHog/posthog/issues/123/timeline"
 
     def test_list_submitted_pull_request_reviewers_reads_every_page(self):
         integration = self.create_integration(sensitive_config={"access_token": "ACCESS_TOKEN"})
@@ -1358,7 +1358,7 @@ class TestGitHubIntegrationModel(BaseTest):
         with patch.object(github, "_installation_authenticated_post", return_value=mock_response) as mock_post:
             result = github.comment_on_pull_request_from_url("https://github.com/PostHog/posthog/pull/42", "note")
         assert result["success"] is True
-        assert mock_post.call_args.args[0] == "https://api.github.com/repos/PostHog/posthog/issues/42/comments"
+        assert mock_post.call_args.args[0] == "/repos/PostHog/posthog/issues/42/comments"
 
     def test_add_pull_request_assignees_posts_to_issues_endpoint(self):
         integration = self.create_integration(sensitive_config={"access_token": "ACCESS_TOKEN"})
@@ -1370,7 +1370,7 @@ class TestGitHubIntegrationModel(BaseTest):
             result = github.add_pull_request_assignees("PostHog/posthog", 123, ["alice", "outsider"])
         assert result == {"success": True, "assignees": ["alice"]}
         # Assignees go through the issues endpoint, not /pulls.
-        assert mock_post.call_args.args[0] == "https://api.github.com/repos/PostHog/posthog/issues/123/assignees"
+        assert mock_post.call_args.args[0] == "/repos/PostHog/posthog/issues/123/assignees"
         assert mock_post.call_args.kwargs["json_body"] == {"assignees": ["alice", "outsider"]}
 
     def test_remove_pull_request_assignees_deletes_from_issues_endpoint(self):
@@ -1383,7 +1383,7 @@ class TestGitHubIntegrationModel(BaseTest):
             result = github.remove_pull_request_assignees("PostHog/posthog", 123, ["alice"])
 
         assert result == {"success": True, "assignees": ["bob"]}
-        assert mock_delete.call_args.args[0] == "https://api.github.com/repos/PostHog/posthog/issues/123/assignees"
+        assert mock_delete.call_args.args[0] == "/repos/PostHog/posthog/issues/123/assignees"
         assert mock_delete.call_args.kwargs["json_body"] == {"assignees": ["alice"]}
 
     @parameterized.expand(
@@ -1422,7 +1422,7 @@ class TestGitHubIntegrationModel(BaseTest):
             result = github.request_pull_request_reviews("PostHog/posthog", 123, requested)
 
         assert result == {"success": True, "requested_reviewers": ["alice"]}
-        url = "https://api.github.com/repos/PostHog/posthog/pulls/123/requested_reviewers"
+        url = "/repos/PostHog/posthog/pulls/123/requested_reviewers"
         assert mock_post.call_args_list == [
             call(
                 url,
@@ -1491,7 +1491,7 @@ class TestGitHubIntegrationModel(BaseTest):
             result = github.add_pull_request_labels("PostHog/posthog", 123, ["self-driving"])
         assert result == {"success": True, "labels": ["self-driving"]}
         # Labels go through the issues endpoint, not /pulls.
-        assert mock_post.call_args.args[0] == "https://api.github.com/repos/PostHog/posthog/issues/123/labels"
+        assert mock_post.call_args.args[0] == "/repos/PostHog/posthog/issues/123/labels"
         assert mock_post.call_args.kwargs["json_body"] == {"labels": ["self-driving"]}
 
     def test_add_pull_request_labels_creates_a_label_the_repository_lacks(self):
@@ -1506,7 +1506,7 @@ class TestGitHubIntegrationModel(BaseTest):
         ) as mock_post:
             result = github.add_pull_request_labels("PostHog/posthog", 123, ["self-driving"])
         assert result == {"success": True, "labels": ["self-driving"]}
-        assert mock_post.call_args_list[1].args[0] == "https://api.github.com/repos/PostHog/posthog/labels"
+        assert mock_post.call_args_list[1].args[0] == "/repos/PostHog/posthog/labels"
         assert mock_post.call_args_list[1].kwargs["json_body"] == {"name": "self-driving"}
 
     @parameterized.expand(
@@ -1548,7 +1548,7 @@ class TestGitHubIntegrationModel(BaseTest):
         ) as mock_get:
             result = github.is_assignable("PostHog/posthog", "alice")
         assert result == expected
-        assert mock_get.call_args.args[0] == "https://api.github.com/repos/PostHog/posthog/assignees/alice"
+        assert mock_get.call_args.args[0] == "/repos/PostHog/posthog/assignees/alice"
 
     def test_is_assignable_reports_a_github_error(self):
         integration = self.create_integration(sensitive_config={"access_token": "ACCESS_TOKEN"})
@@ -1609,7 +1609,7 @@ class TestGitHubIntegrationModel(BaseTest):
         ) as mock_pages:
             result = github.list_team_members("PostHog", "team-devex")
         assert {key: result[key] for key in expected} == expected
-        assert mock_pages.call_args.args[0] == "https://api.github.com/orgs/PostHog/teams/team-devex/members"
+        assert mock_pages.call_args.args[0] == "/orgs/PostHog/teams/team-devex/members"
 
     @parameterized.expand(
         [
@@ -1633,7 +1633,7 @@ class TestGitHubIntegrationModel(BaseTest):
         ) as mock_pages:
             result = github.was_ever_unassigned("PostHog/posthog", 42)
         assert {key: result[key] for key in expected} == expected
-        assert mock_pages.call_args.args[0] == "https://api.github.com/repos/PostHog/posthog/issues/42/events"
+        assert mock_pages.call_args.args[0] == "/repos/PostHog/posthog/issues/42/events"
 
     def test_add_pull_request_assignees_from_url_parses_and_posts(self):
         integration = self.create_integration(sensitive_config={"access_token": "ACCESS_TOKEN"})
@@ -1643,7 +1643,7 @@ class TestGitHubIntegrationModel(BaseTest):
         with patch.object(github, "_installation_authenticated_post", return_value=mock_response) as mock_post:
             result = github.add_pull_request_assignees_from_url("https://github.com/PostHog/posthog/pull/42", ["alice"])
         assert result["success"] is True
-        assert mock_post.call_args.args[0] == "https://api.github.com/repos/PostHog/posthog/issues/42/assignees"
+        assert mock_post.call_args.args[0] == "/repos/PostHog/posthog/issues/42/assignees"
 
     @parameterized.expand(
         [

@@ -1,17 +1,33 @@
 import ast
+import asyncio
 import importlib
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+import requests
+import responses
 from prometheus_client import Counter, Gauge
 
 import posthog.egress
-from posthog.egress.google_workspace.transport import GoogleWorkspaceClient, google_workspace_request
+from posthog.egress.firecrawl.transport import firecrawl_request
+from posthog.egress.google_workspace.transport import (
+    GoogleWorkspaceApi,
+    GoogleWorkspaceClient,
+    google_workspace_request,
+)
+from posthog.egress.harmonic.transport import harmonic_request
 from posthog.egress.limiter.policies import Priority, resolve_policy
+from posthog.egress.logodev.transport import LogoDevHost, logodev_request
 from posthog.egress.observability.observability import EgressMetrics
-from posthog.egress.transport.transport import EgressBudgetExhausted
+from posthog.egress.openai_auth.transport import openai_auth_request
+from posthog.egress.pwned_passwords.transport import pwned_passwords_request
+from posthog.egress.slack.transport import slack_request
+from posthog.egress.transport.transport import EgressBudgetExhausted, EgressRedirectRefused, api_url
+from posthog.egress.typesafe.transport import typesafe_request
+from posthog.egress.vercel.transport import vercel_request
 from posthog.rate_budgets.policies import _REGISTRY
 
 _EGRESS_ROOT = Path(posthog.egress.__file__).parent
@@ -302,7 +318,8 @@ def test_google_workspace_request_sheds_a_call_when_its_budget_is_spent() -> Non
     ):
         google_workspace_request(
             "GET",
-            "https://www.googleapis.com/calendar/v3/users/me/calendarList",
+            "/v3/users/me/calendarList",
+            api=GoogleWorkspaceApi.CALENDAR,
             access_token="token",
             account_id="account-1",
             source="test",
@@ -310,6 +327,124 @@ def test_google_workspace_request_sheds_a_call_when_its_budget_is_spent() -> Non
         )
 
     upstream.assert_not_called()
+
+
+_ATTACKER_URL = "https://attacker.example.com/collect"
+
+# Each sync helper that takes a path, with the method it sends and the vendor base it joins the path to.
+_SYNC_PATH_HELPERS = [
+    pytest.param(
+        lambda path: slack_request("POST", path, source="test", endpoint="x"),
+        "POST",
+        "https://slack.com/api",
+        id="slack",
+    ),
+    pytest.param(
+        lambda path: vercel_request("GET", path, source="test", installation_id=None),
+        "GET",
+        "https://api.vercel.com",
+        id="vercel",
+    ),
+    pytest.param(
+        lambda path: logodev_request("GET", path, host=LogoDevHost.API, source="test"),
+        "GET",
+        "https://api.logo.dev",
+        id="logodev_api",
+    ),
+    pytest.param(
+        lambda path: logodev_request("GET", path, host=LogoDevHost.IMG, source="test"),
+        "GET",
+        "https://img.logo.dev",
+        id="logodev_img",
+    ),
+    pytest.param(
+        lambda path: google_workspace_request(
+            "GET",
+            path,
+            api=GoogleWorkspaceApi.GMAIL,
+            access_token="token",
+            account_id="account-1",
+            source="test",
+            endpoint="x",
+        ),
+        "GET",
+        "https://gmail.googleapis.com/gmail",
+        id="google_workspace",
+    ),
+    pytest.param(
+        lambda path: openai_auth_request("POST", path, source="test", endpoint="x"),
+        "POST",
+        "https://auth.openai.com/oauth",
+        id="openai_auth",
+    ),
+    pytest.param(
+        lambda path: pwned_passwords_request(path, source="test"),
+        "GET",
+        "https://api.pwnedpasswords.com",
+        id="pwned_passwords",
+    ),
+    pytest.param(
+        lambda path: firecrawl_request("POST", path, api_key="key", source="test", endpoint="x"),
+        "POST",
+        "https://api.firecrawl.dev",
+        id="firecrawl",
+    ),
+    pytest.param(
+        lambda path: typesafe_request("POST", path, api_key="key", source="test", endpoint="x"),
+        "POST",
+        "https://api.typesafe.ai",
+        id="typesafe",
+    ),
+]
+
+
+def _send_harmonic(path: str) -> object:
+    return asyncio.run(harmonic_request(MagicMock(), "POST", path, source="test"))
+
+
+@pytest.mark.parametrize(
+    "send",
+    [pytest.param(case.values[0], id=case.id) for case in _SYNC_PATH_HELPERS]
+    + [pytest.param(_send_harmonic, id="harmonic")],
+)
+@pytest.mark.parametrize(
+    "path",
+    [
+        _ATTACKER_URL,
+        "collect",
+        "/../x",
+        "/%2%65%2%65/x",
+        "/v1/./x",
+        "/x/..%2fadmin",
+        "/x/..;/y",
+        "//evil.example.com/x",
+        "/x#fragment",
+    ],
+)
+def test_domain_helpers_refuse_a_path_that_is_not_an_api_path(send: Callable[[str], object], path: str) -> None:
+    with patch("requests.request") as upstream, pytest.raises(ValueError):
+        send(path)
+
+    upstream.assert_not_called()
+
+
+def test_api_url_percent_encodes_a_name_with_spaces() -> None:
+    # Repo files and branch names reach these paths, and requests used to encode them on its own.
+    assert api_url("https://api.example.com", "/v1/a b\nc?q=x y") == "https://api.example.com/v1/a%20b%0Ac?q=x%20y"
+
+
+@pytest.mark.parametrize("send, method, base_url", _SYNC_PATH_HELPERS)
+@pytest.mark.parametrize("headers", [{"Location": _ATTACKER_URL}, {}], ids=["with_location", "without_location"])
+def test_domain_helpers_refuse_a_redirect_instead_of_following_it(
+    send: Callable[[str], requests.Response], method: str, base_url: str, headers: dict[str, str]
+) -> None:
+    with responses.RequestsMock() as vendor:
+        vendor.add(method, f"{base_url}/x", status=302, headers=headers)
+        with pytest.raises(EgressRedirectRefused) as refused:
+            send("/x")
+
+        assert [call.request.url for call in vendor.calls] == [f"{base_url}/x"]
+    assert _ATTACKER_URL not in str(refused.value)
 
 
 @pytest.mark.parametrize(

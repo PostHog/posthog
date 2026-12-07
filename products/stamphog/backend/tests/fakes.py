@@ -121,8 +121,6 @@ _PR_REACTION_DELETE_RE = re.compile(r"^/repos/(?P<repo>[^/]+/[^/]+)/issues/(?P<n
 _REQUESTED_REVIEWERS_RE = re.compile(r"^/repos/(?P<repo>[^/]+/[^/]+)/pulls/(?P<number>\d+)/requested_reviewers$")
 _ISSUE_LABELS_RE = re.compile(r"^/repos/(?P<repo>[^/]+/[^/]+)/issues/(?P<number>\d+)/labels$")
 
-_API_PREFIX = "https://api.github.com"
-
 
 class FakeResponse:
     """Minimal ``requests.Response`` stand-in — only what the client touches."""
@@ -243,9 +241,8 @@ class GitHubRecorder:
             {"sha": sha, "commit": {"message": message}} for sha, message in zip(shas, commit_messages)
         ]
 
-    def github_request(self, method: str, url: str, **kwargs: Any) -> FakeResponse:
+    def github_request(self, method: str, path: str, **kwargs: Any) -> FakeResponse:
         """Drop-in for ``github_request`` — route by (method, path), record writes."""
-        path = url[len(_API_PREFIX) :] if url.startswith(_API_PREFIX) else url
         json_body = kwargs.get("json")
         params = kwargs.get("params") or {}
         self.request_priorities.append((path, kwargs.get("priority")))
