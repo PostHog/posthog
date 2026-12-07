@@ -40,7 +40,8 @@ The caller is the business knowledge Notion source (`products/business_knowledge
 - `BATCH`: the background sync, through `POST /v1/search` and `GET /v1/blocks/{id}/children`.
 - `NORMAL`: the token check through `GET /v1/users/me`, which runs inside an API request while the customer connects the token.
 
-The caller paces itself, retries 429 and 5xx responses, and stops at the sync's deadline.
+The caller paces itself, retries 429 and 5xx responses through `PatientCaller`, and stops at the sync's deadline.
+When Notion asks for a wait longer than ten minutes (`NOTION_MAX_RETRY_AFTER_SECONDS`), the request fails at once and the sync ends with an error, because a send inside that window fails again.
 On `NotionEgressBudgetExhausted` it waits a few seconds and tries again, for up to two budget windows or until the deadline. Those waits spend none of its HTTP retries, because a shed means the budget is spent, not that Notion failed.
 
 The `vendor-api-hosts-go-through-egress` semgrep rule fails any string outside `posthog/egress/` that names `api.notion.com`.
