@@ -4,7 +4,7 @@ mod support;
 
 use std::time::Duration;
 
-use connector_gateway_router::service::{ATTEMPT_HEADER, MAX_ATTEMPTS};
+use connector_gateway_router::service::{ATTEMPT_HEADER, MAX_ATTEMPTS, NON_IDEMPOTENT_ACTIONS};
 use support::{eventually, Behavior, CrashableWorker, FakeWorker, Harness};
 use tokio::time::Instant;
 use tonic::{Code, Request, Status};
@@ -119,9 +119,17 @@ async fn test_bounce_with_no_other_worker_returns_the_workers_answer() {
     assert_eq!(a.call_count(), 1, "a call never goes twice to one worker");
 }
 
-/// One call to a crashing worker `a`, with `b` healthy: whether the call
-/// moves to `b` depends only on `x-connector-idempotent`.
-async fn crash_mid_call(idempotent: &str) -> (Result<Vec<String>, Status>, usize) {
+fn with_action(mut request: Request<Action>, action: &str) -> Request<Action> {
+    request.get_mut().r#type = action.to_string();
+    request
+        .metadata_mut()
+        .insert("x-connector-action", action.parse().unwrap());
+    request
+}
+
+/// One call of `action` to a crashing worker `a`, with `b` healthy: whether
+/// the call moves to `b` depends on `x-connector-idempotent` and the action.
+async fn crash_mid_call(action: &str, idempotent: &str) -> (Result<Vec<String>, Status>, usize) {
     let a = CrashableWorker::start("a").await;
     let b = FakeWorker::start("b").await;
     let router = std::sync::Arc::new(Harness::start(&[]).await);
@@ -131,7 +139,8 @@ async fn crash_mid_call(idempotent: &str) -> (Result<Vec<String>, Status>, usize
 
     let call = {
         let router = std::sync::Arc::clone(&router);
-        let request = with_idempotent(router.action(b"{}".to_vec()), idempotent);
+        let request = with_action(router.action(b"{}".to_vec()), action);
+        let request = with_idempotent(request, idempotent);
         tokio::spawn(async move { router.call(request).await })
     };
     assert!(eventually(ONE_SECOND, || a.worker.call_count() == 1).await);
@@ -145,7 +154,7 @@ async fn crash_mid_call(idempotent: &str) -> (Result<Vec<String>, Status>, usize
 #[tokio::test]
 async fn test_possibly_applied_call_is_not_retried_unless_idempotent() {
     for idempotent in ["false", "", "yes"] {
-        let (result, b_calls) = crash_mid_call(idempotent).await;
+        let (result, b_calls) = crash_mid_call("source.get_schemas", idempotent).await;
         let status = result.unwrap_err();
         assert_eq!(
             status.code(),
@@ -167,9 +176,24 @@ async fn test_possibly_applied_call_is_not_retried_unless_idempotent() {
 #[tokio::test]
 async fn test_possibly_applied_idempotent_call_moves_to_another_worker() {
     for idempotent in ["true", "True"] {
-        let (result, b_calls) = crash_mid_call(idempotent).await;
+        let (result, b_calls) = crash_mid_call("source.get_schemas", idempotent).await;
         assert_eq!(result.unwrap(), vec!["b".to_string()], "{idempotent:?}");
         assert_eq!(b_calls, 1, "{idempotent:?}");
+    }
+}
+
+#[tokio::test]
+async fn test_possibly_applied_non_idempotent_action_is_not_retried_with_the_header() {
+    for action in NON_IDEMPOTENT_ACTIONS {
+        let (result, b_calls) = crash_mid_call(action, "true").await;
+        let status = result.unwrap_err();
+        assert_eq!(status.code(), Code::Unavailable, "{action}: {status:?}");
+        assert_eq!(
+            attempt_header(&status).as_deref(),
+            Some("possibly_applied"),
+            "{action}"
+        );
+        assert_eq!(b_calls, 0, "{action}: the contract forbids a second run");
     }
 }
 

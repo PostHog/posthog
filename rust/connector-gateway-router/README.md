@@ -49,8 +49,13 @@ Each retry goes to a worker that the call has not tried, with the time left befo
 | `Bounced`: connect failed, stream refused, worker `UNAVAILABLE` or `RESOURCE_EXHAUSTED` | Yes, for any action.                | `UNAVAILABLE`, or `RESOURCE_EXHAUSTED` when the last worker was busy, with `x-connector-attempt: bounced`. |
 | `Bounced`: no worker is routable                               | No, there is nothing to try.                                 | `UNAVAILABLE`, `bounced`.                                           |
 | `Bounced`: the deadline passed before the send                 | No.                                                          | `DEADLINE_EXCEEDED`, `bounced`.                                     |
-| `PossiblyApplied`: the connection broke after the send         | Only with `x-connector-idempotent: true`.                    | `UNAVAILABLE`, `x-connector-attempt: possibly_applied`.             |
+| `PossiblyApplied`: the connection broke after the send         | Only when the call is idempotent (see below).                | `UNAVAILABLE`, `x-connector-attempt: possibly_applied`.             |
 | `PossiblyApplied`: the deadline passed after the send          | No, the time is up.                                          | `DEADLINE_EXCEEDED`, `possibly_applied`.                            |
+
+A call is idempotent only when `x-connector-idempotent` is `true` and the action is not in `NON_IDEMPOTENT_ACTIONS` (`src/service.rs`).
+That list holds the actions that `ACTIONS` in `products/warehouse_sources/backend/connector_gateway/contract.py` marks with `idempotent=False`: the `webhook.*` writes and the `cdc.*` resource changes.
+The token gate verifies the action, so the header alone cannot make a non-idempotent action retryable.
+Keep the list the same as the contract.
 
 The router also stops when the deadline has passed, or when no untried worker is left.
 Then the caller gets the outcome of the last attempt that reached a worker.

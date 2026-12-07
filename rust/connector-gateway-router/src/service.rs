@@ -43,13 +43,32 @@ pub const ATTEMPT_HEADER: &str = "x-connector-attempt";
 /// Attempts per call, the first one included.
 pub const MAX_ATTEMPTS: usize = 3;
 
-/// Whether the caller marked the call as safe to run twice
-/// (`x-connector-idempotent: true`).
-fn is_idempotent(metadata: &MetadataMap) -> bool {
-    metadata
+/// The actions that the contract marks as not idempotent
+/// (`ACTIONS` in
+/// `products/warehouse_sources/backend/connector_gateway/contract.py`).
+/// Keep this list the same as the contract.
+pub const NON_IDEMPOTENT_ACTIONS: [&str; 8] = [
+    "webhook.create",
+    "webhook.sync_events",
+    "webhook.delete",
+    "webhook.inputs_updated",
+    "cdc.setup_resources",
+    "cdc.cleanup_resources",
+    "cdc.recreate_stream",
+    "cdc.alter_tables",
+];
+
+/// Whether the call is safe to run twice: the caller sent
+/// `x-connector-idempotent: true`, and the contract does not mark the action
+/// as not idempotent. The token gate verifies that `action_type` is the
+/// action of the token, so a caller cannot make a non-idempotent action
+/// retryable with the header.
+pub fn is_idempotent(metadata: &MetadataMap, action_type: &str) -> bool {
+    let header_says_true = metadata
         .get(IDEMPOTENT)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
+    header_says_true && !NON_IDEMPOTENT_ACTIONS.contains(&action_type)
 }
 
 /// Limits the router applies to every call.
@@ -496,7 +515,7 @@ impl FlightService for ConnectorRouter {
         };
 
         let deadline = self.settings.deadline.deadline(start, &metadata);
-        let idempotent = is_idempotent(&metadata);
+        let idempotent = is_idempotent(&metadata, &action.r#type);
         let outcome = self
             .forward(deadline, idempotent, |mut client, remaining| {
                 let mut request = Request::new(action.clone());
@@ -597,5 +616,40 @@ impl FlightService for ConnectorRouter {
         _request: Request<Streaming<FlightData>>,
     ) -> Result<Response<Self::DoExchangeStream>, Status> {
         unimplemented("DoExchange")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_idempotent() {
+        let cases = [
+            (Some("true"), "source.get_schemas", true),
+            (Some(" True "), "cdc.get_status", true),
+            (Some("false"), "source.get_schemas", false),
+            (Some("yes"), "source.get_schemas", false),
+            (None, "source.get_schemas", false),
+            (Some("true"), "webhook.create", false),
+            (Some("true"), "webhook.sync_events", false),
+            (Some("true"), "webhook.delete", false),
+            (Some("true"), "webhook.inputs_updated", false),
+            (Some("true"), "cdc.setup_resources", false),
+            (Some("true"), "cdc.cleanup_resources", false),
+            (Some("true"), "cdc.recreate_stream", false),
+            (Some("true"), "cdc.alter_tables", false),
+        ];
+        for (header, action, expected) in cases {
+            let mut metadata = MetadataMap::new();
+            if let Some(value) = header {
+                metadata.insert(IDEMPOTENT, value.parse().unwrap());
+            }
+            assert_eq!(
+                is_idempotent(&metadata, action),
+                expected,
+                "{header:?} {action}"
+            );
+        }
     }
 }
