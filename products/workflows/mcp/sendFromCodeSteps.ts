@@ -5,24 +5,25 @@ export const SECRET_KEY_FACT =
 
 const LOCAL_HTTP_ORIGIN = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/
 
-function httpNote(appHost: string): string[] {
-    if (!appHost.startsWith('http:')) {
-        return []
-    }
-    return LOCAL_HTTP_ORIGIN.test(appHost)
-        ? ['  Go: also AllowInsecureAppHost: true.']
-        : ['  Use https to keep the key encrypted.']
+// Code that sends the secret key to a remote http origin sends it in the clear, so the steps name only https.
+export function keySafeUrl(url: string): string {
+    return url.startsWith('http:') && !LOCAL_HTTP_ORIGIN.test(new URL(url).origin) ? `https:${url.slice(5)}` : url
 }
 
 export function hostFacts(host: string, appHost: string | null): string[] {
     const appHostNames = "the SDK's appHost, app_host or AppHost"
-    if (appHost === null) {
-        return [`- PostHog host: ${host}`]
+    const [safeHost, safeAppHost] = [keySafeUrl(host), appHost === null ? null : keySafeUrl(appHost)]
+    const notes = [
+        ...(safeHost !== host || safeAppHost !== appHost ? ['  The key goes over https, never http.'] : []),
+        ...(safeAppHost?.startsWith('http:') ? ['  Go: also AllowInsecureAppHost: true.'] : []),
+    ]
+    if (safeAppHost === null) {
+        return [`- PostHog host: ${safeHost}`, ...notes]
     }
-    if (appHost === host) {
-        return [`- PostHog host and app host, ${appHostNames}: ${host}`, ...httpNote(appHost)]
+    if (safeAppHost === safeHost) {
+        return [`- PostHog host and app host, ${appHostNames}: ${safeHost}`, ...notes]
     }
-    return [`- PostHog host: ${host}`, `- PostHog app host, ${appHostNames}: ${appHost}`, ...httpNote(appHost)]
+    return [`- PostHog host: ${safeHost}`, `- PostHog app host, ${appHostNames}: ${safeAppHost}`, ...notes]
 }
 
 export function verifiedFromFact(from: string): string {
@@ -37,7 +38,7 @@ export const CREATE_CLIENT_STEP =
 export const NODE_LOCAL_EVALUATION_NOTE = 'Node.js: also enableLocalEvaluation: false.'
 
 export const IDEMPOTENCY_KEY_FIELD =
-    'a new idempotency key per email (max 255 characters), such as welcome:<sign-up id>'
+    'a new idempotency key per email (max 255 ASCII, no spaces), such as welcome:<user id>'
 
 export const RETRY_STEP =
     'No retry loop. On no answer or a retryable error, resend once within 7 days, same idempotency key.'
