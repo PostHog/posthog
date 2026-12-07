@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 import fixture from '../../../../backend/test/crosslang/workflow_definitions.json'
 import { HogFlowActionSchema, HogFlowTriggerSchema } from './types'
 
@@ -13,6 +15,25 @@ interface ContractCase {
 
 const cases = fixture.cases as ContractCase[]
 
+type JsonSchema = { $ref?: string; anyOf?: JsonSchema[]; oneOf?: JsonSchema[]; allOf?: JsonSchema[] } & Record<
+    string,
+    any
+>
+
+function typeLiterals(schema: z.ZodType): Set<string> {
+    const root = z.toJSONSchema(schema, { unrepresentable: 'any' }) as JsonSchema
+    const resolve = (node: JsonSchema): JsonSchema =>
+        node.$ref ? resolve(root.$defs?.[node.$ref.split('/').pop() as string] ?? {}) : node
+    const walk = (node: JsonSchema): string[] => {
+        const resolved = resolve(node)
+        const branches = [...(resolved.anyOf ?? []), ...(resolved.oneOf ?? []), ...(resolved.allOf ?? [])]
+        const type = resolved.properties?.type
+        const own = type ? (type.const !== undefined ? [type.const] : (type.enum ?? [])) : []
+        return [...own, ...branches.flatMap(walk)]
+    }
+    return new Set(walk(root))
+}
+
 describe('HogFlowActionSchema against the shared workflow definitions', () => {
     it.each(cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
         const result = HogFlowActionSchema.safeParse(c.action)
@@ -25,16 +46,18 @@ describe('HogFlowActionSchema against the shared workflow definitions', () => {
     })
 
     it('has one canonical action case for every step type the schema knows', () => {
-        const schemaTypes = HogFlowActionSchema.options.map((option) => option.shape.type.value)
+        const schemaTypes = typeLiterals(HogFlowActionSchema)
+        schemaTypes.delete('trigger')
         const fixtureTypes = cases.filter((c) => c.group === 'canonical_action').map((c) => c.action.type)
 
-        expect(new Set(fixtureTypes)).toEqual(new Set(schemaTypes.filter((t) => t !== 'trigger')))
+        expect(fixtureTypes).toHaveLength(new Set(fixtureTypes).size)
+        expect(new Set(fixtureTypes)).toEqual(schemaTypes)
     })
 
     it('has one canonical trigger case for every trigger type the schema knows', () => {
-        const schemaTypes = HogFlowTriggerSchema.options.map((option) => option.shape.type.value)
         const fixtureTypes = cases.filter((c) => c.group === 'canonical_trigger').map((c) => c.action.config.type)
 
-        expect(new Set(fixtureTypes)).toEqual(new Set(schemaTypes))
+        expect(fixtureTypes).toHaveLength(new Set(fixtureTypes).size)
+        expect(new Set(fixtureTypes)).toEqual(typeLiterals(HogFlowTriggerSchema))
     })
 })

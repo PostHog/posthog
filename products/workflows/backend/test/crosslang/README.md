@@ -9,6 +9,8 @@ Each case has a `name`, a `group` (`canonical_trigger`, `canonical_action`, `leg
 - `drift`: known disagreements, pinned so a change to any one of them is a deliberate edit here.
 - `negative`: a case every runtime refuses.
 
+Django's test runs the serializer in lenient draft mode (`is_draft: True`), as the web builder re-saves a stored flow. It checks the step envelope, `type`, and the shape rules a stored step must keep, not the completeness checks of publishing. A follow-up test, `nodejs/src/cdp/schema/hogflow.contract.test.ts`, checks `expect.node` and `reject_paths.node`. It lands on its own because Node is a separate merge queue lane.
+
 The file lives here so a change to it triggers every lane that reads it: Node's `**/crosslang/**` filter, Django's `products/**/backend/**/*`, and the frontend's `products/**/*.json`.
 
 Node's `HogFlowActionSchema` is the TypeScript type source for a workflow. The worker does not decode stored rows with it, so a Node rejection here means the type disagrees with what Django stores, not that the worker refuses the row.
