@@ -1458,8 +1458,7 @@ class TestNodeAccessControl(WarehouseAccessControlTestMixin):
         ]
     )
     def test_deleting_requires_warehouse_write_access(self, _name, deleted, access_level, expected_status):
-        source = Node.objects.create(team=self.team, dag=self.dag, name="events", type=NodeType.TABLE)
-        edge = Edge.objects.create(team=self.team, dag=self.dag, source=source, target=self.node)
+        edge = self._edge_between_tables()
         user = self.viewer_user if access_level == "viewer" else self.editor_user
         self._create_access_control(user, access_level=access_level)
         self.client.force_login(user)
@@ -1476,6 +1475,26 @@ class TestNodeAccessControl(WarehouseAccessControlTestMixin):
         self.assertEqual(
             type(target).objects.filter(pk=target.pk).exists(), expected_status == status.HTTP_403_FORBIDDEN
         )
+
+    def test_editing_an_edge_requires_warehouse_write_access(self):
+        edge = self._edge_between_tables()
+        self._create_access_control(self.viewer_user, access_level="viewer")
+        self.client.force_login(self.viewer_user)
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.id}/data_modeling_edges/{edge.id}/",
+            {"properties": {"changed": True}},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        edge.refresh_from_db()
+        self.assertEqual(edge.properties, {})
+
+    def _edge_between_tables(self) -> Edge:
+        source = Node.objects.create(team=self.team, dag=self.dag, name="events", type=NodeType.TABLE)
+        target = Node.objects.create(team=self.team, dag=self.dag, name="persons", type=NodeType.TABLE)
+        return Edge.objects.create(team=self.team, dag=self.dag, source=source, target=target)
 
     def test_description_is_withheld_from_a_member_denied_the_view(self):
         assert self.node.saved_query is not None
