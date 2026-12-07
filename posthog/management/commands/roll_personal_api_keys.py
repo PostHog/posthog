@@ -13,7 +13,6 @@ from django.utils import timezone
 from posthog.api.personal_api_key import roll_personal_api_key_and_notify, rolled_since
 from posthog.api.secret_revocation import NON_PERSONAL_SECRET_PREFIXES
 from posthog.email import is_email_available
-from posthog.exceptions_capture import capture_exception
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import PERSONAL_API_KEY_PREFIX, mask_key_value
 
@@ -135,7 +134,6 @@ class Command(BaseCommand):
             # The roll commits before the email is sent, so a roll committed during this call means the email failed.
             if not PersonalAPIKey.objects.filter(pk=key.pk, last_rolled_at__gte=started_at).exists():
                 raise
-            capture_exception(error)
             self.stderr.write(f"key_id={key.id}: rolled, but the email failed with {type(error).__name__}")
             return Outcome.EMAIL_FAILED
         return Outcome.ROLLED if rolled else Outcome.SKIPPED
