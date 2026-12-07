@@ -18,14 +18,13 @@ Run every command from the repository root.
 
 Prerequisites: a Linux devbox or worktree box with Docker and Flox, and the checkout's dependencies installed, as for `hogli start`.
 Run it only on a machine you alone use, such as a devbox or worktree box. Another user on the machine could read the run's mail on maildev, or answer on its ports and receive its API key.
-Keep shared infrastructure settings, such as a shared database, broker, queue or CDP API, out of your shell and the env files: the run pins only database, Kafka, Redis and Celery settings, and its workers take every job in the queues they reach.
 Nothing else may hold ports 8000, 6738, 6760, 4566, 1080 or 1025: stop another stack with `hogli down` first, and stop a maildev left over from `debug_tools`.
 
 ```bash
 .agents/skills/verifying-workflows/scripts/control launch
 ```
 
-`launch` does four things. It refuses to start when the ports are taken, when `.env.local` sets a pinned setting or `.env.development` or `.env.services` changes one from its committed value, or while the previous run still has an unrevoked API key, a seed that did not finish included: run `control cleanup` for it first. Since the run's email-sandbox worker takes every job in its queue, the run pins every database setting: any name that starts with `PG` or has a `DATABASE`, `DB`, `POSTGRES`, `POSTGRESQL`, `CLICKHOUSE`, `PG` or `RDS` word. It drops them, every `KAFKA_` and `CELERY_` setting, and every setting with a `REDIS` word, from your environment and uses the dev stack's values from `.env.development` and `.env.services`, for the stack and for every Django shell that `seed` and `cleanup` run. The run state keeps the values launch used, so the Django shells reuse them even after an edit of the env files. `posthog/test/repo_invariants/test_verify_workflows_pins_database_settings.py` fails when the code reads a database setting this rule misses.
+`launch` does four things. It refuses to start when the ports are taken, when `.env.development` or `.env.services` differs from the commit, or while the previous run still has an unrevoked API key, a seed that did not finish included: run `control cleanup` for it first. Since the run's workers take every job in the queues they reach, the stack starts from an allowlist. From your environment it takes only process and toolchain settings, such as `PATH`, `HOME`, the locale and the Flox, Nix, Rust, Go and uv settings (`PROCESS_SETTINGS` and `PROCESS_PREFIXES` in `scripts/control_workflows.py`). Every other setting comes from the committed `.env.services`, `.env.development`, `.env.example` and Flox manifest, so the database, ClickHouse, Kafka, Redis, Valkey, Celery broker and object storage are the local dev services. `bin/start` skips `.env.local` for the run. The run state keeps those values for every Django shell that `seed` and `cleanup` run. `posthog/test/repo_invariants/test_verify_workflows_launch_env.py` fails when a service location the code reads would pass the allowlist.
 
 1. Writes this run's phrocs config with `hogli dev:apply workflows` into `~/.local/state/verify-workflows/runs/<run id>/phrocs.yaml`. The `workflows` intent brings Django, the CDP API, the `cdp_workflows` Node worker and Cyclotron. It drops the `ngrok` unit, so no tunnel reaches the run's stack.
 2. Adds three units: `maildev`, a container of the compose maildev image bound to 127.0.0.1 only, since the compose one listens on every interface; `ses-standin` (`scripts/ses_standin.py` on port 4566) and `email-sandbox-worker` (Node in `cdp-cyclotron-worker-email-sandbox` mode on port 6760, since push-api holds 6750). No hogli intent starts the email-sandbox worker, and dev has no SES, so without the last two the test sender skips or fails.
@@ -74,7 +73,7 @@ $C delivery restore
 
 `seed`, `send`, `api` and `cleanup` send the run's API key only to this run's own Django, and `seed` runs once per run.
 `seed` adds a second verified member with a random `example.com` address and no password, and every send goes to it. Nothing in maildev or the evidence names the seeded owner.
-`seed` replaces the `setup_test` fixture's API key, which its owner's address gives away, and its published password with random ones, both kept in the run state.
+`seed` replaces the `setup_test` fixture's published password with a random one and logs in with it. Through that login it creates a random API key that expires after a day, revokes the fixture's key, which its owner's address gives away, and checks that the fixture key gets a 401. The run state keeps the new password and key.
 Before its first call, `seed` records a random organization name in the run state, so `cleanup` finds and revokes the key of a seed whose answer never arrived.
 `send` posts to `hog_flows/<id>/invocations` with `mock_async_functions: false`, the call behind the editor's Test tab.
 It sends the workflow as the editor's Test tab does, with any staged draft applied and the variable defaults as variables, and changes only the subject, so each send has a unique subject. `send --subject` takes one line of plain text without braces, and refuses a subject this run already used.
@@ -115,7 +114,7 @@ Proof standards:
 .agents/skills/verifying-workflows/scripts/control cleanup
 ```
 
-It archives the run's workflow (a workflow already deleted counts as archived), deletes the seeded user's API keys from the database the stack used, deactivates the user and drops its password, checks that the key now gets a 401, stops phrocs and the run's maildev when it runs this run's config, and lists the evidence it kept.
+It archives the run's workflow (a workflow already deleted counts as archived), deletes the seeded user's API keys from the database the stack used, deactivates the user and drops its password, checks that the key now gets a 401, stops the phrocs process that runs this run's config, never another stack's, and the run's maildev, and lists the evidence it kept.
 It revokes the key even when the archive fails. A later `cleanup` then archives the workflow in the database, since the key no longer works.
 It exits 1 when a step failed, when `docker rm` cannot remove the run's maildev, or when the stack is not this run's, and a second `cleanup` can finish; on success it drops the key from the run state.
 When a step fails it leaves the stack running, since the retry may need Django.

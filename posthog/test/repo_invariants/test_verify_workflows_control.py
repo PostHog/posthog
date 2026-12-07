@@ -45,15 +45,18 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(length).decode() if length else None
         with open(sys.argv[3], "a") as log:
             log.write(json.dumps({"method": self.command, "path": self.path,
-                                  "authorization": self.headers.get("Authorization"), "body": body}) + "\\n")
-        status, payload = routes.get(f"{self.command} {self.path}", [404, {}])
+                                  "authorization": self.headers.get("Authorization"), "body": body,
+                                  "cookie": self.headers.get("Cookie"), "csrf": self.headers.get("X-CSRFToken")}) + "\\n")
+        status, payload, *extra = routes.get(f"{self.command} {self.path}", [404, {}])
         raw = payload.encode() if isinstance(payload, str) else json.dumps(payload).encode()
         self.send_response(status)
+        for name, value in (extra[0] if extra else {}).items():
+            self.send_header(name, value)
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
 
-    do_GET = do_POST = do_PATCH = answer
+    do_GET = do_POST = do_PATCH = do_DELETE = answer
 
     def log_message(self, *args):
         pass
@@ -195,7 +198,7 @@ def test_cleanup_revokes_the_key_and_the_login_when_the_archive_fails(
     assert control.load_state()["api_keys_revoked"] is True
 
 
-def test_seed_keeps_the_fixture_key_and_the_owner_email_out_of_the_run(
+def test_seed_revokes_the_fixture_key_and_keeps_the_owner_email_out_of_the_run(
     control: ModuleType, start_django: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     control.save_state({"run_id": SEEDED["run_id"], "sends": []})
@@ -207,9 +210,14 @@ def test_seed_keeps_the_fixture_key_and_the_owner_email_out_of_the_run(
         "user_email": "test-0123@posthog.com",
         "personal_api_key": fixture_key,
     }
-    start_django(
+    log = start_django(
         {
             "POST /api/setup_test/organization_with_team/": [200, {"result": workspace}],
+            "POST /api/login": [200, {}, {"Set-Cookie": "posthog_csrftoken=csrf-1; Path=/"}],
+            "POST /api/personal_api_keys/": [201, {"id": "run-key", "value": "phx_random_run_key"}],
+            "GET /api/personal_api_keys/": [200, [{"id": "fixture-key"}, {"id": "run-key"}]],
+            "DELETE /api/personal_api_keys/fixture-key/": [204, ""],
+            "GET /api/users/@me/": [401, {}],
             "POST /api/projects/7/workflow_email_sandbox/provision/": [200, {}],
             "POST /api/projects/7/hog_flows/": [
                 201,
@@ -220,14 +228,23 @@ def test_seed_keeps_the_fixture_key_and_the_owner_email_out_of_the_run(
 
     def django_shell(code: str) -> str:
         recipient = re.search(r"verify-recipient-[0-9a-f]+@example\.com", code)
-        return recipient.group() if recipient else "phx_rotated_key random-password"
+        return recipient.group() if recipient else "random-password"
 
     monkeypatch.setattr(control, "django_shell", django_shell)
 
     assert control.cmd_seed(argparse.Namespace()) == 0
 
     state = control.load_state()
-    assert (state["api_key"], state["password"]) == ("phx_rotated_key", "random-password")
+    assert (state["api_key"], state["password"]) == ("phx_random_run_key", "random-password")
+    requests_made = _requests(log)
+    login = next(r for r in requests_made if r["path"] == "/api/login")
+    assert json.loads(login["body"]) == {"email": workspace["user_email"], "password": "random-password"}
+    created = next(r for r in requests_made if r["method"] == "POST" and r["path"] == "/api/personal_api_keys/")
+    assert (created["csrf"], json.loads(created["body"])["expires_at"] is not None) == ("csrf-1", True)
+    deletes = [(r["path"], r["csrf"], r["cookie"]) for r in requests_made if r["method"] == "DELETE"]
+    assert deletes == [("/api/personal_api_keys/fixture-key/", "csrf-1", "posthog_csrftoken=csrf-1")]
+    evidence = "".join(path.read_text() for path in control.evidence_dir().iterdir())
+    assert fixture_key not in evidence
     assert workspace["user_email"] not in (control.evidence_dir() / "seed-workflow.json").read_text()
 
 
@@ -252,39 +269,67 @@ def test_cleanup_reports_a_maildev_container_it_could_not_remove(
     assert control.cmd_cleanup(argparse.Namespace()) == code
 
 
-def test_launch_drops_queue_settings_inherited_from_the_shell() -> None:
-    shared = {
-        "KAFKA_HOSTS": "shared-kafka.example.com:9092",
-        "KAFKA_CONSUMER_SASL_PASSWORD": "shared-secret",
-        "REDIS_URL": "redis://shared-redis.example.com:6379/",
-        "CELERY_BROKER_REDIS_URL": "redis://shared-broker.example.com:6379/",
-        "CELERY_BROKER_READ_REDIS_URL": "redis://shared-broker.example.com:6379/",
-        "CELERY_BROKER_WRITE_REDIS_URL": "redis://shared-broker.example.com:6379/",
-        "CELERY_REDBEAT_REDIS_URL": "redis://shared-broker.example.com:6379/",
-    }
-
-    pinned = _load("control_workflows").pinned_env(shared)
-
-    assert {name: pinned.get(name) for name in shared}.items().isdisjoint(shared.items())
-
-
-@pytest.mark.parametrize(
-    "_name,file_name,contents,refused",
-    [
-        ("a broker in .env.local", ".env.local", "REDIS_URL=redis://shared-redis.example.com/\n", True),
-        ("a broker edited in .env.services", ".env.services", "KAFKA_HOSTS=shared-kafka.example.com:9092\n", True),
-        ("a committed broker", ".env.services", "KAFKA_HOSTS=kafka:9092\n", False),
-        ("an unrelated edit", ".env.development", "DEBUG=1\n", False),
-    ],
-)
-def test_launch_refuses_queue_settings_changed_in_an_env_file(
-    _name: str, file_name: str, contents: str, refused: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_cleanup_stops_only_this_runs_phrocs(
+    control: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    control = _load("control_workflows")
+    control.save_state({"run_id": SEEDED["run_id"], "sends": []})
+    sleeper = [sys.executable, "-c", "import time; time.sleep(60)"]
+    own = subprocess.Popen([*sleeper, str(control.run_dir() / "phrocs.yaml")])
+    replacement = subprocess.Popen([*sleeper, str(tmp_path / "next-run" / "phrocs.yaml")])
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in (("phrocs", f'echo "$@" >> {tmp_path / "phrocs-calls"}'), ("docker", "exit 0")):
+        (bin_dir / name).write_text(f"#!/bin/sh\n{body}\n")
+        (bin_dir / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+
+    try:
+        assert control.cmd_cleanup(argparse.Namespace()) == 0
+        assert own.wait(timeout=5) is not None
+        assert replacement.poll() is None
+        assert not (tmp_path / "phrocs-calls").exists()
+    finally:
+        for process in (own, replacement):
+            process.kill()
+            process.wait()
+
+
+def test_launch_takes_no_infrastructure_setting_from_the_shell() -> None:
+    shell = {
+        "PATH": "/usr/bin",
+        "DATABASE_URL": "postgres://shared-db.example.com/posthog",
+        "KAFKA_HOSTS": "shared-kafka.example.com:9092",
+        "CELERY_BROKER_REDIS_URL": "redis://shared-broker.example.com:6379/",
+        "OBJECT_STORAGE_ENDPOINT": "https://shared-storage.example.com",
+        "SHARED_QUEUE_URL": "https://shared-queue.example.com",
+        "SES_RATE_LIMITER_VALKEY_HOST": "shared-valkey.example.com",
+    }
+    committed = {"DATABASE_URL": "postgres://localhost/posthog", "KAFKA_HOSTS": "localhost:9092"}
+
+    env = _load("control_workflows").launch_env(shell, committed)
+
+    assert {name: env.get(name) for name in shell} == {
+        "PATH": "/usr/bin",
+        "DATABASE_URL": "postgres://localhost/posthog",
+        "KAFKA_HOSTS": "localhost:9092",
+        "CELERY_BROKER_REDIS_URL": None,
+        "OBJECT_STORAGE_ENDPOINT": None,
+        "SHARED_QUEUE_URL": None,
+        "SES_RATE_LIMITER_VALKEY_HOST": None,
+    }
+    assert env["_POSTHOG_OP_RESOLVED"] == "1"
+
+
+@pytest.fixture
+def env_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
-    repo.mkdir()
-    (repo / ".env.services").write_text("KAFKA_HOSTS=kafka:9092\n")
+    (repo / ".flox" / "env").mkdir(parents=True)
+    (repo / ".env.services").write_text("KAFKA_HOSTS=kafka:9092\nOBJECT_STORAGE_ACCESS_KEY_ID=op://vault/key\n")
     (repo / ".env.development").write_text("DEBUG=0\n")
+    (repo / ".env.example").write_text('# local only\nOIDC_RSA_PRIVATE_KEY="-----BEGIN\\nkey"\n')
+    (repo / ".flox" / "env" / "manifest.toml").write_text(
+        '[vars]\nFLAGS_REDIS_URL = "redis://localhost:6379/1"\nOPENSSL_DIR = "$FLOX_ENV"\n'
+    )
     for command in (
         ["init", "-q"],
         ["add", "."],
@@ -293,14 +338,49 @@ def test_launch_refuses_queue_settings_changed_in_an_env_file(
         subprocess.run(
             ["git", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *command], cwd=repo, check=True
         )
-    (repo / file_name).write_text(contents)
-    monkeypatch.setattr(control, "REPO_ROOT", repo)
+    return repo
+
+
+def test_launch_sets_the_committed_values_whatever_the_working_tree_says(
+    env_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    control = _load("control_workflows")
+    (env_repo / ".env.services").write_text("KAFKA_HOSTS=shared-kafka.example.com:9092\n")
+    monkeypatch.setattr(control, "REPO_ROOT", env_repo)
+
+    assert control.committed_env() == {
+        "KAFKA_HOSTS": "kafka:9092",
+        "DEBUG": "0",
+        "OIDC_RSA_PRIVATE_KEY": "-----BEGIN\\nkey",
+        "FLAGS_REDIS_URL": "redis://localhost:6379/1",
+    }
+
+
+@pytest.mark.parametrize(
+    "_name,file_name,contents,refused",
+    [
+        ("a broker in .env.local, which the run skips", ".env.local", "REDIS_URL=redis://shared.example.com/\n", False),
+        ("a broker edited in .env.services", ".env.services", "KAFKA_HOSTS=shared-kafka.example.com:9092\n", True),
+        (
+            "a new name in .env.development",
+            ".env.development",
+            "DEBUG=0\nSHARED_QUEUE_URL=https://q.example.com\n",
+            True,
+        ),
+    ],
+)
+def test_launch_refuses_env_files_changed_from_the_commit(
+    _name: str, file_name: str, contents: str, refused: bool, env_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    control = _load("control_workflows")
+    (env_repo / file_name).write_text(contents)
+    monkeypatch.setattr(control, "REPO_ROOT", env_repo)
 
     if refused:
         with pytest.raises(control.ControlError, match=file_name):
-            control.refuse_changed_pinned_settings()
+            control.refuse_changed_env_files()
     else:
-        control.refuse_changed_pinned_settings()
+        control.refuse_changed_env_files()
 
 
 @pytest.mark.parametrize(

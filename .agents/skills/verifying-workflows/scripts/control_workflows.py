@@ -17,8 +17,10 @@ import uuid
 import fcntl
 import shlex
 import shutil
+import signal
 import hashlib
 import secrets
+import tomllib
 import argparse
 import subprocess
 from collections.abc import Callable, Iterator
@@ -26,6 +28,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import yaml
 import requests
@@ -66,9 +69,59 @@ SANDBOX_ENV = {
     "INTERNAL_API_SECRET": "posthog123",
     "INTERNAL_API_SECRET_FALLBACKS": "",
 }
-DATABASE_WORDS = {"DATABASE", "DB", "POSTGRES", "POSTGRESQL", "CLICKHOUSE", "PG", "RDS"}
+PROCESS_SETTINGS = {
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TERM",
+    "LANG",
+    "LANGUAGE",
+    "TZ",
+    "TMPDIR",
+    "PWD",
+    "HOSTNAME",
+    "SSL_CERT_FILE",
+    "LOCALE_ARCHIVE",
+    "GLIBC_TUNABLES",
+    "CPATH",
+    "CPPFLAGS",
+    "LDFLAGS",
+    "LIBRARY_PATH",
+    "INFOPATH",
+    "MANPATH",
+    "BUILDENV_NIX",
+    "GLOW_BIN",
+    "PROCESS_COMPOSE_BIN",
+    "DIRENV_LOG_FORMAT",
+    "GOCACHE",
+    "GOFLAGS",
+    "GOMODCACHE",
+    "GOPATH",
+    "GOROOT",
+    "GOTOOLCHAIN",
+    "VIRTUAL_ENV",
+    "_activate_d",
+}
+PROCESS_PREFIXES = (
+    "LC_",
+    "XDG_",
+    "FLOX_",
+    "_FLOX",
+    "_flox",
+    "NIX_",
+    "OPENSSL_",
+    "LD_",
+    "PKG_CONFIG",
+    "CMAKE_",
+    "ACLOCAL_",
+    "RUST",
+    "CARGO_",
+    "UV_",
+)
 WILDCARD_HOSTS = {"*", "0.0.0.0", "[::]"}
-LAUNCH_ENV_FILES = (".env.local", ".env.development", ".env.services")
+COMMITTED_ENV_FILES = (".env.services", ".env.development")
 INVOCATION_TIMEOUT_S = 120
 HEALTH = {
     "django": f"{DJANGO}/_health",
@@ -134,14 +187,20 @@ def write_evidence(name: str, payload: Any, directory: Path | None = None) -> Pa
 
 
 def http(
-    method: str, url: str, body: Any = None, token: str | None = None, timeout: float = 30, **headers: str
+    method: str,
+    url: str,
+    body: Any = None,
+    token: str | None = None,
+    timeout: float = 30,
+    client: requests.Session = HTTP,
+    **headers: str,
 ) -> tuple[int, Any]:
     data = json.dumps(body).encode() if body is not None else None
     headers["Content-Type"] = "application/json"
     if token:
         headers["Authorization"] = f"Bearer {token}"
     try:
-        response = HTTP.request(method, url, data=data, headers=headers, timeout=timeout, allow_redirects=False)
+        response = client.request(method, url, data=data, headers=headers, timeout=timeout, allow_redirects=False)
     except requests.RequestException as connection_error:
         return 0, {"error": str(connection_error)}
     raw, status = response.content, response.status_code
@@ -200,6 +259,18 @@ def own_phrocs_pids(directory: Path) -> set[int]:
 
 def own_stack_running(directory: Path) -> bool:
     return bool(own_phrocs_pids(directory))
+
+
+def stop_own_stack(directory: Path, timeout: float = 60) -> bool:
+    for pid in own_phrocs_pids(directory):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    deadline = time.monotonic() + timeout
+    while own_stack_running(directory) and time.monotonic() < deadline:
+        time.sleep(0.5)
+    return not own_stack_running(directory)
 
 
 def parent_pid(pid: int) -> int:
@@ -282,36 +353,38 @@ def env_entries(text: str) -> list[tuple[str, str]]:
     return [(name.strip(), value) for name, equals, value in lines if equals and name.strip() and name[0] != "#"]
 
 
-def env_file_entries(path: Path) -> list[tuple[str, str]]:
-    return env_entries(path.read_text()) if path.exists() else []
+def committed_file(name: str) -> str:
+    shown = subprocess.run(["git", "show", f"HEAD:{name}"], cwd=REPO_ROOT, capture_output=True, text=True)
+    return shown.stdout if shown.returncode == 0 else ""
 
 
-def is_database_setting(name: str) -> bool:
-    return name.startswith("PG") or not DATABASE_WORDS.isdisjoint(name.split("_"))
+def committed_env() -> dict[str, str]:
+    env: dict[str, str] = {}
+    for file_name in COMMITTED_ENV_FILES:
+        env.update((name, value) for name, value in env_entries(committed_file(file_name)) if "op://" not in value)
+    env.update((name, value.strip().strip('"')) for name, value in env_entries(committed_file(".env.example")))
+    manifest = tomllib.loads(committed_file(".flox/env/manifest.toml")).get("vars", {})
+    env.update({name: value for name, value in manifest.items() if "$" not in value})
+    return env
 
 
-def is_pinned_setting(name: str) -> bool:
-    return is_database_setting(name) or name.startswith(("KAFKA_", "CELERY_")) or "REDIS" in name.split("_")
+def launch_env(shell: dict[str, str], committed: dict[str, str]) -> dict[str, str]:
+    process = {
+        name: value for name, value in shell.items() if name in PROCESS_SETTINGS or name.startswith(PROCESS_PREFIXES)
+    }
+    return {**process, **committed, **SANDBOX_ENV, "_POSTHOG_OP_RESOLVED": "1"}
 
 
-def pinned_entries(text: str) -> dict[str, str]:
-    return {name: value for name, value in env_entries(text) if is_pinned_setting(name)}
-
-
-def refuse_changed_pinned_settings() -> None:
-    changed = []
-    for file_name in LAUNCH_ENV_FILES:
-        path = REPO_ROOT / file_name
-        current = pinned_entries(path.read_text()) if path.exists() else {}
-        shown = subprocess.run(["git", "show", f"HEAD:{file_name}"], cwd=REPO_ROOT, capture_output=True, text=True)
-        committed = pinned_entries(shown.stdout) if shown.returncode == 0 else {}
-        names = sorted(name for name in current.keys() | committed.keys() if current.get(name) != committed.get(name))
-        changed += [f"{file_name}: {', '.join(names)}"] if names else []
+def refuse_changed_env_files() -> None:
+    changed = [
+        name
+        for name in COMMITTED_ENV_FILES
+        if subprocess.run(["git", "diff", "--quiet", "HEAD", "--", name], cwd=REPO_ROOT).returncode
+    ]
     if changed:
         raise ControlError(
-            f"These settings differ from the committed env files: {'; '.join(changed)}. The run pins every database, "
-            "Kafka, Redis and Celery setting to the dev stack's committed values, since its workers take every job "
-            "in their queues: undo these changes and run the command again."
+            f"{', '.join(changed)} differ from the commit, and bin/start reads them for every setting the run "
+            "leaves unset: undo the changes and run the command again."
         )
 
 
@@ -319,20 +392,11 @@ def has_unrevoked_key(state: dict[str, Any]) -> bool:
     return bool(state.get("user_id") or state.get("seed_organization")) and not state.get("api_keys_revoked")
 
 
-def pinned_env(base: dict[str, str]) -> dict[str, str]:
-    env = {name: value for name, value in base.items() if not is_pinned_setting(name)}
-    for file_name in LAUNCH_ENV_FILES:
-        for name, value in env_file_entries(REPO_ROOT / file_name):
-            if not env.get(name) and "op://" not in value:
-                env[name] = value
-    return env
-
-
 def cmd_launch(args: argparse.Namespace) -> int:
     previous = load_state() if CURRENT.exists() else {}
     if has_unrevoked_key(previous):
         raise ControlError(f"Run {previous['run_id']} still has an unrevoked API key: run `control cleanup` first.")
-    refuse_changed_pinned_settings()
+    refuse_changed_env_files()
     for port in (8000, 6738, SANDBOX_WORKER_PORT, SES_STANDIN_PORT, *MAILDEV_PORTS):
         if listening(port):
             raise ControlError(
@@ -357,11 +421,11 @@ def cmd_launch(args: argparse.Namespace) -> int:
 
     standin_token = secrets.token_urlsafe(32)
     ses_key_id = f"VERIFYWORKFLOWS{secrets.token_hex(8).upper()}"
-    pinned = pinned_env({**os.environ, **SANDBOX_ENV})
+    committed = committed_env()
     save_state(
         {
             "run_id": run_id,
-            "database_env": {name: value for name, value in pinned.items() if is_database_setting(name)},
+            "committed_env": committed,
             "launched_at": now(),
             "repo_root": str(REPO_ROOT),
             "checkout": checkout_fingerprint(),
@@ -371,7 +435,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
     )
     flags = [flag for flag in os.environ.get("PERSISTED_FEATURE_FLAGS", "").split(",") if flag.strip()]
     stack_env = {
-        **pinned,
+        **launch_env(dict(os.environ), committed),
         "PERSISTED_FEATURE_FLAGS": ",".join(dict.fromkeys([*flags, SANDBOX_SENDER_FLAG])),
         "VERIFY_WORKFLOWS_EVIDENCE": str(directory / "evidence"),
         "VERIFY_WORKFLOWS_STANDIN_TOKEN": standin_token,
@@ -575,12 +639,10 @@ def workflow_body(action_id: str, subject: str) -> dict[str, Any]:
 
 
 def django_shell(code: str) -> str:
-    env = pinned_env({**os.environ, **SANDBOX_ENV})
-    env = {name: value for name, value in env.items() if not is_database_setting(name)}
     result = subprocess.run(
         ["python", "manage.py", "shell", "-c", code],
         cwd=REPO_ROOT,
-        env={**env, **load_state()["database_env"]},
+        env=launch_env(dict(os.environ), load_state().get("committed_env") or committed_env()),
         capture_output=True,
         text=True,
         timeout=300,
@@ -588,6 +650,39 @@ def django_shell(code: str) -> str:
     if result.returncode != 0:
         raise ControlError(f"manage.py shell failed: {result.stderr[-2000:]}")
     return result.stdout.strip()
+
+
+def rotate_fixture_key(state: dict[str, Any], django: str) -> None:
+    fixture_key = state["api_key"]
+    login = requests.Session()
+    login.trust_env = False
+    status, _ = http(
+        "POST", f"{django}/api/login", {"email": state["user_email"], "password": state["password"]}, client=login
+    )
+    if status != 200:
+        raise ControlError(f"logging in as the seeded user failed: HTTP {status}")
+    csrf = {"X-CSRFToken": login.cookies.get("posthog_csrftoken", "")}
+    keys = f"{django}/api/personal_api_keys/"
+    expires_at = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+    request = {"label": "verify-workflows", "scopes": ["*"], "scoped_teams": [], "scoped_organizations": []}
+    status, created = http("POST", keys, {**request, "expires_at": expires_at}, client=login, **csrf)
+    if status != 201 or not isinstance(created, dict) or not created.get("value"):
+        detail = "" if status == 201 else f", {created!r}"
+        raise ControlError(f"creating the run's own API key failed: HTTP {status}{detail}")
+    state["api_key"] = created["value"]
+    save_state(state)
+    status, listed = http("GET", keys, client=login)
+    found = listed.get("results") if isinstance(listed, dict) else listed
+    if status != 200 or not isinstance(found, list):
+        raise ControlError(f"listing the seeded user's API keys failed: HTTP {status}")
+    for key in found:
+        if key.get("id") != created.get("id"):
+            status, _ = http("DELETE", f"{keys}{quote(str(key.get('id')), safe='')}/", client=login, **csrf)
+            if status != 204:
+                raise ControlError(f"revoking the fixture's API key failed: HTTP {status}")
+    status, _ = http("GET", f"{django}/api/users/@me/", token=fixture_key)
+    if status not in (401, 403):
+        raise ControlError(f"the fixture's API key still answers HTTP {status} after its revocation")
 
 
 def cmd_seed(args: argparse.Namespace) -> int:
@@ -624,25 +719,15 @@ def cmd_seed(args: argparse.Namespace) -> int:
     save_state(state)
     print(f"workspace: team {state['team_id']}, user {state['user_id']}")
 
-    rotated = (
-        django_shell(
-            "import secrets; from django.utils import timezone; from posthog.models import PersonalAPIKey, User; "
-            "from posthog.models.utils import generate_random_token_personal, hash_key_value, mask_key_value; "
-            f"user = User.objects.get(id={int(state['user_id'])}, email={state['user_email']!r}, "
-            f"organization_membership__organization_id={state['organization_id']!r}); "
-            "PersonalAPIKey.objects.filter(user=user).delete(); key = generate_random_token_personal(); "
-            "PersonalAPIKey.objects.create(user=user, label='verify-workflows', secure_value=hash_key_value(key), "
-            "mask_value=mask_key_value(key), scopes=['*']); password = secrets.token_urlsafe(18); "
-            "user.set_password(password); user.is_email_verified = True; user.credentials_reviewed_at = timezone.now(); "
-            "user.save(); print(key, password)"
-        )
-        .splitlines()[-1]
-        .split()
-    )
-    if len(rotated) != 2:
-        raise ControlError(f"could not replace the fixture's key and password of user {state['user_id']}")
-    state.update(api_key=rotated[0], password=rotated[1])
+    state["password"] = django_shell(
+        "import secrets; from django.utils import timezone; from posthog.models import User; "
+        f"user = User.objects.get(id={int(state['user_id'])}, email={state['user_email']!r}, "
+        f"organization_membership__organization_id={state['organization_id']!r}); "
+        "password = secrets.token_urlsafe(18); user.set_password(password); user.is_email_verified = True; "
+        "user.credentials_reviewed_at = timezone.now(); user.save(); print(password)"
+    ).splitlines()[-1]
     save_state(state)
+    rotate_fixture_key(state, django)
 
     recipient = f"verify-recipient-{secrets.token_hex(8)}@example.com"
     joined = django_shell(
@@ -1005,11 +1090,10 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
     if keep_running:
         print("stack left running, since the next `control cleanup` may need Django")
     elif own:
-        stopped = subprocess.run(["phrocs", "stop", "--timeout", "60"], cwd=REPO_ROOT, check=False)
-        if stopped.returncode == 0:
+        if stop_own_stack(directory):
             print("stack stopped")
         else:
-            failures.append(f"`phrocs stop` exited {stopped.returncode}")
+            failures.append("this run's phrocs still runs 60 seconds after its stop signal")
     else:
         print("phrocs is not running this run's config: left alone")
     if not keep_running:

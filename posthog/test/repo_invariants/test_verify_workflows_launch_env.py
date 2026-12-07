@@ -11,19 +11,10 @@ ENV_READ = re.compile(
     r"\(?\s*[\"']?([A-Z][A-Z0-9_]+)"
 )
 NODE_CONFIG_KEY = re.compile(r"^\s+([A-Z][A-Z0-9_]+)\s*:", re.MULTILINE)
-DATABASE_LOCATION = re.compile(
-    r"(PG|DB|POSTGRES|CLICKHOUSE|DATABASE|RDS|SQL)\w*_(URL|URI|HOST|HOSTS|ADDR|ADDRESS|ENDPOINT|DSN)$"
+SERVICE_LOCATION = re.compile(
+    r"_(URL|URI|URLS|HOST|HOSTS|ADDR|ADDRESS|ENDPOINT|ENDPOINTS|DSN|SERVERS|BROKER\w*|BOOTSTRAP\w*)$"
     r"|^PG(HOST|HOSTADDR|SERVICE|SERVICEFILE)$"
 )
-NOT_DATABASES = {
-    "AI_RESEARCH_REPLAY_DYNAMODB_ENDPOINT",
-    "AI_RESEARCH_V4_DYNAMODB_ENDPOINT",
-    "SESSION_RECORDING_DYNAMODB_ENDPOINT",
-    "SES_SANDBOX_FROM_ADDRESS",
-    "STREAMLIT_SANDBOX_CALLBACK_URL",
-    "WORKFLOWS_SANDBOX_CAPS_VALKEY_HOST",
-    "WORKFLOWS_SANDBOX_EMAIL_TEST_URL",
-}
 
 
 def _control_workflows():
@@ -34,7 +25,7 @@ def _control_workflows():
     return module
 
 
-def _database_settings_read_by_the_stack() -> set[str]:
+def _service_locations_read_by_the_stack() -> set[str]:
     listed = subprocess.run(
         ["git", "ls-files", "-z", "*.py", "*.ts", "*.rs"], cwd=REPO_ROOT, capture_output=True, check=True
     )
@@ -46,19 +37,18 @@ def _database_settings_read_by_the_stack() -> set[str]:
         names.update(ENV_READ.findall(source))
         if path.startswith("nodejs/src/") and path.endswith("config.ts"):
             names.update(NODE_CONFIG_KEY.findall(source))
-    return {name for name in names if DATABASE_LOCATION.search(name)} - NOT_DATABASES
+    return {name for name in names if SERVICE_LOCATION.search(name)}
 
 
-def test_verify_workflows_launch_pins_every_database_setting() -> None:
-    settings = _database_settings_read_by_the_stack()
-    assert {"DATABASE_URL", "CYCLOTRON_NODE_DATABASE_URL", "CLICKHOUSE_HOST", "PGHOST"} <= settings
+def test_verify_workflows_launch_takes_no_service_location_from_the_shell() -> None:
+    settings = _service_locations_read_by_the_stack()
+    assert {"DATABASE_URL", "CLICKHOUSE_HOST", "KAFKA_HOSTS", "REDIS_URL", "OBJECT_STORAGE_ENDPOINT"} <= settings
 
-    shared = "postgres://shared-db.example.com:5432/posthog"
-    launched_with = _control_workflows().pinned_env(dict.fromkeys(settings, shared))
+    shared = "shared.example.com"
+    launched_with = _control_workflows().launch_env(dict.fromkeys(settings, shared), {})
 
-    unpinned = sorted(name for name in settings if launched_with.get(name) == shared)
-    assert not unpinned, (
-        f"verify-workflows would launch its stack with {unpinned} taken from the shell. Make "
-        "`is_database_setting` in .agents/skills/verifying-workflows/scripts/control_workflows.py cover them, "
-        "or add a setting that names no database to NOT_DATABASES here."
+    passed = sorted(name for name in settings if launched_with.get(name) == shared)
+    assert not passed, (
+        f"verify-workflows would launch its stack with {passed} taken from the shell. Take them off "
+        "PROCESS_SETTINGS and PROCESS_PREFIXES in .agents/skills/verifying-workflows/scripts/control_workflows.py."
     )
