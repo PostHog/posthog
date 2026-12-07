@@ -44,11 +44,34 @@ func readRepoCommit() string {
 }
 
 func readImageCommit() string {
-	out, err := runCmd("docker", "run", "--rm", "--pull", "never", "--entrypoint", "cat", appImage(), "/code/commit.txt")
+	image := webContainerImage()
+	if image == "" {
+		image = appImage()
+	}
+	out, err := runCmd("docker", "run", "--rm", "--pull", "never", "--entrypoint", "cat", image, "/code/commit.txt")
 	if err != nil {
 		return ""
 	}
 	return strings.TrimSpace(out)
+}
+
+// The web container keeps the image it was created from, so it shows the code that runs even when a
+// pull has already moved the tag. A fresh install has no container yet.
+func webContainerImage() string {
+	cmd, args := GetDockerComposeCommand()
+	ids, err := runCmd(cmd, append(args, "-f", "docker-compose.yml", "ps", "-aq", "web")...)
+	if err != nil {
+		return ""
+	}
+	fields := strings.Fields(ids)
+	if len(fields) == 0 {
+		return ""
+	}
+	image, err := runCmd("docker", "inspect", "--format", "{{.Image}}", fields[0])
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(image)
 }
 
 func appImage() string {

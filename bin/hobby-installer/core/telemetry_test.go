@@ -2,6 +2,7 @@ package core
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/posthog/posthog-go/v2"
@@ -75,6 +76,34 @@ func TestBuildEventReportsTheCommitsOfEachMode(t *testing.T) {
 			}
 			if !reflect.DeepEqual(event.Properties, tc.properties) {
 				t.Errorf("properties = %v, want %v", event.Properties, tc.properties)
+			}
+		})
+	}
+}
+
+func TestReadImageCommit(t *testing.T) {
+	compose, composeArgs := GetDockerComposeCommand()
+	psKey := ":" + compose + " " + strings.Join(append(composeArgs, "-f", "docker-compose.yml", "ps", "-aq", "web"), " ")
+
+	for _, tc := range []struct {
+		name      string
+		container string
+		want      string
+	}{
+		{name: "an existing web container reports the image it runs", container: "abc123\n", want: "old"},
+		{name: "a fresh install reads the tagged image", container: "", want: "new"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			m := newMockRunner()
+			defer setupMock(t, m)()
+			m.on(psKey, tc.container, nil)
+			m.on(":docker inspect --format {{.Image}} abc123", "sha256:running\n", nil)
+			m.on(":docker run --rm --pull never --entrypoint cat sha256:running /code/commit.txt", "old\n", nil)
+			m.on(":docker run --rm --pull never --entrypoint cat posthog/posthog:latest /code/commit.txt", "new\n", nil)
+
+			if got := readImageCommit(); got != tc.want {
+				t.Errorf("readImageCommit() = %q, want %q", got, tc.want)
 			}
 		})
 	}

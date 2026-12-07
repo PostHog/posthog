@@ -470,8 +470,16 @@ image_commit() {
     docker run --rm --pull never --entrypoint cat "$REGISTRY_URL:$POSTHOG_APP_TAG" /code/commit.txt 2>/dev/null | hex_only
 }
 
+# The web container keeps the image it was created from, so it shows the code that runs even when
+# an earlier pull has already moved the tag.
+running_commit() {
+    local image
+    image=$(docker inspect --format '{{.Image}}' "$(docker-compose ps -aq web 2>/dev/null | head -n 1)" 2>/dev/null) || true
+    docker run --rm --pull never --entrypoint cat "${image:-$REGISTRY_URL:$POSTHOG_APP_TAG}" /code/commit.txt 2>/dev/null | hex_only
+}
+
 # Read before git pull and docker-compose pull replace the checkout and the image.
-PREVIOUS_COMMITS=", \"previous_commit\": \"$(image_commit)\", \"previous_repo_commit\": \"$(git -C posthog rev-parse HEAD 2>/dev/null | hex_only)\""
+PREVIOUS_COMMITS=", \"previous_commit\": \"$(running_commit)\", \"previous_repo_commit\": \"$(git -C posthog rev-parse HEAD 2>/dev/null | hex_only)\""
 send_event magic_curl_upgrade_start "$PREVIOUS_COMMITS"
 
 cd posthog
