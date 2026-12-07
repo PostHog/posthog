@@ -37,6 +37,9 @@ from posthog.models import Team, User
 from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.ph_client import ph_scoped_capture
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.warehouse_sources.backend.facade.api import all_queryable_table_keys
 from products.warehouse_sources.backend.facade.catalog_hints import SyncedSourceTable, synced_source_tables
 
@@ -51,7 +54,7 @@ from ..metrics import DatabaseBuildTrigger
 from ..models import JoinCandidate, RelationshipProposal
 from .analytics import RELATIONSHIP_PROPOSED_EVENT, relationship_event_properties
 from .exceptions import CatalogConflict
-from .relationships import create_proposal, relationship_fingerprint
+from .relationships import PERSONS_TABLE, create_proposal, relationship_fingerprint
 
 logger = structlog.get_logger(__name__)
 
@@ -78,7 +81,6 @@ QUERY_SETTINGS = HogQLGlobalSettings(
 )
 MAX_SECONDS_PER_RUN = 600
 
-PERSONS_TABLE = "persons"
 PERSONS_KEY = "pdi.distinct_id"
 
 # The order in which candidates are checked, the most useful first. An origin that is not listed goes last.
@@ -232,16 +234,27 @@ def probe_candidates(team_id: int, source_id: UUID, candidate_ids: Collection[UU
         return ProbeSummary()
     stored = JoinCandidate.objects.for_team(team_id).filter(source_id=source_id)
     candidates = list(stored.filter(id__in=candidate_ids, status=JoinCandidateStatus.PENDING))
+    # The sender can lose query access in the minutes before the check, so each run checks it again.
+    if not authorization.check(
+        resource=Resource(type=ResourceType.QUERY, project_id=team.id),
+        action=Action.VIEW,
+        subject=Subject(user_id=user.id),
+    ):
+        return ProbeSummary(waiting=len(candidates))
     tables = synced_source_tables(team_id, _table_names(candidates))
     resolved = [
         (candidate, _resolve(candidate, tables)) for candidate in candidates if _tables_synced(candidate, tables)
     ]
+    # A column that the synced table does not have is a mistake in the send, so its place in the limit is freed.
+    unknown_columns = [candidate.id for candidate, join in resolved if join is None]
+    if unknown_columns:
+        stored.filter(id__in=unknown_columns, status=JoinCandidateStatus.PENDING).delete()
     ready = sorted(
         ((candidate, join) for candidate, join in resolved if join is not None),
         key=lambda pair: (_ORIGIN_RANK.get(pair[1].origin, len(_ORIGIN_RANK)), pair[0].created_at),
     )
     if not ready:
-        return ProbeSummary(waiting=len(candidates))
+        return ProbeSummary(waiting=len(candidates) - len(unknown_columns), dropped=len(unknown_columns))
 
     prober = _SourceProber(team, user, source_id)
     outcomes: Counter[str] = Counter()
@@ -262,11 +275,13 @@ def probe_candidates(team_id: int, source_id: UUID, candidate_ids: Collection[UU
     finally:
         prober.report_proposals()
     if temporary_error is not None:
-        raise ProbeIncomplete(f"{len(candidates) - outcomes.total()} join candidates left") from temporary_error
+        raise ProbeIncomplete(
+            f"{len(candidates) - len(unknown_columns) - outcomes.total()} join candidates left"
+        ) from temporary_error
     return ProbeSummary(
         proposed=outcomes[JoinCandidateStatus.PROPOSED],
-        waiting=len(candidates) - outcomes.total(),
-        dropped=outcomes[JoinCandidateStatus.DROPPED],
+        waiting=len(candidates) - len(unknown_columns) - outcomes.total(),
+        dropped=outcomes[JoinCandidateStatus.DROPPED] + len(unknown_columns),
     )
 
 

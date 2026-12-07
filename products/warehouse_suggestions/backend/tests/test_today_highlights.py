@@ -125,6 +125,16 @@ class TestCatalogApprovalsHighlight(SimpleTestCase):
         assert [item.title for item in found.items] == titles
         assert found.items[0].importance > today_highlights.IMPORTANCE
 
+    def test_proposals_hidden_from_the_viewer_are_not_counted(self) -> None:
+        review = TeamPendingReview(team_id=1, team_name="Team", groups=[ONE_CERTIFICATION], total=1)
+        with (
+            self._catalog(review=review, suggested=0, can_approve=True),
+            patch.object(today_highlights, "groups_visible_to", return_value=[]),
+        ):
+            found = today_highlights.find_catalog_approvals(self._context())
+
+        assert found.items == ()
+
     def _catalog(
         self, *, review: TeamPendingReview | None, suggested: int, can_approve: bool, assigned: int = 0
     ) -> AbstractContextManager[object]:
@@ -135,6 +145,7 @@ class TestCatalogApprovalsHighlight(SimpleTestCase):
         return patch.multiple(
             today_highlights,
             build_team_pending_review=MagicMock(return_value=review),
+            groups_visible_to=MagicMock(side_effect=lambda review, *_args: list(review.groups)),
             actionable_open_counts=MagicMock(
                 return_value=OpenCounts(assigned_to_viewer=assigned, unassigned=suggested)
             ),

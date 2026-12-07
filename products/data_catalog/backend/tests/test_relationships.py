@@ -366,6 +366,9 @@ class TestRelationshipAPI(APIBaseTest):
             fingerprint="users.id",
             proposal=proposal,
         )
+        # The fixture joins two built-in tables, so the warehouse names leave them out. The test names them here.
+        known = patch.object(relationships, "_known_table_names", return_value={"events"})
+        self.enterContext(known)
         assert len(self.client.get(self.url).json()["results"]) == 1
 
         # The list still has the old answer in its cache. A review decision checks the access again.

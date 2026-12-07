@@ -65,6 +65,7 @@ from ..logic.pending_review import (
     PendingReviewCounts,
     TeamPendingReview,
     build_team_pending_review,
+    groups_visible_to,
     pending_review_counts,
 )
 from ..logic.relationships import accept_proposal, propose_relationship, reject_proposal, relationships_visible_to_user
@@ -130,6 +131,7 @@ __all__ = [
     "PendingReviewCounts",
     "TeamPendingReview",
     "build_team_pending_review",
+    "groups_visible_to",
     "pending_review_counts",
     "RelationshipProposal",
     "TableCertification",

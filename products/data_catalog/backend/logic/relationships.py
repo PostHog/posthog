@@ -41,6 +41,7 @@ from posthog.models import Team, User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.data_tools.backend.facade.models import DataWarehouseJoin
+from products.warehouse_sources.backend.facade.api import all_queryable_table_keys
 
 from ..facade.enums import RelationshipStatus
 from ..metrics import DatabaseBuildTrigger, record_relationship_probe, relationship_probe_outcome_for
@@ -56,6 +57,9 @@ from .metrics import cached_denied_tables, denied_tables_for_user
 
 if TYPE_CHECKING:
     from rest_framework.request import Request
+
+# A join from code to people targets the HogQL persons table, which is not a warehouse table.
+PERSONS_TABLE = "persons"
 
 
 def relationship_fingerprint(source_name: str, source_key: str, joining_name: str, joining_key: str) -> str:
@@ -354,11 +358,23 @@ def relationships_visible_to_user(
         )
     elif tables_by_id:
         denied = denied_tables_for_user(team, user, user_access_control)
+    # A deleted table leaves the names that the access rules know, so a measured proposal on it stays hidden.
+    known = _known_table_names(team) if tables_by_id else set()
     readable = [
-        proposal_id for proposal_id, tables in tables_by_id.items() if not references_denied_table(tables, denied)
+        proposal_id
+        for proposal_id, (table, target) in tables_by_id.items()
+        if table in known
+        and (target in known or target == PERSONS_TABLE)
+        and not references_denied_table([table, target], denied)
     ]
     # The returned query runs later. A proposal that the check stores until then has no access decision, so it stays out.
     return relationships_for_team(team).filter(~Q(id__in=measured.values("id")) | Q(id__in=readable))
+
+
+def _known_table_names(team: Team) -> set[str]:
+    return {
+        name for table in all_queryable_table_keys(team.id).values() for name in (table.row_name, table.queryable_key)
+    }
 
 
 def relationships_for_team(team: Team) -> QuerySet[RelationshipProposal]:

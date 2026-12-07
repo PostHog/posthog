@@ -393,12 +393,12 @@ class TestJoinProbe(ClickhouseTestMixin, BaseTest):
         broken.refresh_from_db()
         assert broken.drop_reason == JoinCandidateDropReason.PROBE_FAILED
 
-    @parameterized.expand(["first table", "target table", "target source deleted", "column"])
+    @parameterized.expand(["first table", "target table", "target source deleted"])
     def test_a_candidate_without_synced_data_stays_pending(self, missing: str) -> None:
-        candidate = self._send(column_name="not_synced" if missing == "column" else "stripe_customer_id")
+        candidate = self._send()
         if missing == "target source deleted":
             ExternalDataSource.objects.filter(id=self.customers.source_id).update(deleted=True)
-        elif missing != "column":
+        else:
             schema = self.users if missing == "first table" else self.customers
             schema.initial_sync_complete = False
             schema.save()
@@ -569,6 +569,39 @@ class TestJoinProbe(ClickhouseTestMixin, BaseTest):
 
         candidate.refresh_from_db()
         assert (candidate.status, candidate.drop_reason) == (status, drop_reason)
+
+    def test_a_column_that_did_not_sync_frees_its_place(self) -> None:
+        candidate = self._send(column_name="invented_id")
+
+        assert self._probe() == ProbeSummary(dropped=1)
+
+        assert not JoinCandidate.objects.for_team(self.team.id).filter(id=candidate.id).exists()
+
+    def test_a_sender_who_lost_query_access_gets_no_check(self) -> None:
+        candidate = self._send()
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        AccessControl.objects.create(team=self.team, resource="query", access_level="none")
+
+        assert self._probe() == ProbeSummary(waiting=1)
+
+        candidate.refresh_from_db()
+        assert candidate.status == JoinCandidateStatus.PENDING
+
+    def test_match_counts_of_a_deleted_table_stay_hidden(self) -> None:
+        self._send()
+        self._probe()
+        access = UserAccessControl(user=self.user, team=self.team)
+        assert len(relationships_visible_to_user(self.team, self.user, access)) == 1
+
+        DataWarehouseTable.objects.filter(external_data_source_id=self.customers.source_id).update(deleted=True)
+        cache.clear()
+
+        assert list(relationships_visible_to_user(self.team, self.user, access)) == []
 
     def test_a_source_of_a_child_environment_is_checked_in_that_environment(self) -> None:
         project_team = self.team

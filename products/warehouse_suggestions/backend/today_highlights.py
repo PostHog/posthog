@@ -1,7 +1,12 @@
 from posthog.dataclasses import frozen
 
 from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
-from products.data_catalog.backend.facade.api import PendingGroup, PendingKind, build_team_pending_review
+from products.data_catalog.backend.facade.api import (
+    PendingGroup,
+    PendingKind,
+    build_team_pending_review,
+    groups_visible_to,
+)
 from products.highlights.backend.facade.contracts import HighlightCandidate, HighlightContext, HighlightFindings
 from products.highlights.backend.facade.enums import HighlightLabel
 
@@ -139,7 +144,9 @@ def _row(
 
 def _pending_groups(context: HighlightContext, counts: OpenCounts) -> list[PendingGroup]:
     review = build_team_pending_review(context.team, sample_size=0)
-    groups = list(review.groups) if review else []
+    # The viewer's own lists leave out the proposals that read a table the viewer cannot, so the count does too.
+    access = UserAccessControl(user=context.user, team=context.team)
+    groups = groups_visible_to(review, context.team, context.user, access) if review else []
     if counts.unassigned:
         groups.append(
             PendingGroup(
