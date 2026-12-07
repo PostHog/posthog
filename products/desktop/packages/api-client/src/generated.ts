@@ -12902,9 +12902,9 @@ export namespace Schemas {
          */
         project_id: number;
         /**
-         * Name of that project.
+         * Name of that project. Null when you can't access it.
          */
-        project_name: string;
+        project_name: string | null;
         /**
          * pending until the first sync, synced, or failed (last_error says why). An edit to the replica in that project doesn't detach it: the next sync overwrites what replicates, and keeps that project's on/off and rollout.
          *
@@ -12915,7 +12915,7 @@ export namespace Schemas {
          */
         status: FeatureFlagReplicaStatusEnum;
         /**
-         * ID of the replica in that project, once the sync created it.
+         * ID of the replica in that project, once the sync created it. Null when you can't access it.
          */
         replica_flag_id: number | null;
         /**
@@ -12923,7 +12923,7 @@ export namespace Schemas {
          */
         last_synced_at: string | null;
         /**
-         * Why the last sync to that project failed.
+         * Why the last sync to that project failed. Null when you can't access it.
          */
         last_error: string | null;
         /**
@@ -12933,21 +12933,21 @@ export namespace Schemas {
     };
     export type FeatureFlagReplicaSource = {
         /**
-         * ID of the flag this replica replicates.
+         * ID of the flag this replica replicates. Null when you can't access its project.
          */
-        flag_id: number;
+        flag_id: number | null;
         /**
-         * Key of that flag.
+         * Key of that flag. Null when you can't access its project.
          */
-        flag_key: string;
+        flag_key: string | null;
         /**
          * ID of the project that flag is in.
          */
         project_id: number;
         /**
-         * Name of that project.
+         * Name of that project. Null when you can't access it.
          */
-        project_name: string;
+        project_name: string | null;
     };
     /**
      * Serializer mixin that handles tags for objects.

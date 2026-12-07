@@ -762,7 +762,7 @@ tools:
             - feature_flag:write
         annotations:
             readOnly: false
-            destructive: false
+            destructive: true
             idempotent: true
         title: Set the projects a feature flag replicates to
         description: >

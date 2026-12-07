@@ -6,10 +6,11 @@
             "type": "number"
         },
         "replicate_to": {
-            "description": "IDs of the projects this flag replicates to. Each one must receive flags from this project. The name, the key, the variants and the parts in replicated_parts replicate. On/off and rollout percentages stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. Send the full list: a project left out stops receiving changes, and its replica becomes a normal flag.",
+            "description": "IDs of the projects this flag replicates to, at most 50. Each one must receive flags from this project. The name, the key, the variants and the parts in replicated_parts replicate. On/off and rollout percentages stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. Send the full list: a project left out stops receiving changes, and its replica becomes a normal flag.",
             "items": {
                 "type": "number"
             },
+            "maxItems": 50,
             "type": "array"
         },
         "replicated_parts": {

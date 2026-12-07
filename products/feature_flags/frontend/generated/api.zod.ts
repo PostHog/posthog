@@ -265,14 +265,17 @@ export const FeatureFlagReplicationLinksCreateBody = /* @__PURE__ */ zod.object(
  *
  * If you're looking to use feature flags on your application, you can either use our JavaScript Library or our dedicated endpoint to check if feature flags are enabled for a given user.
  */
+export const featureFlagsCreateBodyReplicateToMax = 50
+
 export const featureFlagsCreateBodyFiltersOneEarlyExitDefault = false
 
 export const FeatureFlagsCreateBody = /* @__PURE__ */ zod.object({
     replicate_to: zod
         .array(zod.number())
+        .max(featureFlagsCreateBodyReplicateToMax)
         .optional()
         .describe(
-            'IDs of the projects this flag replicates to. Each one must receive flags from this project. The name, the key, the variants and the parts in replicated_parts replicate. On\/off and rollout percentages stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. Send the full list: a project left out stops receiving changes, and its replica becomes a normal flag.'
+            'IDs of the projects this flag replicates to, at most 50. Each one must receive flags from this project. The name, the key, the variants and the parts in replicated_parts replicate. On\/off and rollout percentages stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. Send the full list: a project left out stops receiving changes, and its replica becomes a normal flag.'
         ),
     replicated_parts: zod
         .array(
@@ -673,6 +676,7 @@ export const FeatureFlagsCreateBody = /* @__PURE__ */ zod.object({
 export const featureFlagsUpdateBodyKeyMax = 400
 
 export const featureFlagsUpdateBodyVersionDefault = 0
+export const featureFlagsUpdateBodyReplicateToMax = 50
 
 export const FeatureFlagsUpdateBody = /* @__PURE__ */ zod
     .object({
@@ -741,9 +745,10 @@ export const FeatureFlagsUpdateBody = /* @__PURE__ */ zod
         _create_in_folder: zod.string().optional(),
         replicate_to: zod
             .array(zod.number())
+            .max(featureFlagsUpdateBodyReplicateToMax)
             .optional()
             .describe(
-                'IDs of the projects this flag replicates to. Each one must receive flags from this project. The name, the key, the variants and the parts in replicated_parts replicate. On\/off and rollout percentages stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. Send the full list: a project left out stops receiving changes, and its replica becomes a normal flag.'
+                'IDs of the projects this flag replicates to, at most 50. Each one must receive flags from this project. The name, the key, the variants and the parts in replicated_parts replicate. On\/off and rollout percentages stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. Send the full list: a project left out stops receiving changes, and its replica becomes a normal flag.'
             ),
         replicated_parts: zod
             .array(
@@ -778,6 +783,8 @@ export const FeatureFlagsUpdateBody = /* @__PURE__ */ zod
 export const featureFlagsPartialUpdateBodyAskRollbackReasonDefault = false
 export const featureFlagsPartialUpdateBodyRollbackReasonNoteMax = 1000
 
+export const featureFlagsPartialUpdateBodyReplicateToMax = 50
+
 export const featureFlagsPartialUpdateBodyFiltersOneEarlyExitDefault = false
 export const featureFlagsPartialUpdateBodyVersionMin = 0
 
@@ -808,9 +815,10 @@ export const FeatureFlagsPartialUpdateBody = /* @__PURE__ */ zod.object({
         .describe('A free-text note for `rollback_reason`. Requires `rollback_reason`.'),
     replicate_to: zod
         .array(zod.number())
+        .max(featureFlagsPartialUpdateBodyReplicateToMax)
         .optional()
         .describe(
-            'IDs of the projects this flag replicates to. Each one must receive flags from this project. The name, the key, the variants and the parts in replicated_parts replicate. On\/off and rollout percentages stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. Send the full list: a project left out stops receiving changes, and its replica becomes a normal flag.'
+            'IDs of the projects this flag replicates to, at most 50. Each one must receive flags from this project. The name, the key, the variants and the parts in replicated_parts replicate. On\/off and rollout percentages stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. Send the full list: a project left out stops receiving changes, and its replica becomes a normal flag.'
         ),
     replicated_parts: zod
         .array(

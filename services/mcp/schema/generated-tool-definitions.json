@@ -8838,7 +8838,7 @@
         "required_scopes": ["feature_flag:write"],
         "api_operations": ["PATCH /api/projects/{project_id}/feature_flags/{id}/"],
         "annotations": {
-            "destructiveHint": false,
+            "destructiveHint": true,
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": false

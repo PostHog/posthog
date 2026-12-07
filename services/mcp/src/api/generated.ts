@@ -59145,8 +59145,11 @@ export namespace Schemas {
     export interface FeatureFlagReplicationTarget {
       /** ID of the project the flag replicates to. */
       project_id: number;
-      /** Name of that project. */
-      project_name: string;
+      /**
+         * Name of that project. Null when you can't access it.
+         * @nullable
+         */
+      project_name: string | null;
       /** pending until the first sync, synced, or failed (last_error says why). An edit to the replica in that project doesn't detach it: the next sync overwrites what replicates, and keeps that project's on/off and rollout.
        *
        * * `pending` - Pending
@@ -59155,7 +59158,7 @@ export namespace Schemas {
        * * `detached` - Detached */
       status: FeatureFlagReplicaStatusEnum;
       /**
-         * ID of the replica in that project, once the sync created it.
+         * ID of the replica in that project, once the sync created it. Null when you can't access it.
          * @nullable
          */
       replica_flag_id: number | null;
@@ -59165,7 +59168,7 @@ export namespace Schemas {
          */
       last_synced_at: string | null;
       /**
-         * Why the last sync to that project failed.
+         * Why the last sync to that project failed. Null when you can't access it.
          * @nullable
          */
       last_error: string | null;
@@ -59174,14 +59177,23 @@ export namespace Schemas {
     }
 
     export interface FeatureFlagReplicaSource {
-      /** ID of the flag this replica replicates. */
-      flag_id: number;
-      /** Key of that flag. */
-      flag_key: string;
+      /**
+         * ID of the flag this replica replicates. Null when you can't access its project.
+         * @nullable
+         */
+      flag_id: number | null;
+      /**
+         * Key of that flag. Null when you can't access its project.
+         * @nullable
+         */
+      flag_key: string | null;
       /** ID of the project that flag is in. */
       project_id: number;
-      /** Name of that project. */
-      project_name: string;
+      /**
+         * Name of that project. Null when you can't access it.
+         * @nullable
+         */
+      project_name: string | null;
     }
 
     /**
@@ -59262,7 +59274,10 @@ export namespace Schemas {
       readonly is_used_in_replay_settings: boolean;
       /** Whether this flag can back an experiment: multivariate with 2 to 20 variants, or, for a flag with rules, an experiment rule with 2 to 20 variants. */
       readonly is_eligible_for_experiment: boolean;
-      /** IDs of the projects this flag replicates to. Each one must receive flags from this project. The name, the key, the variants and the parts in replicated_parts replicate. On/off and rollout percentages stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. Send the full list: a project left out stops receiving changes, and its replica becomes a normal flag. */
+      /**
+         * IDs of the projects this flag replicates to, at most 50. Each one must receive flags from this project. The name, the key, the variants and the parts in replicated_parts replicate. On/off and rollout percentages stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. Send the full list: a project left out stops receiving changes, and its replica becomes a normal flag.
+         * @maxItems 50
+         */
       replicate_to?: number[];
       /** The parts of this flag that its replicas keep in sync: conditions (the release conditions) and payloads. A part left out arrives only when the sync creates a replica, and after that each project keeps its own. A variant that is new to a replica still brings its payload. Defaults to every part when the flag starts replicating, and to the parts it keeps in sync after that. */
       replicated_parts?: FeatureFlagReplicatedPartEnum[];
@@ -59614,7 +59629,10 @@ export namespace Schemas {
     }
 
     export interface FeatureFlagCreateRequestSchema {
-      /** IDs of the projects this flag replicates to. Each one must receive flags from this project. The name, the key, the variants and the parts in replicated_parts replicate. On/off and rollout percentages stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. Send the full list: a project left out stops receiving changes, and its replica becomes a normal flag. */
+      /**
+         * IDs of the projects this flag replicates to, at most 50. Each one must receive flags from this project. The name, the key, the variants and the parts in replicated_parts replicate. On/off and rollout percentages stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. Send the full list: a project left out stops receiving changes, and its replica becomes a normal flag.
+         * @maxItems 50
+         */
       replicate_to?: number[];
       /** The parts of this flag that its replicas keep in sync: conditions (the release conditions) and payloads. A part left out arrives only when the sync creates a replica, and after that each project keeps its own. A variant that is new to a replica still brings its payload. Defaults to every part when the flag starts replicating, and to the parts it keeps in sync after that. */
       replicated_parts?: FeatureFlagReplicatedPartEnum[];
@@ -99510,7 +99528,10 @@ export namespace Schemas {
          * @nullable
          */
       rollback_reason_note?: string | null;
-      /** IDs of the projects this flag replicates to. Each one must receive flags from this project. The name, the key, the variants and the parts in replicated_parts replicate. On/off and rollout percentages stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. Send the full list: a project left out stops receiving changes, and its replica becomes a normal flag. */
+      /**
+         * IDs of the projects this flag replicates to, at most 50. Each one must receive flags from this project. The name, the key, the variants and the parts in replicated_parts replicate. On/off and rollout percentages stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. Send the full list: a project left out stops receiving changes, and its replica becomes a normal flag.
+         * @maxItems 50
+         */
       replicate_to?: number[];
       /** The parts of this flag that its replicas keep in sync: conditions (the release conditions) and payloads. A part left out arrives only when the sync creates a replica, and after that each project keeps its own. A variant that is new to a replica still brings its payload. Defaults to every part when the flag starts replicating, and to the parts it keeps in sync after that. */
       replicated_parts?: FeatureFlagReplicatedPartEnum[];
