@@ -49,6 +49,19 @@ FILES_KEY = "_files"
 # every part before this code runs, and DATA_UPLOAD_MAX_NUMBER_FILES is what bounds that.
 MAX_FILES = 20
 
+# Mailgun refuses a message over 25 MB, and a route posts the text parts a second time beside the
+# attachments (body-plain, body-html, stripped-text), so twice that limit holds any real delivery.
+# A body over it is refused before the form parser reads and spools it to disk.
+MAX_DELIVERY_BYTES = 50 * 1024 * 1024
+
+
+def _declared_length_is_accepted(request: HttpRequest) -> bool:
+    try:
+        length = int(request.META.get("CONTENT_LENGTH") or "")
+    except ValueError:
+        return False
+    return 0 < length <= MAX_DELIVERY_BYTES
+
 
 def _files_in_request(request: HttpRequest) -> dict[str, UploadedFile]:
     return {name: cast(UploadedFile, request.FILES[name]) for name in list(request.FILES)[:MAX_FILES]}
@@ -94,6 +107,9 @@ class MailgunProvider(WebhookProvider):
         return self._scheme
 
     def verify(self, request: HttpRequest) -> Verification:
+        # The signature sits inside the form, so the size is checked before the form is parsed.
+        if not _declared_length_is_accepted(request):
+            return Verification(outcome=VerificationOutcome.INVALID)
         form = self._form(request)
         if form is None:
             return Verification(outcome=VerificationOutcome.INVALID)

@@ -17,6 +17,7 @@ A captured pair therefore authenticates any body until the replay window closes,
 `verify` reads `request.POST`, never `request.body`.
 A multipart body is consumed by the form parser, which leaves no raw bytes for a later read.
 `parse` then reads the same cached form again, so the second read costs nothing.
+Before it reads the form, `verify` refuses a request whose `Content-Length` is missing or above `MAX_DELIVERY_BYTES`, because the form parser reads and spools the whole body before the signature fields are available.
 
 ## Delivery id and event type
 

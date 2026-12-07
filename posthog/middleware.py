@@ -756,9 +756,14 @@ class CHQueries:
         if request.resolver_match is not None:
             tag_queries(route_id=request.resolver_match.route)
 
-    def _get_param(self, request: HttpRequest, name: str):
+    def _get_param(self, request: HttpRequest, name: str) -> str | None:
         if name in request.GET:
             return request.GET[name]
+        # This runs on every request before URL resolution, so it reads only the urlencoded form, which
+        # DATA_UPLOAD_MAX_MEMORY_SIZE bounds. Reading a multipart form would parse every part and spool its
+        # files to disk for any URL, and no client sends these tags in a multipart body.
+        if request.content_type != "application/x-www-form-urlencoded":
+            return None
         try:
             if name in request.POST:
                 return request.POST[name]

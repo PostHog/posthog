@@ -5,7 +5,13 @@ from django.test import RequestFactory, SimpleTestCase
 
 from parameterized import parameterized
 
-from posthog.ingress.mailgun.provider import FILES_KEY, MAX_FILES, MailgunProvider, build_mailgun_provider
+from posthog.ingress.mailgun.provider import (
+    FILES_KEY,
+    MAX_DELIVERY_BYTES,
+    MAX_FILES,
+    MailgunProvider,
+    build_mailgun_provider,
+)
 from posthog.ingress.mailgun.testing import signed_mailgun_fields
 from posthog.ingress.providers import InvalidPayload
 from posthog.ingress.verify.schemes import VerificationOutcome
@@ -66,6 +72,15 @@ class TestMailgunProvider(SimpleTestCase):
 
         (delivery,) = provider.deliveries(request, payload, {})
         self.assertEqual(delivery.delivery_id, fields["token"])
+
+    def test_a_signed_form_declaring_a_body_over_the_size_limit_is_refused(self) -> None:
+        request = RequestFactory().post(
+            URL,
+            data={**signed_mailgun_fields(SIGNING_KEY), "body-plain": "hello"},
+            CONTENT_LENGTH=str(MAX_DELIVERY_BYTES + 1),
+        )
+
+        self.assertEqual(_provider().verify(request).outcome, VerificationOutcome.INVALID)
 
     @parameterized.expand(
         [("inbound", "message_received"), ("outbound", "message_sent"), ("capture", "message_received")]
