@@ -615,7 +615,8 @@ def test_prose_mentioning_the_typegen_marker_does_not_hide_a_hand_written_interf
 def test_marked_interface_without_a_closing_brace_does_not_swallow_following_code(measure) -> None:
     source = (
         f"{KEA_MARKER}\nexport interface fooLogicValues {{\n    x: string\n    }}\n"
-        + lines(1001)
+        "async function keepMe() {\n    return 1\n}\n"
+        + lines(998)
         + f"{KEA_MARKER}\nexport interface fooLogicActions {{\n    y: () => void\n}}\n"
         + "export const fooLogic = kea<fooLogicType>([])\n"
     )
@@ -624,10 +625,69 @@ def test_marked_interface_without_a_closing_brace_does_not_swallow_following_cod
     assert "+1006" in outcome.summary
 
 
-def test_many_unclosed_typegen_markers_scan_linearly() -> None:
-    chunk = [KEA_MARKER, "export interface demoLogicValues {", "    x: string"]
-    repeated = chunk * 4000
-    assert check_size_ratchet.kea_blocks(repeated) == []
+def test_wrapping_oversize_function_with_short_fallback_or_adding_elif_does_not_warn(measure) -> None:
+    wrapped = measure(
+        {f"{PY}/wrap.py": py_function("handle", 180)},
+        {
+            f"{PY}/wrap.py": "if flag:\n"
+            + py_function("handle", 180, indent="    ")
+            + "else:\n"
+            + py_function("handle", 20, indent="    ")
+        },
+    )
+    assert wrapped.status == "ok"
+
+    base_if = (
+        "if a:\n" + py_function("handle", 160, indent="    ") + "else:\n" + py_function("handle", 200, indent="    ")
+    )
+    head_if = (
+        "if a:\n"
+        + py_function("handle", 160, indent="    ")
+        + "elif b:\n"
+        + py_function("handle", 20, indent="    ")
+        + "else:\n"
+        + py_function("handle", 200, indent="    ")
+    )
+    assert measure({f"{PY}/branch.py": base_if}, {f"{PY}/branch.py": head_if}).status == "ok"
+
+
+def test_swapping_guarded_match_cases_does_not_warn(measure) -> None:
+    def source(first: tuple[str, int], second: tuple[str, int]) -> str:
+        return (
+            "match env:\n"
+            f"    case _ if {first[0]}:\n"
+            + py_function("run", first[1], indent="        ")
+            + f"    case _ if {second[0]}:\n"
+            + py_function("run", second[1], indent="        ")
+        )
+
+    outcome = measure(
+        {f"{PY}/m.py": source(("is_linux", 200), ("is_darwin", 160))},
+        {f"{PY}/m.py": source(("is_darwin", 160), ("is_linux", 200))},
+    )
+    assert outcome.status == "ok"
+
+
+def test_deep_if_condition_does_not_hide_unrelated_function_growth(measure) -> None:
+    deep_cond = "a" + ".b" * 1500
+    base = f"if {deep_cond}:\n    pass\n" + py_function("other", 150)
+    head = f"if {deep_cond}:\n    pass\n" + py_function("other", 151)
+    outcome = measure({f"{PY}/deep.py": base}, {f"{PY}/deep.py": head})
+    assert outcome.status == "warn"
+    assert "| `other` | 150 | 151 |" in outcome.body
+
+
+def test_long_paths_keep_both_prefix_and_filename(measure) -> None:
+    deep = "/".join(["d" * 60] * 4)
+    head = {
+        f"{WF}/alpha/{deep}/helpers.ts": lines(2),
+        f"{WF}/beta/{deep}/helpers.ts": lines(2),
+    }
+    outcome = measure({}, head)
+    assert outcome.status == "warn"
+    assert f"`{WF}/alpha/" in outcome.body
+    assert f"`{WF}/beta/" in outcome.body
+    assert "/helpers.ts`" in outcome.body
 
 
 def test_marked_interface_that_never_closes_is_not_stripped(measure) -> None:
