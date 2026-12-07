@@ -656,7 +656,13 @@ describe('HogFunctionHandler', () => {
             const [handlerResult] = await runStep()
             expect(handlerResult?.nextAction?.id).toBe('exit')
             expect(mockFetch).toHaveBeenCalledTimes(1)
-            expect(invocation.state.currentAction?.optOutLookupAttempts).toBeUndefined()
+            ;(mockRecipientPreferencesService.shouldSkipAction as jest.Mock).mockRejectedValue(
+                new OptOutLookupError(new Error('connection terminated'))
+            )
+            const before = DateTime.now()
+            const [retriedAgain] = await runStep()
+            const waitedSeconds = retriedAgain!.scheduledAt!.diff(before, 'seconds').seconds
+            expect(waitedSeconds).toBeLessThanOrEqual(OPT_OUT_LOOKUP_RETRY_DELAYS_SECONDS[0] * 1.25 + 1)
         })
 
         it('fails a test send right away, because it cannot wait for a retry', async () => {
