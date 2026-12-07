@@ -298,12 +298,14 @@ def drain_pending_workflow_triggers(excluded_lanes: set[tuple[int, str]]) -> Dra
     )
 
     pending = [lane for lane in pending_trigger_lanes() if (lane.team_id, lane.skill_name) not in excluded_lanes]
-    teams = Team.objects.select_related("organization").in_bulk({lane.team_id for lane in pending})
-    lanes_in_runnable_orgs = [
-        lane
-        for lane in pending
-        if lane.team_id not in teams or organization_can_run_tasks(teams[lane.team_id].organization)
-    ]
+    refused_team_ids = {
+        team.id
+        for team in Team.objects.filter(id__in={lane.team_id for lane in pending})
+        .select_related("organization")
+        .only("id", "organization__is_active", "organization__is_pending_deletion")
+        if not organization_can_run_tasks(team.organization)
+    }
+    lanes_in_runnable_orgs = [lane for lane in pending if lane.team_id not in refused_team_ids]
     if len(lanes_in_runnable_orgs) < len(pending):
         logger.info(
             "signals_scout: queued workflow fires wait while their organization cannot run tasks",
@@ -314,7 +316,7 @@ def drain_pending_workflow_triggers(excluded_lanes: set[tuple[int, str]]) -> Dra
     client = None
     for lane in lanes:
         try:
-            reason = _drain_blocker(lane, teams.get(lane.team_id))
+            reason = _drain_blocker(lane)
             if reason is None:
                 client = client or sync_connect()
                 start_workflow_signals_scout_run(
@@ -360,9 +362,10 @@ class _LaneGone(Exception):
         self.reason = reason
 
 
-def _drain_blocker(lane: PendingTriggerLane, team: Team | None) -> str | None:
+def _drain_blocker(lane: PendingTriggerLane) -> str | None:
     """Why the lane's fires cannot run now, or None when they can. Raises `_LaneGone` for a scout
     whose fires can never run."""
+    team = Team.objects.select_related("organization").filter(pk=lane.team_id).first()
     if team is None:
         raise _LaneGone("team_deleted")
     try:
