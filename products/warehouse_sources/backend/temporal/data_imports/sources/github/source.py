@@ -483,14 +483,14 @@ If automatic creation failed with a permissions error, the fix depends on how yo
         # gets the same treatment — a GitHub-side outage, not something reconnecting or reconfiguring
         # the source can fix.
         #
-        # A TLS session cut at the socket, or a read that outran its 10s deadline, while minting the
-        # installation access token (``GitHubIntegrationBase.client_request``, called from
-        # ``_get_access_token``) has no in-process retry of its own — unlike ``_fetch_page``'s data
-        # requests, whose tenacity retry already covers ``requests.ConnectionError`` (the base class
-        # ``SSLError`` subclasses) and ``requests.ReadTimeout`` directly. Either way it's a transient
-        # network blip, not a GitHub or customer problem, so once Temporal retries the activity the
-        # failure is self-recovering. Mirrors ClickHouse's equivalent classification of the same
-        # urllib3/OpenSSL wording.
+        # A TLS session cut at the socket, a dropped proxy connection, or a read that outran its 10s
+        # deadline, while minting the installation access token (``GitHubIntegrationBase.client_request``,
+        # called from ``_get_access_token``) has no in-process retry of its own — unlike ``_fetch_page``'s
+        # data requests, whose tenacity retry already covers ``requests.ConnectionError`` (the base class
+        # both ``SSLError`` and ``ProxyError`` subclass) and ``requests.ReadTimeout`` directly. Either way
+        # it's a transient network blip, not a GitHub or customer problem, so once Temporal retries the
+        # activity the failure is self-recovering. Mirrors ClickHouse's equivalent classification of the
+        # same urllib3/OpenSSL wording.
         #
         # An empty or non-JSON body on that same token-minting call is the same class of edge blip —
         # ``refresh_access_token`` only reaches this message when ``response.json()`` can't parse the
@@ -509,6 +509,7 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             "UNEXPECTED_EOF_WHILE_READING",
             "EOF occurred in violation of protocol",
             "Read timed out",
+            "Unable to connect to proxy",
             "Non-JSON response when refreshing installation token",
         }
 
