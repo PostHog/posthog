@@ -22,6 +22,7 @@ from posthog.api.utils import action
 from posthog.event_usage import get_event_source, report_user_action
 from posthog.models.user import User
 
+from products.warehouse_sources.backend.connector_gateway.executor import get_executor
 from products.warehouse_sources.backend.facade import warehouse_migration as migrations
 from products.warehouse_sources.backend.facade.models import PendingSourceCredential
 from products.warehouse_sources.backend.facade.source_management import known_source_key
@@ -271,7 +272,9 @@ class ExternalDataSourceCredentialStoreMixin(base.ExternalDataSourceViewSetBase)
         source_type_model = known_source_key(source_type)
         source = base.SourceRegistry.get_source(source_type_model)
 
-        error_response, _ = self._validate_source_config_and_credentials(source, source_type_model, payload)
+        error_response, _ = self._validate_source_config_and_credentials(
+            source, source_type_model, payload, get_executor(self.team_id)
+        )
         if error_response is not None:
             return error_response
 
