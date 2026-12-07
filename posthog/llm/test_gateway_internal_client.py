@@ -21,6 +21,7 @@ from posthog.llm.gateway_internal_client import (
     get_pricing_policies,
     get_usage_report,
     get_usage_report_rows,
+    get_wallet,
 )
 
 ORG_ID = "0190b3a1-1111-7000-8000-000000000001"
@@ -33,6 +34,75 @@ def _response(status: int, payload: dict | None = None) -> httpx.Response:
 def _configured(mock_settings) -> None:
     mock_settings.AI_GATEWAY_INTERNAL_URL = "http://gw"
     mock_settings.AI_GATEWAY_INTERNAL_TOKEN = "tok"
+
+
+class TestGetWallet:
+    @patch("posthog.llm.gateway_internal_client.settings")
+    def test_parses_known_team_with_ledger_and_recent(self, mock_settings):
+        _configured(mock_settings)
+        payload = {
+            "team_id": 42,
+            "known": True,
+            "wallet": {"has_ledger": True, "balance": "9.500000"},
+            "recent": [
+                {
+                    "when": "2026-06-01T00:00:00Z",
+                    "kind": "topup",
+                    "source": "funding",
+                    "destination": "prepaid",
+                    "amount": "10.000000",
+                    "reference": "admin-topup:42:abc",
+                }
+            ],
+        }
+        with patch("posthog.llm.gateway_internal_client.httpx.get", return_value=_response(200, payload)) as mock_get:
+            wallet = get_wallet(42)
+
+        url = mock_get.call_args.args[0]
+        assert url == "http://gw/internal/admin/api/teams/42"
+        assert mock_get.call_args.kwargs["headers"]["Authorization"] == "Bearer tok"
+        assert wallet.team_id == 42
+        assert wallet.known is True
+        assert wallet.has_ledger is True
+        assert wallet.balance == "9.500000"
+        assert len(wallet.recent) == 1
+        assert wallet.recent[0].kind == "topup"
+        assert wallet.recent[0].amount == "10.000000"
+
+    @patch("posthog.llm.gateway_internal_client.settings")
+    def test_no_ledger_backend(self, mock_settings):
+        _configured(mock_settings)
+        payload = {"team_id": 42, "known": False, "wallet": {"has_ledger": False}}
+        with patch("posthog.llm.gateway_internal_client.httpx.get", return_value=_response(200, payload)):
+            wallet = get_wallet(42)
+        assert wallet.has_ledger is False
+        assert wallet.balance is None
+        assert wallet.recent == []
+
+    @patch("posthog.llm.gateway_internal_client.settings")
+    def test_unknown_team(self, mock_settings):
+        _configured(mock_settings)
+        payload = {"team_id": 42, "known": False, "wallet": {"has_ledger": True}}
+        with patch("posthog.llm.gateway_internal_client.httpx.get", return_value=_response(200, payload)):
+            wallet = get_wallet(42)
+        assert wallet.has_ledger is True
+        assert wallet.known is False
+        assert wallet.balance is None
+
+    @patch("posthog.llm.gateway_internal_client.settings")
+    def test_raises_on_http_error(self, mock_settings):
+        _configured(mock_settings)
+        with patch("posthog.llm.gateway_internal_client.httpx.get", return_value=_response(500)):
+            with pytest.raises(AIGatewayInternalError, match="wallet read failed"):
+                get_wallet(42)
+
+    @patch("posthog.llm.gateway_internal_client.settings")
+    def test_raises_on_non_json_success_body(self, mock_settings):
+        _configured(mock_settings)
+        non_json = httpx.Response(200, text="<html>not json</html>", request=httpx.Request("GET", "http://gw"))
+        with patch("posthog.llm.gateway_internal_client.httpx.get", return_value=non_json):
+            with pytest.raises(AIGatewayInternalError, match="wallet read failed"):
+                get_wallet(42)
 
 
 class TestAddCredit:

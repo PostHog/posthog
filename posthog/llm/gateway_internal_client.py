@@ -26,6 +26,28 @@ class AIGatewayNotConfigured(AIGatewayInternalError):
 
 
 @dataclasses.dataclass(frozen=True)
+class LedgerEntry:
+    when: str
+    kind: str
+    source: str
+    destination: str
+    amount: str
+    reference: str
+
+
+@dataclasses.dataclass(frozen=True)
+class Wallet:
+    team_id: int
+    # known=False is a real team with no gateway account yet; has_ledger=False
+    # is a deploy without the ledger backend wired (e.g. dev) — balance is None
+    # in both cases.
+    known: bool
+    has_ledger: bool
+    balance: str | None
+    recent: list[LedgerEntry]
+
+
+@dataclasses.dataclass(frozen=True)
 class CreditResult:
     team_id: int
     entry_id: str
@@ -56,11 +78,46 @@ def _auth_headers(token: str, extra: dict[str, str] | None = None) -> dict[str, 
     return headers
 
 
+def get_wallet(team_id: int) -> Wallet:
+    url, token = _config()
+    try:
+        # trust_env=False keeps the in-cluster call off the egress proxy.
+        response = httpx.get(
+            f"{url}/internal/admin/api/teams/{team_id}",
+            headers=_auth_headers(token),
+            timeout=INTERNAL_API_TIMEOUT_SECONDS,
+            trust_env=False,
+        )
+        response.raise_for_status()
+        data = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise AIGatewayInternalError(f"wallet read failed: {exc}") from exc
+
+    wallet = data.get("wallet") or {}
+    recent = [
+        LedgerEntry(
+            when=row.get("when", ""),
+            kind=row.get("kind", ""),
+            source=row.get("source", ""),
+            destination=row.get("destination", ""),
+            amount=row.get("amount", ""),
+            reference=row.get("reference", ""),
+        )
+        for row in data.get("recent") or []
+    ]
+    return Wallet(
+        team_id=int(data.get("team_id", team_id)),
+        known=bool(data.get("known", False)),
+        has_ledger=bool(wallet.get("has_ledger", False)),
+        balance=wallet.get("balance"),
+        recent=recent,
+    )
+
+
 def add_credit(team_id: int, org_id: str, amount_usd: str, reason: str, idempotency_key: str) -> CreditResult:
     # Credits the organization balance that all of its teams spend from.
     url, token = _config()
     try:
-        # trust_env=False keeps the in-cluster call off the egress proxy.
         response = httpx.post(
             f"{url}/internal/accounts/{org_id}/credits",
             headers=_auth_headers(token, {IDEMPOTENCY_KEY_HEADER: idempotency_key, INTERNAL_ACTOR_HEADER: ADMIN_ACTOR}),

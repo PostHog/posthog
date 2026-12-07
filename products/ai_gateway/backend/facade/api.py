@@ -81,6 +81,11 @@ def recent_team_credits(team_id: int, limit: int) -> list[contracts.TeamCreditTo
     return logic.recent_team_credits(team_id, limit)
 
 
+def team_wallet(team_id: int) -> contracts.TeamWallet:
+    """Reads the balance and recent ledger from the gateway. Raises `contracts.TeamWalletUnavailable`."""
+    return logic.team_wallet(team_id)
+
+
 def control_plane_enabled(user: User) -> bool:
     """Whether this staff member sees the AI gateway control plane views in the admin console."""
     return logic.control_plane_enabled(user)

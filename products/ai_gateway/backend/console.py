@@ -39,6 +39,8 @@ from products.ai_gateway.backend.facade.contracts import (
     ProductPricingRule,
     ProductUsageUnavailable,
     TeamCreditRefused,
+    TeamWallet,
+    TeamWalletUnavailable,
 )
 from products.ai_gateway.backend.facade.enums import TeamAccessAction
 
@@ -145,8 +147,8 @@ class AIGatewayPanel(Panel):
         facts.append(
             Fact(
                 label="Wallet",
-                value="Organization balance and ledger entries",
-                href=_organization_wallet_url(obj.organization_id),
+                value="Balance and ledger entries",
+                href=AIGatewayWalletTool.url_for(obj),
             )
         )
         for top_up in api.recent_team_credits(obj.pk, RECENT_TOP_UPS):
@@ -209,35 +211,67 @@ def _organization_wallet_url(organization_id: object) -> str:
     )
 
 
+def _wallet_balance(wallet: TeamWallet) -> str:
+    if not wallet.has_ledger:
+        return "This region's gateway has no ledger, so there is no wallet to show."
+    if not wallet.known:
+        return "The project has no gateway account yet. The balance is $0.00 until the first credit or spend."
+    return f"Balance: ${wallet.balance_usd}"
+
+
 @console.register_tool
 class AIGatewayWalletTool(ConsoleTool):
-    """Redirects a project's wallet links to the wallet of its organization, which holds the balance."""
+    """A project's wallet. Staff with the control plane flag are sent to the wallet of its organization."""
 
     key = WALLET_TOOL_KEY
     title = "AI gateway wallet"
     owner = AI_GATEWAY
     group = "Billing"
-    description = "Opens the AI gateway wallet of a project's organization."
+    description = "The gateway balance and recent ledger entries of one project."
     subject = "team"
 
     def app_page(self, request: HttpRequest) -> HttpResponse | None:
         team = self.subject_of(request)
-        if team is None:
+        # The organization wallet is closed without the flag, so those staff keep the project's own page.
+        if team is None or not api.control_plane_enabled(cast(User, request.user)):
             return None
         assert isinstance(team, Team)
         return HttpResponseRedirect(_organization_wallet_url(team.organization_id))
 
     def page(self, request: HttpRequest) -> Page:
-        return Page(
-            blocks=(
-                Notice(
-                    text="A project's AI gateway wallet is the wallet of its organization. "
-                    "Open it from the AI gateway panel on the organization's page.",
-                    link_text="Find an organization",
-                    href="/admin/console/",
-                ),
+        team = self.subject_of(request)
+        if team is None:
+            return Page(
+                blocks=(Notice(text="Open a project's wallet from the AI gateway panel on the project's page."),)
             )
-        )
+        team_id = team.pk
+        team_url = reverse("admin_console_team", kwargs={"pk": team_id})
+        try:
+            wallet = api.team_wallet(team_id)
+        except TeamWalletUnavailable as unavailable:
+            return Page(blocks=(Notice(text=unavailable.detail, link_text="Back to the project", href=team_url),))
+        blocks: list[Notice | Table] = [
+            Notice(text=f"Project {team_id}. {_wallet_balance(wallet)}", link_text="Back to the project", href=team_url)
+        ]
+        if wallet.has_ledger:
+            blocks.append(
+                Table(
+                    columns=("When", "Kind", "Amount", "Reference"),
+                    rows=tuple(
+                        Row(
+                            cells=(
+                                Cell(text=entry.when),
+                                Cell(text=entry.kind),
+                                Cell(text=entry.amount),
+                                Cell(text=entry.reference, mono=True),
+                            )
+                        )
+                        for entry in wallet.recent
+                    ),
+                    empty_text="No ledger entries yet.",
+                )
+            )
+        return Page(blocks=tuple(blocks))
 
 
 @console.register_panel

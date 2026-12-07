@@ -12,11 +12,13 @@ from parameterized import parameterized
 from posthog.llm.gateway_internal_client import (
     AIGatewayInternalError,
     AIGatewayNotConfigured,
+    LedgerEntry,
     OrgLedgerPage,
     OrgLedgerRow,
     OrgProductSpend,
     OrgSpend,
     PricingPolicy,
+    Wallet,
 )
 from posthog.models.team import Team
 
@@ -55,10 +57,10 @@ class TestAIGatewayConsole(BaseTest):
         self.get_org_ledger = ledger.start()
         self.addCleanup(ledger.stop)
 
-    def test_the_team_page_links_to_the_wallet_of_its_organization(self) -> None:
+    def test_the_team_page_links_to_the_wallet_tool(self) -> None:
         content = self.client.get(f"/admin/console/projects/{self.team.pk}/").content.decode()
 
-        assert self._organization_wallet_url() in content
+        assert f"/admin/console/projects/{self.team.pk}/tools/ai-gateway-wallet/" in content
 
     @patch("products.ai_gateway.backend.facade.api.add_team_credit")
     def test_a_double_submitted_credit_form_reuses_its_idempotency_key(self, add_credit: MagicMock) -> None:
@@ -92,11 +94,47 @@ class TestAIGatewayConsole(BaseTest):
         assert response.redirect_chain[-1] == (self._organization_wallet_url(), 302)
         assert "Recent ledger entries" in response.content.decode()
 
+    @parameterized.expand(
+        [
+            (
+                "balance_and_ledger",
+                Wallet(
+                    team_id=0,
+                    known=True,
+                    has_ledger=True,
+                    balance="9.500000",
+                    recent=[LedgerEntry("2026-06-01", "topup", "funding", "prepaid", "10.000000", "ref-1")],
+                ),
+                ["Balance: $9.500000", "ref-1"],
+            ),
+            (
+                "no_gateway_account",
+                Wallet(team_id=0, known=False, has_ledger=True, balance=None, recent=[]),
+                ["no gateway account yet", "No ledger entries yet."],
+            ),
+            ("not_configured", AIGatewayNotConfigured(), ["not configured in this region"]),
+            ("gateway_fails", AIGatewayInternalError("boom"), ["The wallet is unavailable: boom"]),
+        ]
+    )
+    def test_staff_without_the_control_plane_flag_keep_the_team_wallet(
+        self, _name: str, wallet: Wallet | Exception, expected: list[str]
+    ) -> None:
+        self.control_plane_flag.return_value = False
+        with patch("posthog.llm.gateway_internal_client.get_wallet", side_effect=[wallet]) as get_wallet:
+            response = self.client.get(f"/admin/posthog/team/{self.team.pk}/ai-gateway-wallet/", follow=True)
+
+        assert response.redirect_chain == [(f"/admin/console/projects/{self.team.pk}/tools/ai-gateway-wallet/", 302)]
+        get_wallet.assert_called_once_with(self.team.pk)
+        self.get_org_ledger.assert_not_called()
+        content = response.content.decode()
+        for text in expected:
+            assert text in content
+
     def test_the_team_wallet_tool_without_a_team_says_where_the_wallet_is(self) -> None:
         response = self.client.get("/admin/console/tools/ai-gateway-wallet/")
 
         assert response.status_code == 200
-        assert "the wallet of its organization" in response.content.decode()
+        assert "from the AI gateway panel on the project" in response.content.decode()
 
     def test_the_organization_page_counts_enrolled_teams_and_links_to_the_wallet(self) -> None:
         self.team.llm_gateway_enabled_at = datetime(2026, 1, 1, tzinfo=UTC)
@@ -137,22 +175,10 @@ class TestAIGatewayConsole(BaseTest):
 
         get_org_spend.assert_called_once_with(str(self.organization.pk), date(2026, 2, 14), date(2026, 3, 16))
 
-    @parameterized.expand(
-        [
-            (
-                "organization_wallet",
-                "/admin/console/organizations/{organization}/tools/ai-gateway-organization-wallet/",
-            ),
-            # The team link has no flag check of its own.
-            ("team_wallet_link", "/admin/console/projects/{team}/tools/ai-gateway-wallet/"),
-        ]
-    )
-    def test_the_organization_wallet_is_closed_to_staff_without_the_control_plane_flag(
-        self, _name: str, path: str
-    ) -> None:
+    def test_the_organization_wallet_is_closed_to_staff_without_the_control_plane_flag(self) -> None:
         self.control_plane_flag.return_value = False
         with patch("posthog.llm.gateway_internal_client.get_org_spend") as get_org_spend:
-            response = self.client.get(path.format(organization=self.organization.pk, team=self.team.pk), follow=True)
+            response = self.client.get(self._organization_wallet_url())
             content = response.content.decode()
 
         assert response.status_code == 200
