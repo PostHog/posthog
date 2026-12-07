@@ -1,3 +1,4 @@
+import type { App } from '@modelcontextprotocol/ext-apps'
 import { ErrorCode } from '@modelcontextprotocol/sdk/types.js'
 
 import type { ShellAccess } from '../../lib/client-detection'
@@ -11,7 +12,7 @@ export interface GetStartedCardData {
     issued_at: string
     shell_access: ShellAccess
     hog_prompt: string
-    hog_setup_message: string
+    hog_setup_message?: string
     github_connect_url: string | null
     snippet: string
     conversation_id: string | null
@@ -40,15 +41,22 @@ const MAX_FAILED_CHECKS = 3
 // a command.
 export function cardActions(
     card: Pick<GetStartedCardData, 'shell_access' | 'github_connect_url' | 'hog_setup_message'>,
-    { canSendMessages }: { canSendMessages: boolean }
+    { canSendMessages, sendFailed }: { canSendMessages: boolean; sendFailed: boolean }
 ): CardAction[] {
     const github: CardAction[] = card.github_connect_url ? ['connect_github'] : []
     if (card.shell_access === 'no') {
         return [...github, 'copy_snippet', 'copy_hog_prompt']
     }
-    const hog: CardAction =
-        card.shell_access === 'yes' && canSendMessages && card.hog_setup_message ? 'run_hog_setup' : 'copy_hog_prompt'
-    return [hog, ...github, 'copy_snippet']
+    if (card.shell_access !== 'yes' || !canSendMessages || !card.hog_setup_message) {
+        return ['copy_hog_prompt', ...github, 'copy_snippet']
+    }
+    const fallback: CardAction[] = sendFailed ? ['copy_hog_prompt'] : []
+    return ['run_hog_setup', ...fallback, ...github, 'copy_snippet']
+}
+
+export async function sendToChat(app: Pick<App, 'sendMessage'> | null, text: string): Promise<boolean> {
+    const result = await app?.sendMessage({ role: 'user', content: [{ type: 'text', text }] }).catch(() => undefined)
+    return result !== undefined && !result.isError
 }
 
 // The window runs from when the server built the card, so a card that a reopened chat shows again does not restart it.

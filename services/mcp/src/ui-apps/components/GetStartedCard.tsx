@@ -26,6 +26,7 @@ import {
     firstEventCheckCall,
     FirstEventWatch,
     type GetStartedCardData,
+    sendToChat,
 } from '../apps/get-started-card'
 import { parseToolResultContent } from '../hooks/useToolResult'
 import { AppErrorState } from './AppErrorState'
@@ -83,11 +84,15 @@ export function GetStartedCard({
 }): JSX.Element {
     const [track] = useState(() => trackerFor(initial))
     const [initialCheck] = useState(() => initialCheckState(initial, app))
-    const [actions] = useState(() => cardActions(initial, { canSendMessages: !!app?.getHostCapabilities()?.message }))
+    const canSendMessages = !!app?.getHostCapabilities()?.message
+    const [viewedActions] = useState(() =>
+        initialCheck.state === 'received' ? [] : cardActions(initial, { canSendMessages, sendFailed: false })
+    )
     const [check, setCheck] = useState(initialCheck)
     const [detected, setDetected] = useState(false)
     const [continueState, setContinueState] = useState<SendState>('ready')
     const [hogSetupState, setHogSetupState] = useState<SendState>('ready')
+    const [hogSetupFailed, setHogSetupFailed] = useState(false)
     const [copied, setCopied] = useState<CardAction | null>(null)
     const [manualCopy, setManualCopy] = useState<string | null>(null)
     const manualCopyId = useId()
@@ -97,9 +102,9 @@ export function GetStartedCard({
             shell_access: initial.shell_access,
             has_events: initial.has_events,
             checking: initialCheck.state === 'checking',
-            actions,
+            actions: viewedActions,
         })
-    }, [track, initial.shell_access, initial.has_events, initialCheck, actions])
+    }, [track, initial.shell_access, initial.has_events, initialCheck, viewedActions])
 
     const onFirstEvent = useCallback(
         (afterWaiting: boolean) => {
@@ -166,10 +171,13 @@ export function GetStartedCard({
         track('mcp_ui_app_get_started_action_clicked', { action: 'continue_in_chat', sent })
     }
 
-    const askToRunHogSetup = async (): Promise<void> => {
+    const askToRunHogSetup = async (message: string): Promise<void> => {
         setHogSetupState('sending')
-        const sent = await sendToChat(app, initial.hog_setup_message)
+        const sent = await sendToChat(app, message)
         setHogSetupState(sent ? 'sent' : 'ready')
+        if (!sent) {
+            setHogSetupFailed(true)
+        }
         track('mcp_ui_app_get_started_action_clicked', { action: 'run_hog_setup', sent })
     }
 
@@ -182,7 +190,8 @@ export function GetStartedCard({
     }
 
     const actionButton = (action: CardAction): ReactNode => {
-        if (action === 'run_hog_setup') {
+        const hogSetupMessage = initial.hog_setup_message
+        if (action === 'run_hog_setup' && hogSetupMessage) {
             return (
                 <Button
                     variant="primary"
@@ -190,7 +199,7 @@ export function GetStartedCard({
                     className="self-start"
                     loading={hogSetupState === 'sending'}
                     disabled={hogSetupState === 'sent'}
-                    onClick={() => void askToRunHogSetup()}
+                    onClick={() => void askToRunHogSetup(hogSetupMessage)}
                 >
                     <Terminal className="h-3.5 w-3.5" />
                     {hogSetupState === 'sent' ? 'Sent to the chat' : 'Ask Claude to run hog setup'}
@@ -239,7 +248,7 @@ export function GetStartedCard({
                 </CardHeader>
                 <CardContent className="flex flex-col gap-3">
                     <FirstEventStatus check={check} onCheckAgain={checkAgain} />
-                    {detected && app?.getHostCapabilities()?.message ? (
+                    {detected && canSendMessages ? (
                         <Button
                             variant="primary"
                             size="sm"
@@ -254,7 +263,7 @@ export function GetStartedCard({
                     ) : null}
                     {check.state === 'received'
                         ? null
-                        : actions.map((action) => (
+                        : cardActions(initial, { canSendMessages, sendFailed: hogSetupFailed }).map((action) => (
                               <div key={action} className="flex flex-col gap-1">
                                   {actionButton(action)}
                                   <Text size="xs" variant="muted">
@@ -368,11 +377,6 @@ function useFirstEventWatch({
     }, [app, projectId, conversationId, issuedAt, initialCheck, onFirstEvent, onStop])
 
     return useCallback(() => watchRef.current?.checkAgain(), [])
-}
-
-async function sendToChat(app: App | null, text: string): Promise<boolean> {
-    const result = await app?.sendMessage({ role: 'user', content: [{ type: 'text', text }] }).catch(() => undefined)
-    return result !== undefined && !result.isError
 }
 
 async function checkFirstEvent(app: App, conversationId: string | null): Promise<CheckAnswer> {

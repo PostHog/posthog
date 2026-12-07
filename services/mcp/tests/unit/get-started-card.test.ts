@@ -7,6 +7,7 @@ import {
     checkStep,
     FIRST_EVENT_CHECK_LIMIT_MS,
     FirstEventWatch,
+    sendToChat,
 } from '@/ui-apps/apps/get-started-card'
 
 const ISSUED_AT = '2026-12-01T12:00:00.000Z'
@@ -79,13 +80,23 @@ describe('get-started card', () => {
             canSendMessages: true,
             message: true,
             github: true,
+            sendFailed: false,
             expected: ['run_hog_setup', 'connect_github', 'copy_snippet'],
+        },
+        {
+            shellAccess: 'yes',
+            canSendMessages: true,
+            message: true,
+            github: true,
+            sendFailed: true,
+            expected: ['run_hog_setup', 'copy_hog_prompt', 'connect_github', 'copy_snippet'],
         },
         {
             shellAccess: 'yes',
             canSendMessages: false,
             message: true,
             github: true,
+            sendFailed: false,
             expected: ['copy_hog_prompt', 'connect_github', 'copy_snippet'],
         },
         {
@@ -93,6 +104,7 @@ describe('get-started card', () => {
             canSendMessages: true,
             message: false,
             github: true,
+            sendFailed: false,
             expected: ['copy_hog_prompt', 'connect_github', 'copy_snippet'],
         },
         {
@@ -100,6 +112,7 @@ describe('get-started card', () => {
             canSendMessages: true,
             message: true,
             github: true,
+            sendFailed: false,
             expected: ['copy_hog_prompt', 'connect_github', 'copy_snippet'],
         },
         {
@@ -107,6 +120,7 @@ describe('get-started card', () => {
             canSendMessages: true,
             message: true,
             github: true,
+            sendFailed: false,
             expected: ['connect_github', 'copy_snippet', 'copy_hog_prompt'],
         },
         {
@@ -114,23 +128,40 @@ describe('get-started card', () => {
             canSendMessages: true,
             message: true,
             github: false,
+            sendFailed: false,
             expected: ['copy_snippet', 'copy_hog_prompt'],
         },
     ] as const)(
-        'shows $expected for shell access $shellAccess, a host that sends messages: $canSendMessages, a setup message: $message and a GitHub link: $github',
-        ({ shellAccess, canSendMessages, message, github, expected }) => {
+        'shows $expected for shell access $shellAccess, a host that sends messages: $canSendMessages, a setup message: $message, a GitHub link: $github and a failed send: $sendFailed',
+        ({ shellAccess, canSendMessages, message, github, sendFailed, expected }) => {
             expect(
                 cardActions(
                     {
                         shell_access: shellAccess,
                         github_connect_url: github ? 'https://us.posthog.com/integrations/connect/github/' : null,
-                        hog_setup_message: message ? 'Run `hog setup` to add PostHog to this app.' : '',
+                        hog_setup_message: message ? 'Run `hog setup` to add PostHog to this app.' : undefined,
                     },
-                    { canSendMessages }
+                    { canSendMessages, sendFailed }
                 )
             ).toEqual(expected)
         }
     )
+
+    it.each([
+        { host: 'a host that takes the message', app: { sendMessage: () => Promise.resolve({}) }, expected: true },
+        {
+            host: 'a host that refuses the message',
+            app: { sendMessage: () => Promise.resolve({ isError: true }) },
+            expected: false,
+        },
+        {
+            host: 'a host that never answers',
+            app: { sendMessage: () => Promise.reject(new Error('Request timed out')) },
+            expected: false,
+        },
+    ])('reports a message sent to $host as sent: $expected', async ({ app, expected }) => {
+        expect(await sendToChat(app, 'Run `hog setup` to add PostHog to this app.')).toBe(expected)
+    })
 
     it.each([
         {
