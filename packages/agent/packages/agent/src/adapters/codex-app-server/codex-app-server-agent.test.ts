@@ -2825,6 +2825,30 @@ describe("CodexAppServerAgent", () => {
       turnCompletes: ["refusal"],
     },
     {
+      scenario: "carries a goal paused during the fork",
+      fork: "goal paused",
+      continuationRejected: false,
+      outcome: "end_turn",
+      turnStarts: 2,
+      turnCompletes: ["end_turn"],
+    },
+    {
+      scenario: "keeps a goal cleared on the fork cleared",
+      fork: "goal cleared",
+      continuationRejected: false,
+      outcome: "end_turn",
+      turnStarts: 2,
+      turnCompletes: ["end_turn"],
+    },
+    {
+      scenario: "keeps an exhausted goal budget exhausted",
+      fork: "goal exhausted",
+      continuationRejected: false,
+      outcome: "end_turn",
+      turnStarts: 2,
+      turnCompletes: ["end_turn"],
+    },
+    {
       scenario: "fails the turn when a rollout line is malformed",
       fork: "malformed",
       continuationRejected: false,
@@ -2965,18 +2989,33 @@ describe("CodexAppServerAgent", () => {
       let forkedRollout = "";
       let turns = 0;
       let forkRequests = 0;
+      let parentGoal = {
+        objective: "Ship the fix",
+        status: "active",
+        tokenBudget: 1000,
+        tokensUsed: fork === "goal exhausted" ? 1000 : 400,
+      };
       let forkPath = "";
       let agent: CodexAppServerAgent | undefined;
       const stub = makeStubRpc({
         "thread/start": { thread: { id: threadId, path: rolloutPath } },
         "thread/goal/get": (params: { threadId: string }) => ({
-          goal:
-            params.threadId === threadId
-              ? { objective: "Ship the fix", status: "active" }
-              : null,
+          goal: params.threadId === threadId ? parentGoal : null,
         }),
+        "thread/goal/set": (params: { threadId: string }) => {
+          if (params.threadId === threadId) {
+            parentGoal = { ...parentGoal, ...params };
+          }
+          return { goal: { ...parentGoal, ...params } };
+        },
         "turn/start": async () => {
           const id = `turn_${++turns}`;
+          if (fork === "goal cleared" && turns === 2) {
+            await agent?.prompt({
+              sessionId: threadId,
+              prompt: [{ type: "text", text: "/goal clear" }],
+            } as unknown as PromptRequest);
+          }
           if (fork === "cancelled at start" && turns === 2) {
             await agent?.cancel({ sessionId: threadId });
           }
@@ -2987,6 +3026,12 @@ describe("CodexAppServerAgent", () => {
           forkPath = params.path;
           if (fork === "fails") throw new Error("fork failed");
           forkedRollout = fs.readFileSync(params.path, "utf8");
+          if (fork === "goal paused") {
+            await agent?.prompt({
+              sessionId: threadId,
+              prompt: [{ type: "text", text: "/goal pause" }],
+            } as unknown as PromptRequest);
+          }
           if (fork === "cancelled" || fork === "stalls") {
             await agent?.cancel({ sessionId: threadId });
           }
@@ -3033,8 +3078,13 @@ describe("CodexAppServerAgent", () => {
         await new Promise((resolve) => setImmediate(resolve));
         await agent.cancel({ sessionId: threadId });
       }
-      if (fork === "succeeds") {
+      if (
+        ["succeeds", "goal paused", "goal cleared", "goal exhausted"].includes(
+          fork,
+        )
+      ) {
         await vi.waitFor(() => expect(turns).toBe(2));
+        await new Promise((resolve) => setImmediate(resolve));
         if (continuationRejected) {
           stub.emit("error", rejectedReasoningError);
         } else {
@@ -3075,6 +3125,29 @@ describe("CodexAppServerAgent", () => {
           ),
         ).toBe(false);
       }
+      const forkGoalSets = stub.requests
+        .filter(
+          (r) =>
+            r.method === "thread/goal/set" &&
+            (r.params as { threadId?: string }).threadId === forkId,
+        )
+        .map((r) => r.params);
+      if (fork === "goal paused") {
+        expect(forkGoalSets).toEqual([
+          expect.objectContaining({ status: "paused", tokenBudget: 600 }),
+        ]);
+      }
+      if (fork === "goal cleared") {
+        expect(forkGoalSets).toEqual([]);
+      }
+      if (fork === "goal exhausted") {
+        expect(forkGoalSets).toEqual([
+          expect.objectContaining({
+            status: "budgetLimited",
+            tokenBudget: 1000,
+          }),
+        ]);
+      }
       if (fork === "succeeds" || fork === "fails") {
         expect(fs.existsSync(forkPath)).toBe(fork === "succeeds");
       }
@@ -3105,6 +3178,7 @@ describe("CodexAppServerAgent", () => {
           threadId: forkId,
           objective: "Ship the fix",
           status: "active",
+          tokenBudget: 600,
         });
         expect(goalSet).toBeGreaterThan(
           stub.requests.findLastIndex((r) => r.method === "turn/start"),

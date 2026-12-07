@@ -233,7 +233,19 @@ type AppServerThread = {
 type ThreadGoal = {
   objective: string;
   status: NativeGoalState["status"];
+  tokenBudget?: number | null;
+  tokensUsed?: number;
 };
+
+function forkGoalAllowance(
+  goal: ThreadGoal,
+): Pick<ThreadGoal, "status" | "tokenBudget"> {
+  if (typeof goal.tokenBudget !== "number") return { status: goal.status };
+  const remaining = goal.tokenBudget - (goal.tokensUsed ?? 0);
+  return remaining > 0
+    ? { status: goal.status, tokenBudget: remaining }
+    : { status: "budgetLimited", tokenBudget: goal.tokenBudget };
+}
 
 type GoalCommand =
   | { kind: "get" }
@@ -413,6 +425,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
   private turnMadeProgress = false;
   /** Pause/clear can race a goal continuation already queued by app-server. */
   private cancelNextGoalTurn = false;
+  private goalRevision = 0;
   /** Native goal ticks start outside prompt(), so TurnController does not own them. */
   private nativeGoalTurnId?: string;
   private steering = false;
@@ -1166,10 +1179,9 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       { threadId: this.threadId },
     );
     try {
-      const { goal } = forked;
       const response = await this.runTurn(
         toCodexInput([{ type: "text", text: REJECTED_REASONING_CONTINUATION }]),
-        goal ? () => this.restoreForkGoal(goal) : undefined,
+        () => this.restoreForkGoal(forked.parentId, forked.goalRevision),
       );
       const usage = mergeUsage(failedUsage, response.usage ?? undefined);
       return { ...response, ...(usage ? { usage } : {}) };
@@ -1190,7 +1202,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
   private async forkWithoutReasoning(attempt: {
     cancel: () => void;
     signal: AbortSignal;
-  }): Promise<{ goal?: ThreadGoal } | false> {
+  }): Promise<{ parentId: string; goalRevision: number } | false> {
     const parentId = this.threadId;
     const parentPath = this.threadPath;
     const parentFile = parentPath ? basename(parentPath) : "";
@@ -1204,7 +1216,6 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     );
     let keepCopy = false;
     try {
-      const goal = await this.readGoal(parentId);
       await writeRolloutWithoutReasoning(
         parentPath,
         copyPath,
@@ -1233,7 +1244,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       if (this.reasoningFork !== attempt) return false;
       this.threadId = forkId;
       this.threadPath = result.thread?.path ?? undefined;
-      return { goal };
+      return { parentId, goalRevision: this.goalRevision };
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === "EEXIST") keepCopy = true;
       this.logger.warn("Forking the thread without reasoning items failed", {
@@ -1247,6 +1258,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
 
   private async handleGoalCommand(command: GoalCommand): Promise<void> {
     if (!this.threadId) return;
+    if (command.kind !== "get") this.goalRevision++;
     if (command.kind === "clear") {
       this.cancelNextGoalTurn = true;
       const result = await this.rpc.request<{ cleared?: boolean }>(
@@ -1301,26 +1313,26 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     this.broadcastAgentText(`${prefix}: ${result.goal.objective}`);
   }
 
-  private async readGoal(threadId: string): Promise<ThreadGoal | undefined> {
-    const result = await this.rpc.request<{ goal?: ThreadGoal | null }>(
-      APP_SERVER_METHODS.THREAD_GOAL_GET,
-      { threadId },
-    );
-    return result?.goal ?? undefined;
-  }
-
-  private async restoreForkGoal(goal: ThreadGoal): Promise<void> {
-    await this.rpc
-      .request(APP_SERVER_METHODS.THREAD_GOAL_SET, {
+  private async restoreForkGoal(
+    parentId: string,
+    goalRevision: number,
+  ): Promise<void> {
+    try {
+      const { goal } = await this.rpc.request<{ goal?: ThreadGoal | null }>(
+        APP_SERVER_METHODS.THREAD_GOAL_GET,
+        { threadId: parentId },
+      );
+      if (!goal || goalRevision !== this.goalRevision) return;
+      await this.rpc.request(APP_SERVER_METHODS.THREAD_GOAL_SET, {
         threadId: this.threadId,
         objective: goal.objective,
-        status: goal.status,
-      })
-      .catch((error) =>
-        this.logger.warn("Restoring the goal on the fork failed", {
-          error: String(error),
-        }),
-      );
+        ...forkGoalAllowance(goal),
+      });
+    } catch (error) {
+      this.logger.warn("Restoring the goal on the fork failed", {
+        error: String(error),
+      });
+    }
   }
 
   private async restoreGoal(goal: NativeGoalState): Promise<void> {
