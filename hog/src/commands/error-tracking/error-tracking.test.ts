@@ -50,7 +50,7 @@ const WORKLOAD_EXCHANGE = {
 }
 
 const TELEMETRY = 'https://us.i.posthog.com/batch/'
-const HEX_NOTES = 'feedface'.repeat(5)
+const COMMIT_ID_SHAPED = 'feedface'.repeat(5)
 
 function exception(result: HogRun): unknown {
     return result.requests
@@ -773,8 +773,8 @@ describe('hog error-tracking upload', () => {
             { ...GIT_REPO, '.git/HEAD': 'ref: refs/heads/HEAD-detached\n' },
             {},
         ],
-        ['the branch file links outside .git', GIT_REPO, { '.git/refs/heads/main': 'hex-notes.txt' }],
-        ['HEAD links outside .git', GIT_REPO, { '.git/HEAD': 'hex-notes.txt' }],
+        ['the branch file links outside .git', GIT_REPO, { '.git/refs/heads/main': 'commit-id-shaped.txt' }],
+        ['HEAD links outside .git', GIT_REPO, { '.git/HEAD': 'commit-id-shaped.txt' }],
         [
             'packed-refs links outside .git',
             { ...GIT_REPO, '.git/HEAD': 'ref: refs/heads/packed\n', '.git/packed-refs': '' },
@@ -788,14 +788,14 @@ describe('hog error-tracking upload', () => {
                 'gitdata/commondir': '..\n',
                 'gitdata/refs/heads/main': `${'c0ffee00'.repeat(5)}\n`,
             },
-            { 'gitdata/refs/heads/main': 'hex-notes.txt' },
+            { 'gitdata/refs/heads/main': 'commit-id-shaped.txt' },
         ],
     ])('--dry-run fails without reading a release version when %s', async (_name, git, links) => {
         const folder = project({
             ...git,
             'notes.txt': 'NOTES_SECRET\n',
-            'hex-notes.txt': `${HEX_NOTES}\n`,
-            'packed-notes.txt': `${HEX_NOTES} refs/heads/packed\n`,
+            'commit-id-shaped.txt': `${COMMIT_ID_SHAPED}\n`,
+            'packed-notes.txt': `${COMMIT_ID_SHAPED} refs/heads/packed\n`,
             'mapping.txt': SMALL_MAPPING,
         })
         for (const [link, target] of Object.entries(links)) {
@@ -810,7 +810,7 @@ describe('hog error-tracking upload', () => {
         expect(result.exitCode).toBe(EXIT_FAILURE)
         expect(result.error()).toMatchObject({ code: 'git_failed', hint: expect.any(String) })
         expect(result.stdout + result.stderr).not.toContain('NOTES_SECRET')
-        expect(result.stdout + result.stderr).not.toContain(HEX_NOTES)
+        expect(result.stdout + result.stderr).not.toContain(COMMIT_ID_SHAPED)
     })
 
     test.each([

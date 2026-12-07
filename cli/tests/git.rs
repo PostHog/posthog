@@ -202,14 +202,18 @@ fn test_get_git_info_fails_when_head_leads_to_a_file_without_a_commit_id() {
 fn test_get_git_info_fails_when_a_git_file_links_outside_the_git_directory() {
     let _env_lock = lock_env();
     let _env_guard = EnvVarGuard::clear(GIT_INFO_ENV_VARS);
-    let hex_notes = "feedface".repeat(5);
+    let commit_id_shaped = "feedface".repeat(5);
 
     let mut accepted = Vec::new();
     for (link, commondir, outside) in [
-        ("HEAD", None, hex_notes.clone()),
-        ("refs/heads/main", None, hex_notes.clone()),
-        ("refs/heads/main", Some(".."), hex_notes.clone()),
-        ("packed-refs", None, format!("{hex_notes} refs/heads/main")),
+        ("HEAD", None, commit_id_shaped.clone()),
+        ("refs/heads/main", None, commit_id_shaped.clone()),
+        ("refs/heads/main", Some(".."), commit_id_shaped.clone()),
+        (
+            "packed-refs",
+            None,
+            format!("{commit_id_shaped} refs/heads/main"),
+        ),
     ] {
         let temp_root =
             std::env::temp_dir().join(format!("posthog_cli_git_link_test_{}", Uuid::now_v7()));
