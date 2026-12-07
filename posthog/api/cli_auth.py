@@ -34,6 +34,7 @@ from rest_framework.response import Response
 from posthog.accessible_teams import AccessibleTeams, CredentialScopeDenied
 from posthog.api.personal_api_key import validate_personal_api_key_scopes
 from posthog.auth import SessionAuthentication
+from posthog.helpers.impersonation import is_impersonated
 from posthog.helpers.two_factor_session import enforce_credential_two_factor
 from posthog.models import PersonalAPIKey, Team, User
 from posthog.permissions import TimeSensitiveActionPermission
@@ -222,6 +223,13 @@ class CLIAuthViewSet(viewsets.ViewSet):
         Requires authenticated session. Creates a Personal API Key and marks
         the device code as authorized.
         """
+        # The key never expires and outlives the session, so staff must not mint one as the user.
+        if is_impersonated(request):
+            return Response(
+                {"error": "access_denied", "error_description": "You can't authorize the CLI while impersonating."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         serializer = DeviceAuthorizationSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
