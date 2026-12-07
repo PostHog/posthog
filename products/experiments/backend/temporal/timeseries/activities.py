@@ -84,8 +84,8 @@ def _build_metric_validated(
 
 
 def _is_permanent_failure(error: Exception) -> bool:
-    """Whether every retry fails the same way, so the activity returns the failure instead of raising it."""
-    # While the query failure breaker is open, it replays a byte-limit failure on every retry and runs no query.
+    """Whether every retry fails the same way, so the activity returns the failure instead of raising it. A byte-limit
+    replay counts: while the query failure breaker is open, it replays the failure on every retry and runs no query."""
     return classify_experiment_query_error(error) == "validation_error" or isinstance(
         error, ClickHouseBytesLimitExceeded
     )
