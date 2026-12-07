@@ -666,7 +666,11 @@ class SessionRecordingViewSet(
             return SessionRecordingSerializer
 
     def read_object(self) -> Recording:
-        return session_replay_api.get_recording(team=self.team, session_id=self.kwargs["pk"])
+        recording = session_replay_api.get_recording(team=self.team, session_id=self.kwargs["pk"])
+        # Share tokens and access rules trust the route's team, so a record from any other team is not found.
+        if recording.team_id != self.team_id:
+            raise NotFound("Recording not found")
+        return recording
 
     def object_access_ref(self, record: Recording) -> ObjectAccessRef:
         return ObjectAccessRef(
@@ -1021,6 +1025,9 @@ class SessionRecordingViewSet(
         }
         query = RecordingsQuery.model_validate(query_data)
         listing_result = session_replay_api.list_recordings(team=self.team, user=None, query=query)
+        # The edit check reads each recording's team while the delete acts on the request's, so they must agree.
+        if any(recording.team_id != self.team.id for recording in listing_result.recordings):
+            raise NotFound("Recording not found")
 
         subject = request_subject(request)
         editable = authorization.check(
