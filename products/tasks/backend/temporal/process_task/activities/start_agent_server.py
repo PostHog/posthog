@@ -29,6 +29,7 @@ from products.mcp_store.backend.facade.contracts import UnmountedInstallation
 from products.tasks.backend.agent_run_policy import task_agent_run_policy
 from products.tasks.backend.constants import DEV_STACK_IMAGE_NAME, SUBSCRIPTION_PLAN_NAMES
 from products.tasks.backend.exceptions import (
+    AgentStartupActionRequiredError,
     OAuthTokenError,
     ProcessTaskError,
     ProcessTaskFatalError,
@@ -862,11 +863,10 @@ def _record_agent_startup_failure(ctx: TaskProcessingContext, sandbox_id: str, e
                 if error.startup_failure.provider == "codex"
                 else CLAUDE_CREDENTIAL_UNAVAILABLE_MESSAGE
             )
-        raise ProcessTaskFatalError(
+        raise AgentStartupActionRequiredError(
             message,
             {"run_id": ctx.run_id, "sandbox_id": sandbox_id},
             error,
-            capture=False,
         ) from error
 
 
