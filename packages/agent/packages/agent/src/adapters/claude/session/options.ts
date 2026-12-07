@@ -237,8 +237,10 @@ function buildEnvironment(
       MCP_CONNECTION_NONBLOCKING: mcpNonblocking,
     }),
     ...(background && {
-      CLAUDE_CODE_SILENT_TURN_REMINDER: "0",
-      CLAUDE_CODE_TODO_REMINDER_MODE: "off",
+      CLAUDE_CODE_SILENT_TURN_REMINDER:
+        process.env.CLAUDE_CODE_SILENT_TURN_REMINDER ?? "0",
+      CLAUDE_CODE_TODO_REMINDER_MODE:
+        process.env.CLAUDE_CODE_TODO_REMINDER_MODE ?? "off",
     }),
   };
 
