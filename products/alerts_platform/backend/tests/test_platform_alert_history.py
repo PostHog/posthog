@@ -76,6 +76,39 @@ class TestGroupedHistory(ClickhouseTestMixin, APIBaseTest):
             len(events.events),
         ) == (expected, expected, expected)
 
+    def test_a_persons_resolve_is_not_read_as_the_newest_check(self) -> None:
+        resolved_at = CHECKED + timedelta(minutes=5)
+        insert_events(
+            self.team.id,
+            [
+                replace(
+                    self.fired,
+                    evaluation_key=f"control:resolved:{resolved_at.isoformat()}",
+                    kind=AlertEventKind.RESOLVED,
+                    previous_state="firing",
+                    state="not_firing",
+                    occurred_at=resolved_at,
+                )
+            ],
+        )
+        ids = [self.configuration.id]
+
+        read = history(
+            self.team.id,
+            ids,
+            since=CHECKED - timedelta(hours=1),
+            until=resolved_at + timedelta(hours=1),
+            all_groups=True,
+        )
+        last = last_checks(self.team.id, ids, all_groups=True)
+
+        changes = read[self.configuration.id]
+        assert (changes.last_checked_at, len(changes.state_changes), last[self.configuration.id].checked_at) == (
+            CHECKED,
+            2,
+            CHECKED,
+        )
+
     def test_a_history_read_past_its_row_ceiling_fails_rather_than_loading_it(self) -> None:
         window = {"since": CHECKED - timedelta(hours=1), "until": CHECKED + timedelta(hours=1)}
         module = "products.alerts_platform.backend.logic.platform_alert_events"

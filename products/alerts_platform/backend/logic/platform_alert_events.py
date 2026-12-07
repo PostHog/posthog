@@ -580,7 +580,11 @@ _HISTORY_SQL = f"""
 SELECT configuration_id, occurred_at, previous_state, state, error_message, is_latest, grouping_key
 FROM (
     SELECT configuration_id, occurred_at, previous_state, state, error_message, grouping_key,
-           occurred_at = max(occurred_at) OVER (PARTITION BY configuration_id) AS is_latest
+           -- A control-plane row, such as a person's resolve, ran no check, so it never counts as the
+           -- newest check.
+           NOT startsWith(evaluation_key, 'control:')
+               AND occurred_at = maxIf(occurred_at, NOT startsWith(evaluation_key, 'control:'))
+                   OVER (PARTITION BY configuration_id) AS is_latest
     FROM (
         SELECT configuration_id, alert_id, evaluation_key, occurred_at, previous_state, state, error_message,
                grouping_key
@@ -923,6 +927,8 @@ WHERE team_id = %(team_id)s
   AND configuration_id IN %(configuration_ids)s
   AND (%(all_groups)s OR grouping_key = '')
   AND {CHECKS_ONLY}
+  -- A control-plane row, such as a person's resolve, ran no check.
+  AND NOT startsWith(evaluation_key, 'control:')
 GROUP BY configuration_id
 """
 
