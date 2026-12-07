@@ -4,6 +4,7 @@ Suites outside this product plant and read definition rows through here instead 
 models.
 """
 
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -59,9 +60,13 @@ def create_property_definition(
     return _to_property_definition(instance)
 
 
-def create_event_definition(*, team_id: int, name: str, project_id: int | None = None) -> UUID:
+def create_event_definition(
+    *, team_id: int, name: str, project_id: int | None = None, last_seen_at: datetime | None = None
+) -> UUID:
     """Create an event definition and return its id."""
-    return EventDefinitionModel.objects.create(team_id=team_id, project_id=project_id, name=name).id
+    return EventDefinitionModel.objects.create(
+        team_id=team_id, project_id=project_id, name=name, last_seen_at=last_seen_at
+    ).id
 
 
 def property_definition_exists(*, team_id: int, name: str) -> bool:
