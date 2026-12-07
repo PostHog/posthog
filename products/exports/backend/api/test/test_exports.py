@@ -998,7 +998,7 @@ class TestExports(APIBaseTest):
 
         response = self.client.post(
             f"/api/projects/{self.team.id}/exports",
-            {"export_format": ExportedAsset.ExportFormat.PNG, target: target_id},
+            {"export_format": ExportedAsset.ExportFormat.PNG, target: f"0{target_id}"},
             format="json",
             **headers,
         )
@@ -1009,7 +1009,7 @@ class TestExports(APIBaseTest):
             {
                 "attr": target,
                 "code": "does_not_exist",
-                "detail": f'Invalid pk "{target_id}" - object does not exist.',
+                "detail": f'Invalid pk "0{target_id}" - object does not exist.',
                 "type": "validation_error",
             },
         )

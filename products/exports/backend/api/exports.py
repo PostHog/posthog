@@ -211,10 +211,10 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
                 for _, target in targets
             ]
         )
-        for (name, target), can_view in zip(targets, viewable):
+        for (name, _), can_view in zip(targets, viewable):
             if not can_view:
                 # The same error as a missing id, so the response does not confirm the object exists.
-                message = self.fields[name].error_messages["does_not_exist"].format(pk_value=target.pk)
+                message = self.fields[name].error_messages["does_not_exist"].format(pk_value=self.initial_data[name])
                 raise ValidationError({name: [ErrorDetail(message, code="does_not_exist")]})
 
     def validate(self, data: dict) -> dict:
