@@ -147,17 +147,12 @@ export function convertDataTableNodeToDataVisualizationNode(node: Node | null): 
     } as DataVisualizationNode
 }
 
-export function withoutSceneTag<T extends Node>(query: T): T {
-    const { tags, source } = query as { tags?: QueryLogTags; source?: Node }
-    const result: Record<string, any> = { ...query }
-    if (tags?.scene !== undefined) {
-        const { scene: _scene, ...otherTags } = tags
-        result.tags = otherTags
+export function withoutQueryTags<T extends Node>(query: T): T {
+    const { tags: _tags, ...rest } = query as { tags?: QueryLogTags; source?: Node }
+    if (rest.source && typeof rest.source === 'object') {
+        rest.source = withoutQueryTags(rest.source)
     }
-    if (source && typeof source === 'object') {
-        result.source = withoutSceneTag(source)
-    }
-    return result as T
+    return rest as T
 }
 
 export function isSavedInsightNode(node?: Record<string, any> | null): node is SavedInsightNode {

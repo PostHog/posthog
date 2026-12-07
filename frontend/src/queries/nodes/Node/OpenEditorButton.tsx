@@ -3,7 +3,7 @@ import { LemonButton, LemonButtonWithoutSideActionProps } from 'lib/lemon-ui/Lem
 import { urls } from 'scenes/urls'
 
 import { Node } from '~/queries/schema/schema-general'
-import { withoutSceneTag } from '~/queries/utils'
+import { withoutQueryTags } from '~/queries/utils'
 
 export interface OpenEditorButtonProps extends LemonButtonWithoutSideActionProps {
     query: Node | null
@@ -14,9 +14,9 @@ export function OpenEditorButton({ query, ...props }: OpenEditorButtonProps): JS
         <LemonButton
             data-attr="open-json-editor-button"
             type="secondary"
-            // The scene tag says where a query is shown, and the new insight shows it in the insight scene.
-            // A definition page's tag kept here would stop the backend from logging the insight's runs as usage.
-            to={query ? urls.insightNew({ query: withoutSceneTag(query) }) : undefined}
+            // Tags describe where a query is shown and what it is for. The new insight lives in the insight scene,
+            // so a definition page's tags kept here would stop its runs counting as usage and misname them in logs.
+            to={query ? urls.insightNew({ query: withoutQueryTags(query) }) : undefined}
             icon={<IconPreview />}
             tooltip="Open as a new insight"
             size="small"

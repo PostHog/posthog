@@ -11,7 +11,7 @@ import {
     isMetricInsightQuery,
     supportsBarValueStacking,
     taxonomicSessionFilterToHogQL,
-    withoutSceneTag,
+    withoutQueryTags,
 } from './utils'
 
 describe('taxonomicSessionFilterToHogQL', () => {
@@ -208,27 +208,26 @@ describe('isMetricInsightQuery', () => {
     })
 })
 
-describe('withoutSceneTag', () => {
+describe('withoutQueryTags', () => {
     const tags = { productKey: 'product_analytics', scene: 'EventDefinition', name: 'definition_matching_events' }
-    const keptTags = { productKey: 'product_analytics', name: 'definition_matching_events' }
 
     test.each([
         [
             'a data table source',
             { kind: NodeKind.DataTableNode, source: { kind: NodeKind.EventsQuery, select: ['*'], tags } },
-            { kind: NodeKind.DataTableNode, source: { kind: NodeKind.EventsQuery, select: ['*'], tags: keptTags } },
+            { kind: NodeKind.DataTableNode, source: { kind: NodeKind.EventsQuery, select: ['*'] } },
         ],
         [
             'an insight source',
             { kind: NodeKind.InsightVizNode, source: { kind: NodeKind.TrendsQuery, series: [], tags } },
-            { kind: NodeKind.InsightVizNode, source: { kind: NodeKind.TrendsQuery, series: [], tags: keptTags } },
+            { kind: NodeKind.InsightVizNode, source: { kind: NodeKind.TrendsQuery, series: [] } },
         ],
         [
             'a query without tags',
             { kind: NodeKind.TrendsQuery, series: [] },
             { kind: NodeKind.TrendsQuery, series: [] },
         ],
-    ])('drops the scene tag from %s', (_name, query, expected) => {
-        expect(withoutSceneTag(query as DataTableNode | InsightVizNode)).toEqual(expected)
+    ])('drops the tags from %s', (_name, query, expected) => {
+        expect(withoutQueryTags(query as DataTableNode | InsightVizNode)).toEqual(expected)
     })
 })
