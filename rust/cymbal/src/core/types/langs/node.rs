@@ -12,12 +12,12 @@ use common_types::error_tracking::FrameId;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
-use symbolic::sourcemapcache::{ScopeLookupResult, SourceLocation, SourcePosition};
+use symbolic::sourcemapcache::{File, ScopeLookupResult, SourceLocation, SourcePosition};
 use tracing::warn;
 
 use super::{
     js::FrameLocation,
-    utils::{add_raw_to_junk, get_context_lines, get_sourcelocation_context},
+    utils::{add_raw_to_junk, get_sourcelocation_context},
 };
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -162,18 +162,11 @@ impl RawNodeFrame {
         let smc = sourcemap.get_smc();
         let context = self.lineno.and_then(|lineno| {
             let filename = source_path_key(&self.filename);
-            let source = smc
-                .files()
-                .find(|file| {
-                    file.name()
-                        .is_some_and(|name| source_path_key(name) == filename)
-                })?
-                .source()?;
-            get_context_lines(
-                source.lines(),
-                lineno.saturating_sub(1) as usize,
-                context_lines,
-            )
+            let file = smc.files().find(|file| {
+                file.name()
+                    .is_some_and(|name| source_path_key(name) == filename)
+            })?;
+            file_context(&file, lineno.saturating_sub(1) as usize, context_lines)
         });
 
         let outcome = if context.is_some() {
@@ -451,6 +444,29 @@ fn is_dependency_source(source: &str) -> bool {
     source.contains("node_modules") || source.starts_with("node:")
 }
 
+// Reads only the lines of the context window, through the cache's line index, so a client-sent line
+// far down a large file, or past its end, costs no more than one near the top. The window and the
+// lines are the ones `get_context_lines` takes from `str::lines`. The index has an empty last line
+// after a trailing newline, which `str::lines` doesn't, and every other line holds its newline.
+fn file_context(file: &File<'_>, line: usize, context_len: usize) -> Option<Context> {
+    let read = |number: usize| {
+        let text = file.line(number).filter(|text| !text.is_empty())?;
+        let text = text
+            .strip_suffix('\n')
+            .map_or(text, |text| text.strip_suffix('\r').unwrap_or(text));
+        Some(ContextLine::new(number as u32 + 1, text))
+    };
+    let context_line = read(line)?;
+    let start = line.saturating_sub(context_len).saturating_sub(1);
+    Some(Context {
+        before: (start..line).filter_map(read).collect(),
+        line: context_line,
+        after: (line + 1..=line.saturating_add(context_len))
+            .map_while(read)
+            .collect(),
+    })
+}
+
 fn source_path_key(path: &str) -> String {
     path.replace('\\', "/").trim_start_matches("./").to_string()
 }
@@ -542,7 +558,7 @@ mod test {
             "src\\lib\\greeting.ts",
         ] {
             let frame = mapped_frame(filename)
-                .resolve_frame(1, &catalog, 1)
+                .resolve_frame(1, &catalog, 5)
                 .await
                 .unwrap();
 
@@ -559,9 +575,26 @@ mod test {
             );
             let context = frame.context.expect(filename);
             assert_eq!(context.line.number, 9, "{filename}");
+            assert!(
+                [&context.line]
+                    .into_iter()
+                    .chain(&context.after)
+                    .all(|line| !line.line.ends_with('\n')),
+                "{filename}"
+            );
             assert_eq!(
                 context.after.first().map(|line| line.line.trim()),
                 Some("}"),
+                "{filename}"
+            );
+            // greeting.ts has 12 lines and ends with a newline.
+            assert_eq!(
+                context
+                    .after
+                    .iter()
+                    .map(|line| line.number)
+                    .collect::<Vec<_>>(),
+                [10, 11, 12],
                 "{filename}"
             );
         }

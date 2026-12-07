@@ -160,13 +160,16 @@ fn original_name<'a>(
             None => return Ok(None),
         },
     };
-    let Some(generated_text) = generated.text_from(token.dst_line, token.dst_col) else {
+    let Some(generated_text) = generated.text_from(token.dst_line, token.dst_col, scan_budget)?
+    else {
         return Ok(None);
     };
     let Some(renamed) = leading_identifier(generated_text, scan_budget)? else {
         return Ok(None);
     };
-    let Some(original_text) = original_source.text_from(token.src_line, token.src_col) else {
+    let Some(original_text) =
+        original_source.text_from(token.src_line, token.src_col, scan_budget)?
+    else {
         return Ok(None);
     };
     let Some(original) = leading_identifier(original_text, scan_budget)? else {
@@ -193,17 +196,34 @@ impl<'a> Columns<'a> {
         }
     }
 
-    fn text_from(&mut self, line: u32, col: u32) -> Option<&'a str> {
-        let text = self.view.get_line(line)?;
-        let offsets = self
-            .lines
-            .entry(line)
-            .or_insert_with(|| utf16_offsets(text));
+    fn text_from(
+        &mut self,
+        line: u32,
+        col: u32,
+        scan_budget: &mut usize,
+    ) -> Result<Option<&'a str>, OutOfBudget> {
+        let Some(text) = self.view.get_line(line) else {
+            return Ok(None);
+        };
+        let offsets = match self.lines.entry(line) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            // Indexing a non-ASCII line reads all of it and keeps 4 bytes per character, so it
+            // counts against the scan budget.
+            Entry::Vacant(entry) => {
+                if !text.is_ascii() {
+                    *scan_budget = scan_budget.checked_sub(text.len()).ok_or(OutOfBudget)?;
+                }
+                entry.insert(utf16_offsets(text))
+            }
+        };
         let byte_offset = match offsets {
             None => col as usize,
-            Some(offsets) => *offsets.get(col as usize)? as usize,
+            Some(offsets) => match offsets.get(col as usize) {
+                Some(&offset) => offset as usize,
+                None => return Ok(None),
+            },
         };
-        text.get(byte_offset..)
+        Ok(text.get(byte_offset..))
     }
 }
 
@@ -332,6 +352,23 @@ function n(r){if(!r)throw Error("\uD83D\uDC4B");return r}console.log(n(""));expo
         );
 
         assert_eq!(add_names_from_sources(BUN_MINIFIED, &rooted), None);
+    }
+
+    #[test]
+    fn a_long_non_ascii_line_counts_against_the_scan_budget() {
+        // One token, so the budget is its 1 MiB floor, into a 2 MiB line with one non-ASCII character.
+        let source = format!("longName({}é);", "x".repeat(2 * 1024 * 1024));
+        let mut builder = SourceMapBuilder::new(None);
+        let src = builder.add_source("src.js");
+        builder.set_source_contents(src, Some(source.as_str()));
+        builder.add_raw(0, 0, 0, 0, Some(src), None, false);
+        let mut map = Vec::new();
+        builder.into_sourcemap().to_writer(&mut map).unwrap();
+
+        assert_eq!(
+            add_names_from_sources("a();", &String::from_utf8(map).unwrap()),
+            None
+        );
     }
 
     #[test]
