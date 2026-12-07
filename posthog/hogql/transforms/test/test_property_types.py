@@ -3205,6 +3205,14 @@ class TestTimezoneIndexPruning(ClickhouseTestMixin, BaseTest):
         assert re.search(r"less\(events\.timestamp, toDateTime64", where_clause), where_clause
         assert "toTimeZone" in select_clause, f"Expected toTimeZone in SELECT for display, got:\n{select_clause}"
 
+    def test_select_alias_compared_with_a_column_keeps_its_comparison(self):
+        sql, _ = self._compile_hogql(
+            "SELECT timestamp AS ts, observed_timestamp AS observed FROM logs WHERE ts <= observed",
+            timezone="America/New_York",
+        )
+        where_clause = sql.split("WHERE")[1]
+        assert "lessOrEquals(ts, observed)" in where_clause, where_clause
+
     @parameterized.expand(
         [
             ("assume_not_null_date_bound", "assumeNotNull(toStartOfWeek(toDateTime('2024-03-03 00:00:00')))"),

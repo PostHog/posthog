@@ -25,7 +25,7 @@ from posthog.hogql.property_planner import PropertySourceKind, metadata_constant
 from posthog.hogql.resolver_utils import projecting_select_type
 from posthog.hogql.restricted_properties import restricted_property_keys_for_table_type
 from posthog.hogql.type_system import least_common_supertype, normalized_runtime_type, parse_sql_runtime_type
-from posthog.hogql.visitor import CloningVisitor, TraversingVisitor
+from posthog.hogql.visitor import CloningVisitor, GetFieldsTraverser, TraversingVisitor
 
 from posthog.clickhouse.materialized_column_types import MATERIALIZATION_VALID_TABLES, MaterializedColumn
 from posthog.dataclasses import frozen
@@ -786,7 +786,8 @@ class PropertySwapper(CloningVisitor):
 
     def _extract_toTimeZone_parts(self, node: ast.CompareOperation) -> ToTimeZoneParts | None:
         """Extract the bare field, timezone, other side and side from a comparison
-        where one side is toTimeZone(field, tz), or a SELECT alias of a DateTime column.
+        where one side is toTimeZone(field, tz), or a SELECT alias of a DateTime column
+        and the other side reads no column.
 
         Returns None if the pattern doesn't match.
         swapped=True means the toTimeZone was on the right side.
@@ -808,7 +809,9 @@ class PropertySwapper(CloningVisitor):
                         swapped=not left_is_tz,
                     )
             column = self._datetime_column_behind_select_alias(inner)
-            if column is not None:
+            # _anchor_to_timezone casts the other side to DateTime64(6). A DateTime64(9) column there loses its
+            # sub-microsecond part, so the rewritten filter could keep other rows than the alias comparison.
+            if column is not None and not GetFieldsTraverser(other_side).fields:
                 return ToTimeZoneParts(
                     bare_field=column,
                     timezone=self.timezone,
