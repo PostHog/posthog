@@ -1992,7 +1992,7 @@ describe("CodexAppServerAgent", () => {
     const threadStart = stub.requests.find((r) => r.method === "thread/start");
     expect(threadStart?.params).toMatchObject({
       developerInstructions: expect.stringMatching(
-        /^Codex guidance\.\n\nYou are a repo selector\.\n\nWhen `exec_command` returns a `session_id`[^\n]*`yield_time_ms` of at least 30000[^\n]*$/,
+        /^Codex guidance\.\n\nYou are a repo selector\.\n\nWhen a command you expect to finish[^\n]*`write_stdin` with empty `chars` and a `yield_time_ms` of 30000 to 120000[^\n]*$/,
       ),
       config: {
         mcp_servers: {
@@ -2120,7 +2120,7 @@ describe("CodexAppServerAgent", () => {
       (threadStart?.params as { developerInstructions?: string })
         .developerInstructions,
     ).toMatch(
-      /^Be a careful engineer\.\n\nUse RTK\.\n\nWhen `exec_command`[^\n]*$/,
+      /^Be a careful engineer\.\n\nUse RTK\.\n\nWhen a command you expect to finish[^\n]*$/,
     );
   });
 
@@ -2186,7 +2186,7 @@ describe("CodexAppServerAgent", () => {
       (threadStart?.params as { developerInstructions?: string })
         .developerInstructions,
     ).toMatch(
-      /^Codex base guidance\.\n\nTask: fix the bug\.\n\nWhen `exec_command`[^\n]*$/,
+      /^Codex base guidance\.\n\nTask: fix the bug\.\n\nWhen a command you expect to finish[^\n]*$/,
     );
   });
 
@@ -2248,7 +2248,7 @@ describe("CodexAppServerAgent", () => {
     ).toEqual({ type: "dangerFullAccess" });
   });
 
-  it("keeps a tool-only cloud run read-only and unapproved whatever the mode", async () => {
+  it("keeps a tool-only cloud run read-only, unapproved and without shell guidance whatever the mode", async () => {
     const stub = makeStubRpc({
       "thread/start": { thread: { id: "t" } },
       "turn/start": { turn: { id: "turn_1" } },

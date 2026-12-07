@@ -136,7 +136,7 @@ const GENERIC_FATAL_ERROR_MESSAGE =
 /** Keeps an excessively long upstream payload out of the chat bubble. */
 const MAX_FATAL_CAUSE_LENGTH = 400;
 const WAIT_IN_SLICES_INSTRUCTION =
-  "When `exec_command` returns a `session_id` because the command is still running, wait for it by calling `write_stdin` with empty `chars` and a `yield_time_ms` of at least 30000 (up to 120000 for builds, installs and test suites). That call is a wait, not a peek: it returns as soon as the command exits, while every short check re-sends the whole conversation.";
+  "When a command you expect to finish, such as a build, install or test run, is still running after `exec_command` returns a `session_id`, wait for it by calling `write_stdin` with empty `chars` and a `yield_time_ms` of 30000 to 120000. That call is a wait, not a peek: it returns as soon as the command exits, while every short check re-sends the whole conversation.";
 
 /**
  * Frame an unclassified fatal error for the reader, keeping the upstream cause.
