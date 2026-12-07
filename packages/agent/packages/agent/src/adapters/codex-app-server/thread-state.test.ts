@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -90,6 +91,14 @@ describe("resolveCodexSessionThread", () => {
     await expect(resolveCodexSessionThread(codexHome, "a")).resolves.toBe(
       expected,
     );
+  });
+
+  it("stops at a successor entry that is not a regular file", async () => {
+    await recordCodexSessionThread(codexHome, "a", "b");
+    execFileSync("mkfifo", [
+      join(codexHome, "sessions", "posthog-thread-successors", "b"),
+    ]);
+    await expect(resolveCodexSessionThread(codexHome, "a")).resolves.toBe("b");
   });
 
   it("never touches a path outside its folder", async () => {

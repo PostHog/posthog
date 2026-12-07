@@ -1,5 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import {
+  type FileHandle,
+  mkdir,
+  open,
+  readdir,
+  rename,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -61,15 +69,29 @@ export async function resolveCodexSessionThread(
   let threadId = sessionId;
   while (THREAD_ID_PATTERN.test(threadId) && !seen.has(threadId)) {
     seen.add(threadId);
-    const next = await readFile(
+    const next = await readThreadId(
       path.join(sessionThreadDir(home), threadId),
-      "utf8",
-    ).then(
-      (text) => text.trim(),
-      () => "",
     );
     if (!THREAD_ID_PATTERN.test(next)) break;
     threadId = next;
   }
   return threadId;
+}
+
+async function readThreadId(file: string): Promise<string> {
+  let handle: FileHandle | undefined;
+  try {
+    handle = await open(
+      file,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    if (!(await handle.stat()).isFile()) return "";
+    const buffer = Buffer.alloc(128);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    return buffer.toString("utf8", 0, bytesRead).trim();
+  } catch {
+    return "";
+  } finally {
+    await handle?.close();
+  }
 }
