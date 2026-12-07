@@ -139,7 +139,9 @@ test('dismisses the floating chat through its accessible background button', () 
     const onBack = jest.fn()
     render(<ChatScreen source={{ entry: 'compose', origin: null }} floatingComposer onBack={onBack} />)
 
-    fireEvent.press(screen.getByRole('button', { name: 'Dismiss new chat' }))
+    const dismiss = screen.getByLabelText('Dismiss new chat')
+    expect(dismiss).toHaveProp('accessibilityRole', 'button')
+    fireEvent.press(dismiss)
 
     expect(onBack).toHaveBeenCalledTimes(1)
 })

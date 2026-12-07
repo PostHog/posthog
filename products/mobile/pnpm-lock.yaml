@@ -218,9 +218,9 @@ importers:
       typescript:
         specifier: ~5.9.2
         version: 5.9.3
-      wawoff2:
-        specifier: 2.0.1
-        version: 2.0.1
+      woff-lib:
+        specifier: 0.0.3
+        version: 0.0.3
 
 packages:
 
@@ -2125,6 +2125,10 @@ packages:
   braces@3.0.3:
     resolution: {integrity: sha512-yQbXgO/OSZVD2IsiLlro+7Hf6Q18EJrKSEsdoMzKePKXct3gvD8oLcOQdIzGupr5Fj+EDe8gO/lxc1BzfMpxvA==}
     engines: {node: '>=8'}
+
+  brotli-lib@0.0.7:
+    resolution: {integrity: sha512-ph4vAFd0gGa9nl94BeFLnjsWt3XfpRD6dPoUWPLrj3GO6qcx2pb7S/2O2zwxt2+a4Co5+cMBuPgj/N0zUo+pvw==}
+    engines: {node: '>=12'}
 
   browserslist@4.29.3:
     resolution: {integrity: sha512-1R4kiYKXGViqEN0CnoDrXc1StD9niAwu+j2dukWzrD4bJgsD4lDmEp0CRbc6E/vYJIfTHwPmwyaKtVSudICdPA==}
@@ -4797,10 +4801,6 @@ packages:
   warn-once@0.1.1:
     resolution: {integrity: sha512-VkQZJbO8zVImzYFteBXvBOZEl1qL175WH8VmZcxF2fZAoudNhNDvHi+doCaAEdU2l2vtcIwa2zn0QK5+I1HQ3Q==}
 
-  wawoff2@2.0.1:
-    resolution: {integrity: sha512-r0CEmvpH63r4T15ebFqeOjGqU4+EgTx4I510NtK35EMciSdcTxCw3Byy3JnBonz7iyIFZ0AbVo0bbFpEVuhCYA==}
-    hasBin: true
-
   wcwidth@1.0.1:
     resolution: {integrity: sha512-XHPEwS0q6TaxcvG85+8EYkbiCux2XtWG2mkc47Ng2A77BQu9+DqIOJldST4HgPkuea7dvKSj5VgX3P1d4rW8Tg==}
 
@@ -4837,6 +4837,10 @@ packages:
     resolution: {integrity: sha512-BLI3Tl1TW3Pvl70l3yq3Y64i+awpwXqsGBYWkkqMtnbXgrMD+yj7rhW0kuEDxzJaYXGjEW5ogapKNMEKNMjibA==}
     engines: {node: '>= 8'}
     hasBin: true
+
+  woff-lib@0.0.3:
+    resolution: {integrity: sha512-GHPHOEUL7A8EXRID4LWiMvEHc7Mag6SN43ly0+QIlrtHxslI09LOOPDAnenN19fO8mv1iguYDKsoGMzJmYMtNQ==}
+    engines: {node: '>=16'}
 
   wrap-ansi@7.0.0:
     resolution: {integrity: sha512-YVGIj2kamLSTxw6NsZjoBxfSwsn0ycdesmc4p+Q21c5zPuZ1pl+NfxVdxPtdHvmNVOQ6XSYG4AUtyt/Fi7D16Q==}
@@ -7400,6 +7404,8 @@ snapshots:
   braces@3.0.3:
     dependencies:
       fill-range: 7.1.1
+
+  brotli-lib@0.0.7: {}
 
   browserslist@4.29.3:
     dependencies:
@@ -10428,10 +10434,6 @@ snapshots:
 
   warn-once@0.1.1: {}
 
-  wawoff2@2.0.1:
-    dependencies:
-      argparse: 2.0.1
-
   wcwidth@1.0.1:
     dependencies:
       defaults: 1.0.4
@@ -10463,6 +10465,10 @@ snapshots:
   which@2.0.2:
     dependencies:
       isexe: 2.0.0
+
+  woff-lib@0.0.3:
+    dependencies:
+      brotli-lib: 0.0.7
 
   wrap-ansi@7.0.0:
     dependencies:
