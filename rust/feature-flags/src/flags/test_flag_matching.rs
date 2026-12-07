@@ -52,12 +52,12 @@ mod tests {
             mock::MockInto,
             test_utils::{
                 counter_total, failing_group_type_cache, flag_list_with_metadata,
-                mock_group_type_cache, setup_invalid_pg_client, CountingFailingClient,
-                StalledPgClient, TestContext,
+                histogram_samples, mock_group_type_cache, setup_invalid_pg_client,
+                CountingFailingClient, StalledPgClient, TestContext,
             },
         },
     };
-    use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
+    use metrics_util::debugging::{DebuggingRecorder, Snapshotter};
     use personhog_proto::personhog::types::v1::{GetFlagContextRequest, GroupIdentifier};
 
     fn empty_group_type_cache() -> Arc<GroupTypeCacheManager> {
@@ -8812,28 +8812,11 @@ mod tests {
     }
 
     fn db_prep_samples(snapshotter: &Snapshotter) -> Vec<([String; 3], f64)> {
-        snapshotter
-            .snapshot()
-            .into_vec()
-            .into_iter()
-            .filter(|(key, ..)| key.key().name() == FLAG_DB_PREP_DURATION_MS)
-            .flat_map(|(key, _, _, value)| {
-                let label = |name: &str| {
-                    key.key()
-                        .labels()
-                        .find(|label| label.key() == name)
-                        .map(|label| label.value().to_string())
-                        .unwrap()
-                };
-                let labels = ["source", "needs", "outcome"].map(label);
-                let DebugValue::Histogram(durations) = value else {
-                    panic!("{FLAG_DB_PREP_DURATION_MS} must be a histogram, got {value:?}");
-                };
-                durations
-                    .into_iter()
-                    .map(move |duration| (labels.clone(), duration.into_inner()))
-            })
-            .collect()
+        histogram_samples(
+            snapshotter,
+            FLAG_DB_PREP_DURATION_MS,
+            ["source", "needs", "outcome"],
+        )
     }
 
     fn db_prep_labels(snapshotter: &Snapshotter) -> Vec<[String; 3]> {

@@ -331,6 +331,36 @@ pub fn counter_total(
         .sum()
 }
 
+#[cfg(test)]
+pub fn histogram_samples<const N: usize>(
+    snapshotter: &metrics_util::debugging::Snapshotter,
+    name: &str,
+    label_names: [&str; N],
+) -> Vec<([String; N], f64)> {
+    snapshotter
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .filter(|(key, ..)| key.key().name() == name)
+        .flat_map(|(key, _, _, value)| {
+            let label = |label_name: &str| {
+                key.key()
+                    .labels()
+                    .find(|label| label.key() == label_name)
+                    .map(|label| label.value().to_string())
+                    .unwrap()
+            };
+            let labels = label_names.map(label);
+            let metrics_util::debugging::DebugValue::Histogram(samples) = value else {
+                panic!("{name} must be a histogram, got {value:?}");
+            };
+            samples
+                .into_iter()
+                .map(move |sample| (labels.clone(), sample.into_inner()))
+        })
+        .collect()
+}
+
 /// A dummy S3 client (always NotFound) for injecting into the test server.
 pub fn dummy_s3_client() -> Arc<dyn common_hypercache::S3Client + Send + Sync> {
     Arc::new(AlwaysMissS3Client)
