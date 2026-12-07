@@ -35,7 +35,11 @@ from products.cdp.backend.workflow_step_resume import RESULT_BYTE_CAP, cap_value
 from products.replay_vision.backend.core.constants import APPLY_SCANNER_EXECUTION_TIMEOUT
 from products.replay_vision.backend.distinct_ids import replay_vision_distinct_id
 from products.replay_vision.backend.error_kinds import ErrorKind, FailureKind, IneligibleSessionKind, parse_error_reason
-from products.replay_vision.backend.models.replay_observation import TERMINAL_STATUSES, ReplayObservation
+from products.replay_vision.backend.models.replay_observation import (
+    TERMINAL_STATUSES,
+    ObservationStatus,
+    ReplayObservation,
+)
 from products.replay_vision.backend.models.replay_observation_request import (
     ObservationRequestSource,
     ReplayObservationRequest,
@@ -673,7 +677,7 @@ def step_result(
         if observation is not None and session.state == RequestSessionState.SUCCEEDED
         else None
     )
-    return _step_answer(session.state.value, output, _unanswered_reason(session))
+    return _step_answer(session.state.value, output, unanswered_reasons(session))
 
 
 _SKIPPED_REASONS: dict[ScanOutcome | None, str] = {
@@ -710,7 +714,7 @@ _FAILURE_REASONS: dict[ErrorKind, str] = {
 }
 
 
-def _unanswered_reason(session: RequestSession) -> list[str]:
+def unanswered_reasons(session: RequestSession) -> list[str]:
     """Why the step got no answer, so a workflow can tell a used-up limit from a session that can't be scanned."""
     state = session.state
     if state == RequestSessionState.SUCCEEDED:
@@ -719,18 +723,35 @@ def _unanswered_reason(session: RequestSession) -> list[str]:
         return [_SKIPPED_REASONS.get(session.scan_outcome, "The session wasn't scanned.")]
     if state == RequestSessionState.LOST:
         return ["The scan ran out of time before it finished."]
-    error_reason = parse_error_reason(session.observation.error_reason if session.observation is not None else "")
-    kind = error_reason.kind
+    error_reason = session.observation.error_reason if session.observation is not None else ""
     if state == RequestSessionState.INELIGIBLE:
-        reason = (kind is not None and _INELIGIBLE_REASONS.get(kind)) or "Replay Vision can't scan this session."
-        detail = error_reason.message.strip()
-        return [f"{reason} {detail}." if detail and kind in _INELIGIBLE_KINDS_WITH_DETAIL else reason]
+        return [_ineligible_reason(error_reason)]
     if state == RequestSessionState.FAILED:
         # No observation means the scan never started: it failed to launch, or the process starting it died.
         if session.observation is None:
             return ["The scan failed to start."]
-        return [(kind is not None and _FAILURE_REASONS.get(kind)) or "The scan failed."]
+        return [_failure_reason(error_reason)]
     return []
+
+
+def unanswered_observation_reason(observation: ReplayObservation) -> str:
+    """Why a failed or ineligible observation holds no answer, in the words `unanswered_reasons` uses."""
+    if observation.status == ObservationStatus.INELIGIBLE:
+        return _ineligible_reason(observation.error_reason)
+    return _failure_reason(observation.error_reason)
+
+
+def _ineligible_reason(raw_error_reason: str) -> str:
+    error_reason = parse_error_reason(raw_error_reason)
+    kind = error_reason.kind
+    reason = (kind is not None and _INELIGIBLE_REASONS.get(kind)) or "Replay Vision can't scan this session."
+    detail = error_reason.message.strip()
+    return f"{reason} {detail}." if detail and kind in _INELIGIBLE_KINDS_WITH_DETAIL else reason
+
+
+def _failure_reason(raw_error_reason: str) -> str:
+    kind = parse_error_reason(raw_error_reason).kind
+    return (kind is not None and _FAILURE_REASONS.get(kind)) or "The scan failed."
 
 
 # The answer a workflow step gets, per scanner type. Internal fields (citation segments, idle periods)

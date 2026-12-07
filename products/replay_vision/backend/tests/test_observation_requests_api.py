@@ -37,11 +37,11 @@ from products.replay_vision.backend.observation_requests import (
     RequestSession,
     RequestSessionState,
     _complete_page,
-    _unanswered_reason,
     complete_settled_requests,
     recording_viewer_access,
     request_progress,
     start_waiting_requests,
+    unanswered_reasons,
 )
 from products.replay_vision.backend.scan_outcomes import ScanOutcome
 from products.replay_vision.backend.tests.helpers import create_experiment, snapshot_for
@@ -459,7 +459,7 @@ class TestUnansweredReason:
             session_id="s1", scan_outcome=ScanOutcome(scan_outcome), state=state, observation=observation
         )
 
-        assert _unanswered_reason(session) == expected
+        assert unanswered_reasons(session) == expected
 
 
 class TestCompleteSettledRequests(APIBaseTest):
