@@ -1056,7 +1056,14 @@ class VercelIntegration:
 
     @staticmethod
     def _authenticate_and_login_user(request, claims: VercelUserClaims, resource_id: str | None) -> User:
-        user = VercelIntegration._find_sso_user(claims)
+        try:
+            user = VercelIntegration._find_sso_user(claims)
+        except ExclusiveMembershipError:
+            # The refusal names the account's organization, so a blocked account gets the standard refusal instead.
+            existing_user = EmailLookupHandler.get_user_by_email(claims.user_email or "", is_active=None)
+            if existing_user and account_refused(request, existing_user, call_site="vercel_sso", impersonated=False):
+                raise SSOLoginRefused()
+            raise
         if account_refused(request, user, call_site="vercel_sso", impersonated=False):
             raise SSOLoginRefused()
         if user.is_email_verified is not True and VercelIntegration._claims_prove_email(claims, user.email):

@@ -19,6 +19,7 @@ from rest_framework import exceptions
 from rest_framework.exceptions import NotFound, ValidationError
 
 from posthog.api.email_verification import VERIFICATION_DISABLED_FLAG
+from posthog.auth import ACCOUNT_BLOCKED_LOGIN_URL
 from posthog.constants import AvailableFeature
 from posthog.helpers.email_utils import EmailLookupHandler
 from posthog.integrations import IntegrationConflict, IntegrationReader
@@ -766,6 +767,28 @@ class TestVercelIntegration(TestCase):
 
         assert "Exclusive org" in str(error.value.detail)
         assert not OrganizationMembership.objects.filter(user=member, organization=self.organization).exists()
+
+    @patch("ee.vercel.integration.account_refused", return_value=True)
+    def test_sso_refuses_a_blocked_account_without_naming_its_organization(self, _refused) -> None:
+        exclusive_org = Organization.objects.create(name="Exclusive org", enforce_exclusive_membership=True)
+        exclusive_org.available_product_features = [
+            {"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}
+        ]
+        exclusive_org.save()
+        member = User.objects.create_user(email="member@example.com", password="member", first_name="Member")
+        member.join(organization=exclusive_org)
+        claims = self._create_user_claims("vercel_blocked_member")
+        claims.user_email = "member@example.com"
+        claims.user_email_verified = True
+        VercelIntegration.set_cached_claims("blocked_code", claims, timeout=300)
+        request = RequestFactory().get("/")
+        SessionMiddleware(lambda request: HttpResponse()).process_request(request)
+
+        redirect = VercelIntegration.authenticate_sso(
+            request, SSOParams(mode="sso", code="blocked_code", state="test_state")
+        )
+
+        assert redirect == ACCOUNT_BLOCKED_LOGIN_URL
 
     @parameterized.expand(
         [

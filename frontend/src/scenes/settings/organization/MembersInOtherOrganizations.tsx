@@ -45,7 +45,10 @@ export function MembersInOtherOrganizations(): JSX.Element {
             <p className="text-sm m-0">
                 These members joined other organizations before this setting was on. They keep those memberships.
             </p>
-            <ul className="flex flex-col gap-1 m-0 p-0 list-none" data-attr="org-exclusive-membership-members">
+            <ul
+                className="ph-replay-block flex flex-col gap-1 m-0 p-0 list-none"
+                data-attr="org-exclusive-membership-members"
+            >
                 {membersInOtherOrganizations.map((member) => (
                     <li key={member.uuid} className="text-sm">
                         <span className="font-semibold">{member.first_name || member.email}</span>

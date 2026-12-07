@@ -54,7 +54,10 @@ export function QuillMembersInOtherOrganizations(): JSX.Element {
             <Text size="sm" render={<p className="m-0" />}>
                 These members joined other organizations before this setting was on. They keep those memberships.
             </Text>
-            <ul className="flex flex-col gap-1 m-0 p-0 list-none" data-attr="org-exclusive-membership-members">
+            <ul
+                className="ph-replay-block flex flex-col gap-1 m-0 p-0 list-none"
+                data-attr="org-exclusive-membership-members"
+            >
                 {membersInOtherOrganizations.map((member) => (
                     <li key={member.uuid}>
                         <Text size="sm">{member.first_name || member.email}</Text>
