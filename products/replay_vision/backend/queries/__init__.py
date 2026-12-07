@@ -8,9 +8,7 @@ from products.replay_vision.backend.queries.scanner_volume_estimate import (
     ScannerVolumeEstimate,
     estimate_scanner_session_volume,
     has_recent_matching_recording,
-    is_experiment_linkage_unresolved,
     project_monthly_observations,
-    refresh_scanner_estimate,
 )
 
 __all__ = [
@@ -23,7 +21,5 @@ __all__ = [
     "ScannerVolumeEstimate",
     "estimate_scanner_session_volume",
     "has_recent_matching_recording",
-    "is_experiment_linkage_unresolved",
     "project_monthly_observations",
-    "refresh_scanner_estimate",
 ]
