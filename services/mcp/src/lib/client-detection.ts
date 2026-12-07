@@ -29,10 +29,6 @@
  *   the model. Used to keep the env-context on the exec command description for
  *   them. Cowork surfaces instructions normally, so it is deliberately excluded.
  *
- * - `shellAccess()` decides whether the get-started steps lead with the setup
- *   prompt that runs `install.sh`. A client it does not recognize gets `maybe`,
- *   so the steps offer both that prompt and the chat path.
- *
  * - `capabilities` is a feature-flag-style object describing protocol
  *   features the client actually implements (e.g. `supportsInstructions` —
  *   Codex ignores the `instructions` field returned from `initialize`).
@@ -146,20 +142,13 @@ export const ANTHROPIC_UI_HOST_VENDOR_FRAGMENTS = ['claudeai', 'cowork'] as cons
 // is not a chat host even though it is a UI host.
 export const ANTHROPIC_CHAT_HOST_VENDOR_FRAGMENTS = ['claudeai'] as const
 
-// Claude Code runs shell commands for the user. Cowork can too, but Claude desktop chat also
-// reports `Cowork`, so a session with that header may have no shell. Any other Anthropic product
-// is also unknown, so only these two lists answer `yes` or `no` for a vendor header.
+// Claude desktop chat also reports `Cowork`, so Cowork and any unlisted Anthropic product answer `maybe`.
 const ANTHROPIC_SHELL_VENDOR_FRAGMENTS = ['claudecode'] as const
-const ANTHROPIC_NO_SHELL_VENDOR_FRAGMENTS = ['claudeai', 'claudeartifacts'] as const
+const ANTHROPIC_NO_SHELL_VENDOR_FRAGMENTS = ['claudeai', 'claudedesign', 'claudeartifacts'] as const
 
-// Claude Code reports `claude-code` as its User-Agent product and client name from the terminal,
-// its desktop and IDE hosts, the Agent SDK and `mcp-remote` alike. Codex CLI and the Codex app
-// report `codex-mcp-client`.
-const SHELL_CLIENT_PRODUCTS = ['claude-code', 'codex-mcp-client'] as const
+const CLAUDE_CODE_CLIENT_NAMES = ['claude-code'] as const
 
-// Codex also connects through OpenAI's shared `openai-mcp` client, which ChatGPT uses too. Only the
-// `(Codex)` label in its User-Agent or client name tells the two apart.
-const OPENAI_CODEX_LABEL = /\(\s*codex\s*[;,)]/i
+const CODEX_FRAGMENTS = ['codex'] as const
 
 // Anthropic surfaces that render MCP UI apps on the `exec` response itself, so they
 // get the same treatment as the PostHog Desktop consumer. `Cowork` is not one: Claude
@@ -219,8 +208,8 @@ type CapabilityOverride = {
 
 const CLIENT_CAPABILITY_OVERRIDES: readonly CapabilityOverride[] = [
     {
-        fragments: ['codex'],
-        userAgentFragments: ['codex'],
+        fragments: CODEX_FRAGMENTS,
+        userAgentFragments: CODEX_FRAGMENTS,
         capabilities: { supportsInstructions: false, toolResultTokenLimit: CODEX_TOOL_RESULT_TOKEN_LIMIT },
     },
 ]
@@ -372,9 +361,7 @@ export class MCPClientProfile {
     }
 
     shellAccess(): ShellAccess {
-        // The vendor header is authoritative because Anthropic pools one transport across
-        // products, so the pooled client name and the `Claude-User` User-Agent are shared by
-        // surfaces with and without a shell.
+        // Anthropic pools one transport across products, so only the vendor header tells them apart.
         if (this.vendorClient) {
             if (matchesAnyFragment(this.vendorClient, ANTHROPIC_SHELL_VENDOR_FRAGMENTS)) {
                 return 'yes'
@@ -384,7 +371,7 @@ export class MCPClientProfile {
         if (this.isAnthropicConnector() || this.isArtifactRuntime()) {
             return 'no'
         }
-        if (this.isCursor() || this.isShellClientProduct() || this.isCodexThroughOpenAI()) {
+        if (this.isCursor() || this.isClaudeCodeClient() || this.isCodex()) {
             return 'yes'
         }
         const isOpenAIChat =
@@ -393,16 +380,16 @@ export class MCPClientProfile {
         return isOpenAIChat ? 'no' : 'maybe'
     }
 
-    private isShellClientProduct(): boolean {
+    private isClaudeCodeClient(): boolean {
         return (
-            matchesProductName(this.userAgent, SHELL_CLIENT_PRODUCTS) ||
-            matchesProductName(this.clientName, SHELL_CLIENT_PRODUCTS)
+            matchesProductName(this.userAgent, CLAUDE_CODE_CLIENT_NAMES) ||
+            matchesProductName(this.clientName, CLAUDE_CODE_CLIENT_NAMES)
         )
     }
 
-    private isCodexThroughOpenAI(): boolean {
-        return [this.userAgent, this.clientName].some(
-            (value) => matchesProductName(value, OPENAI_RENDER_UI_CLIENT_NAMES) && OPENAI_CODEX_LABEL.test(value ?? '')
+    private isCodex(): boolean {
+        return (
+            matchesAnyFragment(this.clientName, CODEX_FRAGMENTS) || matchesAnyFragment(this.userAgent, CODEX_FRAGMENTS)
         )
     }
 

@@ -238,8 +238,7 @@ async function getStartedCard(context: Context, state: ResolvedState): Promise<G
     return { ...card, [POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY]: await getStartedText(context, state, read) }
 }
 
-// Reads the identity live-first per field instead of through the session-first `state.clientProfile`, because a
-// pooled Anthropic session can switch products between calls.
+// Not `state.clientProfile`, which is session-first: a pooled Anthropic session can switch products between calls.
 function callerShellAccess({ requestContext, sessionContext }: ResolvedState): ShellAccess {
     const { mcpClientName, mcpVendorClient } = getEffectiveMCPClientIdentity(requestContext, sessionContext)
     return clientShellAccess({

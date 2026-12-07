@@ -357,12 +357,12 @@ describe('MCPClientProfile', () => {
             },
             {
                 client: 'Codex CLI',
-                input: { clientName: 'codex-mcp-client', userAgent: 'codex-mcp-client/0.50.0' },
+                input: { clientName: 'codex-mcp-client' },
                 expected: 'yes',
             },
             {
                 client: 'Codex through the ChatGPT app',
-                input: { clientName: 'openai-mcp (Codex)', userAgent: 'openai-mcp/1.0.0 (Codex)' },
+                input: { clientName: 'openai-mcp', userAgent: 'openai-mcp/1.0.0 (Codex)' },
                 expected: 'yes',
             },
             {
@@ -383,6 +383,11 @@ describe('MCPClientProfile', () => {
             {
                 client: 'Claude web without the vendor header',
                 input: { clientName: 'Anthropic/ClaudeAI', userAgent: 'Claude-User' },
+                expected: 'no',
+            },
+            {
+                client: 'Claude Design',
+                input: { vendorClient: 'ClaudeDesign', clientName: 'Anthropic/ClaudeAI', userAgent: 'Claude-User' },
                 expected: 'no',
             },
             {
@@ -408,6 +413,11 @@ describe('MCPClientProfile', () => {
             {
                 client: 'an unrecognized agent',
                 input: { clientName: 'example-agent', userAgent: 'example-agent/1.0.0' },
+                expected: 'maybe',
+            },
+            {
+                client: 'an agent whose name only starts with claude-code',
+                input: { clientName: 'claude-code-router', userAgent: 'claude-code-router/1.0.0' },
                 expected: 'maybe',
             },
             { client: 'a client with no identity', input: {}, expected: 'maybe' },
