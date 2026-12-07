@@ -56,6 +56,18 @@ class CatalogHintsSourceThrottle(SimpleRateThrottle):
         team_id = PersonalApiKeyRateThrottle.safely_get_team_id_from_view(view)
         return self.cache_format % {"scope": self.scope, "ident": f"{team_id}:{source_id}"}
 
+    def give_back(self) -> None:
+        """Remove the call that ``allow_request`` just counted, for a batch that stored nothing.
+
+        Only a stored batch replaces descriptions. A caller who sends batches that are refused still meets the
+        per-user limits of the endpoint.
+        """
+        if self.key is None or not self.history:
+            return
+        self.history.pop(0)
+        _, duration = self.parse_rate(self.rate)
+        self.cache.set(self.key, self.history, duration)
+
 
 class CatalogDescriptionHintSerializer(serializers.Serializer):
     table_name = serializers.CharField(
@@ -146,11 +158,17 @@ class ExternalDataSourceCatalogHintsMixin(base.ExternalDataSourceViewSetBase):
                 team_id=source.team_id, source_id=source.id, hints=hints, user=cast(User, request.user)
             )
         except HintsRefused as refused:
+            throttle.give_back()
             raise ValidationError({"descriptions": [refused_items_message("descriptions", refused.reasons)]})
         except TooManyHints as error:
+            throttle.give_back()
             raise ValidationError({"descriptions": [str(error)]})
-        # The post-sync step applies the hints of every other table.
-        apply_catalog_hints_to_synced_tables.delay(source.team_id, str(source.id))
+        # The tables of the batch that synced before the hints arrived get them now. The others get them after their sync.
+        apply_catalog_hints_to_synced_tables.delay(
+            source.team_id,
+            str(source.id),
+            sorted(resolved_table_names(source.team_id, source.id, (hint.table_name for hint in hints))),
+        )
         report_user_action(
             cast(User, request.user),
             CATALOG_HINTS_SAVED_EVENT,
