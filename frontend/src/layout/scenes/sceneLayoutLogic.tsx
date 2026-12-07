@@ -18,13 +18,13 @@ export interface sceneLayoutLogicValues {
     mainContentRect: DOMRect | null // panelLayoutLogic
     selectedTab: SidePanelTab | null // sidePanelStateLogic
     sidePanelOpen: boolean // sidePanelStateLogic
+    sceneHeaderTwoLines: boolean
     sceneLayoutConfig: SceneConfig | null
     scenePanelElement: HTMLElement | null
     scenePanelIsPresent: boolean
     scenePanelOpen: boolean
     scenePanelOpenManual: boolean
     sceneTakeoverActive: boolean
-    sceneHeaderTwoLines: boolean
     sceneTakeoverElement: HTMLElement | null
     showDescription: boolean
 }

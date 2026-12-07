@@ -9,6 +9,7 @@ import {
     isValidElement,
     useContext,
     useEffect,
+    useMemo,
     useState,
 } from 'react'
 import { createPortal } from 'react-dom'
@@ -110,6 +111,7 @@ export function SceneMenuBar({ children, className }: SceneMenuBarProps): JSX.El
     const indexedItems = useSceneMenuBarIndexCount(searchable ? barElement : null)
     const helpItems = useSceneMenuBarIndexCount(searchable ? barElement : null, 'Help')
     const pageMenusEmpty = indexedItems !== null && indexedItems - (helpItems ?? 0) === 0
+    const searchContext = useMemo(() => ({ root: barElement, inTitleRow: !!slot }), [barElement, slot])
 
     useEffect(() => {
         captureSceneMenuBar('scene menu bar shown')
@@ -145,7 +147,7 @@ export function SceneMenuBar({ children, className }: SceneMenuBarProps): JSX.El
                   hover-to-switch between menus.
                 */}
             {searchable ? (
-                <SceneMenuBarSearchContext.Provider value={{ root: barElement, inTitleRow: !!slot }}>
+                <SceneMenuBarSearchContext.Provider value={searchContext}>
                     {/* Hidden rather than unmounted: the menus' item indexes stay mounted, so the bar returns when items do. */}
                     <Menubar className={cn('gap-0 border-0', pageMenusEmpty && 'hidden')}>
                         <SceneMenuBarSearchableMenus>{children}</SceneMenuBarSearchableMenus>
@@ -301,12 +303,9 @@ function SceneMenuBarHelpMenu({ staffItems = [] }: { staffItems?: ReactNode[] })
 /** A labelled group inside a menu. Search shows its label in the item's path. */
 function SceneMenuBarSection({ label, children }: { label: string; children: ReactNode }): JSX.Element {
     const scope = useContext(SceneMenuBarIndexContext)
-    if (scope) {
-        return (
-            <SceneMenuBarIndexContext.Provider value={{ ...scope, path: [...scope.path, label] }}>
-                {children}
-            </SceneMenuBarIndexContext.Provider>
-        )
+    const sectionScope = useMemo(() => scope && { ...scope, path: [...scope.path, label] }, [scope, label])
+    if (sectionScope) {
+        return <SceneMenuBarIndexContext.Provider value={sectionScope}>{children}</SceneMenuBarIndexContext.Provider>
     }
     return (
         <MenubarGroup>
@@ -469,14 +468,13 @@ function SceneMenuBarSearchableMenu({
     const [query, setQuery] = useState('')
     const indexable = !disabled && !hasNoRenderableChildren(children)
     const inTitleRow = !!useContext(SceneMenuBarSearchContext)?.inTitleRow
+    const indexScope = useMemo(() => ({ menu: label, path: [] }), [label])
 
     return (
         <>
             {indexable && (
                 <div hidden ref={setIndex}>
-                    <SceneMenuBarIndexContext.Provider value={{ menu: label, path: [] }}>
-                        {children}
-                    </SceneMenuBarIndexContext.Provider>
+                    <SceneMenuBarIndexContext.Provider value={indexScope}>{children}</SceneMenuBarIndexContext.Provider>
                 </div>
             )}
             {indexable && !!itemCount && (
@@ -667,9 +665,13 @@ const SceneMenuBarRadioIndexContext = createContext<SceneMenuBarRadioIndex | nul
  */
 export function SceneMenuBarRadioGroup(props: ComponentProps<typeof MenubarRadioGroup>): JSX.Element {
     const indexScope = useContext(SceneMenuBarIndexContext)
+    const radioIndex = useMemo(
+        () => ({ value: props.value, onValueChange: props.onValueChange }),
+        [props.value, props.onValueChange]
+    )
     if (indexScope) {
         return (
-            <SceneMenuBarRadioIndexContext.Provider value={{ value: props.value, onValueChange: props.onValueChange }}>
+            <SceneMenuBarRadioIndexContext.Provider value={radioIndex}>
                 {props.children}
             </SceneMenuBarRadioIndexContext.Provider>
         )
@@ -721,12 +723,13 @@ type SceneMenuBarSubMenuProps = {
 
 export function SceneMenuBarSubMenu({ label, children, withIconBlank = true }: SceneMenuBarSubMenuProps): JSX.Element {
     const indexScope = useContext(SceneMenuBarIndexContext)
-    if (indexScope) {
-        return (
-            <SceneMenuBarIndexContext.Provider value={{ ...indexScope, path: [...indexScope.path, textOf(label)] }}>
-                {children}
-            </SceneMenuBarIndexContext.Provider>
-        )
+    const labelText = indexScope ? textOf(label) : ''
+    const subMenuScope = useMemo(
+        () => indexScope && { ...indexScope, path: [...indexScope.path, labelText] },
+        [indexScope, labelText]
+    )
+    if (subMenuScope) {
+        return <SceneMenuBarIndexContext.Provider value={subMenuScope}>{children}</SceneMenuBarIndexContext.Provider>
     }
     return (
         <MenubarSub>

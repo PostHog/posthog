@@ -53,13 +53,14 @@ export function useSceneHeaderFit(slot: HTMLElement | null): SceneHeaderFit | nu
             const overflow = Math.max(0, row.scrollWidth - row.clientWidth)
             const slack = free + nameGive - overflow
             needed.current[step] = row.clientWidth - slack
+            // Move only from the step this measurement saw, so two measurements of one layout move one step.
             if (slack < -1 && step < STEPS) {
-                setStep(step + 1)
+                setStep((current) => (current === step ? step + 1 : current))
                 return
             }
             const neededBefore = needed.current[step - 1]
             if (step > 0 && neededBefore !== undefined && row.clientWidth - neededBefore >= UNFOLD_MARGIN_PX) {
-                setStep(step - 1)
+                setStep((current) => (current === step ? step - 1 : current))
             }
         }
         measure()
