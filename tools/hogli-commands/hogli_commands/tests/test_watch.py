@@ -7,7 +7,13 @@ from dataclasses import replace
 import pytest
 
 from hogli_commands import watch
-from hogli_commands.watch import ClickHouseIdleStop, ClickHouseUsage, DevboxCacheCaps, uv_cache_needs_clean
+from hogli_commands.watch import (
+    ClickHouseIdleStop,
+    ClickHouseUsage,
+    DevboxCacheCaps,
+    uv_cache_needs_clean,
+    uv_link_mode,
+)
 
 
 def _idle_usage(tick: int) -> ClickHouseUsage:
@@ -74,3 +80,12 @@ def test_uv_cache_clean_never_runs_under_symlinked_venvs(
     cache_bytes: float, link_mode: str, expect_clean: bool
 ) -> None:
     assert uv_cache_needs_clean(cache_bytes, link_mode) is expect_clean
+
+
+def test_uv_link_mode_reads_the_user_uv_toml_when_the_env_is_unset(tmp_path, monkeypatch) -> None:
+    (tmp_path / "uv").mkdir()
+    (tmp_path / "uv" / "uv.toml").write_text('link-mode = "symlink"\n')
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.delenv("UV_LINK_MODE", raising=False)
+
+    assert uv_link_mode() == "symlink"

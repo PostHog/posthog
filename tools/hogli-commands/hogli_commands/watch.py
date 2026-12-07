@@ -13,6 +13,7 @@ import sys
 import time
 import fcntl
 import shutil
+import tomllib
 import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -242,6 +243,21 @@ def uv_cache_needs_clean(cache_bytes: float, link_mode: str) -> bool:
     return cache_bytes > DEVBOX_UV_CACHE_CAP_BYTES and link_mode.strip().lower() != "symlink"
 
 
+def uv_link_mode() -> str:
+    """The link mode uv installs with, from UV_LINK_MODE or the user and system uv.toml, as uv resolves it."""
+    if os.environ.get("UV_LINK_MODE"):
+        return os.environ["UV_LINK_MODE"]
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    for config in (config_home / "uv" / "uv.toml", Path("/etc/uv/uv.toml")):
+        try:
+            link_mode = tomllib.loads(config.read_text()).get("link-mode")
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        if isinstance(link_mode, str):
+            return link_mode
+    return ""
+
+
 def disk_free_fraction(path: Path) -> float:
     usage = shutil.disk_usage(path)
     return usage.free / usage.total
@@ -274,8 +290,11 @@ class DevboxCacheCaps:
         DEVBOX_CACHE_CAPS_STAMP.parent.mkdir(parents=True, exist_ok=True)
         DEVBOX_CACHE_CAPS_STAMP.touch()
         _log("capping devbox caches")
-        self._step(["docker", "builder", "prune", "-f", "--max-used-space", DEVBOX_DOCKER_BUILD_CACHE_CAP])
-        self._step(["docker", "image", "prune", "-a", "-f", "--filter", f"until={DEVBOX_DOCKER_IMAGE_MAX_AGE}"])
+        if docker_is_local():
+            self._step(["docker", "builder", "prune", "-f", "--max-used-space", DEVBOX_DOCKER_BUILD_CACHE_CAP])
+            self._step(["docker", "image", "prune", "-a", "-f", "--filter", f"until={DEVBOX_DOCKER_IMAGE_MAX_AGE}"])
+        else:
+            _log("docker points at a remote daemon, so its caches are left alone")
         self._cap_uv_cache()
         self._step(
             [
@@ -304,7 +323,7 @@ class DevboxCacheCaps:
         if cache_dir is None:
             return
         cache_bytes, _ = _get_dir_size(cache_dir, cap=DEVBOX_UV_CACHE_CAP_BYTES + 1)
-        if uv_cache_needs_clean(cache_bytes, os.environ.get("UV_LINK_MODE", "")):
+        if uv_cache_needs_clean(cache_bytes, uv_link_mode()):
             self._step(["uv", "cache", "clean"], env=env)
 
     def _step(self, cmd: list[str], env: dict[str, str] | None = None) -> bool:
