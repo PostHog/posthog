@@ -4,6 +4,7 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
+from products.signals.backend.models import SignalScoutRun
 from products.signals.backend.scout_experiments import (
     CONTROL_VARIANT,
     ExperimentUnit,
@@ -14,6 +15,7 @@ from products.signals.backend.scout_experiments import (
     resolve_scout_experiments,
     validated_registry,
 )
+from products.signals.backend.scout_harness.tools.report_author import ScoutRunReportAuthor
 
 _FLAG_PATH = "products.signals.backend.scout_experiments.posthoganalytics.get_feature_flag"
 
@@ -93,6 +95,37 @@ class TestScoutExperimentResolver(SimpleTestCase):
         assert resolution.variant_for(general_only) == CONTROL_VARIANT
         assert resolution.variant_for(broken) == CONTROL_VARIANT
         assert [assignment.flag_key for assignment in resolution.exposed] == ["scout-fleet-wide"]
+        assert resolution.run_properties() == {
+            "$feature/scout-fleet-wide": "plain",
+            "experiments": {"scout-fleet-wide": "plain"},
+        }
         assert [call.args[0] for call in flag.call_args_list] == ["scout-fleet-wide", "scout-broken"]
         assert flag.call_args.kwargs["groups"] == {"project": "project-uuid"}
         assert flag.call_args.kwargs["send_feature_flag_events"] is False
+
+
+class TestReportCarriesRunExperiments(SimpleTestCase):
+    def test_report_events_copy_every_experiment_the_run_was_stamped_with(self) -> None:
+        run = SignalScoutRun(
+            skill_name="signals-scout-general",
+            skill_version=3,
+            metadata={
+                "$feature/self-driving-first-report-model": "test-terra",
+                "experiment_variant": "test-terra",
+                "$feature/scout-writing-style": "plain",
+                "experiments": {"scout-writing-style": "plain"},
+                "runtime": "acp",
+                "harness_prompt_version": "v9",
+            },
+        )
+
+        properties = ScoutRunReportAuthor(run=run).event_properties()
+
+        assert {key: properties.get(key) for key in run.metadata or {}} == {
+            "$feature/self-driving-first-report-model": "test-terra",
+            "experiment_variant": "test-terra",
+            "$feature/scout-writing-style": "plain",
+            "experiments": {"scout-writing-style": "plain"},
+            "runtime": "acp",
+            "harness_prompt_version": None,
+        }

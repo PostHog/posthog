@@ -20,9 +20,11 @@ from .community_publish_services import (
     CommunitySkillPublishError,
     CommunitySkillPublishNotConfiguredError,
     CommunitySkillPublishValidationError,
+    community_skill_name_taken_message,
     publish_skill_to_community,
     publishable_tags,
 )
+from .community_skill_services import community_skill_slug_has_catalog_row
 from .skill_analytics import record_skill_event, skill_analytics_props
 from .skill_serializers import (
     CommunitySkillPublishResultSerializer,
@@ -76,6 +78,13 @@ class SkillCommunityPublishMixin(SkillAccessMixin):
                     "detail": "This skill changed after you reviewed it. Reopen the dialog and review the latest version."
                 },
                 status=status.HTTP_409_CONFLICT,
+            )
+
+        # The catalog records no publisher to compare against, so every slug with a row is refused.
+        if community_skill_slug_has_catalog_row(skill.name):
+            return Response(
+                {"detail": community_skill_name_taken_message(skill.name)},
+                status=status.HTTP_400_BAD_REQUEST,
             )
 
         files = [{"path": f.path, "content": f.content, "content_type": f.content_type} for f in skill.files.all()]

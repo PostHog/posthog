@@ -45,7 +45,7 @@ class GlassfrogSource(SimpleSource[GlassfrogSourceConfig]):
             category=DataWarehouseSourceCategory.PRODUCTIVITY,
             label="GlassFrog",
             releaseStatus=ReleaseStatus.BETA,
-            caption="""Enter your GlassFrog API key to sync your organization's circles, roles, domains, policies, people, projects, actions, tensions, proposals, governance and tactical meetings, agenda items, metrics, and checklist items into the PostHog Data warehouse.
+            caption="""Enter your GlassFrog API key to sync your organizations, circles, roles, domains, policies, triggers, people, projects, actions, tensions, proposals, governance and tactical meetings, agenda items, metrics, and checklist items into the PostHog Data warehouse.
 
 You can create a v3 API key in GlassFrog under [Profile & Settings > API](https://app.glassfrog.com/). The key grants access at your user's permission level.""",
             iconPath="/static/services/glassfrog.png",
