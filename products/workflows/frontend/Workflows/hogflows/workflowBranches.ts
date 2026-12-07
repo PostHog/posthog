@@ -27,7 +27,8 @@ export function abTestArmLabel(action: Extract<HogFlowAction, { type: 'ab_test' 
     if (index === 0) {
         return 'Control'
     }
-    return action.config.arms?.[1]?.holdout ? 'Holdout' : 'Challenger'
+    const holdout = 'experiment_id' in action.config ? action.config.holdout : action.config.arms[1].holdout
+    return holdout ? 'Holdout' : 'Challenger'
 }
 
 export function isBranchingAction(action: Pick<HogFlowAction, 'type'>): boolean {
