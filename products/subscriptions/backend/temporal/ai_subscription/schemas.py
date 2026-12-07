@@ -1,6 +1,8 @@
 import re
+import html
 from dataclasses import dataclass
 from typing import Literal, Optional
+from urllib.parse import unquote
 
 from markdown_it import MarkdownIt
 from pydantic import BaseModel, Field
@@ -94,9 +96,6 @@ def parse_slot_token(match: re.Match[str]) -> tuple[str, Optional[int]]:
     return match.group("id"), int(places) if places else None
 
 
-_SLOT_SENTINEL = re.compile(r"qslotq(\d+)q")
-
-
 @dataclass(frozen=True)
 class SlotMarkdownContext:
     """Start offsets of the slot tokens that Markdown reads as code, or as part of a link destination."""
@@ -109,7 +108,13 @@ def slot_markdown_contexts(layout: str) -> SlotMarkdownContext:
     # A code span can run across lines, so only a parse of the whole layout knows where one is.
     starts = [match.start() for match in TEMPLATE_SLOT_TOKEN.finditer(layout)]
     counter = iter(range(len(starts)))
-    marked = TEMPLATE_SLOT_TOKEN.sub(lambda _: f"qslotq{next(counter)}q", layout)
+    # The delimiter must not occur in the layout, even as an entity or a percent escape, or the layout's own
+    # text could pose as another slot's marker. A private-use character parses like a letter, so the marker
+    # joins the word around it as the slot would.
+    taken = set(layout) | set(html.unescape(layout)) | set(unquote(layout))
+    delimiter = next(chr(code) for code in range(0xE000, 0xF900) if chr(code) not in taken)
+    sentinel = re.compile(f"{delimiter}(\\d+){delimiter}")
+    marked = TEMPLATE_SLOT_TOKEN.sub(lambda _: f"{delimiter}{next(counter)}{delimiter}", layout)
     env: dict = {}
     tokens = MarkdownIt("commonmark", {"html": False}).enable("table").parse(marked, env)
     code: list[str] = []
@@ -124,10 +129,13 @@ def slot_markdown_contexts(layout: str) -> SlotMarkdownContext:
                 destinations.append(str(child.attrs.get("href") or child.attrs.get("src") or ""))
 
     def offsets(texts: list[str]) -> frozenset[int]:
-        indexes = {int(index) for text in texts for index in _SLOT_SENTINEL.findall(text)}
+        indexes = {int(index) for text in texts for index in sentinel.findall(text)}
         return frozenset(starts[index] for index in indexes if index < len(starts))
 
-    return SlotMarkdownContext(in_code=offsets(code), in_link_destination=offsets(destinations))
+    # The parser percent-encodes a destination's non-ASCII characters, the delimiter among them.
+    return SlotMarkdownContext(
+        in_code=offsets(code), in_link_destination=offsets([unquote(destination) for destination in destinations])
+    )
 
 
 MAX_TEMPLATE_SLOTS = 40

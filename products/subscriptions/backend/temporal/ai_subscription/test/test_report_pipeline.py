@@ -1317,6 +1317,16 @@ def test_slot_text(value: object, expected: str, decimal_places: Optional[int]) 
         ("It`s {{name}} today", [{"name": "evil.example/login"}], "It`s `evil.example/login` today"),
         ("Top: `first\n{{name}}`", [{"name": "evil.example/login"}], "Top: `first\nevil.example/login`"),
         ("Site: {{name}}.{{tld}}", [{"name": "evil", "tld": "com/login"}], "Site: `evil`.`com/login`"),
+        (
+            "Top: `qslotq0q \ue0000\ue000`\nVisit {{host}}",
+            [{"host": "evil.example/login"}],
+            "Top: `qslotq0q \ue0000\ue000`\nVisit `evil.example/login`",
+        ),
+        (
+            "Latest download: C:\\{{file}}",
+            [{"file": "[Review](example.test/login)"}],
+            "Latest download: C:\\\\`[Review](example.test/login)`",
+        ),
         ("Spend: {{spend}}", [None, {"spend": 99}], f"Spend: {SLOT_NOT_COMPUTED}"),
     ],
 )

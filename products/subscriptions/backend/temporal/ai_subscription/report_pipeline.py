@@ -713,6 +713,15 @@ def _fill_report_template(template: ReportTemplate, step_values: Sequence[StepVa
     in_code = slot_markdown_contexts(layout).in_code
 
     def slot(match: re.Match[str]) -> str:
+        text = slot_value(match)
+        backslashes = len(layout[: match.start()]) - len(layout[: match.start()].rstrip("\\"))
+        if backslashes % 2 and match.start() not in in_code:
+            # The layout's backslash would escape the slot's first character, such as a code span's opening
+            # backtick. Escaping the backslash itself shows it as typed and leaves the slot text intact.
+            return "\\" + text
+        return text
+
+    def slot_value(match: re.Match[str]) -> str:
         slot_id, decimal_places = parse_slot_token(match)
         binding = template.bindings.get(slot_id)
         # Only the bound step counts: another step's column with the same name measures something else.
