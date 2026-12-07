@@ -92,6 +92,43 @@ if (user.body.total_count == 1) {
         },
         'body': payload
     })
+
+    // Two invocations for the same new person can both find no contact and both create it.
+    // Intercom answers the second create with a 409 that names the existing contact, so update that contact instead.
+    if (res.status == 409) {
+        let conflict := res.body?.errors?.1
+        if (conflict?.code == 'conflict') {
+            let conflictParts := splitByString('id=', conflict.message ?? '')
+            let contactId := length(conflictParts) == 2 ? conflictParts.2 : ''
+            // The id goes into the request path, so accept only a plain id and never a value that adds path segments or a query.
+            if (match(contactId, '^[A-Za-z0-9_-]+$')) {
+                let existing := fetch(f'https://{regions[inputs.oauth['app.region']]}/contacts/{contactId}', {
+                    'method': 'GET',
+                    'headers': {
+                        'Intercom-Version': '2.11',
+                        'Accept': 'application/json',
+                        'Authorization': f'Bearer {inputs.oauth.access_token}',
+                    }
+                })
+                // Intercom also answers 409 for a duplicate external_id, which can belong to a contact with another email.
+                // Update the contact only when it already has the email this update sends, so that this path never changes a contact's email.
+                if (existing.status < 400) {
+                    if (lower(existing.body.email ?? '') == lower(payload.email ?? '')) {
+                        res := fetch(f'https://{regions[inputs.oauth['app.region']]}/contacts/{contactId}', {
+                            'method': 'PUT',
+                            'headers': {
+                                'Content-Type': 'application/json',
+                                'Intercom-Version': '2.11',
+                                'Accept': 'application/json',
+                                'Authorization': f'Bearer {inputs.oauth.access_token}',
+                            },
+                            'body': payload
+                        })
+                    }
+                }
+            }
+        }
+    }
 } else {
     throw Error('Found multiple contacts with the same email address. Skipping...')
 }
