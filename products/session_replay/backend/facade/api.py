@@ -75,7 +75,6 @@ __all__ = [
     "list_recordings",
     "list_recordings_payload",
     "listing_rate_limit_error",
-    "mark_recording_viewed",
     "mark_recordings_viewed",
     "matching_events",
     "navigation_from_export_context",
@@ -89,9 +88,9 @@ __all__ = [
     "recording_exists",
     "recording_status_month_to_date",
     "recording_viewer_access",
+    "recording_detail",
     "recording_viewers",
     "recording_with_metadata",
-    "recording_with_person_and_viewers",
     "recordings_query_from_filters",
     "recordings_query_from_params",
     "recordings_query_has_event_filters",
@@ -395,22 +394,19 @@ def recording_with_metadata(*, team: Team, recording: Recording) -> Recording | 
     return recordings.recording_with_metadata(team, recording)
 
 
-def recording_with_person_and_viewers(*, team: Team, user: User | None, recording: Recording) -> Recording:
-    """The recording with its person, and with whether `user` and other members viewed it when a user is given."""
-    return recordings.recording_with_person_and_viewers(team, user, recording)
+def recording_detail(*, team: Team, user: User | None, recording: Recording) -> Recording | None:
+    """The recording with its ClickHouse metadata and person, and with whether `user` and other members viewed it
+    when a user is given. None when ClickHouse has no metadata."""
+    return recordings.recording_detail(team, user, recording)
 
 
 def recording_viewers(*, team: Team, user: User, session_id: str) -> RecordingViewers:
     return recordings.recording_viewers(team, user, session_id)
 
 
-def mark_recording_viewed(*, team: Team, user: User, session_id: str) -> None:
-    recordings.mark_recording_viewed(team, user, session_id)
-
-
-def mark_recordings_viewed(*, team: Team, user: User, session_ids: list[str]) -> int:
+def mark_recordings_viewed(*, team: Team, user: User, session_ids: list[str], bulk_viewed: bool) -> int:
     """Returns how many of the recordings the user had not viewed before."""
-    return recordings.mark_recordings_viewed(team, user, session_ids)
+    return recordings.mark_recordings_viewed(team, user, session_ids, bulk_viewed=bulk_viewed)
 
 
 def unmark_recordings_viewed(*, team: Team, user: User, session_ids: list[str]) -> int:

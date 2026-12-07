@@ -66,6 +66,7 @@ from posthog.models.person.missing_person import MissingPerson
 from posthog.models.person.person import Person
 from posthog.models.product_intent.product_intent import ProductIntent
 from posthog.oauth_provenance import get_oauth_access_token
+from posthog.permissions import request_subject
 from posthog.rate_limit import ClickHouseBurstRateThrottle, ClickHouseSustainedRateThrottle
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
@@ -644,9 +645,6 @@ class SessionRecordingViewSet(
     scope_object_read_actions = ["list", "retrieve", "snapshots", "console_logs"]
     throttle_classes = [ClickHouseBurstRateThrottle, ClickHouseSustainedRateThrottle]
     serializer_class = SessionRecordingSerializer
-    # The facade reads recordings; the viewset holds no queryset.
-    queryset = None
-
     sharing_enabled_actions = ["retrieve", "snapshots", "snapshot_file"]
 
     def dangerously_get_required_scopes(self, request: Request, view: Any) -> list[str] | None:
@@ -879,17 +877,14 @@ class SessionRecordingViewSet(
 
         with tracer.start_as_current_span("retrieve_recording", kind=trace.SpanKind.SERVER):
             with tracer.start_as_current_span("get_recording_object"):
-                loaded = session_replay_api.recording_with_metadata(team=self.team, recording=self.get_object())
-
-            if loaded is None:
-                raise exceptions.NotFound("Recording not found")
-
-            with tracer.start_as_current_span("check_viewed_for_users"):
-                recording = session_replay_api.recording_with_person_and_viewers(
+                recording = session_replay_api.recording_detail(
                     team=self.team,
                     user=None if request.user.is_anonymous else cast(User, request.user),
-                    recording=loaded,
+                    recording=self.get_object(),
                 )
+
+            if recording is None:
+                raise exceptions.NotFound("Recording not found")
 
             with tracer.start_as_current_span("serialize_recording"):
                 serializer = self.get_serializer(recording)
@@ -924,7 +919,9 @@ class SessionRecordingViewSet(
 
         if isinstance(user, User) and not user.is_anonymous:
             if "viewed" in serializer.validated_data:
-                session_replay_api.mark_recording_viewed(team=self.team, user=user, session_id=recording.session_id)
+                session_replay_api.mark_recordings_viewed(
+                    team=self.team, user=user, session_ids=[recording.session_id], bulk_viewed=False
+                )
                 report_user_action(
                     user=user,
                     event="recording viewed",
@@ -1021,6 +1018,7 @@ class SessionRecordingViewSet(
         query = RecordingsQuery.model_validate(query_data)
         listing_result = session_replay_api.list_recordings(team=self.team, user=None, query=query)
 
+        subject = request_subject(request)
         editable = authorization.check(
             [
                 CheckRequest(
@@ -1028,6 +1026,7 @@ class SessionRecordingViewSet(
                         type=ResourceType.SESSION_RECORDING, id=str(recording.id), project_id=recording.team_id
                     ),
                     action=Action.EDIT,
+                    subject=subject,
                 )
                 for recording in listing_result.recordings
             ]
@@ -1110,7 +1109,7 @@ class SessionRecordingViewSet(
         user = cast(User, request.user)
 
         viewed_count = session_replay_api.mark_recordings_viewed(
-            team=self.team, user=user, session_ids=session_recording_ids
+            team=self.team, user=user, session_ids=session_recording_ids, bulk_viewed=True
         )
 
         logger.info(

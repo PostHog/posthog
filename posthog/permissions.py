@@ -634,7 +634,15 @@ class SharingTokenPermission(BasePermission):
         sharing_configuration = request.successful_authenticator.sharing_configuration
         if not isinstance(object, Model):
             # A view that reads through a facade names its record by the reference access control checks.
-            return sharing_configuration.can_access_ref(view.object_access_ref(object))
+            object_access_ref = getattr(view, "object_access_ref", None)
+            if object_access_ref is None:
+                return False
+            try:
+                ref = object_access_ref(object)
+            except NotImplementedError:
+                # The routing mixin's default raises for a view that never named its records.
+                return False
+            return sharing_configuration.can_access_ref(ref)
         return sharing_configuration.can_access_object(object)
 
     def has_permission(self, request, view) -> bool:

@@ -229,27 +229,40 @@ def list_recordings_payload(*, team: Team, user: User | None, query: RecordingsQ
 
 
 def get_recording(team: Team, session_id: str) -> Recording:
-    return recording_from_model(SessionRecording.get_or_build(session_id=session_id, team=team))
+    model = SessionRecording.objects.filter(team_id=team.id, session_id=session_id).first()
+    return recording_from_model(model or SessionRecording(session_id=session_id, team=team))
+
+
+# Fields a metadata load leaves alone, which the caller may already have loaded onto the recording.
+_FIELDS_NOT_IN_METADATA = ("activity_score", "viewed", "viewers", "person", "matches_filters")
+
+
+def _check_team(team: Team, recording: Recording) -> None:
+    if recording.team_id != team.id:
+        raise ValueError(f"Recording {recording.session_id} belongs to team {recording.team_id}, not {team.id}")
 
 
 def recording_with_metadata(team: Team, recording: Recording) -> Recording | None:
-    # Only the session and team pick the metadata, and loading it sets every field the row holds.
+    _check_team(team, recording)
     model = SessionRecording(id=recording.id, session_id=recording.session_id, team=team)
     if not model.load_metadata():
         return None
-    return recording_from_model(model)
-
-
-def recording_with_person_and_viewers(team: Team, user: User | None, recording: Recording) -> Recording:
-    model = SessionRecording(
-        id=recording.id, session_id=recording.session_id, team=team, distinct_id=recording.distinct_id
+    return dataclasses.replace(
+        recording_from_model(model), **{name: getattr(recording, name) for name in _FIELDS_NOT_IN_METADATA}
     )
+
+
+def recording_detail(team: Team, user: User | None, recording: Recording) -> Recording | None:
+    loaded = recording_with_metadata(team, recording)
+    if loaded is None:
+        return None
+    model = SessionRecording(id=loaded.id, session_id=loaded.session_id, team=team, distinct_id=loaded.distinct_id)
     model.load_person()
     person = recording_person(model._person)
     if user is None:
-        return dataclasses.replace(recording, person=person)
-    viewers = recording_viewers(team, user, recording.session_id)
-    return dataclasses.replace(recording, person=person, viewed=viewers.viewed, viewers=viewers.other_viewers)
+        return dataclasses.replace(loaded, person=person)
+    viewers = recording_viewers(team, user, loaded.session_id)
+    return dataclasses.replace(loaded, person=person, viewed=viewers.viewed, viewers=viewers.other_viewers)
 
 
 def recording_viewers(team: Team, user: User, session_id: str) -> RecordingViewers:
@@ -262,15 +275,11 @@ def recording_viewers(team: Team, user: User, session_id: str) -> RecordingViewe
     return RecordingViewers(viewed=session_id in viewed, other_viewers=other_viewers.get(session_id, []))
 
 
-def mark_recording_viewed(team: Team, user: User, session_id: str) -> None:
-    SessionRecordingViewed.objects.get_or_create(team=team, user=user, session_id=session_id)
-
-
-def mark_recordings_viewed(team: Team, user: User, session_ids: list[str]) -> int:
+def mark_recordings_viewed(team: Team, user: User, session_ids: list[str], *, bulk_viewed: bool) -> int:
     # ignore_conflicts skips the recordings the user already viewed, through the unique constraint.
     created = SessionRecordingViewed.objects.bulk_create(
         [
-            SessionRecordingViewed(team=team, user=user, session_id=session_id, bulk_viewed=True)
+            SessionRecordingViewed(team=team, user=user, session_id=session_id, bulk_viewed=bulk_viewed)
             for session_id in session_ids
         ],
         ignore_conflicts=True,
