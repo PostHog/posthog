@@ -255,7 +255,7 @@ def _structure(line: str) -> str | None:
 
 
 class KeepsTemplate(Scorer):
-    """Every template line is in the report, and the report adds no headings, bullets, or code."""
+    """Every template line is its own report line, in template order, with no added headings, bullets, or code."""
 
     def _name(self) -> str:
         return "keeps_template"
@@ -279,11 +279,17 @@ class KeepsTemplate(Scorer):
             problems.append("literal \\n")
         if re.search(r"\s\*\*[ \t]*$", report, re.MULTILINE):
             problems.append("space before closing **")
-        flat_report = re.sub(r"\s+", " ", report)
+        report_lines = [re.sub(r"\s+", " ", line).strip() for line in report.split("\n") if line.strip()]
+        cursor = 0
         for line in template_lines:
-            for piece in filter(None, (part.strip() for part in PLACEHOLDER.split(line))):
-                if re.sub(r"\s+", " ", piece) not in flat_report:
-                    problems.append(f"missing template text: {piece}")
+            pattern = re.compile(
+                r"\s*.+?\s*".join(re.escape(re.sub(r"\s+", " ", part.strip())) for part in PLACEHOLDER.split(line))
+            )
+            found = next((i for i in range(cursor, len(report_lines)) if pattern.fullmatch(report_lines[i])), None)
+            if found is None:
+                problems.append(f"template line missing or out of order: {line}")
+            else:
+                cursor = found + 1
         return Score(name=self._name(), score=0.0 if problems else 1.0, metadata={"problems": problems[:10]})
 
 

@@ -682,22 +682,22 @@ async def _synthesis_memory_notes(
 ) -> str:
     # Memory changes rarely, so one filter call per memory version keeps a team's reports consistent.
     cache_key = f"ai_subscription:synthesis_memory:{team.pk}:{hashlib.sha256(memory.encode()).hexdigest()}"
-    cached = await asyncio.to_thread(cache.get, cache_key)
-    if isinstance(cached, str):
-        return cached
-    posthog_properties, llm_config = await database_sync_to_async(ai_subscription_llm_tracing, thread_sensitive=False)(
-        team=team, user=user, stage="synthesis_memory", trace_correlation_id=trace_correlation_id
-    )
-    chat = MaxChatOpenAI(
-        model=DEFAULT_SYNTHESIS_MODEL,
-        reasoning_effort=LLM_REASONING_EFFORT,
-        timeout=_SYNTHESIS_LLM_TIMEOUT_SECONDS,
-        user=user,
-        team=team,
-        billable=True,
-        posthog_properties=posthog_properties,
-    ).with_structured_output(_SynthesisMemoryNotes, method="json_schema", strict=True)
     try:
+        cached = await asyncio.to_thread(cache.get, cache_key)
+        if isinstance(cached, str):
+            return cached
+        posthog_properties, llm_config = await database_sync_to_async(
+            ai_subscription_llm_tracing, thread_sensitive=False
+        )(team=team, user=user, stage="synthesis_memory", trace_correlation_id=trace_correlation_id)
+        chat = MaxChatOpenAI(
+            model=DEFAULT_SYNTHESIS_MODEL,
+            reasoning_effort=LLM_REASONING_EFFORT,
+            timeout=_SYNTHESIS_LLM_TIMEOUT_SECONDS,
+            user=user,
+            team=team,
+            billable=True,
+            posthog_properties=posthog_properties,
+        ).with_structured_output(_SynthesisMemoryNotes, method="json_schema", strict=True)
         response = await database_sync_to_async(chat.invoke, thread_sensitive=False)(
             [("system", AI_SUBSCRIPTION_SYNTHESIS_MEMORY_PROMPT), ("human", memory)],
             config=llm_config,
@@ -709,7 +709,8 @@ async def _synthesis_memory_notes(
         # The report stays correct without memory; it only loses background for explaining changes.
         logger.warning("ai_report.synthesis_memory_filter_failed", team_id=team.pk, exc_info=True)
         return ""
-    await asyncio.to_thread(cache.set, cache_key, notes, _SYNTHESIS_MEMORY_CACHE_TTL_SECONDS)
+    with contextlib.suppress(Exception):
+        await asyncio.to_thread(cache.set, cache_key, notes, _SYNTHESIS_MEMORY_CACHE_TTL_SECONDS)
     return notes
 
 
