@@ -187,6 +187,33 @@ class TestMetricsAlertCreate(APIBaseTest):
 
         assert response.status_code == expected, response.json()
 
+    def test_the_group_by_all_labels_flag_gates_moving_into_the_mode_but_not_editing_an_alert_in_it(self) -> None:
+        source_config = {"query": _QUERY, "condition": {"kind": "present"}}
+        all_labels = {"mode": "by_all_result_labels"}
+        in_mode = self._create(source_config, grouping=all_labels).json()
+        single = self._create(source_config).json()
+        self.enterContext(
+            patch(
+                "posthoganalytics.feature_enabled",
+                side_effect=lambda key, *_args, **_kwargs: key != "platform-alerts-metrics-group-by-all-labels",
+            )
+        )
+
+        refused_create = self._create(source_config, grouping=all_labels)
+        refused_edit = self.client.patch(
+            f"/api/projects/{self.team.id}/platform_alerts/{single['id']}/", {"grouping": all_labels}, format="json"
+        )
+        kept_edit = self.client.patch(
+            f"/api/projects/{self.team.id}/platform_alerts/{in_mode['id']}/",
+            {"name": "Consumer lag, renamed", "grouping": all_labels},
+            format="json",
+        )
+
+        for refused in (refused_create, refused_edit):
+            assert refused.status_code == status.HTTP_403_FORBIDDEN, refused.json()
+            assert refused.json()["code"] == "feature_flag_required"
+        assert kept_edit.status_code == status.HTTP_200_OK, kept_edit.json()
+
     def test_a_project_without_the_metrics_rollout_flag_cannot_create_one(self) -> None:
         self.enterContext(
             patch(
