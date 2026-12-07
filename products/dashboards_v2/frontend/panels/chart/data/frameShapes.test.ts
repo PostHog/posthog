@@ -2,6 +2,7 @@ import type { DataFrame } from '../../../query/queryTypes'
 import {
     MAX_CATEGORIES,
     boxPlotFromFrames,
+    calendarFromFrames,
     categoriesFromFrames,
     flameFromFrames,
     flowsFromFrames,
@@ -39,6 +40,31 @@ describe('frameShapes', () => {
         { shape: 'rows from every target', frames: [rows(['a'], [1]), rows(['a'], [2])], expected: [1, 2] },
     ])('values each category from $shape without a NaN', ({ frames, expected }) => {
         expect(categoriesFromFrames(frames).map((one) => one.data[0])).toEqual(expected)
+    })
+
+    it('sums a calendar by day and hour from day and hour fields or from times, first day of the week on top', () => {
+        const cells: DataFrame = {
+            fields: [
+                { name: 'day', type: 'number', values: [7, 1] },
+                { name: 'hour', type: 'number', values: [9, 23] },
+                { name: 'value', type: 'number', values: [4, 2] },
+            ],
+        }
+        // 2026-11-01 is a Sunday.
+        const times: DataFrame = {
+            fields: [
+                { name: 'time', type: 'time', values: ['2026-11-01T09:00:00Z', '2026-11-08T09:30:00Z'] },
+                { name: 'value', type: 'number', values: [1, 5] },
+            ],
+        }
+
+        const calendar = calendarFromFrames([cells, times], 'monday')
+
+        expect(calendar?.yLabels).toEqual(['Sun', 'Sat', 'Fri', 'Thu', 'Wed', 'Tue', 'Mon'])
+        expect(calendar?.cells[0][9]).toBe(10)
+        expect(calendar?.cells[6][23]).toBe(2)
+        expect(calendarFromFrames([times], 'sunday', 'America/Los_Angeles')?.cells[6][1]).toBe(6)
+        expect(calendarFromFrames([total], 'sunday')).toBeNull()
     })
 
     it('plots a series over times given as epoch numbers', () => {
