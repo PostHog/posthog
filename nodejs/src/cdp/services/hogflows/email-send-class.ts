@@ -78,7 +78,7 @@ export function withServerEmailSendClass(
         if (
             !sendsEmail ||
             config?.message_category_type !== 'transactional' ||
-            action.id === verifiedTransactionalStepId ||
+            (verifiedTransactionalStepId !== undefined && action.id === verifiedTransactionalStepId) ||
             keepsTransactionalClaim(provenance, action.id)
         ) {
             return action

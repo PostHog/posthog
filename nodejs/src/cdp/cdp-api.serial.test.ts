@@ -84,7 +84,7 @@ import { posthogFilterOutPlugin } from './legacy-plugins/_transformations/postho
 import { CyclotronV2Manager, CyclotronV2Worker } from './services/cyclotron-v2'
 import { v2JobToInvocation } from './services/cyclotron-v2/job-codec'
 import { CyclotronV2IdempotentJobInit, CyclotronV2JobProducer } from './services/cyclotron-v2/types'
-import { TRANSACTIONAL_EMAIL_ACTION_ID } from './services/hogflows/email-send-class'
+import { LEGACY_TRANSACTIONAL_EMAIL_CUTOFF, TRANSACTIONAL_EMAIL_ACTION_ID } from './services/hogflows/email-send-class'
 import { requestFingerprint } from './services/hogflows/idempotency-keys'
 import {
     ATTACHMENT_CONTENT_ID_MAX_LENGTH,
@@ -1828,6 +1828,10 @@ describe('CDP API', () => {
                 world.postgres,
                 new FixtureHogFlowBuilder()
                     .withTeamId(world.team.id)
+                    // After the cutoff, so only the stored support trigger can keep the claim.
+                    .withCreatedAt(
+                        new Date(LEGACY_TRANSACTIONAL_EMAIL_CUTOFF.getTime() + 24 * 60 * 60 * 1000).toISOString()
+                    )
                     .withWorkflow({ actions: { trigger: { type: 'trigger', config: supportTrigger } }, edges: [] })
                     .build()
             )

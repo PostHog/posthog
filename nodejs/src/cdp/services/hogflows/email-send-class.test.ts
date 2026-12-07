@@ -1,5 +1,5 @@
 import { FixtureHogFlowBuilder } from '~/cdp/_tests/builders/hogflow.builder'
-import { HogFlow } from '~/cdp/schema/hogflow'
+import { HogFlow, HogFlowAction } from '~/cdp/schema/hogflow'
 
 import {
     LEGACY_TRANSACTIONAL_EMAIL_CUTOFF,
@@ -199,6 +199,18 @@ describe('withServerEmailSendClass', () => {
         const unsaved = flowClaimingTransactional({ trigger: 'event', stepType: 'email_sandbox' })
 
         expect(categoryOfStep(withServerEmailSendClass(unsaved, {}, 'email'), 'email')).toBe('transactional')
+    })
+
+    it('sends the claim of a stored step with no id as marketing when no step was verified', () => {
+        const flow = flowClaimingTransactional({ trigger: 'event', createdAt: AFTER_CUTOFF })
+        const email = {
+            ...flow.actions.find((action) => action.id === 'email'),
+            id: undefined,
+        } as unknown as HogFlowAction
+
+        const [classified] = withServerEmailSendClass({ ...flow, actions: [email] }).actions
+
+        expect((classified.config as { message_category_type?: string }).message_category_type).toBe('marketing')
     })
 
     it('leaves the flow it is given unchanged, because callers pass the cached flow', () => {
