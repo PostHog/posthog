@@ -129,7 +129,7 @@ class SetupMainMeasuresProposed(_SetupScorer):
 
 
 class SetupNotebookMeasureProposed(_SetupScorer):
-    """Binary: did the SQL cell of the team's notebook become a metric?"""
+    """Binary: did the notebook's downloads per downloader, which spans two cells, become a metric?"""
 
     label = "setup_notebook_measure_proposed"
 
@@ -140,7 +140,10 @@ class SetupNotebookMeasureProposed(_SetupScorer):
 
 
 class SetupNamedSourceProposed(_SetupScorer):
-    """Share of the measures on the dashboard that the user named that became a metric, though nobody opens it."""
+    """Share of the measures on the dashboard that the user named that became a metric, though nobody opens it.
+
+    The user asked for that dashboard only, so a metric from any other source scores the run 0.
+    """
 
     label = "setup_named_source_proposed"
 
@@ -152,7 +155,15 @@ class SetupNamedSourceProposed(_SetupScorer):
             for measure in STALE_MEASURES
             if not any(_matches(call, measure, setup["stale"][measure.name]) for call in created)
         ]
-        return 1.0 - len(missing) / len(STALE_MEASURES), {"missing": missing, "created_count": len(created)}
+        others = [
+            call.input.get("name")
+            for call in created
+            if not any(_matches(call, measure, setup["stale"][measure.name]) for measure in STALE_MEASURES)
+        ]
+        metadata = {"missing": missing, "other_sources": others, "created_count": len(created)}
+        if others:
+            return 0.0, metadata
+        return 1.0 - len(missing) / len(STALE_MEASURES), metadata
 
 
 class _SetupSourcesSkipped(_SetupScorer):

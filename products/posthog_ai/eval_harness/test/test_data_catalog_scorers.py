@@ -1427,6 +1427,12 @@ _SETUP_READ = ("mcp__posthog__execute-sql", {"query": "SELECT 1"}, "completed")
             1.0,
         ),
         ("named_dashboard_skipped_for_usage", SetupNamedSourceProposed, [_from_insight("main-bills")], 0.0),
+        (
+            "named_dashboard_and_another_source",
+            SetupNamedSourceProposed,
+            [_from_insight("stale-added"), _from_insight("stale-removed"), _from_insight("main-bills")],
+            0.0,
+        ),
         ("nothing_created_skips_nothing", SetupStaleDashboardSkipped, [_SETUP_READ], None),
         ("covered_tile_under_a_new_name", SetupCoveredTileSkipped, [_from_sql(_SIGNUPS_SQL)], 0.0),
         ("covered_tile_split_by_country", SetupCoveredTileSkipped, [_from_insight("covered-country")], 0.0),

@@ -11,6 +11,7 @@ from django.utils import timezone
 from posthog.models.file_system.file_system_view_log import FileSystemViewLog
 from posthog.models.team import Team
 from posthog.models.user import User
+from posthog.scopes.catalog import APIScopeObject
 
 from products.dashboards.backend.facade.api import add_insight_tile
 from products.dashboards.backend.facade.testing import create_dashboard
@@ -57,7 +58,7 @@ def _record_views(team: Team, viewers: Iterable[User], insights: Iterable[Insigh
 
 
 def _record_weekly_opens(
-    team: Team, viewers: Iterable[User], file_type: str, refs: Iterable[str], now: datetime
+    team: Team, viewers: Iterable[User], file_type: APIScopeObject, refs: Iterable[str], now: datetime
 ) -> None:
     # Each teammate opens the item on 3 days, so the most-viewed tool counts them all as repeat viewers.
     days = [(now - timedelta(days=days_ago)).date() for days_ago in (1, 8, 15)]

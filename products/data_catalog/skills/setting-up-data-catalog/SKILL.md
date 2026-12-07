@@ -69,6 +69,9 @@ metrics exist.
 
 ### 1. Find the sources
 
+When the user names a source, such as "the Revenue dashboard", take the shortlist only from that source. Read the
+catalog below, skip the most-viewed reads, and read the named source by its name.
+
 Users rarely know which sources to name, so find the work that people come back to. Run these reads together:
 
 1. The catalog, with the start of each definition. You compare it with what each source computes in step 3:
@@ -87,15 +90,13 @@ Users rarely know which sources to name, so find the work that people come back 
    [references/sources-without-view-counts.md](references/sources-without-view-counts.md) says, then go to step 2.
 
 Choose up to 3 dashboards, 3 notebooks and 2 canvases, with the most repeat viewers first. An item with no repeat
-viewers is weak evidence, so take it only when nothing else ranks. A dashboard that a product made from a template,
-such as a default analytics dashboard, shows the product's own charts. Read it last.
-
-When the user names a source, read it too, even when nobody opens it.
+viewers is weak evidence, so take it only when nothing else ranks.
 
 Then read the sources. `posthog:notebooks-get` and `posthog:canvas-source-retrieve` return the whole document, often
 more than 50 KB. Do not call `posthog:notebooks-get` to scan a notebook; use the SQL read below.
 
-- **Dashboards.** One read for all of them. Pass `truncate: false`:
+- **Dashboards.** One read for all of them. For a dashboard the user names, match `d.name` in place of the ids.
+  Pass `truncate: false`:
 
   ```sql
   SELECT d.name AS dashboard, i.short_id AS short_id, i.name AS name,
@@ -109,20 +110,23 @@ more than 50 KB. Do not call `posthog:notebooks-get` to scan a notebook; use the
   FROM system.dashboard_tiles AS t
   JOIN system.insights AS i ON i.id = t.insight_id
   JOIN system.dashboards AS d ON d.id = t.dashboard_id
-  WHERE t.dashboard_id IN (<id>, <id>) AND NOT t.deleted
+  WHERE (t.dashboard_id IN (<id>, <id>) OR d.name IN ('<name>')) AND NOT t.deleted
   ```
 
 - **Notebooks.** One read for all of them. It drops the cells that run on a direct connection, because a metric runs
   in PostHog. Pass `truncate: false`:
 
   ```sql
-  SELECT short_id, title,
+  SELECT short_id, title, markdown IS NULL AS older_format,
       arrayMap(cell -> substringUTF8(cell[2], 1, 1500),
           arrayFilter(cell -> NOT (cell[1] LIKE '%connectionId=%' OR cell[3] LIKE '%connectionId=%'),
               extractAllGroupsVertical(markdown, '<SQLV2([^>]*?) code="((?:[^"\\\\]|\\\\.)*)"([^>]*)'))) AS sql_cells
   FROM system.notebooks
-  WHERE short_id IN ('<short_id>', '<short_id>')
+  WHERE short_id IN ('<short_id>', '<short_id>') OR title IN ('<title>')
   ```
+
+  A notebook in the older rich-text format has no `markdown`, so the read returns no cells for it. List it as skipped,
+  and tell the user that you could not read its cells.
 
 - **Canvases.** Call `posthog:canvas-source-retrieve` for each one. Its queries are SQL strings in the source, often
   passed to `ph.query`. A query built from what the viewer selects is a template: take the measure, not one selection.
@@ -142,10 +146,12 @@ Read each source as a whole, as an analyst would. Do not copy its queries one by
 
 When a measure needs more than one query, write one query that holds all of it:
 
-1. A notebook cell reads an earlier cell as `{name}`. Put the code of the earlier cell in a `WITH name AS (...)` clause.
+1. A notebook cell reads an earlier cell by its dataframe name, as a table in `FROM` or `JOIN`, such as
+   `FROM downloads_by_person`. The name is the `returnVariable` of the earlier cell. Put the code of the earlier cell in
+   a `WITH downloads_by_person AS (...)` clause.
 2. A canvas or a notebook can combine two results in code. Do the same arithmetic in SQL.
-3. A query that reads a period variable, such as `{variables.quarter}`, defines a series. Rewrite it to group by that
-   period.
+3. A query that reads a period variable defines a series. Rewrite it to group by that period. A SQL insight reads a
+   variable as `{variables.quarter}`. A notebook cell reads one as `{quarter}`, declared in a `<Variables>` block.
 4. Run the merged query once with `posthog:execute-sql` to check it. A merged query that fails is not a candidate.
 
 A metric runs in PostHog. When a source has a cell that runs on a direct connection, rewrite it against the tables
@@ -169,9 +175,9 @@ Judge the measure, not the source it sits in. Give each measure one of these out
 
 An operational measure, such as an error rate or a latency, is worth a metric when an active alert watches it.
 
-Choose up to 10 **New** measures. Measures from a named source come first. Rank the others by the repeat viewers of
-their source, then by the number of sources that compute them, then by an active alert. Take at most 5 from one
-source, so that the shortlist covers more than the busiest dashboard. The cap does not apply to a named source.
+Choose up to 10 **New** measures. Rank them by the repeat viewers of their source, then by the number of sources that
+compute them, then by an active alert. Take at most 5 from one source, so that the shortlist covers more than the
+busiest dashboard. The cap does not apply to a named source.
 When the team has few sources that people come back to, propose fewer metrics. Do not fill the list to 10.
 
 ### 4. Show the shortlist and ask
