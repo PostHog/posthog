@@ -163,6 +163,7 @@ Stream completion is bound to the workflow's stream generation. A resume replace
 that generation atomically with the stream reset, so late cleanup cannot close it.
 Dispatch saves the generation on the run and workflow input before context loading.
 Cancellation can tear down the sandbox without Redis and retains that generation across completion retries.
+Continued workflows retain their sandbox and run IDs before loading context, so a failed history check still invokes sandbox cleanup and credential revocation.
 Sandbox ingest tokens carry the same generation. Django and agent-proxy check it
 atomically when accepting events or completion, rejecting stale senders with HTTP 403
 and `stream_generation_mismatch`. The sender discards its buffer and stops on this code.
