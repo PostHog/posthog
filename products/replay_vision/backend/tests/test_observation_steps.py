@@ -405,6 +405,7 @@ async def test_finalize_observation_activity_publishes_nothing_for_an_attempt_a_
     # Signals and deliveries key on the observation id, so the stale attempt's would shadow the retry's.
     emit_signals = MagicMock(return_value=[])
     emit_event = AsyncMock()
+    cleanup = AsyncMock()
     call_output = ScannerCallOutput(
         model_output=MonitorOutput(verdict="yes", reasoning="stale", confidence=0.9),
         signals=[
@@ -425,14 +426,19 @@ async def test_finalize_observation_activity_publishes_nothing_for_an_attempt_a_
         patch(f"{_APPLY_STEPS}.emit_observation_signal_summaries", emit_signals),
         patch(f"{_APPLY_STEPS}.emit_observation_event", emit_event),
         patch(f"{_APPLY_STEPS}.embed_observation", AsyncMock()),
+        patch(f"{_APPLY_STEPS}.cleanup_gemini_file", cleanup),
         patch(f"{_APPLY_STEPS}.database_sync_to_async", _inline_sync_to_async),
         patch("products.replay_vision.backend.temporal.decorators.close_stale_db_connections"),
     ):
-        await finalize_observation_activity(_finalize_inputs(call_output))
+        await finalize_observation_activity(
+            _finalize_inputs(call_output).model_copy(update={"gemini_file_name": "files/x"})
+        )
 
     assert mark_succeeded.called is (superseded_at == "result_write")
     assert emit_signals.called is (superseded_at == "result_write")
     emit_event.assert_not_called()
+    # The skipped result still leaves an uploaded video behind, which nothing else in the run deletes.
+    cleanup.assert_called_once()
 
 
 @pytest.mark.asyncio

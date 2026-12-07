@@ -157,6 +157,7 @@ async def finalize_observation_activity(inputs: FinalizeObservationInputs) -> No
     # Signals and deliveries key on the observation id, so an abandoned or superseded attempt's would shadow the retry's.
     if not await _off_thread(attempt_can_publish)(inputs.observation_id, inputs.attempt_created_at):
         activity.logger.info("replay_vision.finalize.superseded_by_retry")
+        await _cleanup_upload(inputs)
         return
     signal_summaries: list[EmittedSignal] = []
     if call_output.signals:
@@ -188,6 +189,7 @@ async def finalize_observation_activity(inputs: FinalizeObservationInputs) -> No
     )
     if not settled:
         activity.logger.info("replay_vision.finalize.superseded_by_retry")
+        await _cleanup_upload(inputs)
         return
 
     model_output = call_output.model_output
@@ -228,17 +230,20 @@ async def finalize_observation_activity(inputs: FinalizeObservationInputs) -> No
                 ),
             )
         )
-    if inputs.gemini_file_name:
-        gemini_file_name = inputs.gemini_file_name
-        # The Gemini cleanup sweep deletes files that this step leaves behind, so one attempt is enough.
-        deliveries.append(
-            _deliver(
-                "gemini_cleanup",
-                lambda: cleanup_gemini_file(CleanupGeminiFileInputs(gemini_file_name=gemini_file_name)),
-                attempts=1,
-            )
-        )
+    deliveries.append(_cleanup_upload(inputs))
     await asyncio.gather(*deliveries)
+
+
+async def _cleanup_upload(inputs: FinalizeObservationInputs) -> None:
+    if not inputs.gemini_file_name:
+        return
+    gemini_file_name = inputs.gemini_file_name
+    # The Gemini cleanup sweep deletes files that this step leaves behind, so one attempt is enough.
+    await _deliver(
+        "gemini_cleanup",
+        lambda: cleanup_gemini_file(CleanupGeminiFileInputs(gemini_file_name=gemini_file_name)),
+        attempts=1,
+    )
 
 
 def _off_thread(fn: Callable[_P, _R]) -> Callable[_P, Awaitable[_R]]:
