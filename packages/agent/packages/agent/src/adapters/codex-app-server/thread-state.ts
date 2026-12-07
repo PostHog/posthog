@@ -1,16 +1,26 @@
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, type Dir } from "node:fs";
 import {
   type FileHandle,
   lstat,
   mkdir,
   open,
-  readdir,
+  opendir,
   rename,
   writeFile,
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+
+const MAX_SESSION_ENTRIES = 100_000;
+
+export interface SessionScanBudget {
+  entries: number;
+}
+
+export function sessionScanBudget(): SessionScanBudget {
+  return { entries: MAX_SESSION_ENTRIES };
+}
 
 /**
  * Whether codex still holds the persisted rollout for `threadId` — written as
@@ -20,17 +30,44 @@ import path from "node:path";
  */
 export async function hasCodexThreadState(threadId: string): Promise<boolean> {
   if (!threadId) return false;
-  const sessionsDir = path.join(codexHome(), "sessions");
-  const suffix = `-${await resolveCodexSessionThread(undefined, threadId)}.jsonl`;
-  try {
-    const entries = await readdir(sessionsDir, { recursive: true });
-    return entries.some((entry) => {
-      const name = path.basename(entry);
-      return name.startsWith("rollout-") && name.endsWith(suffix);
-    });
-  } catch {
-    return false;
+  const rollout = await findCodexRollout(
+    path.join(codexHome(), "sessions"),
+    await resolveCodexSessionThread(undefined, threadId),
+  ).catch(() => undefined);
+  return rollout !== undefined;
+}
+
+export async function findCodexRollout(
+  dir: string,
+  threadId: string,
+  budget: SessionScanBudget = sessionScanBudget(),
+): Promise<string | undefined> {
+  const suffix = `-${threadId}.jsonl`;
+  const pending = [dir];
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    let folder: Dir;
+    try {
+      folder = await opendir(next);
+    } catch {
+      continue;
+    }
+    for await (const entry of folder) {
+      budget.entries -= 1;
+      if (budget.entries < 0) {
+        throw new Error("Too many session files to search");
+      }
+      const file = path.join(next, entry.name);
+      if (entry.isDirectory()) pending.push(file);
+      else if (
+        entry.isFile() &&
+        entry.name.startsWith("rollout-") &&
+        entry.name.endsWith(suffix)
+      ) {
+        return file;
+      }
+    }
   }
+  return undefined;
 }
 
 function codexHome(): string {

@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  findCodexRollout,
   hasCodexThreadState,
   recordCodexSessionThread,
   resolveCodexSessionThread,
@@ -66,6 +67,29 @@ describe("hasCodexThreadState", () => {
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, `notes-${THREAD_ID}.jsonl`), "");
     await expect(hasCodexThreadState(THREAD_ID)).resolves.toBe(false);
+  });
+
+  it.each([
+    ["finds the rollout within the budget", 100, true],
+    ["gives up once the budget is spent", 3, false],
+  ])("findCodexRollout %s", async (_case, entries, found) => {
+    const dir = join(codexHome, "sessions", "2026", "07", "07");
+    await mkdir(dir, { recursive: true });
+    for (let index = 0; index < 5; index += 1) {
+      await writeFile(join(dir, `notes-${index}.jsonl`), "");
+    }
+    await writeRollout(THREAD_ID);
+    const search = findCodexRollout(join(codexHome, "sessions"), THREAD_ID, {
+      entries,
+    });
+
+    if (found) {
+      await expect(search).resolves.toBe(
+        join(dir, `rollout-2026-07-07T10-00-00-${THREAD_ID}.jsonl`),
+      );
+    } else {
+      await expect(search).rejects.toThrow("Too many session files to search");
+    }
   });
 });
 
