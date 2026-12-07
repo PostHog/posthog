@@ -19,7 +19,7 @@ from posthog.schema import (
 from posthog.dataclasses import frozen
 from posthog.taxonomy.taxonomy import CAMPAIGN_PROPERTIES
 
-from products.marketing_analytics.backend.hogql_queries.brand_matcher import BrandMatcher
+from products.marketing_analytics.backend.hogql_queries.brand_matcher import Brand, BrandMatcher
 from products.marketing_analytics.backend.hogql_queries.recommendation_identity import (
     ACCOUNT_AGNOSTIC_RULES,
     SEARCH_TERM_RULES,
@@ -579,6 +579,10 @@ def _page_key(url: str) -> str:
         if not name.lower().startswith("utm_") and name.lower() not in CAMPAIGN_PARAMETERS
     )
     return f"{page}?{urlencode(query)}" if query else page
+
+
+def _phrase_key(text: str) -> str:
+    return f" {' '.join(text.casefold().split())} "
 
 
 def _brand_follow_up(has_brand_campaign: bool) -> str:
@@ -1663,7 +1667,9 @@ class _Recommender:
         named = self.brands.by_name(brand)
         # A phrase match negative for "post hog" does not block "posthog", which also counts as the brand.
         joined = [named.compact] if named and len(named.words) > 1 else []
-        negatives = [brand, *joined, *self._brand_misspellings(campaign_ids, brand)]
+        negatives = [brand, *joined]
+        negatives.extend(self._uncovered_brand_spans(named, campaign_ids, negatives) if named else [])
+        negatives.extend(self._brand_misspellings(campaign_ids, brand))
         return Step(
             text="Paste this keyword. The quotes make it phrase match, so it blocks searches that contain it "
             "spelled this way."
@@ -1672,6 +1678,20 @@ class _Recommender:
             "The quotes make them phrase match, so they block searches that contain them spelled this way.",
             copyValue="\n".join(f'"{negative}"' for negative in negatives),
         )
+
+    def _uncovered_brand_spans(self, brand: Brand, campaign_ids: set[str], negatives: Sequence[str]) -> list[str]:
+        # The card is done only once every search that spells the brand is blocked, and a phrase match negative
+        # blocks only searches containing its exact words, so "PostHog" leaves "post hog pricing" open.
+        phrases = [_phrase_key(negative) for negative in negatives]
+        spans = {
+            span
+            for row in self.inputs.search_terms
+            if row.campaign_id in campaign_ids
+            and not self._is_excluded(row)
+            and not any(phrase in _phrase_key(row.term) for phrase in phrases)
+            and (span := self.brands.span_of(brand, row.term))
+        }
+        return sorted(spans - {negative.casefold() for negative in negatives})
 
     def _scale(
         self, campaign: CampaignStats, cpa: float, benchmark: _Benchmark, lost: float

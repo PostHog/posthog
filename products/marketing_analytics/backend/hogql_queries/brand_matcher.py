@@ -1,6 +1,6 @@
 import re
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from difflib import SequenceMatcher
 from enum import StrEnum
 
@@ -57,6 +57,20 @@ def _named_brand(name: str) -> Brand | None:
     return Brand(name=" ".join(name.split()), origin=BrandOrigin.NAMED, words=words) if words else None
 
 
+def _span(brand: Brand, words: Sequence[str]) -> str | None:
+    # A named brand matches whole words, so "hub" does not match "github", however the search spaces them:
+    # "post hog" and "posthog" both name either saved spelling.
+    return next(
+        (
+            " ".join(words[start:end])
+            for start in range(len(words))
+            for end in range(start + 1, len(words) + 1)
+            if "".join(words[start:end]) == brand.compact
+        ),
+        None,
+    )
+
+
 def _similarity(brand: str, compact_term: str) -> float:
     return SequenceMatcher(None, brand, compact_term).ratio()
 
@@ -80,12 +94,10 @@ class BrandMatcher:
     def spells(self, brand: Brand, term: str) -> bool:
         if brand.origin == BrandOrigin.SITE:
             return brand.compact in self._compact(brand, term)
-        words = _normalize(term).split()
-        # A named brand matches whole words, so "hub" does not match "github", and its joined form counts too.
-        size = len(brand.words)
-        return brand.compact in words or any(
-            tuple(words[start : start + size]) == brand.words for start in range(len(words) - size + 1)
-        )
+        return self.span_of(brand, term) is not None
+
+    def span_of(self, brand: Brand, term: str) -> str | None:
+        return None if brand.origin == BrandOrigin.SITE else _span(brand, _normalize(term).split())
 
     def named_in(self, term: str) -> Brand | None:
         return next((brand for brand in self.brands if self.spells(brand, term)), None)

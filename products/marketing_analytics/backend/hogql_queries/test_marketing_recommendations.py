@@ -606,6 +606,7 @@ class TestMarketingRecommendations(SimpleTestCase):
             ("apostrophe_searched_joined", ["McDonald's"], "mcdonalds menu", "McDonald's"),
             ("joined_form_of_a_spaced_name", ["post hog"], "posthog pricing", "post hog"),
             ("spaced_form", ["post hog"], "post hog pricing", "post hog"),
+            ("spaced_form_of_a_joined_name", ["PostHog"], "post hog pricing", "PostHog"),
             ("part_of_another_word", ["hub"], "github pricing", None),
             ("short_name_has_no_misspellings", ["acme"], "acne", None),
             ("long_name_misspelled", ["example"], "exampel", "example", False),
@@ -631,6 +632,13 @@ class TestMarketingRecommendations(SimpleTestCase):
                 "acmelabs pricing",
                 'Add "Acme Labs" as a negative keyword',
                 '"Acme Labs"\n"acmelabs"',
+            ),
+            (
+                "spaced_form_of_a_joined_name",
+                ("PostHog",),
+                "post hog pricing",
+                'Add "PostHog" as a negative keyword',
+                '"PostHog"\n"post hog"',
             ),
         ]
     )
