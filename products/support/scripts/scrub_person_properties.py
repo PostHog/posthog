@@ -203,16 +203,20 @@ def scrub_via_events(
     """Send batched $delete_person_property events with $unset."""
     session = requests.Session()
     events = []
+    not_scrubbed: Counter[str] = Counter()
     for person in affected:
-        if not person["distinct_ids"]:
-            log(f"  skipping person {person['uuid']}: no distinct_ids to send an event for")
+        # Capture v1 trims whitespace from a distinct_id, which could route the event to a different person.
+        distinct_id = next((d for d in person["distinct_ids"] if d and d == d.strip()), None)
+        if distinct_id is None:
+            log(f"  skipping person {person['uuid']}: no distinct_id capture would route to this person")
+            not_scrubbed["no usable distinct_id"] += 1
             continue
         events.append(
             {
                 "event": "$delete_person_property",
                 "uuid": str(uuid.uuid4()),
                 # any of the person's distinct_ids routes the event to the same merged person
-                "distinct_id": person["distinct_ids"][0],
+                "distinct_id": distinct_id,
                 "timestamp": datetime.now(UTC).isoformat(timespec="milliseconds"),
                 "properties": {"$unset": person["matched_properties"]},
             }
@@ -220,10 +224,9 @@ def scrub_via_events(
 
     sent = 0
     request_count = 0
-    not_scrubbed: Counter[str] = Counter()
     for start in range(0, len(events), batch_size):
         chunk = events[start : start + batch_size]
-        rejected = send_capture_batch(session, host, project_api_key, chunk)
+        rejected = send_capture_batch(session, host, project_api_key, chunk, capture_internal=True)
         sent += len(chunk) - rejected.total()
         request_count += 1
         log(f"  sent {sent}/{len(events)} scrub events ({request_count} batch requests)")

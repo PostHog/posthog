@@ -84,12 +84,14 @@ def send_capture_batch(
     project_api_key: str,
     events: list[dict[str, Any]],
     max_retries: int = MAX_RETRIES,
+    capture_internal: bool = False,
 ) -> Counter[str]:
     """Send events (each with a uuid) to capture v1. Returns the events it did not fully process, counted by reason.
 
     Capture v1 answers with one result per event (https://posthog.com/docs/api/capture-v1). This resends only the
     events marked `retry`, keeping their uuids, the request id and `created_at`, with `PostHog-Attempt` raised and
     `PostHog-Request-Timestamp` restamped, so it cannot use `request_with_retries`, which resends identical headers.
+    Set `capture_internal` for events sent on a customer's behalf, so capture records 127.0.0.1 instead of the sender's IP.
     """
     request_id = str(uuid.uuid4())
     created_at = datetime.now(UTC).isoformat(timespec="milliseconds")
@@ -105,7 +107,7 @@ def send_capture_batch(
         try:
             response = session.post(
                 f"{host}{CAPTURE_PATH}",
-                json={"created_at": created_at, "batch": pending},
+                json={"created_at": created_at, "capture_internal": capture_internal, "batch": pending},
                 headers={
                     "Authorization": f"Bearer {project_api_key}",
                     "User-Agent": CAPTURE_SDK_INFO,
