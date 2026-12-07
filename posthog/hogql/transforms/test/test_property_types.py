@@ -3201,8 +3201,8 @@ class TestTimezoneIndexPruning(ClickhouseTestMixin, BaseTest):
         where_clause = sql.split("WHERE")[1]
         select_clause = sql.split("WHERE")[0]
         assert "toTimeZone" not in where_clause, f"Expected toTimeZone stripped from WHERE, got:\n{where_clause}"
-        assert re.search(r"greaterOrEquals\(events\.timestamp, toDateTime64", where_clause), where_clause
-        assert re.search(r"less\(events\.timestamp, toDateTime64", where_clause), where_clause
+        assert "greaterOrEquals(events.timestamp, toDateTime64" in where_clause, where_clause
+        assert "less(events.timestamp, toDateTime64" in where_clause, where_clause
         assert "toTimeZone" in select_clause, f"Expected toTimeZone in SELECT for display, got:\n{select_clause}"
 
     def test_select_alias_compared_with_a_column_keeps_its_comparison(self):
@@ -3345,13 +3345,13 @@ class TestTimezoneIndexPruning(ClickhouseTestMixin, BaseTest):
             ),
         ]
     )
-    def test_scalar_cte_timestamp_in_where_keeps_its_own_value(self, _name, select):
+    def test_scalar_cte_timestamp_in_where_keeps_its_own_value(self, _name, query):
         for timestamp in (datetime(2024, 3, 1, 10, 0, 0), datetime(2024, 3, 5, 0, 0, 0)):
             _create_event(team=self.team, distinct_id="cte_user", event="cte_test", timestamp=timestamp)
         flush_persons_and_events()
 
         latest = "SELECT timestamp FROM events WHERE event = 'cte_test' ORDER BY timestamp DESC LIMIT 1"
-        self._assert_correct_results(f"WITH ({latest}) AS latest {select}", timezone="UTC", expected_count=2)
+        self._assert_correct_results(f"WITH ({latest}) AS latest {query}", timezone="UTC", expected_count=2)
 
     def test_positive_utc_offset_does_not_drop_events(self):
         """Asia/Tokyo (UTC+9): midnight Tokyo = 15:00 UTC the previous day."""

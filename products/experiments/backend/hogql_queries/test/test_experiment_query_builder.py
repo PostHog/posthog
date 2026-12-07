@@ -474,7 +474,6 @@ class TestExperimentQueryBuilderSnapshots(BaseTest, QueryMatchingTest):
             "clickhouse",
         )
 
-        # The write selects `timestamp AS timestamp`. A filter that prints that alias makes ClickHouse evaluate the
-        # timestamp skip index over toTimeZone(events.timestamp, ...) for each granule, on a slow path.
+        # The write selects `timestamp AS timestamp`, so a filter operand printed as `timestamp` reads the alias.
         assert re.search(r"(?:greaterOrEquals|greater|lessOrEquals|less)\(timestamp,", printed) is None, printed
         assert "greaterOrEquals(events.timestamp, " in printed, printed

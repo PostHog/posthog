@@ -205,7 +205,7 @@ class PropertySwapper(CloningVisitor):
         context: HogQLContext,
         setTimeZones: bool,
         before_lazy_tables: bool = False,
-    ):
+    ) -> None:
         """`before_lazy_tables` marks the pass that runs before lazy tables resolve. Of the event and person
         properties, that pass converts only the reads of a union scan, and the pass after it converts the rest."""
         super().__init__(clear_types=False)
@@ -241,7 +241,7 @@ class PropertySwapper(CloningVisitor):
         joined.table = table
         return joined
 
-    def visit_select_query(self, node: ast.SelectQuery):
+    def visit_select_query(self, node: ast.SelectQuery) -> ast.SelectQuery:
         # We need to track when we're inside WHERE/PREWHERE so that the
         # toTimeZone stripping only fires where it helps (partition/PK pruning).
         # Stripping in JOIN ON, SELECT, HAVING etc. is unnecessary.
@@ -260,7 +260,7 @@ class PropertySwapper(CloningVisitor):
 
         # Visit where/prewhere with the flag set (depth=1, stripping enabled)
         self._inside_where_depth = 1
-        self._where_select_type = node.type if isinstance(node.type, ast.SelectQueryType) else None
+        self._where_select_type = node.type
         where = self.visit(node.where)
         prewhere = self.visit(node.prewhere)
         self._inside_where_depth = 0
@@ -790,7 +790,7 @@ class PropertySwapper(CloningVisitor):
         and the other side reads no column.
 
         Returns None if the pattern doesn't match.
-        swapped=True means the toTimeZone was on the right side.
+        swapped=True means the toTimeZone call or the alias was on the right side.
         """
         for left_is_tz in (True, False):
             tz_side = node.left if left_is_tz else node.right
