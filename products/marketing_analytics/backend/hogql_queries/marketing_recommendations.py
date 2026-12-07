@@ -1271,14 +1271,23 @@ class _Recommender:
         return recommendations
 
     def _blocked_keywords(self) -> list[MarketingAnalyticsRecommendation]:
-        negatives: dict[str, list[tuple[NegativeKeyword, tuple[str, ...]]]] = defaultdict(list)
-        for negative in self.inputs.negative_keywords:
+        # Every match type needs all of a negative's words in the keyword, so indexing by first word skips none.
+        negatives: dict[str, dict[str, list[tuple[int, NegativeKeyword, tuple[str, ...]]]]] = defaultdict(
+            lambda: defaultdict(list)
+        )
+        for position, negative in enumerate(self.inputs.negative_keywords):
             if blocking := _match_words(negative.text):
-                negatives[negative.campaign_id].append((negative, blocking))
+                negatives[negative.campaign_id][blocking[0]].append((position, negative, blocking))
         blocked: dict[str, dict[str, str]] = defaultdict(dict)
         for keyword in self.inputs.active_keywords:
+            if not (by_first_word := negatives.get(keyword.campaign_id)):
+                continue
             words = _match_words(keyword.text)
-            for negative, blocking in negatives.get(keyword.campaign_id, ()):
+            candidates = sorted(
+                (candidate for word in set(words) for candidate in by_first_word.get(word, ())),
+                key=lambda candidate: candidate[0],
+            )
+            for _, negative, blocking in candidates:
                 # An exact negative on a phrase or broad keyword only sends that one search to another keyword.
                 if negative.match_type == "EXACT" and keyword.match_type != "EXACT":
                     continue
