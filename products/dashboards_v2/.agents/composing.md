@@ -143,7 +143,7 @@ Pass the project's `timezone` to `DashboardView` too, so chart axes read in it e
 filters: [{ id: 'time', type: 'time', config: { default: { from: 'now-24h', to: 'now' } } }]
 ```
 
-A chart can override the filters and time range around it. [filters.md](filters.md) covers how, in "Per-chart overrides".
+A chart can override the filters and time range around it. [filters.md](filters.md) covers how, in "Per-panel overrides".
 
 A chart's `config.click` sets what a click on a pie slice or bar list row does: `menu` lists every action from `createChartPanel({ clickActions })`, an action's key runs that one, `none` turns clicks off, and left out it follows `createChartPanel({ defaultClick })`. A Shift, ⌘ or Ctrl click always opens every action as a menu. A query whose rows don't name their property, such as SQL, sets `clickProperty` to the property each label is a value of.
 
@@ -169,7 +169,7 @@ const errorRate = {
 </FiltersContext.Provider>
 ```
 
-- Wrap it in `FiltersContext` only to give a time range or filters. Without it, the query runs on the panel's `timeOverride`.
+- Wrap it in `FiltersContext` only to give a time range or filters. Without it, the query runs on the panel's own `time` override.
 - Wrap it in `PanelHostContext` only to pass a refresh count down.
 - A tile menu takes `actions` for what the tile does to itself. A tile on its own leaves out `placementActions`, which move or remove it in a grid.
 
@@ -238,7 +238,9 @@ const APM_PANELS = [
 - With `editor` on, the Edit panel also draws each kind as a small preview, from the frames of the chart being edited. So `Component` can get the result of a query written for another kind. Set `isEmpty` to say when the kind has nothing to draw from a result, and its preview then shows sample data.
 - Set `Loading`, `Empty`, `Error`, `SampleData` or `isEmpty` on the kind to replace one state for it only. Pass `states` to `createChartPanel` to replace them for every built-in kind.
 - An extra kind with the `type` of a built-in kind replaces it.
-- A boolean or enum option gets an entry in the chart options menu and a control in the tile's Edit panel. `.describe('Label')` sets its label in both. When the description is a sentence, give the label with `.meta({ title: 'Label', description })`. Without either, the label is the capitalized key.
+- An option gets a control in the tile's Edit panel from its type: a switch for a boolean, a dropdown for an enum, and a field for a number or a string. A boolean or enum option also gets an entry in the chart options menu. `.describe('Label')` sets its label in both. When the description is a sentence, give the label with `.meta({ title: 'Label', description })`. Without either, the label is the capitalized key.
+- An option of another type, such as a list of thresholds, needs its own form. Name the form in the kind's `optionEditors`, by option, and it shows in the menu and the Edit panel.
+- An object option holds options of its own, saved as `yAxis: { max: 10 }`. `.meta({ group: 'Y-axis' })` on an option, or on the object around several, gives them their own section in the Edit panel.
 - A document that names a kind the host did not pass still loads, and its tile says the kind is unknown.
 
 ### Color a tile from its data
