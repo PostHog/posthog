@@ -299,6 +299,17 @@ describe('MessageDelivery', () => {
         expect(await rowOf(messageId)).toBeUndefined()
     })
 
+    it('sends with fractional timeouts', async () => {
+        const ses = provider(ACCEPTED)
+
+        const result = await delivery({ attemptTimeoutMs: 9_999.5, statementTimeoutMs: 1_999.5 }).deliverOnce(
+            attemptOf(uuidv4(), await runningJob()),
+            ses.call
+        )
+
+        expect(result).toEqual({ kind: 'attempted', outcome: ACCEPTED })
+    })
+
     it('sends without a job and keeps job_id empty', async () => {
         const messageId = uuidv4()
         const ses = provider(ACCEPTED)
@@ -416,29 +427,36 @@ describe('MessageDelivery', () => {
             expect(await rowOf(messageId)).toMatchObject({ state: 'not_sent', attempts: 1 })
         })
 
-        it.each<[string, number, DeliveryResult, SesSendOutcome[], Partial<Row>]>([
+        it.each<[string, Partial<MessageDeliveryOptions>, DeliveryResult, SesSendOutcome[], Partial<Row>]>([
             [
                 'records it at a cap of one',
-                1,
+                { maxProviderAttempts: 1 },
                 { kind: 'not_attempted', reason: 'attempt_cap' },
                 [THROTTLED],
                 { state: 'not_sent', attempts: 1 },
             ],
             [
+                'records it at the carry limit',
+                { maxProviderAttempts: 2, maxCarriedTokens: 1 },
+                { kind: 'not_attempted', reason: 'retries_exhausted' },
+                [THROTTLED],
+                { state: 'not_sent', attempts: 1 },
+            ],
+            [
                 'sends again under a cap of two',
-                2,
+                { maxProviderAttempts: 2 },
                 { kind: 'attempted', outcome: ACCEPTED },
                 [THROTTLED, ACCEPTED],
                 { state: 'sent', attempts: 2 },
             ],
-        ])('counts a not_sent it could not settle as an attempt, and %s', async (_, cap, expected, calls, row) => {
+        ])('counts a not_sent it could not settle as an attempt, and %s', async (_, retry, expected, calls, row) => {
             const messageId = uuidv4()
             const job = await runningJob()
             const ses = provider(THROTTLED, ACCEPTED)
             let failing = false
             const pool = tappedPool({ before: () => failing && neverSent() })
 
-            const first = await delivery({ pool, maxProviderAttempts: cap }).deliverOnce(
+            const first = await delivery({ pool, maxProviderAttempts: retry.maxProviderAttempts }).deliverOnce(
                 attemptOf(messageId, job),
                 () => {
                     failing = true
@@ -446,10 +464,7 @@ describe('MessageDelivery', () => {
                 }
             )
             const unsettled = await rowOf(messageId)
-            const next = await delivery({ maxProviderAttempts: cap }).deliverOnce(
-                attemptOf(messageId, job, carryOf(first)),
-                ses.call
-            )
+            const next = await delivery(retry).deliverOnce(attemptOf(messageId, job, carryOf(first)), ses.call)
 
             expect(first).toEqual({
                 kind: 'attempted',
@@ -674,11 +689,16 @@ describe('MessageDelivery', () => {
             const messageId = uuidv4()
             const job = await runningJob()
             const ses = provider(ACCEPTED)
-            const pool = slowDatabase(WINDOW, () => ageRow(messageId, `state = 'unknown', unknown_by = 'observer'`))
+            let observed: DeliveryResult | undefined
+            const pool = slowDatabase(WINDOW, async () => {
+                await ageRow(messageId, `deadline_at = NOW() - interval '1 minute'`)
+                observed = await delivery().deliverOnce(attemptOf(messageId, job), ses.call)
+            })
 
             const stalled = await delivery({ pool }).deliverOnce(attemptOf(messageId, job), ses.call)
             const next = await delivery().deliverOnce(attemptOf(messageId, job, carryOf(stalled)), ses.call)
 
+            expect(observed).toEqual({ kind: 'already_settled', state: 'unknown' })
             expect(stalled).toEqual({ kind: 'not_attempted', reason: 'claim_failed', carry: NO_CARRY })
             expect(next).toEqual({ kind: 'already_settled', state: 'unknown' })
             expect(ses.calls).toHaveLength(0)

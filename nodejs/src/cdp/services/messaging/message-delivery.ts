@@ -226,9 +226,9 @@ export class MessageDelivery {
 
     constructor(options: MessageDeliveryOptions) {
         this.pool = options.pool
-        this.attemptTimeoutMs = options.attemptTimeoutMs ?? 10_000
+        this.attemptTimeoutMs = Math.floor(options.attemptTimeoutMs ?? 10_000)
         this.observerMarginMs = options.observerMarginMs ?? 5_000
-        this.statementTimeoutMs = options.statementTimeoutMs ?? 2_000
+        this.statementTimeoutMs = Math.floor(options.statementTimeoutMs ?? 2_000)
         this.maxProviderAttempts = options.maxProviderAttempts ?? 5
         this.maxCarriedTokens = options.maxCarriedTokens ?? 5
         const statementSlots = options.statementSlots ?? 4
@@ -261,6 +261,9 @@ export class MessageDelivery {
     async deliverOnce(attempt: DeliveryAttempt, call: ProviderCall): Promise<DeliveryResult> {
         const carry = attempt.carry ?? noCarry()
         if (carry.uncalledTokens.length + carry.unsentTokens.length >= this.maxCarriedTokens) {
+            for (const unsent of carry.unsentTokens) {
+                await this.write(attempt, SETTLE_SQL, [attempt.messageId, unsent, 'not_sent', null, null])
+            }
             return { kind: 'not_attempted', reason: 'retries_exhausted' }
         }
         const token = randomUUID()
