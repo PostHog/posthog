@@ -172,6 +172,11 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
                 'contact.U }}">',
             ),
             (
+                "contact_attribute_in_an_image_list",
+                '<link rel="preload" imagesrcset="{{ contact.U }}"><img alt="{{ contact.NAME }}">',
+                '<link rel="preload" imagesrcset="{{ "{{" }} contact.U }}"><img alt="{{ person.properties.NAME }}">',
+            ),
+            (
                 "contact_attribute_as_a_link",
                 '<a href="{{ contact.URL }}">a</a><a href="{{ params.URL }}">b</a>',
                 '<a href="{{ "{{" }} contact.URL }}">a</a><a href="{{ variables.URL }}">b</a>',

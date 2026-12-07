@@ -31,34 +31,9 @@ _OPENING = re.compile(r"\{[{%]")
 # Blocks that change how their content prints, which PostHog doesn't convert, so the whole block is hidden.
 _HIDDEN_BLOCKS = frozenset({"for", "filter", "with", "autoescape", "spaceless", "ifchanged", "block"})
 _BLOCKS = _HIDDEN_BLOCKS | {"comment", "verbatim"}
-# Attributes whose value is a URL. Anyone with the project token can set their own person properties, so one of those
-# never decides where a link in an email goes.
-# `content` is here for a refresh `<meta>`, which can name a URL too.
-_URL_ATTRIBUTES = frozenset(
-    {
-        "href",
-        "src",
-        "action",
-        "formaction",
-        "background",
-        "poster",
-        "cite",
-        "data",
-        "longdesc",
-        "xlink:href",
-        "usemap",
-        "ping",
-        "manifest",
-        "icon",
-        "content",
-        "codebase",
-        "classid",
-        "archive",
-        "profile",
-        "dynsrc",
-        "lowsrc",
-    }
-)
+# Attributes a mail client only shows as text. Anyone with the project token can set their own person properties, so
+# one of those goes into no other attribute, where it could name a URL the client fetches or opens.
+_TEXT_ATTRIBUTES = frozenset({"title", "alt", "placeholder", "aria-label", "label", "summary", "value"})
 # Liquid reads `size`, `first` and `last` as properties of any list or object, where Brevo finds nothing.
 _SEGMENT = r"(?!(?:size|first|last)\b)[A-Za-z_][\w-]{0,99}"
 _CONTACT_PATH = re.compile(rf"contact\.({_SEGMENT})")
@@ -372,7 +347,7 @@ class _Converter:
         if value is None:
             return None
         if self.html is not None and value.contact_attribute and where == "value":
-            if self.html.attribute in _URL_ATTRIBUTES:
+            if self.html.attribute not in _TEXT_ATTRIBUTES:
                 return None
         # Anyone with the project token can set their own person properties, so their HTML never goes into an email.
         # Unescaped HTML only goes into page text, where it can't end an attribute.
