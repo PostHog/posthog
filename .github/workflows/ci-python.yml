@@ -975,20 +975,65 @@ jobs:
                   MODE: ${{ steps.select.outputs.mode }}
                   VENDORS: ${{ steps.select.outputs.vendors }}
               run: |
+                  # Two pytest processes over disjoint vendor directories. This tree is 46,736 tests
+                  # that each take a few milliseconds, so one process leaves the second core of this
+                  # 2-vCPU runner idle, and xdist pays more in per-test dispatch than the tests cost
+                  # (see "Spread the warehouse vendor suites over more cores with `-n auto`" in
+                  # docs/internal/ci-things-already-tried.md). Splitting whole directories rather than
+                  # tests keeps every vendor in exactly one process, so nothing runs twice or not at all.
                   plugin_dir=products/warehouse_sources/sources
-                  targets=("$plugin_dir/")
+                  shards="$RUNNER_TEMP/vendor-shards"
+                  mkdir -p "$shards"
+
+                  # One unit per vendor directory, weighted by its test files, then packed greedily
+                  # onto the lighter side: 1,432 vendors whose test counts differ by two orders of
+                  # magnitude, so an even split by position would still leave one side long.
                   if [ "$MODE" = "vendors" ]; then
                       read -ra vendors <<< "$VENDORS"
-                      targets=("${vendors[@]/#/$plugin_dir/}")
+                      for vendor in "${vendors[@]}"; do
+                          count=$(find "$plugin_dir/$vendor" -type f -name 'test*.py' | wc -l)
+                          printf '%s\t%s\n' "$(echo "$count" | tr -d ' ')" "$plugin_dir/$vendor"
+                      done > "$shards/units.txt"
+                  else
+                      find "$plugin_dir" -mindepth 2 -type f -name 'test*.py' \
+                          | awk -F/ -v prefix="$plugin_dir/" '{ sub(prefix, ""); split($0, parts, "/"); print parts[1] }' \
+                          | sort | uniq -c \
+                          | awk -v prefix="$plugin_dir" '{ printf "%s\t%s/%s\n", $1, prefix, $2 }' > "$shards/units.txt"
                   fi
+
+                  : > "$shards/side-a.txt"
+                  : > "$shards/side-b.txt"
+                  sort -rn "$shards/units.txt" | awk -F'\t' -v a="$shards/side-a.txt" -v b="$shards/side-b.txt" '
+                      { if (na == 0 || sum_a <= sum_b) { print $2 > a; sum_a += $1; na++ }
+                        else { print $2 > b; sum_b += $1; nb++ } }
+                      END { printf "two shards: a=%d units/%d test files, b=%d units/%d test files\n", na, sum_a, nb, sum_b }
+                  '
+                  mapfile -t side_a < "$shards/side-a.txt"
+                  mapfile -t side_b < "$shards/side-b.txt"
+
+                  run_shard() {
+                      local name=$1
+                      shift
+                      if [ "$#" -eq 0 ]; then
+                          echo "$name: no vendors selected, nothing to run"
+                          return 0
+                      fi
+                      local status=0
+                      pytest -p no:cacheprovider "$@" --reruns=2 --reruns-delay=1 --tb=short || status=$?
+                      # Exit code 5 means pytest collected no tests. A scaffolded vendor stub has none
+                      # yet, so a vendors run that selects only stubs passes. A full run must find tests.
+                      if [ "$status" -eq 5 ] && [ "$MODE" = "vendors" ]; then
+                          echo "$name: the selected vendors have no tests: $VENDORS"
+                          return 0
+                      fi
+                      return "$status"
+                  }
+
+                  run_shard "shard a" "${side_a[@]}" & pid_a=$!
+                  run_shard "shard b" "${side_b[@]}" & pid_b=$!
                   status=0
-                  pytest -p no:cacheprovider "${targets[@]}" --reruns=2 --reruns-delay=1 --tb=short || status=$?
-                  # Exit code 5 means pytest collected no tests. A scaffolded vendor stub has none yet,
-                  # so a vendors run that selects only stubs passes. A full run must still find tests.
-                  if [ "$status" -eq 5 ] && [ "$MODE" = "vendors" ]; then
-                      echo "The selected vendors have no tests: $VENDORS"
-                      exit 0
-                  fi
+                  wait "$pid_a" || status=$?
+                  wait "$pid_b" || status=$?
                   exit "$status"
 
     # Collate job - single required status check for branch protection.
