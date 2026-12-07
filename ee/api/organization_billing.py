@@ -528,7 +528,9 @@ class SelfBuildCostThrottle(SimpleRateThrottle):
     it for the billing owners."""
 
     scope = "billing_self_build_cost"
-    rate = "20/minute"
+    # 20 a minute, counted in 15-second windows: a fixed window resets at once, so a burst on each side of a reset
+    # reaches twice the window's budget, and a short window keeps that burst at 10.
+    rate = "5/15s"
     # Assigned by SimpleRateThrottle.__init__ from the parsed rate; the stubs don't declare them.
     num_requests: int
     duration: int
@@ -546,6 +548,13 @@ class SelfBuildCostThrottle(SimpleRateThrottle):
             self.cache.add(self.key, 0, self.duration)
             count = self.cache.incr(self.key)
         return count <= self.num_requests
+
+    def parse_rate(self, rate: str | None) -> tuple[int | None, int | None]:
+        # DRF reads only the first letter of the period, so it cannot express a window of 15 seconds.
+        if rate is not None and rate.endswith("s") and rate.split("/")[1][:-1].isdigit():
+            num, seconds = rate.split("/")
+            return int(num), int(seconds[:-1])
+        return super().parse_rate(rate)
 
     def wait(self) -> float:
         # The counter keeps no timestamps for SimpleRateThrottle.wait to read, so retry after the whole window.
