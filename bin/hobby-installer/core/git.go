@@ -184,13 +184,6 @@ func CreateComposeScripts() error {
 		return err
 	}
 
-	temporalScript := `#!/bin/bash
-./bin/temporal-django-worker
-`
-	if err := os.WriteFile("compose/temporal-django-worker", []byte(temporalScript), 0755); err != nil {
-		return err
-	}
-
 	waitScript := `#!/usr/bin/env python3
 
 import socket

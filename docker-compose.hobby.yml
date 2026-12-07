@@ -49,7 +49,7 @@ x-replay-storage: &replay-storage
     SESSION_RECORDING_V2_S3_ACCESS_KEY_ID: ${OBJECT_STORAGE_REPLAY_ACCESS_KEY_ID:?}
     SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_REPLAY_SECRET_ACCESS_KEY:?}
 
-# Hobby runs one temporal-django-worker, and a worker polls one task queue. The services that
+# Hobby runs one Temporal worker, inside the worker service, and a worker polls one task queue. The services that
 # start workflows and the worker that runs them collapse every Temporal task queue onto that
 # one queue, so workflows on other queues (exports, PostHog AI, replay, batch exports) still run.
 x-single-temporal-queue: &single-temporal-queue
@@ -177,8 +177,9 @@ services:
             file: docker-compose.base.yml
             service: worker
         restart: unless-stopped
-        # Hobby runs one worker, so the scheduler runs inside it and shares its memory.
-        command: ./bin/docker-worker-celery --with-embedded-scheduler
+        # Hobby runs one worker, so the scheduler and the Temporal Django worker run inside it and
+        # share its memory.
+        command: ./bin/docker-worker-celery --with-embedded-scheduler --with-embedded-temporal-worker
         logging: *default-logging
         networks:
             - default
@@ -219,6 +220,10 @@ services:
             HEATMAP_BROWSERLESS_TOKEN: ${BROWSERLESS_SECRET:-$POSTHOG_SECRET}
             HEATMAP_BROWSERLESS_SCREENSHOT_COOKIES_ENABLED: ${HEATMAP_BROWSERLESS_SCREENSHOT_COOKIES_ENABLED:-false}
             <<: [*single-temporal-queue, *batch-exports, *instance-config, *internal-capture, *recording-storage]
+            TEMPORAL_HOST: temporal
+            # The Temporal worker imports only the data warehouse sources that this install has,
+            # because importing every source's vendor SDK costs memory that a small host needs.
+            TEMPORAL_PRELOAD_ALL_DATA_IMPORT_SOURCES: ${TEMPORAL_PRELOAD_ALL_DATA_IMPORT_SOURCES:-false}
             # Point Django at the Rust feature-flags container; the setting
             # otherwise defaults to localhost:3001.
             FEATURE_FLAGS_SERVICE_URL: 'http://feature-flags:3001'
@@ -252,6 +257,10 @@ services:
             personhog-router:
                 condition: service_started
             browserless:
+                condition: service_started
+            objectstorage:
+                condition: service_started
+            temporal:
                 condition: service_started
     web:
         extends:
@@ -649,8 +658,8 @@ services:
             # ECONNREFUSED ("We're unable to play this recording").
             <<: [*slow-idle-kafka-fetch, *replay-storage]
             ENCRYPTION_SALT_KEYS: $ENCRYPTION_SALT_KEYS
-            # RECORDING_API_JWT_SECRET must resolve to the same value as on the web, worker and
-            # temporal-django-worker services. Those services sign a team-scoped token with it, and
+            # RECORDING_API_JWT_SECRET must resolve to the same value as on the web and worker
+            # services. Those services sign a team-scoped token with it, and
             # this service verifies it. The recording routes accept no other credential, so this
             # service refuses to start without the key.
             RECORDING_API_JWT_SECRET: ${RECORDING_API_JWT_SECRET:-}
@@ -957,80 +966,6 @@ services:
                 condition: service_started
             db:
                 condition: service_healthy
-    temporal-django-worker:
-        restart: unless-stopped
-        command: /compose/temporal-django-worker
-        extends:
-            file: docker-compose.base.yml
-            service: temporal-django-worker
-        logging: *default-logging
-        networks:
-            - default
-            - browserless
-        volumes:
-            - ./compose:/compose
-        image: $REGISTRY_URL:$POSTHOG_APP_TAG
-        environment:
-            SITE_URL: https://$DOMAIN
-            SECRET_KEY: $POSTHOG_SECRET
-            # The documented telemetry opt-out. web already receives it; the Temporal
-            # activities run Django code here, so without it the opt-out never reaches them.
-            # Same default as web, so web and both workers make the same capture decision.
-            OPT_OUT_CAPTURE: ${OPT_OUT_CAPTURE:-false}
-            BROWSERLESS_CDP_URL: 'ws://browserless:3000'
-            BROWSERLESS_TOKEN: ${BROWSERLESS_SECRET:-$POSTHOG_SECRET}
-            HEATMAP_BROWSERLESS_URL: 'http://browserless:3000'
-            HEATMAP_BROWSERLESS_TOKEN: ${BROWSERLESS_SECRET:-$POSTHOG_SECRET}
-            HEATMAP_BROWSERLESS_SCREENSHOT_COOKIES_ENABLED: ${HEATMAP_BROWSERLESS_SCREENSHOT_COOKIES_ENABLED:-false}
-            # This worker runs the recording deletion Temporal activities, which call
-            # recording-api. Without the URL and RECORDING_API_JWT_SECRET, those activities fail
-            # with a configuration error.
-            RECORDING_API_URL: http://recording-api:6738
-            INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-$POSTHOG_SECRET}
-            RECORDING_API_JWT_SECRET: ${RECORDING_API_JWT_SECRET:-}
-            # .env.services, which the base worker loads, carries the dev object storage keys.
-            # Exports and the other activities here need the install's own keys.
-            OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_ACCESS_KEY_ID:?}
-            OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
-            OBJECT_STORAGE_BUCKET: posthog-files
-            PERSONHOG_ADDR: 'personhog-router:50052'
-            PERSONHOG_WRITE_PATH: 'leader'
-            PERSONHOG_LIFECYCLE_ADDR: 'personhog-router-leader:50054'
-            PERSONHOG_ENABLED: 'true'
-            <<: [*single-temporal-queue, *batch-exports, *instance-config, *internal-capture]
-            # The worker imports only the data warehouse sources that this install has, because
-            # importing every source's vendor SDK costs memory that a small host needs.
-            TEMPORAL_PRELOAD_ALL_DATA_IMPORT_SOURCES: ${TEMPORAL_PRELOAD_ALL_DATA_IMPORT_SOURCES:-false}
-            # Point Django at the Rust feature-flags container; the setting
-            # otherwise defaults to localhost:3001.
-            FEATURE_FLAGS_SERVICE_URL: 'http://feature-flags:3001'
-            # Must match INTERNAL_REQUEST_TOKEN on the feature-flags service; flag test
-            # evaluation otherwise fails with "Internal request token not configured".
-            INTERNAL_REQUEST_TOKEN: ${INTERNAL_REQUEST_TOKEN:-}
-            # The logs product uses a dedicated ClickHouse cluster config (separate
-            # from CLICKHOUSE_HOST) whose host defaults to localhost and whose SECURE
-            # defaults to true outside DEBUG. Point it at the stack's ClickHouse over
-            # plaintext; the other logs-cluster settings already default correctly
-            # (native port 9000, user "default", empty password). This worker runs
-            # the logs alert-check Temporal activities, which query ClickHouse under
-            # Workload.LOGS.
-            CLICKHOUSE_LOGS_CLUSTER_HOST: 'clickhouse'
-            CLICKHOUSE_LOGS_CLUSTER_SECURE: 'false'
-            # AI provider keys for PostHog's AI features. Blank unless set in .env.
-            ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-            OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-            OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
-            OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6-luna}
-        depends_on:
-            - db
-            - redis7
-            - clickhouse
-            - kafka
-            - objectstorage
-            - temporal
-            - browserless
-            - personhog-router
-
     capture:
         restart: unless-stopped
         build:

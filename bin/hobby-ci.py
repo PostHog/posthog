@@ -1288,7 +1288,8 @@ runcmd:
 
         # Restart services with new images
         print("🔄 Restarting services...")
-        result = self.run_ssh_command("cd /hobby && docker-compose up -d", timeout=300)
+        # A service the new compose file drops would otherwise keep running on the old image.
+        result = self.run_ssh_command("cd /hobby && docker-compose up -d --remove-orphans", timeout=300)
         if result["exit_code"] != 0:
             raise RuntimeError(f"Failed to restart services: {result['stderr']}")
         print("✅ Services restarted")

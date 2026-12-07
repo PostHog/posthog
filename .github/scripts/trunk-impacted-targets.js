@@ -769,6 +769,7 @@ const TRIPWIRE_RULES = [
     ['bin/celery-queues.env', APP_IMAGE],
     ['bin/posthog-node', APP_IMAGE],
     ['bin/temporal-django-worker', APP_IMAGE],
+    ['bin/celery_with_temporal_worker.py', APP_IMAGE],
     ['bin/granian_metrics.py', APP_IMAGE],
     ['bin/granian_shared_socket.py', APP_IMAGE],
     ['bin/start-backend', APP_IMAGE],
