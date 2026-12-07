@@ -36,6 +36,7 @@ import {
     PropertyFilterType,
     PropertyOperator,
     PropertyType,
+    TeamType,
     TimeUnitType,
 } from '~/types'
 
@@ -325,12 +326,17 @@ describe('cohortEditLogic', () => {
 
         it.each([
             // A cohort that is on holds a slot of the plan's limit, so it has to be possible to free it.
-            { state: 'is on', realtimeEnabled: true, expected: 'turn_off' },
-            { state: 'is off', realtimeEnabled: false, expected: null },
-        ])(
-            'offers $expected for a person property cohort that $state, outside the realtime cohorts beta',
-            async ({ realtimeEnabled, expected }) => {
+            { state: 'is on', realtimeEnabled: true, access: 'off', expected: 'turn_off' },
+            { state: 'is off', realtimeEnabled: false, access: 'off', expected: null },
+            { state: 'is off', realtimeEnabled: false, access: 'serving', expected: 'turn_on' },
+        ] as const)(
+            'offers $expected for a person property cohort that $state, with realtime cohorts access $access',
+            async ({ realtimeEnabled, access, expected }) => {
                 await initCohortLogic({ id: 1 })
+                teamLogic.actions.loadCurrentTeamSuccess({
+                    ...teamLogic.values.currentTeam!,
+                    realtime_cohorts: { access, cohorts_used: null, max_cohorts: null },
+                } as TeamType)
                 await expectLogic(logic, () => {
                     logic.actions.setCohort({
                         ...mockCohort,

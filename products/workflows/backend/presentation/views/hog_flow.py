@@ -594,22 +594,6 @@ def _branch_condition_already_stored(
     return _authored_condition(condition) in stored[action_id]
 
 
-def _actions_reference_cohorts(actions: Any) -> bool:
-    """True when a conditional_branch condition in these actions can compile to a cohort membership check."""
-    if not isinstance(actions, list):
-        return False
-    for flow_action in actions:
-        if not isinstance(flow_action, dict) or flow_action.get("type") != "conditional_branch":
-            continue
-        config = flow_action.get("config")
-        conditions = config.get("conditions") if isinstance(config, dict) else None
-        for condition in conditions if isinstance(conditions, list) else []:
-            filters = condition.get("filters") if isinstance(condition, dict) else None
-            if isinstance(filters, dict) and (filter_cohort_ids(filters) or filter_action_ids(filters)):
-                return True
-    return False
-
-
 def _reject_clock_based_wait(config: dict, team: Team) -> None:
     """
     Refuse a wait the subscription matcher could never wake.
@@ -6515,15 +6499,13 @@ class HogFlowViewSet(
         # person:read so a hog_flow:read-only token can't enumerate who got emailed.
         if self.action in ("assets", "asset_content"):
             return ["hog_flow:read", "person:read"]
-        # A test invocation resolves the event's $groups into real group properties server-side, so a
-        # hog_flow:write-only token could branch on group_0.properties and read the returned logs/variables
-        # as a group-property oracle. Require group:read on top. The web builder uses session auth, so
-        # running tests while editing is unaffected.
+        # A test invocation resolves the event's $groups into real group properties server-side, and a
+        # cohort branch reveals the person's membership, so the returned logs/variables would be an
+        # oracle for a hog_flow:write-only token. The worker can run a cached graph that Django never
+        # sees, so person:read is required whatever the saved actions hold. The web builder uses
+        # session auth, so running tests while editing is unaffected.
         if self.action == "invocations":
-            scopes = ["hog_flow:write", "group:read"]
-            if self._test_invocation_may_read_cohort_membership(request):
-                scopes.append("person:read")
-            return scopes
+            return ["hog_flow:write", "group:read", "person:read"]
         # Rerun re-executes stored invocations — it replays up to 30 days of
         # persisted event/person/group data through the current (possibly
         # reconfigured) workflow. A `hog_flow:write`-only token could use that to
@@ -6534,31 +6516,6 @@ class HogFlowViewSet(
         if self.action == "rerun":
             return ["hog_flow:write", "person:read", "group:read"]
         return None
-
-    _realtime_cohorts_shown: Optional[bool] = None
-
-    def _test_invocation_may_read_cohort_membership(self, request: Request) -> bool:
-        workflow_id = self.kwargs.get("pk")
-        if workflow_id is None:
-            return False
-        # In the beta any test run may read membership, as the worker can run a cached graph that still has a
-        # cohort branch. Several permission classes ask this per request.
-        if self._realtime_cohorts_shown is None:
-            self._realtime_cohorts_shown = realtime_cohorts_shown(team=self.team, user=getattr(request, "user", None))
-        if self._realtime_cohorts_shown:
-            return True
-        data = request.data if isinstance(request.data, dict) else {}
-        configuration = data.get("configuration")
-        if _actions_reference_cohorts(configuration.get("actions") if isinstance(configuration, dict) else None):
-            return True
-        try:
-            hog_flow = get_workflow_edit_state(
-                team_id=self.team_id, workflow_id=workflow_id, user_access_control=None, required_level=None
-            )
-        except WorkflowNotFound:
-            return False
-        draft_actions = hog_flow.draft.get("actions") if isinstance(hog_flow.draft, dict) else None
-        return _actions_reference_cohorts(hog_flow.actions) or _actions_reference_cohorts(draft_actions)
 
     def get_serializer_class(self) -> type[BaseSerializer]:
         if self.action == "list":

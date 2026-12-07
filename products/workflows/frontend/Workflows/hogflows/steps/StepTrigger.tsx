@@ -267,7 +267,8 @@ export function StepTriggerConfiguration({ node }: { node: Node<TriggerAction> }
             },
             ...getRegisteredTriggerTypes()
                 .filter((t) => !t.featureFlag || featureFlags[t.featureFlag])
-                .filter((t) => !t.requiresRealtimeCohorts || realtimeCohortsServing)
+                // A saved cohort trigger keeps its type after the project leaves the beta.
+                .filter((t) => !t.requiresRealtimeCohorts || realtimeCohortsServing || t.value === displayType)
                 .map((t) => ({
                     label: t.label,
                     description: t.description,
@@ -277,7 +278,7 @@ export function StepTriggerConfiguration({ node }: { node: Node<TriggerAction> }
                 })),
         ]
         return items
-    }, [featureFlags, realtimeCohortsServing])
+    }, [featureFlags, realtimeCohortsServing, displayType])
 
     const selectedItem = allTriggerItems.find((item) => item.value === displayType)
 
