@@ -1,8 +1,10 @@
 import { useValues } from 'kea'
 
 import { LemonTag } from '@posthog/lemon-ui'
+import { Badge, Skeleton } from '@posthog/quill'
 
 import { LemonSkeleton } from 'lib/lemon-ui/LemonSkeleton'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { insightLogic } from 'scenes/insights/insightLogic'
 
 import { Query } from '~/queries/Query/Query'
@@ -29,14 +31,25 @@ export function NotebookFilteredQuery({
     const { insight, insightLoading } = useValues(
         insightLogic({ dashboardItemId: savedId ?? 'new', retainResponseOnUnmount: !!savedId })
     )
+    const quillSurface = useQuillSurface()
     if (savedId && !insight.query && insightLoading) {
-        return <LemonSkeleton className="h-full w-full" />
+        return quillSurface ? (
+            <Skeleton className="h-full w-full" data-quill />
+        ) : (
+            <LemonSkeleton className="h-full w-full" />
+        )
     }
     const filtered = getFilteredNotebookQuery(savedId ? insight.query : query, filters)
     if (!filtered) {
         return (
             <div className="flex h-full flex-col">
-                <LemonTag className="self-start">Notebook filters don’t apply to this query</LemonTag>
+                {quillSurface ? (
+                    <Badge className="self-start" data-quill>
+                        Notebook filters don’t apply to this query
+                    </Badge>
+                ) : (
+                    <LemonTag className="self-start">Notebook filters don’t apply to this query</LemonTag>
+                )}
                 {unfiltered}
             </div>
         )

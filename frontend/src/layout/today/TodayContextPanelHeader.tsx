@@ -1,7 +1,10 @@
 import { useActions, useValues } from 'kea'
+import { Suspense } from 'react'
 
 import { IconMinus, IconPlus, IconX } from '@posthog/icons'
 import { Button, CardHeader, Tooltip, TooltipContent, TooltipTrigger, cn } from '@posthog/quill'
+
+import { lazyWithRetry } from 'lib/utils/retryImport'
 
 import { SIDE_PANEL_TABS } from '~/layout/navigation-3000/sidepanel/sidePanelTabs'
 import { SidePanelTab } from '~/types'
@@ -10,6 +13,13 @@ import { todayAiChatLogic } from './todayAiChatLogic'
 import { TodayAiChatTitleMenu } from './TodayAiChatTitleMenu'
 import { todayContextPanelLogic } from './todayContextPanelLogic'
 import { TodayContextPanelMenu } from './TodayContextPanelMenu'
+
+// Lazy, so the shell doesn't pull the notebooks feature into its bundle. The plain tab label shows until it loads.
+const QuillNotebookPanelSwitcher = lazyWithRetry(() =>
+    import('scenes/notebooks/NotebookPanel/QuillNotebookPanelSwitcher').then((m) => ({
+        default: m.QuillNotebookPanelSwitcher,
+    }))
+)
 
 interface TodayContextPanelHeaderProps {
     docked: boolean
@@ -53,6 +63,12 @@ export function TodayContextPanelHeader({ docked, onDragStart }: TodayContextPan
     const { activeTab } = useValues(todayContextPanelLogic)
     const { close } = useActions(todayContextPanelLogic)
     const { startNewChat } = useActions(todayAiChatLogic)
+    // As tall as the chat's title button, so the header keeps its height across tabs.
+    const tabLabel = (
+        <span className="flex h-7 min-w-0 items-center px-1.5 font-semibold">
+            <span className="truncate">{SIDE_PANEL_TABS[activeTab].label}</span>
+        </span>
+    )
 
     return (
         <CardHeader
@@ -64,11 +80,12 @@ export function TodayContextPanelHeader({ docked, onDragStart }: TodayContextPan
         >
             {activeTab === SidePanelTab.Max ? (
                 <TodayAiChatTitleMenu showChevron={docked} />
+            ) : activeTab === SidePanelTab.Notebooks ? (
+                <Suspense fallback={tabLabel}>
+                    <QuillNotebookPanelSwitcher />
+                </Suspense>
             ) : (
-                // As tall as the chat's title button, so the header keeps its height across tabs.
-                <span className="flex h-7 min-w-0 items-center px-1.5 font-semibold">
-                    <span className="truncate">{SIDE_PANEL_TABS[activeTab].label}</span>
-                </span>
+                tabLabel
             )}
             <div className="ms-auto flex shrink-0 items-center gap-0.5">
                 {activeTab === SidePanelTab.Max && (

@@ -4,6 +4,7 @@ import { IconSearch } from '@posthog/icons'
 import { LemonBanner, LemonInput, LemonTag } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
 import { LemonTable, LemonTableColumns } from 'lib/lemon-ui/LemonTable'
 import { Link } from 'lib/lemon-ui/Link'
@@ -11,6 +12,7 @@ import { urls } from 'scenes/urls'
 
 import type { ReusableWidgetSummaryApi } from 'products/notebooks/frontend/generated/api.schemas'
 
+import { QuillReusableWidgetCatalog } from './QuillReusableWidgetCatalog'
 import { reusableWidgetCatalogLogic } from './reusableWidgetCatalogLogic'
 
 export function ReusableWidgetCatalog(): JSX.Element {
@@ -18,7 +20,13 @@ export function ReusableWidgetCatalog(): JSX.Element {
         useValues(reusableWidgetCatalogLogic)
     const { loadReusableWidgets, setSearch } = useActions(reusableWidgetCatalogLogic)
 
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+
     useOnMountEffect(loadReusableWidgets)
+
+    if (todayRailNav) {
+        return <QuillReusableWidgetCatalog />
+    }
 
     const columns: LemonTableColumns<ReusableWidgetSummaryApi> = [
         {

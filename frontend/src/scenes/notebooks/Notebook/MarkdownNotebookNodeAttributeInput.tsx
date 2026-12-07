@@ -1,6 +1,9 @@
 import { useState } from 'react'
 
 import { LemonButton, LemonInput } from '@posthog/lemon-ui'
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@posthog/quill'
+
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { getNotebookWidgetDefinition } from '../notebookWidgetCatalog'
 import { MarkdownNotebookEntityPicker } from './MarkdownNotebookEntityPicker'
@@ -27,28 +30,49 @@ export function MarkdownNotebookNodeAttributeInput({
     const [isPickerOpen, setIsPickerOpen] = useState(false)
     const widgetDefinition = getNotebookWidgetDefinition(tagName)
     const picker = widgetDefinition?.idProp === attributeKey ? widgetDefinition.picker : null
+    const quillSurface = useQuillSurface()
+    const pickerLabel = `Select ${label.toLowerCase()}`
 
     return (
         <>
-            <LemonInput
-                aria-label={label}
-                value={value}
-                onChange={onTextChange}
-                placeholder={label}
-                autoFocus={autoFocus}
-                suffix={
-                    picker ? (
-                        <LemonButton
-                            type="tertiary"
-                            size="small"
-                            aria-label={`Select ${label.toLowerCase()}`}
-                            onClick={() => setIsPickerOpen(true)}
-                        >
-                            Select
-                        </LemonButton>
-                    ) : null
-                }
-            />
+            {quillSurface ? (
+                <InputGroup>
+                    <InputGroupInput
+                        aria-label={label}
+                        value={value}
+                        onChange={(event) => onTextChange(event.target.value)}
+                        placeholder={label}
+                        autoFocus={autoFocus}
+                    />
+                    {picker ? (
+                        <InputGroupAddon align="inline-end">
+                            <InputGroupButton aria-label={pickerLabel} onClick={() => setIsPickerOpen(true)}>
+                                Select
+                            </InputGroupButton>
+                        </InputGroupAddon>
+                    ) : null}
+                </InputGroup>
+            ) : (
+                <LemonInput
+                    aria-label={label}
+                    value={value}
+                    onChange={onTextChange}
+                    placeholder={label}
+                    autoFocus={autoFocus}
+                    suffix={
+                        picker ? (
+                            <LemonButton
+                                type="tertiary"
+                                size="small"
+                                aria-label={pickerLabel}
+                                onClick={() => setIsPickerOpen(true)}
+                            >
+                                Select
+                            </LemonButton>
+                        ) : null
+                    }
+                />
+            )}
             <MarkdownNotebookEntityPicker
                 action="select"
                 kind={isPickerOpen ? picker : null}

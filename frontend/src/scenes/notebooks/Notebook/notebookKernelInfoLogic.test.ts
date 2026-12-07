@@ -245,6 +245,33 @@ describe('notebookKernelInfoLogic', () => {
     })
 
     test.each([
+        ['starts a stopped kernel', 'docker', 'stopped', null, ['kernelStart']],
+        ['restarts a running kernel', 'docker', 'running', null, ['kernelRestart']],
+        ['saves a resized stopped sandbox, then starts it', 'modal', 'stopped', 4, ['kernelConfig', 'kernelStart']],
+        ['saves a resized running sandbox, then restarts it', 'modal', 'running', 4, ['kernelConfig', 'kernelRestart']],
+    ] as const)('startOrRestartKernel %s', async (_, backend, status, cpuCores, expectedCalls) => {
+        const calls: string[] = []
+        for (const endpoint of ['kernelStart', 'kernelRestart', 'kernelConfig'] as const) {
+            jest.spyOn(api.notebooks, endpoint).mockImplementation(async () => {
+                calls.push(endpoint)
+                return { restarted: false }
+            })
+        }
+        kernelStatusSpy.mockResolvedValue({ ...KERNEL_STATUS, backend, status })
+        logic = notebookKernelInfoLogic({ shortId: `start-or-restart-${backend}-${status}`, mode: 'notebook' })
+        logic.mount()
+        await jest.advanceTimersByTimeAsync(0)
+        if (cpuCores) {
+            logic.actions.setCpuCores(cpuCores)
+        }
+
+        logic.actions.startOrRestartKernel()
+        await jest.advanceTimersByTimeAsync(0)
+
+        expect(calls).toEqual(expectedCalls)
+    })
+
+    test.each([
         [
             'a sandbox limit shows the sentence from the API',
             new ApiError('refused', 429, undefined, { detail: SANDBOX_LIMIT_DETAIL }),

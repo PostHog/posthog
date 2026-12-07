@@ -1,6 +1,7 @@
 import clsx from 'clsx'
 import { KeyboardEvent } from 'react'
 
+import { handleAtomicBlockKeyDown } from './atomicBlockKeyDown'
 import { InsertMenuSelectionDirection } from './editorTypes'
 import { NotebookComponentBlockNode, NotebookMode } from './types'
 
@@ -23,31 +24,15 @@ export function DividerBlock({
     insertParagraphAfterNode: () => void
     moveFocusToAdjacentNode: (nodeId: string, direction: InsertMenuSelectionDirection, offset: number) => boolean
 }): JSX.Element {
-    const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-        if (mode !== 'edit' || event.target !== event.currentTarget) {
-            return
-        }
-
-        if (event.key === 'Backspace' || event.key === 'Delete') {
-            event.preventDefault()
-            if (!deleteSelectedNotebookBlocks()) {
-                deleteNode()
-            }
-            return
-        }
-
-        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-            if (moveFocusToAdjacentNode(node.id, event.key === 'ArrowDown' ? 'next' : 'previous', 0)) {
-                event.preventDefault()
-            }
-            return
-        }
-
-        if (event.key === 'Enter' && !event.shiftKey) {
-            event.preventDefault()
-            insertParagraphAfterNode()
-        }
-    }
+    const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void =>
+        handleAtomicBlockKeyDown(event, {
+            mode,
+            nodeId: node.id,
+            deleteNode,
+            deleteSelectedNotebookBlocks,
+            moveFocusToAdjacentNode,
+            onEnter: insertParagraphAfterNode,
+        })
 
     return (
         <div

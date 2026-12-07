@@ -3,9 +3,9 @@ import { useState } from 'react'
 import { LemonInputSelect } from 'lib/lemon-ui/LemonInputSelect'
 import {
     MAX_NOTEBOOK_VARIABLE_LIST_ITEMS,
-    MAX_NOTEBOOK_VARIABLE_VALUE_CHARS,
     type NotebookVariableValue,
 } from 'scenes/notebooks/Notebook/notebookVariables'
+import { getNotebookVariableListError } from 'scenes/notebooks/Notebook/notebookVariablesPanel'
 
 export function NotebookVariableListInput({
     id,
@@ -43,14 +43,9 @@ export function NotebookVariableListInput({
                 limit={MAX_NOTEBOOK_VARIABLE_LIST_ITEMS}
                 bulkActions={options ? 'clear-all' : undefined}
                 onChange={(items) => {
-                    if (
-                        items.length > MAX_NOTEBOOK_VARIABLE_LIST_ITEMS ||
-                        items.reduce((total, item) => total + Array.from(item).length, 0) >
-                            MAX_NOTEBOOK_VARIABLE_VALUE_CHARS
-                    ) {
-                        setError(
-                            `Use up to ${MAX_NOTEBOOK_VARIABLE_LIST_ITEMS} items and ${MAX_NOTEBOOK_VARIABLE_VALUE_CHARS} characters in total.`
-                        )
+                    const listError = getNotebookVariableListError(items)
+                    if (listError) {
+                        setError(listError)
                         return
                     }
                     setError('')

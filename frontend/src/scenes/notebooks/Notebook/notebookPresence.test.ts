@@ -2,6 +2,8 @@ import {
     getNotebookMarkdownClientId,
     getNotebookPresenceParticipants,
     getNotebookRemoteParticipants,
+    NotebookPresenceParticipant,
+    notebookPresenceTooltip,
     pruneNotebookRemotePresence,
 } from './notebookPresence'
 
@@ -166,5 +168,26 @@ describe('notebookPresence', () => {
         mockNavigationType('navigate')
 
         expect(getNotebookMarkdownClientId()).not.toEqual(firstTabClientId)
+    })
+    const viewer = (userName: string, isCurrentUser = false): NotebookPresenceParticipant => ({
+        clientId: userName,
+        userId: userName.length,
+        userName,
+        lastSeenAt: 0,
+        isCurrentUser,
+    })
+
+    it.each([
+        ['one other person', [viewer('Zoe')], 'Zoe is viewing this notebook'],
+        ['only you', [viewer('You', true)], 'You are viewing this notebook'],
+        ['two people', [viewer('Zoe'), viewer('Bob')], 'Zoe and Bob are viewing this notebook'],
+        ['three people', [viewer('Zoe'), viewer('Bob'), viewer('Ann')], 'Zoe, Bob, and Ann are viewing this notebook'],
+        [
+            'more people than the pile shows',
+            ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].map((name) => viewer(name)),
+            'A, B, C, D, E, F, and 2 more are viewing this notebook',
+        ],
+    ])('describes %s in the presence tooltip', (_case, participants, expected) => {
+        expect(notebookPresenceTooltip(participants)).toEqual(expected)
     })
 })

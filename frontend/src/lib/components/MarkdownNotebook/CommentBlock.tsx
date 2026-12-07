@@ -5,9 +5,12 @@ import { IconComment } from '@posthog/icons'
 import { LemonTextArea } from '@posthog/lemon-ui'
 
 import { LemonDropdown } from 'lib/lemon-ui/LemonDropdown'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
+import { handleAtomicBlockKeyDown } from './atomicBlockKeyDown'
 import { InsertMenuSelectionDirection } from './editorTypes'
 import { wasNotebookNodeJustInserted } from './freshlyInserted'
+import { QuillCommentBlockEditor } from './QuillCommentBlockEditor'
 import { NotebookBlockNode, NotebookComponentBlockNode, NotebookMode } from './types'
 
 /**
@@ -36,6 +39,7 @@ export function CommentBlock({
     insertParagraphAfterNode: () => void
     moveFocusToAdjacentNode: (nodeId: string, direction: InsertMenuSelectionDirection, offset: number) => boolean
 }): JSX.Element {
+    const quillSurface = useQuillSurface()
     const text = typeof node.props.text === 'string' ? node.props.text : ''
     // Freshly inserted comments open the editor right away so typing can start immediately —
     // but only when this user just inserted it, never when an empty comment merely mounts
@@ -52,35 +56,18 @@ export function CommentBlock({
         )
     }
 
-    const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-        if (mode !== 'edit' || event.target !== event.currentTarget) {
-            return
-        }
+    const setEditorOpen = (open: boolean): void => setIsEditorOpen(open && mode === 'edit')
 
-        if (event.key === 'Backspace' || event.key === 'Delete') {
-            event.preventDefault()
-            if (!deleteSelectedNotebookBlocks()) {
-                deleteNode()
-            }
-            return
-        }
-
-        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-            if (moveFocusToAdjacentNode(node.id, event.key === 'ArrowDown' ? 'next' : 'previous', 0)) {
-                event.preventDefault()
-            }
-            return
-        }
-
-        if (event.key === 'Enter' && !event.shiftKey) {
-            event.preventDefault()
-            if (event.metaKey || event.ctrlKey) {
-                insertParagraphAfterNode()
-            } else {
-                setIsEditorOpen(true)
-            }
-        }
-    }
+    const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void =>
+        handleAtomicBlockKeyDown(event, {
+            mode,
+            nodeId: node.id,
+            deleteNode,
+            deleteSelectedNotebookBlocks,
+            moveFocusToAdjacentNode,
+            onEnter: (enterEvent) =>
+                enterEvent.metaKey || enterEvent.ctrlKey ? insertParagraphAfterNode() : setIsEditorOpen(true),
+        })
 
     return (
         <div
@@ -96,29 +83,38 @@ export function CommentBlock({
             onKeyDown={handleKeyDown}
             data-attr="notebook-comment-block"
         >
-            <LemonDropdown
-                visible={isEditorOpen}
-                onVisibilityChange={(visible) => setIsEditorOpen(visible && mode === 'edit')}
-                closeOnClickInside={false}
-                placement="bottom-start"
-                overlay={
-                    <div className="MarkdownNotebook__comment-editor">
-                        <LemonTextArea
-                            value={text}
-                            onChange={setText}
-                            placeholder="Write a comment…"
-                            minRows={2}
-                            autoFocus
-                            data-attr="notebook-comment-editor"
-                        />
-                    </div>
-                }
-            >
-                <button type="button" className="MarkdownNotebook__comment-chip" title={text || 'Comment'}>
-                    <IconComment />
-                    <span className="MarkdownNotebook__comment-chip-text">{text || 'Comment'}</span>
-                </button>
-            </LemonDropdown>
+            {quillSurface ? (
+                <QuillCommentBlockEditor
+                    text={text}
+                    isOpen={isEditorOpen}
+                    onOpenChange={setEditorOpen}
+                    onTextChange={setText}
+                />
+            ) : (
+                <LemonDropdown
+                    visible={isEditorOpen}
+                    onVisibilityChange={setEditorOpen}
+                    closeOnClickInside={false}
+                    placement="bottom-start"
+                    overlay={
+                        <div className="MarkdownNotebook__comment-editor">
+                            <LemonTextArea
+                                value={text}
+                                onChange={setText}
+                                placeholder="Write a comment…"
+                                minRows={2}
+                                autoFocus
+                                data-attr="notebook-comment-editor"
+                            />
+                        </div>
+                    }
+                >
+                    <button type="button" className="MarkdownNotebook__comment-chip" title={text || 'Comment'}>
+                        <IconComment />
+                        <span className="MarkdownNotebook__comment-chip-text">{text || 'Comment'}</span>
+                    </button>
+                </LemonDropdown>
+            )}
         </div>
     )
 }

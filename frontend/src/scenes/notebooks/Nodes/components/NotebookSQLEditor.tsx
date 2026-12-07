@@ -18,6 +18,7 @@ import { notebookKernelInfoLogic } from '../../Notebook/notebookKernelInfoLogic'
 import { NotebookNodeAttributeProperties, NotebookNodeAttributes, NotebookNodeProps } from '../../types'
 import { notebookNodeLogic } from '../notebookNodeLogic'
 import { buildDataframeTreeSection } from './notebookDataframeTree'
+import { NotebookEmbeddedSQLEditorFrame } from './NotebookEmbeddedSQLEditorFrame'
 
 export const EMBEDDED_SQL_EDITOR_DEFAULT_HEIGHT = 333
 export const EMBEDDED_SQL_EDITOR_EDIT_DEFAULT_HEIGHT = 150
@@ -455,12 +456,9 @@ export function NotebookSQLEditorOutput<T extends { query: QuerySchema; outputTa
     }
 
     return (
-        <div
+        <NotebookEmbeddedSQLEditorFrame
             className="flex min-h-0 flex-col overflow-hidden"
-            // eslint-disable-next-line react/forbid-dom-props
             style={getEmbeddedSqlEditorStyle(attributes.height)}
-            onMouseDown={(event) => event.stopPropagation()}
-            onDragStart={(event) => event.stopPropagation()}
         >
             <SQLEditor
                 tabId={tabId}
@@ -469,7 +467,7 @@ export function NotebookSQLEditorOutput<T extends { query: QuerySchema; outputTa
                 defaultShowDatabaseTree={false}
                 showOutputToolbar={showOutputToolbar}
             />
-        </div>
+        </NotebookEmbeddedSQLEditorFrame>
     )
 }
 
@@ -493,16 +491,13 @@ export function NotebookSQLEditorSettings<T extends { query: QuerySchema }>({
     }
 
     return (
-        <div
+        <NotebookEmbeddedSQLEditorFrame
             className="h-full min-h-0 overflow-hidden"
-            // eslint-disable-next-line react/forbid-dom-props
             style={getEmbeddedSqlEditorStyle(
                 attributes.height,
                 EMBEDDED_SQL_EDITOR_EDIT_DEFAULT_HEIGHT,
                 EMBEDDED_SQL_EDITOR_EDIT_MIN_HEIGHT
             )}
-            onMouseDown={(event) => event.stopPropagation()}
-            onDragStart={(event) => event.stopPropagation()}
         >
             <SQLEditor
                 tabId={tabId}
@@ -514,7 +509,7 @@ export function NotebookSQLEditorSettings<T extends { query: QuerySchema }>({
                 queryPaneMinHeight={EMBEDDED_SQL_EDITOR_QUERY_PANE_MIN_HEIGHT}
                 autoFocusQueryPane={autoFocusQueryPane}
             />
-        </div>
+        </NotebookEmbeddedSQLEditorFrame>
     )
 }
 
@@ -560,16 +555,13 @@ export function NotebookCodeSQLEditorSettings<T extends { code: string } & Noteb
     const [autoFocusQueryPane] = useState(() => wasNotebookNodeJustInserted(attributes.nodeId))
 
     return (
-        <div
+        <NotebookEmbeddedSQLEditorFrame
             className="h-full min-h-0 overflow-hidden"
-            // eslint-disable-next-line react/forbid-dom-props
             style={getEmbeddedSqlEditorStyle(
                 attributes.height,
                 EMBEDDED_SQL_EDITOR_EDIT_DEFAULT_HEIGHT,
                 EMBEDDED_SQL_EDITOR_EDIT_MIN_HEIGHT
             )}
-            onMouseDown={(event) => event.stopPropagation()}
-            onDragStart={(event) => event.stopPropagation()}
         >
             <SQLEditor
                 tabId={tabId}
@@ -605,6 +597,6 @@ export function NotebookCodeSQLEditorSettings<T extends { code: string } & Noteb
                 queryPaneDefaultHeight={EMBEDDED_SQL_EDITOR_EDIT_DEFAULT_HEIGHT}
                 queryPaneMinHeight={EMBEDDED_SQL_EDITOR_QUERY_PANE_MIN_HEIGHT}
             />
-        </div>
+        </NotebookEmbeddedSQLEditorFrame>
     )
 }

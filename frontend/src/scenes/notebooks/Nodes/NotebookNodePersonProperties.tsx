@@ -1,7 +1,5 @@
 import { useActions, useValues } from 'kea'
 
-import { LemonSkeleton } from '@posthog/lemon-ui'
-
 import { NotFound } from 'lib/components/NotFound'
 import { userPreferencesLogic } from 'lib/logic/userPreferencesLogic'
 import { createPostHogWidgetNode } from 'scenes/notebooks/Nodes/NodeWrapper'
@@ -11,6 +9,7 @@ import { PropertyDefinitionType } from '~/types'
 import { personLogic } from 'products/persons/frontend/logics/personLogic'
 
 import { NotebookNodeProps, NotebookNodeType } from '../types'
+import { NotebookNodeSkeleton } from './components/NotebookNodeSkeleton'
 import { Properties } from './components/Properties'
 import { notebookNodeLogic } from './notebookNodeLogic'
 
@@ -25,7 +24,7 @@ const Component = ({ attributes }: NotebookNodeProps<NotebookNodePersonPropertie
     const { pinPersonProperty, unpinPersonProperty } = useActions(userPreferencesLogic)
 
     if (personLoading) {
-        return <LemonSkeleton className="h-6" />
+        return <NotebookNodeSkeleton className="h-6" />
     } else if (!person) {
         return <NotFound object="person" />
     }

@@ -204,3 +204,11 @@ export type NotebookCollaborationConflict = {
     localMarkdown: string
     remoteMarkdown: string
 }
+
+export type ComponentTitleTone = 'default' | 'insight' | 'sql' | 'data' | 'media' | 'experiment' | 'code' | 'posthog'
+
+export type ComponentTitleDisplay = {
+    label: string
+    tone: ComponentTitleTone
+    icon: ReactNode
+}

@@ -259,6 +259,7 @@ Use via Tailwind utilities (`bg-primary text-primary-foreground`, `border-border
     - Text is left-aligned, never centered. For several lines, pass one `flex flex-col` child; `flex-col` on `TooltipContent` itself centers each line
     - Every surface needs a root `<TooltipProvider>` (Quill setup); it makes adjacent tooltips open instantly once one is visible
     - Add a local `<TooltipProvider>` only to change `delay`/`timeout` for a group (e.g. a toolbar); don't nest one per tooltip
+    - Not hoverable by default: the popup dismisses when the pointer enters it, so a tooltip never catches a click meant for the content underneath. Opt in with `disableHoverablePopup={false}` only when the content is interactive (a link or a button). That is rare: content like that usually belongs in a Popover
   - Popover: non-modal, click-triggered, interactive content anchored to a trigger
   - PreviewCard: hover/focus preview of a link destination
   - Credenza: the default for a focused task that blocks the page. A Dialog at 768px and wider, a bottom Drawer below that, from one set of parts

@@ -6,9 +6,11 @@ import posthog from 'posthog-js'
 import { useId, useMemo, useRef, useState } from 'react'
 
 import { LemonBanner, LemonTabs, Spinner } from '@posthog/lemon-ui'
+import { Button, Callout, CalloutActions, CalloutContent, CalloutDescription, Skeleton } from '@posthog/quill'
 
 import { ApiConfig } from 'lib/api'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { cn } from 'lib/utils/css-classes'
 import { isChunkLoadError } from 'lib/utils/isChunkLoadError'
 import { objectsEqual } from 'lib/utils/objects'
@@ -26,6 +28,7 @@ import { NotebookAppTableCanvas } from './NotebookAppTableCanvas'
 import { notebookAppViewerLogic, type ViewerProps } from './notebookAppViewerLogic'
 import { PublishedNotebookAppControls } from './PublishedNotebookAppControls'
 import { PublishedNotebookQuery } from './PublishedNotebookQuery'
+import { QuillPublishedNotebookAppIntro } from './QuillPublishedNotebookAppIntro'
 import { ViewerComputeControls, ViewerComputeResult } from './ViewerComputeCell'
 import { viewerWidgetSession } from './viewerWidgetFrames'
 
@@ -46,7 +49,26 @@ export default function PublishedNotebookApp({
     const logic = notebookAppViewerLogic(viewer)
     const { release, releaseFailed: failed } = useValues(logic)
     const { loadRelease } = useActions(logic)
+    const quillSurface = useQuillSurface()
     if (failed) {
+        if (quillSurface) {
+            return (
+                <div data-quill>
+                    <Callout tone="warning">
+                        <CalloutContent>
+                            <CalloutDescription>
+                                Could not open the app. Check that you have access and try again.
+                            </CalloutDescription>
+                        </CalloutContent>
+                        <CalloutActions>
+                            <Button variant="outline" onClick={loadRelease}>
+                                Retry
+                            </Button>
+                        </CalloutActions>
+                    </Callout>
+                </div>
+            )
+        }
         return (
             <LemonBanner type="warning" action={{ children: 'Retry', onClick: loadRelease }}>
                 Could not open the app. Check that you have access and try again.
@@ -54,7 +76,14 @@ export default function PublishedNotebookApp({
         )
     }
     if (!release) {
-        return <Spinner />
+        return quillSurface ? (
+            <div data-quill className="flex flex-col gap-4 py-4" aria-busy aria-label="Loading app">
+                <Skeleton className="h-8 w-64" />
+                <Skeleton className="h-64 w-full" />
+            </div>
+        ) : (
+            <Spinner />
+        )
     }
     return (
         <NotebookAppOutputControlsContext.Provider
@@ -90,6 +119,7 @@ function AppSession({
         refreshFailed: error,
     } = useValues(logic)
     const { changeInput, changeInputs } = useActions(logic)
+    const quillSurface = useQuillSurface()
     const cells = useMemo(() => appSourceCells(release.markdown), [release.markdown])
     const [activeTab, setActiveTab] = useState(
         layout.tabs.find((tab) => tab.id === initialTab)?.id ?? layout.tabs[0]?.id ?? ''
@@ -106,43 +136,63 @@ function AppSession({
         ])
     )
 
+    const showInputsNotice = !!(
+        results?.variables.some(
+            (variable) => !objectsEqual(variable.value, release.variables.find((v) => v.name === variable.name)?.value)
+        ) &&
+        layout.blocks.some(
+            (block) =>
+                block.kind === 'cell' &&
+                block.display !== 'source' &&
+                !results.outputs[block.node_id || ''] &&
+                !Object.values(results.outputs).some((output) =>
+                    output.widgetSlots.some((slot) => slot.node_id === block.node_id)
+                )
+        )
+    )
+    const controls = (
+        <PublishedNotebookAppControls viewer={viewer} release={release} cells={cells} activeTab={activeTab} />
+    )
+
     return (
         <main
             className={cn('NotebookAppBuilder mt-4', !layout.full_width && 'NotebookAppBuilder__page')}
             data-attr="notebook-app-builder"
         >
-            <h1>{layout.title || release.title || 'Untitled app'}</h1>
-            {layout.description && <p>{layout.description}</p>}
-            <PublishedNotebookAppControls viewer={viewer} release={release} cells={cells} activeTab={activeTab} />
-            {results?.variables.some(
-                (variable) =>
-                    !objectsEqual(variable.value, release.variables.find((v) => v.name === variable.name)?.value)
-            ) &&
-                layout.blocks.some(
-                    (block) =>
-                        block.kind === 'cell' &&
-                        block.display !== 'source' &&
-                        !results.outputs[block.node_id || ''] &&
-                        !Object.values(results.outputs).some((output) =>
-                            output.widgetSlots.some((slot) => slot.node_id === block.node_id)
-                        )
-                ) && (
-                    <p className="text-secondary">
-                        Filters update native SQL and its connected widgets. Run Python and connected queries to apply
-                        your current inputs.
-                    </p>
-                )}
-            {error && (
-                <LemonBanner type="error" className="mb-3">
-                    Could not update results. The last available results are still shown. Try again or reload the app
-                    for the latest version.
-                </LemonBanner>
+            {quillSurface ? (
+                <QuillPublishedNotebookAppIntro
+                    title={layout.title || release.title || 'Untitled app'}
+                    layout={layout}
+                    controls={controls}
+                    showInputsNotice={showInputsNotice}
+                    showError={!!error}
+                    activeTab={activeTab}
+                    setActiveTab={setActiveTab}
+                />
+            ) : (
+                <>
+                    <h1>{layout.title || release.title || 'Untitled app'}</h1>
+                    {layout.description && <p>{layout.description}</p>}
+                    {controls}
+                    {showInputsNotice && (
+                        <p className="text-secondary">
+                            Filters update native SQL and its connected widgets. Run Python and connected queries to
+                            apply your current inputs.
+                        </p>
+                    )}
+                    {error && (
+                        <LemonBanner type="error" className="mb-3">
+                            Could not update results. The last available results are still shown. Try again or reload
+                            the app for the latest version.
+                        </LemonBanner>
+                    )}
+                    <LemonTabs
+                        activeKey={activeTab}
+                        onChange={setActiveTab}
+                        tabs={layout.tabs.map((tab) => ({ key: tab.id, label: tab.title }))}
+                    />
+                </>
             )}
-            <LemonTabs
-                activeKey={activeTab}
-                onChange={setActiveTab}
-                tabs={layout.tabs.map((tab) => ({ key: tab.id, label: tab.title }))}
-            />
             <NotebookAppQueryChoicesContext.Provider
                 value={(cell, column) => {
                     const attributes = sqlChoiceSource(cell)

@@ -3,9 +3,11 @@ import { useEffect } from 'react'
 
 import { IconPerson } from '@posthog/icons'
 import { LemonInput, LemonSwitch } from '@posthog/lemon-ui'
+import { Field, FieldLabel, Input, Switch } from '@posthog/quill'
 
 import { NotFound } from 'lib/components/NotFound'
 import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { colonDelimitedDuration } from 'lib/utils/durations'
 import { createPostHogWidgetNode } from 'scenes/notebooks/Nodes/NodeWrapper'
 import { defineNotebookWidgetViews, getNotebookWidgetDefaultView } from 'scenes/notebooks/notebookWidgetCatalog'
@@ -123,10 +125,37 @@ export const Settings = ({
     attributes,
     updateAttributes,
 }: NotebookNodeAttributeProperties<NotebookNodeRecordingAttributes>): JSX.Element => {
+    const quillSurface = useQuillSurface()
+    const timestamp = attributes.timestampMs ? colonDelimitedDuration(attributes.timestampMs / 1000) : ''
+    const toggleInspector = (): void => updateAttributes({ noInspector: !attributes.noInspector })
+    const commitTimestamp = (value: string): void => updateAttributes({ timestampMs: parseTimestampToMs(value) })
+
+    if (quillSurface) {
+        return (
+            <div data-quill className="flex flex-col gap-4 p-3">
+                <Switch checked={!!attributes.noInspector} onCheckedChange={toggleInspector}>
+                    Hide Inspector
+                </Switch>
+                <Field>
+                    <FieldLabel htmlFor="notebook-recording-start-at">Start at timestamp</FieldLabel>
+                    <Input
+                        key={timestamp}
+                        id="notebook-recording-start-at"
+                        type="text"
+                        size="sm"
+                        defaultValue={timestamp}
+                        onBlur={(e) => commitTimestamp(e.currentTarget.value)}
+                        placeholder="e.g. 00:13:37"
+                    />
+                </Field>
+            </div>
+        )
+    }
+
     return (
         <div className="p-3">
             <LemonSwitch
-                onChange={() => updateAttributes({ noInspector: !attributes.noInspector })}
+                onChange={toggleInspector}
                 label="Hide Inspector"
                 checked={attributes.noInspector}
                 fullWidth={true}
@@ -136,8 +165,8 @@ export const Settings = ({
                 <LemonInput
                     type="text"
                     fullWidth
-                    value={attributes.timestampMs ? colonDelimitedDuration(attributes.timestampMs / 1000) : ''}
-                    onBlur={(e) => updateAttributes({ timestampMs: parseTimestampToMs(e.currentTarget.value) })}
+                    value={timestamp}
+                    onBlur={(e) => commitTimestamp(e.currentTarget.value)}
                     placeholder="e.g. 00:13:37"
                 />
             </div>
