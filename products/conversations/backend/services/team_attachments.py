@@ -224,18 +224,28 @@ def widget_team_message_body(
 def sweep_unsent_team_documents() -> int:
     """Delete private documents that no message linked in time. Returns the number of files removed.
 
-    An upload has no ticket message yet, so a ticket purge cannot find it. A document that a
-    message links becomes sent here, which takes it out of later sweeps.
+    An upload has no ticket message yet, so a ticket purge cannot find it. A document becomes
+    sent here when a message by its uploader links it, which takes it out of later sweeps. A
+    document that staff took down is kept, so the takedown can be audited.
     """
     cutoff = timezone.now() - UNSENT_DOCUMENT_MAX_AGE
     unsent = UploadedMedia.objects.filter(
-        purpose=MEDIA_PURPOSE_CONVERSATIONS_UNSENT_PRIVATE_ATTACHMENT, created_at__lt=cutoff
+        purpose=MEDIA_PURPOSE_CONVERSATIONS_UNSENT_PRIVATE_ATTACHMENT,
+        created_at__lt=cutoff,
+        serving_disabled_at__isnull=True,
     ).order_by("created_at")[:UNSENT_DOCUMENT_SWEEP_BATCH_SIZE]
     swept = 0
     for media in unsent:
-        linked = Comment.objects.filter(
-            team_id=media.team_id, scope=TICKET_MESSAGE_SCOPE, rich_content__icontains=str(media.id)
-        ).exists()
+        linked = (
+            media.created_by_id is not None
+            and Comment.objects.filter(
+                team_id=media.team_id,
+                scope=TICKET_MESSAGE_SCOPE,
+                deleted=False,
+                created_by_id=media.created_by_id,
+                rich_content__icontains=str(media.id),
+            ).exists()
+        )
         if linked:
             UploadedMedia.objects.filter(id=media.id).update(purpose=MEDIA_PURPOSE_CONVERSATIONS_PRIVATE_ATTACHMENT)
             continue

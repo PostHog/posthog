@@ -153,7 +153,9 @@ def _ticket_owned_media(*, team_id: int, ticket_id: str, media_ids: set[str]) ->
 
     Only files that a support channel re-hosted are candidates. Any other team file can be
     linked from a message, so a ticket comment that names it must not delete it. A re-hosted
-    file that another comment also references stays too.
+    file that another comment also references stays too. A private document is served only from
+    a message that its uploader wrote, so only such a message keeps it. Otherwise anyone who
+    pastes its link into another ticket would keep the file in storage.
     """
     if not media_ids:
         return []
@@ -173,10 +175,19 @@ def _ticket_owned_media(*, team_id: int, ticket_id: str, media_ids: set[str]) ->
         Comment.objects.filter(team_id=team_id)
         .filter(mentions_candidate)
         .exclude(item_id=ticket_id, scope__in=_TICKET_COMMENT_SCOPES)
-        .only("content", "rich_content")
+        .only("content", "rich_content", "created_by_id")
     )
-    shared = {media_id.lower() for media_id in _comment_media_ids(other_comments)}
-    return [media for media in candidates if str(media.id) not in shared]
+    shared: set[tuple[str, int | None]] = set()
+    for comment in other_comments:
+        for media_id in _comment_media_ids([comment]):
+            shared.add((media_id.lower(), None))
+            shared.add((media_id.lower(), comment.created_by_id))
+    owned = []
+    for media in candidates:
+        author = media.created_by_id if media.purpose in TEAM_DOCUMENT_PURPOSES else None
+        if (str(media.id), author) not in shared:
+            owned.append(media)
+    return owned
 
 
 def _delete_uploaded_media(media: list[UploadedMedia]) -> None:

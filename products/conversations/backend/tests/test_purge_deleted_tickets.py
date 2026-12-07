@@ -61,6 +61,7 @@ class TestPurgeDeletedTickets(BaseTest):
             content_type="text/csv",
             media_location="uploads/report.csv",
             purpose=MEDIA_PURPOSE_CONVERSATIONS_PRIVATE_ATTACHMENT,
+            created_by=self.user,
         )
         team_file = UploadedMedia.objects.create(
             team=self.team,
@@ -102,7 +103,8 @@ class TestPurgeDeletedTickets(BaseTest):
             team=self.team,
             scope="conversations_ticket",
             item_id=str(fresh.id),
-            content="also attached",
+            # A copy of a private document's link from someone other than its uploader does not keep it.
+            content=f"also attached /conversations/tickets/{ticket.id}/attachments/{private_document.id}/",
             rich_content={
                 "type": "doc",
                 "content": [{"type": "image", "attrs": {"src": f"/uploaded_media/{shared.id}"}}],

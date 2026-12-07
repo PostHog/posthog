@@ -3948,16 +3948,18 @@ class TestTicketAttachmentsAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("verified_viewer_comments_api", True, False),
-            ("session_viewer_comments_api", False, False),
-            ("verified_viewer_ticket_api", True, True),
+            ("verified_viewer_comments_api", "verified", False),
+            ("session_viewer_comments_api", "session", False),
+            ("merged_person_viewer_comments_api", "merged", False),
+            ("verified_viewer_ticket_api", "verified", True),
         ]
     )
     @patch(
         "products.conversations.backend.services.team_attachments.object_storage.get_presigned_url",
         return_value="https://storage.example.com/signed-download",
     )
-    def test_widget_ticket_document_is_private(self, _name, viewer_verified, via_ticket_api, _mock_presign, _mock_save):
+    def test_widget_ticket_document_is_private(self, _name, viewer_kind, via_ticket_api, _mock_presign, _mock_save):
+        viewer_verified = viewer_kind == "verified"
         secret = "test_secret_key_for_hmac"
         widget_token = "test_widget_token_team_attachments"
         self.team.conversations_settings = {"widget_public_token": widget_token}
@@ -3981,17 +3983,23 @@ class TestTicketAttachmentsAPI(APIBaseTest):
         # No message links the document yet, so the ticket does not serve it.
         assert self.client.get(url).status_code == status.HTTP_404_NOT_FOUND
 
+        # Any client can send the event that merges two persons, so a signed ID that only shares
+        # the person of the ticket's ID reads the ticket but gets no download URL.
+        create_person(team=self.team, distinct_ids=["user_123", "merged_789"])
+        signed_id = {"verified": "user_123", "merged": "merged_789"}.get(viewer_kind)
         viewer = (
-            {"identity_distinct_id": "user_123", "identity_hash": compute_identity_hash("user_123", secret)}
-            if viewer_verified
+            {"identity_distinct_id": signed_id, "identity_hash": compute_identity_hash(signed_id, secret)}
+            if signed_id
             else {"widget_session_id": ticket.widget_session_id}
         )
 
-        def widget_messages() -> dict:
-            cache.clear()
+        def widget_messages(*, clear_cache: bool = True) -> dict:
+            if clear_cache:
+                cache.clear()
             response = APIClient().get(
                 f"/api/conversations/v1/widget/messages/{ticket.id}",
-                viewer,
+                # The widget polls with this limit, and only this limit is cached.
+                {**viewer, "limit": "50"},
                 headers={"x-conversations-token": widget_token},
             )
             assert response.status_code == status.HTTP_200_OK, response.json()
@@ -4026,10 +4034,11 @@ class TestTicketAttachmentsAPI(APIBaseTest):
             "https://storage.example.com/signed-download" if viewer_verified else None
         )
 
-        # Removing the link from the message stops both downloads.
+        # Removing the link from the message stops both downloads, also for a poll that the
+        # response cache could answer.
         assert self._send_with_link(ticket, None, edit=sent.json()["id"]).status_code == status.HTTP_200_OK
         assert self.client.get(url).status_code == status.HTTP_404_NOT_FOUND
-        assert "signed-download" not in json.dumps(widget_messages())
+        assert "signed-download" not in json.dumps(widget_messages(clear_cache=False))
 
     @patch("products.conversations.backend.services.team_attachments.object_storage.delete")
     def test_sweep_deletes_only_old_documents_that_no_message_links(self, mock_delete, _mock_save):
@@ -4049,15 +4058,26 @@ class TestTicketAttachmentsAPI(APIBaseTest):
             return media
 
         abandoned = document("abandoned.csv", created_at=old)
+        pasted = document("pasted.csv", created_at=old)
+        taken_down = document("taken_down.csv", created_at=old)
+        UploadedMedia.objects.filter(id=taken_down.id).update(serving_disabled_at=timezone.now())
         sent = document("sent.csv", created_at=old)
         draft = document("draft.csv")
+        # A link that someone other than the uploader wrote does not keep the document.
+        Comment.objects.create(
+            team=self.team,
+            scope="conversations_ticket",
+            item_id=str(ticket.id),
+            content="pasted",
+            rich_content={"type": "doc", "content": [{"type": "text", "text": f"/attachments/{pasted.id}/"}]},
+        )
         sent_url = f"/api/projects/{self.team.id}/conversations/tickets/{ticket.id}/attachments/{sent.id}/"
         assert self._send_with_link(ticket, sent_url).status_code == status.HTTP_201_CREATED
 
-        assert sweep_unsent_team_documents() == 1
+        assert sweep_unsent_team_documents() == 2
 
-        mock_delete.assert_called_once_with("private/abandoned.csv")
-        assert not UploadedMedia.objects.filter(id=abandoned.id).exists()
+        assert not UploadedMedia.objects.filter(id__in=[abandoned.id, pasted.id]).exists()
+        assert UploadedMedia.objects.filter(id=taken_down.id).exists()
         assert UploadedMedia.objects.get(id=sent.id).purpose == MEDIA_PURPOSE_CONVERSATIONS_PRIVATE_ATTACHMENT
         assert UploadedMedia.objects.get(id=draft.id).purpose == MEDIA_PURPOSE_CONVERSATIONS_UNSENT_PRIVATE_ATTACHMENT
 

@@ -728,9 +728,10 @@ class WidgetMessagesView(APIView):
         else:
             return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
 
-        # A widget session is a value the client picks, so only a signed identity gets the URLs
-        # of the files that a signed identity uploaded.
-        viewer_verified = verified_distinct_id is not None
+        # A widget session is a value the client picks, so only a signed identity gets file URLs.
+        # The signed ID must be the ticket's own ID. A person merge can link another ID to the
+        # ticket's person, and any client can send the event that merges two persons.
+        viewer_verified = verified_distinct_id is not None and ticket.distinct_id == verified_distinct_id
 
         ticket_fields = {
             "ticket_id": str(ticket.id),
@@ -777,6 +778,7 @@ class WidgetMessagesView(APIView):
 
         # Serialize messages
         message_list = []
+        has_document_urls = False
         for m in messages:
             author_type = m.item_context.get("author_type", "customer") if m.item_context else "customer"
             # Widget clients branch on customer and AI. A workflow reply is a staff message.
@@ -796,14 +798,17 @@ class WidgetMessagesView(APIView):
             # A session can file a ticket under any distinct ID, and that ticket then shows in the
             # history of the verified owner of the ID. A file from such a message stays a name.
             uploader_verified = isinstance(m.item_context, dict) and m.item_context.get("distinct_id_verified") is True
-            body = widget_team_message_body(
+            document_body = widget_team_message_body(
                 m.content,
                 m.rich_content,
                 team_id=team.id,
                 ticket_id=str(ticket.id),
                 author_id=m.created_by_id,
                 show_attachment_urls=viewer_verified,
-            ) or widget_message_body(
+            )
+            if document_body is not None and any("url" in attachment for attachment in document_body.attachments):
+                has_document_urls = True
+            body = document_body or widget_message_body(
                 m.content,
                 m.rich_content,
                 m.item_context,
@@ -826,8 +831,9 @@ class WidgetMessagesView(APIView):
             "has_more": len(messages) == limit,  # Hint if there are more messages
         }
 
-        # Cache the response
-        if use_cache:
+        # An edit to a message does not change the cache key. A cached download URL would
+        # therefore still be returned after an edit removes the document link.
+        if use_cache and not has_document_urls:
             set_cached_messages(
                 team.id,
                 ticket_id,
