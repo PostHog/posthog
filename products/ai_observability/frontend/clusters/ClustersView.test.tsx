@@ -80,30 +80,23 @@ describe('cluster setup and jobs', () => {
     const jobId = '019cb7f3-a126-7809-bffc-7f13bffe1325'
     let query: jest.SpyInstance
     let config: { enabled: boolean; event_filters: []; created_at: string; updated_at: string }
-    let createdConfiguration: unknown
+    const allTraces = { id: jobId, name: 'All traces', analysis_level: 'trace', event_filters: [], enabled: true }
+    let jobs: (typeof allTraces)[]
+    let createdConfiguration: Record<string, unknown> | undefined
 
     beforeEach(async () => {
+        jobs = [allTraces]
         createdConfiguration = undefined
         config = { enabled: false, event_filters: [], created_at: '', updated_at: '' }
         useMocks({
             get: {
                 '/api/projects/:teamId/llm_analytics/clustering_config/': () => config,
-                '/api/projects/:teamId/llm_analytics/clustering_jobs/': {
-                    results: [
-                        {
-                            id: jobId,
-                            name: 'All traces',
-                            analysis_level: 'trace',
-                            event_filters: [],
-                            enabled: true,
-                        },
-                    ],
-                },
+                '/api/projects/:teamId/llm_analytics/clustering_jobs/': () => ({ results: jobs }),
             },
             post: {
                 '/api/projects/:teamId/llm_analytics/clustering_jobs/': async ({ request }) => {
-                    createdConfiguration = await request.json()
-                    return { id: jobId }
+                    createdConfiguration = (await request.json()) as Record<string, unknown>
+                    return { ...createdConfiguration, id: '019cb7f3-a126-7809-bffc-7f13bffe1326' }
                 },
                 '/api/projects/:teamId/llm_analytics/clustering_config/set_enabled/': async ({ request }) => {
                     config.enabled = ((await request.json()) as { enabled: boolean }).enabled
@@ -159,11 +152,11 @@ describe('cluster setup and jobs', () => {
                     </ProductEmptyStateGate>
                 )
             )
-            fireEvent.click(
-                await screen.findByText(page === 'waiting screen' ? 'Manage configurations' : 'Configurations (1)')
-            )
+            if (page === 'waiting screen') {
+                fireEvent.click(await screen.findByText('Manage configurations'))
+            }
             expect(await screen.findByText('All traces')).toBeVisible()
-            fireEvent.click(screen.getByText('New configuration'))
+            fireEvent.click(screen.getByRole('button', { name: 'New configuration' }))
             const choice = page === 'cluster list' ? 'Intent' : 'Start from scratch'
             fireEvent.click(await screen.findByText(choice))
             expect(await screen.findByText('Create configuration')).toBeVisible()
@@ -193,6 +186,37 @@ describe('cluster setup and jobs', () => {
             )
         }
     )
+
+    it('selects a configuration without runs and opens its editor', async () => {
+        const generationId = '019cb7f3-a126-7809-bffc-7f13bffe1326'
+        jobs.push({ ...allTraces, id: generationId, name: 'Issues', analysis_level: 'generation' })
+        render(<ClustersView />)
+        const badge = await screen.findByRole('button', { name: 'Issues' })
+        fireEvent.click(badge)
+        expect(badge).toHaveAttribute('aria-pressed', 'true')
+        expect(await screen.findByText('No runs yet for this configuration.')).toBeVisible()
+        expect(query.mock.calls.some(([sql]) => String(sql).includes(generationId))).toBe(true)
+        fireEvent.click(screen.getByRole('button', { name: 'Edit Issues' }))
+        const editor = within(await screen.findByRole('dialog'))
+        expect(editor.getByLabelText('Name')).toHaveValue('Issues')
+        expect(editor.getByLabelText('What should Patterns look for in each generation?')).toBeVisible()
+    })
+
+    it('shows the project limit and keeps disabled configurations available to edit', async () => {
+        jobs = Array.from({ length: 10 }, (_, index) => ({
+            ...allTraces,
+            id: `019cb7f3-a126-7809-bffc-7f13bffe132${index}`,
+            name: `Configuration ${index + 1}`,
+            analysis_level: index % 2 ? 'generation' : 'trace',
+            enabled: index !== 9,
+        }))
+        render(<ClustersView />)
+        expect(await screen.findByText("You've reached the limit of 10 configurations for this project.")).toBeVisible()
+        const add = screen.getByRole('button', { name: 'New configuration' })
+        expect(add).toHaveAttribute('aria-disabled', 'true')
+        fireEvent.click(screen.getByRole('button', { name: 'Configuration 10' }))
+        expect(await screen.findByRole('button', { name: 'Edit Configuration 10' })).toBeVisible()
+    })
 
     it.each<['table' | 'map', boolean]>([
         ['table', false],

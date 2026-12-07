@@ -11,6 +11,7 @@ import { AccessControlLevel, AccessControlResourceType, type AnyPropertyFilter }
 
 import type { ClusteringJobApi } from '../generated/api.schemas'
 import type { ClusteringJobInput } from './clusteringJobsLogic'
+import { DeletePatternConfigurationButton } from './DeletePatternConfigurationButton'
 
 const templates = [
     {
@@ -74,6 +75,17 @@ export function PatternConfigurationEditor({
             <div className="space-y-4">
                 <h3 className="text-base">Choose a starting point</h3>
                 <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,210px),1fr))] gap-2">
+                    <LemonButton
+                        type="secondary"
+                        fullWidth
+                        active={selectedTemplate === 'scratch'}
+                        onClick={() => chooseTemplate()}
+                    >
+                        <span className="block py-2">
+                            <strong className="block">Start from scratch</strong>
+                            <span className="block font-normal text-secondary">Choose your own focus</span>
+                        </span>
+                    </LemonButton>
                     {templates.map((template) => (
                         <LemonButton
                             key={template.name}
@@ -89,9 +101,7 @@ export function PatternConfigurationEditor({
                         </LemonButton>
                     ))}
                 </div>
-                <LemonButton type="tertiary" active={selectedTemplate === 'scratch'} onClick={() => chooseTemplate()}>
-                    Start from scratch
-                </LemonButton>
+
                 <LemonButton type="secondary" onClick={onCancel}>
                     Back
                 </LemonButton>
@@ -169,6 +179,11 @@ export function PatternConfigurationEditor({
             <p className="text-sm text-secondary">Patterns runs daily on sampled data.</p>
             {job.id && <LemonSwitch checked={enabled} onChange={setEnabled} label="Configuration enabled" />}
             <div className="flex justify-end gap-2">
+                {job.id && (
+                    <div className="mr-auto">
+                        <DeletePatternConfigurationButton id={job.id} name={job.name ?? name} />
+                    </div>
+                )}
                 <LemonButton
                     type="secondary"
                     data-attr="llma-clustering-job-cancel"

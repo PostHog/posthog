@@ -90,6 +90,7 @@ export interface ClusteringParams {
 
 // Full clustering run event data
 export interface ClusteringRun {
+    jobId?: string | null
     runId: string // $ai_clustering_run_id
     windowStart: string // $ai_window_start
     windowEnd: string // $ai_window_end

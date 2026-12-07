@@ -1,8 +1,6 @@
 import { useActions, useValues } from 'kea'
-import posthog from 'posthog-js'
 
-import { IconPlus, IconTrash } from '@posthog/icons'
-import { LemonBadge, LemonButton, LemonDialog, LemonModal, LemonSwitch } from '@posthog/lemon-ui'
+import { LemonBadge, LemonButton, LemonModal, LemonSwitch } from '@posthog/lemon-ui'
 
 import { AccessControlAction } from 'lib/components/AccessControlAction'
 
@@ -10,20 +8,16 @@ import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 import { clusteringConfigLogic } from './clusteringConfigLogic'
 import { clusteringJobsLogic } from './clusteringJobsLogic'
+import { DeletePatternConfigurationButton } from './DeletePatternConfigurationButton'
+import { NewPatternConfigurationButton } from './NewPatternConfigurationButton'
 import { PatternConfigurationEditor } from './PatternConfigurationEditor'
-
-// Per-team cap. Must stay in sync with MAX_JOBS_PER_TEAM in
-// products/ai_observability/backend/api/clustering_job.py — the backend enforces
-// the real limit and returns 400 past it; this only drives the "Add job" disable
-// state.
-const MAX_JOBS = 10
 
 export function ClusteringJobsPanel(): JSX.Element {
     const { config, configLoading, dataProcessingAccepted, dataProcessingApprovalDisabledReason } =
         useValues(clusteringConfigLogic)
     const { setEnabled } = useActions(clusteringConfigLogic)
     const { isJobsPanelOpen, jobs, jobsLoading, editingJob } = useValues(clusteringJobsLogic)
-    const { closeJobsPanel, setEditingJob, createJob, updateJob, deleteJob } = useActions(clusteringJobsLogic)
+    const { closeEditor, closeJobsPanel, setEditingJob, createJob, updateJob } = useActions(clusteringJobsLogic)
 
     return (
         <LemonModal
@@ -63,7 +57,7 @@ export function ClusteringJobsPanel(): JSX.Element {
                 <PatternConfigurationEditor
                     job={editingJob}
                     saving={jobsLoading}
-                    onCancel={() => setEditingJob(null)}
+                    onCancel={closeEditor}
                     onSave={(data) => {
                         if (editingJob.id) {
                             updateJob({ ...data, id: editingJob.id })
@@ -102,35 +96,7 @@ export function ClusteringJobsPanel(): JSX.Element {
                                         Edit
                                     </LemonButton>
                                 </AccessControlAction>
-                                <AccessControlAction
-                                    resourceType={AccessControlResourceType.AiObservabilityClusters}
-                                    minAccessLevel={AccessControlLevel.Editor}
-                                >
-                                    <LemonButton
-                                        size="small"
-                                        type="secondary"
-                                        status="danger"
-                                        icon={<IconTrash />}
-                                        data-attr="llma-clustering-job-delete"
-                                        onClick={() => {
-                                            LemonDialog.open({
-                                                title: 'Delete configuration?',
-                                                description: `Are you sure you want to delete "${job.name}"? This cannot be undone.`,
-                                                primaryButton: {
-                                                    children: 'Delete',
-                                                    type: 'primary',
-                                                    status: 'danger',
-                                                    onClick: () => deleteJob(job.id),
-                                                },
-                                                secondaryButton: {
-                                                    children: 'Cancel',
-                                                    type: 'secondary',
-                                                },
-                                            })
-                                        }}
-                                        tooltip="Delete configuration"
-                                    />
-                                </AccessControlAction>
+                                <DeletePatternConfigurationButton id={job.id} name={job.name} />
                             </div>
                         </div>
                     ))}
@@ -139,31 +105,7 @@ export function ClusteringJobsPanel(): JSX.Element {
                         <div className="text-center text-muted p-4">No pattern configurations yet.</div>
                     )}
 
-                    <AccessControlAction
-                        resourceType={AccessControlResourceType.AiObservabilityClusters}
-                        minAccessLevel={AccessControlLevel.Editor}
-                    >
-                        {({ disabledReason: accessDisabledReason }) => (
-                            <LemonButton
-                                type="secondary"
-                                icon={<IconPlus />}
-                                data-attr="llma-clustering-job-add"
-                                onClick={() => {
-                                    posthog.capture('pattern configuration creation started')
-                                    setEditingJob({})
-                                }}
-                                disabledReason={
-                                    jobs.length >= MAX_JOBS
-                                        ? `Maximum of ${MAX_JOBS} configurations`
-                                        : accessDisabledReason
-                                }
-                                fullWidth
-                                center
-                            >
-                                New configuration
-                            </LemonButton>
-                        )}
-                    </AccessControlAction>
+                    <NewPatternConfigurationButton inPanel />
                 </div>
             )}
         </LemonModal>

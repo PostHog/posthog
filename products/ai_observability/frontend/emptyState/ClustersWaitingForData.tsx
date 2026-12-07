@@ -40,7 +40,7 @@ export function ClustersWaitingForData({ onDocs }: { onDocs: () => void }): JSX.
                     <LemonButton
                         type="primary"
                         icon={<IconStack />}
-                        onClick={openJobsPanel}
+                        onClick={() => openJobsPanel()}
                         data-attr="clusters-jobs-button"
                     >
                         Manage configurations

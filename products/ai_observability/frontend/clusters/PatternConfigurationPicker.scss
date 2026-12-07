@@ -1,0 +1,16 @@
+.LemonButton.pattern-configuration-pill,
+.LemonButton.pattern-configuration-add {
+    --lemon-button-radius: 9999px;
+}
+
+.LemonButton.pattern-configuration-pill[aria-pressed='true'] .LemonButton__chrome {
+    --button-border-color: var(--primary-3000-button-border);
+    --lemon-button-border-color-hover: var(--primary-3000-button-border);
+    --lemon-button-bg-color: color-mix(in sRGB, var(--primary-3000-button-border) 16%, var(--color-bg-surface-primary));
+    --lemon-button-bg-color-active: var(--lemon-button-bg-color);
+}
+
+.LemonButton.pattern-configuration-add .LemonButton__chrome::before,
+.LemonButton.pattern-configuration-add .LemonButton__chrome::after {
+    border-style: dashed;
+}

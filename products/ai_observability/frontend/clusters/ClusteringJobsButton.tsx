@@ -16,7 +16,7 @@ export function ClusteringJobsButton(): JSX.Element {
                 type="secondary"
                 size="small"
                 icon={<IconStack />}
-                onClick={openJobsPanel}
+                onClick={() => openJobsPanel()}
                 className="self-start"
                 data-attr="clusters-jobs-button"
             >

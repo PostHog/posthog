@@ -22,6 +22,7 @@ export type ClusteringJobInput = Pick<
 export interface clusteringJobsLogicValues {
     currentTeamIdStrict: number | string // teamLogic
     editingJob: Partial<ClusteringJobApi> | null
+    directEditor: boolean
     isJobsPanelOpen: boolean
     jobs: ClusteringJobApi[]
     jobsLoading: boolean
@@ -65,9 +66,10 @@ export interface clusteringJobsLogicActions {
         jobs: ClusteringJobApi[]
         payload?: any
     }
-    openJobsPanel: () => {
-        value: true
-    }
+    openJobsPanel: (job?: Partial<ClusteringJobApi>) => { job?: Partial<ClusteringJobApi> }
+    closeEditor: () => { value: true }
+    configurationSaved: (job: ClusteringJobApi) => { job: ClusteringJobApi }
+    configurationDeleted: (id: string) => { id: string }
     setEditingJob: (job: Partial<ClusteringJobApi> | null) => {
         job: Partial<ClusteringJobApi> | null
     }
@@ -105,13 +107,16 @@ export const clusteringJobsLogic = kea<clusteringJobsLogicType>([
     connect(() => ({ values: [teamLogic, ['currentTeamIdStrict']] })),
 
     actions({
-        openJobsPanel: true,
+        openJobsPanel: (job?: Partial<ClusteringJobApi>) => ({ job }),
+        closeEditor: true,
+        configurationSaved: (job: ClusteringJobApi) => ({ job }),
+        configurationDeleted: (id: string) => ({ id }),
         closeJobsPanel: true,
         setEditingJob: (job: Partial<ClusteringJobApi> | null) => ({ job }),
         deleteJob: (jobId: string) => ({ jobId }),
     }),
 
-    loaders(({ values }) => ({
+    loaders(({ actions, values }) => ({
         jobs: [
             [] as ClusteringJobApi[],
             {
@@ -119,14 +124,16 @@ export const clusteringJobsLogic = kea<clusteringJobsLogicType>([
                     (await llmAnalyticsClusteringJobsList(String(values.currentTeamIdStrict))).results,
                 createJob: async (payload: ClusteringJobInput) => {
                     const projectId = String(values.currentTeamIdStrict)
-                    await llmAnalyticsClusteringJobsCreate(projectId, payload)
+                    const job = await llmAnalyticsClusteringJobsCreate(projectId, payload)
+                    actions.configurationSaved(job)
                     lemonToast.success('Configuration created')
                     return (await llmAnalyticsClusteringJobsList(projectId)).results
                 },
                 updateJob: async (payload: Partial<ClusteringJobApi> & { id: string }) => {
                     const { id, ...data } = payload
                     const projectId = String(values.currentTeamIdStrict)
-                    await llmAnalyticsClusteringJobsPartialUpdate(projectId, id, data)
+                    const job = await llmAnalyticsClusteringJobsPartialUpdate(projectId, id, data)
+                    actions.configurationSaved(job)
                     lemonToast.success('Configuration updated')
                     return (await llmAnalyticsClusteringJobsList(projectId)).results
                 },
@@ -142,9 +149,11 @@ export const clusteringJobsLogic = kea<clusteringJobsLogicType>([
                 closeJobsPanel: () => false,
             },
         ],
+        directEditor: [false, { openJobsPanel: (_, { job }) => !!job, closeJobsPanel: () => false }],
         editingJob: [
             null as Partial<ClusteringJobApi> | null,
             {
+                openJobsPanel: (_, { job }) => job ?? null,
                 setEditingJob: (_, { job }) => job,
                 closeJobsPanel: () => null,
             },
@@ -152,14 +161,25 @@ export const clusteringJobsLogic = kea<clusteringJobsLogicType>([
     }),
 
     listeners(({ actions, values }) => ({
+        closeEditor: () => {
+            if (values.directEditor) {
+                actions.closeJobsPanel()
+            } else {
+                actions.setEditingJob(null)
+            }
+        },
         openJobsPanel: () => {
             posthog.capture('llma clustering jobs panel opened')
         },
         deleteJob: async ({ jobId }) => {
             try {
                 await llmAnalyticsClusteringJobsDestroy(String(values.currentTeamIdStrict), jobId)
+                actions.configurationDeleted(jobId)
                 lemonToast.success('Configuration deleted')
                 posthog.capture('llma clustering job deleted', { job_id: jobId })
+                if (values.editingJob?.id === jobId) {
+                    actions.closeEditor()
+                }
                 actions.loadJobs()
             } catch {
                 lemonToast.error('Failed to delete configuration')
@@ -167,11 +187,11 @@ export const clusteringJobsLogic = kea<clusteringJobsLogicType>([
         },
         createJobSuccess: ({ jobs }) => {
             posthog.capture('llma clustering job created', { total_jobs_count: jobs.length })
-            actions.setEditingJob(null)
+            actions.closeEditor()
         },
         updateJobSuccess: () => {
             posthog.capture('llma clustering job updated')
-            actions.setEditingJob(null)
+            actions.closeEditor()
         },
     })),
 

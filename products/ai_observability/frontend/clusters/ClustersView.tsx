@@ -1,7 +1,7 @@
 import { useActions, useValues } from 'kea'
 
 import { IconQuestion, IconScatter } from '@posthog/icons'
-import { LemonBanner, LemonButton, LemonSegmentedButton, LemonSelect, Spinner, Tooltip } from '@posthog/lemon-ui'
+import { LemonBanner, LemonButton, Spinner, Tooltip } from '@posthog/lemon-ui'
 
 import { PropertyFilters } from 'lib/components/PropertyFilters/PropertyFilters'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
@@ -13,38 +13,32 @@ import { groupsModel } from '~/models/groupsModel'
 import { TraceDrawerHost } from '../redesign/trace/TraceDrawerHost'
 import { clusteringConfigLogic } from './clusteringConfigLogic'
 import { ClusteringEnabledSwitch } from './ClusteringEnabledSwitch'
-import { ClusteringJobsButton } from './ClusteringJobsButton'
-import { clusteringJobsLogic } from './clusteringJobsLogic'
+import { ClusteringJobsPanel } from './ClusteringJobsPanel'
 import { ClusterScatterPlot } from './ClusterScatterPlot'
 import { clustersLogic } from './clustersLogic'
 import { ClustersTable } from './ClustersTable'
 import { CLUSTERED_ITEM_LABELS } from './constants'
 import { EvaluationFilterBar } from './EvaluationFilterBar'
-import { getJobIdFromRunId } from './types'
+import { PatternConfigurationPicker } from './PatternConfigurationPicker'
 
 export function ClustersView(): JSX.Element {
     const {
         clusteringLevel,
-        clusteringRuns,
+        configurationId,
         clusteringRunsLoading,
         currentRun,
         currentRunLoading,
         filteredSortedClusters,
         effectiveRunId,
+        currentRunMatchesLevel,
         isScatterPlotExpanded,
         propertyFilters,
         shouldFilterTestAccounts,
         propertyFilteredItemIdsLoading,
     } = useValues(clustersLogic)
-    const {
-        setClusteringLevel,
-        setSelectedRunId,
-        toggleScatterPlotExpanded,
-        setPropertyFilters,
-        setShouldFilterTestAccounts,
-    } = useActions(clustersLogic)
+    const { toggleScatterPlotExpanded, setPropertyFilters, setShouldFilterTestAccounts } = useActions(clustersLogic)
     const { groupsTaxonomicTypes } = useValues(groupsModel)
-    const { jobs } = useValues(clusteringJobsLogic)
+
     const { config, configLoading } = useValues(clusteringConfigLogic)
     const isLoading = clusteringRunsLoading || currentRunLoading
 
@@ -56,40 +50,10 @@ export function ClustersView(): JSX.Element {
                 </LemonBanner>
             )}
             <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-2 flex-wrap">
-                    <LemonSegmentedButton
-                        value={clusteringLevel === 'evaluation' ? undefined : clusteringLevel}
-                        onChange={setClusteringLevel}
-                        options={[
-                            { value: 'trace', label: 'Traces' },
-                            { value: 'generation', label: 'Generations' },
-                        ]}
-                        size="small"
-                        data-attr="clusters-level-toggle"
-                    />
-                    <LemonSelect
-                        size="small"
-                        value={effectiveRunId || undefined}
-                        onChange={(value) => setSelectedRunId(value || null)}
-                        options={clusteringRuns.map((run) => {
-                            const jobId = run.jobId || getJobIdFromRunId(run.runId)
-                            const job = jobs.find((job) => job.id === jobId)
-                            const jobName =
-                                job?.name ||
-                                run.jobName ||
-                                (jobId ? `Configuration ${jobId.slice(0, 8)}` : 'Unassigned run')
-                            return { value: run.runId, label: `${jobName} · ${run.label}` }
-                        })}
-                        placeholder={clusteringRunsLoading ? 'Loading runs…' : 'Select a run'}
-                        loading={clusteringRunsLoading}
-                        disabledReason={!clusteringRuns.length ? 'No pattern runs yet' : undefined}
-                        data-attr="clusters-run-select"
-                    />
-                    {isLoading && <Spinner className="text-base" captureTime />}
-                </div>
+                <PatternConfigurationPicker />
                 <div className="flex items-center gap-2 flex-wrap">
                     <ClusteringEnabledSwitch />
-                    <ClusteringJobsButton />
+
                     <LemonButton
                         size="small"
                         type="secondary"
@@ -102,13 +66,13 @@ export function ClustersView(): JSX.Element {
                     </LemonButton>
                 </div>
             </div>
-            {currentRun && (
+            {currentRun && currentRunMatchesLevel && (
                 <div className="text-xs text-muted">
                     {currentRun.totalItemsAnalyzed.toLocaleString()} {CLUSTERED_ITEM_LABELS[clusteringLevel]} analyzed ·{' '}
                     {dayjs(currentRun.windowStart).format('MMM D')}–{dayjs(currentRun.windowEnd).format('MMM D, YYYY')}
                 </div>
             )}
-            {currentRun?.clusteringParams?.focus && (
+            {currentRunMatchesLevel && currentRun?.clusteringParams?.focus && (
                 <div className="text-sm break-words whitespace-pre-wrap">
                     <strong>Focus</strong> {currentRun.clusteringParams.focus}
                 </div>
@@ -175,13 +139,16 @@ export function ClustersView(): JSX.Element {
                 <div className="border rounded p-12 text-center text-muted">
                     {isLoading
                         ? 'Loading patterns…'
-                        : currentRun
+                        : currentRun && currentRunMatchesLevel
                           ? 'No patterns match the current filters.'
-                          : config.enabled
-                            ? 'No pattern runs yet. Scheduled analysis needs at least 10 eligible items. Check your configurations and their filters to see what’s included.'
-                            : 'No pattern runs yet. Enable Patterns to start finding patterns in your data.'}
+                          : configurationId
+                            ? 'No runs yet for this configuration.'
+                            : config.enabled
+                              ? 'No pattern runs yet. Scheduled analysis needs at least 10 eligible items. Check your configurations and their filters to see what’s included.'
+                              : 'No pattern runs yet. Enable Patterns to start finding patterns in your data.'}
                 </div>
             )}
+            <ClusteringJobsPanel />
             <TraceDrawerHost listId="clusters" />
         </div>
     )
