@@ -1124,6 +1124,27 @@ class TestSendFollowupActivityRefreshOrdering:
         _patches["refresh"].assert_not_called()
         _patches["user_msg"].assert_not_called()
 
+    def test_steer_from_the_bound_actor_waits_while_another_member_rebinds(self, _patches):
+        _patches["task_run"].state = {"interaction_origin": "slack", "slack_actor_user_id": 99}
+        _patches["user_msg"].return_value = CommandResult(success=True, status_code=200)
+
+        with (
+            patch(
+                "products.tasks.backend.temporal.process_task.activities.send_followup_to_sandbox.get_task_run_credential_user",
+                return_value=MagicMock(id=42),
+            ),
+            patch(
+                "products.tasks.backend.temporal.process_task.activities.send_followup_to_sandbox.get_sandbox_mcp_session_user",
+                return_value=42,
+            ),
+        ):
+            outcome = _run_activity(
+                SendFollowupToSandboxInput(run_id="run-1", message="hi", actor_user_id=42, steer=True)
+            )
+
+        assert outcome == STEER_DECLINED_OUTCOME
+        _patches["task_run_cls"].update_state_atomic.assert_not_called()
+
 
 class TestSendFollowupTurnTimeout:
     """A read timeout (turn_in_flight) means the message was delivered and the
