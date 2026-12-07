@@ -16,8 +16,7 @@ class EmailDomainStatusQuerySerializer(serializers.Serializer):
     refresh = serializers.BooleanField(
         default=False,
         help_text="Skip the 10 second status cache and read SES and DNS again. Use it after changing DNS records. "
-        "When the project has refreshed too often, the cached status comes back instead, and checked_at says when "
-        "SES and DNS were last read.",
+        "When the project has refreshed too often, it works like a request without refresh.",
     )
 
 
@@ -63,7 +62,7 @@ class EmailDomainStatusSerializer(serializers.Serializer):
         help_text="Whether the sender can send email. Set by email/verify once SES verifies the domain."
     )
     checked_at = serializers.DateTimeField(
-        help_text="When SES and DNS were read. Responses are cached for 10 seconds unless refresh is set."
+        help_text="When SES and DNS were read. Responses are cached for 10 seconds unless a refresh skips the cache."
     )
     steps = EmailDomainStatusStepSerializer(
         source="check.steps", many=True, help_text="The three setup steps, in order."
