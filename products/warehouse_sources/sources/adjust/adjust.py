@@ -480,7 +480,11 @@ def _campaign_api_page(
     session: requests.Session, url: str, logger: FilteringBoundLogger
 ) -> tuple[list[dict[str, Any]] | None, str | None]:
     """One Campaign API page as (items, next page URL). Items are None when the body has no data."""
-    body = _request(session, url, logger)
+    # A resumed walk reads its page URLs back from saved state, so pin them like a live `paging.next`.
+    pinned_url = _pinned_url(url, CAMPAIGN_API_HOST)
+    if pinned_url is None:
+        raise ValueError("Adjust Campaign API URL is not on the Campaign API host")
+    body = _request(session, pinned_url, logger)
     data = body.get("data")
     if not isinstance(data, dict):
         return None, None
@@ -571,7 +575,7 @@ def get_sublinks(
 ) -> Iterator[list[dict[str, Any]]]:
     """Walk every link with sublinks down to the deepest level (campaign, ad group, creative).
 
-    The walk saves its progress after each page. A large tree takes thousands of requests and Adjust
+    The walk stages its progress with each page. A large tree takes thousands of requests and Adjust
     throttles them, so a retry that started from the top would hit the same limit at the same place.
     """
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
@@ -594,14 +598,17 @@ def get_sublinks(
             for rows in _iter_campaign_api_pages(session, _trackers_url(app_token), logger):
                 pending.extend((token, 1, None, 0) for token in _parent_tokens(rows))
                 resumable_source_manager.safe_point()
-            _save_sublinks_progress(resumable_source_manager, done_apps, app_token, pending)
+            if pending:
+                _save_sublinks_progress(resumable_source_manager, done_apps, app_token, pending)
+            else:
+                _save_sublinks_progress(resumable_source_manager, [*done_apps, app_token], None, None)
             resumable_source_manager.safe_point()
 
         visited: set[str] = set()
         while pending:
             parent_token, depth, url, pages = pending.pop()
             if url is None:
-                if parent_token in visited or depth >= MAX_LINK_DEPTH:
+                if _skips_link((parent_token, depth, url, pages), visited):
                     continue
                 visited.add(parent_token)
                 url = _trackers_url(app_token, parent_token)
@@ -618,16 +625,26 @@ def get_sublinks(
                 # On top of the stack, so this link's pages finish before its sublinks are walked.
                 pending.append((parent_token, depth, next_url, pages + 1))
 
+            # Drop the links the walk would skip, so an empty stack means this app is finished and the
+            # state staged below can say so before the last yield.
+            while pending and pending[-1][2] is None and _skips_link(pending[-1], visited):
+                pending.pop()
+            # Staged before the yield it covers: the pipeline commits it once this page is written.
+            if pending:
+                _save_sublinks_progress(resumable_source_manager, done_apps, app_token, pending)
+            else:
+                _save_sublinks_progress(resumable_source_manager, [*done_apps, app_token], None, None)
             if children:
                 yield [{**row, "app_token": app_token, "parent_token": parent_token} for row in children]
-            # Saved after the yield, so a crash re-reads this page rather than skipping it.
-            _save_sublinks_progress(resumable_source_manager, done_apps, app_token, pending)
-            if not children:
+            else:
                 resumable_source_manager.safe_point()
 
         done_apps.append(app_token)
-        _save_sublinks_progress(resumable_source_manager, done_apps, None, None)
-        resumable_source_manager.safe_point()
+
+
+def _skips_link(entry: tuple[str, int, str | None, int], visited: set[str]) -> bool:
+    token, depth, _url, _pages = entry
+    return token in visited or depth >= MAX_LINK_DEPTH
 
 
 def _save_sublinks_progress(

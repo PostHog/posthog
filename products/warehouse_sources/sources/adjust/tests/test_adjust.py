@@ -741,14 +741,12 @@ class TestCampaignApi:
         )
 
         assert second.raised is None
-        # The link list and the finished net2 subtree are not requested again.
-        assert app_path not in second.paths
-        assert f"{app_path}/net2/children" not in second.paths
-        assert [(row["token"], row["parent_token"]) for row in second.rows] == [
-            ("cmp1", "net1"),
-            ("cmp2", "net1"),
-            ("adg1", "cmp1"),
+        # Only the throttled page and what is left after it are requested: no page is read twice.
+        assert [(path, query.get("cursor")) for path, query in zip(second.paths, second.queries)] == [
+            (f"{app_path}/net1/children", ("p2",)),
+            (f"{app_path}/cmp1/children", None),
         ]
+        assert [(row["token"], row["parent_token"]) for row in second.rows] == [("cmp2", "net1"), ("adg1", "cmp1")]
 
     def test_page_cap_fails_the_sync_instead_of_truncating(self) -> None:
         looping = "https://api.adjust.com/public/v2/partners?cursor=again"
