@@ -54,7 +54,7 @@ UNREADABLE_EXPORT_MESSAGE = "Braze's segment export isn't a file PostHog can rea
 
 
 class BrazeAPIError(Exception):
-    def __init__(self, message: str, status_code: int | None = None):
+    def __init__(self, message: str, status_code: int | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
 
@@ -110,7 +110,7 @@ class BrazeClient:
         timeout: int = DEFAULT_TIMEOUT_SECONDS,
         max_rate_limit_waits: int = MAX_RATE_LIMIT_WAITS,
         max_transient_retries: int = MAX_TRANSIENT_RETRIES,
-    ):
+    ) -> None:
         self._instance = instance
         self._api_key = api_key
         self._timeout = timeout
