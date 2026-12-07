@@ -733,6 +733,7 @@ def publish_skill_to_community(
 
     branch = f"{COMMUNITY_SKILLS_BRANCH_PREFIX}{slug}-{publisher_branch_key(publisher_id)}"
     try:
+        _refuse_skill_already_on_base_branch(publisher, slug)
         return _write_branch_and_pull_request(
             publisher, rendered=rendered, slug=slug, name=name, author_handle=author_handle, branch=branch
         )
@@ -743,6 +744,17 @@ def publish_skill_to_community(
         raise CommunitySkillPublishError(
             "Could not reach GitHub to publish this skill. Try again in a few minutes."
         ) from err
+
+
+def _refuse_skill_already_on_base_branch(publisher: GitHubIntegration, slug: str) -> None:
+    """Refuse a publish whose skill directory the base branch already holds.
+
+    The catalog table is filled by a periodic sync, so it does not list a skill that merged after the
+    last sync or an entry that sync skipped. The base branch is what the publish commit replaces.
+    """
+    skill_md = f"{SKILLS_DIR}/{slug}/SKILL.md"
+    if publisher.get_file_entry(settings.COMMUNITY_SKILLS_GITHUB_REPO, skill_md, ref=COMMUNITY_SKILLS_PR_BASE_BRANCH):
+        raise CommunitySkillPublishValidationError(community_skill_name_taken_message(slug))
 
 
 def _write_branch_and_pull_request(
@@ -761,11 +773,6 @@ def _write_branch_and_pull_request(
     existing_pr = publisher.get_open_pull_request_for_head(repo, branch)
     if existing_pr is not None:
         _require_publishable_base(existing_pr, base=base)
-
-    # The catalog table is filled by a periodic sync, so it does not list a skill that merged after
-    # the last sync or an entry that sync skipped. The base branch is what this commit replaces.
-    if publisher.get_file_entry(repo, f"{SKILLS_DIR}/{slug}/SKILL.md", ref=base) is not None:
-        raise CommunitySkillPublishValidationError(community_skill_name_taken_message(slug))
 
     commit_result = publisher.commit_files_to_branch(
         repo,

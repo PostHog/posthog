@@ -80,10 +80,7 @@ class SkillCommunityPublishMixin(SkillAccessMixin):
                 status=status.HTTP_409_CONFLICT,
             )
 
-        # The publish commit replaces skills/{slug} and sync upserts the catalog row by slug, so a
-        # merged publish onto a listed slug overwrites that entry. The catalog does not record who
-        # published a slug, so there is no owner to compare against and every slug with a row is
-        # refused, removed entries included.
+        # The catalog records no publisher to compare against, so every slug with a row is refused.
         if community_skill_slug_has_catalog_row(skill.name):
             return Response(
                 {"detail": community_skill_name_taken_message(skill.name)},
