@@ -359,7 +359,12 @@ class _SourceProber:
             return self._store_failed(candidate, join, reason, measures)
 
         try:
-            proposal = self._propose(join, table, measures)
+            # The link to the candidate marks the proposal as measured, and the access filter reads that mark. So both
+            # commit together, and no read sees the match counts without the filter.
+            with transaction.atomic():
+                proposal = self._propose(join, table, measures)
+                if proposal is not None:
+                    self._store_proposed(candidate, proposal.id)
         except CatalogConflict as conflict:
             # Someone proposed the same join during the check.
             return self._store_proposed(candidate, conflict.extra.get("proposal_id"))
@@ -367,7 +372,7 @@ class _SourceProber:
             return self._store_failed(candidate, join, JoinCandidateDropReason.FIELD_NAME_TAKEN, measures)
         self._proposals[fingerprint] = proposal.id
         self._created.append(proposal)
-        return self._store_proposed(candidate, proposal.id)
+        return JoinCandidateStatus.PROPOSED
 
     def _propose(self, join: ResolvedJoin, table: Table, measures: ProbeMeasures) -> RelationshipProposal | None:
         """Store the proposal, or return None when every name for its field is taken."""

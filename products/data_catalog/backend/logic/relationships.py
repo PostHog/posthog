@@ -347,6 +347,9 @@ def relationships_visible_to_user(
     measured = RelationshipProposal.objects.for_team(team.id).filter(
         id__in=JoinCandidate.objects.for_team(team.id).values("proposal_id")
     )
+    # Match counts come from queries, so a person without query access sees no measured proposal.
+    if not user_access_control.check_access_level_for_resource("query", "viewer"):
+        return relationships_for_team(team).exclude(id__in=measured.values("id"))
     tables_by_id = {
         str(proposal_id): tables
         for proposal_id, *tables in measured.values_list("id", "source_table_name", "joining_table_name")

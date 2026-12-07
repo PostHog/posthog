@@ -592,6 +592,20 @@ class TestJoinProbe(ClickhouseTestMixin, BaseTest):
         candidate.refresh_from_db()
         assert candidate.status == JoinCandidateStatus.PENDING
 
+    def test_match_counts_are_hidden_from_a_reader_without_query_access(self) -> None:
+        self._send()
+        self._probe()
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        AccessControl.objects.create(team=self.team, resource="query", access_level="none")
+
+        access = UserAccessControl(user=self.user, team=self.team)
+        assert list(relationships_visible_to_user(self.team, self.user, access)) == []
+
     def test_match_counts_of_a_deleted_table_stay_hidden(self) -> None:
         self._send()
         self._probe()
