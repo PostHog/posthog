@@ -2,7 +2,7 @@ import './Dashboard.scss'
 
 import { BindLogic, useActions, useMountedLogic, useValues } from 'kea'
 import posthog from 'posthog-js'
-import { Suspense, useRef } from 'react'
+import { Suspense, useMemo, useState } from 'react'
 
 import { AccessDenied } from 'lib/components/AccessDenied'
 import { dashboardTileScreenshotKey } from 'lib/components/Cards/InsightCard/insightCardImageCapture'
@@ -163,7 +163,9 @@ function DashboardScene({
     const { currentTeamId } = useValues(teamLogic)
     const { reportDashboardViewed, cancelDashboardRefresh, retryDashboardLoad } = useActions(dashboardLogic)
     const { addInsightToDashboardModalVisible } = useValues(addInsightToDashboardLogic)
-    const stickyBarRef = useRef<HTMLDivElement>(null)
+    // The filter bar mounts only once tiles load, so the hook needs a new ref object to measure it.
+    const [stickyBar, setStickyBar] = useState<HTMLDivElement | null>(null)
+    const stickyBarRef = useMemo(() => ({ current: stickyBar }), [stickyBar])
     const stickyBarBottom = useSceneStickyBarBottom(stickyBarRef)
     const { hideAddInsightToDashboardModal } = useActions(addInsightToDashboardLogic)
     const closeAddInsightToDashboardModal = (): void => {
@@ -296,7 +298,7 @@ function DashboardScene({
                             <DashboardWarehouseSyncBanner />
 
                             <SceneStickyBar
-                                ref={stickyBarRef}
+                                ref={setStickyBar}
                                 showBorderBottom={false}
                                 className={cn('flex gap-2 space-y-0', compact && 'py-1')}
                             >
