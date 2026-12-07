@@ -40,7 +40,6 @@ TELEMETRY_WAIT_SECONDS = 5.0
 # `phrocs mcp` is the MCP server an agent starts, not the dev stack.
 STACK_RUNNERS = frozenset({"phrocs", "mprocs"})
 STACK_COMMAND_PARTS = ("granian", "run_autoreload_celery", "manage.py runserver")
-SYNC_DAEMONS = frozenset({"mutagen"})
 
 
 class Outcome(StrEnum):
@@ -261,17 +260,21 @@ def blocks_refresh(process: Process, by_pid: dict[int, Process]) -> bool:
     return any(_is_dev_stack(member) for member in _with_ancestors(process, by_pid))
 
 
-def _mirrors_to_a_devbox(root: Path, processes: list[Process]) -> bool:
+def _mirrors_to_a_devbox(root: Path) -> bool:
     """Whether an active `hogli devbox:sync` session copies the main checkout to a devbox.
 
     The sync would carry the refresh to the devbox, where the watcher sees no processes and a
     running stack can reload the code. The daemon's working directory says nothing about which
     checkout it syncs, so the sessions decide. Only a running daemon is asked, because
-    `mutagen sync list` starts one when none runs.
+    `mutagen sync list` starts one when none runs. When it cannot list its sessions, the refresh
+    waits.
     """
-    if not any(_program(process) in SYNC_DAEMONS for process in processes):
+    if not mutagen.daemon_running():
         return False
-    for session in mutagen.sync_list():
+    sessions = mutagen.sync_sessions()
+    if sessions is None:
+        return True
+    for session in sessions:
         alpha = session.get("alpha")
         if session.get("paused") or not isinstance(alpha, dict):
             continue
@@ -299,7 +302,7 @@ def is_in_use(root: Path, processes: list[Process] | None) -> bool:
             continue
         if blocks_refresh(process, by_pid):
             return True
-    return _mirrors_to_a_devbox(root, processes)
+    return _mirrors_to_a_devbox(root)
 
 
 def _lockfile_safe_target(root: Path, upstream: str) -> str | None:

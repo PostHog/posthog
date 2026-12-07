@@ -231,33 +231,34 @@ def test_only_the_dev_stack_and_the_devbox_sync_hold_the_checkout(
 
 
 @pytest.mark.parametrize(
-    "daemon_running, session, expected",
+    "daemon_running, sessions, expected",
     [
-        (True, {"alpha": {"path": "MAIN"}, "paused": False}, True),
-        (True, {"alpha": {"path": "MAIN"}, "paused": True}, False),
-        (True, {"alpha": {"path": "MAIN/.claude/worktrees/agent"}, "paused": False}, False),
-        (False, {"alpha": {"path": "MAIN"}, "paused": False}, False),
+        (True, [{"alpha": {"path": "MAIN"}, "paused": False}], True),
+        (True, [{"alpha": {"path": "MAIN"}, "paused": True}], False),
+        (True, [{"alpha": {"path": "MAIN/.claude/worktrees/agent"}, "paused": False}], False),
+        (True, None, True),
+        (False, [{"alpha": {"path": "MAIN"}, "paused": False}], False),
     ],
-    ids=["mirrors_the_main_checkout", "paused_mirror", "mirrors_a_worktree", "no_daemon_running"],
+    ids=["mirrors_the_main_checkout", "paused_mirror", "mirrors_a_worktree", "sessions_unknown", "no_daemon_running"],
 )
 def test_a_devbox_sync_of_the_main_checkout_holds_it_wherever_its_daemon_runs(
     checkouts: tuple[Path, Path],
-    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     daemon_running: bool,
-    session: dict[str, Any],
+    sessions: list[dict[str, Any]] | None,
     expected: bool,
 ) -> None:
     main, _ = checkouts
-    session["alpha"]["path"] = session["alpha"]["path"].replace("MAIN", str(main))
+    for session in sessions or []:
+        session["alpha"]["path"] = session["alpha"]["path"].replace("MAIN", str(main))
     asked: list[bool] = []
 
-    def sync_list() -> list[dict[str, Any]]:
+    def sync_sessions() -> list[dict[str, Any]] | None:
         asked.append(True)
-        return [session]
+        return sessions
 
-    monkeypatch.setattr(main_checkout.mutagen, "sync_list", sync_list)
-    daemon = [Process(pid=30, parent_pid=1, command="mutagen daemon run", cwd=tmp_path)] if daemon_running else []
+    monkeypatch.setattr(main_checkout.mutagen, "daemon_running", lambda: daemon_running)
+    monkeypatch.setattr(main_checkout.mutagen, "sync_sessions", sync_sessions)
 
-    assert is_in_use(main, daemon) is expected
+    assert is_in_use(main, []) is expected
     assert bool(asked) is daemon_running

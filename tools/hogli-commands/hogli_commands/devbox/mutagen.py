@@ -317,6 +317,10 @@ def _daemon_pids() -> list[int]:
     return pids
 
 
+def daemon_running() -> bool:
+    return bool(_daemon_pids())
+
+
 def _daemon_ssh_path(pid: int) -> str | None:
     """The ``MUTAGEN_SSH_PATH`` a process was started with, or ``None`` (best-effort).
 
@@ -517,13 +521,13 @@ def sync_create(
         _fail(f"Failed to create mutagen sync session '{name}'.")
 
 
-def sync_list(*, label_selector: str | None = None) -> list[dict[str, Any]]:
-    """Return sync sessions as parsed JSON dicts.
+def sync_sessions(*, label_selector: str | None = None) -> list[dict[str, Any]] | None:
+    """Return sync sessions as parsed JSON dicts, or None when mutagen cannot list them.
 
     Uses mutagen's ``--template '{{ json . }}'`` to render sessions through
-    its public model types. Returns ``[]`` when no matching session exists,
-    when mutagen isn't installed yet, or when the daemon is offline -- the
-    callers treat all three cases as "no active sync", which is correct.
+    its public model types. Returns ``[]`` when mutagen isn't installed yet,
+    because no session can exist then. An offline daemon, a failed command or
+    output that does not parse return None.
     """
     if not mutagen_installed():
         return []
@@ -537,7 +541,7 @@ def sync_list(*, label_selector: str | None = None) -> list[dict[str, Any]]:
     except FileNotFoundError:
         return []
     if result.returncode != 0:
-        return []
+        return None
 
     stdout = (result.stdout or "").strip()
     if not stdout:
@@ -545,10 +549,18 @@ def sync_list(*, label_selector: str | None = None) -> list[dict[str, Any]]:
     try:
         parsed = json.loads(stdout)
     except json.JSONDecodeError:
-        return []
+        return None
     if not isinstance(parsed, list):
-        return []
+        return None
     return [s for s in parsed if isinstance(s, dict)]
+
+
+def sync_list(*, label_selector: str | None = None) -> list[dict[str, Any]]:
+    """Return sync sessions, or ``[]`` when none match or mutagen cannot list them.
+
+    The callers treat all of these cases as "no active sync", which is correct for them.
+    """
+    return sync_sessions(label_selector=label_selector) or []
 
 
 def _label_op(verb: str, label_selector: str) -> None:
