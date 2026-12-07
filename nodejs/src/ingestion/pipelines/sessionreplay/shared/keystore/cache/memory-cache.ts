@@ -5,14 +5,19 @@ import { DeleteKeyResult, KeyStore, SessionKey } from '~/ingestion/pipelines/ses
 
 const MEMORY_CACHE_MAX_SIZE = 1_000_000
 const MEMORY_CACHE_TTL_MS = 24 * 60 * 60 * 1000 // 24 hours
+// Longer than a recorder batch, so one batch sees one answer per session, and short enough that a key
+// the cleartext answer missed is picked up within a minute.
+const CLEARTEXT_CACHE_TTL_MS = 60 * 1000
 
 export class MemoryCachedKeyStore implements KeyStore {
     private readonly cache: LRUCache<string, SessionKey>
+    private readonly cleartextTtlMs: number
 
     constructor(
         private readonly delegate: KeyStore,
-        options?: { maxSize?: number; ttlMs?: number }
+        options?: { maxSize?: number; ttlMs?: number; cleartextTtlMs?: number }
     ) {
+        this.cleartextTtlMs = options?.cleartextTtlMs ?? CLEARTEXT_CACHE_TTL_MS
         this.cache = new LRUCache({
             max: options?.maxSize ?? MEMORY_CACHE_MAX_SIZE,
             ttl: options?.ttlMs ?? MEMORY_CACHE_TTL_MS,
@@ -51,9 +56,10 @@ export class MemoryCachedKeyStore implements KeyStore {
     }
 
     private store(sessionId: string, teamId: number, key: SessionKey): SessionKey {
-        // A cleartext answer means no key was found. Caching it would keep the session unencrypted for the
-        // cache lifetime even after its key becomes readable, so the next lookup asks the delegate again.
+        // From DynamoDB a cleartext answer means no key was found. Holding it for the full TTL would keep the
+        // session unencrypted for a day after its key becomes readable, so it expires much sooner.
         if (key.sessionState === 'cleartext') {
+            this.cache.set(this.cacheKey(sessionId, teamId), key, { ttl: this.cleartextTtlMs })
             return key
         }
         const retained: SessionKey = {

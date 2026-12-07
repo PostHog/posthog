@@ -94,18 +94,33 @@ describe('MemoryCachedKeyStore', () => {
             expect(result).toEqual(mockSessionKey)
         })
 
-        it('asks the delegate again after a cleartext answer, so a key written later is used', async () => {
+        it('keeps a cleartext answer only for the short cleartext TTL, so a key written later is used', async () => {
             const cleartext: SessionKey = {
                 plaintextKey: Buffer.alloc(0),
                 encryptedKey: Buffer.alloc(0),
                 sessionState: 'cleartext',
             }
             mockDelegate.getKey.mockResolvedValueOnce(cleartext).mockResolvedValueOnce(mockSessionKey)
+            // Driven by hand for the reasons in 'should expire cached items after ttlMs' below.
+            let now = performance.now()
+            const nowSpy = jest.spyOn(performance, 'now').mockImplementation(() => now)
 
-            expect(await cachedKeyStore.getKey('session-123', 1)).toEqual(cleartext)
-            expect(await cachedKeyStore.getKey('session-123', 1)).toEqual(mockSessionKey)
-            expect(await cachedKeyStore.getKey('session-123', 1)).toEqual(mockSessionKey)
-            expect(mockDelegate.getKey).toHaveBeenCalledTimes(2)
+            try {
+                const store = new MemoryCachedKeyStore(mockDelegate, { cleartextTtlMs: 50 })
+
+                expect(await store.getKey('session-123', 1)).toEqual(cleartext)
+                expect(await store.getKey('session-123', 1)).toEqual(cleartext)
+                expect(mockDelegate.getKey).toHaveBeenCalledTimes(1)
+
+                now += 60
+                await new Promise((resolve) => setTimeout(resolve, 5))
+
+                expect(await store.getKey('session-123', 1)).toEqual(mockSessionKey)
+                expect(await store.getKey('session-123', 1)).toEqual(mockSessionKey)
+                expect(mockDelegate.getKey).toHaveBeenCalledTimes(2)
+            } finally {
+                nowSpy.mockRestore()
+            }
         })
 
         it('should propagate delegate getKey error', async () => {

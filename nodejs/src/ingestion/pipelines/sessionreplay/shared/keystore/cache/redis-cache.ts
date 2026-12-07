@@ -22,8 +22,8 @@ export class RedisCachedKeyStore implements KeyStore {
         private readonly delegate: KeyStore,
         private readonly redisPool: RedisPool,
         private readonly ttlSeconds: number = REDIS_CACHE_TTL_SECONDS,
-        // A reader that may ask about a session ingestion has not keyed yet, or before DynamoDB's eventually consistent
-        // read sees a new key, passes false: caching that miss would pin the session to cleartext for the cache lifetime.
+        // A reader that may ask about a session ingestion has not keyed yet passes false: caching that miss would pin
+        // the session to cleartext for the cache lifetime.
         private readonly cacheMissingKeys: boolean = true
     ) {}
 
