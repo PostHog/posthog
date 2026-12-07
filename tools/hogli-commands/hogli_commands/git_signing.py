@@ -25,7 +25,10 @@ import click
 PROVIDER: Final = Path("/usr/lib/ssh-keychain.dylib")
 # Homebrew OpenSSH can come first on PATH and may not load Apple's provider.
 SSH_KEYGEN: Final = Path("/usr/bin/ssh-keygen")
+SC_AUTH: Final = Path("/usr/sbin/sc_auth")
 KEY_LABEL: Final = "git-signing"
+# A key that can't be exported from the Secure Enclave.
+SECURE_ENCLAVE_KEY_TYPE: Final = "p-256-ne"
 SK_ECDSA_KEY_TYPE: Final = "sk-ecdsa-sha2-nistp256@openssh.com"
 SSH_DIR: Final = Path.home() / ".ssh"
 KEY_PATH: Final = SSH_DIR / "id_ecdsa_sk_git_signing"
@@ -92,11 +95,11 @@ def secure_enclave_key_hash(public_key_line: str) -> str:
 
 
 def labeled_key_hashes(identities_output: str) -> set[str]:
-    """Return the hashes of the keys that `sc_auth list-ctk-identities` lists with the `git-signing` label."""
+    """Return the hashes of the non-exportable `git-signing` keys that `sc_auth list-ctk-identities` lists."""
     return {
         fields[1]
         for line in identities_output.splitlines()[1:]
-        if len(fields := line.split()) > 3 and fields[3] == KEY_LABEL
+        if len(fields := line.split()) > 3 and fields[0] == SECURE_ENCLAVE_KEY_TYPE and fields[3] == KEY_LABEL
     }
 
 
@@ -183,8 +186,8 @@ class SecureEnclaveSigningSetup:
         self.uses_devbox = forwards_agent_to_devboxes(SSH_DIR / "config")
 
     def _check_platform(self) -> None:
-        if platform.system() != "Darwin" or not PROVIDER.exists() or shutil.which("sc_auth") is None:
-            raise click.ClickException(f"This needs macOS 26 or later, which ships {PROVIDER} and sc_auth.")
+        if platform.system() != "Darwin" or not PROVIDER.exists() or not SC_AUTH.exists():
+            raise click.ClickException(f"This needs macOS 26 or later, which ships {PROVIDER} and {SC_AUTH}.")
 
     def _choose_targets(self) -> list[Path | None]:
         if self.use_global and self.repos:
@@ -277,7 +280,7 @@ class SecureEnclaveSigningSetup:
 
     def _create_key(self) -> None:
         subprocess.run(
-            ["sc_auth", "create-ctk-identity", "-l", KEY_LABEL, "-k", "p-256-ne", "-t", "none"],
+            [str(SC_AUTH), "create-ctk-identity", "-l", KEY_LABEL, "-k", SECURE_ENCLAVE_KEY_TYPE, "-t", "none"],
             check=True,
         )
 
@@ -291,15 +294,16 @@ class SecureEnclaveSigningSetup:
         """Return the `git-signing` keys among `handles`, keyed by their `sc_auth` hash."""
         if not handles:
             return {}
-        result = subprocess.run(["sc_auth", "list-ctk-identities"], capture_output=True, text=True)
+        result = subprocess.run([str(SC_AUTH), "list-ctk-identities"], capture_output=True, text=True)
         labeled = labeled_key_hashes(result.stdout) if result.returncode == 0 else set()
         hashes = {identity: secure_enclave_key_hash(identity) for identity in handles}
         return {hashes[identity]: handle for identity, handle in handles.items() if hashes[identity] in labeled}
 
-    def _check_existing_key(self) -> None:
-        """Refuse a key at KEY_PATH that is not a `git-signing` key in this Mac's Secure Enclave.
+    def _read_checked_public_key(self) -> str:
+        """Return the public key at KEY_PATH, refusing one that is not a `git-signing` key in this Mac's Secure Enclave.
 
         The public key goes to GitHub as a signing key, so an unrelated key pair at that path must not be registered.
+        Later steps use the returned key, not the file, so a change to the file after this check reaches none of them.
         """
         refusal = click.ClickException(
             f"{KEY_PATH}.pub is not the public key of a `{KEY_LABEL}` Secure Enclave key on this Mac. "
@@ -313,10 +317,11 @@ class SecureEnclaveSigningSetup:
             key_hash = secure_enclave_key_hash(public_key_line)
         except (ValueError, IndexError, struct.error):
             raise refusal
-        result = subprocess.run(["sc_auth", "list-ctk-identities"], capture_output=True, text=True)
+        result = subprocess.run([str(SC_AUTH), "list-ctk-identities"], capture_output=True, text=True)
         labeled = labeled_key_hashes(result.stdout) if result.returncode == 0 else set()
         if key_hash not in labeled:
             raise refusal
+        return public_key_identity(public_key_line)
 
     def _create_and_install_key(self) -> None:
         with tempfile.TemporaryDirectory() as before_dir, tempfile.TemporaryDirectory() as after_dir:
@@ -340,7 +345,7 @@ class SecureEnclaveSigningSetup:
         SIGN_PROGRAM_PATH.write_text(SIGN_PROGRAM)
         SIGN_PROGRAM_PATH.chmod(0o755)
 
-    def _test_sign(self) -> None:
+    def _test_sign(self, public_key: str) -> None:
         with tempfile.TemporaryDirectory() as directory:
             payload = Path(directory) / "payload"
             payload.write_text("hogli git:signing-key test\n")
@@ -351,9 +356,8 @@ class SecureEnclaveSigningSetup:
             )
             if result.returncode != 0:
                 raise click.ClickException(f"The test signature failed:\n{result.stderr.strip()}")
-            # The .pub file is what goes to GitHub, so it must verify the signature that the key handle made.
+            # The public key is what goes to GitHub, so it must verify the signature that the key handle made.
             allowed_signers = Path(directory) / "allowed_signers"
-            public_key = public_key_identity(Path(f"{KEY_PATH}.pub").read_text())
             allowed_signers.write_text(f'hogli namespaces="git" {public_key}\n')
             with payload.open("rb") as payload_input:
                 verify = subprocess.run(
@@ -382,50 +386,52 @@ class SecureEnclaveSigningSetup:
     def _gh(self, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["gh", *args], capture_output=True, text=True, env=gh_env_without_app_tokens())
 
-    def _is_on_github(self, login: str) -> bool:
+    def _is_on_github(self, login: str, public_key: str) -> bool:
         # The list of a user's signing keys is public, so this needs no extra gh scope.
         result = self._gh("api", f"users/{login}/ssh_signing_keys", "--jq", ".[].key")
-        public_key = public_key_identity(Path(f"{KEY_PATH}.pub").read_text())
         return public_key in {public_key_identity(line) for line in result.stdout.splitlines()}
 
-    def _add_to_github(self) -> bool:
+    def _add_to_github(self, public_key: str) -> bool:
         title = f"Secure Enclave ({platform.node().split('.')[0]})"
-        result = self._gh("ssh-key", "add", f"{KEY_PATH}.pub", "--type", "signing", "--title", title)
+        with tempfile.TemporaryDirectory() as directory:
+            public_key_file = Path(directory) / "signing_key.pub"
+            public_key_file.write_text(f"{public_key}\n")
+            result = self._gh("ssh-key", "add", str(public_key_file), "--type", "signing", "--title", title)
         return result.returncode == 0
 
-    def _print_manual_github_steps(self) -> None:
-        subprocess.run(["pbcopy"], input=Path(f"{KEY_PATH}.pub").read_text(), text=True)
+    def _print_manual_github_steps(self, public_key: str) -> None:
+        subprocess.run(["pbcopy"], input=f"{public_key}\n", text=True)
         subprocess.run(["open", "https://github.com/settings/ssh/new"])
         click.echo("Add the key to GitHub in the browser page that just opened. The public key is on your clipboard.")
         click.echo("Set the key type to Signing Key, paste the key and save.")
         click.echo("Git config stays as it is until GitHub has the key, because pushes of unverified commits fail.")
 
-    def _wait_for_manual_github_step(self, login: str | None) -> None:
-        self._print_manual_github_steps()
+    def _wait_for_manual_github_step(self, login: str | None, public_key: str) -> None:
+        self._print_manual_github_steps(public_key)
         while True:
             click.confirm("Did you save the key on GitHub?", default=True, abort=True)
             # Without a gh login there is no way to check, so the answer is trusted.
-            if login is None or self._is_on_github(login):
+            if login is None or self._is_on_github(login, public_key):
                 return
             click.echo(f"GitHub doesn't list this signing key for {login} yet. Check that the key type is Signing Key.")
 
-    def _register_on_github(self) -> None:
+    def _register_on_github(self, public_key: str) -> None:
         if shutil.which("gh") is None:
-            self._wait_for_manual_github_step(None)
+            self._wait_for_manual_github_step(None, public_key)
             return
         login = self._gh("api", "user", "--jq", ".login").stdout.strip()
         if not login:
-            self._wait_for_manual_github_step(None)
+            self._wait_for_manual_github_step(None, public_key)
             return
-        if self._is_on_github(login):
+        if self._is_on_github(login, public_key):
             click.echo(f"GitHub already has this signing key for {login}.")
             return
-        if self._add_to_github():
+        if self._add_to_github(public_key):
             click.echo(f"Added the signing key to GitHub for {login}.")
             return
         # No `gh auth refresh --scopes admin:ssh_signing_key` here: the scope would stay on the stored
         # gh token, and any process that reads the token could then add signing keys to the account.
-        self._wait_for_manual_github_step(login)
+        self._wait_for_manual_github_step(login, public_key)
 
     def _restore_commands(self) -> list[list[str]]:
         commands = []
@@ -447,9 +453,8 @@ class SecureEnclaveSigningSetup:
                 subprocess.run(command, capture_output=True)
             raise click.ClickException(f"Writing git config failed, so the previous settings were restored: {error}")
 
-    def _update_allowed_signers(self) -> None:
+    def _update_allowed_signers(self, public_key: str) -> None:
         # Without the key in this file, `git log --show-signature` reports "No principal matched".
-        public_key_line = Path(f"{KEY_PATH}.pub").read_text()
         for target in self.targets:
             command = effective_config_command(target)
             signers_file = self._git_config_get([*command, "--type=path"], "gpg.ssh.allowedSignersFile")
@@ -460,7 +465,7 @@ class SecureEnclaveSigningSetup:
             signers_path = Path(signers_file)
             if target is not None and not signers_path.is_absolute():
                 signers_path = target / signers_path
-            if add_allowed_signer(signers_path, email, public_key_line):
+            if add_allowed_signer(signers_path, email, public_key):
                 click.echo(f"Added the key to your allowed signers file {signers_file}.")
 
     def _warn_about_overrides(self) -> None:
@@ -496,19 +501,20 @@ class SecureEnclaveSigningSetup:
 
     def run(self) -> None:
         self._check_platform()
+        if not KEY_PATH.exists() and Path(f"{KEY_PATH}.pub").exists():
+            raise click.ClickException(f"{KEY_PATH}.pub exists without its key handle. " + recreate_key_hint())
         self.targets = self._choose_targets()
         self._confirm()
-        if KEY_PATH.exists():
-            self._check_existing_key()
-        else:
+        if not KEY_PATH.exists():
             self._create_and_install_key()
+        public_key = self._read_checked_public_key()
         self._install_sign_program()
         # Test first, so a broken key leaves git config untouched.
-        self._test_sign()
+        self._test_sign(public_key)
         # GitHub before git config, so no unverified commits are made if registration stops halfway.
-        self._register_on_github()
+        self._register_on_github(public_key)
         self._configure_git()
-        self._update_allowed_signers()
+        self._update_allowed_signers(public_key)
         self._warn_about_overrides()
         self._print_undo_steps()
 

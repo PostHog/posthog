@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import sys
 import base64
 import shutil
@@ -81,7 +80,7 @@ class TestGitHubBeforeGitConfig:
         local_steps = (
             "_check_platform",
             "_confirm",
-            "_check_existing_key",
+            "_read_checked_public_key",
             "_install_sign_program",
             "_test_sign",
             "_print_manual_github_steps",
@@ -94,9 +93,9 @@ class TestGitHubBeforeGitConfig:
         monkeypatch.setattr("hogli_commands.git_signing.KEY_PATH", mock.Mock(exists=lambda: True))
         monkeypatch.setattr("hogli_commands.git_signing.shutil.which", lambda _: "/usr/bin/gh")
         monkeypatch.setattr(setup, "_gh", lambda *args: subprocess.CompletedProcess(args, 0, stdout="dev\n"))
-        monkeypatch.setattr(setup, "_add_to_github", lambda: False)
+        monkeypatch.setattr(setup, "_add_to_github", lambda public_key: False)
         on_github = iter([False, listed_after_confirm])
-        monkeypatch.setattr(setup, "_is_on_github", lambda login: next(on_github))
+        monkeypatch.setattr(setup, "_is_on_github", lambda login, public_key: next(on_github))
         answers = iter([True, False])
 
         def confirm(*args: object, **kwargs: object) -> bool:
@@ -161,8 +160,8 @@ def sk_ecdsa_public_key(point: bytes) -> str:
     return base64.b64encode(b"".join(struct.pack(">I", len(field)) + field for field in fields)).decode()
 
 
-def sc_auth_row(point: bytes, label: str) -> str:
-    return f"p-256-ne {hashlib.sha1(point).hexdigest().upper()} none {label} {label} 26/11/27, 09:38 YES"
+def sc_auth_row(point: bytes, label: str, key_type: str = "p-256-ne") -> str:
+    return f"{key_type} {hashlib.sha1(point).hexdigest().upper()} none {label} {label} 26/11/27, 09:38 YES"
 
 
 POINTS = [bytes([4]) + bytes([n]) * 64 for n in (1, 2, 3)]
@@ -215,9 +214,9 @@ esac
         (bin_dir / "sc_auth").write_text(self.FAKE_SC_AUTH)
         (bin_dir / "sc_auth").chmod(0o755)
         monkeypatch.setattr("hogli_commands.git_signing.SSH_KEYGEN", ssh_keygen)
+        monkeypatch.setattr("hogli_commands.git_signing.SC_AUTH", bin_dir / "sc_auth")
         monkeypatch.setattr("hogli_commands.git_signing.SSH_DIR", tmp_path / "ssh")
         monkeypatch.setattr("hogli_commands.git_signing.KEY_PATH", tmp_path / "ssh" / "id_ecdsa_sk_git_signing")
-        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
         keys_file = tmp_path / "secure-enclave-keys"
         keys_file.write_text("")
         monkeypatch.setenv("FAKE_SECURE_ENCLAVE_KEYS_FILE", str(keys_file))
@@ -305,7 +304,7 @@ class TestReusedKey:
         bin_dir.mkdir()
         (bin_dir / "sc_auth").write_text(TestExportKeys.FAKE_SC_AUTH)
         (bin_dir / "sc_auth").chmod(0o755)
-        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+        monkeypatch.setattr("hogli_commands.git_signing.SC_AUTH", bin_dir / "sc_auth")
         key_path = tmp_path / "ssh" / "id_ecdsa_sk_git_signing"
         key_path.parent.mkdir()
         key_path.write_text("handle\n")
@@ -317,6 +316,11 @@ class TestReusedKey:
         [
             (f"sk-ecdsa-sha2-nistp256@openssh.com {KEYS[0]} ssh:\n", [sc_auth_row(POINTS[0], "git-signing")], True),
             (f"sk-ecdsa-sha2-nistp256@openssh.com {KEYS[0]} ssh:\n", [sc_auth_row(POINTS[0], "other-tool")], False),
+            (
+                f"sk-ecdsa-sha2-nistp256@openssh.com {KEYS[0]} ssh:\n",
+                [sc_auth_row(POINTS[0], "git-signing", key_type="p-256")],
+                False,
+            ),
             (f"sk-ecdsa-sha2-nistp256@openssh.com {KEYS[0]} ssh:\n", [sc_auth_row(POINTS[1], "git-signing")], False),
             ("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOTHER dev@example.com\n", [], False),
             ("sk-ecdsa-sha2-nistp256@openssh.com notbase64 ssh:\n", [], False),
@@ -325,6 +329,7 @@ class TestReusedKey:
         ids=[
             "labeled_secure_enclave_key",
             "secure_enclave_key_with_another_label",
+            "exportable_key",
             "key_not_in_the_secure_enclave",
             "not_a_security_key",
             "malformed_public_key",
@@ -368,8 +373,67 @@ class TestReusedKey:
                 setup.run()
 
         assert register.called == registered
+        if registered:
+            assert register.call_args == mock.call(f"sk-ecdsa-sha2-nistp256@openssh.com {KEYS[0]}")
         assert key_path.read_text() == "handle\n"
         assert (public_key_path.read_text() if public_key_path.exists() else None) == public_key
+
+    def test_github_gets_the_key_that_passed_the_check(
+        self, key_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        public_key_path = Path(f"{key_path}.pub")
+        public_key_path.write_text(f"sk-ecdsa-sha2-nistp256@openssh.com {KEYS[0]} ssh:\n")
+        identities = tmp_path / "identities"
+        identities.write_text(SC_AUTH_HEADER + f"{sc_auth_row(POINTS[0], 'git-signing')}\n")
+        monkeypatch.setenv("FAKE_SC_AUTH_IDENTITIES", str(identities))
+        setup = SecureEnclaveSigningSetup(use_global=True, repos=())
+        for step in (
+            "_check_platform",
+            "_confirm",
+            "_install_sign_program",
+            "_configure_git",
+            "_warn_about_overrides",
+            "_print_undo_steps",
+        ):
+            monkeypatch.setattr(setup, step, mock.Mock())
+        # Another process replaces the public key file after the check.
+        swap = mock.Mock(side_effect=lambda _: public_key_path.write_text(f"ssh-ed25519 {KEYS[1]} other\n"))
+        monkeypatch.setattr(setup, "_test_sign", swap)
+        update_allowed_signers = mock.Mock()
+        monkeypatch.setattr(setup, "_update_allowed_signers", update_allowed_signers)
+        monkeypatch.setattr("hogli_commands.git_signing.shutil.which", lambda _: "/usr/bin/gh")
+        uploaded: list[str] = []
+
+        def gh(*args: str) -> subprocess.CompletedProcess[str]:
+            if args[:2] == ("ssh-key", "add"):
+                uploaded.append(Path(args[2]).read_text())
+            stdout = "dev\n" if args[:2] == ("api", "user") else ""
+            return subprocess.CompletedProcess(args, 0, stdout=stdout)
+
+        monkeypatch.setattr(setup, "_gh", gh)
+
+        setup.run()
+
+        checked = f"sk-ecdsa-sha2-nistp256@openssh.com {KEYS[0]}"
+        assert uploaded == [f"{checked}\n"]
+        assert update_allowed_signers.call_args == mock.call(checked)
+
+    def test_never_overwrites_a_public_key_without_its_handle(
+        self, key_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        key_path.unlink()
+        public_key_path = Path(f"{key_path}.pub")
+        public_key_path.write_text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOTHER kept\n")
+        setup = SecureEnclaveSigningSetup(use_global=True, repos=())
+        monkeypatch.setattr(setup, "_check_platform", mock.Mock())
+        create = mock.Mock()
+        monkeypatch.setattr(setup, "_create_and_install_key", create)
+
+        with pytest.raises(click.ClickException, match="without its key handle"):
+            setup.run()
+
+        assert not create.called
+        assert public_key_path.read_text() == "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOTHER kept\n"
 
     @pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs OpenSSH ssh-keygen")
     @pytest.mark.parametrize("public_key_of, passes", [("signer", True), ("other", False)])
@@ -393,9 +457,10 @@ class TestReusedKey:
         monkeypatch.setattr("hogli_commands.git_signing.SSH_KEYGEN", Path(ssh_keygen))
         monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
         setup = SecureEnclaveSigningSetup(use_global=True, repos=())
+        public_key = public_key_identity((tmp_path / f"{public_key_of}.pub").read_text())
 
         if passes:
-            setup._test_sign()
+            setup._test_sign(public_key)
         else:
             with pytest.raises(click.ClickException, match="does not match the key that signed"):
-                setup._test_sign()
+                setup._test_sign(public_key)
