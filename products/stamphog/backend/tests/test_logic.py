@@ -49,7 +49,12 @@ from products.stamphog.backend.logic.decision_fingerprint import decision_finger
 from products.stamphog.backend.logic.digest import DigestPRSummary, DigestSummary, _build_selection_prompt
 from products.stamphog.backend.logic.digest_config import RepoDigestConfig, load_repo_digest_config
 from products.stamphog.backend.logic.engine_pregate import EnginePregateError, run_engine_attestation_proof
-from products.stamphog.backend.logic.familiarity_facts import FamiliarityStatus, ReviewHistory, fetch_review_history
+from products.stamphog.backend.logic.familiarity_facts import (
+    FamiliarityStatus,
+    ReviewHistory,
+    base_side_lines,
+    fetch_review_history,
+)
 from products.stamphog.backend.logic.follow_up import follow_up_after, person_decided, quiet_misses
 from products.stamphog.backend.logic.github_client import (
     MAX_CHECK_RUNS,
@@ -2382,3 +2387,9 @@ class EngineAttestationProofParsingTests(SimpleTestCase):
         with patch("products.stamphog.backend.logic.engine_pregate._run_engine_gates_only", return_value=stdout):
             with self.assertRaises(EnginePregateError):
                 run_engine_attestation_proof({}, {})
+
+
+def test_base_side_lines_ignores_unicode_separators_in_added_lines() -> None:
+    patch = "@@ -1,0 +1,1 @@\n+x = 1\u2028@@ -1,10 +1,1 @@\u2028-line 1\u2028-line 2\n"
+
+    assert base_side_lines(patch) == []

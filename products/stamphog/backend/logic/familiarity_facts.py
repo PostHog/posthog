@@ -105,7 +105,8 @@ def base_side_lines(patch: str) -> list[int]:
     lines: list[int] = []
     old_line = 0
     in_hunk = False
-    for line in patch.splitlines():
+    # Split on LF only, like the engine's _parse_diff: an added line can carry a Unicode separator.
+    for line in patch.split("\n"):
         hunk = _HUNK_RE.match(line)
         if hunk:
             in_hunk = True

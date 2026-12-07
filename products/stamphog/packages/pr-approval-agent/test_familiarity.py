@@ -202,6 +202,21 @@ def test_capped_flag_set_when_file_exceeds_line_bound(tmp_path: Path, monkeypatc
     assert fam.modified_lines_total == 0
 
 
+def test_unicode_separator_in_an_added_line_adds_no_modified_lines() -> None:
+    diff = (
+        "diff --git a/src/foo.py b/src/foo.py\n"
+        "--- a/src/foo.py\n"
+        "+++ b/src/foo.py\n"
+        "@@ -1,0 +1,1 @@\n"
+        "+x = 1\u2028@@ -1,10 +1,1 @@\u2028-line 1\u2028-line 2\n"
+    )
+
+    (parsed,) = familiarity._parse_diff(diff)
+
+    assert parsed.base_modified_lines == []
+    assert parsed.changed_lines == 1
+
+
 def test_lockfiles_are_left_out_of_blame_without_capping() -> None:
     lockfile = familiarity._FileDiff(
         old_path="frontend/pnpm-lock.yaml", new_path="frontend/pnpm-lock.yaml", changed_lines=5000

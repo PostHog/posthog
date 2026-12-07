@@ -172,7 +172,9 @@ def _parse_diff(diff_text: str) -> list[_FileDiff]:
     current: _FileDiff | None = None
     seen_hunk = False
     old_line = 0
-    for line in diff_text.splitlines():
+    # splitlines() also breaks on Unicode separators, which an added line can carry, and would
+    # turn the rest of that line into hunk headers or deletions. Git ends diff lines with LF only.
+    for line in diff_text.split("\n"):
         if line.startswith("diff --git"):
             if current is not None:
                 files.append(current)
