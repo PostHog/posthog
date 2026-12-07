@@ -1,4 +1,4 @@
-import type { LemonSelectOption } from '@posthog/lemon-ui'
+import type { LemonSelectOptionLeaf } from '@posthog/lemon-ui'
 
 import type { MessageCategory } from './optOutCategoriesLogic'
 
@@ -14,14 +14,16 @@ export function emailCategoryValue(
     return categoryId ?? (categoryType === 'transactional' ? TRANSACTIONAL_WITHOUT_CATEGORY : null)
 }
 
+export const DELETED_CATEGORY_REASON = 'This category was deleted. Choose another category.'
+
 /** The categories an email step can choose. Mirrors require_transactional_steps_allowed in
  * products/workflows/backend/services/transactional_steps.py: a client can keep a stored transactional
  * choice on a step, but can't choose one, so the stored one shows as a disabled option. */
 export function emailCategoryOptions(
     categories: MessageCategory[],
     selected: string | null | undefined
-): LemonSelectOption<string>[] {
-    const options: LemonSelectOption<string>[] = categories
+): LemonSelectOptionLeaf<string | null>[] {
+    const options: LemonSelectOptionLeaf<string | null>[] = categories
         .filter((category) => category.category_type === 'marketing' || category.id === selected)
         .map((category) => ({
             label: category.name,
@@ -34,6 +36,8 @@ export function emailCategoryOptions(
             value: TRANSACTIONAL_WITHOUT_CATEGORY,
             disabledReason: KEPT_TRANSACTIONAL_CATEGORY_REASON,
         })
+    } else if (selected && categories.length && !categories.some((category) => category.id === selected)) {
+        options.push({ label: 'Deleted category', value: selected, disabledReason: DELETED_CATEGORY_REASON })
     }
     return options
 }

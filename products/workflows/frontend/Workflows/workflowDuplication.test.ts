@@ -2,7 +2,7 @@ import type { HogFlow } from './hogflows/types'
 import { prepareWorkflowDuplicate } from './workflowDuplication'
 
 describe('prepareWorkflowDuplicate', () => {
-    it('removes server-owned identity, product ownership and transactional categories', () => {
+    it('removes server-owned identity, product ownership, transactional email and reserved step ids', () => {
         const workflow = {
             id: 'workflow-id',
             team_id: 1,
@@ -26,7 +26,13 @@ describe('prepareWorkflowDuplicate', () => {
                     type: 'function_email',
                     config: { message_category_id: 'c2', message_category_type: 'marketing' },
                 },
+                {
+                    id: 'transactional_push',
+                    type: 'function_push',
+                    config: { message_category_id: 'c3', message_category_type: 'transactional' },
+                },
             ],
+            edges: [{ from: 'receipt', to: 'transactional_push', type: 'continue' }],
         } as unknown as HogFlow
 
         expect(prepareWorkflowDuplicate(workflow)).toEqual({
@@ -39,7 +45,13 @@ describe('prepareWorkflowDuplicate', () => {
                     type: 'function_email',
                     config: { message_category_id: 'c2', message_category_type: 'marketing' },
                 },
+                {
+                    id: 'transactional_push_copy',
+                    type: 'function_push',
+                    config: { message_category_id: 'c3', message_category_type: 'transactional' },
+                },
             ],
+            edges: [{ from: 'receipt', to: 'transactional_push_copy', type: 'continue' }],
         })
     })
 })

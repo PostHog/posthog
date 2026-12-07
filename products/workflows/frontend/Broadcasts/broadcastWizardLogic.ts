@@ -2836,10 +2836,20 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             }
             try {
                 // A fresh broadcast with this one's audience and email, so sending again goes through
-                // the wizard's review and launch like any other send.
+                // the wizard's review and launch like any other send. Broadcast email is marketing, so a copy
+                // drops a transactional category and the wizard asks for a marketing one.
+                const emailSettings =
+                    values.channel === 'push' || values.emailSettings?.messageCategoryType !== 'transactional'
+                        ? values.emailSettings
+                        : { ...values.emailSettings, messageCategoryId: null, messageCategoryType: null }
                 const copy = await hogFlowsCreate(
                     String(values.currentProjectId),
-                    buildBroadcastPayload({ ...values, name: `${values.name} (copy)`, broadcast: null }) as any
+                    buildBroadcastPayload({
+                        ...values,
+                        emailSettings,
+                        name: `${values.name} (copy)`,
+                        broadcast: null,
+                    }) as any
                 )
                 actions.duplicateBroadcastFinished()
                 router.actions.push(urls.broadcast(copy.id))

@@ -107,7 +107,7 @@ class TestTransactionalStepRules(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("claimed_without_a_category", {"message_category_id": None}, 400, None),
+            ("support_reply_without_a_category", {"message_category_id": None}, 201, "transactional"),
             (
                 "claimed_in_a_marketing_category",
                 {"category_type": "marketing", "message_category_type": "transactional"},
@@ -154,6 +154,7 @@ class TestTransactionalStepRules(APIBaseTest):
     @parameterized.expand(
         [
             ("event_workflow", ON_PAGEVIEW, {}, 200),
+            ("support_workflow", SUPPORT_REPLY, {}, 200),
             ("broadcast", BATCH, {"origin_product": "broadcasts"}, 400),
             ("batch_workflow", BATCH, {}, 400),
         ]
@@ -181,6 +182,16 @@ class TestTransactionalStepRules(APIBaseTest):
         assert name_only.status_code == 200, name_only.json()
         assert activation.status_code == 400, activation.json()
 
+    def test_activation_refuses_a_stored_step_that_its_category_makes_transactional(self) -> None:
+        flow = self._stored(ON_PAGEVIEW, self._email(message_category_type=None))
+
+        response = self.client.patch(self._url(flow), {"status": "active"}, format="json")
+
+        assert response.status_code == 400, response.json()
+        assert "marketing email" in response.json()["detail"], response.json()
+        flow.refresh_from_db()
+        assert flow.status == "draft"
+
     def test_a_staged_draft_cannot_add_a_transactional_step(self) -> None:
         flow = self._stored(ON_PAGEVIEW, self._email("email_1", "marketing"), status="active")
 
@@ -204,9 +215,19 @@ class TestTransactionalStepRules(APIBaseTest):
 
         assert response.status_code == 400, response.json()
 
-    def test_publish_refuses_a_draft_that_moves_a_transactional_step_to_a_batch_trigger(self) -> None:
+    @parameterized.expand(
+        [
+            ("moves_a_stored_step_to_a_batch_trigger", "transactional", [BATCH, "transactional"]),
+            ("gets_its_type_from_the_category", "marketing", [ON_PAGEVIEW, None]),
+        ]
+    )
+    def test_publish_refuses_a_new_transactional_step(self, _name: str, live_type: str, draft: list) -> None:
+        email = {"transactional": self._email(), None: self._email(message_category_type=None)}
         flow = self._stored(
-            ON_PAGEVIEW, self._email(), status="active", draft={"actions": [BATCH, self._email()], "edges": []}
+            ON_PAGEVIEW,
+            self._email(category_type=live_type),
+            status="active",
+            draft={"actions": [draft[0], email[draft[1]]], "edges": []},
         )
         with patch("products.workflows.backend.presentation.views.hog_flow.get_hog_flow_in_flight_count") as count:
             count.return_value = MagicMock(status_code=200, json=lambda: {"count": 0})

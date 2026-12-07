@@ -8,6 +8,7 @@ from products.workflows.backend.services.transactional_steps import (
     TRANSACTIONAL_ORIGINS,
     grandfathered_step_ids,
     is_email_step,
+    may_claim_transactional,
     require_transactional_steps_allowed,
 )
 from products.workflows.backend.services.wait_clock_conditions import find_clock_function, find_group_field
@@ -65,6 +66,7 @@ __all__ = [
     "is_duration",
     "is_email_step",
     "is_signed_duration",
+    "may_claim_transactional",
     "realtime_audience_cohort",
     "realtime_cohort_cant_finish_error",
     "require_transactional_steps_allowed",

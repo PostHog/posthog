@@ -382,6 +382,7 @@ from products.workflows.backend.facade.validation import (
     is_duration,
     is_email_step,
     is_signed_duration,
+    may_claim_transactional,
     realtime_audience_cohort,
     realtime_cohort_cant_finish_error,
     require_transactional_steps_allowed,
@@ -1147,6 +1148,16 @@ def _authors_steps(context: dict) -> bool:
     return (
         getattr(context.get("view"), "action", None) in STEP_AUTHORING_ACTIONS or context.get("authors_steps") is True
     )
+
+
+def _stored_step_lists(context: dict, flow: HogFlow | WorkflowEditState | None) -> list[Any]:
+    """The live and draft steps the workflow had before this write. Step validation sets message_category_type on
+    these same dicts when a save re-checks stored steps, so the transactional rules read the copy taken first."""
+    if flow is None:
+        return []
+    if "_stored_step_lists" not in context:
+        context["_stored_step_lists"] = deepcopy([flow.actions, (flow.draft or {}).get("actions")])
+    return context["_stored_step_lists"]
 
 
 def _with_default_senders_on_new_email_steps(data: Any, instance: Any, context: dict) -> Any:
@@ -2533,7 +2544,7 @@ class HogFlowActionSerializer(serializers.Serializer):
             )
         return self.context["_sandbox_adoption_enabled"]
 
-    def _match_message_category_type(self, step_id: object, config: dict[str, Any]) -> None:
+    def _match_message_category_type(self, step: dict[str, Any], config: dict[str, Any]) -> None:
         """Send-time exemptions read message_category_type, so it must follow the team's category and not the client.
         A step with no category, or with a deleted one, is marketing. Node reads a missing type as marketing too."""
         get_team = self.context.get("get_team")
@@ -2541,11 +2552,7 @@ class HogFlowActionSerializer(serializers.Serializer):
         if get_team is None or getattr(flow, "origin_product", None) in TRANSACTIONAL_ORIGINS:
             # The send APIs set the type on the workflows they own, with or without a category.
             return
-        if config.get("message_category_type") == "transactional" and step_id in self._grandfathered_ids(flow):
-            # Older workflows set the type without a category. The workflow-level rule still refuses the step once
-            # the workflow becomes a broadcast or moves to a batch or schedule trigger.
-            return
-        category_type = "marketing"
+        stored_type: str | None = None
         category_id = config.get("message_category_id")
         if category_id:
             known = self.context.setdefault("_message_category_types", {})
@@ -2553,9 +2560,14 @@ class HogFlowActionSerializer(serializers.Serializer):
                 try:
                     known[str(category_id)] = get_category(get_team().id, category_id).category_type
                 except MessageCategoryMissing:
-                    known[str(category_id)] = "marketing"
-            category_type = known[str(category_id)]
+                    known[str(category_id)] = None
+            stored_type = known[str(category_id)]
         claimed = config.get("message_category_type")
+        if claimed == "transactional" and stored_type != "marketing" and self._may_claim_transactional(flow, step):
+            # Support replies and older workflows set the type with or without a category. The workflow-level rule
+            # refuses an older step once the workflow becomes a broadcast or gets a batch or schedule trigger.
+            return
+        category_type = stored_type or "marketing"
         if claimed in (None, category_type):
             if category_type == "transactional":
                 config["message_category_type"] = category_type
@@ -2571,19 +2583,28 @@ class HogFlowActionSerializer(serializers.Serializer):
             error = "Must be 'marketing' or 'transactional'."
         raise serializers.ValidationError({"config": {"message_category_type": error}})
 
-    def _grandfathered_ids(self, flow: HogFlow | None) -> set[str]:
+    def _may_claim_transactional(self, flow: HogFlow | None, step: dict[str, Any]) -> bool:
+        submitted = getattr(self.root, "initial_data", None)
+        actions = submitted.get("actions") if isinstance(submitted, dict) else submitted
+        if flow is not None:
+            origin_product = flow.origin_product
+        else:
+            origin_product = submitted.get("origin_product") if isinstance(submitted, dict) else None
         if "_grandfathered_step_ids" not in self.context:
-            self.context["_grandfathered_step_ids"] = (
-                grandfathered_step_ids(flow.origin_product, [flow.actions, (flow.draft or {}).get("actions")])
-                if flow is not None
-                else set()
+            self.context["_grandfathered_step_ids"] = grandfathered_step_ids(
+                origin_product, _stored_step_lists(self.context, flow)
             )
-        return self.context["_grandfathered_step_ids"]
+        return may_claim_transactional(
+            origin_product=origin_product,
+            actions=actions if isinstance(actions, list) else [],
+            step=step,
+            grandfathered=self.context["_grandfathered_step_ids"],
+        )
 
     def validate(self, data: dict[str, Any]) -> dict[str, Any]:
         is_draft = self.context.get("is_draft")
         if is_email_step(data) and isinstance(data.get("config"), dict) and _authors_steps(self.context):
-            self._match_message_category_type(data.get("id"), data["config"])
+            self._match_message_category_type(data, data["config"])
         # Drafts from the web builder stay lenient (incomplete graphs save fine); programmatic callers
         # (MCP/API) get full validation even on drafts so a broken or unsupported config fails at create
         # time rather than being silently stored and surfacing only at enable.
@@ -4421,6 +4442,8 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
         # When used as a nested field (the `configuration` override on test invocations) DRF never
         # binds `self.instance`, so fall back to the flow passed in via context so recovery still works.
         instance = cast(Optional[WorkflowEditState], self.instance) or self.context.get("instance")
+        # Before step validation can change the stored step dicts.
+        _stored_step_lists(self.context, instance)
 
         # Who a "Create AI task" step runs as: the existing creator for an update, or the
         # requesting user for a brand-new flow (matches the `created_by` a create() actually
@@ -4744,7 +4767,7 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
         stored = instance or self.context.get("instance")
         actions = data.get("actions", instance.actions if instance else [])
         origin_product = stored.origin_product if stored else data.get("origin_product")
-        stored_step_lists: list[Any] = [stored.actions, (stored.draft or {}).get("actions")] if stored else []
+        stored_step_lists = _stored_step_lists(self.context, stored)
         if origin_product and any(
             isinstance(action, dict) and action.get("type") == SANDBOX_EMAIL_ACTION_TYPE
             for action in data.get("actions", stored.actions if stored else None) or []
@@ -5374,6 +5397,10 @@ class HogFlowTestConfigurationSerializer(HogFlowSerializer):
             for name in HogFlowSerializer.Meta.fields
             if name not in ("warnings", "entry_attempt_id", "kind", "channels")
         ]
+
+    def validate_origin_product(self, value: str | None) -> str | None:
+        # A test override of a saved transactional workflow echoes its origin. The override is never saved.
+        return value
 
 
 class HogFlowInvocationSerializer(serializers.Serializer):

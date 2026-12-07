@@ -10,6 +10,7 @@ from products.workflows.backend.services.transactional_steps import (
     email_send_class,
     require_transactional_steps_allowed,
 )
+from products.workflows.backend.templates import load_global_templates
 
 
 def _trigger(trigger_type: str, *event_ids: str) -> dict[str, Any]:
@@ -36,6 +37,13 @@ class TestEmailSendClass(SimpleTestCase):
             ("api_send", "transactional_emails", _trigger("api"), _email("transactional_email"), EmailSendClass.API),
             ("code_send", "transactional_email_keys", _trigger("api"), _email("transactional_email"), "api"),
             ("another_step_of_an_api_send", "transactional_emails", _trigger("api"), _email("receipt_2"), "api"),
+            (
+                "reserved_step_sent_as_marketing",
+                "transactional_emails",
+                _trigger("api"),
+                _email("transactional_email", "marketing"),
+                "marketing",
+            ),
             ("reserved_id_without_origin", None, _trigger("api"), _email("transactional_email"), "legacy"),
             (
                 "reserved_id_off_the_api_trigger",
@@ -65,6 +73,7 @@ class TestEmailSendClass(SimpleTestCase):
             ("batch_workflow", None, _trigger("batch"), _email(), "marketing"),
             ("schedule_workflow", None, _trigger("schedule"), _email(), "marketing"),
             ("broadcast", "broadcasts", ON_EVENT, _email(), "marketing"),
+            ("broadcast_on_a_support_trigger", "broadcasts", SUPPORT, _email(), "marketing"),
             ("generic_email_step", None, ON_EVENT, {**_email(), "type": "function"}, "legacy"),
             ("sandbox_email_step", None, ON_EVENT, {**_email(), "type": "email_sandbox"}, "legacy"),
             (
@@ -114,3 +123,13 @@ class TestRequireTransactionalStepsAllowed(SimpleTestCase):
             assert not allowed
         else:
             assert allowed
+
+    def test_every_global_template_saves(self) -> None:
+        refused = []
+        for template in load_global_templates():
+            try:
+                require_transactional_steps_allowed(origin_product=None, actions=template["actions"], stored=[])
+            except ValidationError:
+                refused.append(template["id"])
+
+        assert refused == []

@@ -411,7 +411,6 @@
             "filters": null,
             "config": {
                 "template_id": "template-email",
-                "message_category_type": "transactional",
                 "inputs": {
                     "email": {
                         "templating": "liquid",

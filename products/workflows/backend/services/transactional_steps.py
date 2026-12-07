@@ -30,7 +30,8 @@ _RESERVED_STEPS: Final[dict[str, tuple[str, frozenset[str]]]] = {
     TRANSACTIONAL_PUSH_ACTION_ID: ("function_push", frozenset({HogFlowOriginProduct.TRANSACTIONAL_PUSH})),
 }
 # Anyone with the project token can capture an analytics event under a support event name, so only the internal
-# events stream, which only the server writes, can start a support workflow.
+# events stream, which only the server writes, can start a support workflow. The support events are listed in
+# products/conversations/backend/events.py.
 _SUPPORT_EVENT_PREFIX: Final = "$conversation_"
 
 TRANSACTIONAL_STEP_REFUSED: Final = (
@@ -57,17 +58,16 @@ def is_email_step(step: dict[str, Any]) -> bool:
 def email_send_class(*, origin_product: str | None, actions: object, step: dict[str, Any]) -> EmailSendClass:
     """The class of one email step in a workflow with these steps. A legacy step keeps its exemptions only because
     the write rule stops new ones; see `require_transactional_steps_allowed`."""
-    trigger = _trigger_config(_dicts(actions))
-    if _is_reserved_step_of(origin_product, trigger, step):
-        return EmailSendClass.API
+    # The worker sends a step without the transactional type as marketing, whatever its id or workflow.
     if not _claims_transactional(step):
         return EmailSendClass.MARKETING
-    if _is_api_send_workflow(origin_product, trigger):
+    trigger = _trigger_config(_dicts(actions))
+    if _is_reserved_step_of(origin_product, trigger, step) or _is_api_send_workflow(origin_product, trigger):
         return EmailSendClass.API
-    if _is_support_trigger(trigger):
-        return EmailSendClass.SUPPORT
     if origin_product == HogFlowOriginProduct.BROADCASTS or trigger.get("type") in SCHEDULED_TRIGGER_TYPES:
         return EmailSendClass.MARKETING
+    if _is_support_trigger(trigger):
+        return EmailSendClass.SUPPORT
     return EmailSendClass.LEGACY
 
 
@@ -98,15 +98,25 @@ def require_transactional_steps_allowed(
     for step in steps:
         if not _claims_transactional(step):
             continue
-        send_class = email_send_class(origin_product=origin_product, actions=steps, step=step)
-        if send_class in (EmailSendClass.API, EmailSendClass.SUPPORT):
-            continue
-        if send_class is EmailSendClass.LEGACY:
-            if legacy_ids is None:
-                legacy_ids = grandfathered_step_ids(origin_product, stored)
-            if _step_id(step) in legacy_ids:
-                continue
-        raise ValidationError({"actions": TRANSACTIONAL_STEP_REFUSED.format(step=step.get("name") or _step_id(step))})
+        if legacy_ids is None:
+            legacy_ids = grandfathered_step_ids(origin_product, stored)
+        if not may_claim_transactional(
+            origin_product=origin_product, actions=steps, step=step, grandfathered=legacy_ids
+        ):
+            raise ValidationError(
+                {"actions": TRANSACTIONAL_STEP_REFUSED.format(step=step.get("name") or _step_id(step))}
+            )
+
+
+def may_claim_transactional(
+    *, origin_product: str | None, actions: list[dict[str, Any]], step: dict[str, Any], grandfathered: set[str]
+) -> bool:
+    """Whether this email step, which claims the transactional type, may keep it in a workflow with these steps.
+    `grandfathered` holds the ids from `grandfathered_step_ids` of the workflow's stored steps."""
+    send_class = email_send_class(origin_product=origin_product, actions=actions, step=step)
+    return send_class in (EmailSendClass.API, EmailSendClass.SUPPORT) or (
+        send_class is EmailSendClass.LEGACY and _step_id(step) in grandfathered
+    )
 
 
 def grandfathered_step_ids(origin_product: str | None, stored: Iterable[list[dict[str, Any]] | None]) -> set[str]:
