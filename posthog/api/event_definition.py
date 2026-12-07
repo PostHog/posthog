@@ -522,6 +522,8 @@ class GeneratedGolangDefinitionsSerializer(GeneratedDefinitionsSerializer):
 
 
 BULK_HIDE_FLAG = "event-definitions-bulk-hide"
+# The event page lists references only behind this flag, so the endpoint answers only behind it too.
+REFERENCES_FLAG = "definition-usage-section"
 
 
 class BulkHideBurstRateThrottle(PersonalApiKeyOrUserRateThrottle):
@@ -975,12 +977,12 @@ class EventDefinitionViewSet(
         metadata = get_definition_metadata("event", [definition.id]).get(str(definition.id))
         return EnterpriseEventDefinition.from_metadata(definition, metadata)
 
-    def _bulk_hide_enabled(self, user: User) -> bool:
+    def _flag_enabled(self, flag_key: str, user: User) -> bool:
         team = self.team
         organization_id = str(team.organization_id)
         return bool(
             posthoganalytics.feature_enabled(
-                BULK_HIDE_FLAG,
+                flag_key,
                 str(user.distinct_id),
                 groups={"organization": organization_id, "project": str(team.id)},
                 group_properties={"organization": {"id": organization_id}, "project": {"id": str(team.id)}},
@@ -1189,7 +1191,7 @@ class EventDefinitionViewSet(
         """
         if not EE_AVAILABLE:
             raise serializers.ValidationError("Hiding event definitions requires an enterprise license.")
-        if not self._bulk_hide_enabled(cast(User, request.user)):
+        if not self._flag_enabled(BULK_HIDE_FLAG, cast(User, request.user)):
             raise exceptions.PermissionDenied(
                 "Bulk hide isn't turned on for this project yet. Hide events one at a time from each event's page."
             )
@@ -1542,6 +1544,8 @@ class EventDefinitionViewSet(
         pagination_class=None,
     )
     def references(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
+        if not self._flag_enabled(REFERENCES_FLAG, cast(User, request.user)):
+            raise exceptions.NotFound()
         instance: EventDefinition = self.get_object()
         # `event_definition:read` alone must not reveal the names and creators of insights, cohorts and the rest.
         readable = [

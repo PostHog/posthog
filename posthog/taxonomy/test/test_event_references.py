@@ -2,6 +2,7 @@ from collections.abc import Callable
 from typing import Any
 
 from posthog.test.base import APIBaseTest
+from unittest.mock import patch
 
 from django.db import connection
 from django.test import SimpleTestCase
@@ -10,6 +11,7 @@ from django.test.utils import CaptureQueriesContext
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.api.event_definition import REFERENCES_FLAG
 from posthog.constants import AvailableFeature
 from posthog.models import Team
 from posthog.models.organization import OrganizationMembership
@@ -213,6 +215,12 @@ def _builders(fixtures: _Fixtures) -> dict[ResourceReferenceType, Builder]:
 class TestEventReferences(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
+        flag = patch(
+            "posthog.api.event_definition.posthoganalytics.feature_enabled",
+            side_effect=lambda key, *args, **kwargs: key == REFERENCES_FLAG,
+        )
+        self.feature_enabled = flag.start()
+        self.addCleanup(flag.stop)
         self.fixtures = _Fixtures()
         self.definition = EventDefinition.objects.create(team=self.team, project=self.team.project, name=EVENT)
         self.other_team = Team.objects.create(organization=self.organization, name="Other project")
@@ -226,6 +234,14 @@ class TestEventReferences(APIBaseTest):
 
     def _ids_of(self, reference_type: ResourceReferenceType) -> set[str]:
         return {ref["id"] for ref in self._references() if ref["type"] == reference_type.value}
+
+    def test_is_not_found_while_the_flag_is_off(self) -> None:
+        self.fixtures.insight(self.team, node=_events_node(EVENT))
+        self.feature_enabled.side_effect = lambda key, *args, **kwargs: False
+
+        response = self.client.get(f"/api/projects/{self.team.id}/event_definitions/{self.definition.id}/references/")
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
     @parameterized.expand(
         [
