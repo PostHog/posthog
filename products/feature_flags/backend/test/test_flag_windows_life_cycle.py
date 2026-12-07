@@ -146,10 +146,10 @@ class TestPlanTick(SimpleTestCase):
                 closed=[("a", CloseReason.EXPIRED, MAX_DURATION)],
             ),
             param(
-                "a_window_expires_at_the_tick",
+                "a_window_that_expired_before_the_tick_closes_at_its_end_even_when_the_flag_changed",
                 windows=[_window("a", 10, 25)],
-                current=_flag(25),
-                now=EDITED_AT + MAX_DURATION,
+                current=_flag(50),
+                now=EDITED_AT + MAX_DURATION + HOUR,
                 closed=[("a", CloseReason.EXPIRED, MAX_DURATION)],
             ),
             param(

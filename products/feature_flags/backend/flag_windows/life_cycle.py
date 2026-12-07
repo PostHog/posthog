@@ -103,6 +103,8 @@ def plan_tick(
         if history.flag_id not in excluded_flag_ids:
             tick.read(history, known_edits)
     for window in tick.still_open():
+        if tick.expire(window, now):
+            continue
         if window.flag_id in excluded_flag_ids:
             tick.close(window, CloseReason.EXCLUDED, now)
         elif window.window.edit.edited_at > now:
@@ -138,6 +140,14 @@ class _Tick:
     def close(self, window: TrackedWindow, reason: CloseReason, at: datetime) -> None:
         del self.open[window.activity_log_id]
         self.closed.append(ClosedWindow(activity_log_id=window.activity_log_id, reason=reason, closed_at=at))
+
+    def expire(self, window: TrackedWindow, at: datetime) -> bool:
+        """Closes the window as expired at its end when `at` is at or past that end, and returns whether it closed."""
+        expires_at = window.window.edit.edited_at + self.max_duration
+        if at < expires_at:
+            return False
+        self.close(window, CloseReason.EXPIRED, expires_at)
+        return True
 
     def check(self, window: TrackedWindow, flag: FlagExposureConfig, at: datetime) -> TickOutcome | None:
         try:
@@ -177,9 +187,7 @@ class _Tick:
             # one, because that version or a later one opened the window.
             if window.window.edit.edited_at >= at:
                 continue
-            expires_at = window.window.edit.edited_at + self.max_duration
-            if at >= expires_at:
-                self.close(window, CloseReason.EXPIRED, expires_at)
+            if self.expire(window, at):
                 continue
             outcome = self.check(window, flag, at)
             if outcome is None or outcome.close_reason is None:
