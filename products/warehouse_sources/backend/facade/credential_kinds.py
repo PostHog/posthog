@@ -787,6 +787,7 @@ CREDENTIAL_KINDS: Mapping[str, str] = {
     "Mailosaur": "mailosaur",
     "Mailtrap": "mailtrap",
     "Mantle": "mantle",
+    "Manus": "manus",
     "Manychat": "manychat",
     "Marketo": "marketo",
     "Marketstack": "marketstack",
