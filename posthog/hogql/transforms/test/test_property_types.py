@@ -669,6 +669,7 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
             ("aggregated_document_in_tuple", "SELECT groupArray((uuid, properties)) FROM events"),
             ("document_keys", "SELECT count() FROM events WHERE has(JSONExtractKeys(properties), 'plan')"),
             ("keys_and_values", "SELECT JSONExtractKeysAndValues(properties, 'String') FROM events"),
+            ("array_join_of_document_keys", "SELECT key FROM events ARRAY JOIN JSONExtractKeys(properties) AS key"),
             ("computed_key", "SELECT JSONExtractString(properties, event) FROM events"),
             ("json_path_function", "SELECT JSON_VALUE(properties, '$.plan') FROM events"),
             ("alias_reference", "SELECT properties AS p FROM events WHERE p ILIKE '%pricing%'"),
@@ -781,8 +782,19 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
                 "computed_key_below_a_named_key",
                 "SELECT JSONExtractString(properties, 'address', concat('ci', 'ty')) FROM events",
             ),
+            (
+                "key_read_in_a_filter_subquery",
+                "SELECT count() FROM events WHERE uuid IN (SELECT uuid FROM events WHERE properties.plan = 'free')",
+            ),
+            ("document_limited_by_another_column", "SELECT event, properties FROM events LIMIT 1 BY event"),
+            (
+                "document_beside_a_named_window",
+                "SELECT properties, row_number() OVER w AS n FROM events "
+                "WINDOW w AS (PARTITION BY distinct_id ORDER BY timestamp)",
+            ),
         ]
     )
+    @tags_context(access_method=AccessMethod.PERSONAL_API_KEY)
     def test_native_events_table_keeps_key_reads_and_selected_documents(self, _name: str, select: str) -> None:
         printed = self._print_select(select, use_new_events_schema=True)
 
