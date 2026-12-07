@@ -1,7 +1,7 @@
 import dataclasses
 from datetime import datetime, timedelta
 
-from django.db import transaction
+from django.db import connection, transaction
 
 from structlog import get_logger
 from structlog.contextvars import bind_contextvars
@@ -29,6 +29,8 @@ from .utils import strip_hostname_from_error
 
 LOGGER = get_logger(__name__)
 
+NODE_LOCK_TIMEOUT = "5s"
+
 SKIPPED_REFRESH_EXPLANATION = "A run that takes longer than its schedule can skip the next refresh, so these models may update less often than set."
 
 
@@ -50,6 +52,8 @@ def _still_on_the_schedule(cadence: timedelta | None, interval: timedelta) -> bo
 
 def _record_on_nodes(inputs: RecordScheduleOverrunInputs, overrun: ScheduleOverrun) -> set[str]:
     with transaction.atomic():
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT set_config('lock_timeout', %s, true)", [NODE_LOCK_TIMEOUT])
         nodes = list(
             Node.objects.select_for_update()
             .only("id", "properties")
@@ -64,13 +68,11 @@ def _record_on_nodes(inputs: RecordScheduleOverrunInputs, overrun: ScheduleOverr
     return {str(node.id) for node in marked}
 
 
-def _slowest_view(inputs: RecordScheduleOverrunInputs, marked_node_ids: set[str]) -> Node | None:
-    if inputs.slowest_node_id not in marked_node_ids:
-        return None
-    return (
-        Node.objects.select_related("saved_query")
-        .filter(team_id=inputs.team_id, id=inputs.slowest_node_id, saved_query__isnull=False)
-        .first()
+def _marked_views(inputs: RecordScheduleOverrunInputs, marked_node_ids: set[str]) -> list[Node]:
+    return list(
+        Node.objects.select_related("saved_query").filter(
+            team_id=inputs.team_id, id__in=marked_node_ids, saved_query__isnull=False
+        )
     )
 
 
@@ -80,7 +82,7 @@ def _overrun_title(overrun: ScheduleOverrun) -> str:
 
 
 def _overrun_notification(
-    inputs: RecordScheduleOverrunInputs, overrun: ScheduleOverrun, slowest: Node | None
+    inputs: RecordScheduleOverrunInputs, overrun: ScheduleOverrun, marked_views: list[Node]
 ) -> NotificationData:
     unnamed = NotificationData(
         team_id=inputs.team_id,
@@ -94,7 +96,9 @@ def _overrun_notification(
         source_id=inputs.dag_id,
         resource_type="warehouse_objects",
         idempotency_key=f"schedule-overrun-{inputs.dag_id}-{inputs.tier_schedule}-{inputs.run_started_at[:10]}",
+        resolver=SavedQueryViewers(*(view.saved_query for view in marked_views if view.saved_query is not None)),
     )
+    slowest = next((view for view in marked_views if str(view.id) == inputs.slowest_node_id), None)
     if slowest is None or slowest.saved_query is None:
         return unnamed
     saved_query = slowest.saved_query
@@ -120,7 +124,7 @@ def _record_schedule_overrun(inputs: RecordScheduleOverrunInputs) -> None:
     marked_node_ids = _record_on_nodes(inputs, overrun)
     if not marked_node_ids:
         return
-    create_notification(_overrun_notification(inputs, overrun, _slowest_view(inputs, marked_node_ids)))
+    create_notification(_overrun_notification(inputs, overrun, _marked_views(inputs, marked_node_ids)))
 
 
 @activity.defn

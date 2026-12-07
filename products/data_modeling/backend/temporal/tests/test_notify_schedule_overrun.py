@@ -55,15 +55,15 @@ def _inputs(
     )
 
 
-def _access_allowing(allowed: set[int]) -> type:
+def _access_allowing(views_by_user: dict[int, set[str]]) -> type:
     class FakeAccess:
         def __init__(self, user: User, team: Team) -> None:
-            self._user_id = user.id
+            self._views = views_by_user.get(user.id, set())
 
         is_organization_admin = False
 
-        def check_access_level_for_object(self, obj: object, required_level: str) -> bool:
-            return self._user_id in allowed
+        def check_access_level_for_object(self, obj: DataWarehouseSavedQuery, required_level: str) -> bool:
+            return obj.name in self._views
 
     return FakeAccess
 
@@ -137,7 +137,7 @@ class TestRecordScheduleOverrun:
         node = await _view_node(ateam, adag, auser, "salaries")
 
         with (
-            unittest.mock.patch(f"{ACCESS_MODULE}.UserAccessControl", _access_allowing({allowed.id})),
+            unittest.mock.patch(f"{ACCESS_MODULE}.UserAccessControl", _access_allowing({allowed.id: {"salaries"}})),
             unittest.mock.patch(f"{ACTIVITY_MODULE}.create_notification") as mock_create,
         ):
             await activity_environment.run(
@@ -149,6 +149,40 @@ class TestRecordScheduleOverrun:
 
         assert allowed.id in recipients
         assert denied.id not in recipients
+
+    async def test_an_unnamed_notice_only_reaches_members_who_can_open_a_marked_view(
+        self,
+        activity_environment: ActivityEnvironment,
+        ateam: Team,
+        adag: DAG,
+        auser: User,
+        aorganization: Organization,
+    ) -> None:
+        stayed_reader = await database_sync_to_async(User.objects.create_and_join)(
+            aorganization, f"stayed-{uuid4()}@posthog.com", None
+        )
+        moved_reader = await database_sync_to_async(User.objects.create_and_join)(
+            aorganization, f"moved-{uuid4()}@posthog.com", None
+        )
+        moved = await _view_node(ateam, adag, auser, "moved_orders", target=timedelta(hours=1))
+        stayed = await _view_node(ateam, adag, auser, "stayed_orders")
+
+        with (
+            unittest.mock.patch(
+                f"{ACCESS_MODULE}.UserAccessControl",
+                _access_allowing({stayed_reader.id: {"stayed_orders"}, moved_reader.id: {"moved_orders"}}),
+            ),
+            unittest.mock.patch(f"{ACTIVITY_MODULE}.create_notification") as mock_create,
+        ):
+            await activity_environment.run(
+                record_schedule_overrun_activity,
+                _inputs(ateam, adag, [moved, stayed], moved, run_started_at=datetime.now(UTC).isoformat()),
+            )
+            data = mock_create.call_args.args[0]
+            recipients = await database_sync_to_async(data.resolver.resolve)(TargetType.TEAM, str(ateam.pk), ateam.pk)
+
+        assert stayed_reader.id in recipients
+        assert moved_reader.id not in recipients
 
     async def test_an_overrun_without_a_named_model_still_checks_warehouse_access(
         self, activity_environment: ActivityEnvironment, ateam: Team, adag: DAG, auser: User

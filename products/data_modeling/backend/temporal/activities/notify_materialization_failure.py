@@ -98,13 +98,13 @@ def _viewers_of(accesses: list[tuple[int, UserAccessControl]], saved_query: Data
 
 
 class SavedQueryViewers(RecipientsResolver):
-    """Narrow team recipients to the members allowed to open one specific view.
+    """Narrow team recipients to the members allowed to open at least one of the given views.
 
     Both gates run: this one narrows, the shared one in `create_notification` narrows again.
     """
 
-    def __init__(self, saved_query: DataWarehouseSavedQuery) -> None:
-        self._saved_query = saved_query
+    def __init__(self, *saved_queries: DataWarehouseSavedQuery) -> None:
+        self._saved_queries = saved_queries
 
     def resolve(self, target_type: TargetType, target_id: str, team_id: int | None) -> list[int]:
         user_ids = super().resolve(target_type, target_id, team_id)
@@ -121,7 +121,15 @@ class SavedQueryViewers(RecipientsResolver):
         user_ids = [user_id for user_id in user_ids if user_id in with_project_access]
         if not user_ids:
             return []
-        return _viewers_of(_access_of(team, user_ids), self._saved_query)
+        unchecked = _access_of(team, user_ids)
+        viewers: list[int] = []
+        for saved_query in self._saved_queries:
+            allowed = set(_viewers_of(unchecked, saved_query))
+            viewers.extend(allowed)
+            unchecked = [(user_id, access) for user_id, access in unchecked if user_id not in allowed]
+            if not unchecked:
+                break
+        return viewers
 
 
 class _PrecomputedViewers(RecipientsResolver):
