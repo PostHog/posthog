@@ -152,23 +152,25 @@ async function writeRolloutWithoutReasoning(
   sourceThreadId: string,
   threadId: string,
 ): Promise<void> {
-  await pipeline(
-    createInterface({
-      input: createReadStream(source),
-      crlfDelay: Number.POSITIVE_INFINITY,
-    }),
-    async function* (lines: AsyncIterable<string>) {
-      for await (const line of lines) {
-        const kept = rolloutLineWithoutReasoning(
-          line,
-          sourceThreadId,
-          threadId,
-        );
-        if (kept !== null) yield `${kept}\n`;
-      }
-    },
-    createWriteStream(target, { mode: 0o600 }),
-  );
+  const input = createReadStream(source);
+  try {
+    await pipeline(
+      createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY }),
+      async function* (lines: AsyncIterable<string>) {
+        for await (const line of lines) {
+          const kept = rolloutLineWithoutReasoning(
+            line,
+            sourceThreadId,
+            threadId,
+          );
+          if (kept !== null) yield `${kept}\n`;
+        }
+      },
+      createWriteStream(target, { mode: 0o600 }),
+    );
+  } finally {
+    input.destroy();
+  }
 }
 
 function rolloutLineWithoutReasoning(
@@ -1253,6 +1255,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       dirname(parentPath),
       parentFile.replace(parentId, copyId),
     );
+    let forked = false;
     try {
       await writeRolloutWithoutReasoning(
         parentPath,
@@ -1260,6 +1263,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
         parentId,
         copyId,
       );
+      if (this.reasoningFork !== attempt) return false;
       const developerInstructions = this.threadSetup?.developerInstructions;
       const result = await this.rpc.request<{ thread?: AppServerThread }>(
         APP_SERVER_METHODS.THREAD_FORK,
@@ -1277,6 +1281,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       if (!forkId || this.reasoningFork !== attempt) return false;
       this.threadId = forkId;
       this.threadPath = result.thread?.path ?? undefined;
+      forked = true;
       return true;
     } catch (error) {
       this.logger.warn("Forking the thread without reasoning items failed", {
@@ -1284,7 +1289,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       });
       return false;
     } finally {
-      await rm(copyPath, { force: true }).catch(() => undefined);
+      if (!forked) await rm(copyPath, { force: true }).catch(() => undefined);
     }
   }
 

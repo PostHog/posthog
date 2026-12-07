@@ -2870,12 +2870,14 @@ describe("CodexAppServerAgent", () => {
       let forkedRollout = "";
       let turns = 0;
       let forkRequests = 0;
+      let forkPath = "";
       let agent: CodexAppServerAgent | undefined;
       const stub = makeStubRpc({
         "thread/start": { thread: { id: threadId, path: rolloutPath } },
         "turn/start": () => ({ turn: { id: `turn_${++turns}` } }),
         "thread/fork": async (params: { path: string }) => {
           forkRequests++;
+          forkPath = params.path;
           if (fork === "fails") throw new Error("fork failed");
           forkedRollout = fs.readFileSync(params.path, "utf8");
           if (fork === "cancelled" || fork === "stalls") {
@@ -2927,6 +2929,9 @@ describe("CodexAppServerAgent", () => {
       }
       expect(turns).toBe(turnStarts);
       expect(forkRequests).toBe(fork === "foreign" ? 0 : 1);
+      if (fork === "succeeds" || fork === "fails") {
+        expect(fs.existsSync(forkPath)).toBe(fork === "succeeds");
+      }
       expect(
         extNotifications
           .filter((n) => n.method === "_posthog/turn_complete")
