@@ -52,7 +52,7 @@ from products.replay_vision.backend.observation_requests import (
 from products.replay_vision.backend.scan_outcomes import ScanOutcome
 from products.replay_vision.backend.scanner_access import (
     accessible_observations,
-    can_read_targeted_experiment,
+    can_scan_with,
     readable_observation_scanner_ids,
 )
 from products.replay_vision.backend.scanning import MAX_SESSIONS_PER_SCAN
@@ -417,10 +417,10 @@ class ObservationRequestViewSet(TeamAndOrgViewSetMixin, mixins.RetrieveModelMixi
     def _check_can_scan_with(self, scanner: ReplayScanner) -> None:
         if self._is_service_call:
             return
-        if not self.user_access_control.check_access_level_for_object(scanner, "editor"):
-            raise PermissionDenied("Scanning with this scanner requires edit access to it.")
-        if not can_read_targeted_experiment(self.user_access_control, self.team_id, scanner):
-            raise PermissionDenied("Scanning with this scanner requires access to its experiment.")
+        if not can_scan_with(self.user_access_control, self.team_id, scanner):
+            raise PermissionDenied(
+                "Scanning with this scanner requires edit access to it and to any experiment it targets."
+            )
 
     def _capture_created(self, request: Request, observation_request: ReplayObservationRequest, *, kind: str) -> None:
         # report_user_action drops synthetic users, so capture directly to count both auth paths alike.

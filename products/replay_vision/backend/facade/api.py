@@ -41,6 +41,7 @@ from products.replay_vision.backend.scanner_access import (
     accessible_observations,
     can_read_observation,
     can_read_targeted_experiment,
+    can_scan_with,
     is_uuid,
     readable_observation_scanner_ids,
     recording_viewer_access,
@@ -228,7 +229,7 @@ def start_workflow_observation_request(
         scanner = ReplayScanner.objects.filter(team_id=team.id, id=scanner_id).first()
         if scanner is None:
             raise ObservationRequestRejected("No scanner with this ID exists in this project.", "not_found")
-        if not _can_scan_with(access, team.id, scanner):
+        if not can_scan_with(access, team.id, scanner):
             raise ObservationRequestRejected("The workflow's owner can't scan with this scanner.", "forbidden")
         if scanner.scanner_type == ScannerType.EXPERIMENT:
             raise ObservationRequestRejected(WORKFLOW_EXPERIMENT_SCANNER_ERROR, "invalid")
@@ -341,12 +342,6 @@ def _can_view_loaded_observation(access: UserAccessControl, team_id: int, observ
     )
 
 
-def _can_scan_with(access: UserAccessControl, team_id: int, scanner: ReplayScanner) -> bool:
-    return bool(access.check_access_level_for_object(scanner, "editor")) and can_read_targeted_experiment(
-        access, team_id, scanner
-    )
-
-
 def workflow_scan_editor_error(*, user: User, team: "Team", scanner_id: UUID | None) -> str | None:
     """Why this user may not set up a workflow step's scan, or None. `scanner_id` None means an inline scan.
 
@@ -363,7 +358,7 @@ def workflow_scan_editor_error(*, user: User, team: "Team", scanner_id: UUID | N
     scanner = ReplayScanner.objects.filter(team_id=team.id, id=scanner_id).first()
     if scanner is None:
         return "No scanner with this ID exists in this project."
-    if not _can_scan_with(access, team.id, scanner):
+    if not can_scan_with(access, team.id, scanner):
         return "You need edit access to this scanner to use it in a workflow."
     if scanner.scanner_type == ScannerType.EXPERIMENT:
         return WORKFLOW_EXPERIMENT_SCANNER_ERROR

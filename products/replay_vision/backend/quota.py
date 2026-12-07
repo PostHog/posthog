@@ -161,13 +161,11 @@ class SpendProjection:
 
 
 @dataclass(frozen=True)
-class QuotaSnapshot(QuotaState):
+class QuotaSnapshot:
     """`QuotaState` plus the projection, for the surfaces that show spend rather than gate on it."""
 
-    projected_monthly_credits: int = 0
-    scanners_monthly_credits: int = 0
-    backfills_committed_credits: int = 0
-    scanners_period_credits: int = 0
+    state: QuotaState
+    projection: SpendProjection
 
 
 def next_month_start(now: datetime) -> datetime:
@@ -858,21 +856,7 @@ def compute_quota_snapshot(organization_id: UUID) -> QuotaSnapshot:
     Prefer `quota_state` wherever only the caps matter: this pays for two aggregates no gate reads.
     """
     state = quota_state(organization_id)
-    projection = spend_projection(organization_id, org_state=state)
-    return QuotaSnapshot(
-        credit_limit=state.credit_limit,
-        credits_used=state.credits_used,
-        period_start=state.period_start,
-        period_end=state.period_end,
-        free_monthly_credits=state.free_monthly_credits,
-        credits_settled=state.credits_settled,
-        credits_reserved=state.credits_reserved,
-        awaiting_billing_sync=state.awaiting_billing_sync,
-        projected_monthly_credits=projection.total,
-        scanners_monthly_credits=projection.scanners_monthly_credits,
-        backfills_committed_credits=projection.backfills_committed_credits,
-        scanners_period_credits=projection.scanners_period_credits,
-    )
+    return QuotaSnapshot(state=state, projection=spend_projection(organization_id, org_state=state))
 
 
 @frozen

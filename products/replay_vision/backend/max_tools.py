@@ -1177,26 +1177,27 @@ class GetReplayVisionQuotaTool(ReplayVisionGatesMixin, MaxTool):
     @database_sync_to_async
     def _read(self) -> tuple[str, dict[str, JsonValue]]:
         snapshot = compute_quota_snapshot(self._team.organization_id)
-        resets = snapshot.period_end.strftime("%b %-d")
-        if snapshot.awaiting_billing_sync:
+        state, projected = snapshot.state, snapshot.projection.total
+        resets = state.period_end.strftime("%b %-d")
+        if state.awaiting_billing_sync:
             content = "This organization's billing details are still loading, so its credits aren't known yet."
-        elif snapshot.credit_limit is None:
+        elif state.credit_limit is None:
             content = (
-                f"{snapshot.credits_used} credits used this period, which resets on {resets}. "
+                f"{state.credits_used} credits used this period, which resets on {resets}. "
                 "This project has no monthly credit limit set."
             )
         else:
             content = (
-                f"{snapshot.credits_used} of {snapshot.credit_limit} credits used, "
-                f"{snapshot.remaining} left. The period resets on {resets}. "
-                f"Scanners already running are projected to use {snapshot.projected_monthly_credits} a month."
+                f"{state.credits_used} of {state.credit_limit} credits used, "
+                f"{state.remaining} left. The period resets on {resets}. "
+                f"Scanners already running are projected to use {projected} a month."
             )
         return content, {
-            "credits_used": snapshot.credits_used,
-            "credit_limit": snapshot.credit_limit,
-            "credits_remaining": snapshot.remaining,
-            "projected_monthly_credits": snapshot.projected_monthly_credits,
-            "period_end": snapshot.period_end.isoformat(),
+            "credits_used": state.credits_used,
+            "credit_limit": state.credit_limit,
+            "credits_remaining": state.remaining,
+            "projected_monthly_credits": projected,
+            "period_end": state.period_end.isoformat(),
         }
 
 

@@ -44,7 +44,7 @@ from posthog.renderers import ServerSentEventRenderer
 from products.authorization.backend.facade.contracts import Subject
 from products.exports.backend.facade.api import get_export_asset_content_response
 from products.exports.backend.models.exported_asset import ExportedAsset
-from products.replay_vision.backend.api.access import require_recording_access
+from products.replay_vision.backend.api.access import require_recording_access, scanner_for_recording_derived_read
 from products.replay_vision.backend.api.cloud_only import ReplayVisionCloudOnly
 from products.replay_vision.backend.api.errors import ReplayVisionErrorSerializer
 from products.replay_vision.backend.api.filters import (
@@ -89,13 +89,13 @@ from products.replay_vision.backend.models.replay_scanner import (
 from products.replay_vision.backend.observation_formatting import summarize_observation
 from products.replay_vision.backend.observation_labels import RATED_EVENT, rate_observation
 from products.replay_vision.backend.observation_ranks import CATEGORY_CODES
+from products.replay_vision.backend.observation_selection import carries_any_tag_q
 from products.replay_vision.backend.observation_stats import compute_observation_stats
 from products.replay_vision.backend.prompt_questions import question_for_snapshot, valence_for_snapshot
 from products.replay_vision.backend.scanner_access import (
     accessible_observations,
     readable_observation_scanner_ids,
     readable_scanner_ids_in_scope,
-    scanner_for_recording_derived_read,
 )
 from products.replay_vision.backend.scanning import RetryOutcome, retry_observation
 from products.replay_vision.backend.scout_writes import refuse_scout_scanner_scan
@@ -929,12 +929,7 @@ class ReplayObservationFilter(django_filters.FilterSet):
         tags = [t for t in (t.strip() for t in value.split(",")) if t]
         if not tags:
             return queryset
-        # `__contains` on a JSONB array uses the `@>` operator: matches when the stored array contains the given element.
-        q = Q()
-        for tag in tags:
-            q |= Q(scanner_result__model_output__tags__contains=[tag])
-            q |= Q(scanner_result__model_output__tags_freeform__contains=[tag])
-        return queryset.filter(q)
+        return queryset.filter(carries_any_tag_q(tags))
 
     def _filter_theme(
         self, queryset: QuerySet[ReplayObservation], _name: str, value: uuid.UUID

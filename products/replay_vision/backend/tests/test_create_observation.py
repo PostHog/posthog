@@ -37,7 +37,7 @@ from products.replay_vision.backend.models.replay_observation import (
 )
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
 from products.replay_vision.backend.models.replay_vision_admission_budget import ReplayVisionAdmissionBudget
-from products.replay_vision.backend.quota import QuotaSnapshot, compute_scanner_budget
+from products.replay_vision.backend.quota import QuotaState, compute_scanner_budget
 from products.replay_vision.backend.temporal.activities.call_scanner_provider import call_scanner_provider_activity
 from products.replay_vision.backend.temporal.activities.count_in_flight_applies import count_in_flight_applies
 from products.replay_vision.backend.temporal.activities.create_observation import create_observation_activity
@@ -378,12 +378,11 @@ class TestCreateObservationActivity:
         with patch(
             "products.replay_vision.backend.temporal.activities.create_observation.quota_state_for_cap"
         ) as mock_snapshot:
-            mock_snapshot.return_value = QuotaSnapshot(
+            mock_snapshot.return_value = QuotaState(
                 credit_limit=5,
                 credits_used=5,
                 period_start=dt.datetime.now(dt.UTC),
                 period_end=dt.datetime.now(dt.UTC),
-                projected_monthly_credits=0,
             )
             result = create_observation_activity(
                 CreateObservationInputs(
@@ -509,12 +508,11 @@ class TestCreateObservationActivity:
         with (
             patch(
                 "products.replay_vision.backend.temporal.activities.create_observation.quota_state_for_cap",
-                return_value=QuotaSnapshot(
+                return_value=QuotaState(
                     credit_limit=5,
                     credits_used=5,
                     period_start=dt.datetime.now(dt.UTC),
                     period_end=dt.datetime.now(dt.UTC),
-                    projected_monthly_credits=0,
                 ),
             ),
             patch(
