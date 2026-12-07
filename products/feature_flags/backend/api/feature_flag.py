@@ -130,8 +130,8 @@ from products.approvals.backend.ownership import scope_by_owner_enabled
 from products.approvals.backend.policies import lock_approval_policies
 from products.approvals.backend.presentation.mixins import ApprovalHandlingMixin
 from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import CheckRequest
-from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.facade.contracts import CheckRequest, Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.authorization.backend.presentation.resources import resource_for_object
 from products.cohorts.backend.models.cohort import Cohort, CohortType
 from products.cohorts.backend.models.util import cohorts_evaluated_for_flags
@@ -7422,14 +7422,18 @@ class FeatureFlagViewSet(
         """The item ids of the flags whose activity this caller may read, or None when they may read every entry.
 
         An entry whose flag no longer exists has no access rules left to check.
-        Only callers that no access rule can restrict see those entries.
+        A deleted flag keeps its access rules, so only a caller whose flag list hides nothing sees those entries.
         """
-        access = self.user_access_control
-        # The list filter ignores access rules in an organization without the access control feature.
-        if access.is_organization_admin or not access.access_controls_supported:
+        # QUERY keeps every flag for an org admin, as the flag list does.
+        visible = authorization.list_objects(
+            resource=Resource(type=ResourceType.FEATURE_FLAG, project_id=self.team_id), action=Action.QUERY
+        )
+        if visible.excluded and not visible.ids:
             return None
         return (
-            self.filter_queryset_as_list(FeatureFlag.objects_including_soft_deleted.all())
+            self._filter_collection_by_access_level(
+                self._filter_queryset_by_parents_lookups(FeatureFlag.objects_including_soft_deleted.all())
+            )
             .annotate(item_id=Cast("id", output_field=TextField()))
             .values("item_id")
         )
