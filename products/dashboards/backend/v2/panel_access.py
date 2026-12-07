@@ -119,7 +119,8 @@ def _panel_products(panel: dict[str, Any]) -> set[tuple[str, int | None]]:
             stack.extend((item, project) for item in node)
         elif isinstance(node, dict):
             if id(node) in target_ids:
-                project = _project(node.get("project")) or panel_project
+                # Only a missing key falls back to the chart's project; an explicit null runs in the board's.
+                project = _project(node["project"]) if "project" in node else panel_project
             for resource in (resource_for_query_kind(node.get("kind")), _resource_for_language(node.get("language"))):
                 if resource:
                     products.add((resource, project))
