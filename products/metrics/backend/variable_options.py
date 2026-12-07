@@ -29,6 +29,7 @@ from posthog.dataclasses import frozen
 from posthog.errors import ExposedCHQueryError
 from posthog.models import Team
 
+from products.metrics.backend.facade.contracts import PromQLQueryTimeoutError
 from products.metrics.backend.metric_query_runner import MAX_QUERY_SPAN
 from products.metrics.backend.promql import PromQLQueryError, snuffle_payload
 from products.metrics.backend.sql_mode import run_metrics_sql_values
@@ -344,6 +345,9 @@ def _shared_options(
         try:
             with slot():
                 options = [option for option in load() if len(str(option)) <= MAX_OPTION_LENGTH]
+        except PromQLQueryTimeoutError as exc:
+            cache.set(f"{error_key}:timeout", str(exc), _OPTIONS_ERROR_SECONDS)
+            raise
         except (ValueError, ExposedHogQLError, ExposedCHQueryError) as exc:
             cache.set(error_key, str(exc), _OPTIONS_ERROR_SECONDS)
             raise
@@ -356,6 +360,8 @@ def _shared_options(
 
 
 def _published_options(key: str, error_key: str) -> list[str] | None:
+    if (timeout := cache.get(f"{error_key}:timeout")) is not None:
+        raise PromQLQueryTimeoutError(timeout)
     if (error := cache.get(error_key)) is not None:
         raise ValueError(error)
     return cache.get(key)

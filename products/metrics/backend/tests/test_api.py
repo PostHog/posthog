@@ -480,13 +480,16 @@ class TestMetricsVariableOptionsApi(APIBaseTest):
         assert response.status_code == status.HTTP_403_FORBIDDEN
         request.assert_not_called()
 
-    def test_a_promql_query_past_the_deadline_returns_504(self) -> None:
+    def test_a_promql_query_past_the_deadline_returns_504_also_from_the_cache(self) -> None:
         upstream = MagicMock(spec=requests.Response, status_code=422, headers={})
         upstream.json.return_value = {"status": "error", "error": "read: context deadline exceeded"}
-        with patch("posthog.api.snuffle_proxy.internal_requests.request", return_value=upstream):
-            response = self._post({"source": "promql", "query": "query_result(slow_series)"})
+        with patch("posthog.api.snuffle_proxy.internal_requests.request", return_value=upstream) as request:
+            responses = [self._post({"source": "promql", "query": "query_result(slow_series)"}) for _ in range(2)]
 
-        assert (response.status_code, response.json()["code"]) == (status.HTTP_504_GATEWAY_TIMEOUT, "timeout")
+        assert [(r.status_code, r.json()["code"]) for r in responses] == [
+            (status.HTTP_504_GATEWAY_TIMEOUT, "timeout")
+        ] * 2
+        assert request.call_count == 1
 
     @parameterized.expand(
         [
