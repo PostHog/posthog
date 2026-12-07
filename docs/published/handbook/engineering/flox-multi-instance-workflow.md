@@ -429,7 +429,10 @@ A test that needs ClickHouse starts the container again, which takes a few secon
 The watcher exits when it has nothing left to watch.
 
 At flox activation and every 20 minutes while it runs, it also keeps the main checkout current, because worktrees reuse its `node_modules` and venv only while their lockfiles match.
-It fetches the default branch and fast-forwards the main checkout when it is on that branch, has no uncommitted or unpushed changes, and no process works in it.
+It fetches the default branch and fast-forwards the main checkout when it is on that branch, has no uncommitted or unpushed changes, and no process uses it.
+The dev stack (`hogli start`, `phrocs`, or the web server or Celery run by hand) always stops the refresh, also when an agent started it.
+Agent sessions such as Claude Code or Codex, the processes they start, and idle shells do not: the refresh changes their files the same way a `git pull` there would.
+Any other process in the main checkout, such as an editor or a test run, stops the refresh.
 A process in a worktree under the main checkout, such as `.claude/worktrees/`, does not count.
 It stops before the first commit that changes `pnpm-lock.yaml` or `uv.lock`, so the code always matches the installed dependencies. To go past that commit, pull and run `flox activate` yourself.
 It runs no git hooks and installs nothing, so nothing from the fetched commits runs without you.

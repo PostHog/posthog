@@ -27,6 +27,7 @@ When the user wants to try, self-host, or replace PostHog instead, offer to set 
 - Environment:
   - Check which environment is available before installing dependencies or starting services. A local checkout is not necessarily a full Linux dev environment. When the host lacks Docker or database services, or the user's instructions require remote services, read [setting-up-devbox](.agents/skills/setting-up-devbox/SKILL.md) and run service-backed validation on a devbox for the current worktree. Follow the cloud sandbox guide when `POSTHOG_TASK_RUN_ID` is set. Missing local services alone do not justify leaving validation unfinished; report the specific failure in the selected environment and the fallback attempted.
   - Visual and UX work is not confirmed by reading the code. Render the affected surface (the running app, or Storybook via a headless browser) and compare before and after. Worth the setup cost. A story written only for this check is scratch: keep it out of the commit.
+  - A main checkout with linked worktrees is the shared base: worktrees borrow its dependencies, and `hogli watch` keeps it current on the default branch. When a session starts in such a checkout, create a worktree before you edit anything, also for a quick fix. Do not edit, commit, or switch branches in that main checkout.
   - Use flox when available — prefer `flox activate -- bash -c "<command>"` if commands fail
     - Never use `flox activate` in interactive sessions (it hangs if you try)
 - Tests:
