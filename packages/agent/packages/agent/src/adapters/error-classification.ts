@@ -39,7 +39,7 @@ const CODEX_PROVIDER_ERROR_STATUS_PATTERN = /unexpected status\s*5\d\d\b/i;
 // refusal carries no HTTP status in the text, but it is transient.
 const UPSTREAM_CAPACITY_UNAVAILABLE_PATTERN = /\bcapacity unavailable\b/i;
 const UPSTREAM_RATE_LIMIT_PATTERN =
-  /\brate limit (?:exceeded|reached)\b|\brate_limit_exceeded\b|\bmodel is at capacity\b|\b(?:API Error:|unexpected status)\s*429\b/i;
+  /\brate limit (?:exceeded|reached)\b|\brate_limit_exceeded\b|\bmodel is at capacity\b|\b(?:API Error:|unexpected status|exceeded retry limit, last status:)\s*429\b/i;
 const CODEX_SERVER_OVERLOADED_PATTERN = /\bSelected model is at capacity\b/i;
 const SANDBOX_TASK_SPEND_LIMIT_PATTERN =
   /This agent run reached its spend limit/i;

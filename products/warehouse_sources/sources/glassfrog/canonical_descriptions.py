@@ -21,6 +21,17 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "links": "Identifiers of the related person, circle, role, and project.",
         },
     },
+    "agenda_items": {
+        "description": "An item on the agenda of a tactical or governance meeting.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "id": "Unique identifier for the agenda item.",
+            "label": "Short label of the agenda item.",
+            "completed": "Whether the agenda item has been processed.",
+            "position": "Sort position of the item on the meeting agenda.",
+            "links": "Identifiers of the related meeting, person, tension, and proposal.",
+        },
+    },
     "assignments": {
         "description": "An assignment of a person to a role, optionally with a focus.",
         "docs_url": _DOCS_URL,
@@ -66,6 +77,14 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "links": "Identifier of the role the custom field is attached to.",
         },
     },
+    "domains": {
+        "description": "A domain: something a role or circle has exclusive control over.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "id": "Unique identifier for the domain.",
+            "description": "Text describing the domain.",
+        },
+    },
     "governance_meetings": {
         "description": "A governance meeting held by a circle to process changes to its structure.",
         "docs_url": _DOCS_URL,
@@ -90,6 +109,16 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "links": "Identifiers of the related circle and role.",
         },
     },
+    "organizations": {
+        "description": "A GlassFrog organization that the API key can access.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "id": "Unique identifier for the organization.",
+            "name": "Name of the organization.",
+            "preferred_locale": "Preferred locale of the organization.",
+            "links": "Identifiers of the circles in the organization.",
+        },
+    },
     "people": {
         "description": "A person (member) in the organization.",
         "docs_url": _DOCS_URL,
@@ -101,6 +130,17 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "tag_names": "Tags applied to the person.",
             "settings": "Per-person settings.",
             "links": "Identifiers of the circles the person belongs to and their organizations.",
+        },
+    },
+    "policies": {
+        "description": "A policy that grants or limits authority within a circle or role.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "id": "Unique identifier for the policy.",
+            "title": "Title of the policy.",
+            "body": "Full text of the policy.",
+            "tag_names": "Tags attached to the policy.",
+            "links": "Identifiers of the related role, circle, and domain.",
         },
     },
     "projects": {
@@ -155,6 +195,17 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "links": "Identifiers of related resources: circle, supporting circle, domains, accountabilities, and people filling the role.",
         },
     },
+    "tactical_meetings": {
+        "description": "A tactical meeting held by a circle to sync on operational work.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "id": "Unique identifier for the tactical meeting.",
+            "started_at": "When the meeting started.",
+            "ended_at": "When the meeting ended.",
+            "scratch_pad": "Shared notes taken during the meeting.",
+            "links": "Identifiers of the circle, the meeting owner, the current host, and agenda items.",
+        },
+    },
     "tensions": {
         "description": "A tension: a gap between what is and what could be, raised by a person for a circle to process.",
         "docs_url": _DOCS_URL,
@@ -174,6 +225,15 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "is_resolved": "Whether the tension is resolved.",
             "processed": "Whether the tension has been processed.",
             "links": "Identifiers of the related person, circle, impacted role, and proposal.",
+        },
+    },
+    "triggers": {
+        "description": "A trigger: a when-then rule attached to a role or a person.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "id": "Unique identifier for the trigger.",
+            "type": "Type of the trigger.",
+            "description": "Text describing the trigger.",
         },
     },
 }

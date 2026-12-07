@@ -35,7 +35,10 @@
         "@types/react-dom": "*",
         "clsx": "*",
         "jest": "*",
+        "mdast-util-from-markdown": "*",
         "react": "*",
-        "react-dom": "*"
+        "react-dom": "*",
+        "react-markdown": "*",
+        "remark-gfm": "*"
     }
 }

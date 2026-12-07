@@ -1,0 +1,8 @@
+{
+    "schemaVersion": 1,
+    "id": "ota-1160-live-layout",
+    "kind": "ota",
+    "runtimeVersion": "1.16.0",
+    "previousRelease": "ota-1160-20261204",
+    "notes": "- Live on phones shows three evenly sized counts, followed by mobile activity, the country map, and the activity chart.\n- The Users online count matches the other counts on phones and wide screens, with a green dot next to it.\n- Each Live summary card has an info icon in the upper-right corner.\n- Removed Compare audiences from Live."
+}

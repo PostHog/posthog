@@ -1,6 +1,7 @@
 import { Code, ConnectError } from '@connectrpc/connect'
 import { DateTime } from 'luxon'
 
+import { MergeSagaSourceOutcome } from '~/common/personhog/identity'
 import { PersonClaimedByLifecycleOpError } from '~/common/persons/repositories/person-repository'
 import { parseJSON } from '~/common/utils/json-parse'
 import { defaultRetryConfig } from '~/common/utils/retries'
@@ -27,12 +28,8 @@ import {
     PersonMergeLimitExceededError,
     PersonMergeNotAppliedError,
     PersonMergeResponseMismatchError,
-    SourcePersonHasDistinctIdsError,
-    SourcePersonNotFoundError,
-    TargetPersonNotFoundError,
-    createDefaultSyncMergeMode,
 } from './person-merge-types'
-import { MergePersonsOutcome, MergePersonsResult } from './persons-store'
+import { MergePersonsResult } from './persons-store'
 import { PersonsStoreForBatch } from './persons-store-for-batch'
 
 const counterTotal = async (counter: { get: () => Promise<{ values: { value: number }[] }> }): Promise<number> =>
@@ -84,7 +81,6 @@ describe('PersonMergeService store-owned merges', () => {
             timestamp,
             outputs as never,
             store as unknown as PersonsStoreForBatch,
-            createDefaultSyncMergeMode(),
             false,
             false,
             mergeFoldPlan,
@@ -94,9 +90,9 @@ describe('PersonMergeService store-owned merges', () => {
         return new PersonMergeService(context)
     }
 
-    const result = (outcome: MergePersonsOutcome): MergePersonsResult => ({
+    const result = (outcome: MergeSagaSourceOutcome): MergePersonsResult => ({
         survivor,
-        results: [{ sourceDistinctId: 'anon-1', outcome }],
+        results: [{ sourceDistinctId: 'anon-1', outcome, sourcePersonId: null, settled: true }],
     })
 
     beforeEach(() => {
@@ -112,9 +108,7 @@ describe('PersonMergeService store-owned merges', () => {
     })
 
     it('passes a pre-epoch event timestamp through unchanged', async () => {
-        // Events stamped before 1970 exist. Clamping them here would rewrite
-        // the created_at Postgres records for a person a merge creates, so
-        // each backend applies its own storable range instead.
+        // Events stamped before 1970 exist; the store applies the range the saga accepts.
         const service = makeService()
         await service.merge('anon-1', 'd1', 1, DateTime.fromMillis(-86_400_000, { zone: 'utc' }))
 
@@ -586,7 +580,7 @@ describe('PersonMergeService store-owned merges', () => {
         expect((await mergeSettledFailureCounter.get()).values[0]?.value ?? 0).toBe(0)
     })
 
-    it('a settled conflict drops with the race warning, as Postgres drops one', async () => {
+    it('a settled conflict drops with the race warning', async () => {
         store.mergePersons.mockResolvedValue({
             survivor: null,
             results: [{ sourceDistinctId: 'anon-1', outcome: 'skipped_conflict' as const, settled: true }],
@@ -608,11 +602,12 @@ describe('PersonMergeService store-owned merges', () => {
         expect(await counterTotal(mergeClaimDroppedCounter)).toBe(1)
     })
 
-    it('an over-limit source returns the limit error result for the merge-mode policy', async () => {
+    it('an over-limit source returns the limit error naming it', async () => {
         store.mergePersons.mockResolvedValue(result('skipped_move_limit'))
         const service = makeService()
         const mergeResult = await service.merge('anon-1', 'd1', 1, timestamp)
-        expect(!mergeResult.success && mergeResult.error).toBeInstanceOf(PersonMergeLimitExceededError)
+        expect(mergeResult).toEqual({ success: false, error: new PersonMergeLimitExceededError('anon-1') })
+        expect(!mergeResult.success && mergeResult.error.sourceDistinctId).toBe('anon-1')
     })
 
     it('an already-identified source warns and keeps the survivor', async () => {
@@ -621,28 +616,6 @@ describe('PersonMergeService store-owned merges', () => {
         const mergeResult = await service.merge('anon-1', 'd1', 1, timestamp)
         expect(mergeResult.success && mergeResult.person?.uuid).toBe('person-uuid')
         expect(outputs.queueMessages).toHaveBeenCalledTimes(1)
-    })
-
-    it('a race verdict warns and keeps the target as the survivor', async () => {
-        store.mergePersons.mockResolvedValue(result('skipped_race'))
-        const service = makeService()
-        const mergeResult = await service.merge('anon-1', 'd1', 1, timestamp)
-        expect(mergeResult.success && mergeResult.person?.uuid).toBe('person-uuid')
-        expect(outputs.queueMessages).toHaveBeenCalledTimes(1)
-    })
-
-    it.each([
-        ['failed_source_not_found' as const, SourcePersonNotFoundError],
-        ['failed_target_not_found' as const, TargetPersonNotFoundError],
-        ['failed_source_has_distinct_ids' as const, SourcePersonHasDistinctIdsError],
-    ])('a %s verdict returns the typed final error the processor routes on', async (outcome, errorClass) => {
-        store.mergePersons.mockResolvedValue({
-            survivor: null,
-            results: [{ sourceDistinctId: 'anon-1', outcome }],
-        })
-        const service = makeService()
-        const mergeResult = await service.merge('anon-1', 'd1', 1, timestamp)
-        expect(!mergeResult.success && mergeResult.error).toBeInstanceOf(errorClass)
     })
 
     it('a response carrying no verdict for the requested source fails rather than acks', async () => {
@@ -695,7 +668,6 @@ describe('PersonMergeService store-owned merges', () => {
         it.each([
             ['skipped_illegal', 'cannot_merge_with_illegal_distinct_id'],
             ['skipped_conflict', 'merge_race_condition'],
-            ['skipped_race', 'merge_race_condition'],
             ['skipped_already_identified', 'cannot_merge_already_identified'],
         ])('warns on a %s source the fold skipped', async (outcome, warningType) => {
             store.mergePersons.mockResolvedValue({
@@ -752,59 +724,6 @@ describe('PersonMergeService store-owned merges', () => {
             // The single-source path counts this drop. Counting only that one
             // makes the rollout's drop rate read low by whatever folds.
             expect(await counterTotal(mergeClaimDroppedCounter)).toBe(before + 1)
-        })
-
-        it('awaits a committed bootstrap’s delivery before falling back', async () => {
-            const order: string[] = []
-            let deliver: () => void = () => {}
-            const ack = new Promise<void>((resolve) => {
-                deliver = () => {
-                    order.push('delivered')
-                    resolve()
-                }
-            })
-            store.mergePersons.mockResolvedValueOnce({
-                survivor: null,
-                results: [],
-                foldAborted: 'conflict',
-                kafkaAck: ack,
-            })
-            store.mergePersons.mockImplementation(() => {
-                order.push('fallback')
-                return Promise.resolve(result('merged'))
-            })
-            const service = makeService('$identify', makePlan())
-
-            const running = service.handleIdentifyOrAlias()
-            await new Promise((resolve) => setTimeout(resolve, 0))
-
-            // The rollback did not unmake what the bootstrap committed and
-            // produced. Falling back before that delivery lets the event ack
-            // ahead of a person row that never reached ClickHouse.
-            expect(order).toEqual([])
-            deliver()
-            await running
-            expect(order).toEqual(['delivered', 'fallback'])
-        })
-
-        it('a rejected bootstrap ack still abandons the aborted fold', async () => {
-            store.mergePersons
-                .mockImplementationOnce(() =>
-                    Promise.resolve({
-                        survivor: null,
-                        results: [],
-                        foldAborted: 'conflict',
-                        kafkaAck: Promise.reject(new Error('produce failed')),
-                    })
-                )
-                .mockResolvedValue(result('merged'))
-            const plan = makePlan()
-            const service = makeService('$identify', plan)
-
-            // The rejection reaches the generic catch; the plan must not be
-            // left re-attempting folds for every later event.
-            await expect(service.handleIdentifyOrAlias()).resolves.toMatchObject({ success: true })
-            expect(plan.status).toBe('abandoned')
         })
 
         it('a verdict this build cannot name abandons the fold rather than acking the run', async () => {
@@ -954,10 +873,10 @@ describe('PersonMergeService store-owned merges', () => {
                 .filter((entry: any) => entry?.value)
                 .map((entry: any) => parseJSON(Buffer.from(entry.value).toString()).type)
 
-        it.each(['skipped_already_identified', 'skipped_illegal', 'skipped_race', 'skipped_refused', 'error'])(
+        it.each(['skipped_already_identified', 'skipped_illegal', 'skipped_refused', 'error'] as const)(
             'a settled %s verdict acks without a consumer-side warning',
             async (outcome) => {
-                store.mergePersons.mockResolvedValue(result(outcome as MergePersonsOutcome))
+                store.mergePersons.mockResolvedValue(result(outcome))
                 const service = makeService('$identify', undefined, true)
 
                 const mergeResult = await service.merge('anon-1', 'd1', 1, timestamp)
@@ -1075,11 +994,11 @@ describe('PersonMergeService store-owned merges', () => {
                 throw new Error('unreachable')
             }
             let acked = false
-            void mergeResult.kafkaAck.then(() => (acked = true))
+            void mergeResult.warningAck.then(() => (acked = true))
             await Promise.resolve()
             expect(acked).toBe(false)
             ackWarning()
-            await mergeResult.kafkaAck
+            await mergeResult.warningAck
             expect(acked).toBe(true)
         })
 
@@ -1096,11 +1015,11 @@ describe('PersonMergeService store-owned merges', () => {
                 throw new Error('unreachable')
             }
             let acked = false
-            void mergeResult.kafkaAck.then(() => (acked = true))
+            void mergeResult.warningAck.then(() => (acked = true))
             await Promise.resolve()
             expect(acked).toBe(false)
             ackWarning()
-            await mergeResult.kafkaAck
+            await mergeResult.warningAck
             expect(acked).toBe(true)
         })
 
@@ -1113,7 +1032,7 @@ describe('PersonMergeService store-owned merges', () => {
 
             expect(mergeResult.success).toBe(true)
             if (mergeResult.success) {
-                await expect(mergeResult.kafkaAck).resolves.toBeUndefined()
+                await expect(mergeResult.warningAck).resolves.toBe(false)
             }
         })
     })

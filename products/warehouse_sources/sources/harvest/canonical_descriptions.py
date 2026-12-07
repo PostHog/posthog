@@ -276,6 +276,23 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             is_active="Whether the policy is active, or deactivated.",
         ),
     },
+    "pto_work_schedules": {
+        "description": "A work schedule that sets the expected working hours for each day of the week.",
+        "docs_url": "https://help.getharvest.com/api-v2/pto-api/pto/work-schedules/",
+        "columns": _columns(
+            name="Name of the work schedule.",
+            is_default="Whether this is the company fallback schedule.",
+            is_active="Whether the schedule is active, or deactivated.",
+            weekly_hours="Total working hours across the week.",
+            monday_hours="Working hours scheduled for Monday.",
+            tuesday_hours="Working hours scheduled for Tuesday.",
+            wednesday_hours="Working hours scheduled for Wednesday.",
+            thursday_hours="Working hours scheduled for Thursday.",
+            friday_hours="Working hours scheduled for Friday.",
+            saturday_hours="Working hours scheduled for Saturday.",
+            sunday_hours="Working hours scheduled for Sunday.",
+        ),
+    },
     "projects": {
         "description": "A project that time and expenses are tracked against.",
         "docs_url": "https://help.getharvest.com/api-v2/projects-api/projects/projects/",

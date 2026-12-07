@@ -55,6 +55,10 @@ _MODELS_NOT_IN_ENTITY_MAP: dict[str, _ResourceDisplayModel] = {
     "session_recording": _ResourceDisplayModel(
         app_label="replay", model_name="sessionrecording", name_field="session_id"
     ),
+    # The playlist viewset serves facade contracts, so no queryset to derive the model from.
+    "session_recording_playlist": _ResourceDisplayModel(
+        app_label="replay", model_name="sessionrecordingplaylist", name_field="name"
+    ),
     "ticket": _ResourceDisplayModel(app_label="conversations", model_name="ticket", name_field="ticket_number"),
 }
 
