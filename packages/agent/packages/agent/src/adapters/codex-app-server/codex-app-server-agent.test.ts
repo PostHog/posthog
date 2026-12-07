@@ -3190,6 +3190,20 @@ describe("CodexAppServerAgent", () => {
       if (fork === "succeeds" || fork === "fails") {
         expect(fs.existsSync(forkPath)).toBe(fork === "succeeds");
       }
+      const deletes = () =>
+        stub.requests
+          .filter((r) => r.method === "thread/delete")
+          .map((r) => r.params);
+      if (fork === "cancelled") {
+        const copyId = path.basename(forkPath).slice(-42, -6);
+        await vi.waitFor(() =>
+          expect(deletes()).toEqual([
+            { threadId: forkId },
+            { threadId: copyId },
+          ]),
+        );
+      }
+      if (fork === "succeeds") expect(deletes()).toEqual([]);
       expect(
         extNotifications
           .filter((n) => n.method === "_posthog/turn_complete")

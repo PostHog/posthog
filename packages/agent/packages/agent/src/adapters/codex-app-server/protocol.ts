@@ -19,6 +19,7 @@ export const APP_SERVER_METHODS = {
   THREAD_START: "thread/start",
   THREAD_RESUME: "thread/resume",
   THREAD_FORK: "thread/fork",
+  THREAD_DELETE: "thread/delete",
   TURN_START: "turn/start",
   // Inject input into the active turn (mirrors Claude's mid-turn steering); fails unless `expectedTurnId` matches.
   TURN_STEER: "turn/steer",
