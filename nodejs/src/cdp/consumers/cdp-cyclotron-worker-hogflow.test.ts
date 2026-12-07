@@ -4,6 +4,7 @@ import { DateTime } from 'luxon'
 import { register } from 'prom-client'
 
 import { HogFlow } from '~/cdp/schema/hogflow'
+import { pushStepDigestOf } from '~/cdp/services/hogflows/transactional-push'
 import { InternalPersonWithDistinctId, PersonReadRepository } from '~/common/persons/repositories/person-repository'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresUse } from '~/common/utils/db/postgres'
@@ -457,7 +458,9 @@ describe('CdpCyclotronWorkerHogFlow', () => {
             )
             const invocation = createSerializedHogFlowInvocation(transactional, {
                 event: { event, distinct_id: distinctId, properties: {} } as any,
-                ...(event === '$transactional_push' ? { transactionalPush: true } : {}),
+                ...(event === '$transactional_push'
+                    ? { transactionalPush: true, transactionalPushStep: pushStepDigestOf(transactional) }
+                    : {}),
             })
 
             const results = (await processor.processInvocations([
@@ -495,9 +498,17 @@ describe('CdpCyclotronWorkerHogFlow', () => {
                 false,
                 'push',
             ],
+            [
+                'its push now has a mapping, which can override the channels',
+                { distinctId: { value: '{{ event.distinct_id }}', templating: 'liquid' } },
+                'push',
+                false,
+                'exit',
+                [{ inputs: { channels: { value: [3] } } }],
+            ],
         ])(
             'cancels a queued transactional push when %s',
-            async (_name, inputs, afterTrigger, addsEmail = false, afterPush = 'exit') => {
+            async (_name, inputs, afterTrigger, addsEmail = false, afterPush = 'exit', mappings = undefined) => {
                 const edited = await insertHogFlow(
                     hub.postgres,
                     new FixtureHogFlowBuilder()
@@ -508,7 +519,7 @@ describe('CdpCyclotronWorkerHogFlow', () => {
                                 trigger: { type: 'trigger', config: { type: 'api' } },
                                 push: {
                                     type: 'function_push',
-                                    config: { template_id: 'template-native-push', inputs },
+                                    config: { template_id: 'template-native-push', inputs, mappings },
                                 },
                                 ...(addsEmail
                                     ? {
@@ -541,7 +552,7 @@ describe('CdpCyclotronWorkerHogFlow', () => {
             }
         )
 
-        it('cancels a queued transactional push whose step now sends through other channels', async () => {
+        it('cancels a queued transactional push whose step changed after it was accepted', async () => {
             const flow = await insertHogFlow(
                 hub.postgres,
                 new FixtureHogFlowBuilder()
@@ -572,14 +583,14 @@ describe('CdpCyclotronWorkerHogFlow', () => {
             const invocation = createSerializedHogFlowInvocation(flow, {
                 event: { event: '$transactional_push', distinct_id: 'push_person', properties: {} } as any,
                 transactionalPush: true,
-                transactionalPushChannels: JSON.stringify(['1']),
+                transactionalPushStep: 'digest-of-the-step-when-the-push-was-accepted',
             })
 
             const [result] = await processor.processInvocations([invocation])
 
             expect(result).toMatchObject({ finished: true, canceled: true })
             expect(result.logs.map((l) => l.message)).toContain(
-                'Run canceled: the push step sends through other channels than when the push was accepted'
+                'Run canceled: the push step changed after the push was accepted'
             )
         })
 

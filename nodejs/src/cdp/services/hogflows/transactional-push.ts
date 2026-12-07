@@ -8,6 +8,7 @@ import { RedisV2 } from '~/common/redis/redis-v2'
 
 import { EncryptedFields } from '../../utils/encryption-utils'
 import { parseJwtKeys } from '../../utils/jwt-utils'
+import { NATIVE_PUSH_TEMPLATE_ID } from '../../utils/push-subscription-utils'
 import { CLOCK_TOLERANCE_SECONDS } from '../../utils/scoped-service-jwt'
 import { requestFingerprint } from './idempotency-keys'
 
@@ -28,11 +29,21 @@ export const transactionalPushRunId = (
         ? keyedRunId(teamId, `${TRANSACTIONAL_PUSH_RUN_SCOPE}:${hogFlowId}`, idempotencyKey)
         : keyedRunId(teamId, `${TRANSACTIONAL_PUSH_RUN_SCOPE}-token:${hogFlowId}`, tokenId)
 
-// The channels the push step sends through, so a run queued for one app can be canceled if the step is moved to another.
+// The channels the push step sends through, in the shape a sender states the channels it reviewed.
 export const pushChannelsOf = (hogFlow: HogFlow): string => {
     const push = hogFlow.actions.find((action) => action.type === 'function_push')
     const channels = push?.type === 'function_push' ? push.config.inputs?.channels?.value : undefined
-    return JSON.stringify(Array.isArray(channels) ? channels.map(String).sort() : [])
+    return normalizedChannels(channels)
+}
+
+export const normalizedChannels = (channels: unknown): string =>
+    JSON.stringify(Array.isArray(channels) ? channels.map(String).sort() : [])
+
+// The push step as the API accepted it. A run whose step changed while it waited is canceled, because a new body or
+// channel could show the request's variables somewhere the sender did not review.
+export const pushStepDigestOf = (hogFlow: HogFlow): string => {
+    const push = hogFlow.actions.find((action) => action.type === 'function_push')
+    return requestFingerprint(push?.config ?? null)
 }
 
 // Django caps a push's message data at 1 MiB, so anything near the intake's 1.5 MiB limit didn't come through Django.
@@ -119,6 +130,11 @@ export const TransactionalPushRequestSchema = z.object({
     distinct_id: z.string().min(1).max(400),
     variables: z.record(z.string(), z.any()).default({}),
     idempotency_key: z.string().min(1).max(255).optional(),
+    // The channels the sender reviewed. A send is refused when the step now goes through others.
+    expected_channels: z
+        .array(z.union([z.string(), z.number()]))
+        .max(100)
+        .optional(),
 })
 
 export type TransactionalPushRequest = z.infer<typeof TransactionalPushRequestSchema>
@@ -136,6 +152,7 @@ export type TransactionalPushOutcome =
     | 'invalid_request'
     | 'not_found'
     | 'not_sendable'
+    | 'template_changed'
     | 'quota_limited'
     | 'intake_unavailable'
     | 'message_too_large'
@@ -157,11 +174,16 @@ export const transactionalPushFingerprints = (
     { distinct_id, variables }: TransactionalPushRequest
 ): string[] => signer.signatures(FINGERPRINT_PURPOSE, requestFingerprint([hogFlowId, distinct_id, variables]))
 
+// A generic function step can run the native push template too.
+const isPushStep = (action: HogFlow['actions'][number]): boolean =>
+    action.type === 'function_push' ||
+    (action.type === 'function' && action.config.template_id === NATIVE_PUSH_TEMPLATE_ID)
+
 // A token for one workflow can only run that workflow, so this only stops a push token reaching a workflow that
 // someone changed to send something else.
 export const sendsOnlyPush = (hogFlow: HogFlow): boolean => {
     const steps = hogFlow.actions.filter((action) => action.type !== 'trigger' && action.type !== 'exit')
-    return steps.length > 0 && steps.every((action) => action.type === 'function_push')
+    return steps.length > 0 && steps.every(isPushStep)
 }
 
 // Each templating mode reads the person's distinct id with its own syntax. In the other mode the same text is a literal.
@@ -175,7 +197,8 @@ const REQUEST_PERSON: Record<string, string[]> = {
 // to an exit, or the run could send it again.
 export const sendsOnePushToRequestPerson = (hogFlow: HogFlow): boolean => {
     const steps = hogFlow.actions.filter((action) => action.type !== 'trigger' && action.type !== 'exit')
-    if (steps.length !== 1 || steps[0].type !== 'function_push') {
+    // A mapping can override the step's channels or recipient, so a transactional push takes none.
+    if (steps.length !== 1 || steps[0].type !== 'function_push' || steps[0].config.mappings?.length) {
         return false
     }
     const trigger = hogFlow.actions.find((action) => action.type === 'trigger')

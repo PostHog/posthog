@@ -3,13 +3,14 @@ import express from 'ultimate-express'
 
 import { ModifiedRequest } from '~/common/api/router'
 import type { RedisV2 } from '~/common/redis/redis-v2'
-import { UUIDT } from '~/common/utils/utils'
 import { logger } from '~/common/utils/logger'
+import { UUIDT } from '~/common/utils/utils'
 
 import { PluginsServerConfig } from '../types'
 import { CdpCoreServices, CdpOutputs } from './cdp-services'
 import { CdpConsumerBaseDeps } from './consumers/cdp-base.consumer'
 import { IntakeProducer, intakeClusterOf } from './intake/intake-producer'
+import { INTAKE_MESSAGE_MAX_DEPTH, nestsDeeperThan } from './intake/message'
 import { Run, RunIntake } from './intake/run-intake'
 import { createHogFlowInvocation } from './services/hogflows/hogflow-executor.service'
 import { HogFlowManagerService } from './services/hogflows/hogflow-manager.service'
@@ -22,7 +23,9 @@ import {
     expiresBeforeItsUseRecord,
     isTokenForBody,
     isTokenForPerson,
+    normalizedChannels,
     pushChannelsOf,
+    pushStepDigestOf,
     sendsOnePushToRequestPerson,
     transactionalPushFingerprints,
     transactionalPushRequestsTotal,
@@ -63,10 +66,9 @@ export class TransactionalPushRouter {
         this.hogFlowManager = services.hogFlowManager
         this.outputs = services.outputs
         this.redis = services.redis
-        // Signed like the email router's fingerprints, so a claim made before a key rotation still replays.
-        this.fingerprintSigner = new EncryptedFields(
-            [config.CDP_SEALED_STATE_KEYS, config.ENCRYPTION_SALT_KEYS].filter(Boolean).join(',')
-        )
+        // Every key, so a claim made before a key rotation still replays. A push is refused without these keys, so the
+        // signer always has one.
+        this.fingerprintSigner = new EncryptedFields(config.CDP_SEALED_STATE_KEYS || '')
         this.transactionalPushJwt = new ScopedServiceJwt(
             PosthogJwtAudience.WORKFLOWS_SEND_TRANSACTIONAL_PUSH,
             config.WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRET || ''
@@ -105,6 +107,10 @@ export class TransactionalPushRouter {
                     hog_flow_id: req.params.id,
                     issues: parsed.error.issues.map((issue) => ({ path: issue.path.join('.'), code: issue.code })),
                 })
+                return reply('invalid_request', 400, { error: 'invalid_request' })
+            }
+            // The fingerprint walks the variables recursively, so a payload nested this deep would overflow the stack.
+            if (nestsDeeperThan(parsed.data.variables, INTAKE_MESSAGE_MAX_DEPTH)) {
                 return reply('invalid_request', 400, { error: 'invalid_request' })
             }
             const unauthorized = { error: 'Unauthorized: Invalid transactional push token' }
@@ -184,6 +190,10 @@ export class TransactionalPushRouter {
             ) {
                 return reply('not_sendable', 400, { error: 'not_sendable' })
             }
+            const expectedChannels = parsed.data.expected_channels
+            if (expectedChannels !== undefined && normalizedChannels(expectedChannels) !== pushChannelsOf(hogFlow)) {
+                return reply('template_changed', 409, { error: 'template_changed' })
+            }
 
             const event: HogFunctionInvocationGlobals['event'] = {
                 uuid: new UUIDT().toString(),
@@ -207,7 +217,7 @@ export class TransactionalPushRouter {
             const invocation = createHogFlowInvocation(triggerGlobals, hogFlow, filterGlobals)
             invocation.state.triggerMetricPending = true
             invocation.state.transactionalPush = true
-            invocation.state.transactionalPushChannels = pushChannelsOf(hogFlow)
+            invocation.state.transactionalPushStep = pushStepDigestOf(hogFlow)
             invocation.id = runId
 
             if ((await checkHogFlowQuotaLimits(hogFlow, team.id, this.deps.quotaLimiting)).isLimited) {

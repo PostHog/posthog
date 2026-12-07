@@ -1092,6 +1092,7 @@ describe('PushNotificationService', () => {
 
                 expect(personsManager.getCyclotronPerson).toHaveBeenCalledWith(1, 'test-distinct-id', 'distinct_id', {
                     forceFresh: true,
+                    requireLeaderRead: true,
                 })
                 expect(sentTokens()).toEqual(['named-person-token'])
                 expect(second.finished).toBe(true)
@@ -1110,6 +1111,23 @@ describe('PushNotificationService', () => {
                 expect(result.logs.map((log) => log.message)).toEqual([
                     `No person found for distinct_id ${distinctId} yet; retrying in 10s (attempt 1/5).`,
                 ])
+            })
+
+            it.each([
+                ['a person that exists', true],
+                ['no person', false],
+            ])('fails the same way for %s when the channel is broken', async (_name, personExists) => {
+                const invocation = transactionalSend()
+                invocation.state.globals.person = undefined
+                if (!personExists) {
+                    personsManager.getCyclotronPerson.mockResolvedValue(null)
+                }
+                ;(integrationManager.get as jest.Mock).mockResolvedValue(null)
+
+                const result = await service.executeSendPushNotification(invocation)
+
+                expect(result.finished).toBe(true)
+                expect(result.error).toEqual(expect.stringContaining('Push notification integration not found'))
             })
 
             it.each([

@@ -13,7 +13,7 @@ export const INTAKE_MESSAGE_MAX_BYTES = 1.5 * 1024 * 1024
 export const INTAKE_MESSAGE_MAX_DEPTH = 256
 
 // Iterative, so the check itself cannot overflow the stack on the input it guards against.
-const nestsDeeperThan = (value: unknown, maxDepth: number): boolean => {
+export const nestsDeeperThan = (value: unknown, maxDepth: number): boolean => {
     const pending: [unknown, number][] = [[value, 0]]
     while (pending.length > 0) {
         const [current, depth] = pending.pop()!

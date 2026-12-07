@@ -596,8 +596,8 @@ export type HogFlowInvocationContext = {
     // Set by the transactional push API. A captured event can carry the push event's name, so the name alone doesn't
     // tell the worker that the run came from the API.
     transactionalPush?: true
-    // The push step's channels when the API accepted the send. A run whose step was moved to other channels is canceled.
-    transactionalPushChannels?: string
+    // Digest of the push step when the API accepted the send. A run whose step changed since is canceled.
+    transactionalPushStep?: string
     // ISO time the API accepted a transactional email send. It lives in the state so that it travels with the job
     // through Kafka, the queue and every reschedule, and the send's wait counts from it.
     acceptedAt?: string

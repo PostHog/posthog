@@ -11,7 +11,7 @@ import {
     resolvesByRepointedPerson,
 } from '~/cdp/services/hogflows/hogflow-person'
 import { applyPendingWake } from '~/cdp/services/hogflows/pending-wake'
-import { pushChannelsOf, sendsOnePushToRequestPerson } from '~/cdp/services/hogflows/transactional-push'
+import { pushStepDigestOf, sendsOnePushToRequestPerson } from '~/cdp/services/hogflows/transactional-push'
 import { instrumented } from '~/common/tracing/tracing-utils'
 import { logger } from '~/common/utils/logger'
 import { PluginsServerConfig, Team } from '~/types'
@@ -131,13 +131,12 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
                 }
                 if (
                     hogFlowInvocationState.transactionalPush === true &&
-                    hogFlowInvocationState.transactionalPushChannels !== undefined &&
-                    hogFlowInvocationState.transactionalPushChannels !== pushChannelsOf(hogFlow)
+                    hogFlowInvocationState.transactionalPushStep !== pushStepDigestOf(hogFlow)
                 ) {
                     canceledResults.push(
                         createCanceledInvocationResult(
                             item,
-                            'Run canceled: the push step sends through other channels than when the push was accepted',
+                            'Run canceled: the push step changed after the push was accepted',
                             hogFlow
                         )
                     )

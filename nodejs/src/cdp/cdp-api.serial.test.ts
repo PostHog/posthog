@@ -97,6 +97,7 @@ import { BATCH_PUBLISH_DEADLINE_MS } from './services/hogflows/transactional-ema
 import {
     TRANSACTIONAL_PUSH_TEAM_REQUESTS_PER_MINUTE,
     TransactionalPushRequest,
+    pushStepDigestOf,
     transactionalPushFingerprints,
     transactionalPushMacs,
 } from './services/hogflows/transactional-push'
@@ -5573,7 +5574,7 @@ describe('CDP API', () => {
             expect(mockQueueInvocations).toHaveBeenCalledTimes(1)
         })
 
-        const withPushStep = (hogFlow: HogFlow, keepsEmail: boolean): HogFlow => ({
+        const withPushStep = (hogFlow: HogFlow, keepsEmail: boolean, type = 'function_push'): HogFlow => ({
             ...hogFlow,
             actions: [
                 ...hogFlow.actions.filter((action) => keepsEmail || action.type !== 'function_email'),
@@ -5581,7 +5582,7 @@ describe('CDP API', () => {
                     id: 'push',
                     name: 'push',
                     description: '',
-                    type: 'function_push',
+                    type,
                     config: { template_id: 'template-native-push', inputs: {} },
                     created_at: 0,
                     updated_at: 0,
@@ -5593,6 +5594,11 @@ describe('CDP API', () => {
             ['a workflow with another trigger', () => transactionalFlow('schedule', 'active'), []],
             ['a transactional email that is not active', () => transactionalFlow('api', 'draft'), ['failed', 'queued']],
             ['a workflow that only sends a push', () => withPushStep(transactionalFlow('api', 'active'), false), []],
+            [
+                'a workflow that only runs the push template from a generic function step',
+                () => withPushStep(transactionalFlow('api', 'active'), false, 'function'),
+                [],
+            ],
         ] as const)('refuses to run %s', async (_desc, flow, loggedStatuses) => {
             const other = await insertHogFlow(flow())
 
@@ -7432,7 +7438,9 @@ describe('CDP API', () => {
             sealedStateKeys = api['config'].CDP_SEALED_STATE_KEYS
             mockQueueInvocations = jest.fn().mockResolvedValue(undefined)
             api['transactionalPush']['hogflowQueue'] = createMockJobQueue()
-            jest.spyOn(api['transactionalPush']['hogflowQueue'], 'queueInvocations').mockImplementation(mockQueueInvocations)
+            jest.spyOn(api['transactionalPush']['hogflowQueue'], 'queueInvocations').mockImplementation(
+                mockQueueInvocations
+            )
             produceOutput = jest.spyOn(api['transactionalPush']['outputs'], 'produce').mockResolvedValue(undefined)
         })
 
@@ -7463,6 +7471,7 @@ describe('CDP API', () => {
                         variables: { order_id: '42' },
                         triggerMetricPending: true,
                         transactionalPush: true,
+                        transactionalPushStep: pushStepDigestOf(hogFlow),
                     },
                 },
             })
@@ -7551,7 +7560,9 @@ describe('CDP API', () => {
         ])('refuses a send when the token write %s', async (_name, write) => {
             const hogFlow = await insertHogFlow(pushFlow())
             const useClient = api['transactionalPush']['redis'].useClient
-            jest.spyOn(api['transactionalPush']['redis'], 'useClient').mockImplementationOnce((options) => useClient(options, write))
+            jest.spyOn(api['transactionalPush']['redis'], 'useClient').mockImplementationOnce((options) =>
+                useClient(options, write)
+            )
 
             const res = await send(hogFlow.id)
 
@@ -7667,7 +7678,9 @@ describe('CDP API', () => {
             fingerprint = transactionalPushFingerprints(api['transactionalPush']['fingerprintSigner'], flowId, keyed)[0]
         ): Promise<void> => {
             const run = { id: runId } as CyclotronJobInvocation
-            await api['transactionalPush']['hogflowQueue'].queueInvocationsIdempotently([{ invocation: run, fingerprint }])
+            await api['transactionalPush']['hogflowQueue'].queueInvocationsIdempotently([
+                { invocation: run, fingerprint },
+            ])
         }
 
         it('answers a retry with the same key with the first send, and refuses the key for another request', async () => {
@@ -7676,7 +7689,9 @@ describe('CDP API', () => {
 
             const first = await send(hogFlow.id, keyed)
             const { fingerprint } = parseJSON(produced()[0].value!.toString())
-            expect(fingerprint).toEqual(transactionalPushFingerprints(api['transactionalPush']['fingerprintSigner'], hogFlow.id, keyed)[0])
+            expect(fingerprint).toEqual(
+                transactionalPushFingerprints(api['transactionalPush']['fingerprintSigner'], hogFlow.id, keyed)[0]
+            )
             await claim(hogFlow.id, keyed, first.body.invocation_id)
             const retry = await send(hogFlow.id, keyed)
             const other = await send(hogFlow.id, { ...keyed, distinct_id: 'someone-else' })
@@ -7726,11 +7741,52 @@ describe('CDP API', () => {
             expect([res.status, res.body]).toEqual([413, { error: 'message_too_large' }])
         })
 
+        it.each<[string, unknown[] | undefined, number]>([
+            ['the channels the sender reviewed', [8, '7'], 202],
+            ['no stated channels', undefined, 202],
+            ['other channels than the step now sends through', [7], 409],
+        ])('answers a send that states %s', async (_name, expectedChannels, status) => {
+            const hogFlow = await insertHogFlow(
+                pushFlow('active', 'function_push', { ...toRequestPerson, channels: { value: [7, 8] } })
+            )
+
+            const res = await send(hogFlow.id, { ...body, expected_channels: expectedChannels })
+
+            expect(res.status).toEqual(status)
+            if (status === 409) {
+                expect(res.body).toEqual({ error: 'template_changed' })
+                expect(produced()).toEqual([])
+            }
+        })
+
+        it('refuses variables nested too deep to fingerprint as an invalid request', async () => {
+            const hogFlow = await insertHogFlow(pushFlow())
+            let nested: Record<string, unknown> = {}
+            for (let i = 0; i < 5000; i++) {
+                nested = { x: nested }
+            }
+
+            // The depth is checked before the token, so the token doesn't need to cover this body.
+            const res = await send(hogFlow.id, { ...body, variables: nested }, mintToken(hogFlow.id))
+
+            expect([res.status, res.body]).toEqual([400, { error: 'invalid_request' }])
+            expect(produced()).toEqual([])
+        })
+
         it('answers a retry of a send claimed with an older key with the first send', async () => {
+            jest.replaceProperty(
+                api['transactionalPush'] as any,
+                'fingerprintSigner',
+                new EncryptedFields(`${hub.CDP_SEALED_STATE_KEYS},22beef0022beef0022beef0022beef22`)
+            )
             const hogFlow = await insertHogFlow(pushFlow())
             const keyed = { ...body, idempotency_key: `key-${new UUIDT().toString()}` }
             const first = await send(hogFlow.id, keyed)
-            const older = transactionalPushFingerprints(api['transactionalPush']['fingerprintSigner'], hogFlow.id, keyed)[1]
+            const older = transactionalPushFingerprints(
+                api['transactionalPush']['fingerprintSigner'],
+                hogFlow.id,
+                keyed
+            )[1]
             await claim(hogFlow.id, keyed, first.body.invocation_id, older)
 
             const retry = await send(hogFlow.id, keyed)
@@ -7781,7 +7837,9 @@ describe('CDP API', () => {
         it('produces a keyed push under its one run id when its claim lookup fails', async () => {
             const hogFlow = await insertHogFlow(pushFlow())
             const keyed = { ...body, idempotency_key: `key-${new UUIDT().toString()}` }
-            jest.spyOn(api['transactionalPush']['hogflowQueue'], 'findIdempotencyKeys').mockRejectedValue(new Error('connection refused'))
+            jest.spyOn(api['transactionalPush']['hogflowQueue'], 'findIdempotencyKeys').mockRejectedValue(
+                new Error('connection refused')
+            )
 
             const first = await send(hogFlow.id, keyed)
             const retry = await send(hogFlow.id, keyed)

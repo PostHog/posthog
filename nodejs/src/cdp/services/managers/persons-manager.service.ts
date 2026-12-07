@@ -1,3 +1,4 @@
+import { Code, ConnectError } from '@connectrpc/connect'
 import { Counter } from 'prom-client'
 
 import { ConsistentPersonReader, PersonReadRepository } from '~/common/persons/repositories/person-repository'
@@ -53,7 +54,17 @@ export type PersonManagerPersonWithDistinctId = PersonManagerPerson & {
 
 export type PersonLookupOptions = {
     forceFresh?: boolean
+    // Throw rather than fall back to the replica when the leader cannot be read, for a caller that would rather retry
+    // than act on properties that may predate a change.
+    requireLeaderRead?: boolean
     requiredProperties?: string[]
+}
+
+export class LeaderReadUnavailableError extends Error {
+    constructor(message: string) {
+        super(message)
+        this.name = 'LeaderReadUnavailableError'
+    }
 }
 
 function consistentReadReason(
@@ -77,6 +88,8 @@ export class PersonsManagerService {
     private lazyLoaderByDistinctId: LazyLoader<PersonManagerPersonWithDistinctId>
     private leaderReadsInFlight = new Map<string, Promise<InternalPerson | null>>()
     private leaderReadsPausedUntil = 0
+    // A router without a leader has nothing fresher than the replica, so a lookup that requires the leader uses it.
+    private routerHasNoLeader = false
 
     constructor(
         private teamManager: TeamManager,
@@ -156,12 +169,18 @@ export class PersonsManagerService {
         }
         if (Date.now() < this.leaderReadsPausedUntil) {
             consistentReadsCounter.inc({ reason, outcome: 'skipped' })
+            if (options?.requireLeaderRead && !this.routerHasNoLeader) {
+                throw new LeaderReadUnavailableError('Consistent person reads are paused')
+            }
             return
         }
 
         try {
             const consistent = await this.readFromLeader(this.consistentPersonReader, person)
             consistentReadsCounter.inc({ reason, outcome: consistent ? 'found' : 'not_found' })
+            if (!consistent && options?.requireLeaderRead) {
+                throw new LeaderReadUnavailableError('The leader has no row for this person')
+            }
             if (consistent) {
                 // `person` is the cached entry, so a later lookup does not go back to older properties.
                 person.properties = consistent.properties
@@ -172,14 +191,21 @@ export class PersonsManagerService {
                 }
             }
         } catch (error) {
+            if (error instanceof LeaderReadUnavailableError) {
+                throw error
+            }
             // A failed consistent read must not fail the lookup.
             this.leaderReadsPausedUntil = Date.now() + LEADER_READ_COOLDOWN_MS
+            this.routerHasNoLeader = error instanceof ConnectError && error.code === Code.Unimplemented
             consistentReadsCounter.inc({ reason, outcome: 'error' })
             logger.warn('[PersonManager]', 'Consistent person read failed, using the replica properties', {
                 teamId: person.team_id,
                 personId: person.id,
                 error: String(error),
             })
+            if (options?.requireLeaderRead && !this.routerHasNoLeader) {
+                throw new LeaderReadUnavailableError('Consistent person read failed')
+            }
         }
     }
 

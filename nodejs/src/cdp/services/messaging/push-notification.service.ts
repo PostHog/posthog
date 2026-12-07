@@ -392,8 +392,10 @@ export class PushNotificationService {
         const noTokenPlatforms: PushPlatform[] = []
         let unregisteredCount = 0
         for (const integrationId of integrationIds) {
-            // Nobody to read tokens from, so every channel is skipped the way a person with no device is.
-            if (!recipient) {
+            // Nobody to read tokens from, so every channel is skipped the way a person with no device is. A
+            // transactional push checks the channel first, so its outcome doesn't tell whether the person exists.
+            const checksChannelFirst = invocation.state.transactionalPush === true
+            if (!recipient && !checksChannelFirst) {
                 skippedCount++
                 continue
             }
@@ -407,6 +409,10 @@ export class PushNotificationService {
                     throw new Error(
                         'The push notification integration could not be decrypted. Reconnect the integration.'
                     )
+                }
+                if (!recipient) {
+                    skippedCount++
+                    continue
                 }
 
                 let outcome: ChannelOutcome
@@ -625,6 +631,8 @@ export class PushNotificationService {
             const fresh = runDistinctId
                 ? await this.personsManager.getCyclotronPerson(invocation.teamId, runDistinctId, 'distinct_id', {
                       forceFresh: true,
+                      // A replica can still hold a device that logged out, so a transactional push waits for the leader.
+                      requireLeaderRead: invocation.state.transactionalPush === true,
                   })
                 : null
             return fresh
