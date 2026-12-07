@@ -890,6 +890,13 @@ class SourceFilterPreviewResponseSerializer(FilterExpressionErrorSerializer):
     excluded = SourceFilterPreviewRecordSerializer(
         many=True, help_text="The newest records that the filter excludes, at most 10."
     )
+    skipped_table_count = serializers.IntegerField(
+        help_text=(
+            "Synced warehouse tables of the source that the preview did not read. The preview reads at most 20 "
+            "tables, the most recently synced first, so the counts and records leave out the rest. 0 when it read "
+            "every table, and 0 unless `status` is `ok`."
+        )
+    )
 
 
 class SourceFilterValidateResponseSerializer(FilterExpressionErrorSerializer):
@@ -2387,6 +2394,22 @@ class PersonalRankingQuerySerializer(serializers.Serializer):
     )
 
 
+class SignalReportErrorTrackingIssueQuerySerializer(serializers.Serializer):
+    issue_id = serializers.UUIDField(help_text="Id of an error tracking issue in this project.")
+
+
+class SignalReportErrorTrackingIssueResponseSerializer(serializers.Serializer):
+    report_ids = serializers.ListField(
+        child=serializers.UUIDField(),
+        help_text=(
+            "Ids of the inbox reports that reference the issue, most recently updated first, at most 10. A report "
+            "references the issue when its signals came from the issue, when a scout cited the issue as evidence, "
+            "or when its evidence or summary links the issue. Read one with inbox-reports-retrieve. An empty list "
+            "means no report references the issue."
+        ),
+    )
+
+
 class SignalReportSearchQuerySerializer(serializers.Serializer):
     query = serializers.CharField(
         max_length=1000,
@@ -2421,7 +2444,11 @@ class SignalReportSearchQuerySerializer(serializers.Serializer):
         ),
     )
     created_after = serializers.DateTimeField(
-        required=False, help_text="ISO 8601 datetime. Keeps reports created at or after this time."
+        required=False,
+        help_text=(
+            "ISO 8601 datetime. Keeps reports created at or after this time. Defaults to 30 days ago. Pass an "
+            "earlier time to search older reports."
+        ),
     )
     limit = serializers.IntegerField(
         min_value=1,
@@ -3814,6 +3841,11 @@ class SignalReportListSerializer(SignalReportSerializer):
             "Null when the language model did not rank the report, and for every other ranker."
         ),
     )
+    suggested_reviewer_count = serializers.IntegerField(
+        read_only=True,
+        default=0,
+        help_text="How many reviewers the report's newest reviewer suggestion names.",
+    )
     monitoring_summary = serializers.SerializerMethodField(
         help_text=(
             "Progress of the current Monitoring period, for the inbox row. Null unless the report is in Monitoring "
@@ -3839,6 +3871,7 @@ class SignalReportListSerializer(SignalReportSerializer):
             "inbox_merge_key",
             "personal_tier",
             "personal_reason",
+            "suggested_reviewer_count",
             "monitoring_summary",
             "monitoring_outcome",
             "link_summary",
@@ -3972,6 +4005,14 @@ class SignalReportListQuerySerializer(SignalReportFilterQuerySerializer):
             "For sort=recommended and sort=personal when the ranker is personal: the ranking_id of the "
             "first page. Pass it on later pages, so a new personal "
             "ranking does not reorder them. When that ranking no longer exists, the latest one applies."
+        ),
+    )
+    for_you_first = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text=(
+            "Put the reports `view=for_you` returns before every other report, each part in the requested "
+            "order. Lets a client that shows a For you group page through it before the rest. Defaults to false."
         ),
     )
     count_only = serializers.BooleanField(

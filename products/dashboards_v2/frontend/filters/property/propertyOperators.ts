@@ -52,6 +52,11 @@ const DATE = [option(PropertyOperator.IsDateAfter, 'after'), option(PropertyOper
 
 const BOOLEAN = [option(PropertyOperator.Exact, 'is'), ...SET]
 
+export const COHORT_OPERATORS = [
+    option(PropertyOperator.In, 'in cohort'),
+    option(PropertyOperator.NotIn, 'not in cohort'),
+]
+
 /** An unknown type is treated as text. */
 export function operatorsFor(type: PropertyType | null | undefined): OperatorOption[] {
     switch (type) {

@@ -1,0 +1,99 @@
+import { z } from 'zod'
+
+import type { OptionValue, VizDefinition, VizOptions, VizSpec } from './vizTypes'
+
+export const DEFAULT_OPTION_GROUP = 'Display options'
+
+export type ChartOptionField = {
+    /** Where the option sits in `viz.options`, such as `legend.position`. */
+    key: string
+    label: string
+    group: string
+} & (
+    | { control: 'switch' }
+    | { control: 'choice'; choices: string[] }
+    | { control: 'number' }
+    | { control: 'text' }
+    | { control: 'custom' }
+)
+
+function optionLabel(name: string, field: z.ZodType): string {
+    return field.meta()?.title ?? field.description ?? name.charAt(0).toUpperCase() + name.slice(1)
+}
+
+function fieldsOf(
+    shape: Record<string, z.ZodType>,
+    parentKey: string | null,
+    parentGroup: string,
+    editors: VizDefinition['optionEditors']
+): ChartOptionField[] {
+    return Object.entries(shape).flatMap(([name, field]): ChartOptionField[] => {
+        const inner = field instanceof z.ZodOptional ? (field.unwrap() as z.ZodType) : field
+        const key = parentKey ? `${parentKey}.${name}` : name
+        const ownGroup = field.meta()?.group
+        const group = typeof ownGroup === 'string' ? ownGroup : parentGroup
+        const base = { key, label: optionLabel(name, field), group }
+        if (editors?.[key]) {
+            return [{ ...base, control: 'custom' }]
+        }
+        if (inner instanceof z.ZodBoolean) {
+            return [{ ...base, control: 'switch' }]
+        }
+        if (inner instanceof z.ZodEnum) {
+            return [{ ...base, control: 'choice', choices: inner.options as string[] }]
+        }
+        if (inner instanceof z.ZodNumber) {
+            return [{ ...base, control: 'number' }]
+        }
+        if (inner instanceof z.ZodString) {
+            return [{ ...base, control: 'text' }]
+        }
+        if (inner instanceof z.ZodObject) {
+            return fieldsOf(inner.shape as Record<string, z.ZodType>, key, group, editors)
+        }
+        return []
+    })
+}
+
+export function chartOptionFields(viz: VizSpec & Pick<VizDefinition, 'optionEditors'>): ChartOptionField[] {
+    if (!(viz.optionsSchema instanceof z.ZodObject)) {
+        return []
+    }
+    return fieldsOf(viz.optionsSchema.shape as Record<string, z.ZodType>, null, DEFAULT_OPTION_GROUP, viz.optionEditors)
+}
+
+export function optionSections(fields: ChartOptionField[]): { group: string; fields: ChartOptionField[] }[] {
+    const sections = new Map<string, ChartOptionField[]>()
+    for (const field of fields) {
+        sections.set(field.group, [...(sections.get(field.group) ?? []), field])
+    }
+    return [...sections].map(([group, grouped]) => ({ group, fields: grouped }))
+}
+
+function childOptions(value: OptionValue | undefined): VizOptions {
+    return typeof value === 'object' && !Array.isArray(value) ? value : {}
+}
+
+export function optionAt(options: VizOptions, key: string): OptionValue | undefined {
+    return key.split('.').reduce<OptionValue | undefined>((value, name) => childOptions(value)[name], options)
+}
+
+/** Unsetting an option removes it, and the parent it leaves empty, so no `legend: {}` is saved. */
+export function withOption(options: VizOptions, key: string, value: OptionValue | undefined): VizOptions {
+    const [name, ...rest] = key.split('.')
+    const { [name]: current, ...others } = options
+    if (rest.length === 0) {
+        return value === undefined ? others : { ...options, [name]: value }
+    }
+    const child = withOption(childOptions(current), rest.join('.'), value)
+    return Object.keys(child).length === 0 ? others : { ...options, [name]: child }
+}
+
+/** An option's key as part of a `data-attr`, where a dot would read as a separator. */
+export function optionSlug(key: string): string {
+    return key.split('.').join('-')
+}
+
+export function choiceLabel(choice: string): string {
+    return choice.charAt(0).toUpperCase() + choice.slice(1)
+}

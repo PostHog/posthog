@@ -87,6 +87,8 @@ describe('ThreadDiscussions', () => {
                             channel_id: 'C123',
                             channel_name: 'support-eng',
                             url: 'https://slack.com/archives/C123/p1',
+                            can_unlink: false,
+                            linked_at: null,
                         },
                     }),
                 })}
@@ -161,6 +163,22 @@ describe('ThreadDiscussions', () => {
     describe('discussionTimelineExtras', () => {
         it('anchors each entry at the root comment', () => {
             expect(discussionTimelineExtras([thread()], jest.fn())[0].at).toBe('2026-01-01T00:00:00Z')
+        })
+
+        it('anchors a linked Slack thread at when it was linked, not when it started in Slack', () => {
+            const linked = thread({
+                comment: comment({
+                    slack_thread: {
+                        channel_id: 'C123',
+                        channel_name: 'support-eng',
+                        url: 'https://slack.com/archives/C123/p1',
+                        can_unlink: true,
+                        linked_at: '2026-01-05T00:00:00Z',
+                    },
+                }),
+            })
+
+            expect(discussionTimelineExtras([linked], jest.fn())[0].at).toBe('2026-01-05T00:00:00Z')
         })
 
         it('falls back to the first reply when the root was deleted', () => {

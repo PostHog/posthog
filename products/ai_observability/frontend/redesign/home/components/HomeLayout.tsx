@@ -1,14 +1,15 @@
 import { ReactNode } from 'react'
 
-import { HomeSectionPlaceholder } from './HomeSectionPlaceholder'
-
 export interface HomeLayoutProps {
     filters: ReactNode
     dashboardLink: ReactNode
     tiles: ReactNode
     showComparison: boolean
     instrumentation: ReactNode
+    topics: ReactNode
     expensivePeople: ReactNode
+    toReview: ReactNode
+    evals: ReactNode
 }
 
 export function HomeLayout({
@@ -17,7 +18,10 @@ export function HomeLayout({
     tiles,
     showComparison,
     instrumentation,
+    topics,
     expensivePeople,
+    toReview,
+    evals,
 }: HomeLayoutProps): JSX.Element {
     return (
         <div className="@container flex min-w-0 flex-col gap-4">
@@ -32,10 +36,10 @@ export function HomeLayout({
             </div>
             {tiles}
             {instrumentation}
-            <HomeSectionPlaceholder section="to-review" title="To review" switchLabels={['Sessions', 'Traces']} />
-            <HomeSectionPlaceholder section="evals" title="Evals to inspect" />
+            {toReview}
+            {evals}
             <div className="grid grid-cols-1 gap-4 @3xl:grid-cols-2">
-                <HomeSectionPlaceholder section="topics" title="Top topics" />
+                {topics}
                 {expensivePeople}
             </div>
         </div>

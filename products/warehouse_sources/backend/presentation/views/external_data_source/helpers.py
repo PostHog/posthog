@@ -8,7 +8,8 @@ from typing import TYPE_CHECKING, Any
 
 from django.db.models import Q, QuerySet
 
-from rest_framework.exceptions import ValidationError
+from rest_framework import status
+from rest_framework.exceptions import APIException, ValidationError
 
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
@@ -36,10 +37,12 @@ from products.warehouse_sources.backend.facade.source_config import (
 from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore, UnreadableSourceInputsError
 from products.warehouse_sources.backend.facade.source_management import (
     DATABASE_HOST_NOT_ALLOWED_GUIDANCE,
+    SOURCE_TYPE_PAUSED_MESSAGE,
     AnySource,
     Config,
     FieldType,
     SourceSchema,
+    is_source_type_paused,
     source_requires_ssl,
 )
 from products.warehouse_sources.backend.facade.source_secrets import (
@@ -51,6 +54,9 @@ from products.warehouse_sources.backend.facade.source_secrets import (
     source_secret_values,
 )
 from products.warehouse_sources.backend.facade.types import ManagedWarehouseSQLMode
+from products.warehouse_sources.backend.presentation.views.external_data_source.source_type_field import (
+    resolve_known_source_key,
+)
 
 if TYPE_CHECKING:
     from posthog.integrations import IntegrationUsage
@@ -141,6 +147,28 @@ REFRESH_SCHEMAS_EXPECTED_ERROR_MESSAGES = {
     "database host not allowed": DATABASE_HOST_NOT_ALLOWED_GUIDANCE,
     "temporary failure resolving": "Could not resolve the source host right now. Try again in a moment.",
 }
+
+
+class SourceTypePausedAPIError(APIException):
+    status_code = status.HTTP_400_BAD_REQUEST
+    default_detail = SOURCE_TYPE_PAUSED_MESSAGE
+    default_code = "source_type_paused"
+
+
+def refuse_if_source_type_paused(team_id: int, source_type: object) -> None:
+    """Refuse a request that would connect to a source of a type `warehouse-sources-paused` pauses.
+
+    The submitted name is resolved to its registry key first, because the endpoints accept other
+    spellings of a type and the flag matches the registry key.
+    """
+    if not isinstance(source_type, str) or not source_type:
+        return
+    try:
+        source_key = resolve_known_source_key(source_type)
+    except ValueError:
+        return
+    if is_source_type_paused(team_id, str(source_key)):
+        raise SourceTypePausedAPIError()
 
 
 def _exception_text(error: Exception) -> str:

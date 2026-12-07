@@ -10,6 +10,21 @@ import { humanFriendlyNumber } from 'lib/utils/numbers'
 import type { EvaluationResultApi, PassRateSummaryApi } from '../../generated/api.schemas'
 import { formatPercent } from './evaluationOverviewDisplay'
 
+/** The runs a pass rate leaves out, N/A and skipped, or nothing when there are none. */
+export function EvaluationRunsOutsideRate({ row }: { row: EvaluationResultApi }): JSX.Element | null {
+    const outside = (
+        [
+            ['N/A', row.notApplicableCount],
+            ['skipped', row.skippedCount],
+        ] as [string, number][]
+    ).filter(([, count]) => count > 0)
+    return outside.length > 0 ? (
+        <div className="text-xs text-secondary">
+            {`Not in the rate: ${outside.map(([label, count]) => `${humanFriendlyNumber(count)} ${label}`).join(' · ')}`}
+        </div>
+    ) : null
+}
+
 export function EvaluationResultOutcomes({
     row,
     summary,
@@ -26,12 +41,6 @@ export function EvaluationResultOutcomes({
         [summary]
     )
     const total = summary.passed + summary.failed
-    const outside = (
-        [
-            ['N/A', row.notApplicableCount],
-            ['skipped', row.skippedCount],
-        ] as [string, number][]
-    ).filter(([, count]) => count > 0)
 
     return (
         <>
@@ -56,11 +65,7 @@ export function EvaluationResultOutcomes({
                     </span>
                 ))}
             </div>
-            {outside.length > 0 && (
-                <div className="text-xs text-secondary">
-                    {`Not in the rate: ${outside.map(([label, count]) => `${humanFriendlyNumber(count)} ${label}`).join(' · ')}`}
-                </div>
-            )}
+            <EvaluationRunsOutsideRate row={row} />
         </>
     )
 }

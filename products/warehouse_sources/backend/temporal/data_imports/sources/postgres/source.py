@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 
 from posthog.exceptions_capture import capture_exception
-from posthog.psycopg_helpers import HOST_RESOLUTION_TIMEOUT_ERROR, TEMPORARY_HOST_RESOLUTION_ERROR
+from posthog.psycopg_helpers import BINARY_RESULT_ERROR, HOST_RESOLUTION_TIMEOUT_ERROR, TEMPORARY_HOST_RESOLUTION_ERROR
 
 from products.data_warehouse.backend.facade.api import reconcile_postgres_schemas
 from products.warehouse_sources.backend.facade.source_config import (
@@ -71,6 +71,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.c
 from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres import (
     _CONNECTION_DROPPED_ERROR_SUBSTRINGS,
     _CONNECTION_LIMIT_ERROR_SUBSTRINGS,
+    _FULL_TABLE_TIMEOUT_ERROR,
     _POOLER_CONNECTION_DROPPED_ERROR_SUBSTRINGS,
     _SERVER_STARTING_UP_ERROR_SUBSTRINGS,
     _SERVICE_UNAVAILABLE_ERROR_SUBSTRING,
@@ -98,6 +99,8 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.x
     xmin_cursor_from_legacy,
 )
 from products.warehouse_sources.backend.types import ExternalDataSourceType, IncrementalField, IncrementalFieldType
+
+_HOST_MISSING_ERROR = "Enter your database's hostname in the host field (for example, db.example.com)."
 
 _HOST_IS_URL_ERROR = (
     "Enter just the hostname in the host field (for example, db.example.com), not a full URL or "
@@ -342,6 +345,18 @@ PostgresErrors = {
     # A server using `pam` auth in pg_hba.conf words a bad password this way, so the libpq
     # password keys above don't match it.
     "PAM authentication failed": _INVALID_CREDENTIALS_VALIDATION_ERROR,
+    # The server requires SCRAM channel binding, but something between PostHog and the database
+    # re-terminates the encrypted connection, so the channel-binding data never matches.
+    # `get_non_retryable_errors` already handles this on the streaming path; map it here too so
+    # validation returns an actionable message instead of the generic fallback.
+    "SCRAM channel binding check failed": (
+        "Your database rejected the connection during authentication "
+        '("SCRAM channel binding check failed"). This usually means something between PostHog and '
+        "your database (a connection pooler, proxy, or load balancer) re-terminates the encrypted "
+        "connection, which breaks the channel-binding check. Ask your database provider whether the "
+        "connection path does this, or turn off the channel-binding requirement on your database, "
+        "then try again."
+    ),
     # A PgBouncer-style pooler (for example Supabase's on port 6543) rejects a username that isn't
     # in its own user list before Postgres sees it.
     "no such user": (
@@ -453,6 +468,14 @@ _FOREIGN_SERVER_UNREACHABLE_ERROR = (
 _FOREIGN_SERVER_UNREACHABLE_EXHAUSTED_MESSAGE = (
     f"{_FOREIGN_SERVER_UNREACHABLE_ERROR} This kept happening on every retry. This sync is still "
     "enabled and will run again on its next schedule."
+)
+
+# Terminal twin of `_FULL_TABLE_TIMEOUT_ERROR` once every retry of a full-table read hit the
+# customer's statement timeout. The schema stays enabled, so it must not read like the sync needs
+# re-enabling.
+_FULL_TABLE_TIMEOUT_EXHAUSTED_MESSAGE = (
+    f"{_FULL_TABLE_TIMEOUT_ERROR} This kept happening on every retry. This sync is still enabled and "
+    "will run again on its next schedule."
 )
 
 # sshtunnel raises BaseSSHTunnelForwarderError("Could not establish session to SSH gateway") when it
@@ -916,6 +939,8 @@ class PostgresSource(
             # parent) — deterministic, so don't retry. `XminUnsupportedError` matches once Temporal
             # wraps the failure; the message fragment matches the raw activity-level `str(e)`.
             "XminUnsupportedError": None,
+            # A server that breaks the wire protocol does so on every run, so a retry only connects to it again.
+            BINARY_RESULT_ERROR: None,
             "is already the name of another table of this source": (
                 "The history table for this table would have the same name as another table of this source. "
                 "Choose the consolidated table only for this table, or rename the other table on your database."
@@ -1041,6 +1066,19 @@ class PostgresSource(
                 '("PAM authentication failed"). Your PostgreSQL server authenticates this user '
                 "through PAM (for example against the system password database or LDAP), and it "
                 "rejected the username or password. Check your credentials, then re-enable the sync."
+            ),
+            # The server requires SCRAM channel binding, but something between PostHog and the
+            # database re-terminates the encrypted connection (a connection pooler, proxy, or load
+            # balancer), so the channel-binding data the client computes never matches what the
+            # server expects — "FATAL: SCRAM channel binding check failed". This is a property of
+            # the network path, not of the password, and every retry reaches the same mismatch.
+            "SCRAM channel binding check failed": (
+                "Your database rejected the connection during authentication "
+                '("SCRAM channel binding check failed"). This usually means something between '
+                "PostHog and your database (a connection pooler, proxy, or load balancer) "
+                "re-terminates the encrypted connection, which breaks the channel-binding check. "
+                "Ask your database provider whether the connection path does this, or turn off the "
+                "channel-binding requirement on your database, then re-enable the sync."
             ),
             # Postgres's host-based access control (pg_hba.conf) rejects the connecting host/user/
             # database combination outright, before password auth is even attempted: "FATAL: no
@@ -1914,6 +1952,11 @@ class PostgresSource(
         # transient foreign-server blip would still be logged at `exception` and flood error
         # tracking, the exact failure mode this set exists to avoid.
         #
+        # `_FULL_TABLE_TIMEOUT_ERROR` is a full-table read cut off by the customer's own
+        # statement_timeout. It stays retryable on purpose, because a full-table read restarts
+        # from scratch and can finish on a later attempt. Without it here, `_handle_import_error`
+        # reports every attempt as a PostHog exception.
+        #
         # "canceling statement due to statement timeout" reaching here is a genuine server-side
         # statement_timeout cancellation that nothing converted first — unlike the data-read path
         # (`get_rows`'s offset chunking and server-cursor FETCH), which always converts this into a
@@ -1958,6 +2001,7 @@ class PostgresSource(
             _POOLER_AUTH_CIRCUIT_BREAKER_ERROR,
             _DATABASE_UUID_NOT_FOUND_ERROR,
             _FOREIGN_SERVER_UNREACHABLE_ERROR,
+            _FULL_TABLE_TIMEOUT_ERROR,
         }
 
     def get_retry_exhausted_errors(self) -> dict[str, str]:
@@ -1989,6 +2033,7 @@ class PostgresSource(
             _POOLER_AUTH_CIRCUIT_BREAKER_ERROR: _POOLER_AUTH_CIRCUIT_BREAKER_EXHAUSTED_MESSAGE,
             _DATABASE_UUID_NOT_FOUND_ERROR: _DATABASE_UUID_NOT_FOUND_EXHAUSTED_MESSAGE,
             _FOREIGN_SERVER_UNREACHABLE_ERROR: _FOREIGN_SERVER_UNREACHABLE_EXHAUSTED_MESSAGE,
+            _FULL_TABLE_TIMEOUT_ERROR: _FULL_TABLE_TIMEOUT_EXHAUSTED_MESSAGE,
         }
 
     def reconcile_schema_metadata(
@@ -2247,6 +2292,10 @@ class PostgresSource(
         is_ssh_valid, ssh_valid_errors = self.ssh_tunnel_is_valid(config, team_id)
         if not is_ssh_valid:
             return is_ssh_valid, ssh_valid_errors
+
+        # `validate_config` only checks that the key is present, so an API caller can send `"host": null`.
+        if not isinstance(config.host, str) or not config.host.strip():
+            return False, _HOST_MISSING_ERROR
 
         # A pasted URL or connection string in the host field otherwise fails DNS resolution with a
         # misleading "check the spelling" message that echoes the raw value back (which can embed

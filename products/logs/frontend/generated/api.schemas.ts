@@ -647,6 +647,11 @@ export type LogsAlertConfigurationApiLabels = { [key: string]: string }
  */
 export type LogsAlertConfigurationApiAnnotations = { [key: string]: string }
 
+/**
+ * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
+ */
+export type LogsAlertConfigurationApiManagedVia = { [key: string]: string }
+
 export interface LogsAlertConfigurationApi {
     /** Unique identifier for this alert. */
     readonly id: string
@@ -738,6 +743,10 @@ export interface LogsAlertConfigurationApi {
     labels?: LogsAlertConfigurationApiLabels
     /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. Notifications show annotations. Only an alert the alerts platform evaluates can have annotations. Any other alert reads as empty and rejects a value. Omit it on update to keep the current annotations. A value replaces all of them. */
     annotations?: LogsAlertConfigurationApiAnnotations
+    /** Whether the alert's destinations get a message when the alert resolves. Incident destinations such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on update to keep the current value. */
+    send_resolved?: boolean
+    /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
+    readonly managed_via: LogsAlertConfigurationApiManagedVia
     /** Whether the alerts platform evaluates this alert and sends its notifications. Only such an alert can set labels, annotations, or a grouping other than single. */
     readonly platform_owned: boolean
     /**
@@ -773,6 +782,11 @@ export type LogsAlertConfigurationDetailApiLabels = { [key: string]: string }
  * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. Notifications show annotations. Only an alert the alerts platform evaluates can have annotations. Any other alert reads as empty and rejects a value. Omit it on update to keep the current annotations. A value replaces all of them.
  */
 export type LogsAlertConfigurationDetailApiAnnotations = { [key: string]: string }
+
+/**
+ * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
+ */
+export type LogsAlertConfigurationDetailApiManagedVia = { [key: string]: string }
 
 /**
  * * `critical` - critical
@@ -936,6 +950,10 @@ export interface LogsAlertConfigurationDetailApi {
     labels?: LogsAlertConfigurationDetailApiLabels
     /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. Notifications show annotations. Only an alert the alerts platform evaluates can have annotations. Any other alert reads as empty and rejects a value. Omit it on update to keep the current annotations. A value replaces all of them. */
     annotations?: LogsAlertConfigurationDetailApiAnnotations
+    /** Whether the alert's destinations get a message when the alert resolves. Incident destinations such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on update to keep the current value. */
+    send_resolved?: boolean
+    /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
+    readonly managed_via: LogsAlertConfigurationDetailApiManagedVia
     /** Whether the alerts platform evaluates this alert and sends its notifications. Only such an alert can set labels, annotations, or a grouping other than single. */
     readonly platform_owned: boolean
     /**
@@ -964,6 +982,11 @@ export type PatchedLogsAlertConfigurationApiLabels = { [key: string]: string }
  * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. Notifications show annotations. Only an alert the alerts platform evaluates can have annotations. Any other alert reads as empty and rejects a value. Omit it on update to keep the current annotations. A value replaces all of them.
  */
 export type PatchedLogsAlertConfigurationApiAnnotations = { [key: string]: string }
+
+/**
+ * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
+ */
+export type PatchedLogsAlertConfigurationApiManagedVia = { [key: string]: string }
 
 export interface PatchedLogsAlertConfigurationApi {
     /** Unique identifier for this alert. */
@@ -1056,6 +1079,10 @@ export interface PatchedLogsAlertConfigurationApi {
     labels?: PatchedLogsAlertConfigurationApiLabels
     /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. Notifications show annotations. Only an alert the alerts platform evaluates can have annotations. Any other alert reads as empty and rejects a value. Omit it on update to keep the current annotations. A value replaces all of them. */
     annotations?: PatchedLogsAlertConfigurationApiAnnotations
+    /** Whether the alert's destinations get a message when the alert resolves. Incident destinations such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on update to keep the current value. */
+    send_resolved?: boolean
+    /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
+    readonly managed_via?: PatchedLogsAlertConfigurationApiManagedVia
     /** Whether the alerts platform evaluates this alert and sends its notifications. Only such an alert can set labels, annotations, or a grouping other than single. */
     readonly platform_owned?: boolean
     /**
@@ -3974,51 +4001,3 @@ export type LogsViewsListParams = {
      */
     offset?: number
 }
-
-export type TasksRunsLogsRetrieveParams = {
-    /**
-     * With tail_bytes, end the window before this entry index, so a client can page back through older turns: pass the X-Log-Offset of the oldest page it holds.
-     * @minimum 0
-     */
-    before?: number
-    /**
-     * 'chain' returns the run's whole history: the logs of the runs it continues, oldest first, then its own log. 'run' returns only this run's own log. It applies to the full log and to every slice.
-     *
-     * * `chain` - chain
-     * * `run` - run
-     * @minLength 1
-     */
-    scope?: TasksRunsLogsRetrieveScope
-    /**
-     * With tail_bytes, return every entry from this index to the end, with no preamble, so a client that holds the entries before it can catch up after a disconnect: pass the X-Log-Count of its last read. When those entries are too large, the response holds the latest turns as tail_bytes alone returns them, and X-Log-Offset is greater than start.
-     * @minimum 0
-     */
-    start?: number
-    /**
-     * Return only the latest turns of the log: the shortest suffix that starts at a user turn and holds at least this many bytes. The X-Log-Offset and X-Log-Count headers give the index of the first tail entry and the size of the full log. The slice starts with X-Log-Preamble earlier entries that still set run state, such as the run start, usage, mode, commands and open permission requests. X-Log-Turns-Before counts the user turns before the slice, so a client numbers turns the way the full log does.
-     * @minimum 1
-     */
-    tail_bytes?: number
-    /**
-     * 'full' returns every entry as stored. 'thread' drops the duplicate tool response copy in _meta.claudeCode.toolResponse and keeps only its decisionReason and message, for clients that render the conversation. It applies to the full log and to every slice.
-     *
-     * * `full` - full
-     * * `thread` - thread
-     * @minLength 1
-     */
-    view?: TasksRunsLogsRetrieveView
-}
-
-export type TasksRunsLogsRetrieveScope = (typeof TasksRunsLogsRetrieveScope)[keyof typeof TasksRunsLogsRetrieveScope]
-
-export const TasksRunsLogsRetrieveScope = {
-    Chain: 'chain',
-    Run: 'run',
-} as const
-
-export type TasksRunsLogsRetrieveView = (typeof TasksRunsLogsRetrieveView)[keyof typeof TasksRunsLogsRetrieveView]
-
-export const TasksRunsLogsRetrieveView = {
-    Full: 'full',
-    Thread: 'thread',
-} as const

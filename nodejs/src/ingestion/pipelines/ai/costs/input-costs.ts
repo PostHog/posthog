@@ -75,6 +75,28 @@ export const resolveCacheReportingExclusive = (event: PluginEvent): boolean => {
     return provablyExclusive
 }
 
+const hasAnthropicCacheWriteBreakdown = (event: PluginEvent): boolean =>
+    hasNumericProperty(event, '$ai_cache_creation_5m_input_tokens') &&
+    hasNumericProperty(event, '$ai_cache_creation_1h_input_tokens')
+
+const anthropicCacheWriteTokens = (event: PluginEvent): number =>
+    hasAnthropicCacheWriteBreakdown(event)
+        ? numericProperty(event, '$ai_cache_creation_5m_input_tokens') +
+          numericProperty(event, '$ai_cache_creation_1h_input_tokens')
+        : numericProperty(event, '$ai_cache_creation_input_tokens')
+
+/** Prompt context tokens including cache; exclusive reporting leaves cache out of `$ai_input_tokens`. */
+export const contextInputTokens = (event: PluginEvent, exclusive: boolean): number => {
+    const inputTokens = numericProperty(event, '$ai_input_tokens')
+    if (!exclusive) {
+        return inputTokens
+    }
+    const cacheWriteTokens = matchProvider(event, 'anthropic')
+        ? anthropicCacheWriteTokens(event)
+        : numericProperty(event, '$ai_cache_creation_input_tokens')
+    return inputTokens + numericProperty(event, '$ai_cache_read_input_tokens') + cacheWriteTokens
+}
+
 /**
  * Clamp the residual text-token pool to zero when modality tokens are present
  * and the subtraction would push it negative. This guards against modality
@@ -164,12 +186,11 @@ const computeCachedImageInputCost = (
     return bigDecimal.multiply(rate, cachedImageTokens)
 }
 
-export const calculateInputCost = (event: PluginEvent, cost: ResolvedModelCost): string => {
+export const calculateInputCost = (event: PluginEvent, cost: ResolvedModelCost, exclusive: boolean): string => {
     if (!event.properties) {
         return '0'
     }
 
-    const exclusive = resolveCacheReportingExclusive(event)
     event.properties['$ai_cache_reporting_exclusive'] = exclusive
 
     const inputTokens = numericProperty(event, '$ai_input_tokens')
@@ -211,15 +232,10 @@ export const calculateInputCost = (event: PluginEvent, cost: ResolvedModelCost):
     const imageTokensToSubtract = exclusive ? uncachedImageInputTokens : imageInputTokens
 
     if (matchProvider(event, 'anthropic')) {
-        const aggregateCacheWriteTokens = numericProperty(event, '$ai_cache_creation_input_tokens')
         const cacheWrite5mTokens = numericProperty(event, '$ai_cache_creation_5m_input_tokens')
         const cacheWrite1hTokens = numericProperty(event, '$ai_cache_creation_1h_input_tokens')
-        const hasCacheWriteBreakdown =
-            hasNumericProperty(event, '$ai_cache_creation_5m_input_tokens') &&
-            hasNumericProperty(event, '$ai_cache_creation_1h_input_tokens')
-        const cacheWriteTokens = hasCacheWriteBreakdown
-            ? cacheWrite5mTokens + cacheWrite1hTokens
-            : aggregateCacheWriteTokens
+        const hasCacheWriteBreakdown = hasAnthropicCacheWriteBreakdown(event)
+        const cacheWriteTokens = anthropicCacheWriteTokens(event)
 
         const cacheWrite5mRate = cost.cost.cache_write_token ?? bigDecimal.multiply(cost.cost.prompt_token, 1.25)
         const cacheWrite1hRate =

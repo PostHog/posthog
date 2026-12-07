@@ -40,23 +40,6 @@
     overflow-y: auto;
 }
 
-.FilterBar__group {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-    align-items: flex-start;
-}
-
-.FilterBar__group + .FilterBar__group {
-    margin-top: 0.25rem;
-}
-
-.FilterBar__groupTitle {
-    font-size: var(--text-xs);
-    font-weight: 600;
-    color: var(--muted-foreground);
-}
-
 .FilterBar__add {
     padding: 0.5rem;
 }

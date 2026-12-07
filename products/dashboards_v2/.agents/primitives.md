@@ -70,7 +70,7 @@ To compose the primitives on another product's page, follow [composing.md](compo
 ## Tiles and panels
 
 - A tile is the container. It owns what every tile shares: where it sits in the grid, dragging and resizing, the right-click menu, and its parts and appearance. Tile code lives in `frontend/tiles/`.
-- A panel is the content a tile shows, such as a chart or markdown. A team adds its own panel type through a `PanelDefinition` and passes it to the dashboard. Panel code lives in `frontend/panels/`. To add or change a panel type, use the `/adding-dashboard-v2-panel-types` skill.
+- A panel is the content a tile shows, such as a chart or markdown. A team adds its own panel type through a `PanelDefinition` and passes it to the dashboard. Panel code lives in `frontend/panels/`. To add or change a panel type, use the `/adding-dashboard-v2-content` skill.
 - A tile does not know which panel it holds. Behavior that only one kind of content needs goes in that panel type, not in the tile.
 
 ### Which to build for new content
@@ -78,8 +78,8 @@ To compose the primitives on another product's page, follow [composing.md](compo
 Pick the first that fits:
 
 1. **A query result** drawn as a chart, number or table: a kind of chart (`VizSpec` passed in `createChartPanel({ extraVizTypes })`). It gets queries, filters, sample data, image export and the chart menu for free. See "Your own kind of chart" in [composing.md](composing.md).
-2. **A product's own component**, such as a prompt, a list with actions or a filter control: custom content in a content package. Use `/adding-dashboard-v2-custom-content`.
-3. **A new kind of content every host could use**, with its own config and loading, such as markdown: a panel type. Use `/adding-dashboard-v2-panel-types`.
+2. **A product's own component**, such as a prompt, a list with actions or a filter control: custom content in a content package. Use `/adding-dashboard-v2-content`.
+3. **A new kind of content every host could use**, with its own config and loading, such as markdown: a panel type. Use `/adding-dashboard-v2-content`.
 
 ## Styling
 

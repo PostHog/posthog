@@ -14,7 +14,6 @@ from temporalio.exceptions import ApplicationError
 from posthog.schema import RecordingsQuery
 
 from posthog.dataclasses import frozen
-from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counter import read_stuck_session_ids
 
 from products.replay_vision.backend.enqueue_claims import pending_enqueue_claims_for_scanner
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
@@ -78,6 +77,7 @@ from products.replay_vision.backend.temporal.sweep_types import (
     FindScannerCandidatesOutput,
 )
 from products.replay_vision.backend.variant_analysis import pause_variant_analysis_scouts
+from products.session_replay.backend.facade.api import read_stuck_session_ids
 
 
 @frozen

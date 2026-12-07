@@ -11,7 +11,7 @@ from django.utils import timezone
 
 from posthog.models import ActivityLog, Comment
 from posthog.models.data_deletion_request import DataDeletionRequest
-from posthog.models.uploaded_media import UploadedMedia
+from posthog.models.uploaded_media import MEDIA_PURPOSE_CONVERSATIONS_PRIVATE_ATTACHMENT, UploadedMedia
 from posthog.storage.object_storage import ObjectStorageError
 
 from products.business_knowledge.backend.models import (
@@ -55,6 +55,14 @@ class TestPurgeDeletedTickets(BaseTest):
             media_location="uploads/shot.png",
             purpose=CONVERSATIONS_ATTACHMENT_MEDIA_PURPOSE,
         )
+        private_document = UploadedMedia.objects.create(
+            team=self.team,
+            file_name="report.csv",
+            content_type="text/csv",
+            media_location="uploads/report.csv",
+            purpose=MEDIA_PURPOSE_CONVERSATIONS_PRIVATE_ATTACHMENT,
+            created_by=self.user,
+        )
         team_file = UploadedMedia.objects.create(
             team=self.team,
             created_by=None,
@@ -72,12 +80,31 @@ class TestPurgeDeletedTickets(BaseTest):
             scope="conversations_ticket",
             item_id=str(ticket.id),
             content=f"see /uploaded_media/{media.id} /uploaded_media/{team_file.id} /uploaded_media/{shared.id}",
+            rich_content={
+                "type": "doc",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "report.csv",
+                        "marks": [
+                            {
+                                "type": "link",
+                                "attrs": {
+                                    "href": f"/api/projects/{self.team.id}/conversations/tickets/{ticket.id}"
+                                    f"/attachments/{private_document.id}/"
+                                },
+                            }
+                        ],
+                    }
+                ],
+            },
         )
         Comment.objects.create(
             team=self.team,
             scope="conversations_ticket",
             item_id=str(fresh.id),
-            content="also attached",
+            # A copy of a private document's link from someone other than its uploader does not keep it.
+            content=f"also attached /conversations/tickets/{ticket.id}/attachments/{private_document.id}/",
             rich_content={
                 "type": "doc",
                 "content": [{"type": "image", "attrs": {"src": f"/uploaded_media/{shared.id}"}}],
@@ -142,11 +169,13 @@ class TestPurgeDeletedTickets(BaseTest):
             source_type="ticket",
             source_id=str(ticket.id),
         )
-        delete_object.assert_called_once_with("uploads/shot.png")
+        self.assertEqual(
+            {call.args[0] for call in delete_object.call_args_list}, {"uploads/shot.png", "uploads/report.csv"}
+        )
         self.assertFalse(Ticket.all_objects.filter(id=ticket.id).exists())
         self.assertTrue(Ticket.all_objects.filter(id=fresh.id).exists())
         self.assertFalse(Comment.objects.filter(item_id=str(ticket.id)).exists())
-        self.assertFalse(UploadedMedia.objects.filter(id=media.id).exists())
+        self.assertFalse(UploadedMedia.objects.filter(id__in=[media.id, private_document.id]).exists())
         self.assertEqual(UploadedMedia.objects.filter(id__in=[team_file.id, shared.id]).count(), 2)
         self.assertFalse(ConversationDelivery.objects.for_team(self.team.id).filter(ticket_id=ticket.id).exists())
         self.assertFalse(ConversationInboundEvent.objects.for_team(self.team.id).filter(ticket_id=ticket.id).exists())

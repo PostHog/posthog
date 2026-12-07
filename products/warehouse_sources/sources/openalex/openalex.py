@@ -1,25 +1,25 @@
 import datetime
 import dataclasses
+from collections.abc import Callable, Iterable
 from typing import Any, Optional
 
 import requests
 
 from products.warehouse_sources.sources.openalex.settings import OPENALEX_ENDPOINTS, OpenAlexEndpointConfig
 from products.warehouse_sources.sources.sdk import (
+    ClientConfig,
     EndpointResource,
     JSONResponseCursorPaginator,
     RESTAPIConfig,
     ResumableSourceManager,
     SourceResponse,
+    build_dependent_resource,
     make_tracked_session,
     rest_api_resource,
     unreachable_vendor_message,
 )
 
 OPENALEX_BASE_URL = "https://api.openalex.org"
-# Maximum the API accepts; anything higher is rejected with "per-page parameter must be
-# between 1 and 200".
-PAGE_SIZE = 200
 REQUEST_TIMEOUT_SECONDS = 60
 
 # Rows are large enough (works carry inverted abstracts and full reference lists) that the
@@ -35,7 +35,10 @@ INGESTED_AT_LOOKBACK = datetime.timedelta(days=2)
 
 @dataclasses.dataclass(frozen=False)
 class OpenAlexResumeConfig:
-    cursor: str
+    cursor: Optional[str] = None
+    # Fan-out endpoints store the `build_dependent_resource` checkpoint instead: which parents
+    # finished and where the current one stopped.
+    fanout_state: Optional[dict[str, Any]] = None
 
 
 def utc_today() -> datetime.date:
@@ -116,7 +119,7 @@ def get_resource(
     should_use_incremental_field: bool,
 ) -> EndpointResource:
     params: dict[str, Any] = {
-        "per_page": PAGE_SIZE,
+        "per_page": endpoint_config.page_size,
         # Seeds cursor pagination; the paginator replaces it with `meta.next_cursor` from
         # each response.
         "cursor": "*",
@@ -161,6 +164,35 @@ def get_resource(
     }
 
 
+def _with_short_id(collection: dict[str, Any]) -> dict[str, Any]:
+    # The parent `id` is `https://openalex.org/collections/col_…`, and the fan-out binds the path
+    # with `str.format`, which applies no escaping. The short form is accepted in every path.
+    return {**collection, "short_id": str(collection["id"]).rsplit("/", 1)[-1]}
+
+
+def _source_response(
+    endpoint_config: OpenAlexEndpointConfig,
+    items: Callable[[], Iterable[Any]],
+    column_hints: Optional[dict[str, Any]] = None,
+) -> SourceResponse:
+    return SourceResponse(
+        name=endpoint_config.name,
+        items=items,
+        primary_keys=list(endpoint_config.primary_keys),
+        column_hints=column_hints,
+        # Only `works` can be sorted on the incremental field, so it is the only endpoint whose
+        # arrival order we can assert. The rest arrive in the API's undocumented cursor order.
+        sort_mode="asc" if endpoint_config.sort else None,
+        partition_count=1 if endpoint_config.partition_key else None,
+        partition_size=1 if endpoint_config.partition_key else None,
+        partition_mode="datetime" if endpoint_config.partition_key else None,
+        partition_format="month" if endpoint_config.partition_key else None,
+        partition_keys=[endpoint_config.partition_key] if endpoint_config.partition_key else None,
+        chunk_size=LARGE_ROW_CHUNK_SIZE if endpoint_config.large_rows else None,
+        chunk_size_bytes=LARGE_ROW_CHUNK_SIZE_BYTES if endpoint_config.large_rows else None,
+    )
+
+
 def openalex_source(
     api_key: str,
     endpoint: str,
@@ -173,25 +205,54 @@ def openalex_source(
 ) -> SourceResponse:
     endpoint_config = OPENALEX_ENDPOINTS[endpoint]
 
-    config: RESTAPIConfig = {
-        "client": {
-            "base_url": OPENALEX_BASE_URL,
-            "auth": {
-                "type": "api_key",
-                "name": "api_key",
-                "api_key": api_key,
-                "location": "query",
-            },
-            "paginator": JSONResponseCursorPaginator(cursor_path="meta.next_cursor", cursor_param="cursor"),
+    client_config: ClientConfig = {
+        "base_url": OPENALEX_BASE_URL,
+        "auth": {
+            "type": "api_key",
+            "name": "api_key",
+            "api_key": api_key,
+            "location": "query",
         },
+        "paginator": JSONResponseCursorPaginator(cursor_path="meta.next_cursor", cursor_param="cursor"),
+    }
+
+    resume_config: Optional[OpenAlexResumeConfig] = None
+    if resumable_source_manager.can_resume():
+        resume_config = resumable_source_manager.load_state()
+
+    if endpoint_config.fanout is not None:
+
+        def save_fanout_checkpoint(state: Optional[dict[str, Any]]) -> None:
+            if state:
+                resumable_source_manager.save_state(OpenAlexResumeConfig(fanout_state=state))
+
+        child = build_dependent_resource(
+            endpoint_configs=OPENALEX_ENDPOINTS,
+            child_endpoint=endpoint,
+            fanout=endpoint_config.fanout,
+            client_config=client_config,
+            parent_endpoint_extra={"data_selector": "results", "data_selector_required": True},
+            parent_data_map=_with_short_id,
+            child_endpoint_extra={"data_selector": "results", "data_selector_required": True},
+            path_format_values={},
+            team_id=team_id,
+            job_id=job_id,
+            db_incremental_field_last_value=None,
+            page_size_param="per_page",
+            resume_hook=save_fanout_checkpoint,
+            initial_paginator_state=resume_config.fanout_state if resume_config else None,
+            resume_parent_pagination=True,
+        )
+        return _source_response(endpoint_config, lambda: child)
+
+    config: RESTAPIConfig = {
+        "client": client_config,
         "resources": [get_resource(endpoint_config, entity_filter, should_use_incremental_field)],
     }
 
     initial_paginator_state: Optional[dict[str, Any]] = None
-    if resumable_source_manager.can_resume():
-        resume_config = resumable_source_manager.load_state()
-        if resume_config is not None:
-            initial_paginator_state = {"cursor": resume_config.cursor}
+    if resume_config is not None and resume_config.cursor:
+        initial_paginator_state = {"cursor": resume_config.cursor}
 
     def save_checkpoint(state: Optional[dict[str, Any]]) -> None:
         if state and state.get("cursor"):
@@ -206,22 +267,7 @@ def openalex_source(
         initial_paginator_state=initial_paginator_state,
     )
 
-    return SourceResponse(
-        name=endpoint_config.name,
-        items=lambda: resource,
-        primary_keys=[endpoint_config.primary_key],
-        column_hints=resource.column_hints,
-        # Only `works` can be sorted on the incremental field, so it is the only endpoint whose
-        # arrival order we can assert. The rest arrive in the API's undocumented cursor order.
-        sort_mode="asc" if endpoint_config.sort else None,
-        partition_count=1 if endpoint_config.partition_key else None,
-        partition_size=1 if endpoint_config.partition_key else None,
-        partition_mode="datetime" if endpoint_config.partition_key else None,
-        partition_format="month" if endpoint_config.partition_key else None,
-        partition_keys=[endpoint_config.partition_key] if endpoint_config.partition_key else None,
-        chunk_size=LARGE_ROW_CHUNK_SIZE if endpoint_config.large_rows else None,
-        chunk_size_bytes=LARGE_ROW_CHUNK_SIZE_BYTES if endpoint_config.large_rows else None,
-    )
+    return _source_response(endpoint_config, lambda: resource, resource.column_hints)
 
 
 def _probe(session: requests.Session, path: str, params: dict[str, str]) -> Optional[requests.Response]:
@@ -231,6 +277,25 @@ def _probe(session: requests.Session, path: str, params: dict[str, str]) -> Opti
         return session.get(f"{OPENALEX_BASE_URL}{path}", params=params, timeout=REQUEST_TIMEOUT_SECONDS)
     except requests.RequestException:
         return None
+
+
+PERSONAL_KEY_REQUIRED_MESSAGE = (
+    "This table needs a personal OpenAlex API key, because organization keys can't read collections. "
+    "Create a personal key at openalex.org/settings/api and reconnect."
+)
+
+
+def collections_access_error(api_key: str) -> Optional[str]:
+    """The reason the key can't read the collections routes, or None.
+
+    Only a 401 or 403 is a denial. A network error or a 5xx says nothing about the key, so the table
+    stays selectable and the sync reports the real problem.
+    """
+    session = make_tracked_session(redact_values=(api_key,))
+    response = _probe(session, "/collections", {"per_page": "1", "api_key": api_key})
+    if response is not None and response.status_code in (401, 403):
+        return PERSONAL_KEY_REQUIRED_MESSAGE
+    return None
 
 
 def validate_credentials(api_key: str, filters: dict[str, Optional[str]]) -> tuple[bool, Optional[str]]:

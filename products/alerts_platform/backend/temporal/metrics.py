@@ -83,6 +83,14 @@ ALERTS_PLATFORM_TICK_KEYS_BUCKETS = [
     5_000.0,
 ]
 
+ALERTS_PLATFORM_POOL_FREE_SLOTS_METRICS = ("alerts_platform_pool_free_slots",)
+
+ALERTS_PLATFORM_POOL_FREE_SLOTS_BUCKETS = [0.0, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 40.0, 60.0, 100.0]
+
+ALERTS_PLATFORM_MISSED_TICKS_METRICS = ("alerts_platform_check_missed_ticks",)
+
+ALERTS_PLATFORM_MISSED_TICKS_BUCKETS = [0.0, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0]
+
 
 def safe_record(fn: Callable[..., object], *args: object, **kwargs: object) -> None:
     """Best-effort metric recording. A batch that decided correctly must not fail on telemetry."""
@@ -183,15 +191,35 @@ def increment_discovery_omitted(source: str, count: int) -> None:
 
 
 def increment_checks_deferred(source: str, count: int) -> None:
-    """Checks an evaluation pool turned away because it was full.
+    """Checks an evaluation pool turned away because it was full, once per check per tick.
 
-    They keep their due time, so this counts work a later tick repeats. A sustained count means the
-    pool is the bottleneck rather than ClickHouse.
+    A turned-away check keeps its due time. A source that polls the pool within its tick can still
+    admit it later in that tick, so `alerts_platform_check_missed_ticks` says whether it slipped to
+    a later one. A sustained count means the pool is the bottleneck rather than ClickHouse.
     """
     get_metric_meter({"source": source}).create_counter(
         "alerts_platform_checks_deferred_total",
-        "Checks a full evaluation pool turned away; the alerts stay due",
+        "Checks a full evaluation pool turned away, counted once per check per tick; the alerts stay due",
     ).add(count)
+
+
+def record_pool_free_slots(source: str, pool: str, free_slots: int) -> None:
+    """The room a pool had when a batch asked it for slots. A sample in the 0 bucket is an
+    attempt that found the pool full. A batch that waits for room asks again at each poll, so a
+    full pool contributes more samples than an attempt that got in at once."""
+    get_metric_meter({"source": source, "pool": pool}).create_histogram(
+        name=ALERTS_PLATFORM_POOL_FREE_SLOTS_METRICS[0],
+        description="Free slots in an evaluation pool at each admission attempt",
+    ).record(max(free_slots, 0))
+
+
+def record_missed_ticks(source: str, missed_ticks: int) -> None:
+    """How many ticks found a check due before the tick that admitted it. Each one is a minute the
+    check started late because of discovery limits, a full pool, or a skipped tick."""
+    get_metric_meter({"source": source}).create_histogram(
+        name=ALERTS_PLATFORM_MISSED_TICKS_METRICS[0],
+        description="Ticks that found a check due before the tick that admitted it",
+    ).record(missed_ticks)
 
 
 def record_ingestion_checkpoint_lag(source: str, lag_seconds: int) -> None:
@@ -294,6 +322,7 @@ DeliveryOutcomeLabel = Literal[
     "sent",
     "failed",
     "misconfigured",
+    "unavailable",
     "ambiguous",
     "already_delivered",
     "busy",
@@ -332,7 +361,9 @@ def increment_deliveries(source: str, provider: str, path: str, outcome: Deliver
     `already_delivered` is a retry finding its send done, and `busy` a send that waits on another
     one holding the thread. Neither sent anything, so a rising `sent` with a flat `failed` is the
     only reading that says alerts reach people. `misconfigured` is a refusal only the destination's
-    owner can fix, so it stays out of `failed`, which measures the platform. `ambiguous` is a send
+    owner can fix, so it stays out of `failed`, which measures the platform. `unavailable` is a
+    destination that answered with an error a retry can get past, such as a 503, and stays out of
+    `failed` for the same reason. `ambiguous` is a send
     whose answer was lost after the request went out, recorded as delivered rather than retried.
     """
     labels: Attributes = {"source": source, "provider": provider, "path": path, "outcome": outcome}
