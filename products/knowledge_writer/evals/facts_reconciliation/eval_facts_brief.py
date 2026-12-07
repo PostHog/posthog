@@ -56,7 +56,7 @@ def _without_overlapping_arms(ctx: EvalContext) -> EvalContext:
 async def eval_facts_brief(ctx: EvalContext) -> None:
     brief_case = load_facts_brief_case(FACTS_BRIEF_CASES_DIR / "pure_addition.json")
     builders = _arm_builders(brief_case)
-    outputs_root = Path(tempfile.gettempdir()) / "kw-facts-brief" / time.strftime("%Y%m%dT%H%M%S")
+    outputs_root = Path(tempfile.mkdtemp(prefix=f"kw-facts-brief-{time.strftime('%Y%m%dT%H%M%S')}-"))
     logger.warning("Knowledge Writer facts brief outputs: %s", outputs_root)
 
     async def run_arm(case: SandboxedEvalCase, context: CustomPromptSandboxContext, **kwargs: Any) -> EvalCaseResult:

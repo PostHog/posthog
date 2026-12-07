@@ -30,6 +30,7 @@ from ...facts_cli.settle_cmd import cmd_settle
 from ...facts_cli.staged import load_staged_change
 from .. import settings as kw_settings
 from ..facade.contracts import TriagedFactsState
+from ..feature_flags import facts_writes_flag_state
 from ..settings import WriterSettings
 from . import facts_limits
 from .facts_github import (
@@ -402,8 +403,12 @@ def settle_derived_register_if_staged(
     writer = kw_settings.writer_settings()
     if writer is None or writer.team_id != team_id or not writer.facts_repository:
         return None
-    if not is_derived_knowledge_enabled(Team.objects.get(id=team_id), facts_repository=writer.facts_repository):
+    team = Team.objects.get(id=team_id)
+    if not is_derived_knowledge_enabled(team, facts_repository=writer.facts_repository):
         return None
+    is_facts_writes_on = facts_writes_flag_state(team)
+    if is_facts_writes_on is None:
+        raise WriterPullRequestFailed("knowledge writer could not read the facts writes flag before settling register")
     pending = find_pending_derived_run(writer, docs_repository=repository, pull_request_number=pull_request_number)
     if pending is None:
         return None
@@ -412,6 +417,10 @@ def settle_derived_register_if_staged(
     facts_gh = docs_github(team_id, pointer.facts_repository.split("/", 1)[0], priority=Priority.CRITICAL)
     if facts_gh is None:
         raise WriterPullRequestFailed("knowledge writer lost its facts GitHub integration before settling register")
+    if not is_facts_writes_on:
+        transition_staged_pointer(pending.task_id, team_id, status="aborted", error="facts_writes_disabled")
+        delete_stale_facts_branch(facts_gh, pointer.facts_repository, pointer.facts_head_branch)
+        return None
 
     open_ws = workspace_fn or _default_settle_workspace
     do_publish = publish_fn or publish_facts_branch_pull_request

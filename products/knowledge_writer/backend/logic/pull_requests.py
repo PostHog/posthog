@@ -25,7 +25,7 @@ from products.tasks.backend.facade.contracts import TaskRunDTO
 from ...facts_cli.schema import FactsError
 from .. import settings as kw_settings
 from ..facade.contracts import DocsRequest
-from ..feature_flags import open_pull_requests_flag_state
+from ..feature_flags import facts_writes_flag_state, open_pull_requests_flag_state
 from ..settings import WriterSettings
 from .docs_pages import CompanionCheck, decoded_text, extra_pages
 from .facts_guard import FactsChangeRefused
@@ -90,6 +90,7 @@ from .records import (
     DRAFT_CONTENT_STATE_KEY,
     HEAD_BRANCH_STATE_KEY,
     PRODUCT_SLUG_STATE_KEY,
+    PUBLISH_STAGE_STATE_KEY,
     PULL_REQUEST_FAILURE_STATE_KEY,
     PULL_REQUEST_STATE_KEY,
     REQUEST_STATE_KEY,
@@ -296,7 +297,7 @@ def open_pull_request_for_run(
         )
     product_slug = tasks_facade.read_task_state_entry(run.task_id, team_id, PRODUCT_SLUG_STATE_KEY)
     facts_repo = writer.facts_repository or facts_repository_from_env()
-    if isinstance(product_slug, str) and product_slug and facts_repo:
+    if isinstance(product_slug, str) and product_slug and facts_repo and _is_publishing_facts(run, team_id):
         return _publish_derived_run(
             run,
             team_id=team_id,
@@ -305,6 +306,15 @@ def open_pull_request_for_run(
             is_final_attempt=is_final_attempt,
         )
     return publish_change(run, team_id, writer, is_final_attempt=is_final_attempt)
+
+
+def _is_publishing_facts(run: TaskRunDTO, team_id: int) -> bool:
+    if tasks_facade.read_task_state_entry(run.task_id, team_id, PUBLISH_STAGE_STATE_KEY) != "queued":
+        return True
+    is_facts_writes_on = facts_writes_flag_state(Team.objects.get(id=team_id))
+    if is_facts_writes_on is None:
+        raise WriterPullRequestFailed("knowledge writer could not read the facts writes flag")
+    return is_facts_writes_on
 
 
 def log_skipped_publication(task_run_id: UUID, team_id: int, reason: str) -> None:

@@ -119,9 +119,10 @@ def build_standalone_facts_bytes() -> bytes:
 
 
 def _facts_cli_preamble(config: DerivedLaunchConfig) -> str:
+    stage = "`FACTS_STAGE=writer`, " if config.facts_writes else ""
     return (
         f"Use the `{FACTS_SANDBOX_SCRIPT_PATH}` CLI on PATH for product `{config.product_slug}` "
-        f"(`FACTS_PRODUCT`, `FACTS_STAGE=writer`, `FACTS_RUN_ID={config.run_id}`, `FACTS_DOCS_BASE`, "
+        f"(`FACTS_PRODUCT`, {stage}`FACTS_RUN_ID={config.run_id}`, `FACTS_DOCS_BASE`, "
         "`FACTS_DIFF`, and `FACTS_TRIAGED_STATE` are pre-set)."
     )
 
@@ -158,8 +159,9 @@ def build_derived_launch_artifacts(config: DerivedLaunchConfig) -> DerivedLaunch
     facts_dir = sandbox_repo_path(config.facts_repository.strip("/"))
     source_dir = sandbox_repo_path(config.source_repository.strip("/"))
 
+    writer_stage_env = {FACTS_STAGE_ENV: CallerRole.WRITER.value} if config.facts_writes else {}
     internal_env: dict[str, str] = {
-        FACTS_STAGE_ENV: CallerRole.WRITER.value,
+        **writer_stage_env,
         "FACTS_RUN_ID": config.run_id,
         "FACTS_PRODUCT": config.product_slug,
         "FACTS_BRANCH": config.facts_branch,

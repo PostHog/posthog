@@ -33,6 +33,10 @@ def is_facts_writes_flag_enabled(team: Team) -> bool:
     return is_team_flag_enabled(FACTS_WRITES_FLAG, team)
 
 
+def facts_writes_flag_state(team: Team) -> bool | None:
+    return team_flag_state(FACTS_WRITES_FLAG, team)
+
+
 def is_facts_brief_flag_enabled(team: Team) -> bool:
     return is_team_flag_enabled(FACTS_BRIEF_FLAG, team)
 

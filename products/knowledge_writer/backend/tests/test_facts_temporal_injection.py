@@ -41,6 +41,7 @@ from products.knowledge_writer.backend.logic import (
     facts_settle,
     facts_verify,
     intake,
+    pull_requests,
 )
 from products.knowledge_writer.backend.logic.facts_github import RemoteProductScopes, publish_facts_branch_pull_request
 from products.knowledge_writer.backend.logic.facts_guard import FACTS_CHANGE_ARTIFACT_NAME, FactsChangeRefused
@@ -204,6 +205,9 @@ def test_launch_injects_typed_execution_state_and_skips_bundle_upload() -> None:
 
     reader = build_derived_launch_artifacts(dataclasses.replace(cfg, facts_writes=False))
     assert reader.state_entries == {}
+    assert artifacts.internal_sandbox_env[FACTS_STAGE_ENV] == "writer"
+    assert FACTS_STAGE_ENV not in reader.internal_sandbox_env
+    assert "FACTS_STAGE" not in reader.prompt_section
     assert "`facts query` and `facts impact`" in reader.prompt_section
     assert not any(command in reader.prompt_section for command in ("facts bind", "facts export", "--pin"))
     assert reader.clone_specs == artifacts.clone_specs
@@ -601,6 +605,72 @@ def test_settle_derived_register_reads_seaweed_pointer_and_opens_pr_not_main_pus
     updated_ptr = staged_facts_pointer_json.validate_python(state_store[STAGED_FACTS_CHANGE_STATE_KEY])
     assert updated_ptr.settled is True
     assert updated_ptr.settlement_status == "closed"
+
+
+@contextmanager
+def _launched_facts_run(facts_writes_state: bool | None) -> Iterator[SimpleNamespace]:
+    task_run_id, task_id = uuid4(), uuid4()
+    run = SimpleNamespace(
+        id=task_run_id, task_id=task_id, task_origin_product=tasks_facade.TaskOriginProduct.KNOWLEDGE_WRITER
+    )
+    stored_state = {PRODUCT_SLUG_STATE_KEY: "sample-product", PUBLISH_STAGE_STATE_KEY: "queued"}
+    pointer = SimpleNamespace(facts_repository="acme/register", facts_head_branch="knowledge-writer/facts-x")
+    facts_gh = MagicMock(spec=GitHubIntegration)
+    with (
+        patch("products.knowledge_writer.backend.settings.writer_settings", return_value=_sample_writer_cfg()),
+        patch(
+            "products.knowledge_writer.backend.feature_flags.team_flag_state",
+            side_effect=lambda flag, _team: facts_writes_state if flag == FACTS_WRITES_FLAG else True,
+        ),
+        patch.object(pull_requests.Team.objects, "get", return_value=SimpleNamespace(id=2)),
+        patch.object(facts_settle.Team.objects, "get", return_value=SimpleNamespace(id=2)),
+        patch.object(tasks_facade, "get_task_run", return_value=run),
+        patch.object(tasks_facade, "read_task_state_entry", side_effect=lambda _t, _team, key: stored_state.get(key)),
+        patch.object(pull_requests, "_publish_derived_run") as derived_publish,
+        patch.object(pull_requests, "publish_change", return_value=None) as docs_only_publish,
+        patch.object(
+            facts_settle, "find_pending_derived_run", return_value=SimpleNamespace(task_id=task_id, pointer=pointer)
+        ),
+        patch.object(facts_settle, "docs_github", return_value=facts_gh),
+        patch.object(facts_settle, "transition_staged_pointer") as transition,
+        patch.object(facts_settle, "delete_stale_facts_branch") as delete_branch,
+        patch.object(facts_settle, "_execute_settle_in_workspace") as settle_register,
+    ):
+        yield SimpleNamespace(
+            task_run_id=task_run_id,
+            task_id=task_id,
+            facts_gh=facts_gh,
+            derived_publish=derived_publish,
+            docs_only_publish=docs_only_publish,
+            transition=transition,
+            delete_branch=delete_branch,
+            settle_register=settle_register,
+        )
+
+
+def test_facts_writes_flag_off_publishes_docs_only_and_aborts_the_staged_register_change() -> None:
+    with _launched_facts_run(facts_writes_state=False) as launched:
+        pull_requests.open_pull_request_for_run(launched.task_run_id, team_id=2)
+        settled = facts_settle.settle_derived_register_if_staged(2, "acme/docs", 305, merged=True)
+
+    launched.derived_publish.assert_not_called()
+    launched.docs_only_publish.assert_called_once()
+    assert settled is None
+    launched.settle_register.assert_not_called()
+    launched.transition.assert_called_once_with(launched.task_id, 2, status="aborted", error="facts_writes_disabled")
+    launched.delete_branch.assert_called_once_with(launched.facts_gh, "acme/register", "knowledge-writer/facts-x")
+
+
+def test_unreadable_facts_writes_flag_retries_publish_and_settle() -> None:
+    with _launched_facts_run(facts_writes_state=None) as launched:
+        with pytest.raises(WriterPullRequestFailed):
+            pull_requests.open_pull_request_for_run(launched.task_run_id, team_id=2)
+        with pytest.raises(WriterPullRequestFailed):
+            facts_settle.settle_derived_register_if_staged(2, "acme/docs", 305, merged=True)
+
+    launched.derived_publish.assert_not_called()
+    launched.docs_only_publish.assert_not_called()
+    launched.transition.assert_not_called()
 
 
 @pytest.mark.parametrize("facts_writes_enabled", [True, False])
