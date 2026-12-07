@@ -1,28 +1,18 @@
 import { RefreshCw, Sparkles } from 'lucide-react'
 
-import { Button, Heading, Text, ToggleGroup, ToggleGroupItem } from '@posthog/quill'
+import { Button, Heading, Text } from '@posthog/quill'
 
-import type { HomeBriefingDays } from '../../apps/home-data'
 import { PostHogLogo } from '../PostHogLogo'
 import type { HomeStatus } from './home-view'
 import { OpenLinkButton } from './OpenLinkButton'
+import { type HomePeriod, PeriodPicker } from './PeriodPicker'
 
 export type HomeRefreshState = 'idle' | 'refreshing' | 'failed' | 'unsupported'
-
-export interface HomePeriod {
-    days: HomeBriefingDays
-    onChange: (days: HomeBriefingDays) => void
-}
 
 export interface HomeBriefMe {
     loading: boolean
     onClick: () => void
 }
-
-const PERIODS: { days: HomeBriefingDays; label: string }[] = [
-    { days: 7, label: '7 days' },
-    { days: 30, label: '30 days' },
-]
 
 function LiveDot(): JSX.Element {
     return (
@@ -71,26 +61,7 @@ export function HomeHeader({
                     {live ? <LiveDot /> : null}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                    {period ? (
-                        <ToggleGroup
-                            variant="outline"
-                            size="sm"
-                            aria-label="Period"
-                            value={[String(period.days)]}
-                            onValueChange={(value: string[]) => {
-                                const next = PERIODS.find((option) => value.includes(String(option.days)))
-                                if (next && next.days !== period.days) {
-                                    period.onChange(next.days)
-                                }
-                            }}
-                        >
-                            {PERIODS.map((option) => (
-                                <ToggleGroupItem key={option.days} value={String(option.days)}>
-                                    {option.label}
-                                </ToggleGroupItem>
-                            ))}
-                        </ToggleGroup>
-                    ) : null}
+                    {period ? <PeriodPicker days={period.days} onChange={period.onChange} /> : null}
                     {briefMe ? (
                         <Button variant="primary" size="sm" loading={briefMe.loading} onClick={briefMe.onClick}>
                             <Sparkles />

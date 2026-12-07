@@ -120,6 +120,16 @@ describe('home data', () => {
     })
 
     it.each([
+        { days: 1, accepted: true },
+        { days: 90, accepted: true },
+        { days: 0, accepted: false },
+        { days: 91, accepted: false },
+        { days: 7.5, accepted: false },
+    ])('accepts $days briefing days: $accepted', ({ days, accepted }) => {
+        expect(HOME_DATA_SCHEMA.safeParse({ part: 'briefing', project_id: 7, days }).success).toBe(accepted)
+    })
+
+    it.each([
         { reads: 'the user cannot open', project: () => Promise.reject(apiError(403)), state: 'error' },
         { reads: 'does not exist', project: () => Promise.reject(apiError(404)), state: 'error' },
         { reads: 'failed for another reason', project: () => Promise.reject(apiError(500)), state: 'ready' },
@@ -598,12 +608,25 @@ describe('home data', () => {
                     host: 'shop.example.com',
                     path: '/pricing',
                     visitors: 300,
-                    change: { percent: 12, direction: 'Down' },
+                    change: { percent: 45, direction: 'Up' },
                 },
             ],
             top_sources: [{ name: 'news.example.com', visitors: 90, change: null }],
             highlights: [
-                { id: 'rising_page', emoji: 'up', title: 'Rising star page', value: '/pricing', detail: 'Up 45%' },
+                {
+                    id: 'milestone',
+                    emoji: 'party',
+                    title: 'Milestone unlocked',
+                    value: '1,000 visitors',
+                    detail: 'You crossed a new visitor milestone this week.',
+                },
+                {
+                    id: 'rising_page',
+                    emoji: 'up',
+                    title: 'Rising star page',
+                    value: '/pricing',
+                    detail: 'Up 45% in visitors week over week.',
+                },
                 { id: 'quiet_day', emoji: 'calm', title: 'Quiet day', value: 'Sunday', detail: '' },
             ],
             metadata: { data_status: dataStatus },
@@ -640,7 +663,7 @@ describe('home data', () => {
                     },
                     {
                         key: 'pageviews',
-                        label: 'Pageviews',
+                        label: 'Page views',
                         value: 3000,
                         previous: null,
                         change: null,
@@ -657,16 +680,6 @@ describe('home data', () => {
                         series: [],
                     },
                     {
-                        key: 'bounce_rate',
-                        label: 'Bounce rate',
-                        value: 0.5,
-                        previous: 0.4,
-                        change: expect.closeTo(0.25, 10),
-                        format: 'percent',
-                        higher_is_better: false,
-                        series: [],
-                    },
-                    {
                         key: 'avg_session_duration',
                         label: 'Session duration',
                         value: 154,
@@ -676,14 +689,32 @@ describe('home data', () => {
                         higher_is_better: true,
                         series: [],
                     },
+                    {
+                        key: 'bounce_rate',
+                        label: 'Bounce rate',
+                        value: 0.5,
+                        previous: 0.4,
+                        change: expect.closeTo(0.25, 10),
+                        format: 'percent',
+                        higher_is_better: false,
+                        series: [],
+                    },
                 ],
                 highlights: [
+                    {
+                        id: 'milestone',
+                        kind: 'milestone',
+                        title: 'Milestone unlocked',
+                        value: '1,000 visitors',
+                        detail: null,
+                        url: `${BASE_URL}/web`,
+                    },
                     {
                         id: 'rising_page',
                         kind: 'rising',
                         title: 'Rising star page',
                         value: '/pricing',
-                        detail: 'Up 45%',
+                        detail: 'Visitors up 45% from the previous period.',
                         url: `${BASE_URL}/web`,
                     },
                     {
@@ -695,8 +726,6 @@ describe('home data', () => {
                         url: `${BASE_URL}/web`,
                     },
                 ],
-                top_pages: [{ label: '/pricing', value: 300, change: -0.12 }],
-                top_sources: [{ label: 'news.example.com', value: 90, change: null }],
                 url: `${BASE_URL}/web`,
             })
             expect(calls().find(({ path }) => path === RECAP)?.query).toEqual({ days: 7, compare: true })
@@ -760,12 +789,10 @@ describe('home data', () => {
                     kind: 'other',
                     title: 'Top event',
                     value: 'signed_up',
-                    detail: '12 times in the last 7 days, up 20% from the 7 days before.',
+                    detail: '12 times, up 20% from the previous period.',
                     url: `${BASE_URL}/activity/events`,
                 },
             ],
-            top_pages: [],
-            top_sources: [],
             url: `${BASE_URL}/activity/events`,
         }
 
@@ -812,6 +839,18 @@ describe('home data', () => {
             )
 
             expect(result).toEqual({ ...PRODUCT_BRIEFING, ...expected })
+        })
+
+        it.each([
+            {
+                kind: 'web',
+                routes: { [RECAP]: () => ({ ...recap('ok'), period_label: 'Last 1 days' }), [QUERY]: () => webSeries },
+            },
+            { kind: 'product', routes: { [RECAP]: () => recap('no_web_sessions'), [QUERY]: productQueries() } },
+        ])('names a one-day $kind briefing Yesterday', async ({ kind, routes }) => {
+            const result = await load({ part: 'briefing', project_id: 7, days: 1 }, routes)
+
+            expect(result).toMatchObject({ kind, days: 1, period_label: 'Yesterday' })
         })
     })
 

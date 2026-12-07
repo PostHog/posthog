@@ -166,9 +166,9 @@ export function HomeView({
                         ? null
                         : {
                               days,
-                              onChange: (next) => {
+                              onChange: (next, source) => {
                                   setDays(next)
-                                  trackAction(track, 'change_period', { days: next })
+                                  trackAction(track, 'change_period', { days: next, custom: source === 'custom' })
                               },
                           }
                 }

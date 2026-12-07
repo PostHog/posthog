@@ -1,7 +1,14 @@
 import type { App, McpUiHostCapabilities } from '@modelcontextprotocol/ext-apps'
 import { ErrorCode } from '@modelcontextprotocol/sdk/types.js'
 
-import type { HomeBriefingDays, HomeHighlight, HomeInsight, HomeInsightSummary, HomeMetric } from '../../apps/home-data'
+import {
+    type HomeBriefingDays,
+    type HomeHighlight,
+    type HomeInsight,
+    type HomeInsightSummary,
+    type HomeMetric,
+    homePeriodLabel,
+} from '../../apps/home-data'
 import { hasErrorCode } from '../../lib/tool-call-errors'
 import { formatNumber, formatPercent } from '../utils'
 
@@ -65,8 +72,12 @@ export function askAboutInsightMessage(insight: Pick<HomeInsight, 'url'>): strin
     return `Tell me about this chart: ${insight.url}`
 }
 
+function periodPhrase(days: HomeBriefingDays): string {
+    return homePeriodLabel(days).toLowerCase()
+}
+
 export function briefMeMessage(projectId: number, days: HomeBriefingDays): string {
-    return `Brief me on PostHog project ${projectId}. What changed in the last ${days} days, and what should I look at first?`
+    return `Brief me on PostHog project ${projectId} (${periodPhrase(days)}). What changed compared with the previous period, and what should I look at first?`
 }
 
 export function askAboutMetricMessage(
@@ -74,7 +85,7 @@ export function askAboutMetricMessage(
     metric: Pick<HomeMetric, 'label'>,
     days: HomeBriefingDays
 ): string {
-    return `What's driving ${metric.label.toLowerCase()} in PostHog project ${projectId} over the last ${days} days, compared with the ${days} days before?`
+    return `What's driving ${metric.label.toLowerCase()} in PostHog project ${projectId} (${periodPhrase(days)}), compared with the previous period?`
 }
 
 // A highlight's value and detail hold page paths, sources and event names that anyone who visits the site can set.
@@ -84,7 +95,7 @@ export function askAboutHighlightMessage(
     highlight: Pick<HomeHighlight, 'title'>,
     days: HomeBriefingDays
 ): string {
-    return `PostHog home flagged "${highlight.title}" for project ${projectId} over the last ${days} days. What's behind it?`
+    return `PostHog home flagged "${highlight.title}" for project ${projectId} (${periodPhrase(days)}). What's behind it?`
 }
 
 export interface HomeStatus {

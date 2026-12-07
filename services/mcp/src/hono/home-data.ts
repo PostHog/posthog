@@ -4,7 +4,13 @@ import { z } from 'zod'
 import type { Schemas } from '@/api/generated'
 import { withUiApp } from '@/resources/ui-apps'
 import { type Context, POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY, type ZodObjectAny } from '@/tools/types'
-import { HOME_DATA_TOOL_NAME, type HomePartRequest, type HomePartResult } from '@/ui-apps/apps/home-data'
+import {
+    HOME_BRIEFING_MAX_DAYS,
+    HOME_BRIEFING_MIN_DAYS,
+    HOME_DATA_TOOL_NAME,
+    type HomePartRequest,
+    type HomePartResult,
+} from '@/ui-apps/apps/home-data'
 
 import { CannotOpenProjectError, loadHome, servesHomePage } from './home'
 import { loadBriefing } from './home-briefing'
@@ -65,7 +71,7 @@ export const HOME_DATA_SCHEMA = z.discriminatedUnion('part', [
     z.object({
         part: z.enum(['briefing']),
         project_id: projectId,
-        days: z.union([z.literal(7), z.literal(30)]),
+        days: z.number().int().min(HOME_BRIEFING_MIN_DAYS).max(HOME_BRIEFING_MAX_DAYS),
     }),
     z.object({
         part: z.enum(['events']),

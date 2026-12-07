@@ -52,7 +52,7 @@ export function WhatChanged({ briefing, state, onAsk, onOpen, track }: WhatChang
                 </div>
             ) : highlights.length === 0 ? (
                 <Text size="sm" variant="muted">
-                    Nothing stood out in the last {briefing.days} days.
+                    Nothing stood out in this period.
                 </Text>
             ) : (
                 <div

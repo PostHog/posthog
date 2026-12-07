@@ -1,12 +1,12 @@
 import type { Schemas } from '@/api/generated'
 import type { Context } from '@/tools/types'
-import type {
-    HomeBriefing,
-    HomeBriefingDays,
-    HomeHighlight,
-    HomeMetric,
-    HomePartError,
-    HomeRankedItem,
+import {
+    type HomeBriefing,
+    type HomeBriefingDays,
+    type HomeHighlight,
+    type HomeMetric,
+    type HomePartError,
+    homePeriodLabel,
 } from '@/ui-apps/apps/home-data'
 
 import {
@@ -183,15 +183,22 @@ function webBriefing(
         state: 'ready',
         kind: 'web',
         days,
-        period_label: recap.period_label || `Last ${days} days`,
+        period_label: homePeriodLabel(days),
         metrics: [
             metric('visitors', 'Visitors', recap.visitors.current, recap.visitors.previous, {
                 series: series?.visitors,
             }),
-            metric('pageviews', 'Pageviews', recap.pageviews.current, recap.pageviews.previous, {
+            metric('pageviews', 'Page views', recap.pageviews.current, recap.pageviews.previous, {
                 series: series?.pageviews,
             }),
             metric('sessions', 'Sessions', recap.sessions.current, recap.sessions.previous),
+            metric(
+                'avg_session_duration',
+                'Session duration',
+                durationSeconds(recap.avg_session_duration.current),
+                durationSeconds(recap.avg_session_duration.previous),
+                { format: 'duration' }
+            ),
             // The recap reports bounce rate in percent. The page takes a fraction for every percent metric.
             metric(
                 'bounce_rate',
@@ -200,24 +207,15 @@ function webBriefing(
                 percentToFraction(bounceRate.previous),
                 { format: 'percent', higherIsBetter: false }
             ),
-            metric(
-                'avg_session_duration',
-                'Session duration',
-                durationSeconds(recap.avg_session_duration.current),
-                durationSeconds(recap.avg_session_duration.previous),
-                { format: 'duration' }
-            ),
         ],
         highlights: recap.highlights.map((highlight) => ({
             id: highlight.id,
             kind: HIGHLIGHT_KINDS[highlight.id] ?? 'other',
             title: highlight.title,
             value: highlight.value,
-            detail: highlight.detail || null,
+            detail: webHighlightDetail(highlight, recap.top_pages),
             url,
         })),
-        top_pages: recap.top_pages.map((page) => rankedItem(page.path, page.visitors, page.change)),
-        top_sources: recap.top_sources.map((source) => rankedItem(source.name, source.visitors, source.change)),
         url,
     }
 }
@@ -260,13 +258,11 @@ async function productBriefing(
         state: 'ready',
         kind: 'product',
         days,
-        period_label: `Last ${days} days`,
+        period_label: homePeriodLabel(days),
         metrics,
         highlights: topEvents.flatMap(([event, current, previous], index) =>
-            typeof event === 'string' ? [eventHighlight(event, current, previous, index, days, url)] : []
+            typeof event === 'string' ? [eventHighlight(event, current, previous, index, url)] : []
         ),
-        top_pages: [],
-        top_sources: [],
         url,
     }
 }
@@ -325,31 +321,37 @@ function durationSeconds(duration: string | null): number | null {
     return seconds
 }
 
-function rankedItem(label: string, value: number, change: Schemas.WoWChange | null): HomeRankedItem {
-    return { label, value: finiteNumber(value), change: change ? signedChange(change) : null }
+// The recap writes the milestone and rising page details for a weekly digest, with "this week" and "week over week".
+// The briefing period runs from 1 to 90 days, so the briefing writes those two details itself.
+function webHighlightDetail(highlight: Schemas.RecapHighlight, topPages: Schemas.TopPage[]): string | null {
+    switch (highlight.id) {
+        case 'milestone':
+            return null
+        case 'rising_page': {
+            const changes = topPages.flatMap((page) =>
+                page.path === highlight.value && page.change ? [signedChange(page.change)] : []
+            )
+            return changes.length ? `Visitors ${changePhrase(Math.max(...changes))} the previous period.` : null
+        }
+        default:
+            return highlight.detail || null
+    }
 }
 
 function signedChange({ percent, direction }: Schemas.WoWChange): number {
     return ((direction === 'Down' ? -1 : 1) * percent) / 100
 }
 
-function eventHighlight(
-    event: string,
-    current: unknown,
-    previous: unknown,
-    index: number,
-    days: HomeBriefingDays,
-    url: string
-): HomeHighlight {
+function eventHighlight(event: string, current: unknown, previous: unknown, index: number, url: string): HomeHighlight {
     const count = finiteNumber(current)
     const change = fractionalChange(count, finiteNumber(previous))
-    const total = `${count.toLocaleString('en-US')} ${count === 1 ? 'time' : 'times'} in the last ${days} days`
+    const total = `${count.toLocaleString('en-US')} ${count === 1 ? 'time' : 'times'}`
     return {
         id: `top_event_${index + 1}`,
         kind: 'other',
         title: 'Top event',
         value: event,
-        detail: change === null ? `${total}.` : `${total}, ${changePhrase(change)} the ${days} days before.`,
+        detail: change === null ? `${total}.` : `${total}, ${changePhrase(change)} the previous period.`,
         url,
     }
 }

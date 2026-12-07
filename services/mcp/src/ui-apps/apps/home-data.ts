@@ -95,8 +95,17 @@ export type HomeAction =
 
 export const HOME_DATA_TOOL_NAME = 'home-data'
 
-export type HomeBriefingDays = 7 | 30
+// The web analytics recap that the briefing reads accepts 1 to 90 days.
+export const HOME_BRIEFING_MIN_DAYS = 1
+export const HOME_BRIEFING_MAX_DAYS = 90
+
+export type HomeBriefingDays = number
 export type HomeTileMode = 'fill' | 'poll' | 'force'
+
+// A briefing period is whole days that end at the start of today, so a one-day period is yesterday.
+export function homePeriodLabel(days: HomeBriefingDays): string {
+    return days === 1 ? 'Yesterday' : `Last ${days} days`
+}
 
 export type HomePartRequest =
     | { part: 'home'; project_id: number | null }
@@ -169,12 +178,6 @@ export interface HomeHighlight {
     url: string | null
 }
 
-export interface HomeRankedItem {
-    label: string
-    value: number
-    change: number | null
-}
-
 export interface HomeBriefing {
     part: 'briefing'
     state: 'ready'
@@ -184,8 +187,6 @@ export interface HomeBriefing {
     period_label: string
     metrics: HomeMetric[]
     highlights: HomeHighlight[]
-    top_pages: HomeRankedItem[]
-    top_sources: HomeRankedItem[]
     url: string
 }
 

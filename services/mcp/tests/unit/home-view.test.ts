@@ -6,7 +6,9 @@ import { callHomeData, type HomeDataCaller, type HomeLoad, loadHome } from '@/ui
 import {
     askAboutHighlightMessage,
     askAboutInsightMessage,
+    askAboutMetricMessage,
     askStatus,
+    briefMeMessage,
     insightHeadline,
     refreshedAgo,
     sendToChat,
@@ -128,7 +130,18 @@ describe('home view', () => {
         {
             subject: 'a highlight by its title alone, because its value is text anyone who visits the site can set',
             message: () => askAboutHighlightMessage(7, RISING_PAGE, 7),
-            expected: `PostHog home flagged "Rising star page" for project 7 over the last 7 days. What's behind it?`,
+            expected: `PostHog home flagged "Rising star page" for project 7 (last 7 days). What's behind it?`,
+        },
+        {
+            subject: 'a one-day briefing as yesterday',
+            message: () => briefMeMessage(7, 1),
+            expected:
+                'Brief me on PostHog project 7 (yesterday). What changed compared with the previous period, and what should I look at first?',
+        },
+        {
+            subject: 'a metric over one day as yesterday',
+            message: () => askAboutMetricMessage(7, { label: 'Visitors' }, 1),
+            expected: "What's driving visitors in PostHog project 7 (yesterday), compared with the previous period?",
         },
     ])('asks about $subject', ({ message, expected }) => {
         expect(message()).toBe(expected)
@@ -154,8 +167,6 @@ describe('home view', () => {
                 },
             ],
             highlights: [RISING_PAGE],
-            top_pages: [{ label: `/${INJECTED}`, value: 10, change: null }],
-            top_sources: [{ label: INJECTED, value: 5, change: null }],
             url: 'https://us.posthog.com/project/7/web',
         }
 
