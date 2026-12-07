@@ -1685,6 +1685,7 @@ class ProcessTaskWorkflow(PostHogWorkflow):
             cause_message = getattr(cause, "message", None) or (str(cause) if cause is not None else None)
             error_type = _failure_error_type(cause, e)
             error_message = truncate_error_message(cause_message or str(e))
+            activity_error = self._activity_error_properties(e)
             if self._context:
                 if self._current_progress_step is not None:
                     failed_step, failed_label, failed_group = self._current_progress_step
@@ -1714,11 +1715,10 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                         "error_type": type(e).__name__,
                         "error_message": truncate_error_message(str(e)),
                         "sandbox_id": current_sandbox_id,
-                        **self._activity_error_properties(e),
+                        **activity_error,
                     },
                     capture_analytics=False,
                 )
-            activity_error = self._activity_error_properties(e)
             await self._update_task_run_status(
                 "failed",
                 error_message=error_message,
@@ -3762,6 +3762,8 @@ class ProcessTaskWorkflow(PostHogWorkflow):
         # through the run PATCH endpoint (which flips the row first, so the status
         # activity usually sees no transition and skips its capture).
         self._completion_error_type = "agent_reported" if status == "failed" else None
+        self._completion_failed_activity_type = None
+        self._completion_failed_activity_retry_state = None
         self._task_completed = True
 
     # ─── Slack agent-design streaming ─── (per-turn signals from relay_sandbox_events)

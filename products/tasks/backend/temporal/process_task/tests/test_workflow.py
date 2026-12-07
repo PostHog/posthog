@@ -1616,6 +1616,27 @@ class TestFollowupDeliveryFailureBookkeeping:
         assert workflow._completion_error_type == "followup_delivery_failed"
         assert emitted == []
 
+    async def test_agent_failure_after_a_failed_delivery_names_no_activity(self, monkeypatch):
+        delivery_error = ActivityError(
+            "Activity task failed",
+            scheduled_event_id=10,
+            started_event_id=11,
+            identity="worker-1",
+            activity_type="send_followup_to_sandbox",
+            activity_id="activity-1",
+            retry_state=RetryState.MAXIMUM_ATTEMPTS_REACHED,
+        )
+        delivery_error.__cause__ = ApplicationError("Sandbox session is dead", type="RuntimeError")
+        workflow, _ = self._workflow(monkeypatch, mode="background", delivery_error=delivery_error)
+        await workflow._send_followup_to_sandbox("try this", [], message_id="msg-1")
+        assert workflow._completion_failed_activity_type == "send_followup_to_sandbox"
+
+        await workflow.complete_task("failed", "agent crashed")
+
+        assert workflow._completion_error_type == "agent_reported"
+        assert workflow._completion_failed_activity_type is None
+        assert workflow._completion_failed_activity_retry_state is None
+
     @pytest.mark.parametrize("mode", ["interactive", "background"])
     async def test_active_session_cap_on_delivery_fails_the_run(self, monkeypatch, mode: str) -> None:
         delivery_error = ActivityError(
