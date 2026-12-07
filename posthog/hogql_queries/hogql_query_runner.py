@@ -46,7 +46,8 @@ from posthog.clickhouse.query_tagging import get_query_tag_value, is_api_key_acc
 from posthog.constants import AvailableFeature
 from posthog.event_usage import AnalyticsProps
 from posthog.hogql_queries.access_controlled_resources import (
-    saved_view_definitions,
+    table_names_in,
+    table_names_reached,
     warehouse_lookups_shared_with_caller,
 )
 from posthog.hogql_queries.paginators import OFFSET_NEEDS_DEFAULT_ROW_LIMIT_MESSAGE, HogQLHasMorePaginator
@@ -285,7 +286,7 @@ class HogQLQueryRunner(AnalyticsQueryRunner[HogQLQueryResponse]):
         # The permission fingerprint and the saved-view walk below read the same view definitions.
         with warehouse_lookups_shared_with_caller():
             payload = super().get_cache_payload()
-            _ = self._hogql_reached
+            _ = self._table_names_reached
         if self._managed_warehouse_sql_mode == ManagedWarehouseSQLMode.BUILT_IN:
             payload["managed_warehouse_sql_mode"] = self._managed_warehouse_sql_mode.value
             if self._direct_engine == "trino":
@@ -387,20 +388,27 @@ class HogQLQueryRunner(AnalyticsQueryRunner[HogQLQueryResponse]):
         return self._reaches("metalytics")
 
     @cached_property
-    def _hogql_reached(self) -> list[str] | None:
-        """The query's HogQL and the HogQL of every saved view it reads, or None when a view has no HogQL.
+    def _table_names_reached(self) -> set[str] | None:
+        """Every table the query reads, directly or through saved views and warehouse joins, or None when a saved
+        view's definition cannot be read.
 
-        A saved view inlines its definition after the cache lookup, so a check that must hold before the lookup
-        reads the definitions too. The checks match words in this text rather than resolved table names: a match in
-        a string or a comment only costs a recompute or a narrower cache entry, while a missed table would serve a
-        stored result the current rules hide.
+        A saved view and a join inline their definitions after the cache lookup, so a check that must hold before
+        the lookup reads the definitions too. Names come from the parsed query, so an escaped name counts as the
+        table it reads, and a word inside a string or a comment does not count.
         """
-        definitions = saved_view_definitions(self.team.pk, self._queried_table_names)
-        return None if definitions is None else [self.query.query or "", *definitions]
+        if self.query.connectionId:
+            return set()
+        try:
+            names = table_names_in(self.query.query or "")
+        # Broad on purpose: the parser can raise ValueError or RecursionError. A query that does not parse has never
+        # produced a result to store.
+        except Exception:
+            return set()
+        return table_names_reached(self.team.pk, names)
 
-    def _reaches(self, word: str) -> bool:
-        texts = self._hogql_reached
-        return texts is None or any(word in text.lower() for text in texts)
+    def _reaches(self, table_name: str) -> bool:
+        names = self._table_names_reached
+        return names is None or any(name.lower().rsplit(".", 1)[-1] == table_name for name in names)
 
     @cached_property
     def _queried_table_names(self) -> set[str]:

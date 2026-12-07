@@ -23,6 +23,7 @@ from products.access_control.backend.facade.testing import create_access_control
 from products.access_control.backend.facade.user_access_control import WAREHOUSE_ACCESS_SCOPES
 from products.dashboards.backend.facade.testing import create_dashboard
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
+from products.data_tools.backend.facade.models import DataWarehouseJoin
 from products.product_analytics.backend.facade.models import Insight
 
 
@@ -67,6 +68,7 @@ class TestMetalytics(NonAtomicBaseTest):
             "insight secret": f"Insight:{self.insights['secret'].id}",
             "insight secret by short id": f"Insight:{self.insights['secret'].short_id}",
             "recording": "Replay:0190-session",
+            "replay observation": "ReplayObservation:0190a1b2-0000-7000-8000-000000000002",
             "cohort": "Cohort:7",
             # A shared metric's page records its views under the experiment type.
             "shared metric": "Experiment:987654",
@@ -111,7 +113,7 @@ class TestMetalytics(NonAtomicBaseTest):
             (
                 "only granted objects",
                 [("dashboard", None, "none"), ("dashboard", "shared", "viewer"), ("session_recording", None, "none")],
-                ["dashboard secret", "recording", "unknown type"],
+                ["dashboard secret", "recording", "replay observation", "unknown type"],
             ),
             ("no logs access", [("logs", None, "none")], ["platform alert", "unknown type"]),
             (
@@ -255,14 +257,33 @@ class TestMetalytics(NonAtomicBaseTest):
         [
             ("reads system.metalytics", "SELECT count() FROM system.metalytics", True),
             ("reads a view of system.metalytics", "SELECT count() FROM views_view", True),
+            ("reads system.metalytics by an escaped name", r"SELECT count() FROM system.`meta\0lytics`", True),
+            ("joins a view of system.metalytics", "SELECT count() FROM joined_view", True),
+            (
+                "reads system.metalytics beside a CTE of that name",
+                "SELECT count() FROM system.metalytics WHERE 1 IN (WITH `system.metalytics` AS (SELECT 1 AS x) "
+                "SELECT x FROM `system.metalytics`)",
+                True,
+            ),
             ("reads another table", "SELECT count() FROM events", False),
+            ("names metalytics in a string", "SELECT count() FROM events WHERE event = 'system.metalytics'", False),
         ]
     )
     def test_metalytics_results_are_recomputed_and_keyed_on_the_plan(self, _name: str, query: str, expected: bool):
-        DataWarehouseSavedQuery.objects.create(
+        for name, definition in [
+            ("views_view", "SELECT instance_id FROM system.metalytics"),
+            ("joined_view", "SELECT event FROM events"),
+        ]:
+            DataWarehouseSavedQuery.objects.create(
+                team=self.team, name=name, query={"kind": "HogQLQuery", "query": definition}
+            )
+        DataWarehouseJoin.objects.create(
             team=self.team,
-            name="views_view",
-            query={"kind": "HogQLQuery", "query": "SELECT instance_id FROM system.metalytics"},
+            source_table_name="joined_view",
+            source_table_key="event",
+            joining_table_name="views_view",
+            joining_table_key="instance_id",
+            field_name="views",
         )
         runner = get_query_runner(HogQLQuery(query=query), team=self.team, user=self.user)
 

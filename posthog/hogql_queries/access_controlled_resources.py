@@ -118,6 +118,7 @@ class _WarehouseCatalog:
     view_queries: dict[str, object] = field(default_factory=dict)
     looked_up_names: set[str] = field(default_factory=set)
     walked_views: set[str] = field(default_factory=set)
+    joined_table_names: dict[str, set[str]] | None = None
 
     def for_next_fingerprint(self) -> "_WarehouseCatalog":
         """A catalog that reuses these name lookups but walks views afresh. Walked views must not carry
@@ -129,6 +130,7 @@ class _WarehouseCatalog:
             looked_up_table_names=self.looked_up_table_names,
             view_queries=self.view_queries,
             looked_up_names=self.looked_up_names,
+            joined_table_names=self.joined_table_names,
         )
 
     def has_table(self, names: set[str]) -> bool:
@@ -200,6 +202,32 @@ class _WarehouseCatalog:
                     self.view_queries[name] = found[1]
             self.looked_up_names |= unknown_names
         return [(name, self.view_queries[name]) for name in sorted(names) if name in self.view_queries]
+
+    def get_joined_table_names(self, names: set[str]) -> set[str]:
+        """The tables that the team's warehouse joins attach to any of `names`, read as a field of that table."""
+        # Deferred to break the query_runner -> this module -> hogql import cycle.
+        from posthog.hogql.database.database import ROOT_TABLES__DO_NOT_ADD_ANY_MORE  # noqa: PLC0415
+
+        from products.data_tools.backend.facade.models import DataWarehouseJoin  # noqa: PLC0415
+
+        if self.joined_table_names is None:
+            self.joined_table_names = {}
+            for source_table_name, joining_table_name in (
+                DataWarehouseJoin.objects.filter(team_id=self.team_id)
+                .exclude(deleted=True)
+                .values_list("source_table_name", "joining_table_name")
+            ):
+                prefix, _, root = source_table_name.partition(".")
+                if prefix != "posthog" or root not in ROOT_TABLES__DO_NOT_ADD_ANY_MORE:
+                    root = source_table_name
+                # These are the names the schema build reads the join from: a root table is also `posthog.<name>`,
+                # and a join from `persons` is mirrored onto `events`.
+                sources = {source_table_name, root, f"posthog.{root}"}
+                if root == "persons":
+                    sources |= {"events", "posthog.events"}
+                for source in sources:
+                    self.joined_table_names.setdefault(source, set()).add(joining_table_name)
+        return set().union(*(self.joined_table_names.get(name, set()) for name in names))
 
 
 # Catalogs per team for the queries fingerprinted inside `shared_warehouse_lookups`. None outside it,
@@ -282,34 +310,43 @@ def warehouse_lookups_shared_with_caller() -> Iterator[None]:
         yield
 
 
-def saved_view_definitions(team_id: int, names: set[str]) -> list[str] | None:
-    """The HogQL of every saved view among `names`, and of every view those read in turn.
+def table_names_in(sql: str) -> set[str]:
+    """Every table name `sql` reads, with escapes decoded.
 
-    None when a view has no HogQL definition to read, so a caller deciding on the text can fail closed.
+    Names that only refer to a CTE stay in: a CTE's name can match a real table that another scope of the query
+    reads, and a caller that keys or recomputes on a table would then miss that read.
     """
     # Deferred to break the query_runner -> this module -> hogql import cycle.
-    from posthog.hogql.metadata import get_table_names  # noqa: PLC0415
+    from posthog.hogql.metadata import TableCollector  # noqa: PLC0415
     from posthog.hogql.parser import parse_select  # noqa: PLC0415
 
+    collector = TableCollector()
+    collector.visit(parse_select(sql))
+    return collector.table_names
+
+
+def table_names_reached(team_id: int, names: set[str]) -> set[str] | None:
+    """`names`, and every table the saved views and warehouse joins among them read, in turn.
+
+    None when a saved view's HogQL cannot be read or parsed, so a caller deciding on the tables can fail closed.
+    """
     catalog = _catalog_for_fingerprint(team_id)
-    definitions: list[str] = []
-    walked: set[str] = set()
+    reached: set[str] = set()
     pending = set(names)
     while pending:
-        views = [(name, query) for name, query in catalog.get_views(pending) if name not in walked]
-        walked |= {name for name, _ in views}
-        pending = set()
-        for _, query in views:
+        reached |= pending
+        found = catalog.get_joined_table_names(pending)
+        for _, query in catalog.get_views(pending):
             sql = query.get("query") if isinstance(query, dict) else None
             if not isinstance(sql, str):
                 return None
-            definitions.append(sql)
             try:
-                pending |= set(get_table_names(parse_select(sql))) - walked
-            # Broad on purpose: the parser can raise ValueError or RecursionError, and the text is already kept.
+                found |= table_names_in(sql)
+            # Broad on purpose: the parser can raise ValueError or RecursionError.
             except Exception:
-                continue
-    return definitions
+                return None
+        pending = found - reached
+    return reached
 
 
 def queried_access_controlled_resources(

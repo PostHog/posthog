@@ -118,7 +118,9 @@ RESOURCE_GATED_OBJECT_TYPES: tuple[tuple[str, APIScopeObject], ...] = (
     ("PlatformAlertConfiguration", "metrics"),
     ("PlatformAlertConfiguration", "tracing"),
     ("Replay", "session_recording"),
+    # An observation describes a recording, so a reader needs both resources, as the observations API asks.
     ("ReplayObservation", "replay_scanner"),
+    ("ReplayObservation", "session_recording"),
     ("ScoreDefinition", "llm_analytics"),
     ("TicketMacro", "ticket"),
     ("TraceReview", "llm_analytics"),
