@@ -1,0 +1,41 @@
+import { styledSeries, timeSeriesConfig } from './timeSeriesConfig'
+
+describe('timeSeriesConfig', () => {
+    const tickFormatter = (value: number): string => `${value} ms`
+    const base = {
+        xAxis: { timezone: 'UTC' },
+        yAxis: [
+            { id: 'left', tickFormatter, showGrid: true },
+            { id: 'unit-1', showGrid: false },
+        ],
+        tooltip: { sortedByValue: true },
+        legend: true,
+    }
+
+    it("puts the y-axis and grid options on the first axis, and keeps the data's own settings", () => {
+        const config = timeSeriesConfig({ yAxis: { scale: 'log', max: 500 }, showGrid: false }, base)
+        expect(config.yAxis).toEqual([
+            { id: 'left', tickFormatter, showGrid: false, scale: 'log', max: 500 },
+            { id: 'unit-1', showGrid: false },
+        ])
+        expect(config.tooltip).toEqual({ sortedByValue: true })
+    })
+
+    it('hides the legend when it is turned off, or when the data has one series to name', () => {
+        expect(timeSeriesConfig({}, base).legend).toEqual({ show: true, position: 'bottom' })
+        expect(timeSeriesConfig({ legend: { show: false } }, base).legend?.show).toBe(false)
+        expect(timeSeriesConfig({ legend: { show: true } }, { ...base, legend: false }).legend?.show).toBe(false)
+    })
+
+    it("sets the line width on every series and keeps a previous period's dashes", () => {
+        const series = [
+            { key: 'a', label: 'A', data: [1] },
+            { key: 'b', label: 'B', data: [1], stroke: { pattern: [4, 4] } },
+        ]
+        expect(styledSeries(series, { stroke: { width: 1 } }).map((one) => one.stroke)).toEqual([
+            { width: 1 },
+            { pattern: [4, 4], width: 1 },
+        ])
+        expect(styledSeries(series, {})).toBe(series)
+    })
+})
