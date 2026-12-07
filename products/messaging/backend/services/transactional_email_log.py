@@ -272,14 +272,8 @@ def list_transactional_emails(
         queued_filters.append("positionCaseInsensitive(recipient, %(search)s) > 0")
         params["search"] = search
         settings.update(_SEARCH)
-    if status:
-        having.append("delivery_status = %(status)s")
-        params["status"] = status.value
-    if reason:
-        having.append("delivery_reason = %(reason)s")
-        params["reason"] = reason
-    if clicked is not None:
-        having.append("was_clicked" if clicked else "NOT was_clicked")
+    delivery = _delivery_conditions(status, reason, clicked, params)
+    having.extend(delivery)
     if workflow_id:
         queued_filters.append("function_id = %(workflow_id)s")
         having.append("message_function_id = %(workflow_id)s")
@@ -292,7 +286,7 @@ def list_transactional_emails(
     candidates = f"SELECT DISTINCT created_at, message_id FROM {EMAIL_STATUS_EVENTS_TABLE} WHERE {queued}"
     if message_id:
         scope = "AND message_id = %(message_id)s"
-    elif status or reason or clicked is not None:
+    elif delivery:
         # A delivery status or a click comes from all of a message's rows, so this reads every message in the period.
         settings.update(_GROUP_AS_READ)
         scope = f"AND (created_at, message_id) IN ({candidates})" if search or workflow_id else ""
@@ -322,6 +316,21 @@ def list_transactional_emails(
     )
     has_more = len(rows) > limit
     return _build_entries(team_id, rows[:limit]), has_more
+
+
+def _delivery_conditions(
+    status: EmailDeliveryStatus | None, reason: str | None, clicked: bool | None, params: dict[str, Any]
+) -> list[str]:
+    conditions: list[str] = []
+    if status:
+        conditions.append("delivery_status = %(status)s")
+        params["status"] = status.value
+    if reason:
+        conditions.append("delivery_reason = %(reason)s")
+        params["reason"] = reason
+    if clicked is not None:
+        conditions.append("was_clicked" if clicked else "NOT was_clicked")
+    return conditions
 
 
 # The events cluster has no email status tables, so a project that reads events_json still reads its sends here.
