@@ -362,8 +362,12 @@ class TestABTestSteps(APIBaseTest):
         assert all("step_id" not in event for event in properties_of(events, "workflow ab test started"))
 
     def test_a_failed_started_capture_does_not_fail_the_publish(self):
+        def capture(*_args, event: str, **_kwargs) -> None:
+            if event == "workflow ab test started":
+                raise RuntimeError
+
         with (
-            patch("products.workflows.backend.services.ab_tests.report_user_or_team_action", side_effect=RuntimeError),
+            patch("posthoganalytics.capture", side_effect=capture),
             self.captureOnCommitCallbacks(execute=True),
         ):
             flow_id, response = self._publish(_graph())
