@@ -394,7 +394,7 @@ class HogQLQueryExecutor:
         return source
 
     @tracer.start_as_current_span("HogQLQueryExecutor._generate_hogql")
-    def _generate_hogql(self):
+    def _generate_hogql(self) -> None:
         self._resolve_direct_source()
 
         database = self.context.database
