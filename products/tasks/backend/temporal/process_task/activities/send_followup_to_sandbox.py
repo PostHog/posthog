@@ -1,5 +1,5 @@
-import time
 from dataclasses import dataclass
+from datetime import timedelta
 from enum import StrEnum
 from typing import Any, NoReturn
 
@@ -42,8 +42,8 @@ from products.tasks.backend.temporal.process_task.sandbox_credentials import (
     sandbox_credential_lock,
 )
 from products.tasks.backend.temporal.process_task.utils import (
+    UNCONFIRMED_MCP_SESSION_USER_ID,
     PrAuthorshipMode,
-    forget_sandbox_mcp_session,
     get_actor_distinct_id,
     get_imported_mcp_server_configs,
     get_pr_authorship_mode,
@@ -77,6 +77,8 @@ class SandboxRebindFailure(StrEnum):
     TOKEN_MINT_FAILED = "token_mint_failed"
     NO_CONFIGS_ON_TRANSITION = "no_configs_on_transition"
     REFRESH_SESSION_FAILED = "refresh_session_failed"
+    REFRESH_SESSION_REJECTED = "refresh_session_rejected"
+    REFRESH_SESSION_UNAVAILABLE = "refresh_session_unavailable"
     NO_SANDBOX_HANDLE = "no_sandbox_handle"
     SANDBOX_NOT_RUNNING = "sandbox_not_running"
     CREDENTIAL_LOCK_UNAVAILABLE = "credential_lock_unavailable"
@@ -84,9 +86,7 @@ class SandboxRebindFailure(StrEnum):
     LOGOUT_UNCONFIRMED = "logout_unconfirmed"
 
 
-REFRESH_RETRY_DELAY_SECONDS = 0.5
-REFRESH_RETRY_MAX_DELAY_SECONDS = 8.0
-REFRESH_RETRY_WINDOW_SECONDS = 135
+REFRESH_RETRY_DELAYS_SECONDS = (5, 55)
 
 SANDBOX_STOPPED_MESSAGE = (
     "This run's sandbox has stopped, so your message wasn't delivered. Start a new run to continue."
@@ -163,7 +163,16 @@ def _fail_rebind_closed(
         reason=reason,
         actor_user_id=actor_user.id if actor_user is not None else None,
     )
-    raise RuntimeError(f"send_followup failed: {message} ({reason})")
+    raise _rebind_failure_error(f"send_followup failed: {message} ({reason})", reason)
+
+
+def _rebind_failure_error(message: str, reason: SandboxRebindFailure) -> Exception:
+    if reason == SandboxRebindFailure.REFRESH_SESSION_REJECTED:
+        return ApplicationError(message, non_retryable=True)
+    if reason == SandboxRebindFailure.REFRESH_SESSION_UNAVAILABLE:
+        delay = REFRESH_RETRY_DELAYS_SECONDS[min(_current_attempt(), len(REFRESH_RETRY_DELAYS_SECONDS)) - 1]
+        return ApplicationError(message, next_retry_delay=timedelta(seconds=delay))
+    return RuntimeError(message)
 
 
 def _fail_when_sandbox_stopped(
@@ -591,19 +600,6 @@ def _raise_if_run_stopping(state: dict[str, Any] | None, status: str | None) -> 
         raise ApplicationError(RUN_STOPPING_MESSAGE, non_retryable=True)
 
 
-def _raise_if_run_stopped_since(run_id: str) -> None:
-    current = TaskRun.objects.filter(id=run_id).values("state", "status").first()
-    if current is None:
-        raise ApplicationError(RUN_STOPPING_MESSAGE, non_retryable=True)
-    _raise_if_run_stopping(current["state"], current["status"])
-
-
-def _sender_withdrawn(task_run: TaskRun, state: dict[str, Any] | None, actor_user_id: int) -> bool:
-    _raise_if_run_stopped_since(str(task_run.id))
-    current = get_task_run_credential_user(task_run.task, state)
-    return current is None or current.id != actor_user_id
-
-
 def _confirmed_refresh(result: CommandResult) -> CommandResult:
     reply = result.data.get("result") if isinstance(result.data, dict) else None
     if not result.success or (isinstance(reply, dict) and reply.get("refreshed") is True):
@@ -616,41 +612,20 @@ def _confirmed_refresh(result: CommandResult) -> CommandResult:
     )
 
 
-def _forget_binding_if_delivery_unknown(scope: str, result: CommandResult, attempts: int) -> None:
-    if attempts > 1 or result.retryable or result.turn_in_flight:
-        forget_sandbox_mcp_session(scope)
+def _refresh_failure(result: CommandResult) -> SandboxRebindFailure:
+    local_dns_failure = result.status_code == 0 and TEMPORARY_DNS_FAILURE_ERROR in (result.error or "")
+    if result.retryable or result.turn_in_flight or local_dns_failure:
+        return SandboxRebindFailure.REFRESH_SESSION_UNAVAILABLE
+    rpc_error = isinstance(result.data, dict) and "error" in result.data
+    if rpc_error or 400 <= result.status_code < 500:
+        return SandboxRebindFailure.REFRESH_SESSION_REJECTED
+    return SandboxRebindFailure.REFRESH_SESSION_FAILED
 
 
-def _send_refresh_with_retry(
-    task_run: TaskRun,
-    mcp_servers: list[dict[str, Any]],
-    auth_token: str | None,
-    state: dict[str, Any] | None,
-    actor_user_id: int,
-) -> tuple[CommandResult, int]:
-    deadline = time.monotonic() + REFRESH_RETRY_WINDOW_SECONDS
-    delay = REFRESH_RETRY_DELAY_SECONDS
-    attempts = 0
-    while True:
-        attempts += 1
-        result = _confirmed_refresh(
-            send_refresh_session(task_run, mcp_servers, auth_token=auth_token, timeout=REFRESH_TIMEOUT_SECONDS)
-        )
-        local_dns_failure = result.status_code == 0 and TEMPORARY_DNS_FAILURE_ERROR in (result.error or "")
-        retryable = result.retryable or local_dns_failure
-        if result.success or not retryable or time.monotonic() + delay + REFRESH_TIMEOUT_SECONDS > deadline:
-            return result, attempts
-        logger.info(
-            "refresh_mcp_retrying",
-            run_id=str(task_run.id),
-            error=result.error,
-            status_code=result.status_code,
-            attempts=attempts,
-        )
-        time.sleep(delay)
-        delay = min(delay * 2, REFRESH_RETRY_MAX_DELAY_SECONDS)
-        if _sender_withdrawn(task_run, state, actor_user_id):
-            return CommandResult(success=False, status_code=0, error="Follow-up sender lost access"), attempts
+def _distrust_binding_unless_untouched(scope: str, result: CommandResult, failure: SandboxRebindFailure) -> None:
+    never_sent = result.status_code == 0
+    if failure != SandboxRebindFailure.REFRESH_SESSION_REJECTED and not never_sent:
+        mark_sandbox_mcp_session(scope, UNCONFIRMED_MCP_SESSION_USER_ID)
 
 
 def _refresh_sandbox_mcp(
@@ -670,8 +645,9 @@ def _refresh_sandbox_mcp(
     the mint or refresh fails and the binding is not known to be this actor's,
     including an *unknown* binding: the marker self-expires at half the token
     lifetime, so an absent marker can mean the previous actor's session is still
-    live, not that the sandbox is fresh. Retries a transient refresh failure with
-    backoff, starting no new try after ``REFRESH_RETRY_WINDOW_SECONDS``.
+    live, not that the sandbox is fresh. A transient refresh failure is left to a
+    later activity attempt, and a refresh that may have reached the sandbox leaves
+    the binding unconfirmed rather than trusting either actor.
     """
     run_id = str(task_run.id)
     if actor_user is None:
@@ -775,28 +751,27 @@ def _refresh_sandbox_mcp(
 
     mcp_servers = [config.to_dict() for config in mcp_configs]
 
-    result, attempts = _send_refresh_with_retry(task_run, mcp_servers, auth_token, state, actor_user.id)
+    result = _confirmed_refresh(
+        send_refresh_session(task_run, mcp_servers, auth_token=auth_token, timeout=REFRESH_TIMEOUT_SECONDS)
+    )
     if result.success:
         mark_sandbox_mcp_session(scope, actor_user.id)
-        logger.info("refresh_mcp_delivered", run_id=run_id, attempts=attempts)
-        if attempts == 1 or not _sender_withdrawn(task_run, state, actor_user.id):
-            return None
-    else:
-        _forget_binding_if_delivery_unknown(scope, result, attempts)
+        logger.info("refresh_mcp_delivered", run_id=run_id)
+        return None
 
+    failure = _refresh_failure(result)
+    _distrust_binding_unless_untouched(scope, result, failure)
     logger.warning(
         "refresh_mcp_failed",
         run_id=run_id,
         error=result.error,
         status_code=result.status_code,
-        attempts=attempts,
+        reason=failure,
         user_id=actor_user.id,
         previous_user_id=bound_user_id,
         server_count=len(mcp_servers),
     )
-    return (
-        SandboxRebindFailure.REFRESH_SESSION_FAILED
-    )  # rebind never confirmed → fail closed (unknown binding may hide a live session)
+    return failure  # rebind never confirmed → fail closed (unknown binding may hide a live session)
 
 
 @frozen

@@ -465,6 +465,9 @@ GITHUB_USER_TOKEN_CACHE_TTL_SECONDS = 6 * 60 * 60
 # so a long-running sandbox doesn't accumulate stale credentials.
 MCP_TOKEN_REFRESH_INTERVAL_SECONDS = TOKEN_EXPIRATION_SECONDS / 2  # 3 hours
 
+# Bound to no user, so every actor rebinds and an actor with no MCP configs fails closed.
+UNCONFIRMED_MCP_SESSION_USER_ID = -1
+
 
 def sandbox_identity_scope(run_id: str, state: dict[str, Any] | None) -> str:
     """Cache scope for the MCP-session mark, whose readers reach the agent server over HTTP
@@ -496,10 +499,6 @@ def mark_sandbox_mcp_session(scope: str, user_id: int) -> None:
     entry always reads as "must refresh".
     """
     _mark_sandbox_identity("mcp-session", scope, user_id)
-
-
-def forget_sandbox_mcp_session(scope: str) -> None:
-    get_tasks_cache().delete(_sandbox_identity_cache_key("mcp-session", scope))
 
 
 def get_sandbox_mcp_session_user(scope: str) -> int | None:

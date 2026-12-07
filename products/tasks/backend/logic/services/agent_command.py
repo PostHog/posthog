@@ -47,7 +47,7 @@ BLOCKED_IP_RANGES = [
 NO_ACTIVE_SESSION_ERROR = "No active session for this run"
 TEMPORARY_DNS_FAILURE_ERROR = "Temporary failure resolving hostname"
 # /command re-codes the agent-server's -32002 busy reply as -32000, so only this message prefix survives.
-REFRESH_SESSION_BUSY_ERROR = "Cannot refresh session while"
+REFRESH_SESSION_BUSY_ERROR = "Cannot refresh session "
 # The provider rejects a turn whose transcript content blocks do not line up
 # ("Content block not found", "Content block is not a thinking block"). The
 # wording changes with the provider, so match the family, not each string.
