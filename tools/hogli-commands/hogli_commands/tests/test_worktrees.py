@@ -206,17 +206,30 @@ class TestUnattendedLock:
         lock.close()
         return True
 
-    def test_unattended_tiers_skip_hand_made_worktrees_and_still_clean_the_old_cargo_target(
-        self, tmp_path, monkeypatch
+    @pytest.mark.parametrize(
+        ("environment", "expected_hand_made_tiers", "expected_tiers"),
+        [
+            ("local", set(), ["--mode full --before 14d", "--mode deps,build --before 7d"]),
+            ("devbox", {"full", "deps,build"}, ["--mode full --before 7d", "--mode deps,build --before 3d"]),
+        ],
+    )
+    def test_unattended_tiers_reap_hand_made_worktrees_only_on_a_devbox_and_still_clean_the_old_cargo_target(
+        self, tmp_path, monkeypatch, environment: str, expected_hand_made_tiers: set[str], expected_tiers: list[str]
     ) -> None:
+        if environment == "devbox":
+            monkeypatch.setenv("CODER_WORKSPACE_NAME", "devbox-test")
+        else:
+            monkeypatch.delenv("CODER_WORKSPACE_NAME", raising=False)
+        monkeypatch.setenv("HOGLI_ENVIRONMENT", "devbox")
         hand_made = tmp_path / "projects" / "repo-wt-feature"
         hand_made.mkdir(parents=True)
-        discovered_sources: list[str] = []
+        hand_made_tiers: set[str] = set()
         real_discover = worktrees._discover_candidate_worktrees
 
-        def discover(*args, **kwargs):
-            found = real_discover(*args, **kwargs)
-            discovered_sources.extend(source for source, _ in found)
+        def discover(repo_root, registry, selected_sources, mode, *args, **kwargs):
+            found = real_discover(repo_root, registry, selected_sources, mode, *args, **kwargs)
+            if any(source == "other" for source, _ in found):
+                hand_made_tiers.add(mode)
             return []
 
         legacy_cleanups: list[float] = []
@@ -234,7 +247,8 @@ class TestUnattendedLock:
         result = CliRunner().invoke(worktrees.worktrees_clean, ["--unattended", "--dry-run"])
 
         assert result.exit_code == 0, result.output
-        assert "other" not in discovered_sources
+        assert hand_made_tiers == expected_hand_made_tiers
+        assert all(tier in result.output for tier in expected_tiers)
         assert len(legacy_cleanups) == 1
 
     def test_second_run_same_day_is_refused(self) -> None:
