@@ -8,9 +8,10 @@ name: Desktop Build Test
 # This intentionally does NOT create or publish any GitHub release — it exists
 # to prove the packaging pipeline works end to end before merge. The real
 # release pipeline lives in desktop-release.yml and runs only on desktop-v* tags.
-# The macOS builds are signed but not notarized, so a downloaded app is
-# quarantined and Gatekeeper reports it as "damaged"; the PR comment tells
-# testers to clear the flag with `xattr -dr com.apple.quarantine`.
+# Only manual runs sign the builds; PR builds package unsigned. The macOS
+# builds are never notarized, so a downloaded app is quarantined and Gatekeeper
+# reports it as "damaged"; the PR comment tells testers to clear the flag with
+# `xattr -dr com.apple.quarantine`.
 
 on:
     workflow_dispatch:
@@ -68,17 +69,19 @@ jobs:
             # No sourcemap secrets: without them the posthog vite plugin skips
             # release creation and sourcemap upload, keeping test builds
             # hermetic instead of calling the prod API and flaking on it.
-            CSC_LINK: ${{ secrets.APPLE_CODESIGN_CERT_BASE64 }}
-            CSC_KEY_PASSWORD: ${{ secrets.APPLE_CODESIGN_CERT_PASSWORD }}
+            # Signing credentials reach manual runs only. A label persists across
+            # later pushes, so labeled PR builds package unsigned.
+            CSC_LINK: ${{ github.event_name == 'workflow_dispatch' && secrets.APPLE_CODESIGN_CERT_BASE64 || '' }}
+            CSC_KEY_PASSWORD: ${{ github.event_name == 'workflow_dispatch' && secrets.APPLE_CODESIGN_CERT_PASSWORD || '' }}
+            # Without a certificate, stop electron-builder from signing with an
+            # identity it finds in the runner keychain.
+            CSC_IDENTITY_AUTO_DISCOVERY: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
             APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
-            # Sign but do not notarize. This build-test verifies the packaging pipeline,
-            # not Gatekeeper distribution; the runner can launch a signed-but-unnotarized
+            # Do not notarize. This build-test verifies the packaging pipeline,
+            # not Gatekeeper distribution; the runner can launch an unnotarized
             # app for the smoke test. Notarization runs only in the tag release
             # (code-release.yml), where Apple's notary service and agreements apply.
             SKIP_NOTARIZE: '1'
-            # electron-builder skips signing on pull_request builds unless told
-            # otherwise; the job condition already limits those to same-repo PRs.
-            CSC_FOR_PULL_REQUEST: 'true'
         steps:
             - name: Checkout
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
@@ -561,7 +564,7 @@ jobs:
                       echo "$MARKER"
                       echo "### 🖥️ Desktop test builds"
                       echo ""
-                      echo "Signed test builds for this PR are ready. **[Open this run and download an artifact](${RUN_URL}#artifacts)** (requires repo access):"
+                      echo "Unsigned test builds for this PR are ready. **[Open this run and download an artifact](${RUN_URL}#artifacts)** (requires repo access):"
                       echo ""
                       echo "| Artifact | Platform |"
                       echo "|---|---|"
@@ -571,7 +574,7 @@ jobs:
                       echo "| \`code-linux-x64\` | Linux x64 (.AppImage, .deb, .rpm) |"
                       echo "| \`code-linux-arm64\` | Linux arm64 (.AppImage, .deb, .rpm) |"
                       echo ""
-                      echo "The macOS builds are **signed but not notarized**, so macOS quarantines them on download and Gatekeeper reports *\"PostHog is damaged and can't be opened\"*. Clear the flag once and it launches:"
+                      echo "The macOS builds are **not signed or notarized**, so macOS quarantines them on download and Gatekeeper reports *\"PostHog is damaged and can't be opened\"*. Clear the flag once and it launches:"
                       echo ""
                       echo "\`\`\`sh"
                       echo "xattr -dr com.apple.quarantine \"/Applications/PostHog.app\""
