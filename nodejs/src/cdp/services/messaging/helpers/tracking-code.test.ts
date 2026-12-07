@@ -334,14 +334,23 @@ describe('email tracking code', () => {
             expect(rotatedSigner.parse(code)?.format).toBe('signed')
         })
 
-        it('signs with the link key and still verifies links signed with the salt key', () => {
-            const saltKey = 'salt-key-eeeeeeeeeeeeeeeeeeeeeee'
+        it('signs with the link ring alone once it is set, and falls back to the salt keys only while it is unset', () => {
+            const oldSaltKey = 'salt-key-eeeeeeeeeeeeeeeeeeeeeee'
+            const newSaltKey = 'salt-key-ggggggggggggggggggggggg'
             const linkKey = 'link-key-fffffffffffffffffffffff'
-            const signer = new EmailTrackingCodeSigner(emailLinkSigningKeys(linkKey, saltKey), TRACKING_URL)
             const invocation = { functionId: 'fn', id: 'inv', teamId: 1 }
+            const signedWith = (keys: string): string =>
+                new EmailTrackingCodeSigner(keys, TRACKING_URL).generate(invocation)
+            // The ring is seeded with the old salt key, and the salt keys have since rotated.
+            const signer = new EmailTrackingCodeSigner(
+                emailLinkSigningKeys(`${linkKey},${oldSaltKey}`, newSaltKey),
+                TRACKING_URL
+            )
 
             expect(new EmailTrackingCodeSigner(linkKey, TRACKING_URL).parse(signer.generate(invocation))).not.toBeNull()
-            expect(signer.parse(new EmailTrackingCodeSigner(saltKey, TRACKING_URL).generate(invocation))).not.toBeNull()
+            expect(signer.parse(signedWith(oldSaltKey))).not.toBeNull()
+            expect(signer.parse(signedWith(newSaltKey))).toBeNull()
+            expect(emailLinkSigningKeys(' , ', newSaltKey)).toBe(newSaltKey)
         })
 
         it('trims whitespace around keys in the rotation list', () => {

@@ -73,9 +73,10 @@ function parseSigningKeys(encryptionSaltKeys: string): string[] {
         .filter(Boolean)
 }
 
-// Link keys sign new links; the salt keys stay last so links already sitting in inboxes keep verifying.
+// A set link ring is used alone, so later salt keys never sign or verify links. It is seeded with the salt keys, which
+// keeps links already sitting in inboxes verifying. Only an unset ring falls back to the salt keys.
 export function emailLinkSigningKeys(linkSigningKeys: string, encryptionSaltKeys: string): string {
-    return [linkSigningKeys, encryptionSaltKeys].filter(Boolean).join(',')
+    return parseSigningKeys(linkSigningKeys).length > 0 ? linkSigningKeys : encryptionSaltKeys
 }
 
 // Whether at least one email tracking-code signing key is configured. The boot-time guard uses this
