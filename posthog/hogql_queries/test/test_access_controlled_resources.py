@@ -40,6 +40,7 @@ from posthog.hogql_queries.access_controlled_resources import (
 
 from products.access_control.backend.facade.user_access_control import RESOURCE_FALLBACK_MAP
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
+from products.data_modeling.backend.facade.system_tables import DATA_MODELING_ALLOWED_SYSTEM_TABLES
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSource
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
 
@@ -367,9 +368,25 @@ class TestQueriedAccessControlledResources(BaseTest):
         [
             ("plain_events", "select count() from events", []),
             ("trace_table", "select name from posthog.trace_spans", ["tracing"]),
-            # The view's definition may have changed since the entry was computed, so it can't vouch for it.
-            ("saved_view", "select * from legacy_view", ["tracing"]),
+            # The view's definition may have changed, and a materialized one or a warehouse join can hold the
+            # rows of any system table a copy can.
+            (
+                "saved_view",
+                "select * from legacy_view",
+                sorted(["tracing", *(f"system.{name}" for name in DATA_MODELING_ALLOWED_SYSTEM_TABLES)]),
+            ),
             ("unparseable", "select from from", ["tracing"]),
+            # The lazy field joins the ticket tables, though the query names only the accounts.
+            (
+                "lazy_ticket_field",
+                "select name, support_tickets from system.accounts",
+                [
+                    "system._account_email_thread_links",
+                    "system._account_email_threads",
+                    "system.accounts",
+                    "system.support_tickets",
+                ],
+            ),
         ]
     )
     def test_legacy_result_read_scopes(self, _name, sql, expected):

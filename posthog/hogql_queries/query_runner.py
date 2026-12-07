@@ -145,7 +145,7 @@ from posthog.hogql.database.database import (
     Database,
     access_controlled_posthog_tables,
     current_credential_denied_scopes,
-    denied_posthog_table_scopes,
+    denied_read_scopes,
     denied_table_name,
     read_posthog_table_scopes,
     readable_product_resources,
@@ -346,8 +346,10 @@ def _contains_user_hogql_label() -> str:
 
 EXTENDED_CACHE_AGE = timedelta(days=1)
 CACHE_ENTRY_FRESHNESS_KEY = "_freshness"
-# Resources gating the `posthog.*` tables a cached result read. Stored beside the result, never in its key.
-CACHE_ENTRY_READ_SCOPES_KEY = "_read_scopes"
+# Resources gating the `posthog.*` tables and the `system.*` tables a cached result read. Stored beside the result,
+# never in its key. Versioned: an entry under the old `_read_scopes` key recorded no system reads, so it is judged
+# from its query like one that recorded nothing.
+CACHE_ENTRY_READ_SCOPES_KEY = "_read_scopes_v2"
 CACHE_ENTRY_COMPUTED_RUN_KEY = "_computed_run"
 
 FOLLOWER_RAN_ALONE_ACTIONS: dict[FlightOutcome, str] = {
@@ -3857,7 +3859,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
     def _denied_cached_read_scopes(self, read_scopes: Collection[str]) -> frozenset[str]:
         # `user` is typed Optional[User] but shared renders and service tokens pass other principals at runtime.
         user = cast("Optional[User | SyntheticUser | SharedLinkUser]", self.user)
-        return frozenset(denied_posthog_table_scopes(self.team, user, self.user_access_control) & set(read_scopes))
+        return frozenset(denied_read_scopes(self.team, user, self.user_access_control) & set(read_scopes))
 
     def _read_cache_entry_freshness(self, record: Any) -> None:
         """Restores the decision that `_cache_entry_with_freshness` stored, before the response is parsed."""

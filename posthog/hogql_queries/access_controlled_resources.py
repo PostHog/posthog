@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import field
@@ -79,6 +79,9 @@ _TRANSITIVE_SYSTEM_TABLE_SCOPES: dict[str, frozenset[str]] = {
     # Keep row filtering on the parent so its creator exemption also applies to junction rows.
     "system._account_tagged_items": frozenset({"account"}),
     "system._account_resource_notebooks": frozenset({"account"}),
+    # Thread rows are kept only when a link reaches an account the reader can see.
+    "system._account_email_threads": frozenset({"account"}),
+    "system._account_email_thread_links": frozenset({"account"}),
     "system._ticket_tagged_items": frozenset({"ticket"}),
     "system._ticket_assignments": frozenset({"ticket"}),
     "system._ticket_assignee_roles": frozenset({"ticket"}),
@@ -136,6 +139,8 @@ class _WarehouseCatalog:
     # The names this walk's own definitions read. Lookups are shared across walks, so a check on one
     # materialized view must not see the names another view's walk looked up.
     read_names: set[str] = field(default_factory=set)
+    # The scoped `system.*` tables those definitions read, which a materialized copy holds the rows of.
+    system_read_names: set[str] = field(default_factory=set)
 
     def for_next_fingerprint(self) -> _WarehouseCatalog:
         """A catalog that reuses these name lookups but walks views afresh. Walked views must not carry
@@ -323,7 +328,10 @@ def queried_access_controlled_resources(
     later path to it adds nothing, and views that reference each other end."""
 
     # Deferred to break the query_runner -> this module -> hogql import cycle.
-    from posthog.hogql.database.database import access_controlled_posthog_tables  # noqa: PLC0415
+    from posthog.hogql.database.database import (  # noqa: PLC0415
+        access_controlled_posthog_tables,
+        system_table_reads_under,
+    )
     from posthog.hogql.database.schema.system import access_controlled_system_tables  # noqa: PLC0415
     from posthog.hogql.errors import BaseHogQLError  # noqa: PLC0415
     from posthog.hogql.metadata import TableCollector  # noqa: PLC0415
@@ -386,6 +394,9 @@ def queried_access_controlled_resources(
         }
         scopes: set[str] = {system_scopes[name] for name in collector.table_names if name in system_scopes}
         scopes_from_system_tables = set(scopes)
+        catalog.system_read_names |= {
+            name for name in collector.table_names if name.startswith("system.") and name in system_scopes
+        }
 
         # Cache partitioning runs before lazy joins resolve, so their resource scopes do not appear as table names yet.
         if "system.accounts" in collector.table_names and any(
@@ -393,9 +404,13 @@ def queried_access_controlled_resources(
             for field in GetFieldsTraverser(select).fields
         ):
             scopes.add("ticket")
+            # The lazy fields join the ticket tables unnamed, so a stored result of them holds their rows.
+            catalog.system_read_names |= system_table_reads_under({"ticket"})
 
         for name in collector.table_names:
-            scopes |= _TRANSITIVE_SYSTEM_TABLE_SCOPES.get(name, frozenset())
+            transitive = _TRANSITIVE_SYSTEM_TABLE_SCOPES.get(name, frozenset())
+            scopes |= transitive
+            catalog.system_read_names |= system_table_reads_under(transitive)
 
         # The catalog-enriched information_schema tables aren't PostgresTables, so they're absent from
         # `access_controlled_system_tables()`; gate them explicitly on `data_catalog` read access.
@@ -558,21 +573,37 @@ def _hogql_contains_insight_selection(value) -> bool:
     return True
 
 
-def legacy_result_read_scopes(query: BaseModel, team: Team) -> list[str]:
+def legacy_result_read_scopes(
+    query: BaseModel, team: Team, *, inconclusive_system_reads: Callable[[], Collection[str]] | None = None
+) -> list[str]:
     """The gated product resources a result stored before read scopes were recorded may hold, judged from its query.
 
     A saved view's definition can have changed since the result was computed, so a query that reads any saved
     view is held to every gated resource, as is a query that can't be analysed. Only a principal denied one of
     those resources pays for this, with a recompute.
+
+    A query that can't be analysed may have read any system table, but holding it to all of them would deny it to
+    every member. `inconclusive_system_reads` names the ones it is held to instead, such as those its runner could
+    read.
     """
     # Deferred to break the query_runner -> this module -> hogql import cycle.
-    from posthog.hogql.database.database import access_controlled_posthog_tables  # noqa: PLC0415
+    from posthog.hogql.database.database import (  # noqa: PLC0415
+        access_controlled_posthog_tables,
+        copyable_system_table_reads,
+        system_table_reads,
+    )
 
     gated = set(access_controlled_posthog_tables().values())
-    queried = queried_access_controlled_resources(query, team)
-    if queried is None or "warehouse_view" in queried:
-        return sorted(gated)
-    return sorted(queried & gated)
+    catalog = _catalog_for_fingerprint(team.pk)
+    queried = queried_access_controlled_resources(query, team, _catalog=catalog)
+    if queried is None:
+        return sorted(gated | set(inconclusive_system_reads() if inconclusive_system_reads is not None else ()))
+    # The walk follows saved views, so these include the system tables the views it read go on to read.
+    system_reads = system_table_reads(catalog.system_read_names)
+    if "warehouse_view" in queried:
+        # A materialized view or a warehouse join can hold system rows its text never names.
+        return sorted(gated | system_reads | copyable_system_table_reads())
+    return sorted((queried & gated) | system_reads)
 
 
 def _with_fallback_parents(scopes: set[str], bypassed_scopes: frozenset[str]) -> set[str]:
@@ -695,6 +726,9 @@ def materialized_view_read_scopes(
     from posthog.hogql.database.database import (  # noqa: PLC0415
         PRODUCT_RESOURCE_TABLES,
         access_controlled_posthog_tables,
+        copyable_system_table_reads,
+        system_table_reads,
+        system_table_reads_under,
     )
 
     if table.saved_query_id is None:
@@ -703,7 +737,8 @@ def materialized_view_read_scopes(
     from posthog.schema import HogQLQuery  # noqa: PLC0415
 
     gated_tables = access_controlled_posthog_tables()
-    gated = frozenset(gated_tables.values()) | frozenset(PRODUCT_RESOURCE_TABLES)
+    copyable_system_reads = copyable_system_table_reads()
+    gated = frozenset(gated_tables.values()) | frozenset(PRODUCT_RESOURCE_TABLES) | copyable_system_reads
     # A backing table read under its own name carries the view's id but not its definition.
     definition = table.saved_query_sql or _saved_query_definition(table.saved_query_id, team.pk)
     if definition is None:
@@ -719,7 +754,9 @@ def materialized_view_read_scopes(
             definitions.append(view_query["query"])
     # The root `logs` tables carry no access scope, so a join to one is gated by name.
     product_tables = frozenset(name for names in PRODUCT_RESOURCE_TABLES.values() for name in names)
-    walk = _walk_virtual_fields(definitions, catalog, frozenset(gated_tables) | product_tables, team)
+    walk = _walk_virtual_fields(
+        definitions, catalog, frozenset(gated_tables) | product_tables | copyable_system_reads, team
+    )
     if walk is None:
         return gated
     # A view reached only through a join or foreign key can be edited or recreated after the build too.
@@ -735,7 +772,10 @@ def materialized_view_read_scopes(
         resource for resource, names in PRODUCT_RESOURCE_TABLES.items() if not walk.read_names.isdisjoint(names)
     }
     built_from = _build_read_scopes(table.saved_query_id, walk.read_names | walk.reached_views, team)
-    return frozenset(((scopes | built_from) & gated) | read_products)
+    system_reads = (
+        system_table_reads(catalog.system_read_names) | system_table_reads_under(scopes)
+    ) & copyable_system_reads
+    return frozenset(((scopes | built_from) & gated) | read_products | system_reads)
 
 
 def _build_read_scopes(saved_query_id: str, view_names: Collection[str], team: Team) -> frozenset[str]:

@@ -26,6 +26,7 @@ from posthog.schema import HogQLQuery
 from posthog.hogql import ast
 from posthog.hogql.database.database import (
     READ_SCOPES_RECORDED_QUERY_STATUS_LABEL,
+    SYSTEM_READS_RECORDED_QUERY_STATUS_LABEL,
     access_controlled_posthog_tables,
     credential_denied_scopes,
 )
@@ -46,7 +47,11 @@ from products.notebooks.backend.models import NotebookNodeRun
 from products.notebooks.backend.sandbox.kernel import envelope as kernel_envelope
 from products.notebooks.backend.sql_v2 import DELIVERY_DIRECT, DISPLAY_PAGE_LIMIT, RESULT_CACHE_ROWS
 from products.notebooks.backend.sql_v2_metrics import OUTCOME_TIMED_OUT
-from products.notebooks.backend.sql_v2_runs import finish_node_run
+from products.notebooks.backend.sql_v2_runs import (
+    SYSTEM_READS_RECORDED_ENVELOPE_KEY,
+    finish_node_run,
+    system_table_reads_open_to,
+)
 
 if TYPE_CHECKING:
     from posthog.models import Team, User
@@ -281,17 +286,33 @@ def _query_status_timings(status: Any) -> dict[str, float]:
     return timings
 
 
+def _legacy_run_read_scopes(run: NotebookNodeRun, team: Team) -> list[str]:
+    # A query that can't be analysed is held to the system tables its runner could read, as a kernel's output is.
+    return legacy_result_read_scopes(
+        HogQLQuery(query=run.code),
+        team,
+        inconclusive_system_reads=lambda: system_table_reads_open_to(team.id, run.user_id),
+    )
+
+
 def stored_run_read_scopes(run: NotebookNodeRun, team: Team) -> list[str]:
     """The gated product resources a run's rows were read from, for runs stored before they were recorded too."""
-    recorded = (run.envelope or {}).get("read_scopes")
+    envelope = run.envelope or {}
+    recorded = envelope.get("read_scopes")
     if recorded is not None:
-        return list(recorded)
-    gated = set(access_controlled_posthog_tables().values())
+        if envelope.get(SYSTEM_READS_RECORDED_ENVELOPE_KEY):
+            return list(recorded)
+        # Recorded before `system.*` reads were: a query is judged from its text, and a kernel may have read any table its user could.
+        if run.node_type == NotebookNodeRun.NodeType.HOGQL:
+            return sorted(set(recorded) | set(_legacy_run_read_scopes(run, team)))
+        return sorted(set(recorded) | system_table_reads_open_to(team.id, run.user_id))
+    gated: set[str] = set(access_controlled_posthog_tables().values())
     if run.node_type != NotebookNodeRun.NodeType.HOGQL:
+        gated |= system_table_reads_open_to(team.id, run.user_id)
         # The callback stamps every kernel envelope, so one without the key predates recording,
         # and the kernel that produced it may have held any gated rows.
         return sorted(gated) if run.envelope is not None else []
-    return legacy_result_read_scopes(HogQLQuery(query=run.code), team)
+    return _legacy_run_read_scopes(run, team)
 
 
 def sync_direct_run(run: NotebookNodeRun) -> list[list[Any]] | None:
@@ -354,6 +375,7 @@ def sync_direct_run(run: NotebookNodeRun) -> list[list[Any]] | None:
         labels = getattr(status, "labels", None) or []
         if READ_SCOPES_RECORDED_QUERY_STATUS_LABEL in labels:
             envelope["read_scopes"] = sorted(read_scopes_from_labels(labels))
+            envelope[SYSTEM_READS_RECORDED_ENVELOPE_KEY] = SYSTEM_READS_RECORDED_QUERY_STATUS_LABEL in labels
         # The direct lane never involves the sandbox or the frame store, so labeling it
         # keeps those runs out of the inline bucket they would otherwise fall into and makes
         # a transport comparison count only the runs a transport choice applies to.
