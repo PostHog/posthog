@@ -293,6 +293,15 @@ class TestMailtrapImport(_MailtrapTestCase):
         sender = Integration.objects.create(
             team=self.team, kind="email", integration_id="hi@mail.example.com", config={"domain": "mail.example.com"}
         )
+        self.state.account["domains"][0]["dns_records"].append(
+            {
+                "key": "dmarc",
+                "domain": "mail.example.com",
+                "name": "_dmarc",
+                "type": "TXT",
+                "value": "v=DMARC1; p=reject",
+            }
+        )
 
         run = self._run(["domains"])
 
@@ -301,6 +310,10 @@ class TestMailtrapImport(_MailtrapTestCase):
         items = {item["label"]: item for item in run.progress["domains"]["items"]}
         notes = " ".join(items["mail.example.com"]["notes"])
         assert "already uses the feedback subdomain" in notes
+        # DMARC and SPF cover the whole domain, so removing them after the move would leave it unprotected.
+        removable = next(note for note in items["mail.example.com"]["notes"] if "then remove them" in note)
+        assert "_dmarc" not in removable and "TXT mail.example.com" not in removable
+        assert "Keep your DMARC record" in notes and "remove only Mailtrap's include" in notes
         assert "adds an unsubscribe link" in notes
         assert "hasn't verified" in " ".join(items["news.example.org"]["notes"])
         assert run.progress["domains"]["counts"] == {"needs_setup": 2, "demo": 1}

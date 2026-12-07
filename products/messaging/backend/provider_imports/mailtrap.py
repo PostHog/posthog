@@ -176,8 +176,8 @@ class MailtrapImportProvider(ImportProvider):
         "template_variables as variables. Start with a low-risk email.",
         "If you send a lot of email, move it over several days. Mailbox providers slow down mail from a sender whose "
         "volume jumps.",
-        "Once nothing sends through Mailtrap, remove its DNS records and delete the API token you created for this "
-        "import.",
+        "Once nothing sends through Mailtrap, remove the DNS records only Mailtrap uses, keep your DMARC record, and "
+        "delete the API token you created for this import.",
     )
     steps = (
         ImportStepSpec(
@@ -771,17 +771,8 @@ def _save_domains(domains: list[dict[str, Any]]) -> SavedPage:
 
 
 def _mailtrap_notes(domain: Mapping[str, Any]) -> list[str]:
-    notes: list[str] = []
     records = [record for record in domain.get("dns_records") or [] if isinstance(record, dict)]
-    if records:
-        shown = ", ".join(
-            f"{str(record.get('type') or '?').upper()} {record.get('name') or record.get('domain') or ''}".strip()
-            for record in records[:6]
-        )
-        more = f" and {len(records) - 6} more" if len(records) > 6 else ""
-        notes.append(
-            f"Mailtrap's records here: {shown}{more}. Keep them until nothing sends through Mailtrap, then remove them."
-        )
+    notes = _record_notes(records)
     if domain.get("dns_verified") is not True:
         notes.append("Mailtrap hasn't verified this domain's DNS records.")
     if any(_first_label(record) == MAIL_FROM_DEFAULT for record in records):
@@ -793,6 +784,32 @@ def _mailtrap_notes(domain: Mapping[str, Any]) -> list[str]:
         notes.append(
             "Mailtrap adds an unsubscribe link to email from this domain, and PostHog doesn't. Add one to marketing "
             "templates."
+        )
+    return notes
+
+
+def _record_notes(records: list[dict[str, Any]]) -> list[str]:
+    # DMARC and SPF cover the whole domain, not only Mailtrap's mail, so they stay after the move.
+    dmarc = [record for record in records if _first_label(record) == "_dmarc"]
+    spf = [record for record in records if _first_label(record) == "" and str(record.get("type")).upper() == "TXT"]
+    own = [record for record in records if record not in dmarc and record not in spf]
+    notes: list[str] = []
+    if own:
+        shown = ", ".join(
+            f"{str(record.get('type') or '?').upper()} {record.get('name') or record.get('domain') or ''}".strip()
+            for record in own[:6]
+        )
+        more = f" and {len(own) - 6} more" if len(own) > 6 else ""
+        notes.append(
+            f"Mailtrap's own records here: {shown}{more}. Keep them until nothing sends through Mailtrap, then remove "
+            "them."
+        )
+    if dmarc:
+        notes.append("Keep your DMARC record (_dmarc). It protects the domain whichever tool sends.")
+    if spf:
+        notes.append(
+            "Your SPF record includes Mailtrap. Once nothing sends through Mailtrap, remove only Mailtrap's include "
+            "from it."
         )
     return notes
 
