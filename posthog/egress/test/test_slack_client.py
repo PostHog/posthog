@@ -97,6 +97,9 @@ _FILE_URL = "https://files.slack.com/files-pri/T1-F1/download/report.pdf"
         pytest.param("https://files-edge.slack-edge.com/report.pdf", None, id="slack_file_host"),
         pytest.param("https://attacker.example.com/collect", SlackFileRefusal.HOST, id="other_host"),
         pytest.param("http://files.slack.com/report.pdf", SlackFileRefusal.HOST, id="plain_http"),
+        pytest.param(
+            "https://outside.invalid\\@files.slack.com/file", SlackFileRefusal.HOST, id="parser_mismatch_on_redirect"
+        ),
     ],
 )
 def test_slack_file_request_follows_redirects_only_to_slack_file_hosts(
@@ -115,3 +118,20 @@ def test_slack_file_request_follows_redirects_only_to_slack_file_hosts(
 
         expected_urls = [_FILE_URL, location] if expected_refusal is None else [_FILE_URL]
         assert [call.request.url for call in slack.calls] == expected_urls
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        pytest.param("https://outside.invalid\\@files.slack.com/file", id="backslash_before_userinfo"),
+        pytest.param("https://user:secret@files.slack.com/file", id="userinfo"),
+        pytest.param("https://files.slack.com@outside.invalid/file", id="slack_host_as_userinfo"),
+        pytest.param("https://files.slack.com:8443/file", id="non_default_port"),
+    ],
+)
+def test_slack_file_request_refuses_a_url_that_requests_would_send_elsewhere(url: str) -> None:
+    with patch("requests.Session.send") as send, pytest.raises(SlackFileRequestRefused) as refused:
+        slack_file_request(url, source="test", endpoint="files.download", timeout=1.0, headers={"Authorization": "x"})
+
+    assert refused.value.reason is SlackFileRefusal.HOST
+    send.assert_not_called()

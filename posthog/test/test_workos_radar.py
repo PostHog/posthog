@@ -92,6 +92,20 @@ class TestAttemptSuccessReport(SimpleTestCase):
                 expected_body["challenge_status"] = "success"
             assert mock_put.call_args[1]["json"] == expected_body
 
+    def test_a_redirect_is_a_refused_report_that_is_not_retried(self) -> None:
+        redirect = requests.Response()
+        redirect.status_code = 302
+        redirect.headers["Location"] = "https://attacker.example.com/collect"
+
+        with (
+            patch("requests.request", return_value=redirect) as request,
+            patch("posthog.workos_radar.logger") as logger,
+        ):
+            send_attempt_success("radar_att_01ABC")
+
+        request.assert_called_once()
+        logger.warning.assert_called_once_with("workos_radar_success_report_refused", status_code=302)
+
 
 class TestAttemptSuccessRetry(SimpleTestCase):
     @parameterized.expand(

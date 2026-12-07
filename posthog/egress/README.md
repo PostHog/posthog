@@ -180,7 +180,7 @@ No rule covers another language.
 The rule reads literal strings only.
 It does not see a host that comes from settings, from a URL in a vendor response, or from an SDK default.
 What it does guarantee is the first hop: a domain helper builds it from its private base and a checked path.
-The helpers also refuse redirects, so a credentialed call never follows a `Location` to another host, unless the domain's transport says why it allows them (logo.dev images, Slack files through their host allowlist).
+The helpers also refuse redirects, so a credentialed call never follows a `Location` to another host. The base clients raise `EgressRedirectRefused`, a `RequestException`, for a redirect answer, so callers handle it as a failed call. `slack_file_request` is the exception: it follows Slack file redirects itself and checks every hop against its host allowlist.
 
 ## The one identity rule
 

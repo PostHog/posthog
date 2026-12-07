@@ -27,7 +27,7 @@ from posthog.egress.observability.observability import EgressMetrics
 from posthog.egress.openai_auth.transport import openai_auth_request
 from posthog.egress.pwned_passwords.transport import pwned_passwords_request
 from posthog.egress.slack.transport import slack_request
-from posthog.egress.transport.transport import EgressBudgetExhausted, api_url
+from posthog.egress.transport.transport import EgressBudgetExhausted, EgressRedirectRefused, api_url
 from posthog.egress.typesafe.transport import typesafe_request
 from posthog.egress.vercel.transport import vercel_request
 from posthog.rate_budgets.policies import _REGISTRY
@@ -395,7 +395,13 @@ _SYNC_PATH_HELPERS = [
         lambda path: logodev_request("GET", path, host=LogoDevHost.API, source="test"),
         "GET",
         "https://api.logo.dev",
-        id="logodev",
+        id="logodev_api",
+    ),
+    pytest.param(
+        lambda path: logodev_request("GET", path, host=LogoDevHost.IMG, source="test"),
+        "GET",
+        "https://img.logo.dev",
+        id="logodev_img",
     ),
     pytest.param(
         lambda path: google_workspace_request(
@@ -449,7 +455,17 @@ def _send_harmonic(path: str) -> object:
 )
 @pytest.mark.parametrize(
     "path",
-    [_ATTACKER_URL, "collect", "/../x", "/v1/./x", "/x/..%2fadmin", "/x/..;/y", "//evil.example.com/x", "/x#fragment"],
+    [
+        _ATTACKER_URL,
+        "collect",
+        "/../x",
+        "/%2%65%2%65/x",
+        "/v1/./x",
+        "/x/..%2fadmin",
+        "/x/..;/y",
+        "//evil.example.com/x",
+        "/x#fragment",
+    ],
 )
 def test_domain_helpers_refuse_a_path_that_is_not_an_api_path(send: Callable[[str], object], path: str) -> None:
     with patch("requests.request") as upstream, pytest.raises(ValueError):
@@ -464,15 +480,16 @@ def test_api_url_percent_encodes_a_name_with_spaces() -> None:
 
 
 @pytest.mark.parametrize("send, method, base_url", _SYNC_PATH_HELPERS)
-def test_domain_helpers_do_not_follow_a_redirect_to_another_host(
+def test_domain_helpers_refuse_a_redirect_instead_of_following_it(
     send: Callable[[str], requests.Response], method: str, base_url: str
 ) -> None:
     with responses.RequestsMock() as vendor:
         vendor.add(method, f"{base_url}/x", status=302, headers={"Location": _ATTACKER_URL})
-        response = send("/x")
+        with pytest.raises(EgressRedirectRefused) as refused:
+            send("/x")
 
-        assert response.status_code == 302
         assert [call.request.url for call in vendor.calls] == [f"{base_url}/x"]
+    assert _ATTACKER_URL not in str(refused.value)
 
 
 @pytest.mark.parametrize(
