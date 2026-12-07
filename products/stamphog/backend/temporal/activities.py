@@ -48,7 +48,7 @@ from temporalio import activity
 
 from posthog.dataclasses import frozen
 from posthog.egress.github.transport import GitHubEgressBudgetExhausted, GitHubRateLimitError
-from posthog.llm.gateway_client import AIGatewayConfig, resolve_ai_gateway_config
+from posthog.llm.gateway_client import AIGatewayConfig, resolve_https_ai_gateway_config
 from posthog.models import User
 from posthog.ph_client import ph_background_capture, ph_scoped_capture
 from posthog.temporal.common.errors import NonReportableApplicationError, NonReportableError
@@ -337,10 +337,10 @@ def _hosted_gateway() -> AIGatewayConfig:
 
     ``AI_GATEWAY_URL`` and ``AI_GATEWAY_API_KEY`` name the Go ai-gateway and the worker's ``phs_``.
     """
-    gateway = resolve_ai_gateway_config()
+    gateway = resolve_https_ai_gateway_config()
     if gateway is None:
         raise RuntimeError(
-            "AI_GATEWAY_URL and AI_GATEWAY_API_KEY must both be set; hosted reviews require the ai-gateway"
+            "AI_GATEWAY_URL (https) and AI_GATEWAY_API_KEY must both be set; hosted reviews require the ai-gateway"
         )
     return gateway
 
@@ -964,7 +964,7 @@ def _fast_refusal_summary(run: ReviewRun, outcome: PregateOutcome) -> str | None
     Same gateway, token scope and model as the sandbox reviewer. Every failure is soft: the verdict
     is already REFUSED, so the note must never delay or fail it.
     """
-    gateway = resolve_ai_gateway_config()
+    gateway = resolve_https_ai_gateway_config()
     if gateway is None or outcome.result is None:
         return None
     try:

@@ -15,7 +15,7 @@ from anthropic import Anthropic, BadRequestError
 from anthropic.types import JSONOutputFormatParam, Message, OutputConfigParam
 
 from posthog.dataclasses import frozen
-from posthog.llm.gateway_client import resolve_ai_gateway_config
+from posthog.llm.gateway_client import resolve_https_ai_gateway_config
 
 from products.stamphog.backend.logic.gateway_tokens import (
     STAMPHOG_AI_PRODUCT,
@@ -100,7 +100,7 @@ class GatewayCutModel:
     def __call__(
         self, system_prompt: str, user_prompt: str, schema: Mapping[str, object]
     ) -> Mapping[str, object] | None:
-        gateway = resolve_ai_gateway_config()
+        gateway = resolve_https_ai_gateway_config()
         if gateway is None:
             logger.info("stamphog_reviewer_routing_no_gateway", team_id=self._team_id)
             return None

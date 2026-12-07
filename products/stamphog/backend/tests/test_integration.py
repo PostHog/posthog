@@ -4444,16 +4444,21 @@ def test_an_ineffective_revoke_is_logged(team, stamphog_chain: StamphogChain) ->
     )
 
 
+@pytest.mark.parametrize(
+    "gateway_url",
+    ["https://llm-gateway.test/stamphog/v1", "http://ai-gateway.test/v1"],
+    ids=["legacy_product_path", "plain_http"],
+)
 @pytest.mark.django_db(databases=PRODUCT_DATABASES)
-def test_a_key_with_a_legacy_product_url_fails_before_the_mint(team, stamphog_chain: StamphogChain) -> None:
+def test_a_key_with_an_unusable_gateway_url_fails_before_the_mint(
+    team, stamphog_chain: StamphogChain, gateway_url: str
+) -> None:
     _repo_config(team.id)
     event = _register_review(stamphog_chain, 126, "sha126a")
     mint = MagicMock()
 
     with (
-        override_settings(
-            AI_GATEWAY_URL="https://llm-gateway.test/stamphog/v1", AI_GATEWAY_API_KEY="phs_stamphog_mint"
-        ),
+        override_settings(AI_GATEWAY_URL=gateway_url, AI_GATEWAY_API_KEY="phs_stamphog_mint"),
         patch.object(activities.requests, "post", mint),
     ):
         stamphog_chain.post_webhook(event, delivery_id=str(uuid.uuid4()))
