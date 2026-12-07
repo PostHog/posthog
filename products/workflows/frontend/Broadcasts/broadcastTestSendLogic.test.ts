@@ -267,6 +267,21 @@ describe('broadcastTestSendLogic', () => {
         expect(logic.values.lastTestSentTo).toBe(vouchedFor)
     })
 
+    it('reports a push test as a push after the sender switched to email while it ran', async () => {
+        await usePush()
+        logic.actions.setModalOpen(true)
+        logic.actions.setRecipientDistinctId('user-with-a-private-id')
+        let finish: (value: unknown) => void = () => {}
+        send.mockReturnValue(new Promise((resolve) => (finish = resolve)))
+
+        logic.actions.sendTestEmail()
+        wizard.actions.setChannel('email')
+        finish(result({ logs: [log('Push notification accepted by FCM for 1 of 1 device(s).')] }))
+        await expectLogic(logic).toDispatchActions(['sendTestEmailSuccess']).toFinishAllListeners()
+
+        expect(toasts.success).toHaveBeenCalledWith('Test notification sent')
+    })
+
     it.each([
         { channel: 'email', message: 'Could not send the test email' },
         { channel: 'push', message: 'Could not send the test notification' },

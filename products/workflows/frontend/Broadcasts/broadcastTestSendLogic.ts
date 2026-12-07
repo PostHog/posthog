@@ -290,7 +290,7 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
                         return await sendTestPush(values, cache)
                     }
                     // The recipient field stays editable while the send runs, so remember what this send used.
-                    cache.pendingTest = { to: values.recipientEmail, content: values.email }
+                    cache.pendingTest = { channel: 'email', to: values.recipientEmail, content: values.email }
                     const configuration = testFlow(values, ownEmailTestAction(values, values.recipientEmail))
                     return await runTestStep(
                         configuration,
@@ -438,6 +438,8 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
             }
         },
         sendTestEmailSuccess: ({ testSendResult }) => {
+            // The channel of the test that was sent, since the sender may have switched channels while it ran.
+            const channel = cache.pendingTest?.channel ?? values.channel
             // A declined send finishes the step cleanly, so check the reason before the status.
             if (values.testSendSkipReason) {
                 lemonToast.warning('Nothing was sent, see why below')
@@ -449,7 +451,7 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
             } else if (testSendResult?.status === 'success') {
                 // A toast sits outside the replay block, so the push recipient stays out of it.
                 lemonToast.success(
-                    values.channel === 'push'
+                    channel === 'push'
                         ? 'Test notification sent'
                         : `Test email sent to ${cache.pendingTest?.to ?? values.recipientEmail}`
                 )
@@ -458,11 +460,9 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
                 }
                 actions.setModalOpen(false)
             } else if (testSendResult?.status === 'skipped') {
-                lemonToast.warning(
-                    `The ${values.channel === 'push' ? 'push' : 'email'} step was skipped, so nothing was sent`
-                )
+                lemonToast.warning(`The ${channel === 'push' ? 'push' : 'email'} step was skipped, so nothing was sent`)
             } else {
-                lemonToast.error(`Could not send the test ${values.channel === 'push' ? 'notification' : 'email'}`)
+                lemonToast.error(`Could not send the test ${channel === 'push' ? 'notification' : 'email'}`)
             }
         },
         sendSandboxTestFailure: ({ error }) => {
@@ -481,7 +481,7 @@ async function sendTestPush(
 ): Promise<HogflowTestResult> {
     const { push } = values
     const distinctId = values.recipientDistinctId.trim()
-    cache.pendingTest = { to: distinctId, content: push }
+    cache.pendingTest = { channel: 'push', to: distinctId, content: push }
     const pushAction: HogFlowAction = {
         id: TEST_PUSH_ACTION_ID,
         type: 'function_push',
