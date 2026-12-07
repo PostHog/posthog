@@ -24,7 +24,7 @@ from products.cdp.backend.facade.models import HogFunction
 from products.cohorts.backend.facade.testing import create_cohort_for_test
 from products.event_definitions.backend.facade.testing import create_event_definition
 from products.experiments.backend.facade.testing import create_experiment, create_saved_metric, link_saved_metric
-from products.feature_flags.backend.facade.testing import create_flag_for_test
+from products.feature_flags.backend.facade.api import create_flag
 from products.product_analytics.backend.facade.models import Insight
 from products.surveys.backend.facade.testing import create_survey_for_test
 from products.workflows.backend.facade.testing import create_workflow_for_test
@@ -63,7 +63,7 @@ class _Fixtures:
 
     def experiment(self, team: Team, *, node: dict[str, Any], gone: bool = False) -> list[str]:
         def flag() -> int:
-            return create_flag_for_test(team_id=team.id, key=f"flag-{self._name()}".replace(" ", "-"))
+            return create_flag({"key": f"flag-{self._name()}".replace(" ", "-")}, team=team, user=None).id
 
         metric = {"kind": "ExperimentMetric", "metric_type": "mean", "source": node}
         if gone:
