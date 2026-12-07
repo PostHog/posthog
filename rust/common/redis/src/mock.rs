@@ -10,7 +10,6 @@ use crate::{Client, CustomRedisError, RedisValueFormat};
 #[derive(Clone)]
 pub struct MockRedisClient {
     zrangebyscore_ret: HashMap<String, Vec<String>>,
-    zrangebyscore_withscores_ret: HashMap<String, Vec<(String, f64)>>,
     hincrby_ret: HashMap<String, Result<(), CustomRedisError>>,
     get_ret: HashMap<String, Result<String, CustomRedisError>>,
     get_raw_bytes_ret: HashMap<String, Result<Vec<u8>, CustomRedisError>>,
@@ -35,6 +34,7 @@ pub struct MockRedisClient {
     mget_errors_by_call: HashMap<usize, CustomRedisError>,
     /// Shared via `Arc` so clones of the mock agree on call sequencing.
     mget_call_counter: Arc<AtomicUsize>,
+    zrangebyscore_withscores_ret: HashMap<String, Vec<(String, f64)>>,
     calls: Arc<Mutex<Vec<MockRedisCall>>>,
 }
 
@@ -42,7 +42,6 @@ impl Default for MockRedisClient {
     fn default() -> Self {
         Self {
             zrangebyscore_ret: HashMap::new(),
-            zrangebyscore_withscores_ret: HashMap::new(),
             hincrby_ret: HashMap::new(),
             get_ret: HashMap::new(),
             get_raw_bytes_ret: HashMap::new(),
@@ -65,6 +64,7 @@ impl Default for MockRedisClient {
             pipeline_call_counter: Arc::new(AtomicUsize::new(0)),
             mget_errors_by_call: HashMap::new(),
             mget_call_counter: Arc::new(AtomicUsize::new(0)),
+            zrangebyscore_withscores_ret: HashMap::new(),
             calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -115,13 +115,6 @@ impl MockRedisClient {
         self.clone()
     }
 
-    pub fn zrangebyscore_withscores_ret(&mut self, key: &str, mut ret: Vec<(String, f64)>) -> Self {
-        ret.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-        self.zrangebyscore_withscores_ret
-            .insert(key.to_owned(), ret);
-        self.clone()
-    }
-
     pub fn hincrby_ret(&mut self, key: &str, ret: Result<(), CustomRedisError>) -> Self {
         self.hincrby_ret.insert(key.to_owned(), ret);
 
@@ -130,6 +123,13 @@ impl MockRedisClient {
 
     pub fn get_ret(&mut self, key: &str, ret: Result<String, CustomRedisError>) -> Self {
         self.get_ret.insert(key.to_owned(), ret);
+        self.clone()
+    }
+
+    pub fn zrangebyscore_withscores_ret(&mut self, key: &str, mut ret: Vec<(String, f64)>) -> Self {
+        ret.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        self.zrangebyscore_withscores_ret
+            .insert(key.to_owned(), ret);
         self.clone()
     }
 
