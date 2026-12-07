@@ -91,8 +91,6 @@ export interface JvmBundleReport {
     warnings: string[]
 }
 
-// `mapping` is the absolute path of the build's ProGuard or R8 mapping, which PostHog applies to a
-// frame before it looks up the frame's source file.
 export async function bundleSources(
     ctx: Context,
     roots: readonly Root[],

@@ -108,7 +108,6 @@ export const UPLOAD_OPTIONS = {
     },
 } as const satisfies Record<string, OptionSpec>
 
-// For `bundle` and `process`, which bundle JVM sources.
 export const MAPPING_OPTION = {
     mapping: {
         type: 'string',

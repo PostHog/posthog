@@ -226,7 +226,6 @@ mod test {
         })
         .unwrap();
         let resolver = resolver_with_symbol_set(db, team_id, &map_id, data).await;
-        // ProGuard's -renamesourcefileattribute gives every frame the file name SourceFile.
         let frame = |module: &str, filename: &str, function: &str, lineno: usize| RawJavaFrame {
             module: module.to_string(),
             filename: Some(filename.to_string()),

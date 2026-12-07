@@ -34,7 +34,6 @@ export interface ErrorTrackingOptions {
     includeSource: boolean
     // An absolute folder for posthog-meta.properties, which names the uploaded JVM bundle.
     metaOut?: string
-    // The absolute path of the ProGuard or R8 mapping that goes into the JVM bundle `process` writes.
     mapping?: string
     dryRun: boolean
 }
