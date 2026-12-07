@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import { type AnnotationSettings, annotationSettingsSchema } from '../../annotations/annotationSettings'
 import type { AppliedFilter } from '../../filters/filtersContext'
 import type { TimeRange } from '../../filters/time/timeRangeSchema'
 import {
@@ -52,6 +53,7 @@ export type ChartConfig = PanelFiltersConfig & {
     click?: string
     /** The property a clicked item's label is a value of, such as `$device_type`, for a query that doesn't say, like SQL. */
     clickProperty?: string
+    annotations?: AnnotationSettings
 }
 
 // Every target is a query the moment its tile mounts, so a cap keeps one tile from flooding the query batch.
@@ -155,6 +157,7 @@ export function chartSpec(vizTypes: VizSpec[]): PanelSpec<ChartConfig, 'chart'> 
                     ...panelFiltersConfigShape,
                     click: z.string().min(1).max(100).optional(),
                     clickProperty: z.string().min(1).max(400).optional(),
+                    annotations: annotationSettingsSchema.optional(),
                 })
                 .refine((config) => (config.query === undefined) !== (config.targets === undefined), {
                     message: 'A chart needs either a query or a list of targets, not both',
