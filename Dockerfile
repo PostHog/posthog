@@ -290,6 +290,9 @@ RUN apt-get update && \
     # libssl pinned to the 3.5 series (ABI-stable), not an exact version: Debian rotates
     # point releases out of the security archive, which breaks exact pins on uncached builds.
     "libssl3t64=3.5.*" \
+    # Python's compression.zstd module links the system libzstd, and the base image digest freezes
+    # it. Listing it here takes the newest Debian security release whenever this layer is rebuilt.
+    "libzstd1" \
     "libjemalloc2" \
     # The node binary copied from node-base links libatomic from Node 26 on.
     "libatomic1" \
