@@ -86,9 +86,9 @@ tools:
 
                 Reply 'confirm' to proceed. If the template changes first, it isn't made sendable and you're asked
                 again.
+            action_label: make push template sendable from code
             preview: workflows/pushTemplatePreview
             preview_digest_param: confirmed_digest
-            action_label: make push template sendable from code
     workflows-send-push:
         operation: messaging_send_push_create
         enabled: false
