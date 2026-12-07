@@ -659,7 +659,7 @@ class ExternalDataSourceSchemaOperationsMixin(base.ExternalDataSourceViewSetBase
 
     @extend_schema(request=credential_store.DatabaseSchemaRequestSerializer)
     @action(methods=["POST"], detail=False)
-    def database_schema(self, request: Request, *arg: Any, **kwargs: Any):
+    def database_schema(self, request: Request, *arg: Any, **kwargs: Any) -> Response:
         source_type = request.data.get("source_type", None)
 
         if source_type is None:
