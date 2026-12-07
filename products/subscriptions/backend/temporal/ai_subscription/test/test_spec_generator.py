@@ -1182,6 +1182,7 @@ class TestGenerateQueryPlan(APIBaseTest):
 
 
 _TEMPLATE_PROMPT = "Use exactly this format:\n\n**Signups: {total}**\n🆓 Free: {free}\nSplit: {web}{app}"
+_OTHER_GAPS_PROMPT = "Use exactly this format:\n\nSignups: [N]\nFree: ___\nPaid: XX%"
 
 
 class TestValidatedReportTemplate:
@@ -1240,6 +1241,23 @@ class TestValidatedReportTemplate:
                 "Use exactly this format:\n\nOrders: {order_value}\n\nCount only <order> events.",
             ),
             (
+                "bracket_underscore_and_x_gaps",
+                True,
+                "Signups: {{signups}}\nFree: {{free}}\nPaid: {{paid}}%",
+                True,
+                _OTHER_GAPS_PROMPT,
+            ),
+            ("a_bracket_gap_left_in", True, "Signups: [N]\nFree: {{free}}\nPaid: {{paid}}%", False, _OTHER_GAPS_PROMPT),
+            ("an_x_gap_left_in", True, "Signups: {{signups}}\nFree: {{free}}\nPaid: XX%", False, _OTHER_GAPS_PROMPT),
+            ("a_dropped_line_with_an_x_gap", True, "Signups: {{signups}}\nFree: {{free}}", False, _OTHER_GAPS_PROMPT),
+            (
+                "a_markdown_rule_and_a_link_are_not_gaps",
+                True,
+                "Signups: {{signups}}\n___\nSee [docs](https://example.com)",
+                True,
+                "Use exactly this format:\n\nSignups: [N]\n___\nSee [docs](https://example.com)",
+            ),
+            (
                 "a_dropped_line_that_reuses_a_gap_name",
                 True,
                 "**Signups: {{total}}**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}",
@@ -1281,21 +1299,19 @@ class TestCompileReportTemplate(APIBaseTest):
     @parameterized.expand(
         [
             ("a_second_attempt_after_a_restyled_layout", [_RESTYLED, _GOOD], True, False),
-            ("two_restyled_layouts", [_RESTYLED, _RESTYLED], False, True),
+            ("two_restyled_layouts", [_RESTYLED, _RESTYLED], False, False),
             ("a_model_error", [RuntimeError("boom")], False, True),
             ("a_malformed_response", [{"is_template": True}], False, True),
             ("a_prompt_without_a_template", [CompiledTemplate(is_template=False)], False, False),
         ]
     )
     @patch(f"{_SG}.MaxChatOpenAI")
-    def test_compiles(
-        self, _name: str, responses: list, has_template: bool, rejected: bool, mock_chat: MagicMock
-    ) -> None:
+    def test_compiles(self, _name: str, responses: list, has_template: bool, retry: bool, mock_chat: MagicMock) -> None:
         mock_chat.return_value.with_structured_output.return_value.invoke.side_effect = responses
 
         compilation = compile_report_template(cleaned_prompt=_TEMPLATE_PROMPT, team=self.team, user=self.user)
 
-        assert (compilation.template is not None, compilation.rejected) == (has_template, rejected)
+        assert (compilation.template is not None, compilation.retry) == (has_template, retry)
 
 
 class TestStoredQueryPlan:

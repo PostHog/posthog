@@ -1189,12 +1189,35 @@ def _templated_spec() -> EnrichedPromptSpec:
     return spec
 
 
+@pytest.mark.parametrize(
+    "replay_response,expected_tail,dropped",
+    [
+        pytest.param(
+            RuntimeError("boom"),
+            f"**Signups: {SLOT_NOT_COMPUTED}**\n🆓 Free: {SLOT_NOT_COMPUTED}",
+            False,
+            id="query_fails",
+        ),
+        pytest.param(
+            {"results": [[1284, 1101]], "columns": ["total_signups", "signups_free"]},
+            f"**Signups: {SLOT_NOT_COMPUTED}**\n🆓 Free: 1,101",
+            True,
+            id="fixer_renamed_a_slot_column",
+        ),
+    ],
+)
 @patch(_SLO_CAPTURE)
 @patch(f"{_RP}.MaxChatOpenAI")
 @patch(f"{_RP}.AssistantQueryExecutor")
 @patch(f"{_RP}.build_enriched_prompt")
 async def test_a_templated_report_is_filled_by_code_on_the_first_run_and_on_replay(
-    mock_bep: MagicMock, mock_executor_cls: MagicMock, mock_chat: MagicMock, _mock_capture: MagicMock
+    mock_bep: MagicMock,
+    mock_executor_cls: MagicMock,
+    mock_chat: MagicMock,
+    _mock_capture: MagicMock,
+    replay_response: object,
+    expected_tail: str,
+    dropped: bool,
 ) -> None:
     mock_bep.return_value = _templated_spec()
     mock_executor_cls.return_value.arun_format_and_capture = AsyncMock(
@@ -1210,7 +1233,11 @@ async def test_a_templated_report_is_filled_by_code_on_the_first_run_and_on_repl
     assert result.markdown == "**Signups: 1,284**\n🆓 Free: 1,101"
     assert result.plan_to_persist is not None
 
-    mock_executor_cls.return_value.arun_format_and_capture = AsyncMock(side_effect=RuntimeError("boom"))
+    mock_executor_cls.return_value.arun_format_and_capture = (
+        AsyncMock(side_effect=replay_response)
+        if isinstance(replay_response, Exception)
+        else AsyncMock(return_value=FormattedQueryResult(formatted="t", fallback_used=False, response=replay_response))
+    )
     with patch(f"{_SG}.build_context_blob", return_value="c"):
         replayed = await generate_ai_report(
             team=MagicMock(),
@@ -1220,7 +1247,8 @@ async def test_a_templated_report_is_filled_by_code_on_the_first_run_and_on_repl
             ai_query_plan=result.plan_to_persist,
         )
 
-    assert replayed.markdown.endswith(f"**Signups: {SLOT_NOT_COMPUTED}**\n🆓 Free: {SLOT_NOT_COMPUTED}")
+    assert replayed.markdown.endswith(expected_tail)
+    assert replayed.drop_frozen_plan is dropped
     mock_chat.assert_not_called()
 
 
@@ -1281,14 +1309,20 @@ def test_fill_report_template(layout: str, step_rows: list, expected: str) -> No
 
 
 @pytest.mark.parametrize(
-    "response,step_count",
+    "response,step_count,frozen",
     [
-        pytest.param({"results": [[1284]], "columns": ["signups_total"]}, 1, id="a_slot_has_no_column"),
+        pytest.param({"results": [[1284]], "columns": ["signups_total"]}, 1, False, id="a_slot_has_no_column"),
         pytest.param(
-            {"results": [[1284, 1101], [7, 3]], "columns": ["signups_total", "signups_free"]}, 1, id="two_rows"
+            {"results": [[1284, 1101], [7, 3]], "columns": ["signups_total", "signups_free"]},
+            1,
+            True,
+            id="two_rows",
         ),
         pytest.param(
-            {"results": [[1284, 1101]], "columns": ["signups_total", "signups_free"]}, 2, id="two_steps_return_a_slot"
+            {"results": [[1284, 1101]], "columns": ["signups_total", "signups_free"]},
+            2,
+            True,
+            id="two_steps_return_a_slot",
         ),
     ],
 )
@@ -1296,13 +1330,14 @@ def test_fill_report_template(layout: str, step_rows: list, expected: str) -> No
 @patch(f"{_RP}.MaxChatOpenAI")
 @patch(f"{_RP}.AssistantQueryExecutor")
 @patch(f"{_RP}.build_enriched_prompt")
-async def test_a_fresh_plan_that_misses_a_slot_is_written_by_synthesis_and_is_not_frozen(
+async def test_a_fresh_plan_that_misses_a_slot_is_written_by_synthesis(
     mock_bep: MagicMock,
     mock_executor_cls: MagicMock,
     mock_chat: MagicMock,
     _mock_capture: MagicMock,
     response: dict,
     step_count: int,
+    frozen: bool,
 ) -> None:
     spec = _templated_spec()
     spec.plan.steps = spec.plan.steps * step_count
@@ -1319,7 +1354,8 @@ async def test_a_fresh_plan_that_misses_a_slot_is_written_by_synthesis_and_is_no
     result = await generate_ai_report(team=MagicMock(), user=MagicMock(), prompt="x", window=_test_window())
 
     assert "from synthesis" in result.markdown
-    assert result.plan_to_persist is None
+    assert (result.plan_to_persist is not None) == frozen
+    assert "template" not in (result.plan_to_persist or {})
 
 
 @pytest.mark.parametrize(
@@ -1523,7 +1559,7 @@ async def test_run_steps_substitutes_fresh_window_into_placeholder_sql(mock_exec
         pytest.param(_spec(steps=1), _OK_RUN, "x", id="missing_window_placeholder"),
         pytest.param(_spec_with_window_placeholder(), _NO_ROWS_RUN, "x", id="no_step_found_data"),
         pytest.param(
-            _spec_with_window_placeholder().model_copy(update={"template_rejected": True}),
+            _spec_with_window_placeholder().model_copy(update={"template_retry": True}),
             _OK_RUN,
             "x",
             id="template_did_not_compile",

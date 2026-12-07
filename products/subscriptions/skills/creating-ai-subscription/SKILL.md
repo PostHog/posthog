@@ -128,6 +128,8 @@ When a prompt gives the exact report layout with gaps for numbers, such as `Sign
 Write each templated line exactly as it should appear, one number or short value per gap.
 Say how many decimal places a number needs, such as "two decimal places", because trailing zeros are otherwise dropped.
 A gap that asks for prose, such as "one line on what changed", is not filled in code, so the whole report falls back to the model.
+A gap can be written as `{total}`, `<total>`, `[N]`, `___`, or `XX`.
+When a template fails in a way that would repeat, such as too many gaps or a query that returns several rows, later deliveries use the model until the prompt is edited.
 
 ## Slack report formatting
 

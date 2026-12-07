@@ -1142,19 +1142,24 @@ class TestFreezePlanPersistence:
 
     @parameterized.expand(
         [
-            ("legacy_config", {}, True),
-            ("images_off", {"include_images": False}, False),
+            ("legacy_config", {}, True, False),
+            ("images_off", {"include_images": False}, False, False),
+            ("frozen_plan_dropped", {}, True, True),
         ]
     )
-    async def test_first_run_persists_freshly_generated_plan(
-        self, _name: str, delivery_config: dict, expected_include_images: bool
+    async def test_writes_the_plan_the_run_hands_back(
+        self, _name: str, delivery_config: dict, expected_include_images: bool, drop_frozen_plan: bool
     ) -> None:
         sub = self._subscription(ai_query_plan=None)
         sub.delivery_config = delivery_config
-        fresh_plan = {
-            "overall_intent": "i",
-            "steps": [{"description": "d", "query_type": "hogql", "hogql": "SELECT 1"}],
-        }
+        fresh_plan = (
+            None
+            if drop_frozen_plan
+            else {
+                "overall_intent": "i",
+                "steps": [{"description": "d", "query_type": "hogql", "hogql": "SELECT 1"}],
+            }
+        )
         with (
             patch(f"{_DELIVERY}._resolve_subscription_context", return_value=self._context(sub)),
             patch(
@@ -1166,6 +1171,7 @@ class TestFreezePlanPersistence:
                         window_end_utc="2026-06-29T16:00:00+00:00",
                         plan_to_persist=fresh_plan,
                         query_plan_status=AIQueryPlanStatus.FROZEN,
+                        drop_frozen_plan=drop_frozen_plan,
                     )
                 ),
             ),

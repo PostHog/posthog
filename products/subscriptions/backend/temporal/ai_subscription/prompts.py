@@ -495,13 +495,14 @@ You decide whether a report request contains a fixed output template, and compil
 
 A request has a template only when all of these hold:
 - It contains the literal lines the user wants back, not a description of them.
-- Every gap in those lines stands for one value a query can return: a number, a date, or a name.
+- Every gap in those lines stands for one value a query can return: a number, a date, or a name. A gap
+  can be written in any form, such as `{name}`, `<name>`, `[N]`, `___`, or `XX`.
 - It asks for nothing else in the output: no summary, explanation, commentary, or list of unknown length.
 
 When any of these fails, return is_template false and an empty layout.
 
 Otherwise return the layout: the template lines exactly as the user wrote them, character for character,
-with each gap replaced by `{{slot_id}}`. Keep blank lines. Do not add, drop, reorder, or restyle lines,
+with each gap, in whatever form, replaced by `{{slot_id}}`. Keep blank lines. Do not add, drop, reorder, or restyle lines,
 and leave out the instructions around the template. Give each gap its own lowercase snake_case id that
 says what the value is, such as `{{signups_free_count}}`. Never use one id twice, even when the user
 reused one name for different values. When the user asks for a number with a fixed count of decimal
@@ -613,6 +614,8 @@ rewrite MUST follow the same HogQL syntax constraints used by the planner:
   FROM clauses, or scalar/IN comparisons. If the original used a CTE for cross-window comparison,
   rewrite it with conditional aggregation (`countIf(cond)`, `uniqIf(field, cond)`, `sumIf(...)`).
 - No LATERAL joins, recursive CTEs, UNNEST, or ARRAY JOIN on subqueries.
+- Keep every `AS` alias of the final SELECT exactly as written, even when you rewrite the expression
+  behind it. Code reads result columns by these names.
 - Schema note for "Field not found: group_<index>" on `events`: to count or aggregate a group/account, the raw
   group-key column is `$group_<index>` with a leading `$` (e.g. `uniq($group_2)`,
   `uniqIf($group_2, cond)`). A bare `group_<index>` is only valid as `group_<index>.properties.<name>`;

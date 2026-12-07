@@ -136,6 +136,11 @@ _RESERVED_SLOT_IDS = frozenset([placeholder[2:-2] for placeholder in WINDOW_PLAC
 _RESERVED_SLOT_SUFFIX = "_value"
 _SILENT_ON_FAILURE_SUFFIXES = ("OrNull", "OrZero")
 _PLACEHOLDER_TOKEN = re.compile(r"\{\{[^{}]*\}\}|[{<][^{}<>A-Za-z_]*[A-Za-z_][^{}<>]*[}>]")
+# The gap forms a user writes in a template line. `[N]` is not followed by `(`, which would make it a link.
+_TEMPLATE_GAP = re.compile(
+    rf"{_PLACEHOLDER_TOKEN.pattern}|\[[^\[\]\n]*[^\W_][^\[\]\n]*\](?!\()|_{{3,}}|\b(?:X{{2,}}|x{{2,}})\b"
+)
+_MARKDOWN_RULE = re.compile(r"_{3,}")
 # Bumping invalidates every frozen plan (they lazily re-plan on next delivery), so prompt/harness
 # improvements reach existing subscriptions instead of only new ones.
 AI_QUERY_PLAN_VERSION = 10
@@ -987,7 +992,7 @@ def _matched_prompt_lines(layout: str, prompt_lines: Sequence[str]) -> Optional[
         if literals == [""]:
             continue
         # A gap the compile pass left in the user's own syntax would be delivered as literal text.
-        if any(_PLACEHOLDER_TOKEN.search(literal) for literal in literals):
+        if not _is_markdown_rule(line) and any(_TEMPLATE_GAP.search(literal) for literal in literals):
             return None
         # A line with no text of its own would match any prompt line, such as an instruction.
         if not any(literal.strip() for literal in literals):
@@ -1019,9 +1024,17 @@ def _drops_a_template_line(prompt_lines: Sequence[str], matched: Sequence[int], 
             continue
         if matched[0] < index < matched[-1]:
             return True
-        if (index in paragraph and _PLACEHOLDER_TOKEN.search(prompt_line)) or _names_a_gap(prompt_line, gap_names):
+        if (index in paragraph and _has_gap(prompt_line)) or _names_a_gap(prompt_line, gap_names):
             return True
     return False
+
+
+def _is_markdown_rule(line: str) -> bool:
+    return _MARKDOWN_RULE.fullmatch(line.strip()) is not None
+
+
+def _has_gap(line: str) -> bool:
+    return not _is_markdown_rule(line) and _TEMPLATE_GAP.search(line) is not None
 
 
 def _paragraph(lines: Sequence[str], first: int, last: int) -> range:
@@ -1038,12 +1051,12 @@ def _gap_names(slot_ids: Sequence[str]) -> set[str]:
 
 
 def _names_a_gap(line: str, gap_names: set[str]) -> bool:
-    return any(_placeholder_name(token.group()) in gap_names for token in _PLACEHOLDER_TOKEN.finditer(line))
+    return any(_placeholder_name(token.group()) in gap_names for token in _TEMPLATE_GAP.finditer(line))
 
 
 def _placeholder_name(token: str) -> str:
     """`{Total signups:2}` → `total_signups`, the form a compiled slot id takes."""
-    name = token.strip("{}<>").split(":", 1)[0]
+    name = token.strip("{}<>[]").split(":", 1)[0]
     return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
 
 
@@ -1075,7 +1088,9 @@ def _is_line_with_gaps(line: str, literals: Sequence[str]) -> bool:
 @frozen
 class TemplateCompilation:
     template: Optional[ReportTemplate]
-    rejected: bool = False
+    # Only a model failure may pass next time. A prompt whose layout failed validation twice fails the
+    # same way again, so the plan freezes without a template and later deliveries skip this pass.
+    retry: bool = False
 
 
 def compile_report_template(
@@ -1100,17 +1115,17 @@ def compile_report_template(
             compiled = structured_llm.invoke(messages, config=config)
         except Exception:
             logger.warning("ai_subscription.template_compile_failed", team_id=team.id, exc_info=True)
-            return TemplateCompilation(template=None, rejected=True)
+            return TemplateCompilation(template=None, retry=True)
         if not isinstance(compiled, CompiledTemplate):
             logger.warning("ai_subscription.template_compile_malformed", team_id=team.id)
-            return TemplateCompilation(template=None, rejected=True)
+            return TemplateCompilation(template=None, retry=True)
         if not compiled.is_template:
             return TemplateCompilation(template=None)
         template = validated_report_template(compiled, cleaned_prompt)
         logger.info("ai_subscription.template_compile", team_id=team.id, attempt=attempt, accepted=template is not None)
         if template is not None:
             return TemplateCompilation(template=template)
-    return TemplateCompilation(template=None, rejected=True)
+    return TemplateCompilation(template=None)
 
 
 def generate_query_plan(
@@ -1240,7 +1255,7 @@ def build_enriched_prompt(
         context_blob=context_blob,
         plan=generated.plan,
         template=template,
-        template_rejected=compilation.rejected,
+        template_retry=compilation.retry,
         relevant_events=relevant_events,
         coverage_complete=not generated.uncovered_item_ids,
     )

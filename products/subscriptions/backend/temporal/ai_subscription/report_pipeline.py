@@ -315,6 +315,7 @@ class AiReportResult:
     # Immutable account of the plan state for this delivery. The delivery activity persists this
     # after confirming that a newly generated plan was actually saved on the subscription.
     query_plan_status: AIQueryPlanStatus = AIQueryPlanStatus.NOT_FROZEN
+    drop_frozen_plan: bool = False
 
 
 async def generate_ai_report(
@@ -381,7 +382,10 @@ async def generate_ai_report(
             chart_spec_failures = sum(
                 1 for diagnostic in diagnostics if diagnostic.chart_dropped_reason in SPEC_INVALID_DROP_REASONS
             )
-            template = _bound_template(spec, execution, freshly_planned=freshly_planned)
+            binding = _bound_template(spec, execution, freshly_planned=freshly_planned)
+            template = binding.template
+            if binding.stale:
+                logger.warning("ai_report.frozen_template_slot_renamed", trace_correlation_id=trace_correlation_id)
             ranked = sorted(charts, key=lambda chart: chart.spec.importance, reverse=True)
             selected, dropped = ranked[:MAX_CHARTS_PER_REPORT], ranked[MAX_CHARTS_PER_REPORT:]
             if dropped:
@@ -462,7 +466,7 @@ async def generate_ai_report(
             coverage_complete=spec.coverage_complete,
             prompt_sets_own_date_bounds=_prompt_sets_own_date_bounds(prompt),
             template=template,
-            expects_template=spec.expects_template,
+            retry_template=spec.template_retry or binding.retry,
         )
         query_plan_status = resolve_ai_query_plan_status(
             initial_status=initial_query_plan_status,
@@ -476,6 +480,7 @@ async def generate_ai_report(
             plan_to_persist=plan_to_persist,
             charts=tuple(rendered_charts),
             query_plan_status=query_plan_status,
+            drop_frozen_plan=binding.stale,
         )
 
 
@@ -509,7 +514,7 @@ def _plan_to_freeze(
     coverage_complete: bool = True,
     prompt_sets_own_date_bounds: bool = False,
     template: Optional[ReportTemplate] = None,
-    expects_template: bool = False,
+    retry_template: bool = False,
 ) -> Optional[dict]:
     # Steps already carry their final HogQL by this point — see the write-back in `run_step`.
     # Never freeze a plan the next delivery is better off re-planning: a plan with any failed step would
@@ -544,8 +549,9 @@ def _plan_to_freeze(
     if not coverage_complete:
         logger.warning("ai_report.plan_coverage_incomplete_not_frozen", trace_correlation_id=trace_correlation_id)
         return None
-    # A frozen plan without its template would send every later report through the synthesis model.
-    if expects_template and template is None:
+    # The next delivery may still fill the template, and a frozen plan without one would send every later
+    # report through the synthesis model.
+    if retry_template:
         logger.warning("ai_report.template_fell_back_not_frozen", trace_correlation_id=trace_correlation_id)
         return None
     if chart_failure_count:
@@ -733,28 +739,44 @@ def _fill_report_template(template: ReportTemplate, step_values: Sequence[StepVa
     return TEMPLATE_SLOT_TOKEN.sub(slot, layout)
 
 
-def _bound_template(
-    spec: EnrichedPromptSpec, execution: PlanExecution, *, freshly_planned: bool
-) -> Optional[ReportTemplate]:
+@dataclass(frozen=True)
+class TemplateBinding:
+    template: Optional[ReportTemplate] = None
+    retry: bool = False
+    # Only the query fixer changes a frozen step, so a successful step without its slot column was rewritten.
+    stale: bool = False
+
+
+def _bound_template(spec: EnrichedPromptSpec, execution: PlanExecution, *, freshly_planned: bool) -> TemplateBinding:
     if spec.template is None:
-        return None
-    # A frozen template stays in use when a query fails, so the layout does not change between deliveries.
+        return TemplateBinding()
     if not freshly_planned:
-        return spec.template
+        # A frozen template stays in use when a query fails, so the layout does not change between deliveries.
+        stale = any(
+            execution.diagnostics[binding.step_index].ok
+            and binding.column not in execution.step_values[binding.step_index].columns
+            for binding in spec.template.bindings.values()
+        )
+        return TemplateBinding(template=spec.template, stale=stale)
     # Each slot needs exactly one single-row source step: with none it would show a placeholder forever,
     # and with two it could switch metrics when one fails. A NULL value still binds.
     bindings: dict[str, SlotBinding] = {}
-    unbound: list[str] = []
+    missing: list[str] = []
+    ambiguous: list[str] = []
     for slot_id in spec.template.slot_ids():
         sources = [index for index, values in enumerate(execution.step_values) if slot_id in values.columns]
-        if len(sources) == 1 and execution.step_values[sources[0]].single_row is not None:
+        if not sources:
+            missing.append(slot_id)
+        elif len(sources) == 1 and execution.step_values[sources[0]].single_row is not None:
             bindings[slot_id] = SlotBinding(step_index=sources[0], column=slot_id)
         else:
-            unbound.append(slot_id)
-    if unbound:
-        logger.warning("ai_report.template_slots_unbound", slots=unbound)
-        return None
-    return spec.template.model_copy(update={"bindings": bindings})
+            ambiguous.append(slot_id)
+    if missing or ambiguous:
+        logger.warning("ai_report.template_slots_unbound", missing=missing, ambiguous=ambiguous)
+        # A plan that groups rows or splits a slot across steps is frozen for synthesis, so later
+        # deliveries do not compile and plan again only to fail the same way.
+        return TemplateBinding(retry=bool(missing))
+    return TemplateBinding(template=spec.template.model_copy(update={"bindings": bindings}))
 
 
 async def _synthesize(

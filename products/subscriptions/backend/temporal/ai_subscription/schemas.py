@@ -125,18 +125,13 @@ class EnrichedPromptSpec(BaseModel):
     context_blob: str
     plan: QueryPlan
     template: Optional[ReportTemplate] = None
-    template_rejected: bool = False
+    template_retry: bool = False
     # Raw event names whose per-event property schema is folded into context_blob. Persisted in the
     # frozen envelope so the reuse path can rebuild the same property-aware blob the fixer needs.
     relevant_events: list[str] = Field(default_factory=list)
     # False when a freshly generated plan still misses a coverage item after repair. Such a plan must
     # not be frozen, so the next delivery plans again.
     coverage_complete: bool = True
-
-    @property
-    def expects_template(self) -> bool:
-        """A run that expects a template but does not fill one must not be frozen, so the next delivery compiles again."""
-        return self.template is not None or self.template_rejected
 
 
 class HogQLFix(BaseModel):
