@@ -4010,7 +4010,7 @@ class TestInsight(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         self.assertIn(visible_insight.id, [insight["id"] for insight in response.json()["results"]])
         self.assertIn(hidden_insight.id, [insight["id"] for insight in response.json()["results"]])
 
-    def test_insight_activity_and_data_checks_respect_access_control(self) -> None:
+    def test_insight_member_endpoints_respect_access_control(self) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
             {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
@@ -4036,6 +4036,24 @@ class TestInsight(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
 
         data_checks_response = self.client.get(f"/api/projects/{self.team.pk}/insights/{insight.id}/data_checks/")
         self.assertEqual(data_checks_response.status_code, status.HTTP_403_FORBIDDEN)
+
+        InsightViewed.objects.create(team=self.team, user=self.user, insight=insight, last_viewed_at=timezone.now())
+        InsightViewed.objects.create(team=self.team, user=user2, insight=insight, last_viewed_at=timezone.now())
+
+        trending_response = self.client.get(f"/api/projects/{self.team.pk}/insights/trending")
+        self.assertEqual(trending_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(trending_response.json()["results"], [])
+
+        last_viewed_response = self.client.get(f"/api/projects/{self.team.pk}/insights/my_last_viewed")
+        self.assertEqual(last_viewed_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(last_viewed_response.json(), [])
+
+        InsightViewed.objects.filter(user=user2).delete()
+        viewed_response = self.client.post(
+            f"/api/projects/{self.team.pk}/insights/viewed/", {"insight_ids": [insight.id]}, format="json"
+        )
+        self.assertEqual(viewed_response.status_code, status.HTTP_201_CREATED)
+        self.assertFalse(InsightViewed.objects.filter(user=user2).exists())
 
     def test_create_insight_in_specific_folder(self):
         response = self.client.post(

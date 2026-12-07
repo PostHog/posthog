@@ -144,10 +144,14 @@ def with_last_viewed_at(insights: QuerySet) -> QuerySet:
     return insights.annotate(last_viewed_at=Subquery(last_viewed_at))
 
 
-def recently_viewed_insights(*, team_id: int, user_id: int, limit: int) -> list[Insight]:
+def recently_viewed_insights(
+    *, team_id: int, user_id: int, limit: int, visible_insights: QuerySet[Insight] | None = None
+) -> list[Insight]:
+    views = InsightViewed.objects.filter(team_id=team_id, user_id=user_id)
+    if visible_insights is not None:
+        views = views.filter(insight__in=visible_insights)
     views = (
-        InsightViewed.objects.filter(team_id=team_id, user_id=user_id)
-        .select_related("insight")
+        views.select_related("insight")
         .exclude(insight__deleted=True)
         .only("insight", "last_viewed_at")
         .order_by("-last_viewed_at")[:limit]

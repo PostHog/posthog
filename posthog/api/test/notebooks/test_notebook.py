@@ -430,6 +430,49 @@ class TestNotebooks(APIBaseTest, QueryMatchingTest):
         assert response.status_code == 200
         assert response.json()["results"] == []
 
+    def test_recording_comments_hide_notebooks_without_access(self) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        recording_id = "rec_123"
+        content = {
+            "content": [
+                {"type": "ph-recording", "attrs": {"id": recording_id}},
+                {
+                    "type": "paragraph",
+                    "content": [
+                        {"attrs": {"sessionRecordingId": recording_id, "playbackTime": 42}},
+                        {"text": "a comment"},
+                    ],
+                },
+            ]
+        }
+        owner = User.objects.create_and_join(self.organization, "owner@example.com", password="")
+        visible = Notebook.objects.create(
+            team=self.team, title="Visible", content=content, text_content=f"recording:{recording_id}", created_by=owner
+        )
+        restricted = Notebook.objects.create(
+            team=self.team,
+            title="Restricted",
+            content=content,
+            text_content=f"recording:{recording_id}",
+            created_by=owner,
+        )
+        AccessControl.objects.create(
+            team=self.team, resource="notebook", resource_id=str(restricted.id), access_level="none"
+        )
+
+        response = self.client.get(
+            f"/api/projects/{self.team.id}/notebooks/recording_comments",
+            data={"recording_id": recording_id},
+        )
+
+        assert response.status_code == 200
+        assert [comment["notebookShortId"] for comment in response.json()["results"]] == [visible.short_id]
+
     def test_responds_not_modified_if_versions_match(self) -> None:
         response = self.client.post(
             f"/api/projects/{self.team.id}/notebooks",
