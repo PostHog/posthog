@@ -3006,7 +3006,7 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             code="behavioral_cohort_found",
         )
 
-    def _validate_nested_cohort_behavioral_filters(self, prop: Any, flags: list[FeatureFlag]):
+    def _validate_nested_cohort_behavioral_filters(self, prop: Any, flags: list[FeatureFlag]) -> None:
         try:
             nested_cohort = Cohort.objects.get(
                 pk=prop.value, team__project_id=self.context["project_id"], deleted=False
