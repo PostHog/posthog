@@ -12,12 +12,12 @@ from products.batch_exports.backend.facade import api, contracts
 
 pytestmark = [pytest.mark.django_db]
 
-IMPERSONATED_BIGQUERY_INTEGRATION = (
+IMPERSONATED_BIGQUERY_INTEGRATION: tuple[str, dict[str, str], dict[str, str]] = (
     "google-cloud-service-account",
     {"project_id": "project", "service_account_email": "exporter@project.iam.gserviceaccount.com"},
     {},
 )
-KEY_FILE_BIGQUERY_INTEGRATION = (
+KEY_FILE_BIGQUERY_INTEGRATION: tuple[str, dict[str, str], dict[str, str]] = (
     "google-cloud-service-account",
     {"project_id": "project", "service_account_email": "exporter@project.iam.gserviceaccount.com"},
     {
