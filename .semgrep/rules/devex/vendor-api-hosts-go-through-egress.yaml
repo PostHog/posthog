@@ -22,7 +22,7 @@ rules:
                 - pattern: 'f"$TEXT"'
           # One host, or host and path prefix, per egress domain. The lookahead ends each entry at a
           # URL delimiter, so a lookalike such as api.notion.com.example.org or slack.com/apiary does
-          # not match. posthog/egress/test/test_domains.py fails when a domain's host constant does not
+          # not match. posthog/test/repo_invariants/test_egress_vendor_host_rule.py fails when a domain's host constant does not
           # match this regex.
           - metavariable-regex:
                 metavariable: $TEXT
