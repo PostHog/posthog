@@ -4,6 +4,7 @@ from datetime import timedelta
 from django.core.cache import cache
 from django.utils import timezone
 
+import posthoganalytics
 from celery import shared_task
 from structlog import get_logger
 
@@ -48,6 +49,8 @@ def autoship_workflow_ab_tests_task() -> None:
                 refused=shipped.refused,
             )
     finally:
+        # The shipped events go through the global client, whose background flush may not run before the worker recycles.
+        posthoganalytics.flush()
         cache.delete(SCAN_LOCK_KEY)
 
 

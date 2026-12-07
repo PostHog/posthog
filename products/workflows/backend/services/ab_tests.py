@@ -605,6 +605,7 @@ def launch_ab_tests(
         transaction.on_commit(
             lambda started=started: report_user_action(
                 user, "workflow ab test started", started, team=team, organization=team.organization
-            )
+            ),
+            robust=True,
         )
     return actions
