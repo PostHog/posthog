@@ -10,6 +10,7 @@ import {
 import type { VizSpec } from '../../vizTypes'
 
 export const lineOptionsSchema = z.strictObject({
+    cumulative: z.boolean().optional().meta({ title: 'Cumulative', default: false }),
     ...valueLabelOptions,
     ...legendOptions,
     ...lineAxisOptions,

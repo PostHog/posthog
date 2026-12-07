@@ -746,21 +746,32 @@ export interface workflowLogicActions {
                   abort_action?: string | undefined
                   actions: (
                       | {
-                            config: {
-                                arms: [
-                                    {
-                                        key: 'control'
-                                        weight: number
-                                    },
-                                    {
-                                        holdout?: boolean | undefined
-                                        key: string
-                                        weight: number
-                                    },
-                                ]
-                                goal?: any
-                                metric: 'clicks' | 'conversion'
-                            }
+                            config:
+                                | {
+                                      arms: [
+                                          {
+                                              key: 'control'
+                                              weight: number
+                                          },
+                                          {
+                                              holdout?: boolean | undefined
+                                              key: string
+                                              weight: number
+                                          },
+                                      ]
+                                      goal?: any
+                                      metric: 'clicks' | 'conversion'
+                                  }
+                                | {
+                                      arms?:
+                                          | {
+                                                holdout?: boolean | undefined
+                                                weight: number
+                                            }[]
+                                          | undefined
+                                      experiment_id: number
+                                      holdout?: boolean | undefined
+                                  }
                             created_at?: number | undefined
                             description: string
                             filters?:
@@ -1751,21 +1762,32 @@ export interface workflowLogicActions {
                   abort_action?: string | undefined
                   actions: (
                       | {
-                            config: {
-                                arms: [
-                                    {
-                                        key: 'control'
-                                        weight: number
-                                    },
-                                    {
-                                        holdout?: boolean | undefined
-                                        key: string
-                                        weight: number
-                                    },
-                                ]
-                                goal?: any
-                                metric: 'clicks' | 'conversion'
-                            }
+                            config:
+                                | {
+                                      arms: [
+                                          {
+                                              key: 'control'
+                                              weight: number
+                                          },
+                                          {
+                                              holdout?: boolean | undefined
+                                              key: string
+                                              weight: number
+                                          },
+                                      ]
+                                      goal?: any
+                                      metric: 'clicks' | 'conversion'
+                                  }
+                                | {
+                                      arms?:
+                                          | {
+                                                holdout?: boolean | undefined
+                                                weight: number
+                                            }[]
+                                          | undefined
+                                      experiment_id: number
+                                      holdout?: boolean | undefined
+                                  }
                             created_at?: number | undefined
                             description: string
                             filters?:
@@ -2885,6 +2907,16 @@ export interface workflowLogicActions {
                   max_delay_duration?: string | undefined
               }
             | {
+                  arms?:
+                      | {
+                            holdout?: boolean | undefined
+                            weight: number
+                        }[]
+                      | undefined
+                  experiment_id: number
+                  holdout?: boolean | undefined
+              }
+            | {
                   inputs: {
                       email: {
                           templating?: 'hog' | 'liquid' | undefined
@@ -3355,6 +3387,16 @@ export interface workflowLogicActions {
                         }
                       | undefined
                   max_delay_duration?: string | undefined
+              }
+            | {
+                  arms?:
+                      | {
+                            holdout?: boolean | undefined
+                            weight: number
+                        }[]
+                      | undefined
+                  experiment_id: number
+                  holdout?: boolean | undefined
               }
             | {
                   inputs: {
