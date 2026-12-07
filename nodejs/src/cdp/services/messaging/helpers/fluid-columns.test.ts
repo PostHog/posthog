@@ -18,6 +18,11 @@ describe('makeUnlayerColumnsFluid', () => {
             html: column('33p33', 166) + column('33p33', 166) + column('33p33', 166),
             expected: fluidColumn('33.33%', 166) + fluidColumn('33.33%', 166) + fluidColumn('33.33%', 166),
         },
+        {
+            case: 'a row of three columns with fractional desktop widths',
+            html: column('33p33', 166.67) + column('33p33', 166.67) + column('33p33', 166.66),
+            expected: fluidColumn('33.33%', 166.67) + fluidColumn('33.33%', 166.67) + fluidColumn('33.33%', 166.66),
+        },
     ])('gives $case a width from its share of the row', ({ html, expected }) => {
         expect(makeUnlayerColumnsFluid(`<body>${html}</body>`)).toBe(`<body>${expected}</body>`)
     })
