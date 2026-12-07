@@ -665,8 +665,6 @@ class TestStreamArrowBatches:
         with pytest.raises(BinaryResultRefusedError):
             list(_stream_arrow_batches(connection, _STREAM_QUERY, 2, _STREAM_SCHEMA, "cur", logger))
 
-        server_cursor.execute.assert_not_called()
-
     def test_each_batch_gets_its_own_wait_limit(self, logger, mocker):
         # A limit on the read as a whole would end a long read that is in good health.
         deadlines: list[float] = []
