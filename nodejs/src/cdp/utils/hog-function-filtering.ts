@@ -1,3 +1,4 @@
+import { LRUCache } from 'lru-cache'
 import { DateTime } from 'luxon'
 import { Counter, Histogram } from 'prom-client'
 
@@ -356,6 +357,10 @@ export function convertToHogFunctionFilterGlobal(
 
 const HOG_FILTERING_TIMEOUT_MS = 100
 
+// A broken filter fails on every event, so its warning is logged once per function per interval.
+const UNEXPECTED_FILTER_FAILURE_LOG_INTERVAL_MS = 60_000
+const unexpectedFilterFailureLoggedAt = new LRUCache<string, number>({ max: 10_000 })
+
 /** Mirrors the filter compiler: only an entry of type events with an id constrains the name. */
 export function rejectsEventName(filters: HogFunctionType['filters'], eventName: string): boolean {
     if (!filters?.events?.length || filters.actions?.length) {
@@ -486,7 +491,11 @@ export async function filterFunctionInstrumented(options: {
         hogFunctionFilterErrors.inc({ caller, type, reason, class: errorClass })
 
         const alreadyLogged = error instanceof HogInputRejectedError || error instanceof HogVMStateException
-        if ((errorClass === 'bug' || errorClass === 'platform') && !alreadyLogged) {
+        const lastLoggedAt = unexpectedFilterFailureLoggedAt.get(fn.id)
+        const logIntervalPassed =
+            lastLoggedAt === undefined || Date.now() - lastLoggedAt >= UNEXPECTED_FILTER_FAILURE_LOG_INTERVAL_MS
+        if ((errorClass === 'bug' || errorClass === 'platform') && !alreadyLogged && logIntervalPassed) {
+            unexpectedFilterFailureLoggedAt.set(fn.id, Date.now())
             // A filter compiled by this runtime, or our own code around it, should not fail this way, so
             // the bytecode may not be ours. The message can quote the bytecode, so it stays at debug.
             logger.warn('🦔', `[${fnKind}] Filter failed in a way compiled filters do not`, {

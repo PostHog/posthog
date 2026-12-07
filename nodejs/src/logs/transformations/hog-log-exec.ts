@@ -2,7 +2,7 @@ import { convertHogToJS } from '@posthog/hogvm'
 
 import type { HogFunctionType } from '~/cdp/types'
 import { sanitizeLogMessage } from '~/cdp/utils'
-import { execHogImmediate } from '~/cdp/utils/hog-exec'
+import { execHogImmediate, looksLikeVMState, refuseNonArrayBytecode } from '~/cdp/utils/hog-exec'
 
 import { decodeLogAttributeValue, encodeLogAttributeValue } from '../attribute-value'
 import type { LogRecord } from '../log-record-avro'
@@ -355,9 +355,20 @@ export function resolveLogTransformationInputs(
     for (const [key, input] of entries) {
         if (input?.bytecode && (input.templating ?? 'hog') === 'hog') {
             // The server keeps a boolean, number or object input in its own shape instead of compiling it to one
-            // program, so it is not counted as refused input.
+            // program, so only a VM state is counted as refused input.
             if (!Array.isArray(input.bytecode)) {
-                throw new Error(`Could not resolve input '${key}': input is not a text template`)
+                const vmState =
+                    typeof input.bytecode === 'object' && input.bytecode !== null && looksLikeVMState(input.bytecode)
+                const refused = vmState
+                    ? refuseNonArrayBytecode(input.bytecode, {
+                          source: 'logs_transformation',
+                          teamId: fn.team_id,
+                          functionId: fn.id,
+                      })
+                    : undefined
+                throw new Error(
+                    `Could not resolve input '${key}': ${refused?.error ?? new Error('Invalid Hog bytecode: expected an array')}`
+                )
             }
             const {
                 execResult,

@@ -145,7 +145,10 @@ describe('hog-log-exec', () => {
             ).toThrow(/memory/i)
         })
 
-        it('does not count a boolean input as refused Hog VM input', async () => {
+        it.each([
+            ['a boolean input', true, 0],
+            ['a VM state where bytecode belongs', { stack: [], callStack: [], bytecodes: {} }, 1],
+        ])('refuses %s with the same error text and counts only VM state', async (_, bytecode, counted) => {
             const refused = async (): Promise<number> => {
                 const metric = await register.getSingleMetric('hog_vm_rejected_input_total')?.get()
                 return metric?.values.reduce((sum, v) => sum + v.value, 0) ?? 0
@@ -153,12 +156,12 @@ describe('hog-log-exec', () => {
             const before = await refused()
             expect(() =>
                 resolveLogTransformationInputs(
-                    { inputs: { flag: { value: true, bytecode: true, order: 0 } }, encrypted_inputs: null } as any,
+                    { inputs: { flag: { value: true, bytecode, order: 0 } }, encrypted_inputs: null } as any,
                     buildLogRecordGlobals(createRecord(), PROJECT, {}),
                     1000
                 )
-            ).toThrow("Could not resolve input 'flag'")
-            expect(await refused()).toBe(before)
+            ).toThrow("Could not resolve input 'flag': Error: Invalid Hog bytecode: expected an array")
+            expect(await refused()).toBe(before + counted)
         })
     })
 

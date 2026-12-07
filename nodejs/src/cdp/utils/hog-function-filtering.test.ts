@@ -1,7 +1,10 @@
 import { register } from 'prom-client'
 
+import { logger } from '~/common/utils/logger'
+
 import { ClickHouseTimestamp, ProjectId, RawClickHouseEvent } from '../../types'
 import { HogFunctionFilterGlobals, HogFunctionInvocationGlobals, HogFunctionType } from '../types'
+import { currentRuntimeContractHash } from './filter-runtime'
 import {
     convertClickhouseRawEventToFilterGlobals,
     convertToHogFunctionFilterGlobal,
@@ -285,6 +288,33 @@ describe('hog-function-filtering', () => {
             expect(result.error).not.toBeUndefined()
             expect(result.errorClass).toBe(errorClass)
             expect(await errorCount(reason)).toBe(before + 1)
+        })
+
+        it('warns about a filter failing like no compiled filter would once per function, not once per event', async () => {
+            const warn = jest.spyOn(logger, 'warn')
+            const run = (id: string) =>
+                filterFunctionInstrumented({
+                    caller: 'build_hog_function_invocations',
+                    fn: { id, team_id: 1, name: 'Test Function', type: 'destination' } as unknown as HogFunctionType,
+                    filters: {
+                        bytecode: ['_H', 1, 999],
+                        bytecode_contract: currentRuntimeContractHash(),
+                        filter_test_accounts: true,
+                    } as HogFunctionType['filters'],
+                    filterGlobals: { event: '$pageview' } as HogFunctionFilterGlobals,
+                })
+            try {
+                for (let i = 0; i < 5; i++) {
+                    expect((await run('warn-once-a')).errorClass).toBe('bug')
+                }
+                await run('warn-once-b')
+                const warned = warn.mock.calls
+                    .filter(([, message]) => String(message).includes('Filter failed in a way compiled filters do not'))
+                    .map(([, , meta]) => (meta as { functionId: string }).functionId)
+                expect(warned).toEqual(['warn-once-a', 'warn-once-b'])
+            } finally {
+                warn.mockRestore()
+            }
         })
 
         it('still skips the VM for a bytecode-only filter that carries a stamp', async () => {

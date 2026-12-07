@@ -80,7 +80,7 @@ function recordRejection(reason: HogInputRejection, input: unknown, context: Hog
     })
 }
 
-function looksLikeVMState(value: object): boolean {
+export function looksLikeVMState(value: object): boolean {
     return 'stack' in value || 'callStack' in value || 'bytecodes' in value
 }
 
