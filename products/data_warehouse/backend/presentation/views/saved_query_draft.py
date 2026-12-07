@@ -6,6 +6,7 @@ from rest_framework import serializers, viewsets
 from posthog.api.pagination import BoundedLimitOffsetPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
 
+from products.data_modeling.backend.facade.api import allowed_saved_query_ids_for
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery, DataWarehouseSavedQueryDraft
 
 
@@ -25,11 +26,10 @@ class DataWarehouseSavedQueryDraftSerializer(serializers.ModelSerializer):
     def validate_saved_query_id(self, value: uuid.UUID | None) -> uuid.UUID | None:
         if value is None:
             return None
-        saved_query = DataWarehouseSavedQuery.objects.filter(id=value, team_id=self.context["get_team"]().id).first()
-        user_access_control = self.context["view"].user_access_control
-        if saved_query is None or not user_access_control.check_access_level_for_object(saved_query, "viewer"):
+        team_id = self.context["get_team"]().id
+        if value not in allowed_saved_query_ids_for(team_id, None, ids=[value]):
             raise serializers.ValidationError("Saved query not found.")
-        self._saved_query = saved_query
+        self._saved_query = DataWarehouseSavedQuery.objects.get(id=value, team_id=team_id)
         return value
 
     def create(self, validated_data: dict[str, Any]) -> DataWarehouseSavedQueryDraft:
