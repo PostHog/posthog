@@ -1,8 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
 import { rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { pipeline } from "node:stream/promises";
 import type {
   AgentSideConnection,
   ForkSessionRequest,
@@ -112,6 +110,7 @@ import {
   APP_SERVER_REQUESTS,
   CODEX_CLIENT_INFO,
 } from "./protocol";
+import { writeRolloutWithoutReasoning } from "./rollout-copy";
 import {
   type CodexSandboxPolicy,
   type RawModel,
@@ -147,136 +146,9 @@ const GENERIC_FATAL_ERROR_MESSAGE =
 const MAX_FATAL_CAUSE_LENGTH = 400;
 
 const REJECTED_REASONING_FORK_DEADLINE_MS = 120_000;
-const MAX_ROLLOUT_RECORD_BYTES = 32 * 1024 * 1024;
-const MAX_ROLLOUT_BYTES = 512 * 1024 * 1024;
 
 const REJECTED_REASONING_CONTINUATION =
   "The previous request failed because the provider rejected a stored reasoning item. Continue from where you left off. Do not repeat work that already completed.";
-
-async function writeRolloutWithoutReasoning(
-  source: string,
-  target: string,
-  sourceThreadId: string,
-  threadId: string,
-  signal: AbortSignal,
-): Promise<void> {
-  await pipeline(
-    createReadStream(source),
-    async function* (chunks: AsyncIterable<Buffer>) {
-      let owned = false;
-      for await (const line of rolloutRecords(chunks)) {
-        if (!owned && line.trim()) {
-          if (!isSessionMetaOf(line, sourceThreadId)) {
-            throw new Error("Rollout does not belong to the thread");
-          }
-          owned = true;
-        }
-        const kept = rolloutLineWithoutReasoning(
-          line,
-          sourceThreadId,
-          threadId,
-        );
-        if (kept !== null) yield `${kept}\n`;
-      }
-      if (!owned) throw new Error("Rollout does not belong to the thread");
-    },
-    createWriteStream(target, { mode: 0o600, flags: "wx" }),
-    { signal },
-  );
-}
-
-async function* rolloutRecords(
-  chunks: AsyncIterable<Buffer>,
-): AsyncGenerator<string> {
-  let total = 0;
-  let parts: Buffer[] = [];
-  let partBytes = 0;
-  const hold = (part: Buffer) => {
-    partBytes += part.length;
-    if (partBytes > MAX_ROLLOUT_RECORD_BYTES) {
-      throw new Error("Rollout record is too large to copy");
-    }
-    parts.push(part);
-  };
-  const take = () => {
-    const record = Buffer.concat(parts).toString("utf8").replace(/\r$/, "");
-    parts = [];
-    partBytes = 0;
-    return record;
-  };
-  for await (const chunk of chunks) {
-    total += chunk.length;
-    if (total > MAX_ROLLOUT_BYTES) {
-      throw new Error("Rollout is too large to copy");
-    }
-    let start = 0;
-    for (
-      let end = chunk.indexOf(10);
-      end !== -1;
-      end = chunk.indexOf(10, start)
-    ) {
-      hold(chunk.subarray(start, end));
-      yield take();
-      start = end + 1;
-    }
-    hold(chunk.subarray(start));
-  }
-  if (partBytes > 0) yield take();
-}
-
-function isSessionMetaOf(line: string, threadId: string): boolean {
-  try {
-    const entry = JSON.parse(line);
-    return entry?.type === "session_meta" && entry.payload?.id === threadId;
-  } catch {
-    return false;
-  }
-}
-
-function rolloutLineWithoutReasoning(
-  line: string,
-  sourceThreadId: string,
-  threadId: string,
-): string | null {
-  if (!line.trim()) return null;
-  let entry: { type?: unknown; payload?: Record<string, unknown> } | null;
-  try {
-    entry = JSON.parse(line);
-  } catch {
-    throw new Error("Invalid JSON in rollout");
-  }
-  if (!entry || typeof entry !== "object") return line;
-  if (entry.type === "response_item" && entry.payload?.type === "reasoning") {
-    return null;
-  }
-  const payload = entry.payload;
-  if (
-    entry.type === "compacted" &&
-    payload &&
-    Array.isArray(payload.replacement_history)
-  ) {
-    const history: unknown[] = payload.replacement_history;
-    const metadata = payload.replacement_history_metadata;
-    if (Array.isArray(metadata) && metadata.length !== history.length) {
-      throw new Error("Compacted history metadata does not match its items");
-    }
-    const kept = history.flatMap((item, index) =>
-      (item as { type?: unknown } | null)?.type === "reasoning" ? [] : [index],
-    );
-    payload.replacement_history = kept.map((index) => history[index]);
-    if (Array.isArray(metadata)) {
-      payload.replacement_history_metadata = kept.map(
-        (index) => metadata[index],
-      );
-    }
-    return JSON.stringify(entry);
-  }
-  if (entry.type !== "session_meta" || !entry.payload) return line;
-  if (entry.payload.id !== sourceThreadId) return line;
-  entry.payload.id = threadId;
-  entry.payload.session_id = threadId;
-  return JSON.stringify(entry);
-}
 
 /**
  * Frame an unclassified fatal error for the reader, keeping the upstream cause.
@@ -1308,8 +1180,10 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       { threadId: this.threadId },
     );
     try {
+      const { goal } = forked;
       const response = await this.runTurn(
         toCodexInput([{ type: "text", text: REJECTED_REASONING_CONTINUATION }]),
+        goal ? () => this.restoreForkGoal(goal) : undefined,
       );
       const usage = mergeUsage(failedUsage, response.usage ?? undefined);
       return { ...response, ...(usage ? { usage } : {}) };
@@ -1330,7 +1204,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
   private async forkWithoutReasoning(attempt: {
     cancel: () => void;
     signal: AbortSignal;
-  }): Promise<boolean> {
+  }): Promise<{ goal?: ThreadGoal } | false> {
     const parentId = this.threadId;
     const parentPath = this.threadPath;
     const parentFile = parentPath ? basename(parentPath) : "";
@@ -1349,6 +1223,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     );
     let keepCopy = false;
     try {
+      const goal = await this.readGoal(parentId);
       await writeRolloutWithoutReasoning(
         parentPath,
         copyPath,
@@ -1379,7 +1254,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       if (!owns()) return false;
       this.threadId = forkId;
       this.threadPath = result.thread?.path ?? undefined;
-      return true;
+      return { goal };
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === "EEXIST") keepCopy = true;
       this.logger.warn("Forking the thread without reasoning items failed", {
@@ -1445,6 +1320,28 @@ export class CodexAppServerAgent extends BaseAcpAgent {
           ? "Goal paused"
           : "Goal resumed";
     this.broadcastAgentText(`${prefix}: ${result.goal.objective}`);
+  }
+
+  private async readGoal(threadId: string): Promise<ThreadGoal | undefined> {
+    const result = await this.rpc.request<{ goal?: ThreadGoal | null }>(
+      APP_SERVER_METHODS.THREAD_GOAL_GET,
+      { threadId },
+    );
+    return result?.goal ?? undefined;
+  }
+
+  private async restoreForkGoal(goal: ThreadGoal): Promise<void> {
+    await this.rpc
+      .request(APP_SERVER_METHODS.THREAD_GOAL_SET, {
+        threadId: this.threadId,
+        objective: goal.objective,
+        status: goal.status,
+      })
+      .catch((error) =>
+        this.logger.warn("Restoring the goal on the fork failed", {
+          error: String(error),
+        }),
+      );
   }
 
   private async restoreGoal(goal: NativeGoalState): Promise<void> {
@@ -1610,16 +1507,21 @@ export class CodexAppServerAgent extends BaseAcpAgent {
   }
 
   /** Start one codex turn and await its completion. */
-  private runTurn(input: CodexUserInput[]): Promise<PromptResponse> {
+  private runTurn(
+    input: CodexUserInput[],
+    afterStart?: () => Promise<void>,
+  ): Promise<PromptResponse> {
     return this.runOwnedTurn(
       APP_SERVER_METHODS.TURN_START,
       this.turnStartParams(input),
+      afterStart,
     );
   }
 
   private async runOwnedTurn(
     method: string,
     params: Record<string, unknown>,
+    afterStart?: () => Promise<void>,
   ): Promise<PromptResponse> {
     this.lastAgentMessage = "";
     this.lastTurnError = undefined;
@@ -1642,8 +1544,11 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       ) {
         this.turns.markInterrupted(startedId);
         await this.interruptTurn(startedId, "late turn/interrupt failed");
-      } else if (!this.turns.activeTurnId && !this.nativeGoalTurnId) {
-        this.turns.onStarted(startedId);
+      } else {
+        if (!this.turns.activeTurnId && !this.nativeGoalTurnId) {
+          this.turns.onStarted(startedId);
+        }
+        await afterStart?.();
       }
       return await completion;
     } finally {
@@ -1730,7 +1635,9 @@ export class CodexAppServerAgent extends BaseAcpAgent {
   /** Run an adapter-initiated turn, echoed as a user message like a host prompt. */
   private async runFollowUpTurn(text: string): Promise<PromptResponse> {
     this.broadcastUserInput([{ type: "text", text }]);
-    return this.runTurn(toCodexInput([{ type: "text", text }]));
+    return this.runTurnRecoveringRejectedReasoning(
+      toCodexInput([{ type: "text", text }]),
+    );
   }
 
   /**
