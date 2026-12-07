@@ -14,7 +14,7 @@ from products.batch_exports.backend.facade.contracts import (
     DestinationTestStepResult,
     UnsupportedDestinationTestError,
 )
-from products.warehouse_sources.backend.connector_gateway.executor import get_executor
+from products.warehouse_sources.backend.facade.connector_executor import get_executor
 from products.warehouse_sources.backend.facade.models import ExternalDataDestination
 from products.warehouse_sources.backend.presentation.destination_connection_check import (
     CONFIG_FAILURES,

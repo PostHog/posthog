@@ -3,7 +3,7 @@ from enum import StrEnum
 from posthog.integrations import IntegrationRecord
 from posthog.models.integration import MotherDuckIntegration, PostgreSQLIntegration
 
-from products.warehouse_sources.backend.connector_gateway.executor import get_executor
+from products.warehouse_sources.backend.facade.connector_executor import get_executor
 
 DEFAULT_DATABASE = "postgres"
 DEFAULT_SCHEMA = "public"
