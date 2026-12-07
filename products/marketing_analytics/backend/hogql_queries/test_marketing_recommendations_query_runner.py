@@ -146,7 +146,7 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             stats_rows = [f"{row},SEARCH" for row in stats_rows] + [
                 "1,2026-01-16,1000000000,10,SEARCH",
                 "1,2026-01-15,500000000,0,SEARCH_PARTNERS",
-                # Extra spend is judged on 30 days that end a week before the selected dates, against the 30 before
+                # Extra spend is judged on 30 days that end a week before the selected dates end, against the 30 before
                 # them, and only once every day of that earlier period is synced.
                 f"{count},2025-12-28,0,30,SEARCH",
                 f"{count},2025-11-25,500000000,16,SEARCH",
@@ -180,8 +180,8 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
         )
         assert [rec.reason.split(". ")[-1] for rec in response.results if rec.rule == "budget_constrained"] == (
             [
-                "In the 30 days up to 7 days ago it spent $500 more than in the 30 days before and got 24 more Google Ads "
-                "conversions, about $21 each."
+                "In the 30 days ending 7 days before the selected dates end, it spent $500 more than in the 30 days "
+                "before that and got 24 more Google Ads conversions, about $21 each."
                 if previous_fully_synced
                 else "$300 a day is Google's recommended budget."
             ]

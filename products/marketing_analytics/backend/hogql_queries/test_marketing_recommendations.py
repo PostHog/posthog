@@ -215,8 +215,8 @@ class TestMarketingRecommendations(SimpleTestCase):
             assert [step.copyValue for step in steps if step.copyValue][-1] == "300"
             assert all(step.linkText and step.linkText in step.text for step in steps if step.url)
             assert rules[0].reason.endswith(
-                " In the 30 days up to 7 days ago it spent $500 more than in the 30 days before and got 24 more Google "
-                "Ads conversions, about $21 each."
+                " In the 30 days ending 7 days before the selected dates end, it spent $500 more than in the 30 days "
+                "before that and got 24 more Google Ads conversions, about $21 each."
             ) == (_name == "extra_spend_paid_off")
 
     @parameterized.expand(

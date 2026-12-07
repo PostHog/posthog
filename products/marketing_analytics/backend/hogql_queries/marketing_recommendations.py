@@ -250,7 +250,7 @@ class CampaignAssets:
 
 @frozen
 class SpendChange:
-    # Two periods of `days` that end a lag before the selected dates do, so late conversions have arrived in both.
+    # Two periods of `days` that end a lag before the selected dates end, so late conversions have arrived in both.
     # Google Ads conversions, so the comparison does not depend on which goals the account tracks.
     days: int
     previous_cost: float
@@ -1449,9 +1449,9 @@ class _Recommender:
         cost, conversions = change.extra_cost, change.extra_conversions
         count = f"{conversions:,.1f}".removesuffix(".0")
         return (
-            f" In the {change.days} days up to {CONVERSION_LAG_DAYS} days ago it spent {self._money(cost)} more than "
-            f"in the {change.days} days before and got {count} more Google Ads conversions, about "
-            f"{self._money(cost / conversions)} each."
+            f" In the {change.days} days ending {CONVERSION_LAG_DAYS} days before the selected dates end, it spent "
+            f"{self._money(cost)} more than in the {change.days} days before that and got {count} more Google Ads "
+            f"conversions, about {self._money(cost / conversions)} each."
         )
 
     def _budget_constrained(
