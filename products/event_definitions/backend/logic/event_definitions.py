@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from uuid import UUID
 
-from django.db.models import F, Q
+from django.db.models import Q
 from django.db.models.functions import Substr
 
 from products.event_definitions.backend.facade.contracts import EventMetadataSummary
@@ -30,7 +30,10 @@ def get_event_names_not_seen_since(
         EventDefinition.objects.filter(team_id=team_id)
         .filter(Q(last_seen_at__isnull=True) | Q(last_seen_at__lt=cutoff))
         .exclude(name__in=exclude_names)
-        .order_by(F("last_seen_at").desc(nulls_last=True), "name")
+        # Order by name alone so Postgres reads the (team_id, name) index in order and stops at `limit`.
+        # Ordering by last_seen_at has no index, so Postgres sorts every matching row, and a large team
+        # has millions of definitions.
+        .order_by("name")
         .values_list("name", flat=True)[:limit]
     )
 

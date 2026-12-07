@@ -90,7 +90,7 @@ def get_event_names_not_seen_since(
     """The names of the team's events that ingestion last saw before `cutoff`, or never saw.
 
     Ingestion sets the last seen time when it receives an event, so such an event has no data after `cutoff`.
-    The names come most recently seen first, then by name, and leave out `exclude_names`.
+    The names come in name order and leave out `exclude_names`.
     """
     return event_definitions.get_event_names_not_seen_since(
         team_id=team_id, cutoff=cutoff, exclude_names=exclude_names, limit=limit
