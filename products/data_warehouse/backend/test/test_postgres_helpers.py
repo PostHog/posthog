@@ -1,5 +1,5 @@
 import uuid
-from typing import cast
+from typing import Literal, cast
 
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
@@ -10,6 +10,7 @@ from posthog.schema import DatabaseSchemaDataWarehouseTable, DatabaseSchemaQuery
 
 from posthog.api.services.query import process_query_model
 
+from products.data_warehouse.backend.direct_postgres import DIRECT_POSTGRES_TABLE_TYPE_OPTION
 from products.data_warehouse.backend.postgres_helpers import get_postgres_source_location, reconcile_postgres_schemas
 from products.warehouse_sources.backend.facade.models import ExternalDataSchema, ExternalDataSource
 from products.warehouse_sources.backend.facade.source_management import (
@@ -137,8 +138,8 @@ class TestReconcilePostgresSchemasLockOrder(APIBaseTest):
 
 
 class TestReconcileDirectPostgresSchemas(APIBaseTest):
-    def test_a_database_view_is_marked_as_a_view_in_the_connection_schema(self) -> None:
-        source = ExternalDataSource.objects.create(
+    def _source(self, *, access_method: str, direct_query_enabled: bool) -> ExternalDataSource:
+        return ExternalDataSource.objects.create(
             team_id=self.team.pk,
             source_id=str(uuid.uuid4()),
             connection_id=str(uuid.uuid4()),
@@ -146,36 +147,61 @@ class TestReconcileDirectPostgresSchemas(APIBaseTest):
             source_type="Postgres",
             created_by=self.user,
             status=ExternalDataSource.Status.COMPLETED,
-            access_method=ExternalDataSource.AccessMethod.DIRECT,
+            access_method=access_method,
+            direct_query_enabled=direct_query_enabled,
             job_inputs={"host": "localhost", "port": 5432, "schema": "shop"},
         )
-        for name in ("orders", "paid_orders"):
-            ExternalDataSchema.objects.create(team_id=self.team.pk, source_id=source.pk, name=name, should_sync=True)
 
+    def _reconcile(self, source: ExternalDataSource, table_types: dict[str, Literal["view"] | None]) -> None:
+        for name in table_types:
+            ExternalDataSchema.objects.create(team_id=self.team.pk, source_id=source.pk, name=name, should_sync=True)
         reconcile_postgres_schemas(
             source=source,
             source_schemas=[
                 SourceSchema(
-                    name="orders", supports_incremental=False, supports_append=False, columns=[("id", "integer", False)]
-                ),
-                SourceSchema(
-                    name="paid_orders",
+                    name=name,
                     supports_incremental=False,
                     supports_append=False,
                     columns=[("id", "integer", False)],
-                    table_type="view",
-                ),
+                    table_type=table_type,
+                )
+                for name, table_type in table_types.items()
             ],
             team_id=self.team.pk,
         )
 
+    def _connection_table_types(self, source: ExternalDataSource) -> dict[str, str | None]:
         schema = cast(
             DatabaseSchemaQueryResponse,
             process_query_model(self.team, DatabaseSchemaQuery(connectionId=str(source.pk))),
         )
-        table_types = {
+        return {
             table.name: table.table_type
             for table in schema.tables.values()
             if isinstance(table, DatabaseSchemaDataWarehouseTable)
         }
-        assert table_types == {"orders": None, "paid_orders": "view"}
+
+    @parameterized.expand(
+        [
+            ("direct", ExternalDataSource.AccessMethod.DIRECT, False),
+            ("synced_and_queried_live", ExternalDataSource.AccessMethod.WAREHOUSE, True),
+        ]
+    )
+    def test_a_database_view_is_marked_as_a_view_in_the_connection_schema(
+        self, _name: str, access_method: str, direct_query_enabled: bool
+    ) -> None:
+        source = self._source(access_method=access_method, direct_query_enabled=direct_query_enabled)
+
+        self._reconcile(source, {"orders": None, "paid_orders": "view"})
+
+        assert self._connection_table_types(source) == {"orders": None, "paid_orders": "view"}
+
+    def test_an_unknown_stored_table_type_reads_as_a_plain_table(self) -> None:
+        source = self._source(access_method=ExternalDataSource.AccessMethod.DIRECT, direct_query_enabled=False)
+        self._reconcile(source, {"orders": "view"})
+        table = ExternalDataSchema.objects.get(source_id=source.pk, name="orders").table
+        assert table is not None
+        table.options = {**table.options, DIRECT_POSTGRES_TABLE_TYPE_OPTION: "unknown"}
+        table.save(update_fields=["options"])
+
+        assert self._connection_table_types(source) == {"orders": None}

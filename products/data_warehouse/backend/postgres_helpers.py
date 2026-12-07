@@ -18,6 +18,7 @@ from products.data_warehouse.backend.direct_postgres import (
     DIRECT_POSTGRES_CATALOG_OPTION,
     DIRECT_POSTGRES_SCHEMA_OPTION,
     DIRECT_POSTGRES_TABLE_OPTION,
+    DIRECT_POSTGRES_TABLE_TYPE_OPTION,
     hide_direct_postgres_table,
     rename_direct_postgres_join_references,
     upsert_direct_postgres_table,
@@ -57,15 +58,19 @@ def postgres_schema_metadata(
     source_catalog: str | None = None,
     source_schema: str | None = None,
     source_table_name: str | None = None,
+    table_type: str | None = None,
 ) -> dict[str, Any]:
     """Back-compat wrapper around `sql_schema_metadata`."""
-    return _sql_schema_metadata(
+    metadata = _sql_schema_metadata(
         columns,
         foreign_keys,
         source_catalog=source_catalog,
         source_schema=source_schema,
         source_table_name=source_table_name,
     )
+    if table_type:
+        metadata[DIRECT_POSTGRES_TABLE_TYPE_OPTION] = table_type
+    return metadata
 
 
 def postgres_schema_metadata_to_dwh_columns(schema_metadata: dict[str, Any] | None) -> PostgresDwhColumns:
@@ -224,6 +229,7 @@ def reconcile_postgres_schemas(
             source_catalog=resolved_catalog,
             source_schema=resolved_schema,
             source_table_name=resolved_table,
+            table_type=source_schema.table_type,
         )
         # Drop dead columns so next sync doesn't emit `SELECT … missing_col`.
         removed_columns = persist_schema_metadata(

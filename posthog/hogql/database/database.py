@@ -2216,6 +2216,7 @@ class Database(BaseModel):
                             last_synced_at=str(schema_row.last_synced_at) if schema_row.last_synced_at else None,
                         ),
                         source=virtual_source,
+                        table_type=_schema_row_table_type(schema_row),
                     )
 
         # Fetch all views in a single query
@@ -4205,13 +4206,27 @@ def _hide_introspected_functions_from_a_restricted_caller(sources: HogQLDatabase
 
 
 def _direct_table_type(warehouse_table: DataWarehouseTable) -> TableType | None:
-    from posthog.schema import TableType  # noqa: PLC0415
+    from products.data_warehouse.backend.facade.sources import (  # noqa: PLC0415
+        DIRECT_POSTGRES_TABLE_TYPE_OPTION,
+        DIRECT_POSTGRES_URL_PATTERN,
+    )
 
+    if warehouse_table.url_pattern != DIRECT_POSTGRES_URL_PATTERN:
+        return None
+    options = warehouse_table.options if isinstance(warehouse_table.options, dict) else {}
+    return _table_type(options.get(DIRECT_POSTGRES_TABLE_TYPE_OPTION))
+
+
+def _schema_row_table_type(schema_row: ExternalDataSchema) -> TableType | None:
     from products.data_warehouse.backend.facade.sources import DIRECT_POSTGRES_TABLE_TYPE_OPTION  # noqa: PLC0415
 
-    options = warehouse_table.options if isinstance(warehouse_table.options, dict) else {}
-    table_type = options.get(DIRECT_POSTGRES_TABLE_TYPE_OPTION)
-    return TableType(table_type) if table_type else None
+    return _table_type((schema_row.schema_metadata or {}).get(DIRECT_POSTGRES_TABLE_TYPE_OPTION))
+
+
+def _table_type(value: object) -> TableType | None:
+    from posthog.schema import TableType  # noqa: PLC0415
+
+    return TableType(value) if isinstance(value, str) and value in {member.value for member in TableType} else None
 
 
 def _should_include_connection_table(
