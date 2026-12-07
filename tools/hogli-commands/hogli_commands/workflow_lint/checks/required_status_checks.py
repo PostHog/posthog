@@ -95,11 +95,17 @@ def _contexts_named_in(posted: set[str], wanted: list[str]) -> set[str]:
     return {name for name in wanted if name in posted}
 
 
+def _runs_directly(wf: Workflow) -> bool:
+    triggers = {wf.on} if isinstance(wf.on, str) else set(wf.on) if isinstance(wf.on, (list, dict)) else set()
+    return bool(triggers - {"workflow_call"})
+
+
 def _producers(root: Path, github_workflows: list[Workflow]) -> dict[str, tuple[str, Job]]:
     found: dict[str, tuple[str, Job]] = {}
     for wf in github_workflows:
         for job in wf.jobs:
-            found.setdefault(_display_name(job), (wf.path.name, job))
+            if _runs_directly(wf):
+                found.setdefault(_display_name(job), (wf.path.name, job))
             callee = local_callee(job.uses, github_workflows) if job.uses else None
             if callee is None:
                 continue

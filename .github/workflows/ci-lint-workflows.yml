@@ -16,22 +16,28 @@ jobs:
         runs-on: ubuntu-24.04
         timeout-minutes: 5
         outputs:
-            workflows: ${{ steps.filter.outputs.workflows }}
+            workflows: ${{ steps.oversized.outputs.force || steps.filter.outputs.workflows }}
         steps:
             - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   persist-credentials: false
                   sparse-checkout: .github/actions/paths-filter
                   sparse-checkout-cone-mode: false
+            - name: Run the lint for pull requests past the file list cap
+              id: oversized
+              if: github.event.pull_request.changed_files >= 3000
+              run: echo "force=true" >> "$GITHUB_OUTPUT"
             - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               id: app-token
-              if: github.repository == 'PostHog/posthog' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+              continue-on-error: true
+              if: steps.oversized.outputs.force != 'true' && github.repository == 'PostHog/posthog' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_PATHS_FILTER_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_PATHS_FILTER_PRIVATE_KEY }}
                   permission-pull-requests: read
             - uses: ./.github/actions/paths-filter
               id: filter
+              if: steps.oversized.outputs.force != 'true'
               with:
                   token: ${{ steps.app-token.outputs.token || github.token }}
                   filters: |
@@ -47,6 +53,13 @@ jobs:
                           - 'tools/hogli-commands/hogli_commands/workflow_lint/**'
                           - 'tools/workflow-plan/**'
                           - 'hogli.yaml'
+                          - 'pyproject.toml'
+                          - 'uv.lock'
+                          - '.nvmrc'
+                          - 'package.json'
+                          - 'pnpm-lock.yaml'
+                          - 'pnpm-workspace.yaml'
+                          - 'patches/**'
 
     lint-workflows:
         needs: changes
@@ -143,11 +156,16 @@ jobs:
             - name: Check all workflow lint jobs
               env:
                   CHANGES_RESULT: ${{ needs.changes.result }}
+                  WORKFLOWS_CHANGED: ${{ needs.changes.outputs.workflows }}
                   LINT_RESULT: ${{ needs.lint-workflows.result }}
                   RUN_PLANS_RESULT: ${{ needs.workflow-run-plans.result }}
               run: |
                   if [[ "$CHANGES_RESULT" != "success" ]]; then
                     echo "Change detection did not succeed (result: $CHANGES_RESULT)."
+                    exit 1
+                  fi
+                  if [[ "$WORKFLOWS_CHANGED" != "true" && "$WORKFLOWS_CHANGED" != "false" ]]; then
+                    echo "Change detection reported no verdict (workflows: '$WORKFLOWS_CHANGED')."
                     exit 1
                   fi
                   if [[ "$LINT_RESULT" != "success" && "$LINT_RESULT" != "skipped" ]]; then
