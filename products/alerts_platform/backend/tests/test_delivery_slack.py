@@ -1,6 +1,6 @@
 from dataclasses import replace
 from email.message import Message
-from typing import Any, cast
+from typing import Any, Literal, cast
 from urllib.error import HTTPError, URLError
 
 import pytest
@@ -461,8 +461,12 @@ class TestSlackTransport(APIBaseTest):
 
 
 class TestSlackAttachmentTransport(SimpleTestCase):
-    @parameterized.expand([(False,), (True,)])
-    def test_attachments_survive_send_retry_and_state_update(self, refuse_image: bool) -> None:
+    @parameterized.expand(
+        [(None, None), (None, "none"), ("send", None), ("send", "none"), ("edit", None), ("edit", "none")]
+    )
+    def test_attachments_survive_send_retry_and_state_update(
+        self, refuse_image: Literal["send", "edit"] | None, parse: Literal["none"] | None
+    ) -> None:
         image = {"type": "image", "image_url": "https://example.com/chart.png", "alt_text": "Chart"}
         actions = {
             "type": "actions",
@@ -474,7 +478,9 @@ class TestSlackAttachmentTransport(SimpleTestCase):
             "color": "#D97706",
             "blocks": [{"type": "section", "text": {"type": "plain_text", "text": "Limit exceeded"}}],
         }
-        content = SlackMessageContent(text="", blocks=[], attachments=[metadata, {"blocks": [image, actions]}])
+        content = SlackMessageContent(
+            text="", blocks=[], attachments=[metadata, {"blocks": [image, actions]}], parse=parse
+        )
         target = cast(AlertDestinationData, {"type": "slack", "slack_workspace_id": 1, "slack_channel_id": "C-SAMPLE"})
         with (
             patch("products.alerts_platform.backend.delivery.slack.slack_renderer_for") as renderer,
@@ -484,16 +490,21 @@ class TestSlackAttachmentTransport(SimpleTestCase):
             renderer.return_value.return_value = content
             post = integration.return_value.client.chat_postMessage
             responses: list[Any] = [{"ts": "1700000000.1"}]
-            if refuse_image:
+            if refuse_image == "send":
                 responses.insert(0, SlackApiError("invalid_blocks", {"error": "invalid_blocks"}))
             post.side_effect = responses
+            if refuse_image == "edit":
+                integration.return_value.client.chat_update.side_effect = [
+                    SlackApiError("invalid_blocks", {"error": "invalid_blocks"}),
+                    {},
+                ]
             transport = SlackTransport()
             handle = transport.deliver(team_id=1, target=target, message=MESSAGE)
             assert handle is not None
             sent = post.call_args.kwargs["attachments"]
             assert sent[0] == metadata
             assert sent[1]["blocks"][-1] == actions
-            assert any(block["type"] == "image" for block in sent[1]["blocks"]) is not refuse_image
+            assert any(block["type"] == "image" for block in sent[1]["blocks"]) is (refuse_image != "send")
             transport.edit_root(team_id=1, target=target, root=handle, state_line="Resolved")
             update = integration.return_value.client.chat_update.call_args.kwargs
             updated = update["attachments"]
@@ -502,7 +513,13 @@ class TestSlackAttachmentTransport(SimpleTestCase):
             assert updated[1]["blocks"][-2]["elements"][0]["text"] == "Resolved"
             # The card is the attachment, so the edit must not promote the stand-in below.
             assert update["blocks"] == []
+            requests = [*post.call_args_list, *integration.return_value.client.chat_update.call_args_list]
+            for request in requests:
+                assert ("parse" in request.kwargs) is (parse is not None)
+                assert request.kwargs.get("parse") == parse
             assert handle.root_content is not None
+            assert ("parse" in handle.root_content) is (parse is not None)
+            assert handle.root_content.get("parse") == parse
             assert handle.root_content["attachments"] == sent
             # A reader from before attachments existed edits `blocks` and indexes its last element,
             # so an attachment card leaves it something to work on rather than an empty list.
@@ -577,9 +594,9 @@ class TestSourceRendererKeepsGroupLimitNotice(SimpleTestCase):
         if not without_actions:
             rendered.append({"type": "actions", "elements": []})
         content = (
-            SlackMessageContent(text="Alert", blocks=rendered)
+            SlackMessageContent(text="Alert", blocks=rendered, parse="none")
             if blocks_only
-            else SlackMessageContent(text="Alert", blocks=[], attachments=[{"blocks": rendered}])
+            else SlackMessageContent(text="Alert", blocks=[], attachments=[{"blocks": rendered}], parse="none")
         )
         message = replace(
             MESSAGE,
@@ -595,6 +612,7 @@ class TestSourceRendererKeepsGroupLimitNotice(SimpleTestCase):
         with patch("products.alerts_platform.backend.delivery.slack.slack_renderer_for") as renderer:
             renderer.return_value.return_value = content
             result = content_for(team_id=1, message=message)
+        assert result.parse == "none"
         blocks = result.blocks if blocks_only else result.attachments[0]["blocks"]
         assert "2 more groups not tracked" in str(blocks)
         assert "*team:* payments" in str(blocks)

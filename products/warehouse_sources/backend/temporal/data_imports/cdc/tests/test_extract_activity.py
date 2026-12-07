@@ -176,6 +176,9 @@ def _capture_harness(source, schemas, events=(), *, writes_change_positions: boo
     # Below CDC_MAX_CHANGES_PER_READ so the bounded read loop treats this as a single drained pass.
     reader.last_rows_consumed = len(events)
     reader.get_decoder_key_columns.return_value = []
+    # A real reader returns a serialized position or None (unreadable), never a mock.
+    reader.current_position.return_value = None
+    reader.reconnected = False
 
     with (
         patch(f"{_ACTIVITIES}.close_old_connections") as close_old_connections,
@@ -1628,7 +1631,9 @@ class _ScriptedReader:
         self.confirmed_positions: list[str] = []
         self.on_row_calls = 0
         self.upto_nchanges_calls: list[int | None] = []
-        self.pre_read_position = "0/900"
+        # Unreadable, so the slot stops at the last scripted commit and the pages alone set it.
+        self.pre_read_position: str | None = None
+        self.reconnected = False
 
     def connect(self):
         pass
@@ -1727,9 +1732,11 @@ class TestQuietRunSlotAdvance:
 
         assert capture.reader.connect.called is not paused
 
-    def test_a_quiet_run_releases_the_wal_up_to_where_its_peek_began(self):
+    @parameterized.expand([("same_connection", False, ["0/900"]), ("peek_reconnected", True, [])])
+    def test_a_quiet_run_releases_the_wal_up_to_where_its_peek_began(self, _name, reconnected, expected_advances):
         # WAL committed after the peek began was never examined, so the release must stop at the
-        # position taken before the peek.
+        # position taken before the peek. A reconnected peek may have read another server, so that
+        # position no longer bounds what it examined.
         source = _make_source()
         schema = _make_schema("users", source=source)
 
@@ -1737,10 +1744,51 @@ class TestQuietRunSlotAdvance:
             capture.reader.current_position.side_effect = lambda: (
                 "0/A00" if capture.reader.read_changes.called else "0/900"
             )
+            capture.reader.reconnected = reconnected
             capture.extract()
 
-        capture.reader.confirm_position.assert_called_once_with("0/900")
+        assert [c.args[0] for c in capture.reader.confirm_position.call_args_list] == expected_advances
         capture.reader.close.assert_called_once()
+
+    @parameterized.expand(
+        [
+            ("pre_read_past_the_last_commit", "0/900", False, "0/900"),
+            ("commit_after_the_peek_began", "0/300", False, "0/500"),
+            ("pre_read_unreadable", None, False, "0/500"),
+            ("peek_reconnected", "0/900", True, "0/500"),
+        ]
+    )
+    def test_a_run_with_changes_also_releases_the_wal_its_peek_examined(self, _name, pre_read, reconnected, expected):
+        # Tables outside the publication keep writing WAL after its last commit. The run examined
+        # that WAL, so leaving the slot at the last commit pins it until the lag safety net drops it.
+        source = _make_source()
+        schema = _make_schema("users", source=source)
+
+        with _capture_harness(source, [schema], [_make_event(position="0/500")]) as capture:
+            capture.reader.current_position.return_value = pre_read
+            capture.reader.reconnected = reconnected
+            capture.extract()
+
+        capture.reader.confirm_position.assert_called_once_with(expected)
+
+    @parameterized.expand(
+        [
+            ("backlog_not_drained", False, None, ["0/500"]),
+            ("mid_run_advance_past_pre_read", True, "0/A00", []),
+        ]
+    )
+    def test_the_release_past_the_last_commit_is_bounded(self, _name, drained, already_confirmed, expected_advances):
+        source = _make_source()
+        act = _make_extract_activity(source)
+        act.adapter = SimpleNamespace(position_to_seq=lambda position: PgLSN.deserialize(position).value)
+        act.reader = MagicMock(last_commit_position="0/500")
+        act._pre_read_position = "0/900"
+        act._backlog_drained = drained
+        act.last_confirmed_lsn = already_confirmed
+
+        act._advance_slot_after_run()
+
+        assert [c.args[0] for c in act.reader.confirm_position.call_args_list] == expected_advances
 
     @parameterized.expand(
         [
