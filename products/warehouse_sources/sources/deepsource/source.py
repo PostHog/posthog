@@ -42,6 +42,8 @@ _ENDPOINT_DESCRIPTIONS: dict[str, str] = {
     "ignore_rules": "Repository- and file-level rules that ignore an issue, forever or for a file pattern",
     "suppressed_issues": "Issues suppressed across the whole account, with who suppressed them and when",
     "team_members": "Members of the account with their role and when they joined",
+    "code_coverage": "Latest line and branch coverage per repository from the account's Code Coverage report",
+    "code_formatters": "Every code formatter DeepSource offers, with the analyzer each one belongs to",
 }
 
 

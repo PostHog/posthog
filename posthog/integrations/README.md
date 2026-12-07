@@ -238,6 +238,7 @@ A warehouse source row has `config["warehouse_source_type"]`. Every other access
 `mirror/` copies `posthog_integration` rows to the credentials service (`PUT /v1/integrations/mirror`) while Django stays the source of truth.
 
 - `mirror/snapshot.py` reads the row from the primary database by its id. A row that is gone gives a delete. The delete keeps no tombstone when the team is gone. The snapshot checks the team in the database, because a task argument is not proof. A row is refused when it belongs to another team, or when its id was never given out, because a tombstone for a future id would refuse the real row later. A `sensitive_config` key with ciphertext under it goes to `legacy_unreadable_keys`, not to the service. A `sensitive_config` that is not a JSON object sends `{}` and `["__all__"]`. A row with an integer that a JSON number cannot carry exactly (above 2^53) is refused, because the service would round it.
+  So a kind must store a large external id in `config` or `sensitive_config` as a string, not as a number. An id is an identifier, not a quantity, and every reader that parses JSON numbers as doubles (the service, the frontend) rounds a large one. `tiktok-ads` stores its advertiser ids as strings for this reason (`posthog/models/integration/tiktok_ads.py`).
 - `mirror/client.py` sends rows of one team, at most 100 rows and about 512 KB in one request. A row larger than the 1 MiB service body limit is not sent and gets the outcome `oversized`. The worker deployment signs the token, and the token owner is the team.
 - `mirror/tasks.py` holds `mirror_integration_row` on the `integrations` Celery queue. The broker carries ids only. It retries an unavailable service, a failed primary database connection and a lost race (`conflict` with code `concurrent_write`), up to 8 times. On a key conflict with another mirrored row, it mirrors that row first and then tries once more. A key conflict that is still there retries the task later, because the task of the other row may not have run yet. A refused or oversized row does not retry, because a retry sends the same row. It does nothing when `CREDENTIALS_SERVICE_URL` is empty.
 - `mirror/signal_handlers.py` holds the `post_save` and `post_delete` receivers on `Integration`. They are the one exception to the rule against model signal receivers, because the mirror must see every write, also a team delete and the writers that do not use the SDK. `DjangoBackend.update_by_external_id` writes with a `bulk_update`, which sends no signal, so it schedules each changed row itself.
@@ -354,6 +355,34 @@ A team with only tombstones in the service is not in the flag check without `--t
 | `unconfigured` | `CREDENTIALS_SERVICE_URL` is empty on the worker, so the task did nothing                                                |
 
 A purge is idempotent, so you can run it again at any time.
+
+### Flag targeting
+
+`rollout.py` evaluates each flag for a team with the team's organization and project groups.
+It also sends a `region` person property from `CLOUD_DEPLOYMENT` (for example `US` or `EU`).
+Without `CLOUD_DEPLOYMENT`, it sends no `region`.
+Every region evaluates the flags against one PostHog project, and team ids are not unique across regions.
+So in production, target organization UUIDs, and add a `region` condition when a release must stay in one region.
+Never target team ids.
+
+### Shadow reads
+
+The `integrations-service-shadow-read` flag selects the teams and kinds whose reads also go to the service for a comparison.
+The caller always gets the Django result.
+The payload is `{"kinds": ["slack"], "sample_percent": 100}`:
+
+- `kinds` is a list of kinds. `"*"` means every kind.
+- `sample_percent` is an integer from 1 to 100. It is 100 when the payload has no `sample_percent`.
+- Any other `sample_percent` (0, 101, a string, a float, `null`) makes the payload malformed. A malformed payload gives no kinds and one warning log line.
+
+A team shadow reads a kind only when the dual-write flag also holds the kind for the team.
+`shadow_read_enabled(team_id, kind)` checks both flags.
+`shadow_read_settings(team_id)` returns the kinds and the sample percent of the shadow-read flag only.
+`cached_shadow_read_settings(team_id)` reads only the 60-second cache, and returns None on a miss. It makes no SDK call and no query.
+`shadow_read_off_everywhere()` reads only the loaded local flag definitions.
+A failed evaluation is not cached, as for the dual-write flag.
+
+To roll back shadow reads for a kind, remove the kind from the shadow-read flag payload.
 
 ## Metrics
 

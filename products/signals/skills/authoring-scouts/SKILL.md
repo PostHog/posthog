@@ -154,6 +154,13 @@ For an **existing scout**, tune with `posthog:scout-config-update` (find the `id
   A scout's first run, a manual run, a workflow run, and a report-check run start at once.
   When you explain or write a schedule, describe the time as a window.
 - `enabled` — `false` pauses the scout entirely (coordinator skips it).
+- `spend_limit_usd` and `spend_limit_window`: default null (no limit). Together they cap what this one scout spends in a rolling window: `day` (the last 24 hours), `week` (the last 7 days), or `month` (the last 30 days), in USD.
+  This is the scout spend limit, not the billing limit on all of Self-driving, so use it when the user wants to cap one scout.
+  The limit is checked before each run starts, so a scout can go over it by the cost of one run.
+  At the limit the scout stays enabled, but no run starts: not a scheduled run, "Run now", a workflow "Run scout" step, a trial, or a report check. It runs again when earlier spend leaves the window or the limit is raised or removed.
+  Set both fields together, or both to null. The project needs the `scouts-spend-limit` feature flag on to set one.
+  `posthog:scout-config-retrieve` returns `spend_in_window_usd`, `spend_limit_reached`, and `spend_limit_resumes_at`.
+  A pre-check or a slower schedule cuts runs that would find nothing, while a limit stops useful runs too. Use a limit as a ceiling on spend, and a pre-check or schedule to make a scout cheaper. The `managing-self-driving-spend` skill compares the controls.
 - `precheck_query` — defaults to null: a HogQL `SELECT` that a scheduled run evaluates before it starts, with `{since}`, `{now}`, and `{interval_minutes}` placeholders.
   No rows, or one row with one false value (such as a zero `count()`), skips the run before it creates a run row or a sandbox. Any other result starts the run, and the rows enter the run prompt. A query error also starts the run.
   Only scheduled runs evaluate it: a manual, workflow, or report-check run always starts.

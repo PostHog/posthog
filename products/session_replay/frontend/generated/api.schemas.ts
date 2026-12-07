@@ -7,6 +7,50 @@
  * PostHog API - generated
  * OpenAPI spec version: 1.0.0
  */
+export interface SessionRecordingExternalReferenceCreateApi {
+    /** The id of a Linear, GitHub, GitLab or Jira integration of this project. */
+    integration_id: number
+    /** The session id of the recording to link. */
+    session_recording_id: string
+    /** The issue to create, in the provider's shape: a title and a description or body, plus the repository (GitHub), team (Linear) or project_key (Jira). A timestamp in seconds links the issue to that moment of the recording. */
+    config: unknown
+}
+
+/**
+ * Provider details: the repository for GitHub, the project for Jira.
+ */
+export type SessionRecordingExternalRefApiMetadata = { [key: string]: string }
+
+/**
+ * Read-only serializer for Integration info embedded in external references
+ */
+export interface SessionRecordingExternalReferenceIntegrationApi {
+    /** The integration's id. */
+    readonly id: number
+    /** The provider of the integration, for example 'github'. */
+    readonly kind: string
+    /** The integration's name as shown in PostHog. */
+    readonly display_name: string
+}
+
+/**
+ * An issue in an external tracker that links to a session recording.
+ */
+export interface SessionRecordingExternalRefApi {
+    /** The link's id. */
+    readonly id: string
+    /** The issue tracker integration, or null when it was removed. */
+    readonly integration: SessionRecordingExternalReferenceIntegrationApi | null
+    /** The issue's URL in the tracker. */
+    readonly external_url: string
+    /** The issue's title. */
+    readonly title: string
+    /** The issue's id in the tracker, for example POST-123. */
+    readonly issue_id: string
+    /** Provider details: the repository for GitHub, the project for Jira. */
+    readonly metadata: SessionRecordingExternalRefApiMetadata
+}
+
 /**
  * * `human` - Human
  * * `service_account` - Service account

@@ -8,6 +8,7 @@ from posthog.api import (
     metalytics,
     my_notifications,
     project,
+    sharing,
     terminal_netplay,
     user_integration,
     user_push_token,
@@ -24,12 +25,11 @@ from posthog.products import load_product_modules
 from posthog.settings import EE_AVAILABLE
 from posthog.workload_identity.trust_policy import WorkloadTrustPolicyRequestViewSet, WorkloadTrustPolicyViewSet
 
+from products.session_replay.backend.api.session_recording_api import SessionRecordingViewSet
+
 from ee.api.quota_limits import QuotaLimitsViewSet
 from ee.api.vercel import vercel_installation, vercel_product, vercel_proxy, vercel_resource
 
-from ..session_recordings.session_recording_api import SessionRecordingViewSet
-from ..session_recordings.session_recording_external_reference_api import SessionRecordingExternalReferenceViewSet
-from ..session_recordings.session_recording_playlist_api import SessionRecordingPlaylistViewSet
 from ..taxonomy import property_definition_api
 from . import (
     advanced_activity_logs,
@@ -68,7 +68,6 @@ from . import (
     schema_property_group,
     search,
     service_account,
-    sharing,
     tag_definition,
     tagged_item,
     uploaded_media,
@@ -456,24 +455,11 @@ projects_router.register(
     ["team_id"],  # TODO: Can be removed?
 )
 
+# Session replay registers here, not from its routes.py, until its viewsets reach replay code through its facade.
 legacy_project_session_recordings_router = projects_router.register(
     r"session_recordings",
     SessionRecordingViewSet,
     "project_session_recordings",
-    ["team_id"],
-)
-
-projects_router.register(
-    r"session_recording_external_references",
-    SessionRecordingExternalReferenceViewSet,
-    "project_session_recording_external_references",
-    ["team_id"],
-)
-
-projects_router.register(
-    r"session_recording_playlists",
-    SessionRecordingPlaylistViewSet,
-    "project_session_recording_playlist",
     ["team_id"],
 )
 
@@ -510,8 +496,6 @@ else:
     projects_router.register(r"persons", PersonViewSet, "project_persons", ["team_id"])
     router.register(r"person", LegacyPersonViewSet, "persons")
 
-# session_recordings sharing nest stays central — the session_recordings viewsets
-# still live under posthog/session_recordings/ rather than in a product folder.
 legacy_project_session_recordings_router.register(
     r"sharing",
     sharing.SharingConfigurationViewSet,

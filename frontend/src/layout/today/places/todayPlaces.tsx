@@ -265,6 +265,14 @@ export function placeLinkMatches(link: TodayPlaceLink, href: string, type?: stri
 export const CHATS_PLACE = 'chats'
 const HOGS_PLACE = 'hogs'
 
+export function placeHoldsItems(place: TodayPlace): boolean {
+    return !place.link && !place.builtin
+}
+
+export function placeCanDuplicate(place: TodayPlace): boolean {
+    return !place.link && place.builtin !== CHATS_PLACE && place.builtin !== HOGS_PLACE
+}
+
 const PANE_PLACES: Partial<Record<string, { pane: TodayRailPane; roots: () => string[] }>> = {
     [CHATS_PLACE]: { pane: 'spaces', roots: () => ['/ai', '/spaces'] },
     [HOGS_PLACE]: { pane: 'hogs', roots: () => [urls.hogs()] },
@@ -283,10 +291,6 @@ export function placeAvailable(place: TodayPlace, featureFlags: FeatureFlagsSet)
     return place.link
         ? placeLinkAvailable(place.link.href, featureFlags)
         : builtinPlaceAvailable(place.builtin, featureFlags)
-}
-
-export function placeHoldsItems(place: TodayPlace): boolean {
-    return !place.link && !placePane(place)
 }
 
 function isPanePlacePath(place: TodayPlace, path: string): boolean {

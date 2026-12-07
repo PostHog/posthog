@@ -101,7 +101,11 @@ from products.approvals.backend.tasks import (
 )
 from products.canvas.backend.facade.tasks import cleanup_canvas_builds, sweep_canvas_builds
 from products.conversations.backend.tasks.email import cleanup_mailgun_domains, flush_pending_email_replies
-from products.conversations.backend.tasks.maintenance import purge_deleted_tickets, wake_snoozed_tickets
+from products.conversations.backend.tasks.maintenance import (
+    purge_deleted_tickets,
+    sweep_abandoned_widget_uploads_task,
+    wake_snoozed_tickets,
+)
 from products.conversations.backend.tasks.slack import sweep_delivery_parts, sweep_inbound_events
 from products.conversations.backend.tasks.teams import poll_teams_shared_channels
 from products.customer_analytics.backend.facade.tasks import schedule_task_digests
@@ -155,8 +159,10 @@ from products.signals.backend.facade.tasks import (
     sweep_inactive_reports,
     sweep_monitoring_research_requests,
     sweep_monitoring_tracker_issues,
+    sweep_signal_scout_fleet,
     sweep_stuck_research_reports,
     sync_pending_signals_refund_credits,
+    warm_signal_project_profiles,
 )
 from products.skills.backend.tasks import sync_community_skills
 from products.stamphog.backend.facade.tasks import DAILY_DIGEST_CRONTAB, send_daily_digests
@@ -198,6 +204,8 @@ from products.workflows.backend.facade.tasks import (
     recheck_pending_email_senders,
     recompute_workflows_email_sending_tiers,
     reconcile_ses_tenant_states,
+    send_messaging_failure_digests,
+    sweep_failing_workflow_runs,
     sweep_workflow_email_deliverability,
     sync_sandbox_sender_tenant_state,
 )
@@ -479,6 +487,24 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         crontab(minute="*/10"),
         recover_incomplete_spend.s(),
         name="recover signals spend",
+        expires_seconds=10 * 60,
+    )
+
+    # Sync canonical signals scout fleet changes to projects nobody visits - every 10 minutes
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="*/10"),
+        sweep_signal_scout_fleet.s(),
+        name="sweep signals scout fleet",
+        expires_seconds=10 * 60,
+    )
+
+    # Build signals project profiles for active teams after a profile schema bump - every 10 minutes
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="*/10"),
+        warm_signal_project_profiles.s(),
+        name="warm signals project profiles",
         expires_seconds=10 * 60,
     )
 
@@ -993,6 +1019,12 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         purge_deleted_tickets.s(),
         name="purge soft-deleted conversation tickets",
     )
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="35"),
+        sweep_abandoned_widget_uploads_task.s(),
+        name="sweep abandoned conversation widget uploads",
+    )
 
     # Re-drive queued outbound support email replies (survives a multi-day email provider outage)
     add_periodic_task_with_expiry(
@@ -1337,6 +1369,25 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         crontab(minute="35"),
         sweep_workflow_email_deliverability.s(),
         name="sweep workflow email deliverability",
+        expires_seconds=30 * 60,
+    )
+
+    # Both return at once until the messaging-failure-sweep flag is on. Each report and each digest then checks the
+    # messaging-failure-notices flag per team.
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="45"),
+        sweep_failing_workflow_runs.s(),
+        name="sweep failing workflow runs",
+        expires_seconds=30 * 60,
+    )
+
+    # Hourly, so a digest a report still held at the cutoff goes out on the next run.
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="7"),
+        send_messaging_failure_digests.s(),
+        name="send messaging failure digests",
         expires_seconds=30 * 60,
     )
 

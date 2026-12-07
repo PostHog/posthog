@@ -23,8 +23,6 @@ export interface TodayPane {
     title: string
     icon: JSX.Element
     action?: () => JSX.Element
-    /** False when the pane's own header controls replace the info popover. */
-    intro?: boolean
 }
 
 function HogsPaneActions(): JSX.Element {
@@ -33,7 +31,7 @@ function HogsPaneActions(): JSX.Element {
 
 export const TODAY_PANES: Record<TodayRailPane, TodayPane> = {
     home: { label: 'Home', title: 'Home', icon: <IconTodayHome /> },
-    hogs: { label: 'Hogs', title: 'Hogs', icon: <IconTodayHogs />, action: HogsPaneActions, intro: false },
+    hogs: { label: 'Hogs', title: 'Hogs', icon: <IconTodayHogs />, action: HogsPaneActions },
     spaces: {
         label: 'Chats',
         title: 'Chats',

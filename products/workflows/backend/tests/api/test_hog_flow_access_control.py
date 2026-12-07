@@ -21,9 +21,11 @@ from products.access_control.backend.facade.testing import PropertyAccess, set_m
 from products.access_control.backend.facade.user_access_control import ACCESS_CONTROL_RESOURCES, model_to_resource
 from products.access_control.backend.models.access_control import AccessControl
 from products.actions.backend.facade.testing import create_action
+from products.workflows.backend.facade.contracts import WorkflowAccessDenied
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
 from products.workflows.backend.models.hog_flow_schedule import HogFlowSchedule
+from products.workflows.backend.presentation.views.hog_flow import set_workflow_enabled
 
 TRIGGER_ACTION = {
     "id": "trigger_node",
@@ -311,6 +313,34 @@ class TestHogFlowAccessControl(ClickhouseTestMixin, APIBaseTest):
         response = client_method(url) if body is None else client_method(url, data=body, format="json")
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, getattr(response, "data", response.content))
+
+    def test_viewer_cannot_enable_workflow(self) -> None:
+        self._create_access_control(self.viewer_user, resource_id=str(self.hog_flow.id), access_level="viewer")
+
+        with self.assertRaises(WorkflowAccessDenied):
+            set_workflow_enabled(
+                team_id=self.team.pk, user_id=self.viewer_user.pk, workflow_id=self.hog_flow.id, enabled=True
+            )
+
+        self.hog_flow.refresh_from_db()
+        assert self.hog_flow.status == HogFlow.State.DRAFT
+
+    def test_global_metrics_omit_workflows_the_member_cannot_view(self) -> None:
+        hidden = self._create_workflow(name="hidden_workflow")
+        self._create_access_control(self.viewer_user, resource_id=str(hidden.id), access_level="none")
+        self.client.force_login(self.viewer_user)
+
+        with patch(
+            "products.workflows.backend.presentation.views.hog_flow.fetch_app_metric_totals_by_source",
+            return_value={
+                str(self.hog_flow.id): {"succeeded": 3, "failed": 1},
+                str(hidden.id): {"succeeded": 5, "failed": 2},
+            },
+        ):
+            response = self.client.get(f"{self._list_url()}/metrics/global/")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json() == [{"workflow_id": str(self.hog_flow.id), "succeeded": 3, "failed": 1}]
 
     def test_bulk_delete_only_deletes_editable_workflows(self):
         # Bulk delete must enforce object-level editor access, exactly like the single destroy path — not

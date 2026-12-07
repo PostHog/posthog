@@ -23,7 +23,9 @@ import type {
     ConfigIdApi,
     ConversationsEmailStatusRetrieveParams,
     ConversationsMacrosListParams,
+    ConversationsTicketsAiHandoffCountsRetrieveParams,
     ConversationsTicketsAttachmentsCreateBody,
+    ConversationsTicketsExternalIssueSearchRetrieveParams,
     ConversationsTicketsListParams,
     ConversationsTicketsMessagesListParams,
     ConversationsTicketsTagsListParams,
@@ -38,6 +40,7 @@ import type {
     EmailSetTrustedRelayApi,
     EmailStatusResponseApi,
     EmailVerifyDomainResponseApi,
+    ExternalIssueSearchResponseApi,
     IntercomImportJobApi,
     IntercomImportStartApi,
     PaginatedTicketListApi,
@@ -53,8 +56,11 @@ import type {
     PylonImportStartApi,
     SetupTestTicketApi,
     SigningSecretApi,
+    TicketAiHandoffCountsResponseApi,
     TicketApi,
     TicketAttachmentApi,
+    TicketExternalReferenceApi,
+    TicketExternalReferenceCreateRequestApi,
     TicketFullEmailApi,
     TicketMacroApi,
     TicketMessageApi,
@@ -647,6 +653,9 @@ export const getConversationsTicketsPartialUpdateUrl = (projectId: string, id: s
     return `/api/projects/${projectId}/conversations/tickets/${id}/`
 }
 
+/**
+ * Mixed into TicketViewSet, so every action checks access to the ticket the same way.
+ */
 export const conversationsTicketsPartialUpdate = async (
     projectId: string,
     id: string,
@@ -747,7 +756,8 @@ export const getConversationsTicketsAttachmentsCreateUrl = (projectId: string, i
  * Upload a file to put in a reply to this ticket.
  *
  * Images are validated and shown inline. Other files are stored as they are and
- * served as a download. Widget tickets do not accept file attachments yet.
+ * served as a download. A document on a widget ticket is private: its URL needs a signed-in
+ * team member, and the widget gives the customer a short-lived link.
  */
 export const conversationsTicketsAttachmentsCreate = async (
     projectId: string,
@@ -764,6 +774,92 @@ export const conversationsTicketsAttachmentsCreate = async (
         ...options,
         method: 'POST',
         body: formData,
+    })
+}
+
+export const getConversationsTicketsAttachmentsRetrieveUrl = (projectId: string, id: string, mediaId: string) => {
+    return `/api/projects/${projectId}/conversations/tickets/${id}/attachments/${mediaId}/`
+}
+
+/**
+ * Download a private document from this ticket.
+ *
+ * A document is served only while a message on this ticket links it, and only when the
+ * author of that message uploaded it.
+ */
+export const conversationsTicketsAttachmentsRetrieve = async (
+    projectId: string,
+    id: string,
+    mediaId: string,
+    options?: RequestInit
+): Promise<unknown> => {
+    return apiMutator<unknown>(getConversationsTicketsAttachmentsRetrieveUrl(projectId, id, mediaId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getConversationsTicketsExternalReferencesListUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/conversations/tickets/${id}/external_references/`
+}
+
+/**
+ * List the GitHub, GitLab, Linear and Jira issues linked to a ticket, oldest first.
+ */
+export const conversationsTicketsExternalReferencesList = async (
+    projectId: string,
+    id: string,
+    options?: RequestInit
+): Promise<TicketExternalReferenceApi[]> => {
+    return apiMutator<TicketExternalReferenceApi[]>(getConversationsTicketsExternalReferencesListUrl(projectId, id), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getConversationsTicketsExternalReferencesCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/conversations/tickets/${id}/external_references/`
+}
+
+/**
+ * Create a new issue in a tracker and link it to the ticket, or link an issue that already exists.
+ *
+ * A new issue gets a link back to the ticket. Customer messages are not copied into the issue.
+ */
+export const conversationsTicketsExternalReferencesCreate = async (
+    projectId: string,
+    id: string,
+    ticketExternalReferenceCreateRequestApi: TicketExternalReferenceCreateRequestApi,
+    options?: RequestInit
+): Promise<TicketExternalReferenceApi> => {
+    return apiMutator<TicketExternalReferenceApi>(getConversationsTicketsExternalReferencesCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(ticketExternalReferenceCreateRequestApi),
+    })
+}
+
+export const getConversationsTicketsExternalReferencesDestroyUrl = (
+    projectId: string,
+    id: string,
+    referenceId: string
+) => {
+    return `/api/projects/${projectId}/conversations/tickets/${id}/external_references/${referenceId}/`
+}
+
+/**
+ * Unlink an issue from the ticket. The issue in the tracker is not changed.
+ */
+export const conversationsTicketsExternalReferencesDestroy = async (
+    projectId: string,
+    id: string,
+    referenceId: string,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getConversationsTicketsExternalReferencesDestroyUrl(projectId, id, referenceId), {
+        ...options,
+        method: 'DELETE',
     })
 }
 
@@ -928,6 +1024,47 @@ export const conversationsTicketsReplyCreate = async (
     })
 }
 
+export const getConversationsTicketsAiHandoffCountsRetrieveUrl = (
+    projectId: string,
+    params?: ConversationsTicketsAiHandoffCountsRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/conversations/tickets/ai_handoff_counts/?${stringifiedParams}`
+        : `/api/projects/${projectId}/conversations/tickets/ai_handoff_counts/`
+}
+
+/**
+ * Count the tickets the AI agent has handed to a teammate, by what each one needs.
+ *
+ * Counts only tickets the caller can see. The filter params narrow every count, so the
+ * counts match a list request that passes the same params. Returns zeros when support is
+ * turned off.
+ * @summary Count AI handoffs
+ */
+export const conversationsTicketsAiHandoffCountsRetrieve = async (
+    projectId: string,
+    params?: ConversationsTicketsAiHandoffCountsRetrieveParams,
+    options?: RequestInit
+): Promise<TicketAiHandoffCountsResponseApi> => {
+    return apiMutator<TicketAiHandoffCountsResponseApi>(
+        getConversationsTicketsAiHandoffCountsRetrieveUrl(projectId, params),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
+}
+
 export const getConversationsTicketsBulkUpdateStatusCreateUrl = (projectId: string) => {
     return `/api/projects/${projectId}/conversations/tickets/bulk_update_status/`
 }
@@ -1012,6 +1149,42 @@ export const conversationsTicketsComposeCreate = async (
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(composeTicketApi),
     })
+}
+
+export const getConversationsTicketsExternalIssueSearchRetrieveUrl = (
+    projectId: string,
+    params: ConversationsTicketsExternalIssueSearchRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/conversations/tickets/external_issue_search/?${stringifiedParams}`
+        : `/api/projects/${projectId}/conversations/tickets/external_issue_search/`
+}
+
+/**
+ * Search a GitHub, GitLab, Linear or Jira integration for issues to link to a ticket.
+ */
+export const conversationsTicketsExternalIssueSearchRetrieve = async (
+    projectId: string,
+    params: ConversationsTicketsExternalIssueSearchRetrieveParams,
+    options?: RequestInit
+): Promise<ExternalIssueSearchResponseApi> => {
+    return apiMutator<ExternalIssueSearchResponseApi>(
+        getConversationsTicketsExternalIssueSearchRetrieveUrl(projectId, params),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
 }
 
 export const getConversationsTicketsSendTestCreateUrl = (projectId: string) => {

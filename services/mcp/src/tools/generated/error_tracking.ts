@@ -632,6 +632,9 @@ const errorTrackingSettingsUpdate = (): ToolBase<
         if (params.ai_issue_summaries_enabled !== undefined) {
             body['ai_issue_summaries_enabled'] = params.ai_issue_summaries_enabled
         }
+        if (params.auto_resolve_after_days !== undefined) {
+            body['auto_resolve_after_days'] = params.auto_resolve_after_days
+        }
         const result = await context.api.request<Schemas.ErrorTrackingSettings>({
             method: 'PATCH',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/error_tracking/settings/update_settings/`,
@@ -935,8 +938,14 @@ const errorTrackingTagRulesCreate = (): ToolBase<
         if (params.color !== undefined) {
             body['color'] = params.color
         }
+        if (params.kind !== undefined) {
+            body['kind'] = params.kind
+        }
         if (params.filters !== undefined) {
             body['filters'] = params.filters
+        }
+        if (params.question !== undefined) {
+            body['question'] = params.question
         }
         if (params.order_key !== undefined) {
             body['order_key'] = params.order_key
@@ -1011,6 +1020,9 @@ const errorTrackingTagRulesUpdate = (): ToolBase<ReturnType<typeof ErrorTracking
         }
         if (params.filters !== undefined) {
             body['filters'] = params.filters
+        }
+        if (params.question !== undefined) {
+            body['question'] = params.question
         }
         const result = await context.api.request<unknown>({
             method: 'PATCH',

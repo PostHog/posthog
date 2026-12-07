@@ -18,3 +18,6 @@ class AutoresearchConfig(AppConfig):
         from products.autoresearch.backend import task_profiles  # noqa: PLC0415
 
         task_profiles.register()
+
+        # The project settings are audited, and the receiver must connect in every process, not only where the API loads.
+        from products.autoresearch.backend import activity_logging  # noqa: F401, PLC0415

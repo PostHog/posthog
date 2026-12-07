@@ -885,6 +885,54 @@ class PromptSuggestionJobNotFoundError(Exception):
 
 
 @frozen
+class HeadToHeadTopic:
+    """The shared answers of one topic: answers whose text names both the project and one competitor."""
+
+    topic: str
+    shared_answers: int
+    own_first: int
+    own_first_share: float
+    own_average_place: float
+    rival_average_place: float
+
+
+@frozen
+class HeadToHead:
+    """Of the answers whose text names both the project and one competitor, how many name the project first."""
+
+    shared_answers: int
+    own_first: int
+    own_first_share: float
+    topics: tuple[HeadToHeadTopic, ...]
+
+
+@frozen
+class HeadToHeadPrompt:
+    """One prompt's shared answers with one competitor."""
+
+    prompt_id: str
+    prompt: str
+    shared_answers: int
+    own_first: int
+    own_first_share: float
+
+
+@frozen
+class PromptSetHeadToHeadPrompts:
+    """The prompts behind one topic of one competitor's head-to-head, from `window_from` to `window_to`."""
+
+    days: int
+    window_from: dt.date
+    window_to: dt.date
+    branded: BrandedSegment
+    engine: str | None
+    topic: str
+    domain: str
+    name: str
+    prompts: tuple[HeadToHeadPrompt, ...]
+
+
+@frozen
 class RankedBrand:
     """How often answers named one brand: the project's own, or a competitor derived from the
     domains the engines cite."""
@@ -897,7 +945,13 @@ class RankedBrand:
     answers_mentioning: int
     visibility: float | None
     previous_visibility: float | None
+    # Shares of the scored answers naming the brand, on the one base `sentiment_scored`. Each is None when it is 0.
+    sentiment_scored: int
     positive_share: float | None
+    neutral_share: float | None
+    negative_share: float | None
+    # None for the project's own brand, and for a competitor no answer names next to it.
+    head_to_head: HeadToHead | None
 
 
 @frozen

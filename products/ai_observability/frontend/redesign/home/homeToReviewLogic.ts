@@ -114,7 +114,7 @@ export type homeToReviewLogicType = MakeLogicType<
 >
 
 /**
- * The traces of Home's range that errored or were slow and have no saved review, newest first, with their previews
+ * The traces of Home's range that errored and have no saved review, newest first, with their previews
  * and people. Each of those two reads has its own named reader, so a failed preview read leaves the people read alone.
  * A review saved or removed elsewhere reads the traces again.
  */

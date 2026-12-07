@@ -30,6 +30,7 @@ import {
     TodayPlace,
     isPlaceDrag,
     isPlaceReorder,
+    placeCanDuplicate,
     placeHoldsItems,
     placeMatchStrength,
     placeRailIcon,
@@ -311,7 +312,7 @@ export function TodayPlaceRail(): JSX.Element {
                                     Turn into a place with a sidebar
                                 </ContextMenuItem>
                             ) : (
-                                placeHoldsItems(menuPlace) && (
+                                placeCanDuplicate(menuPlace) && (
                                     <ContextMenuItem onClick={() => duplicatePlace(menuPlace.id)}>
                                         <IconCopy />
                                         Duplicate

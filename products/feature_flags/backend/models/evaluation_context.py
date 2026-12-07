@@ -1,3 +1,5 @@
+from collections.abc import Iterable
+
 from django.db import models
 
 from posthog.models.utils import UUIDModel
@@ -9,6 +11,11 @@ def normalize_context_name(name: str) -> str:
     Context names are case-insensitive and whitespace-trimmed.
     """
     return name.strip().lower()
+
+
+def normalize_context_names(names: Iterable[object]) -> set[str]:
+    """Normalize context names and drop the non-strings and the names that are blank after normalizing."""
+    return {normalized for name in names if isinstance(name, str) and (normalized := normalize_context_name(name))}
 
 
 class EvaluationContext(UUIDModel):

@@ -205,7 +205,7 @@ class AIObservabilityClusteringRunViewSet(TeamAndOrgViewSetMixin, viewsets.ViewS
         job_name = ""
         if clustering_job_id:
             try:
-                job = ClusteringJob.objects.get(id=clustering_job_id, team_id=self.team_id)
+                job = ClusteringJob.objects.supported().get(id=clustering_job_id, team_id=self.team_id)
             except ClusteringJob.DoesNotExist:
                 return Response(
                     {"detail": "Clustering job not found."},
