@@ -203,13 +203,15 @@ def _build_highlights(digest: dict, compare: bool = True) -> list[dict]:
     top_sources = digest.get("top_sources") or []
     if top_sources:
         top_source = top_sources[0]
+        source_visitors = top_source.get("visitors") or 0
+        visitor_noun = "visitor" if source_visitors == 1 else "visitors"
         highlights.append(
             {
                 "id": "top_source",
                 "emoji": "🌐",
                 "title": "Top source",
                 "value": top_source.get("name") or "Direct",
-                "detail": f"{top_source.get('visitors') or 0:,} visitors came from here.",
+                "detail": f"{source_visitors:,} {visitor_noun} came from here.",
             }
         )
 

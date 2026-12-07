@@ -166,19 +166,26 @@ class TestBuildHighlights(SimpleTestCase):
         digest = _digest(visitors=_metric(120))
         assert not any(h["id"] == "milestone" for h in _build_highlights(digest, compare=False))
 
-    def test_rising_page_and_top_source(self):
+    @parameterized.expand(
+        [
+            ("one_visitor_is_singular", 1, "1 visitor came from here."),
+            ("thousands_are_plural_with_separator", 1500, "1,500 visitors came from here."),
+        ]
+    )
+    def test_rising_page_and_top_source(self, _name: str, source_visitors: int, expected_detail: str) -> None:
         digest = _digest(
             top_pages=[
                 {"path": "/pricing", "visitors": 50, "change": {"percent": 80, "direction": "Up"}},
                 {"path": "/", "visitors": 40, "change": {"percent": 5, "direction": "Up"}},
             ],
-            top_sources=[{"name": "google.com", "visitors": 30, "change": None}],
+            top_sources=[{"name": "google.com", "visitors": source_visitors, "change": None}],
         )
         highlights = _build_highlights(digest)
         rising = next(h for h in highlights if h["id"] == "rising_page")
         assert rising["value"] == "/pricing"
         top_source = next(h for h in highlights if h["id"] == "top_source")
         assert top_source["value"] == "google.com"
+        assert top_source["detail"] == expected_detail
 
     def test_capped_at_three(self):
         digest = _digest(
