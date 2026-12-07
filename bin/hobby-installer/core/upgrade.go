@@ -141,3 +141,26 @@ After the upgrade, copy them across with:
 
 Details: https://github.com/PostHog/posthog/blob/master/docs/internal/hobby-minio-removal.md`, volume)
 }
+
+// GetObjectStorageMergeWarning warns while bin/merge-objectstorage-hobby has recorded a failed
+// merge. The objects on the old volume stay unavailable until a run finishes, and the upgrade
+// runs it again.
+func GetObjectStorageMergeWarning() string {
+	if ReadEnvValue("OBJECTSTORAGE_MERGED") != "failed" {
+		return ""
+	}
+	return `OBJECT STORAGE: the last merge did not finish
+Exports, uploaded media, source maps and AI blobs on the old objectstorage-data volume
+are unavailable until it finishes. This upgrade runs it again. To run it by hand:
+  ./posthog/bin/merge-objectstorage-hobby`
+}
+
+// mergeObjectStorage copies the old objectstorage-data volume into the single object store. It
+// stops the stack first, because the copy must run while only objectstorage runs, and the script
+// would otherwise stop and restart the stack itself. The script exits at once when .env records
+// that it already finished. It is a variable so that a test can make the merge fail without Docker.
+var mergeObjectStorage = func() error {
+	_ = DockerComposeStop()
+	_, err := RunCommand("bash", "posthog/bin/merge-objectstorage-hobby")
+	return err
+}

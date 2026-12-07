@@ -9,6 +9,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from products.workflows.backend.facade.contracts import (
+    BroadcastLocked,
     ProposalApproval,
     WorkflowDraftChanged,
     WorkflowDraftExists,
@@ -18,6 +19,7 @@ from products.workflows.backend.facade.contracts import (
 )
 from products.workflows.backend.facade.enums import WorkflowProposalStatus
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
+from products.workflows.backend.services.batch_jobs import broadcast_is_locked
 from products.workflows.backend.services.broadcast_shape import require_broadcast_shape
 from products.workflows.backend.services.hog_flow_content import snapshot_flow_content
 from products.workflows.backend.services.hog_flow_writes import field_values
@@ -55,6 +57,8 @@ def approve_proposal(
         locked_proposal = lock_proposal(team_id=team_id, proposal_id=proposal.id)
         if locked_proposal.status != WorkflowProposalStatus.SUGGESTED:
             raise WorkflowProposalResolved()
+        if broadcast_is_locked(locked):
+            raise BroadcastLocked()
         if locked.draft and not overwrite:
             raise WorkflowDraftExists()
         staged = staged_proposal_changes(team_id=locked.team_id, hog_flow_id=locked.pk, proposal_id=locked_proposal.id)

@@ -168,6 +168,7 @@ class TestMoEngageSearchPaginator:
         request = Request(method="POST", url="https://api-01.moengage.com/v5/campaigns/search", json={})
         paginator.init_request(request)
 
+        assert request.json is not None
         assert request.json["page"] == 5
 
 

@@ -261,6 +261,34 @@ export function discussQuestionProperties(params: {
     }
 }
 
+// How much of a suggestion a draft has to keep, at one end or the other, to still count as an edit
+// of it. Long enough that two suggestions opening on the same few words ("Which teams…", "Why did…")
+// don't read as one, short enough that a heavy rewrite around a kept phrase still does.
+const RECOGNIZABLE_RUN = 10
+
+function isEditOf(draft: string, suggestion: string): boolean {
+    if (draft.length < RECOGNIZABLE_RUN || suggestion.length < RECOGNIZABLE_RUN) {
+        return draft === suggestion
+    }
+    return (
+        draft.slice(0, RECOGNIZABLE_RUN) === suggestion.slice(0, RECOGNIZABLE_RUN) ||
+        draft.slice(-RECOGNIZABLE_RUN) === suggestion.slice(-RECOGNIZABLE_RUN)
+    )
+}
+
+/** Where a sent question came from, given the suggestion the box was last filled from, if any. */
+export function questionSource(trimmed: string, filledFrom: string | null): InboxQuestionSource {
+    if (filledFrom === null) {
+        return 'typed'
+    }
+    if (trimmed === filledFrom) {
+        return 'suggested'
+    }
+    // Selecting the filled box and typing over it leaves nothing of the suggestion, so the
+    // question is the reader's own. Counting it as an edit would read as adoption.
+    return isEditOf(trimmed, filledFrom) ? 'edited_suggestion' : 'typed'
+}
+
 /**
  * Whether a task-kickoff action (`discuss` / `create_pr`) actually produced a task. The press itself
  * is already an {@link captureInboxReportAction} event; without the outcome the two are

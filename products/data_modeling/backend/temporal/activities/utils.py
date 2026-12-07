@@ -43,6 +43,9 @@ __all__ = [
     "count_leading_failures",
     "get_previous_jobs",
     "is_externally_aborted",
+    "built_through_error",
+    "progress_saved_error",
+    "saved_progress",
     "is_node_suspended",
     "mark_node_suspended",
     "maybe_suspend_node_for_engine",
@@ -143,7 +146,7 @@ TRINO_INFRA_ERROR_PATTERN = re.compile(
     # the Trino client failed to connect while it submitted the statement, so no cluster received the
     # query. A read timeout comes later, when the cluster may already hold the statement.
     r"|failed to execute: HTTPSConnectionPool\([^)]*\): Max retries exceeded with url: /v1/statement "
-    r"\(Caused by (?:ProxyError|NewConnectionError|ConnectTimeoutError)\("
+    r"\(Caused by (?:ProxyError|NewConnectionError|NameResolutionError|ConnectTimeoutError)\("
 )
 
 # A broken link between two ClickHouse nodes. A shard rethrows its own NETWORK_ERROR, such as an
@@ -189,6 +192,37 @@ SUSPENDED_ERROR_PREFIX = (
     f"This model has been suspended after {CONSECUTIVE_FAILURES_TO_SUSPEND} consecutive failed "
     "materializations. Error: "
 )
+
+
+PROGRESS_SAVED_PREFIX = "Built through "
+PROGRESS_SAVED_SENTENCE = "Progress is saved, and the next run continues from there."
+
+
+def _readable_key(through: object) -> str:
+    """A saved key as a person reads it: a datetime in UTC with no offset, anything else as it is."""
+    if isinstance(through, dt.datetime):
+        if through.tzinfo is None:
+            return through.strftime("%Y-%m-%d %H:%M:%S")
+        return through.astimezone(dt.UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+    return str(through)
+
+
+def progress_saved_error(through: object, error: str) -> str:
+    """The error of a failed job that saved progress, which says how far the build got."""
+    return built_through_error(through, f"{PROGRESS_SAVED_SENTENCE} Last error: {error}")
+
+
+def built_through_error(through: object, error: str) -> str:
+    """``error`` after how far the build got. Without the progress-saved sentence, so a failure that no
+    later run gets past still counts toward suspension."""
+    return f"{PROGRESS_SAVED_PREFIX}{_readable_key(through)} so far. {error}"
+
+
+def saved_progress(error: str) -> bool:
+    """A failed job that moved the build forward is partly done, not stuck, so it is no suspension
+    strike. A window that cannot finish moves nothing on the next run, so that run still counts."""
+    error = error.removeprefix(SUSPENDED_ERROR_PREFIX)
+    return error.startswith(PROGRESS_SAVED_PREFIX) and PROGRESS_SAVED_SENTENCE in error
 
 
 def is_externally_aborted(error: str) -> bool:
@@ -276,7 +310,7 @@ def count_leading_failures(saved_query_id: UUID, engine: str, *, since: str | No
     rows = jobs.order_by("-created_at").values_list("status", "error")[:CONSECUTIVE_FAILURES_TO_SUSPEND]
     count = 0
     for status, error in rows:
-        if status != DataModelingJobStatus.FAILED or is_externally_aborted(error or ""):
+        if status != DataModelingJobStatus.FAILED or is_externally_aborted(error or "") or saved_progress(error or ""):
             break
         count += 1
     return count

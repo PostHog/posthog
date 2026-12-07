@@ -103,6 +103,7 @@ rules:
                               |AutoresearchIteration
                               |AutoresearchModel
                               |AutoresearchPipeline
+                              |AutoresearchProjectSettings
                               |AutoresearchRun
                               |AutoresearchSuggestion
                               |AutoresearchTrainingRun
@@ -249,6 +250,7 @@ rules:
                               |ExternalDataSourceDestination
                               |FeatureFlag
                               |FeatureFlagCodeAnalysis
+                              |FeatureFlagReplica
                               |FeatureFlagReplicationLink
                               |FeatureRequest
                               |FeatureRequestAccountLink
@@ -337,6 +339,8 @@ rules:
                               |MessageRecipientPreference
                               |MessageSuppression
                               |MessageTemplate
+                              |MessagingFailureDigestEntry
+                              |MessagingNoticeEpisode
                               |MembershipCleanupCandidate
                               |MembershipCleanupScan
                               |Metric
@@ -681,6 +685,7 @@ rules:
                         |AutoresearchIteration
                         |AutoresearchModel
                         |AutoresearchPipeline
+                        |AutoresearchProjectSettings
                         |AutoresearchRun
                         |AutoresearchSuggestion
                         |AutoresearchTrainingRun
@@ -823,6 +828,7 @@ rules:
                         |ExternalDataSource
                         |FeatureFlag
                         |FeatureFlagCodeAnalysis
+                        |FeatureFlagReplica
                         |FeatureFlagReplicationLink
                         |FeatureRequest
                         |FeatureRequestAccountLink
@@ -905,6 +911,8 @@ rules:
                         |MessageRecipientPreference
                         |MessageSuppression
                         |MessageTemplate
+                        |MessagingFailureDigestEntry
+                        |MessagingNoticeEpisode
                         |MembershipCleanupCandidate
                         |MembershipCleanupScan
                         |Metric
@@ -1563,7 +1571,6 @@ rules:
                               |Project
                               |ProxyRecord
                               |ReplayVisionAdmissionBudget
-                              |ReplayVisionOrgAdmissionBudget
                               |Role
                               |RoleExternalReference
                               |RoleMembership
@@ -1654,7 +1661,6 @@ rules:
                         |Project
                         |ProxyRecord
                         |ReplayVisionAdmissionBudget
-                        |ReplayVisionOrgAdmissionBudget
                         |Role
                         |RoleExternalReference
                         |RoleMembership

@@ -22,7 +22,7 @@ from posthog.clickhouse.client.connection import ClickHouseUser, Workload
 from posthog.dataclasses import frozen
 from posthog.models import Team
 
-from products.error_tracking.backend.logic.issue_tags.enabled import _active_rules, lock_active_rule_definition
+from products.error_tracking.backend.logic.issue_tags.enabled import _active_property_rules, lock_active_rule_definition
 from products.error_tracking.backend.logic.issue_tags.gate import issue_tags_enabled
 from products.error_tracking.backend.logic.issue_tags.rules import _read_properties
 from products.error_tracking.backend.logic.issue_tags.taggers.base import TagAnswer
@@ -113,8 +113,12 @@ _NO_MATCHES = _Matches(issue_ids=(), matching_issues=0, duration=timedelta(0))
 
 
 def teams_with_tag_rules() -> list[int]:
-    """The teams of each project with an enabled tag rule, child environments included. Checks no flag."""
-    projects = ErrorTrackingIssueTagRule.objects.unscoped().filter(disabled_data__isnull=True).values("team_id")
+    """The teams of each project with an enabled property rule, child environments included. Checks no flag."""
+    projects = (
+        ErrorTrackingIssueTagRule.objects.unscoped()
+        .filter(disabled_data__isnull=True, kind=ErrorTrackingIssueTagRule.Kind.PROPERTY)
+        .values("team_id")
+    )
     teams = Team.objects.filter(Q(id__in=projects) | Q(parent_team_id__in=projects))
     return list(teams.order_by("id").values_list("id", flat=True))
 
@@ -159,10 +163,10 @@ def sweep_team_tag_rules(
 
 
 def _sweepable_rules(team: Team) -> tuple[list[_SweepableRule], int]:
-    """The team's enabled rules as HogQL conditions, and the number of rules skipped."""
+    """The team's enabled property rules as HogQL conditions, and the number of rules skipped."""
     rules: list[_SweepableRule] = []
     skipped = 0
-    for rule in _active_rules(team.id).order_by("created_at", "id").only("id", "key", "version", "filters"):
+    for rule in _active_property_rules(team.id).order_by("created_at", "id").only("id", "key", "version", "filters"):
         if _read_properties(rule.filters) & EXPENSIVE_PROPERTIES:
             _log_rule_skipped(team, rule, reason="expensive_property")
             skipped += 1

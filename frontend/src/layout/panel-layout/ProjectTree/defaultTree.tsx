@@ -157,6 +157,11 @@ const iconTypes: Record<FileSystemIconType, { icon: JSX.Element; iconColor?: Fil
         icon: <IconPieChart />,
         iconColor: ['var(--color-product-web-analytics-light)', 'var(--color-product-web-analytics-dark)'],
     },
+    // Drawn like web analytics, whose tab it is, but its own type: the Analytics pane finds Web analytics by its type.
+    ai_visibility: {
+        icon: <IconPieChart />,
+        iconColor: ['var(--color-product-web-analytics-light)', 'var(--color-product-web-analytics-dark)'],
+    },
     endpoints: {
         icon: <IconEndpoints />,
         iconColor: ['var(--color-product-endpoints-light)', 'var(--color-product-endpoints-dark)'],
@@ -694,6 +699,18 @@ function sidebarProductHrefByName(path: string): string | undefined {
     return sidebarProductHrefsByName.get(path)
 }
 
+const RETIRED_PRODUCTS: { name: string; href: string; replacementHref: string }[] = [
+    { name: 'Models', href: urls.models(), replacementHref: urls.dataCatalog() },
+]
+
+function retiredProductReplacementHref(entry: FileSystemEntry): string | undefined {
+    if (entry.ref || entry.type === 'folder') {
+        return undefined
+    }
+    return RETIRED_PRODUCTS.find((product) => (entry.href ? entry.href === product.href : entry.path === product.name))
+        ?.replacementHref
+}
+
 // Stars created by the backend carry no href, because product URLs exist only in the frontend.
 export function withProductShortcutHref(entry: FileSystemEntry): FileSystemEntry {
     if (entry.type === 'notebook' && !entry.ref && entry.href) {
@@ -702,11 +719,34 @@ export function withProductShortcutHref(entry: FileSystemEntry): FileSystemEntry
             return { ...entry, ref: notebook[1] }
         }
     }
-    if (entry.href || entry.ref || entry.type === 'folder') {
+    if (entry.ref || entry.type === 'folder') {
+        return entry
+    }
+    const replacementHref = retiredProductReplacementHref(entry)
+    if (replacementHref) {
+        return { ...entry, href: replacementHref }
+    }
+    if (entry.href) {
         return entry
     }
     const href = sidebarProductHrefByName(entry.path)
     return href ? { ...entry, href } : entry
+}
+
+export function withProductShortcutHrefs(entries: FileSystemEntry[]): FileSystemEntry[] {
+    const isRetired = entries.map((entry) => retiredProductReplacementHref(entry) !== undefined)
+    const resolved = entries.map(withProductShortcutHref)
+    const shownHrefs = new Set(resolved.filter((_, index) => !isRetired[index]).map((entry) => entry.href))
+    return resolved.filter((entry, index) => {
+        if (!isRetired[index]) {
+            return true
+        }
+        if (shownHrefs.has(entry.href)) {
+            return false
+        }
+        shownHrefs.add(entry.href)
+        return true
+    })
 }
 
 export const getDefaultTreeGames = (): FileSystemImport[] =>

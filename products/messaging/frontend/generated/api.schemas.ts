@@ -728,6 +728,11 @@ export interface StartProviderImportApi {
     settings?: StartProviderImportApiSettings
 }
 
+/**
+ * The same `settings` you'd start the import with, such as Mailgun's `region`.
+ */
+export type CheckDomainSetupApiSettings = { [key: string]: string }
+
 export interface CheckDomainSetupApi {
     /** The provider to import from.
      *
@@ -743,6 +748,8 @@ export interface CheckDomainSetupApi {
      * @maxLength 512
      */
     api_key: string
+    /** The same `settings` you'd start the import with, such as Mailgun's `region`. */
+    settings?: CheckDomainSetupApiSettings
 }
 
 export interface DomainSetupCheckApi {
@@ -2336,7 +2343,7 @@ export type WorkflowEmailLogListParams = {
      */
     date_to?: string
     /**
-     * Page size.
+     * Page size, at most 200.
      * @minimum 1
      * @maximum 200
      */
