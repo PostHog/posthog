@@ -167,6 +167,10 @@ impl AssignmentRule {
         issue: &Value,
         props: &Value,
     ) -> Result<Option<NewAssignment>, VmError> {
+        super::contain_panics(|| self.evaluate(issue, props))
+    }
+
+    fn evaluate(&self, issue: &Value, props: &Value) -> Result<Option<NewAssignment>, VmError> {
         let rule_bytecode = match &self.bytecode {
             Value::Array(ops) => ops,
             _ => {

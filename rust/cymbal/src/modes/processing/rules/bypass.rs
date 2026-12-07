@@ -76,6 +76,10 @@ impl BypassRule {
     /// Whether this rule matches the event's properties, meaning the event should
     /// bypass rate limiting entirely.
     pub fn try_match(&self, props: &Value) -> Result<bool, VmError> {
+        super::contain_panics(|| self.evaluate(props))
+    }
+
+    fn evaluate(&self, props: &Value) -> Result<bool, VmError> {
         let rule_bytecode = match &self.bytecode {
             Value::Array(ops) => ops,
             _ => {

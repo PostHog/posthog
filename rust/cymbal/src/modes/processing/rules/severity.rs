@@ -144,6 +144,15 @@ impl SeverityRule {
         properties: &Value,
         remaining_steps: &mut usize,
     ) -> Result<Option<RuleSeverity>, VmError> {
+        super::contain_panics(|| self.evaluate(issue, properties, remaining_steps))
+    }
+
+    fn evaluate(
+        &self,
+        issue: &Value,
+        properties: &Value,
+        remaining_steps: &mut usize,
+    ) -> Result<Option<RuleSeverity>, VmError> {
         let rule_bytecode = match &self.bytecode {
             Value::Array(ops) if ops.len() <= MAX_SEVERITY_RULE_BYTECODE_OPS => ops,
             Value::Array(ops) => {

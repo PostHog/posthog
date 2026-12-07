@@ -345,3 +345,15 @@ fn tuples_are_distinct_from_arrays() {
     // Tuples still index and report length like arrays.
     assert_eq!(run(call("length", &[tup()])), json!(3));
 }
+
+#[test]
+fn format_datetime_drops_a_percent_sign_that_ends_the_format() {
+    let cases = [("%Y-%m-%d%", "2021-01-01"), ("%Y%%%Q%", "2021%"), ("%", "")];
+
+    for (format, expected) in cases {
+        let datetime = call("toDateTime", &[str_lit("2021-01-01 12:34:56")]);
+        let formatted = run(call("formatDateTime", &[datetime, str_lit(format)]));
+
+        assert_eq!(formatted, json!(expected), "format {format:?}");
+    }
+}

@@ -91,6 +91,10 @@ impl SuppressionRule {
     }
 
     pub fn try_match(&self, props: &Value) -> Result<bool, VmError> {
+        super::contain_panics(|| self.evaluate(props))
+    }
+
+    fn evaluate(&self, props: &Value) -> Result<bool, VmError> {
         let rule_bytecode = match &self.bytecode {
             Value::Array(ops) => ops,
             _ => {
