@@ -258,6 +258,16 @@ class TestCustomerStripeBuilder(StripeSourceBaseTest):
         self.assertIn("NULL AS country", query_sql)
         self.assertNotIn("JSONExtractString", query_sql)
 
+    def test_child_table_name_is_referenced_as_a_single_field(self):
+        child_table_name = "stripe-subscription"
+        self.setup_stripe_external_data_source_with_specific_schemas(
+            [{"name": CUSTOMER_RESOURCE_NAME}, {"name": SUBSCRIPTION_RESOURCE_NAME, "table_name": child_table_name}]
+        )
+
+        query_sql = build(self.stripe_handle).query.to_hogql()
+
+        self.assertIn(f"FROM `{child_table_name}`", query_sql)
+
 
 class TestCustomerStripeMetadataResolution(RevenueAnalyticsTestBase):
     """Integration tests that assert the metadata coalescing values produced by the customer view builder"""

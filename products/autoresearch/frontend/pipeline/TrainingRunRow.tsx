@@ -35,6 +35,7 @@ const RUN_STATUS: Record<
 const KICKOFF_REASON: Record<AutoresearchTrainingRunKickoffReasonEnumApi, { label: string; tooltip: string }> = {
     explore: { label: 'Exploring', tooltip: 'One of the first daily runs that look for a better model' },
     scheduled: { label: 'Scheduled', tooltip: 'Started on the research schedule set on the Setup tab' },
+    refresh: { label: 'Refresh', tooltip: 'A one-experiment run that retrains the current model on fresh data' },
     rescue: { label: 'Rescue', tooltip: 'A short run to replace a model that stopped scoring' },
     manual: { label: 'Manual', tooltip: 'Started by a person or an agent' },
 }

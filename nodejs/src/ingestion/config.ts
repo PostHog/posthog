@@ -77,12 +77,12 @@ export type KafkaConsumerBaseConfig = Pick<
 
 /**
  * Real-time lanes process live events and share `main`'s processing-time SLO.
- * Delayed lanes process backfilled or async events on their own timeline. The
+ * Delayed lanes process backfilled events on their own timeline. The
  * distinction is load-bearing for processing-time logic like dedup, so the lane
  * type is derived from these two sets to keep the categorization in one place.
  */
 export const REALTIME_INGESTION_LANES = ['main', 'overflow', 'turbo', 'team2'] as const
-export const DELAYED_INGESTION_LANES = ['historical', 'async'] as const
+export const DELAYED_INGESTION_LANES = ['historical'] as const
 
 export type IngestionLane = (typeof REALTIME_INGESTION_LANES)[number] | (typeof DELAYED_INGESTION_LANES)[number]
 
@@ -289,10 +289,6 @@ export type IngestionConsumerConfig = {
     PROPERTY_DEFS_CONSUMER_ENABLED_TEAMS: string
     PROPERTY_DEFS_WRITE_DISABLED: boolean
 
-    // Ingestion caching
-    DISTINCT_ID_LRU_SIZE: number
-    EVENT_PROPERTY_LRU_SIZE: number
-
     // Ingestion pipeline
     INGESTION_PIPELINE: string | null
     PLUGIN_SERVER_EVENTS_INGESTION_PIPELINE: string | null
@@ -446,10 +442,6 @@ export function getDefaultIngestionConsumerConfig(): IngestionConsumerConfig {
         PROPERTY_DEFS_CONSUMER_CONSUME_TOPIC: KAFKA_EVENTS_JSON,
         PROPERTY_DEFS_CONSUMER_ENABLED_TEAMS: isDevEnv() ? '*' : '',
         PROPERTY_DEFS_WRITE_DISABLED: isProdEnv() ? true : false,
-
-        // Ingestion caching
-        DISTINCT_ID_LRU_SIZE: 10000,
-        EVENT_PROPERTY_LRU_SIZE: 10000,
 
         // Ingestion pipeline
         INGESTION_PIPELINE: null,

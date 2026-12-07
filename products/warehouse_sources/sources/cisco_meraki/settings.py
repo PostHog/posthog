@@ -1,5 +1,6 @@
 from dataclasses import field
 from datetime import UTC, datetime
+from typing import Any
 
 from products.warehouse_sources.sources.sdk import (
     DependentEndpointConfig,
@@ -28,6 +29,19 @@ UPLINK_USAGE_MAX_TIMESPAN_SECONDS = 30 * 24 * 60 * 60
 UPLINK_USAGE_RESOLUTION_SECONDS = 60 * 60
 # An incremental read covers at least two intervals, so it reads the current partial hour again.
 UPLINK_USAGE_MIN_TIMESPAN_SECONDS = 2 * UPLINK_USAGE_RESOLUTION_SECONDS
+
+# Traffic analysis and wireless connection statistics are aggregates over a trailing window. Each sync reads the
+# longest window that the endpoint accepts.
+TRAFFIC_TIMESPAN_SECONDS = 30 * 24 * 60 * 60
+WIRELESS_CONNECTION_STATS_TIMESPAN_SECONDS = 7 * 24 * 60 * 60
+
+# Networks without traffic analysis and hostname visibility reject traffic requests with this message.
+TRAFFIC_ANALYSIS_DISABLED_MESSAGE = "must be enabled"
+
+# Security events reach back 365 days at most. A start near that limit asks for the whole window instead, so that the
+# request does not fail when the server clock is ahead.
+SECURITY_EVENTS_MAX_LOOKBACK_SECONDS = 365 * 24 * 60 * 60
+SECURITY_EVENTS_LOOKBACK_MARGIN_SECONDS = 60 * 60
 
 # Client keys go into the query string, so a request names a bounded number of clients.
 CLIENT_USAGE_BATCH_SIZE = 100
@@ -66,6 +80,9 @@ class MerakiEndpoint:
     default_incremental_field: str | None = None
     paginated: bool = True
     partition_key: str | None = None
+    params: dict[str, Any] = field(default_factory=dict)
+    # A network-level table reads only the networks that contain one of these product types.
+    network_product_types: frozenset[str] | None = None
 
 
 def _datetime_field(name: str) -> IncrementalField:
@@ -143,6 +160,7 @@ ENDPOINTS = {
             path="networks/{networkId}/appliance/uplinks/usageHistory",
             primary_keys=("networkId", "startTime"),
             paginated=False,
+            network_product_types=frozenset({"appliance"}),
             fanout=DependentEndpointConfig(
                 parent_name=_NETWORK_FANOUT_PARENT,
                 resolve_param="networkId",
@@ -168,6 +186,50 @@ ENDPOINTS = {
                 include_from_parent=["id"],
                 parent_field_renames={"id": "networkId"},
             ),
+            incremental_fields=[_datetime_field("ts")],
+            default_incremental_field="ts",
+            partition_key="ts",
+        ),
+        MerakiEndpoint(
+            name="network_traffic",
+            path="networks/{networkId}/traffic",
+            # Rows carry no identifier, so the source derives `id` from the network and the traffic rule.
+            primary_keys=("id",),
+            paginated=False,
+            network_product_types=frozenset({"appliance", "switch", "wireless"}),
+            fanout=DependentEndpointConfig(
+                parent_name=_NETWORK_FANOUT_PARENT,
+                resolve_param="networkId",
+                resolve_field="id",
+                include_from_parent=["id"],
+                parent_field_renames={"id": "networkId"},
+                parent_params={"perPage": 1000},
+                child_params={"timespan": TRAFFIC_TIMESPAN_SECONDS},
+                child_response_actions=[{"content": TRAFFIC_ANALYSIS_DISABLED_MESSAGE, "action": "ignore"}],
+            ),
+        ),
+        MerakiEndpoint(
+            name="wireless_client_connection_stats",
+            path="networks/{networkId}/wireless/clients/connectionStats",
+            primary_keys=("networkId", "mac"),
+            paginated=False,
+            network_product_types=frozenset({"wireless"}),
+            fanout=DependentEndpointConfig(
+                parent_name=_NETWORK_FANOUT_PARENT,
+                resolve_param="networkId",
+                resolve_field="id",
+                include_from_parent=["id"],
+                parent_field_renames={"id": "networkId"},
+                parent_params={"perPage": 1000},
+                child_params={"timespan": WIRELESS_CONNECTION_STATS_TIMESPAN_SECONDS},
+            ),
+        ),
+        MerakiEndpoint(
+            name="appliance_security_events",
+            path="organizations/{organization_id}/appliance/security/events",
+            # Events carry no identifier, so the source derives `id` from the event content.
+            primary_keys=("id",),
+            params={"sortOrder": "ascending"},
             incremental_fields=[_datetime_field("ts")],
             default_incremental_field="ts",
             partition_key="ts",

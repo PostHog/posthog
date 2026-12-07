@@ -1,15 +1,18 @@
 import socket
+import datetime
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
+from decimal import Decimal
 
 import pytest
 from unittest.mock import MagicMock, patch
 
 from django.test import override_settings
 
+import pytds
 import pyarrow as pa
-import pymssql
+import OpenSSL.SSL
 from parameterized import parameterized
 from sshtunnel import BaseSSHTunnelForwarderError
 
@@ -34,12 +37,22 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.tests.resolver import addrinfo
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import SourceInputs
 from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.mssql import MSSQLSourceConfig
+from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.connection import (
+    MSSQL_CONNECT_TIMED_OUT_ERROR,
+    MSSQL_SERVER_CONNECTION_FAILED_ERROR,
+    MSSQL_SERVER_UNREACHABLE_ERROR,
+    MSSQLRedirectError,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql import (
     _SSH_HANDSHAKE_EOF_ERROR,
     MSSQL_LOGIN_TIMEOUT_SECONDS,
     MSSQL_METADATA_LOCK_TIMEOUT_MS,
+    MSSQL_METADATA_SOCKET_TIMEOUT_SECONDS,
+    MSSQL_ROW_COUNT_DEADLINE_SECONDS,
     MSSQL_ROW_READ_LOCK_TIMEOUT_MS,
+    MSSQL_ROW_READ_SOCKET_TIMEOUT_SECONDS,
     MSSQL_SCHEMA_DISCOVERY_DEADLINE_SECONDS,
+    MSSQL_SOCKET_TIMEOUT_MARGIN_SECONDS,
     MSSQLColumn,
     MSSQLImplementation,
     MSSQLMetadataTimeoutError,
@@ -51,8 +64,10 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssq
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.source import (
     _CONNECTION_DROPPED_ERROR,
+    _ENCRYPTION_NOT_SUPPORTED_MESSAGE,
     _FIREWALL_BLOCKED_ERROR,
     _LOCK_TIMEOUT_VALIDATION_ERROR,
+    _NAMED_INSTANCE_MESSAGE,
     _SSH_GATEWAY_UNREACHABLE_ERROR,
     _SSH_TUNNEL_GENERIC_ERROR,
     MSSQLSource,
@@ -60,6 +75,12 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.sour
 from products.warehouse_sources.backend.types import IncrementalFieldType
 
 _MSSQL_MODULE = "products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql"
+
+_UNREACHABLE = f"{MSSQL_SERVER_UNREACHABLE_ERROR} (db.example.com:1433): [Errno 111] Connection refused"
+_DEADLOCK_VICTIM = (
+    "Transaction (Process ID 116) was deadlocked on lock resources with another process and has been "
+    "chosen as the deadlock victim. Rerun the transaction."
+)
 
 
 def _make_config(**overrides) -> MSSQLSourceConfig:
@@ -171,6 +192,364 @@ class TestBuildQuery:
         )
         assert "DROP TABLE" not in query
         assert args == {"row_filter_0": "x'; DROP TABLE y; --"}
+
+    @pytest.mark.parametrize(
+        "cast_type, expected_condition",
+        [
+            # A `datetime` column holds steps of 1/300 second. Without the cast the server compares
+            # it as `datetime2`, and the row the checkpoint came from matches `>` on every run.
+            ("datetime", "[updated_at] > CAST(%(incremental_value)s AS datetime)"),
+            (None, "[updated_at] > %(incremental_value)s"),
+        ],
+        ids=["column_type_known", "column_type_not_castable"],
+    )
+    def test_incremental_value_is_compared_in_the_type_of_the_column(self, cast_type, expected_condition):
+        query, _ = _build_query(
+            schema="dbo",
+            table_name="users",
+            should_use_incremental_field=True,
+            incremental_field="updated_at",
+            incremental_field_type=IncrementalFieldType.DateTime,
+            db_incremental_field_last_value=None,
+            incremental_cast_type=cast_type,
+        )
+        assert f"WHERE {expected_condition}" in query
+
+    def test_non_unicode_text_column_is_read_as_unicode(self):
+        # The driver decodes `varchar` with its own table of collations, which is wrong for many.
+        query, _ = _build_query(
+            schema="dbo",
+            table_name="users",
+            should_use_incremental_field=False,
+            incremental_field=None,
+            incremental_field_type=None,
+            db_incremental_field_last_value=None,
+            enabled_columns=["id", "name"],
+            text_columns={"name"},
+        )
+        assert query == "SELECT [id], CAST([name] AS nvarchar(max)) AS [name] FROM [dbo].[users]"
+
+    @pytest.mark.parametrize(
+        "column_type, value, expected, expected_condition",
+        [
+            ("decimal", 1.1, Decimal("1.1"), "[c] = %(row_filter_0)s"),
+            ("float", Decimal("1e100"), 1e100, "[c] = %(row_filter_0)s"),
+            # A `decimal` has at most 38 digits, and the validator accepts any exponent.
+            ("decimal", Decimal("1E-40"), 1e-40, "[c] = %(row_filter_0)s"),
+            ("decimal", 1e40, 1e40, "[c] = %(row_filter_0)s"),
+            # A `real` column widened to the `float(53)` of the parameter no longer equals 0.1.
+            ("real", 0.1, 0.1, "[c] = CAST(%(row_filter_0)s AS real)"),
+            # pymssql wrote this value in exponent form, which SQL Server reads as `float(53)`.
+            ("real", 1e-05, 1e-05, "[c] = %(row_filter_0)s"),
+            # The same number entered as text is in decimal form, which SQL Server narrows to `real`.
+            ("real", Decimal("0.00001"), 1e-05, "[c] = CAST(%(row_filter_0)s AS real)"),
+            # pymssql wrote this value in exponent form too, for an exact column.
+            ("decimal", 1e16, 1e16, "[c] = %(row_filter_0)s"),
+            # Too many digits for a `decimal`, so pymssql wrote the exponent form. Narrowed, it overflows.
+            ("real", Decimal("1E+39"), 1e39, "[c] = %(row_filter_0)s"),
+        ],
+        ids=[
+            "float_value_for_an_exact_column",
+            "decimal_value_for_a_float_column",
+            "decimal_value_with_too_many_digits",
+            "float_value_with_too_many_digits",
+            "real_column",
+            "real_column_exponent_form",
+            "real_column_decimal_text",
+            "exact_column_exponent_form",
+            "real_column_too_many_digits",
+        ],
+    )
+    def test_numeric_filter_value_is_bound_in_the_kind_of_number_the_column_holds(
+        self, column_type, value, expected, expected_condition
+    ):
+        query, args = _build_query(
+            schema="dbo",
+            table_name="users",
+            should_use_incremental_field=False,
+            incremental_field=None,
+            incremental_field_type=None,
+            db_incremental_field_last_value=None,
+            row_filters=[
+                ValidatedRowFilter(column="c", operator="=", value=value, category=ColumnTypeCategory.NUMERIC)
+            ],
+            column_types={"c": column_type},
+        )
+        assert args == {"row_filter_0": expected}
+        assert type(args["row_filter_0"]) is type(expected)
+        assert f"WHERE {expected_condition}" in query
+
+    def test_incremental_field_named_in_another_case_keeps_its_cast(self, build_pipeline_mocks, mocker):
+        # Without the cast a `datetime` watermark matches its own row again, and an append sync
+        # copies that row on every run.
+        _, streaming_cursor = build_pipeline_mocks
+        mocker.patch.object(
+            MSSQLImplementation,
+            "get_table_metadata",
+            return_value=Table(
+                name="messages",
+                parents=("dbo",),
+                columns=[
+                    MSSQLColumn(name="id", data_type="int", nullable=False),
+                    MSSQLColumn(name="Updated_At", data_type="datetime", nullable=False),
+                ],
+            ),
+        )
+        source = MSSQLImplementation().build_pipeline(
+            _make_config(),
+            _make_inputs(
+                should_use_incremental_field=True,
+                incremental_field="updated_at",
+                incremental_field_type=IncrementalFieldType.DateTime,
+            ),
+        )
+        list(source.items())  # type: ignore[arg-type]
+
+        read_query = streaming_cursor.execute.call_args_list[-1].args[0]
+        assert "[updated_at] > CAST(%(incremental_value)s AS datetime)" in read_query
+
+    def test_filter_column_named_in_another_case_still_gets_the_type_of_its_column(self):
+        # A database with a case-insensitive collation resolves the saved name in any case. Without
+        # the type, a `datetime` column is compared as `datetime2`, and an equality filter misses.
+        query, _ = _build_query(
+            schema="dbo",
+            table_name="users",
+            should_use_incremental_field=False,
+            incremental_field=None,
+            incremental_field_type=None,
+            db_incremental_field_last_value=None,
+            row_filters=[
+                ValidatedRowFilter(
+                    column="updated_at",
+                    operator="=",
+                    value=datetime.datetime(2025, 1, 1),
+                    category=ColumnTypeCategory.TIMESTAMP,
+                )
+            ],
+            column_types={"Updated_At": "datetime"},
+        )
+        assert "WHERE [updated_at] = CAST(%(row_filter_0)s AS datetime)" in query
+
+    @pytest.mark.parametrize(
+        "values",
+        [Decimal("1E+1000000"), [Decimal("1E+1000000")] * 51, Decimal("sNaN")],
+        ids=["bound", "literal", "signaling_nan"],
+    )
+    def test_number_no_sql_server_type_holds_is_refused_as_a_filter_value(self, values):
+        # Written out in full, the value would take a million characters.
+        with pytest.raises(ValueError) as error:
+            _build_query(
+                schema="dbo",
+                table_name="users",
+                should_use_incremental_field=False,
+                incremental_field=None,
+                incremental_field_type=None,
+                db_incremental_field_last_value=None,
+                row_filters=[
+                    ValidatedRowFilter(
+                        column="c",
+                        operator="IN" if isinstance(values, list) else "=",
+                        value=values,
+                        category=ColumnTypeCategory.NUMERIC,
+                    )
+                ],
+                column_types={"c": "decimal"},
+            )
+        assert error_message_matches(str(error.value), MSSQLSource().get_non_retryable_errors())
+
+    def test_sql_variant_column_with_values_of_several_types_builds_one_batch(self, build_pipeline_mocks, mocker):
+        # The driver returns each value in its own Python type, and the column is a string in Arrow.
+        _, streaming_cursor = build_pipeline_mocks
+        mocker.patch.object(
+            MSSQLImplementation,
+            "get_table_metadata",
+            return_value=Table(
+                name="messages",
+                parents=("dbo",),
+                columns=[
+                    MSSQLColumn(name="id", data_type="int", nullable=False),
+                    MSSQLColumn(name="value", data_type="sql_variant", nullable=True),
+                ],
+            ),
+        )
+        streaming_cursor.description = [("id",), ("value",)]
+        streaming_cursor.fetchmany.side_effect = [[(1, Decimal("4.25")), (2, "n/a"), (3, None), (4, b"\x01\x02")], []]
+
+        source = MSSQLImplementation().build_pipeline(_make_config(), _make_inputs())
+        (table,) = list(source.items())  # type: ignore[arg-type]
+
+        assert table.column("value").to_pylist() == ["4.25", "n/a", None, "0102"]
+
+    def test_masked_or_encrypted_text_column_is_read_as_stored(self, build_pipeline_mocks, mocker):
+        # SQL Server refuses to convert an Always Encrypted column, which fails the whole read.
+        _, streaming_cursor = build_pipeline_mocks
+        mocker.patch.object(
+            MSSQLImplementation,
+            "get_table_metadata",
+            return_value=Table(
+                name="messages",
+                parents=("dbo",),
+                columns=[
+                    MSSQLColumn(name="id", data_type="int", nullable=False),
+                    MSSQLColumn(name="ssn", data_type="char", nullable=True),
+                    MSSQLColumn(name="note", data_type="varchar", nullable=True),
+                ],
+            ),
+        )
+        mocker.patch(f"{_MSSQL_MODULE}._columns_read_as_stored", return_value=frozenset({"ssn"}))
+        _drain_source()
+
+        read_query = streaming_cursor.execute.call_args_list[-1].args[0]
+        assert read_query == "SELECT [id], [ssn], CAST([note] AS nvarchar(max)) AS [note] FROM [dbo].[messages]"
+
+    def test_text_column_named_in_another_case_is_still_read_as_unicode(self):
+        # A database with a case-insensitive collation resolves the saved name in any case.
+        query, _ = _build_query(
+            schema="dbo",
+            table_name="users",
+            should_use_incremental_field=False,
+            incremental_field=None,
+            incremental_field_type=None,
+            db_incremental_field_last_value=None,
+            enabled_columns=["id", "description"],
+            text_columns={"Description"},
+            column_types={"id": "int", "Description": "varchar"},
+        )
+        assert query == "SELECT [id], CAST([description] AS nvarchar(max)) AS [description] FROM [dbo].[users]"
+
+    def test_read_of_every_column_still_converts_text_to_unicode(self):
+        # An empty projection means every column, and `SELECT *` cannot carry the conversion.
+        query, _ = _build_query(
+            schema="dbo",
+            table_name="users",
+            should_use_incremental_field=False,
+            incremental_field=None,
+            incremental_field_type=None,
+            db_incremental_field_last_value=None,
+            enabled_columns=[],
+            text_columns={"name"},
+            column_types={"id": "int", "name": "varchar"},
+        )
+        assert query == "SELECT [id], CAST([name] AS nvarchar(max)) AS [name] FROM [dbo].[users]"
+
+    def test_long_in_filter_stays_under_the_parameter_limit_of_one_request(self):
+        # SQL Server refuses a request with more than 2100 parameters.
+        values = [f"it's {index}%" for index in range(1000)]
+        query, args = _build_query(
+            schema="dbo",
+            table_name="users",
+            should_use_incremental_field=False,
+            incremental_field=None,
+            incremental_field_type=None,
+            db_incremental_field_last_value=None,
+            row_filters=[
+                ValidatedRowFilter(column="name", operator="IN", value=values, category=ColumnTypeCategory.STRING),
+                ValidatedRowFilter(column="age", operator="IN", value=[21, 30], category=ColumnTypeCategory.INTEGER),
+            ],
+        )
+        assert args == {"row_filter_1_0": 21, "row_filter_1_1": 30}
+        # A quote in a value must not end the literal.
+        assert "[name] IN (N'it''s 0%', N'it''s 1%'," in query % dict.fromkeys(args, "@P")
+
+    @pytest.mark.parametrize(
+        "column_type, values, expected_condition, expected_args",
+        [
+            # A `datetime` column holds steps of 1/300 second. Compared as `datetime2`, a stored `.003`
+            # is `.0033333`, and an equality filter for `.003` misses its row.
+            (
+                "datetime",
+                datetime.datetime(2025, 1, 1, 12, 0, 0, 3000, tzinfo=datetime.UTC),
+                "[at] = CAST(%(row_filter_0)s AS datetime)",
+                {"row_filter_0": datetime.datetime(2025, 1, 1, 12, 0, 0, 3000)},
+            ),
+            # Only a `datetimeoffset` column has an offset to compare with.
+            (
+                "datetimeoffset",
+                datetime.datetime(2025, 1, 1, 12, tzinfo=datetime.timezone(datetime.timedelta(hours=2))),
+                "[at] = CAST(%(row_filter_0)s AS datetimeoffset)",
+                {
+                    "row_filter_0": datetime.datetime(
+                        2025, 1, 1, 12, tzinfo=datetime.timezone(datetime.timedelta(hours=2))
+                    )
+                },
+            ),
+        ],
+        ids=["datetime", "datetimeoffset"],
+    )
+    def test_datetime_filter_value_is_compared_in_the_type_of_the_column(
+        self, column_type, values, expected_condition, expected_args
+    ):
+        query, args = _build_query(
+            schema="dbo",
+            table_name="users",
+            should_use_incremental_field=False,
+            incremental_field=None,
+            incremental_field_type=None,
+            db_incremental_field_last_value=None,
+            row_filters=[
+                ValidatedRowFilter(column="at", operator="=", value=values, category=ColumnTypeCategory.TIMESTAMP)
+            ],
+            column_types={"at": column_type},
+        )
+        assert f"WHERE {expected_condition}" in query
+        assert args == expected_args
+
+    @pytest.mark.parametrize(
+        "column_type, value, expected_literal",
+        [
+            # The exponent form of a decimal is a `float` literal to SQL Server, which loses digits.
+            ("decimal", Decimal("1E+2"), "100"),
+            ("decimal", Decimal("12345678901234567890.123456789"), "12345678901234567890.123456789"),
+            (
+                "datetimeoffset",
+                datetime.datetime(2025, 1, 1, 12, 0, 0, 123456, tzinfo=datetime.timezone(datetime.timedelta(hours=2))),
+                "CAST('2025-01-01T12:00:00.123456+02:00' AS datetimeoffset)",
+            ),
+            (
+                "datetime",
+                datetime.datetime(2025, 1, 1, 12, 0, 0, 123456, tzinfo=datetime.UTC),
+                "CAST(CAST('2025-01-01T12:00:00.123456' AS datetime2) AS datetime)",
+            ),
+            # An exact column compared with a `float` matches values that differ past a float's precision.
+            ("decimal", 1.1, "1.1"),
+            # A `Decimal` this large is outside what the driver sends, and a `float` column holds it.
+            ("float", Decimal("1e100"), "1e+100"),
+            ("real", 0.1, "CAST(0.1 AS real)"),
+        ],
+        ids=[
+            "decimal_exponent",
+            "decimal_precision",
+            "datetimeoffset",
+            "datetime",
+            "float_value",
+            "float_column",
+            "real_column",
+        ],
+    )
+    def test_value_of_a_long_in_filter_keeps_its_meaning_as_a_literal(self, column_type, value, expected_literal):
+        query, args = _build_query(
+            schema="dbo",
+            table_name="users",
+            should_use_incremental_field=False,
+            incremental_field=None,
+            incremental_field_type=None,
+            db_incremental_field_last_value=None,
+            row_filters=[
+                ValidatedRowFilter(
+                    column="c",
+                    operator="IN",
+                    value=[value] * 51,
+                    category=(
+                        ColumnTypeCategory.TIMESTAMP
+                        if isinstance(value, datetime.datetime)
+                        else ColumnTypeCategory.NUMERIC
+                    ),
+                )
+            ],
+            column_types={"c": column_type},
+        )
+        assert args == {}
+        assert f"[c] IN ({expected_literal}, " in query
 
     def test_incremental_requires_field(self):
         with pytest.raises(ValueError, match="incremental_field"):
@@ -290,6 +669,13 @@ class TestGetTableMetadata:
         assert isinstance(table.columns[0].numeric_precision, int)
         assert isinstance(table.columns[0].numeric_scale, int)
 
+    def test_smallmoney_column_gets_its_fixed_decimal_type(self, impl, cursor):
+        # The driver returns 12.0000 as `Decimal("12")`. With no declared type, a first batch of
+        # whole amounts fixes a scale that a later 12.34 does not fit, and the cents are rounded away.
+        cursor.__iter__.return_value = iter([("price", "smallmoney", 1, 10, 4)])
+        table = impl.get_table_metadata(cursor, "dbo", "orders")
+        assert table.to_arrow_schema().field("price").type == pa.decimal128(10, 4)
+
     def test_raises_when_no_columns(self, impl, cursor):
         cursor.__iter__.return_value = iter([])
         with pytest.raises(ValueError, match="not found"):
@@ -326,16 +712,13 @@ class TestFetchTableStats:
         assert impl.fetch_table_stats(cursor, "dbo", "t", logger) is None
 
     def test_transient_connection_death_skips_retry_and_capture(self, impl, cursor, logger, mocker):
-        # A dead connection (DB-Lib 20047) must not retry sp_spaceused on the same dead cursor
-        # (which raises a confusing secondary InterfaceError) or get captured as tracked noise —
-        # it's the same self-recovering error `retry_on_transient_connection_error` already
-        # handles at the schema-discovery layer.
+        # A dead connection must not retry sp_spaceused on the same dead cursor or get captured
+        # as tracked noise — it's the same self-recovering error
+        # `retry_on_transient_connection_error` already handles at the schema-discovery layer.
         capture = mocker.patch(
             "products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql.capture_exception"
         )
-        cursor.execute.side_effect = pymssql.OperationalError(
-            20047, b"DB-Lib error message 20047, severity 9:\nDBPROCESS is dead or not enabled\n"
-        )
+        cursor.execute.side_effect = pytds.ClosedConnectionError()
         assert impl.fetch_table_stats(cursor, "dbo", "t", logger) is None
         assert cursor.execute.call_count == 1
         capture.assert_not_called()
@@ -347,25 +730,22 @@ class TestFetchTableStats:
         capture = mocker.patch(
             "products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql.capture_exception"
         )
-        cursor.execute.side_effect = pymssql.OperationalError(
-            9002,
-            b"The transaction log for database 'tempdb' is full due to 'ACTIVE_TRANSACTION' and the holdup lsn "
-            b"is (1:2:3).DB-Lib error message 20018, severity 17:\nGeneral SQL Server error\n",
+        cursor.execute.side_effect = pytds.OperationalError(
+            "The transaction log for database 'tempdb' is full due to 'ACTIVE_TRANSACTION' and the holdup lsn "
+            "is (1:2:3)."
         )
         assert impl.fetch_table_stats(cursor, "dbo", "t", logger) is None
         capture.assert_not_called()
 
     def test_no_resultset_skips_capture(self, impl, cursor, logger, mocker):
         # sp_spaceused can run without raising yet leave no result set to fetch for an object
-        # type it can't report on (e.g. an external table) — pymssql's fetchone then raises this
+        # type it can't report on (e.g. an external table) — python-tds's fetchone then raises this
         # instead of a sp_spaceused-side error. It recurs for that object every sync, so it must
         # not flood error tracking.
         capture = mocker.patch(
             "products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql.capture_exception"
         )
-        cursor.fetchone.side_effect = pymssql.OperationalError(
-            "Statement not executed or executed statement has no resultset"
-        )
+        cursor.fetchone.side_effect = pytds.ProgrammingError("Previous statement didn't produce any results")
         assert impl.fetch_table_stats(cursor, "dbo", "t", logger) is None
         capture.assert_not_called()
 
@@ -403,12 +783,8 @@ class TestFetchAverageRowSize:
 
 
 class TestGetRowsToSync:
-    def _deadlock_victim(self) -> pymssql.OperationalError:
-        return pymssql.OperationalError(
-            1205,
-            b"Transaction (Process ID 116) was deadlocked on lock resources with another process and has been "
-            b"chosen as the deadlock victim. Rerun the transaction.",
-        )
+    def _deadlock_victim(self) -> pytds.OperationalError:
+        return pytds.OperationalError(_DEADLOCK_VICTIM)
 
     def test_retries_deadlock_and_recovers_count(self, impl, cursor, logger, mocker):
         # Runs before any rows stream, so a 1205 here is exactly as safe to rerun as the
@@ -418,6 +794,25 @@ class TestGetRowsToSync:
         cursor.fetchone.return_value = (7,)
         assert impl.get_rows_to_sync(cursor, "SELECT id FROM t", {}, logger) == 7
         assert cursor.execute.call_count == 2
+
+    @pytest.mark.parametrize("incremental", [False, True], ids=["nothing_to_bind", "value_to_bind"])
+    def test_percent_in_a_column_name_reaches_the_server_as_written(self, impl, cursor, logger, incremental):
+        # The driver formats a query with `%` when it binds params. A column name can hold a `%`.
+        query, params = _build_query(
+            schema="dbo",
+            table_name="t",
+            should_use_incremental_field=incremental,
+            incremental_field="id" if incremental else None,
+            incremental_field_type=IncrementalFieldType.Integer if incremental else None,
+            db_incremental_field_last_value=5 if incremental else None,
+            enabled_columns=["id", "Discount %"],
+        )
+        cursor.fetchone.return_value = (3,)
+        assert impl.get_rows_to_sync(cursor, query, params, logger) == 3
+
+        sent, *bound = cursor.execute.call_args.args
+        # What SQL Server gets is the query after the formatting, by this module or by the driver.
+        assert "[Discount %]" in (sent % dict.fromkeys(params, "@P1") if bound else sent)
 
     def test_falls_back_to_zero_without_capturing_on_persistent_error(self, impl, cursor, logger, mocker):
         # This COUNT(*) shares its FROM/WHERE with the real streaming query, so a genuine
@@ -438,7 +833,7 @@ class TestGetRowsToSync:
 
 @pytest.fixture
 def build_pipeline_mocks(mocker):
-    """Patch pymssql.connect + per-cursor metadata methods on MSSQLImplementation
+    """Patch `open_connection` + per-cursor metadata methods on MSSQLImplementation
     so `build_pipeline` can run end-to-end without a real MSSQL server."""
     fake_table = Table(
         name="messages",
@@ -472,7 +867,7 @@ def build_pipeline_mocks(mocker):
     mock_connection.cursor.side_effect = cursor_factory
 
     mock_connect = mocker.patch(
-        "products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql.pymssql.connect",
+        "products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql.open_connection",
         return_value=mock_connection,
     )
     return mock_connect, streaming_cursor
@@ -487,7 +882,7 @@ class TestBuildPipeline:
     def test_setup_that_hangs_at_connect_raises_a_non_retryable_timeout(self, build_pipeline_mocks, mocker):
         mock_connect, _ = build_pipeline_mocks
         release = threading.Event()
-        mock_connect.side_effect = lambda **kwargs: release.wait()
+        mock_connect.side_effect = lambda *args, **kwargs: release.wait()
         mocker.patch(f"{_MSSQL_MODULE}.MSSQL_TABLE_SETUP_DEADLINE_SECONDS", 0.05)
 
         try:
@@ -540,10 +935,13 @@ class TestBuildPipeline:
         _drain_source()
 
         # Metadata, row count, then the connection that reads the rows.
-        assert [call.kwargs.get("lock_timeout_ms") for call in connect.call_args_list] == [
-            None,
-            None,
-            MSSQL_ROW_READ_LOCK_TIMEOUT_MS,
+        assert [
+            (call.kwargs.get("lock_timeout_ms"), call.kwargs.get("socket_timeout_seconds"))
+            for call in connect.call_args_list
+        ] == [
+            (None, None),
+            (None, MSSQL_ROW_COUNT_DEADLINE_SECONDS + MSSQL_SOCKET_TIMEOUT_MARGIN_SECONDS),
+            (MSSQL_ROW_READ_LOCK_TIMEOUT_MS, MSSQL_ROW_READ_SOCKET_TIMEOUT_SECONDS),
         ]
 
     @pytest.mark.parametrize("fails", [False, True], ids=["count_hangs", "count_connection_fails"])
@@ -552,7 +950,7 @@ class TestBuildPipeline:
 
         def _count(*args):
             if fails:
-                raise pymssql.OperationalError(20009, b"Adaptive Server is unavailable or does not exist")
+                raise pytds.OperationalError(_UNREACHABLE)
             release.wait()
 
         mocker.patch.object(MSSQLImplementation, "get_rows_to_sync", side_effect=_count)
@@ -568,42 +966,53 @@ class TestBuildPipeline:
 
 class TestConnectTimeouts:
     @pytest.mark.parametrize(
-        "connect_kwargs, expected_statements",
+        "connect_kwargs, expected_statements, expected_socket_timeout",
         [
-            ({}, [f"SET LOCK_TIMEOUT {MSSQL_METADATA_LOCK_TIMEOUT_MS}"]),
             (
-                {"lock_timeout_ms": MSSQL_ROW_READ_LOCK_TIMEOUT_MS},
-                [f"SET LOCK_TIMEOUT {MSSQL_ROW_READ_LOCK_TIMEOUT_MS}"],
+                {},
+                [
+                    f"SET LOCK_TIMEOUT {MSSQL_METADATA_LOCK_TIMEOUT_MS}; SET ARITHABORT ON; SET CONCAT_NULL_YIELDS_NULL ON; SET NOCOUNT ON"
+                ],
+                MSSQL_METADATA_SOCKET_TIMEOUT_SECONDS,
+            ),
+            (
+                {
+                    "lock_timeout_ms": MSSQL_ROW_READ_LOCK_TIMEOUT_MS,
+                    "socket_timeout_seconds": MSSQL_ROW_READ_SOCKET_TIMEOUT_SECONDS,
+                },
+                [
+                    f"SET LOCK_TIMEOUT {MSSQL_ROW_READ_LOCK_TIMEOUT_MS}; SET ARITHABORT ON; SET CONCAT_NULL_YIELDS_NULL ON; SET NOCOUNT ON"
+                ],
+                MSSQL_ROW_READ_SOCKET_TIMEOUT_SECONDS,
             ),
         ],
         ids=["metadata_connection", "row_reading_connection"],
     )
-    def test_connect_limits_the_login_and_the_lock_wait_but_not_the_query(
-        self, mocker, connect_kwargs, expected_statements
+    def test_connect_limits_the_login_the_lock_wait_and_the_socket_wait(
+        self, mocker, connect_kwargs, expected_statements, expected_socket_timeout
     ):
         mocker.patch(f"{_MSSQL_MODULE}.open_ssh_tunnel").return_value.__enter__.return_value = ("localhost", 1433)
         connection = MagicMock()
         connection.__enter__.return_value = connection
         cursor = connection.cursor.return_value.__enter__.return_value
-        mock_connect = mocker.patch(f"{_MSSQL_MODULE}.pymssql.connect", return_value=connection)
+        mock_connect = mocker.patch(f"{_MSSQL_MODULE}.open_connection", return_value=connection)
 
         with MSSQLImplementation().connect(_make_config(), **connect_kwargs):
             pass
 
-        assert mock_connect.call_args.kwargs["login_timeout"] == MSSQL_LOGIN_TIMEOUT_SECONDS
-        # pymssql applies `timeout` to every connection in the process, the row reads included.
-        assert "timeout" not in mock_connect.call_args.kwargs
+        assert mock_connect.call_args.kwargs["login_timeout_seconds"] == MSSQL_LOGIN_TIMEOUT_SECONDS
+        assert mock_connect.call_args.kwargs["work_timeout_seconds"] == expected_socket_timeout
         assert [call.args[0] for call in cursor.execute.call_args_list] == expected_statements
 
-    @pytest.mark.parametrize("overrides,expected", [({}, None), ({"require_encryption": "true"}, "require")])
+    @pytest.mark.parametrize("overrides,expected", [({}, False), ({"require_encryption": "true"}, True)])
     def test_connect_requires_encryption_only_when_asked(self, mocker, overrides, expected):
         mocker.patch(f"{_MSSQL_MODULE}.open_ssh_tunnel").return_value.__enter__.return_value = ("localhost", 1433)
-        mock_connect = mocker.patch(f"{_MSSQL_MODULE}.pymssql.connect")
+        mock_connect = mocker.patch(f"{_MSSQL_MODULE}.open_connection")
 
         with MSSQLImplementation().connect(_make_config(**overrides)):
             pass
 
-        assert mock_connect.call_args.kwargs["encryption"] == expected
+        assert mock_connect.call_args.kwargs["require_encryption"] is expected
 
 
 _MIXINS_MODULE = "products.warehouse_sources.backend.temporal.data_imports.sources.common.mixins"
@@ -613,7 +1022,7 @@ _MIXINS_MODULE = "products.warehouse_sources.backend.temporal.data_imports.sourc
 def _direct_connect_on_cloud(*answers, tunnel_endpoint: tuple[str, int] | None = None) -> Iterator[MagicMock]:
     lookups = iter(answers)
 
-    def getaddrinfo(*_args, **_kwargs):
+    def getaddrinfo(host, *_args, **_kwargs):
         answer = next(lookups, answers[-1])
         if isinstance(answer, BaseException):
             raise answer
@@ -624,7 +1033,7 @@ def _direct_connect_on_cloud(*answers, tunnel_endpoint: tuple[str, int] | None =
         patch(f"{_MIXINS_MODULE}.settings") as mock_settings,
         patch(f"{_MIXINS_MODULE}.socket.getaddrinfo", side_effect=getaddrinfo),
         patch("posthog.psycopg_helpers.has_ipv6_route", return_value=True),
-        patch(f"{_MSSQL_MODULE}.pymssql.connect") as mock_connect,
+        patch(f"{_MSSQL_MODULE}.open_connection") as mock_connect,
     ):
         mock_settings.TEST = False
         mock_settings.DEBUG = False
@@ -641,7 +1050,7 @@ class TestConnectDialsTheValidatedAddress:
     @parameterized.expand(
         [
             ("ipv4", "db.example.com", ["52.1.2.3"], "52.1.2.3"),
-            ("ipv6_carries_its_port", "db.example.com", ["2600:1f18::1"], "[2600:1f18::1]:1433"),
+            ("ipv6", "db.example.com", ["2600:1f18::1"], "2600:1f18::1"),
             ("azure_sql", "myserver.database.windows.net", ["52.1.2.3"], "myserver.database.windows.net"),
             (
                 "azure_synapse_gov",
@@ -654,12 +1063,14 @@ class TestConnectDialsTheValidatedAddress:
             ("azure_zone_without_dot", "evildatabase.windows.net", ["52.1.2.3"], "52.1.2.3"),
         ]
     )
-    def test_server_passed_to_the_driver(self, _name, host, answer, expected_server):
+    def test_address_dialled_and_name_sent_to_the_server(self, _name, host, answer, expected_address):
         with _direct_connect_on_cloud(answer) as mock_connect:
             with MSSQLImplementation().connect(_make_config(host=host), team_id=999):
                 pass
 
-        assert mock_connect.call_args.kwargs["server"] == expected_server
+        assert mock_connect.call_args.args == (expected_address, 1433)
+        # The login and the TLS handshake still carry the name, which a gateway routes on.
+        assert mock_connect.call_args.kwargs["server_name"] == host
 
     @parameterized.expand(
         [
@@ -683,27 +1094,12 @@ class TestConnectDialsTheValidatedAddress:
 
     @parameterized.expand(
         [
-            (
-                "unreachable_address_falls_over",
-                pymssql.OperationalError(
-                    20009, b"Unable to connect: Adaptive Server is unavailable or does not exist (52.1.2.3)"
-                ),
-                ["52.1.2.3", "52.1.2.4"],
-                None,
-            ),
-            (
-                "unreachable_address_falls_over_freetds_1_5",
-                pymssql.OperationalError(
-                    20009, b"Unable to connect: TDS server is unavailable or does not exist (52.1.2.3)"
-                ),
-                ["52.1.2.3", "52.1.2.4"],
-                None,
-            ),
+            ("unreachable_address_falls_over", pytds.OperationalError(_UNREACHABLE), ["52.1.2.3", "52.1.2.4"], None),
             (
                 "login_failure_stops",
-                pymssql.OperationalError(18456, b"Login failed for user 'u'."),
+                pytds.OperationalError("Login failed for user 'u'."),
                 ["52.1.2.3"],
-                pymssql.OperationalError,
+                pytds.OperationalError,
             ),
         ]
     )
@@ -716,7 +1112,7 @@ class TestConnectDialsTheValidatedAddress:
                 with MSSQLImplementation().connect(_make_config(host="db.example.com"), team_id=999):
                     pass
 
-        assert [call.kwargs["server"] for call in mock_connect.call_args_list] == expected_servers
+        assert [call.args[0] for call in mock_connect.call_args_list] == expected_servers
 
     def test_a_tunnel_loopback_is_dialled_without_a_lookup(self):
         with _direct_connect_on_cloud(
@@ -725,8 +1121,69 @@ class TestConnectDialsTheValidatedAddress:
             with MSSQLImplementation().connect(_make_config(host="db.example.com"), team_id=999):
                 pass
 
-        assert mock_connect.call_args.kwargs["server"] == "127.0.0.1"
-        assert mock_connect.call_args.kwargs["port"] == "40000"
+        assert mock_connect.call_args.args == ("127.0.0.1", 40000)
+        # The login still names the server the customer entered, which a gateway routes on.
+        assert mock_connect.call_args.kwargs["server_name"] == "db.example.com"
+
+    def test_a_named_instance_is_refused_before_the_host_check_and_the_connect(self):
+        # The host check would report the whole string as a host it cannot resolve.
+        config = _make_config(host=r"db.example.com\SQLEXPRESS")
+        # A lookup that fails, so a host check that ran first would give its own error instead.
+        with _direct_connect_on_cloud(socket.gaierror(socket.EAI_NONAME, "Name or service not known")) as mock_connect:
+            with pytest.raises(pytds.OperationalError) as error:
+                with MSSQLImplementation().connect(config, team_id=999):
+                    pass
+            validation = MSSQLSource().validate_credentials(config, team_id=999)
+
+        mock_connect.assert_not_called()
+        assert error_message_matches(str(error.value), MSSQLSource().get_non_retryable_errors())
+        assert validation == (False, _NAMED_INSTANCE_MESSAGE)
+
+    @parameterized.expand(
+        [
+            ("direct", None, "db.example.com"),
+            ("through_an_ssh_tunnel", ("127.0.0.1", 40000), "db.example.com"),
+            ("from_an_azure_gateway", None, "myserver.database.windows.net"),
+        ]
+    )
+    def test_a_redirect_is_never_followed(self, _name, tunnel_endpoint, host):
+        # The server names the redirect target, and the next login would carry the password to it.
+        with _direct_connect_on_cloud(["52.1.2.3"], tunnel_endpoint=tunnel_endpoint) as mock_connect:
+            mock_connect.side_effect = [MSSQLRedirectError("worker.database.windows.net", 11000), MagicMock()]
+            with pytest.raises(pytds.OperationalError) as error:
+                with MSSQLImplementation().connect(_make_config(host=host), team_id=999):
+                    pass
+
+        assert mock_connect.call_count == 1
+        assert "worker.database.windows.net" not in str(error.value)
+        assert error_message_matches(str(error.value), MSSQLSource().get_non_retryable_errors())
+
+
+class TestConnectTranslatesTLSClose:
+    def test_orderly_tls_close_is_a_retryable_closed_connection(self, mocker):
+        # pyOpenSSL raises a TLS close with no text, which no retryable pattern can match.
+        mocker.patch(f"{_MSSQL_MODULE}.open_ssh_tunnel").return_value.__enter__.return_value = ("localhost", 1433)
+        mocker.patch(f"{_MSSQL_MODULE}.open_connection")
+
+        with pytest.raises(pytds.ClosedConnectionError) as error:
+            with MSSQLImplementation().connect(_make_config()):
+                raise OpenSSL.SSL.ZeroReturnError()
+
+        assert error_message_matches(str(error.value), MSSQLSource().get_retryable_errors())
+
+    def test_dead_connection_fails_the_read_instead_of_the_query_after_the_probe(self, build_pipeline_mocks, mocker):
+        # The catalog probe before the read swallows its errors. On a connection that died, the
+        # read query after it would then fail with an error that no retryable pattern matches.
+        mocker.patch.object(
+            MSSQLImplementation,
+            "get_table_metadata",
+            side_effect=[mocker.DEFAULT, pytds.ClosedConnectionError()],
+            return_value=Table(
+                name="messages", parents=("dbo",), columns=[MSSQLColumn(name="id", data_type="int", nullable=False)]
+            ),
+        )
+        with pytest.raises(pytds.ClosedConnectionError):
+            _drain_source()
 
 
 class _RaisingTunnel:
@@ -746,7 +1203,7 @@ class TestConnectSSHTunnel:
             return_value=_RaisingTunnel(),
         )
         mock_connect = mocker.patch(
-            "products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql.pymssql.connect"
+            "products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql.open_connection"
         )
 
         with pytest.raises(Exception, match=_SSH_HANDSHAKE_EOF_ERROR) as exc_info:
@@ -782,7 +1239,7 @@ class TestMSSQLSourceNonRetryableErrors:
     @pytest.mark.parametrize(
         "error_msg",
         [
-            # Real pymssql MSSQLDatabaseException for SQL Server error 229 on a table.
+            # SQL Server error 229 on a table, in the shape of a driver that appends its own text.
             "SQL Server message 229, severity 14, state 5, procedure b'', line 1:\n"
             "b\"The SELECT permission was denied on the object 'ExistenciasProductoMagiQ', "
             "database 'VirtualMedios', schema 'dbo'.DB-Lib error message 20018, severity 14:\n"
@@ -828,53 +1285,25 @@ class TestMSSQLSourceRetryableErrors:
     @pytest.mark.parametrize(
         "error",
         [
-            pymssql.OperationalError(1222, b"Lock request time out period exceeded."),
-            # Real pymssql shape: DB-Lib error 20017 carried as (code, bytes) args.
-            pymssql.OperationalError(
-                20017, b"DB-Lib error message 20017, severity 9:\nUnexpected EOF from the server\n"
-            ),
-            # The SQL-Server-message rendering of the same EOF.
-            pymssql.OperationalError(
-                "SQL Server message 20017, severity 9, state 0, procedure b'\\x00', line 0:\n"
-                "b'DB-Lib error message 20017, severity 9:\\nUnexpected EOF from the server\\n'"
-            ),
-            # pymssql's own InterfaceError, raised when a query runs on a connection that died
-            # between opening and use (see `MSSQLSource.get_retryable_errors`).
-            pymssql.InterfaceError("Not connected to any MS SQL server"),
-            # DB-Lib error 20047 raised directly from `cursor.fetchmany` during the row read
-            # (see `MSSQLSource.get_retryable_errors`) — the same DBPROCESS-death class as the
-            # 20017 case above, past the point `retry_on_transient_connection_error` covers.
-            pymssql.OperationalError(
-                20047, b"DB-Lib error message 20047, severity 9:\nDBPROCESS is dead or not enabled\n"
-            ),
+            pytds.OperationalError("Lock request time out period exceeded."),
+            # The server closed the connection mid-stream (see `MSSQLSource.get_retryable_errors`).
+            pytds.ClosedConnectionError(),
+            # The network dropped the connection mid-stream. python-tds does not wrap these.
+            ConnectionResetError(104, "Connection reset by peer"),
+            BrokenPipeError(32, "Broken pipe"),
             # SQL Server error 1205 raised mid-stream from `cursor.fetchmany`, past the point
             # `retry_on_deadlock` can safely rerun the query (see `MSSQLSource.get_retryable_errors`).
-            pymssql.OperationalError(
-                1205,
-                b"Transaction (Process ID 116) was deadlocked on lock resources with another process and has been "
-                b"chosen as the deadlock victim. Rerun the transaction.",
-            ),
-            # pymssql's own InterfaceError, raised when the login succeeded but the driver's
-            # post-connect `SET` batch then failed outright (see `MSSQLSource.get_retryable_errors`)
-            # — the same connection-death class as "Not connected to any MS SQL server" above.
-            pymssql.InterfaceError("Could not set connection properties"),
+            pytds.OperationalError(_DEADLOCK_VICTIM),
         ],
     )
     def test_transient_connection_errors_are_retryable(self, error):
         retryable = MSSQLSource().get_retryable_errors()
         assert any(pattern.lower() in str(error).lower() for pattern in retryable), str(error)
 
-    def test_could_not_set_connection_properties_is_not_non_retryable(self):
-        # A sync hitting this must keep retrying rather than being disabled outright: the login
-        # succeeded, so it's a connection-death blip, not a permanent config problem.
-        error_msg = "Could not set connection properties"
-        non_retryable = MSSQLSource().get_non_retryable_errors()
-        assert not any(pattern in error_msg for pattern in non_retryable.keys()), error_msg
-
     @pytest.mark.parametrize(
         "error_msg",
         [
-            # Real pymssql shape for SQL Server error 1105 during an ORDER BY sort spill into tempdb.
+            # SQL Server error 1105 during an ORDER BY sort spill into tempdb.
             "(1105, b\"Could not allocate space for object 'dbo.SORT temporary run storage:  "
             "140760200970240' in database 'tempdb' because the 'PRIMARY' filegroup is full due to "
             'lack of storage space or database files reaching the maximum allowed size.")',
@@ -917,7 +1346,7 @@ class TestMSSQLSourceValidateCredentials:
         )
         mocker.patch.object(source, "is_database_host_valid", return_value=(True, None))
         # Redacted Azure SQL error 40615 — real server name and client IP are volatile.
-        firewall_error = pymssql.OperationalError(
+        firewall_error = pytds.OperationalError(
             "Cannot open server 'example' requested by the login. Client with IP address "
             "'203.0.113.10' is not allowed to access the server."
         )
@@ -965,11 +1394,7 @@ class TestMSSQLSourceValidateCredentials:
         mocker.patch.object(source, "is_database_host_valid", return_value=(True, None))
         # Real SQL Server error 1222: a metadata statement waited past `SET LOCK_TIMEOUT` for a lock
         # held by the customer's own workload.
-        lock_timeout_error = pymssql.OperationalError(
-            1222,
-            b"Lock request time out period exceeded.DB-Lib error message 20018, severity 16:\n"
-            b"General SQL Server error: Check messages from the SQL Server\n",
-        )
+        lock_timeout_error = pytds.OperationalError("Lock request time out period exceeded.")
         mocker.patch.object(source, "get_schemas", side_effect=lock_timeout_error)
 
         valid, error = source.validate_credentials(_make_config(), team_id=1)
@@ -978,68 +1403,58 @@ class TestMSSQLSourceValidateCredentials:
         assert error == _LOCK_TIMEOUT_VALIDATION_ERROR
         capture.assert_not_called()
 
-    @pytest.mark.parametrize("server_name", ["Adaptive Server", "TDS server"], ids=["freetds_1_4", "freetds_1_5"])
-    def test_server_connection_failed_names_likely_causes_without_capturing(self, source, mocker, server_name):
+    @pytest.mark.parametrize(
+        "driver_error, expected_error",
+        [
+            (
+                pytds.OperationalError(
+                    f"{MSSQL_SERVER_CONNECTION_FAILED_ERROR} (127.0.0.1:1433): "
+                    "ConnectionResetError: [Errno 104] Connection reset by peer"
+                ),
+                _CONNECTION_DROPPED_ERROR,
+            ),
+            # The specific cause arrives inside the generic login failure, and must win over it.
+            (
+                pytds.OperationalError(
+                    f"{MSSQL_SERVER_CONNECTION_FAILED_ERROR} (127.0.0.1:1433): "
+                    "Error: You requested encryption but it is not supported by server"
+                ),
+                _ENCRYPTION_NOT_SUPPORTED_MESSAGE,
+            ),
+            # The server accepted the login and then dropped the connection on every discovery attempt.
+            (pytds.ClosedConnectionError(), _CONNECTION_DROPPED_ERROR),
+            (ConnectionResetError(104, "Connection reset by peer"), _CONNECTION_DROPPED_ERROR),
+        ],
+        ids=["login_dropped", "encryption_not_supported", "closed_after_login", "reset_after_login"],
+    )
+    def test_login_failure_names_likely_causes_without_capturing(self, source, mocker, driver_error, expected_error):
         capture = mocker.patch(
             "products.warehouse_sources.backend.temporal.data_imports.sources.mssql.source.capture_exception"
         )
         mocker.patch.object(source, "is_database_host_valid", return_value=(True, None))
-        # Real DB-Lib 20017/20002 pair: the server closed the connection mid-handshake, which
-        # FreeTDS reports as both an EOF and a generic "connection failed".
-        dropped_connection_error = pymssql.OperationalError(
-            20017,
-            "DB-Lib error message 20017, severity 9:\nUnexpected EOF from the server (127.0.0.1)\n"
-            f"DB-Lib error message 20002, severity 9:\n{server_name} connection failed (127.0.0.1)\n".encode(),
-        )
-        mocker.patch.object(source, "get_schemas", side_effect=dropped_connection_error)
+        mocker.patch.object(source, "get_schemas", side_effect=driver_error)
 
         valid, error = source.validate_credentials(_make_config(), team_id=1)
 
         assert valid is False
-        assert error == _CONNECTION_DROPPED_ERROR
-        capture.assert_not_called()
-
-    def test_could_not_set_connection_properties_names_likely_causes_without_capturing(self, source, mocker):
-        capture = mocker.patch(
-            "products.warehouse_sources.backend.temporal.data_imports.sources.mssql.source.capture_exception"
-        )
-        mocker.patch.object(source, "is_database_host_valid", return_value=(True, None))
-        # pymssql raises this as an `InterfaceError`, not an `OperationalError`, when the login
-        # succeeded but the driver's post-connect `SET` batch then failed outright.
-        connection_properties_error = pymssql.InterfaceError("Could not set connection properties")
-        mocker.patch.object(source, "get_schemas", side_effect=connection_properties_error)
-
-        valid, error = source.validate_credentials(_make_config(), team_id=1)
-
-        assert valid is False
-        assert error == _CONNECTION_DROPPED_ERROR
+        assert error == expected_error
         capture.assert_not_called()
 
     @pytest.mark.parametrize(
         ("driver_error", "expected_guidance"),
         [
-            # Real pymssql DB-Lib error 20009 for a host it cannot reach. The driver says the same
-            # thing for a wrong host or port, so the copy has to cover the values and the network.
+            # A wrong host or port fails the TCP connect in the same way as a server that cannot be
+            # reached, so the copy has to cover the values and the network.
+            (_UNREACHABLE, ("host and port", "firewall")),
             (
-                "DB-Lib error message 20009, severity 9:\nUnable to connect: Adaptive Server is "
-                "unavailable or does not exist (db.example.com)",
-                ("host and port", "firewall"),
-            ),
-            (
-                # FreeTDS 1.5 wording of the case above.
-                "DB-Lib error message 20009, severity 9:\nUnable to connect: TDS server is "
-                "unavailable or does not exist (db.example.com)",
-                ("host and port", "firewall"),
-            ),
-            (
-                "DB-Lib error message 20003, severity 6:\nAdaptive Server connection timed out",
+                f"{MSSQL_SERVER_UNREACHABLE_ERROR} (db.example.com:1433): {MSSQL_CONNECT_TIMED_OUT_ERROR}",
                 ("public internet", "firewall", "SSH tunnel"),
             ),
         ],
     )
     def test_connect_failure_names_a_network_cause(self, source, mocker, driver_error, expected_guidance):
         mocker.patch.object(source, "is_database_host_valid", return_value=(True, None))
-        mocker.patch.object(source, "get_schemas", side_effect=pymssql.OperationalError(driver_error))
+        mocker.patch.object(source, "get_schemas", side_effect=pytds.OperationalError(driver_error))
 
         valid, error = source.validate_credentials(_make_config(), team_id=1)
 
@@ -1047,37 +1462,29 @@ class TestMSSQLSourceValidateCredentials:
         assert error is not None
         for fragment in expected_guidance:
             assert fragment in error
-        assert "Adaptive Server" not in error
-        assert "TDS server" not in error
+        assert MSSQL_SERVER_UNREACHABLE_ERROR not in error
 
 
 class TestRetryOnTransientConnectionError:
-    def _dbprocess_dead(self) -> pymssql.OperationalError:
-        return pymssql.OperationalError(
-            20047, b"DB-Lib error message 20047, severity 9:\nDBPROCESS is dead or not enabled\n"
-        )
-
-    def _not_connected(self) -> pymssql.OperationalError:
-        # pymssql wraps the InterfaceError `assert_connected` raises mid-connect (e.g. starting the
-        # implicit transaction) as an OperationalError with this prefix — same DBPROCESS-death class
-        # as `_dbprocess_dead`, surfaced through a different internal code path.
-        return pymssql.OperationalError("Cannot start transaction: Not connected to any MS SQL server")
-
     def test_does_not_retry_non_transient(self, mocker):
         sleep = mocker.patch("products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql.time.sleep")
-        operation = MagicMock(side_effect=pymssql.OperationalError("Login failed for user 'reporting'."))
+        operation = MagicMock(side_effect=pytds.OperationalError("Login failed for user 'reporting'."))
 
-        with pytest.raises(pymssql.OperationalError):
+        with pytest.raises(pytds.OperationalError):
             retry_on_transient_connection_error(operation)
         assert operation.call_count == 1
         sleep.assert_not_called()
 
-    @pytest.mark.parametrize("error_factory_name", ["_dbprocess_dead", "_not_connected"])
-    def test_gives_up_after_max_attempts(self, mocker, error_factory_name):
+    @pytest.mark.parametrize(
+        "error",
+        [pytds.ClosedConnectionError(), ConnectionResetError(104, "Connection reset by peer")],
+        ids=["closed_by_server", "reset_by_network"],
+    )
+    def test_gives_up_after_max_attempts(self, mocker, error):
         mocker.patch("products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql.time.sleep")
-        operation = MagicMock(side_effect=getattr(self, error_factory_name)())
+        operation = MagicMock(side_effect=error)
 
-        with pytest.raises(pymssql.OperationalError):
+        with pytest.raises(type(error)):
             retry_on_transient_connection_error(operation, max_attempts=3)
         assert operation.call_count == 3
 
@@ -1086,7 +1493,7 @@ class TestGetSchemasDeadline:
     def test_discovery_that_hangs_raises_before_the_activity_timeout(self, mocker):
         release = threading.Event()
         mocker.patch(f"{_MSSQL_MODULE}.open_ssh_tunnel").return_value.__enter__.return_value = ("localhost", 1433)
-        mocker.patch(f"{_MSSQL_MODULE}.pymssql.connect", side_effect=lambda **kwargs: release.wait())
+        mocker.patch(f"{_MSSQL_MODULE}.open_connection", side_effect=lambda *args, **kwargs: release.wait())
         mocker.patch(
             "products.warehouse_sources.backend.temporal.data_imports.sources.mssql.source"
             ".MSSQL_SCHEMA_DISCOVERY_DEADLINE_SECONDS",
@@ -1107,21 +1514,19 @@ class TestGetSchemasRetriesTransientDrop:
     @pytest.mark.parametrize(
         "transient_error",
         [
-            pymssql.OperationalError(
-                20047, b"DB-Lib error message 20047, severity 9:\nDBPROCESS is dead or not enabled\n"
-            ),
-            pymssql.OperationalError("Cannot start transaction: Not connected to any MS SQL server"),
+            pytds.ClosedConnectionError(),
+            ConnectionResetError(104, "Connection reset by peer"),
         ],
-        ids=["dbprocess_dead", "not_connected"],
+        ids=["closed_by_server", "reset_by_network"],
     )
     def test_get_schemas_retries_then_recovers(self, mocker, transient_error):
-        # A transient DBPROCESS death mid-discovery must retry the whole connect-and-discover cycle
+        # A transient connection death mid-discovery must retry the whole connect-and-discover cycle
         # in-process instead of failing the activity on the first blip.
         mocker.patch("products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql.time.sleep")
         mock_conn = MagicMock()
         mock_conn.__enter__.return_value = mock_conn
         mocker.patch(
-            "products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql.pymssql.connect",
+            "products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql.open_connection",
             return_value=mock_conn,
         )
         get_columns = mocker.patch.object(
@@ -1137,18 +1542,14 @@ class TestGetSchemasRetriesTransientDrop:
 
 
 class TestRetryOnDeadlock:
-    def _deadlock_victim(self) -> pymssql.OperationalError:
-        return pymssql.OperationalError(
-            1205,
-            b"Transaction (Process ID 116) was deadlocked on lock resources with another process and has been "
-            b"chosen as the deadlock victim. Rerun the transaction.",
-        )
+    def _deadlock_victim(self) -> pytds.OperationalError:
+        return pytds.OperationalError(_DEADLOCK_VICTIM)
 
     def test_does_not_retry_non_deadlock(self, mocker):
         sleep = mocker.patch("products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql.time.sleep")
-        operation = MagicMock(side_effect=pymssql.OperationalError("Login failed for user 'reporting'."))
+        operation = MagicMock(side_effect=pytds.OperationalError("Login failed for user 'reporting'."))
 
-        with pytest.raises(pymssql.OperationalError):
+        with pytest.raises(pytds.OperationalError):
             retry_on_deadlock(operation)
         assert operation.call_count == 1
         sleep.assert_not_called()
@@ -1157,6 +1558,6 @@ class TestRetryOnDeadlock:
         mocker.patch("products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql.time.sleep")
         operation = MagicMock(side_effect=self._deadlock_victim())
 
-        with pytest.raises(pymssql.OperationalError):
+        with pytest.raises(pytds.OperationalError):
             retry_on_deadlock(operation, max_attempts=3)
         assert operation.call_count == 3
