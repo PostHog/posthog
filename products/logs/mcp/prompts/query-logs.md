@@ -90,7 +90,7 @@ Use the `query.dateRange` field to control the time window — pass it on every 
 
 Filter by log severity: `trace`, `debug`, `info`, `warn`, `error`, `fatal`. Omit to include all levels.
 
-This filter is an **exact match against the response's `severity_text` field** using these six lowercase buckets — it is _not_ a numeric range and _not_ case-insensitive. If a service ingests non-canonical severity strings (e.g. `"ERROR"`, `"Warning"`, `"err"`), `severityLevels: ["error"]` will not match them and you will get zero rows. When a severity filter returns nothing unexpectedly, discover the actual stored values with `logs-attribute-values-list { key: "severity_text" }` and either filter on the value you find or fall back to a `searchTerm`. See "Severity fields in the response" below for how numeric severities map to these buckets.
+This filter is an **exact match against the response's `severity_text` field** using these six lowercase buckets — it is _not_ a numeric range and _not_ case-insensitive. If a service ingests non-canonical severity strings (e.g. `"ERROR"`, `"Warning"`, `"err"`), `severityLevels: ["error"]` will not match them and you will get zero rows. When a severity filter returns nothing unexpectedly, list the stored values with `logs-facet-values-create { query: { facetField: "severity_text", serviceNames: [...], dateRange: {...} } }`, then filter on a level it returns. `severity_text` is a top-level column, not an attribute, so `logs-attribute-values-list` returns nothing for it. See "Severity fields in the response" below for how numeric severities map to these buckets.
 
 ## query.serviceNames
 

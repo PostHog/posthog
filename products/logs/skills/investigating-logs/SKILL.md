@@ -130,7 +130,8 @@ size the result with `posthog:logs-count`, then pull rows with `posthog:query-lo
 - Before trusting a wall of `new` entries in a diff, check `baseline.total_count` —
   a tiny or empty baseline (logging only just started) makes everything look new.
 - `severityLevels` matches the six canonical lowercase buckets against `severity_text` exactly.
-  Zero rows on a severity filter → check the stored values with `posthog:logs-attribute-values-list { key: "severity_text" }`.
+  Zero rows on a severity filter → list the stored values with `posthog:logs-facet-values-create { query: { facetField: "severity_text" } }`,
+  scoped to the same services and window.
 - Budget: one health call, at most one patterns-diff per window pair, 3–4 count-ranges levels,
   one `logs-context` per suspect, and `query-logs` only for confirmed suspects with `limit` ≤ 100.
 
