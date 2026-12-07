@@ -9,8 +9,7 @@ from zoneinfo import ZoneInfo
 
 from django.contrib.postgres.fields import ArrayField
 from django.db import IntegrityError, models, transaction
-from django.db.models import Count, Exists, IntegerField, Max, OuterRef, Q, QuerySet, Sum
-from django.db.models.expressions import RawSQL
+from django.db.models import Count, Exists, F, Func, IntegerField, Max, OuterRef, Q, QuerySet, Sum, Value
 from django.db.models.signals import post_delete
 from django.dispatch import receiver
 from django.utils import timezone
@@ -242,6 +241,20 @@ def get_recent_file_system_items(
     return ordered
 
 
+# nosemgrep: python.django.security.audit.extends-custom-expression.extends-custom-expression
+class _DaysSince(Func):
+    """Postgres count of the dates in an array that fall on or after a date.
+
+    The template is a literal, and both expressions are a column and a bound date value, so no
+    caller-supplied text reaches the SQL.
+    """
+
+    arity = 2
+    template = "cardinality(ARRAY(SELECT day FROM unnest(%(expressions)s))"
+    arg_joiner = ") AS day WHERE day >= "
+    output_field = IntegerField()
+
+
 @frozen
 class MostViewedItem:
     entry: FileSystem
@@ -279,11 +292,7 @@ def most_viewed_file_system_items(
         logs = logs.filter(type=type)
     if exclude_types:
         logs = logs.exclude(type__in=list(exclude_types))
-    days_in_window = RawSQL(
-        'cardinality(ARRAY(SELECT day FROM unnest("posthog_filesystemviewlog"."view_days") AS day WHERE day >= %s))',
-        (since.date(),),
-        output_field=IntegerField(),
-    )
+    days_in_window = _DaysSince(F("view_days"), Value(since.date()))
     ordering = ["-viewer_count", "-view_day_count", "-latest_view", "type", "ref"]
     if order_by == "repeat_viewers":
         ordering.insert(0, "-repeat_viewer_count")
