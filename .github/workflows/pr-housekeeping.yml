@@ -24,13 +24,18 @@ permissions:
     pull-requests: read
 
 jobs:
-    lint-pr:
+    pr-metadata:
         # The merge queue opens its own PR per batch, titled after the branch
         # (trunk-merge/pr-70624/<uuid>), which can never satisfy Conventional
         # Commits. The title that matters was already validated on the PR being
         # queued, so checking the queue's copy only fails its run.
-        if: contains(fromJSON('["opened", "edited", "synchronize"]'), github.event.action) && !startsWith(github.head_ref, 'trunk-merge/')
+        if: >-
+            contains(fromJSON('["opened", "edited", "synchronize", "reopened", "ready_for_review"]'), github.event.action)
+            && !startsWith(github.head_ref, 'trunk-merge/')
         uses: ./.github/workflows/pr-updated.yml
+        permissions:
+            contents: read
+            pull-requests: write
 
     turbo:
         if: contains(fromJSON('["opened", "synchronize", "reopened"]'), github.event.action)
@@ -104,7 +109,7 @@ jobs:
     pr-opened:
         # The queue's PR is authored by the Trunk bot, so assigning it and
         # nudging about the git email has nobody to reach.
-        if: contains(fromJSON('["opened", "ready_for_review"]'), github.event.action) && !startsWith(github.head_ref, 'trunk-merge/')
+        if: github.event.action == 'opened' && !startsWith(github.head_ref, 'trunk-merge/')
         uses: ./.github/workflows/pr-opened.yml
         permissions:
             pull-requests: write
@@ -119,19 +124,6 @@ jobs:
             contains(fromJSON('["opened", "synchronize", "reopened"]'), github.event.action)
             || (github.event.action == 'edited' && github.event.changes.base != null)
         uses: ./.github/workflows/pr-comment-density.yml
-        permissions:
-            contents: read
-            pull-requests: write
-
-    pr-description:
-        if: >-
-            !github.event.pull_request.draft
-            && !startsWith(github.head_ref, 'trunk-merge/')
-            && (
-                contains(fromJSON('["opened", "reopened", "ready_for_review"]'), github.event.action)
-                || (github.event.action == 'edited' && github.event.changes.body != null)
-            )
-        uses: ./.github/workflows/pr-description-check.yml
         permissions:
             contents: read
             pull-requests: write
