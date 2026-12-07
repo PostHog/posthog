@@ -904,6 +904,12 @@ def _statement_timeout_as_non_retryable(
     )
 
 
+_FULL_TABLE_TIMEOUT_ERROR = (
+    "Reading this table hit your database's statement timeout before it finished. Switch the "
+    "table to incremental replication in its sync settings so each run reads less."
+)
+
+
 def _full_table_timeout_error() -> Exception:
     """Build the timeout error for a full-table read cancelled by the statement_timeout.
 
@@ -911,12 +917,11 @@ def _full_table_timeout_error() -> Exception:
     to propagate psycopg's raw "canceling statement due to statement timeout" — driver text that
     names neither the table nor anything the customer can change. This stays a plain retryable
     Exception, matching no key in `get_non_retryable_errors`: a full-table read restarts from
-    scratch, so unlike an incremental read it can still finish on a later attempt.
+    scratch, so unlike an incremental read it can still finish on a later attempt. The source lists
+    the text in `get_retryable_errors`, because the timeout is the customer's own setting and not
+    a PostHog defect to report on every attempt.
     """
-    return Exception(
-        "Reading this table hit your database's statement timeout before it finished. Switch the "
-        "table to incremental replication in its sync settings so each run reads less."
-    )
+    return Exception(_FULL_TABLE_TIMEOUT_ERROR)
 
 
 def _keyset_page_timeout_error(keyset_primary_keys: list[str]) -> Exception:
@@ -1592,6 +1597,19 @@ def _is_failed_transaction_error(error: BaseException) -> bool:
     return "transaction is aborted" in str(error).lower()
 
 
+def _is_connection_busy_error(connection: psycopg.Connection, error: BaseException) -> bool:
+    """True when the shared connection still runs an earlier command, so ours can't be sent.
+
+    An earlier best-effort probe on the same connection (PK or index discovery) can be interrupted
+    mid-query and leave libpq busy. Our next statement then fails client-side with
+    `OperationalError: another command is already in progress` as a downstream symptom.
+    """
+    if "another command is already in progress" in str(error).lower():
+        return True
+    pgconn = getattr(connection, "pgconn", None)
+    return getattr(pgconn, "transaction_status", None) == psycopg.pq.TransactionStatus.ACTIVE
+
+
 def _is_activity_cancelled(error: BaseException) -> bool:
     """True when `error` is Temporal cancelling the activity, not a genuine query failure.
 
@@ -1693,6 +1711,8 @@ def _rls_active_from_conn(
         # A hot-standby recovery conflict (`_is_recovery_conflict_error`) cancelling this catalog
         # query is the same transient condition `get_rows` already retries on the main read path —
         # this lookup just has no retry loop of its own, so degrade quietly instead of capturing it.
+        # An earlier probe interrupted mid-query can leave the shared connection busy, which is
+        # the same downstream-symptom shape (`_is_connection_busy_error`).
         # Still capture genuinely unexpected failures.
         if (
             not connection.closed
@@ -1704,6 +1724,7 @@ def _rls_active_from_conn(
             and not _is_pooler_login_cooldown_error(e)
             and not _is_activity_cancelled(e)
             and not _is_recovery_conflict_error(e)
+            and not _is_connection_busy_error(connection, e)
         ):
             capture_exception(e)
         return {}
