@@ -166,7 +166,9 @@ export function buildHiddenPropertiesStripSpec(
                 groupPaths.set(property.group_type_index, paths)
                 break
             }
-            // Session properties are not part of the data a function receives.
+            case 'session':
+                // Session properties are not part of the data a function receives.
+                break
         }
     }
 

@@ -103,6 +103,7 @@ describe('HogFunctionManager', () => {
         ).toMatchInlineSnapshot(`
             [
               {
+                "allowed_hidden_properties": null,
                 "batch_export_id": null,
                 "bytecode": {},
                 "created_at": "<REPLACED-DATE>",
