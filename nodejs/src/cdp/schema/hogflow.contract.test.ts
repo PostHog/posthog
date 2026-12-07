@@ -34,9 +34,23 @@ const variants = (node: JsonSchema): JsonSchema[] => {
     return [...(resolved.properties?.type ? [resolved] : []), ...branches.flatMap(variants)]
 }
 
+const stringLiterals = (node: JsonSchema): string[] => {
+    const resolved = resolve(node)
+    if (resolved.const !== undefined) {
+        return [resolved.const]
+    }
+    if (resolved.enum) {
+        return resolved.enum
+    }
+    return [...(resolved.anyOf ?? []), ...(resolved.oneOf ?? []), ...(resolved.allOf ?? [])].flatMap(stringLiterals)
+}
+
 const typeOf = (variant: JsonSchema): string[] => {
-    const type = resolve(variant.properties.type)
-    return type.const !== undefined ? [type.const] : (type.enum ?? [])
+    const values = stringLiterals(variant.properties.type)
+    if (values.length === 0) {
+        throw new Error(`Could not extract literal type discriminator: ${JSON.stringify(variant.properties.type)}`)
+    }
+    return values
 }
 
 const typeLiterals = (node: JsonSchema): Set<string> => new Set(variants(node).flatMap(typeOf))
