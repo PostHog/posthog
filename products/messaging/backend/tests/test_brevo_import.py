@@ -88,10 +88,16 @@ class TestBrevoImport(BaseTest):
         )
         assert categories == {"brevo_consent_11": "Product updates", "brevo_consent_12": "Events"}
         product_updates = str(MessageCategory.objects.get(team_id=self.team.id, key="brevo_consent_11").id)
+        events = str(MessageCategory.objects.get(team_id=self.team.id, key="brevo_consent_12").id)
+        # Brevo sends a consent group's campaigns only to contacts who joined it, and only Zoe joined Events.
+        never_joined = {product_updates: "OPTED_OUT", events: "OPTED_OUT"}
         assert self._opt_outs() == {
             "Left@Example.com": {ALL_MESSAGE_PREFERENCE_CATEGORY_ID: "OPTED_OUT"},
             "blocked@example.com": {ALL_MESSAGE_PREFERENCE_CATEGORY_ID: "OPTED_OUT"},
             "Zoe.Unicode@example.com": {product_updates: "OPTED_OUT"},
+            "ada@example.com": never_joined,
+            "ADA@example.com": never_joined,
+            "sms-only@example.com": never_joined,
         }
         templates = {
             template.key: template for template in MessageTemplate.objects.filter(team_id=self.team.id, deleted=False)
@@ -117,6 +123,9 @@ class TestBrevoImport(BaseTest):
             "already_present": 0,
             "invalid": 1,
         }
+        assert [item["label"] for item in run.progress["blocked_contacts"]["items"]] == [
+            "Unsubscribed from transactional email in Brevo"
+        ]
         assert run.progress["campaigns"]["counts"]["not_selected"] == 1
         assert run.progress["domains"]["counts"] == {"needs_setup": 2}
         assert run.progress["domains"]["processed"] == 2
@@ -367,6 +376,19 @@ class TestBrevoImport(BaseTest):
 
         assert "c1@example.com" in self._opt_outs()
 
+    def test_a_contact_who_unsubscribes_after_the_opt_out_scan_is_opted_out_by_the_contacts_step(self) -> None:
+        PeopleImportRecorder(self)
+        run = runs.start_run(self.team.id, "brevo", ["blocked_contacts", "opt_outs", "contacts"], API_KEY, self.user.id)
+        for step in ("blocked_contacts", "opt_outs"):
+            runs.run_step(self.team.id, run.id, step, attempt=1)
+        assert ALL_MESSAGE_PREFERENCE_CATEGORY_ID not in self._opt_outs().get("ada@example.com", {})
+        self.fake.data["contacts"][0]["emailBlacklisted"] = True
+
+        with self.captureOnCommitCallbacks(execute=True):
+            runs.run_step(self.team.id, run.id, "contacts", attempt=1)
+
+        assert self._opt_outs()["ada@example.com"][ALL_MESSAGE_PREFERENCE_CATEGORY_ID] == "OPTED_OUT"
+
     @parameterized.expand(
         [
             ("suppressed_complaint", SuppressionSource.COMPLAINT, True),
@@ -393,24 +415,59 @@ class TestBrevoImport(BaseTest):
         if suppressed:
             assert (row.source, row.reason) == (source, "Recorded by PostHog")
 
-    def test_a_hard_bounce_on_a_later_page_wins_over_an_earlier_block_by_the_team(self) -> None:
+    def test_a_block_brevo_scopes_to_one_sender_is_named_and_blocks_every_sender(self) -> None:
+        data = invented_account()
+        data["blocked"] = [
+            {
+                "email": "one-sender@example.com",
+                "senderEmail": "hello@mail.example.com",
+                "reason": {"code": "adminBlocked"},
+            },
+            {"email": "everyone@example.com", "senderEmail": None, "reason": {"code": "adminBlocked"}},
+        ]
+        self.fake.data = data
+
+        run = self._run(["blocked_contacts"])
+
+        rows = MessageSuppression.objects.for_team(self.team.id).filter(suppressed=True)
+        assert {row.identifier: row.hard_bounced_at is not None for row in rows} == {
+            "one-sender@example.com": True,
+            "everyone@example.com": True,
+        }
+        assert run.progress["blocked_contacts"]["items"][0]["notes"] == [
+            "Brevo blocks 1 of these addresses for some senders only. PostHog can't block an address for one sender, "
+            "so it blocks them for every sender."
+        ]
+
+    @parameterized.expand(
+        [
+            ("bounce_over_a_team_block", "adminBlocked", "hardBounce", SuppressionSource.BOUNCE),
+            # Removing a complaint asks for confirmation, so a later hard bounce doesn't hide it.
+            ("complaint_over_a_bounce", "contactFlaggedAsSpam", "hardBounce", SuppressionSource.COMPLAINT),
+        ]
+    )
+    def test_the_strongest_reason_on_any_page_names_the_suppression(
+        self, _name: str, first: str, later: str, source: SuppressionSource
+    ) -> None:
         data = invented_account()
         filler = [
             {"email": f"bounce{n}@example.com", "reason": {"code": "hardBounce"}, "blockedAt": "2026-03-02"}
             for n in range(150)
         ]
         data["blocked"] = [
-            {"email": "both@example.com", "reason": {"code": "adminBlocked"}, "blockedAt": "2026-03-01"},
+            {"email": "both@example.com", "reason": {"code": first}, "blockedAt": "2026-03-01"},
             *filler,
-            {"email": "both@example.com", "reason": {"code": "hardBounce"}, "blockedAt": "2026-03-03"},
+            {"email": "both@example.com", "reason": {"code": later}, "blockedAt": "2026-03-03"},
         ]
         self.fake.data = data
 
         self._run(["blocked_contacts"])
 
         row = MessageSuppression.objects.for_team(self.team.id).get(identifier="both@example.com")
-        assert (row.source, row.hard_bounced_at is not None) == (SuppressionSource.BOUNCE, True)
-        assert MessageSuppression.objects.for_team(self.team.id).filter(source=SuppressionSource.BOUNCE).count() == 151
+        assert (row.source, row.hard_bounced_at is not None) == (source, True)
+        assert MessageSuppression.objects.for_team(self.team.id).filter(source=SuppressionSource.BOUNCE).count() == (
+            151 if source == SuppressionSource.BOUNCE else 150
+        )
 
     @parameterized.expand(
         [

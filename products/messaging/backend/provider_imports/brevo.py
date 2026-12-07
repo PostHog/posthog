@@ -10,7 +10,7 @@ from the offset it saved.
 
 import re
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import field
 from datetime import UTC, datetime, timedelta
@@ -143,9 +143,9 @@ _SUPPRESSIONS: dict[str, tuple[SuppressionSource, str]] = {
     "contactFlaggedAsSpam": (SuppressionSource.COMPLAINT, "Imported from Brevo (spam complaint)"),
     "adminBlocked": (SuppressionSource.MANUAL, "Imported from Brevo (blocked by your team)"),
 }
-# Every reason here blocks all email. A hard bounce means the address can't receive mail at all, so it wins over another
-# reason for the same address.
-_SUPPRESSION_RANK = {SuppressionSource.BOUNCE: 3, SuppressionSource.COMPLAINT: 2, SuppressionSource.MANUAL: 1}
+# Every reason here blocks all email, so the strongest one names the row. A complaint wins because removing it asks for
+# confirmation, and a hard bounce wins over a block by the team because the address can't receive mail at all.
+_SUPPRESSION_RANK = {SuppressionSource.COMPLAINT: 3, SuppressionSource.BOUNCE: 2, SuppressionSource.MANUAL: 1}
 _UNSUBSCRIBED_REASONS = frozenset({"unsubscribedViaEmail", "unsubscribedViaApi", "unsubscribedViaMA"})
 
 
@@ -197,7 +197,10 @@ class BrevoImportProvider(ImportProvider):
         ImportStepSpec(
             key="consent_groups",
             label="Consent groups",
-            description="Creates a marketing message category for each Brevo consent group.",
+            description=(
+                "Creates a marketing message category for each Brevo consent group. Brevo sends a group's campaigns "
+                "only to contacts who joined it, so Unsubscribed contacts opts everyone else out of its category."
+            ),
             count_labels=(
                 ("created", "New categories"),
                 ("matched", "Matched an existing category"),
@@ -209,8 +212,7 @@ class BrevoImportProvider(ImportProvider):
             label="Blocked contacts",
             description=(
                 "Adds every address Brevo blocks from transactional email to your PostHog suppression list, and opts "
-                "out the ones who unsubscribed. Brevo can block an address for one sender only, and PostHog blocks it "
-                "for all of them."
+                "out the ones who unsubscribed."
             ),
             count_labels=(
                 ("bounced", "Hard bounces, which block all email"),
@@ -228,8 +230,9 @@ class BrevoImportProvider(ImportProvider):
             key="opt_outs",
             label="Unsubscribed contacts",
             description=(
-                "Opts contacts Brevo blocklisted out of all marketing email, and out of each consent group they left, "
-                "by email address. This works whether or not you import the contacts as people."
+                "Opts contacts Brevo blocklisted out of all marketing email, and out of each consent group they "
+                "haven't joined, by email address. This works whether or not you import the contacts as people. "
+                "People added to PostHog later don't get these consent group opt-outs."
             ),
             count_labels=(
                 ("opted_out", "People with a new opt-out"),
@@ -479,6 +482,8 @@ class _BlockedAddress:
     suppression: ImportedSuppression | None = None
     # Spelled as Brevo has them, because an opt-out matches the address a send names exactly.
     unsubscribed: set[str] = field(default_factory=set)
+    # Brevo names a sender on a block that applies to that sender only, and none on one for the whole account.
+    blocked_for_all_senders: bool = False
 
 
 @frozen
@@ -507,6 +512,7 @@ def _read_blocked_contacts(client: BrevoClient) -> _BlockedList:
                     blocked.unsubscribed.add(exact)
                 continue
             source, text = _SUPPRESSIONS[code]
+            blocked.blocked_for_all_senders = blocked.blocked_for_all_senders or not _text(entry.get("senderEmail"))
             current = blocked.suppression
             if current is None or _SUPPRESSION_RANK[source] > _SUPPRESSION_RANK[current.source]:
                 # Brevo lists an address here only when it blocks transactional email to it.
@@ -550,8 +556,42 @@ def _save_blocked_contacts(context: ImportContext, entries: list[_BlockedAddress
     opted_out = import_opt_outs(
         context.team_id, {email: [ALL_MESSAGE_PREFERENCE_CATEGORY_ID] for email in unsubscribed}, context.created_by_id
     )
+    # PostHog can't block an address for one sender, or block transactional email by opting out, so these are named.
+    widened = sum(
+        1
+        for entry in entries
+        if entry.suppression is not None
+        and entry.suppression.source != SuppressionSource.BOUNCE
+        and not entry.blocked_for_all_senders
+    )
+    still_sent = sum(1 for entry in entries if entry.unsubscribed and entry.suppression is None)
+    items: list[ImportItem] = []
+    if widened:
+        items.append(
+            ImportItem(
+                label="Blocked for some senders in Brevo",
+                status="listed",
+                notes=(
+                    f"Brevo blocks {widened} of these addresses for some senders only. PostHog can't block an address "
+                    "for one sender, so it blocks them for every sender.",
+                ),
+            )
+        )
+    if still_sent:
+        items.append(
+            ImportItem(
+                label="Unsubscribed from transactional email in Brevo",
+                status="skipped",
+                notes=(
+                    f"{still_sent} addresses unsubscribed from transactional email in Brevo. PostHog opts them out of "
+                    "marketing email but still sends them transactional email. Add them to your suppression list if "
+                    "they shouldn't get any.",
+                ),
+            )
+        )
     return SavedPage(
         imported=result.total_added + opted_out,
+        items=tuple(items),
         counts={
             "bounced": result.added.get(SuppressionSource.BOUNCE, 0),
             "complained": result.added.get(SuppressionSource.COMPLAINT, 0),
@@ -650,12 +690,15 @@ def _contact_pages_after(client: BrevoClient, offset: int, last_id: str | None) 
             return
 
 
-def _left_groups(contact: Mapping[str, Any]) -> list[str]:
-    return [
-        str(choice.get("id"))
+def _groups_not_joined(contact: Mapping[str, Any], groups: Mapping[str, dict[str, Any]]) -> list[str]:
+    """The consent groups Brevo wouldn't send this contact: those they left, and those they never joined."""
+    statuses = {
+        str(choice.get("id")): choice.get("status")
         for choice in contact.get("consentGroups") or []
-        if isinstance(choice, dict) and choice.get("status") == "unsubscribed" and choice.get("id") is not None
-    ]
+        if isinstance(choice, dict) and choice.get("id") is not None
+    }
+    left = [group_id for group_id, status in statuses.items() if status == "unsubscribed"]
+    return list(dict.fromkeys([*left, *(group_id for group_id in groups if statuses.get(group_id) != "subscribed")]))
 
 
 def _save_opt_outs(
@@ -669,7 +712,7 @@ def _save_opt_outs(
             continue
         if contact.get("emailBlacklisted") is True:
             blocklisted[email] = [ALL_MESSAGE_PREFERENCE_CATEGORY_ID]
-        elif groups is not None and (group_ids := _left_groups(contact)):
+        elif groups is not None and (group_ids := _groups_not_joined(contact, groups)):
             left[email] = group_ids
     category_matches: Mapping[str, str] = {}
     if left:
@@ -789,6 +832,8 @@ def _fetch_contacts(client: BrevoClient, context: ImportContext) -> Iterator[Imp
     members: dict[str, list[dict[str, str]]] = {list_id: [] for list_id in list_names}
     left_list: dict[str, set[str]] = {list_id: set() for list_id in list_names}
     blocklisted: set[str] = set()
+    # Spelled as Brevo has them, because an opt-out matches the address a send names exactly.
+    blocklisted_spellings: set[str] = set()
     memberships = 0
     read = 0
     for page in client.pages("/contacts", "contacts", limit=CONTACTS_PAGE_SIZE):
@@ -800,6 +845,8 @@ def _fetch_contacts(client: BrevoClient, context: ImportContext) -> Iterator[Imp
             address = row["email"].lower()
             if contact.get("emailBlacklisted") is True:
                 blocklisted.add(address)
+                if exact := exact_email(contact.get("email")):
+                    blocklisted_spellings.add(exact)
             left = _list_ids(contact, "listUnsubscribed")
             for list_id in _list_ids(contact, "listIds") & members.keys():
                 memberships += 1
@@ -839,8 +886,23 @@ def _fetch_contacts(client: BrevoClient, context: ImportContext) -> Iterator[Imp
     )
     yield ImportPage(
         processed=read,
-        save=partial(save_contact_lists, context, everyone, contact_lists, contacts.other_spellings),
+        save=partial(_save_contacts, context, blocklisted_spellings, everyone, contact_lists, contacts.other_spellings),
     )
+
+
+def _save_contacts(
+    context: ImportContext,
+    blocklisted: set[str],
+    everyone: ContactList,
+    contact_lists: list[ContactList],
+    other_spellings: Iterable[str],
+) -> SavedPage:
+    # A contact who unsubscribed after the opt-out scan read them is opted out here, before their person update is sent,
+    # so a workflow that update triggers can't email them.
+    import_opt_outs(
+        context.team_id, {email: [ALL_MESSAGE_PREFERENCE_CATEGORY_ID] for email in blocklisted}, context.created_by_id
+    )
+    return save_contact_lists(context, everyone, contact_lists, other_spellings)
 
 
 def _domains(client: BrevoClient) -> list[ProviderDomain]:
