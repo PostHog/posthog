@@ -104,14 +104,14 @@ def _guards_stale_approvals(run: Run, ledger_mode: bool) -> bool:
     return ledger_mode and run.purpose != RunPurpose.OBSERVE and run.pr_number is not None
 
 
-def stale_approval_count(run: Run) -> int:
-    """How many approvals the run's verdict rests on are stale, or 0 when the rule does not apply to the run.
+def stale_approvals(run: Run) -> list[BaselineApproval]:
+    """The stale approvals the run's verdict rests on, or none when the rule does not apply to the run.
 
-    A superseded run counts 0, because only the newest run of a commit decides its status.
+    A superseded run has none, because only the newest run of a commit decides its status.
     """
     if run.superseded_by_id is not None or not _guards_stale_approvals(run, guards_stale_approvals(run.repo)):
-        return 0
-    return len(baseline_approvals.stale_approvals(run))
+        return []
+    return baseline_approvals.stale_approvals(run)
 
 
 @frozen
