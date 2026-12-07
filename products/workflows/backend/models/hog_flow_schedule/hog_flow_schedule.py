@@ -25,6 +25,8 @@ class HogFlowSchedule(RootTeamMixin, UUIDTModel):
     variables = models.JSONField(default=dict)  # {key: value} overrides, merged with HogFlow defaults at execution
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.ACTIVE.value)
     next_run_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    # A one-time A/B broadcast send's experiment, started when scheduled, and the id its run will take.
+    ab_test = models.JSONField(null=True, blank=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

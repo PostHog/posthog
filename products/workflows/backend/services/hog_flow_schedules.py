@@ -1,4 +1,5 @@
 import json
+import uuid
 from collections.abc import Collection, Mapping
 from datetime import datetime, timedelta
 from typing import Any, NoReturn
@@ -10,6 +11,7 @@ from django.utils import timezone
 
 import requests
 import structlog
+from rest_framework import serializers
 from urllib3.exceptions import MaxRetryError, NewConnectionError
 
 from posthog.dataclasses import frozen
@@ -28,12 +30,14 @@ from products.workflows.backend.facade.enums import HogFlowScheduleStatus
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
 from products.workflows.backend.models.hog_flow_schedule import SCHEDULED_TRIGGER_TYPES, HogFlowSchedule
+from products.workflows.backend.services.ab_tests import AB_TEST_ACTION_TYPE, start_broadcast_ab_test
 from products.workflows.backend.services.batch_jobs import broadcast_is_locked
 from products.workflows.backend.utils.rrule_utils import compute_next_occurrences
 
 logger = structlog.get_logger(__name__)
 
 WRITABLE_SCHEDULE_FIELDS = frozenset({"rrule", "starts_at", "timezone", "variables"})
+ONE_TIME_RRULE = "FREQ=DAILY;COUNT=1"
 SCHEDULED_RUNS_PER_DISPATCH = 100
 SCHEDULED_RUN_BYTES_PER_DISPATCH = 4 * 1024 * 1024
 REFUSED_BEFORE_QUEUEING = frozenset({400, 401, 404, 503})
@@ -102,30 +106,59 @@ def get_schedule(*, team_id: int, hog_flow_id: UUID, schedule_id: str) -> Workfl
     return _to_schedule(_get_schedule_row(team_id, hog_flow_id, schedule_id))
 
 
-def _refuse_schedule_on_sent_broadcast(team_id: int, hog_flow_id: UUID) -> None:
+def _refuse_schedule_on_sent_broadcast(team_id: int, hog_flow_id: UUID) -> HogFlow:
     # A new or reactivated schedule counts as a send still to come, which would unlock a sent broadcast for edits
     # and let the scheduler dispatch it again. The workflow's row lock orders this check against a dispatch.
     hog_flow = HogFlow.objects.select_for_update().get(pk=hog_flow_id, team_id=team_id)
     if broadcast_is_locked(hog_flow):
         raise BroadcastLocked()
+    return hog_flow
 
 
-def create_schedule(*, team_id: int, hog_flow_id: UUID, fields: Mapping[str, Any]) -> WorkflowSchedule:
+def _is_ab_test_broadcast(hog_flow: HogFlow) -> bool:
+    return hog_flow.origin_product == HogFlow.OriginProduct.BROADCASTS and any(
+        action.get("type") == AB_TEST_ACTION_TYPE for action in hog_flow.actions or []
+    )
+
+
+def _schedule_ab_test(hog_flow: HogFlow, rrule: str, user_id: int, current: dict | None) -> dict | None:
+    """Each A/B broadcast send needs its own experiment, so only a one-time schedule can carry one."""
+    if not _is_ab_test_broadcast(hog_flow):
+        return None
+    if rrule != ONE_TIME_RRULE:
+        raise serializers.ValidationError({"rrule": "A broadcast with an A/B test can only be scheduled to send once."})
+    if current is not None:
+        return current
+    batch_job_id = str(uuid.uuid4())
+    ab_test = start_broadcast_ab_test(
+        team_id=hog_flow.team_id,
+        user_id=user_id,
+        workflow_id=str(hog_flow.id),
+        workflow_name=hog_flow.name or "Broadcast",
+        actions=hog_flow.actions,
+        batch_job_id=batch_job_id,
+    )
+    return None if ab_test is None else {**ab_test, "batch_job_id": batch_job_id}
+
+
+def create_schedule(*, team_id: int, hog_flow_id: UUID, fields: Mapping[str, Any], user_id: int) -> WorkflowSchedule:
     """Raises BroadcastLocked for a broadcast that already sent and has no send still to come."""
     values = {key: value for key, value in fields.items() if key in WRITABLE_SCHEDULE_FIELDS}
     with transaction.atomic():
-        _refuse_schedule_on_sent_broadcast(team_id, hog_flow_id)
-        schedule = HogFlowSchedule.objects.create(team_id=team_id, hog_flow_id=hog_flow_id, **values)
+        hog_flow = _refuse_schedule_on_sent_broadcast(team_id, hog_flow_id)
+        ab_test = _schedule_ab_test(hog_flow, values.get("rrule", ""), user_id, None)
+        schedule = HogFlowSchedule.objects.create(team_id=team_id, hog_flow_id=hog_flow_id, ab_test=ab_test, **values)
     return _to_schedule(schedule)
 
 
 def update_schedule(
-    *, team_id: int, hog_flow_id: UUID, schedule_id: UUID, fields: Mapping[str, Any]
+    *, team_id: int, hog_flow_id: UUID, schedule_id: UUID, fields: Mapping[str, Any], user_id: int
 ) -> WorkflowSchedule:
     """Raises BroadcastLocked for a broadcast that already sent and has no send still to come."""
     with transaction.atomic():
-        _refuse_schedule_on_sent_broadcast(team_id, hog_flow_id)
+        hog_flow = _refuse_schedule_on_sent_broadcast(team_id, hog_flow_id)
         schedule = _get_schedule_row(team_id, hog_flow_id, schedule_id)
+        schedule.ab_test = _schedule_ab_test(hog_flow, fields.get("rrule", schedule.rrule), user_id, schedule.ab_test)
         if any(field in fields for field in ("rrule", "starts_at", "timezone")):
             # Force the scheduler to recalculate the next occurrence on its next poll
             schedule.next_run_at = None
@@ -330,6 +363,15 @@ def process_due_schedules() -> ProcessedSchedules:
                 if trigger_type == "batch" and dispatch.has_pending:
                     continue
 
+                # A test added after a recurring schedule was saved has no experiment for this send.
+                if _is_ab_test_broadcast(hog_flow) and not schedule.ab_test:
+                    logger.warning(
+                        "Paused an A/B test broadcast schedule with no experiment", schedule_id=str(schedule.id)
+                    )
+                    schedule.status = HogFlowScheduleStatus.PAUSED
+                    schedule.save(update_fields=["status", "updated_at"])
+                    continue
+
                 claimed_run_at = schedule.next_run_at
                 _advance_next_run(schedule, after=claimed_run_at)
                 claim = _scheduled_run(schedule, hog_flow, claimed_run_at)
@@ -341,6 +383,11 @@ def process_due_schedules() -> ProcessedSchedules:
                         "variables": claim.variables,
                         "filters": (hog_flow.trigger or {}).get("filters", {}),
                     }
+                    if schedule.ab_test:
+                        # The experiment filters exposures on this run id, which it took when scheduled.
+                        ab_test = dict(schedule.ab_test)
+                        batch_job_params["id"] = UUID(ab_test.pop("batch_job_id"))
+                        batch_job_params["ab_test"] = ab_test
                 else:
                     _require_scheduled_runs_key()
                     scheduled_run = claim

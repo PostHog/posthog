@@ -9265,7 +9265,10 @@ class HogFlowViewSet(
             self._require_replay_vision_caller_access(request, self._edit_state().actions)
             try:
                 schedule = create_schedule(
-                    team_id=self.team_id, hog_flow_id=hog_flow.id, fields=serializer.validated_data
+                    team_id=self.team_id,
+                    hog_flow_id=hog_flow.id,
+                    fields=serializer.validated_data,
+                    user_id=cast(User, request.user).id,
                 )
             except BroadcastLocked:
                 raise SentBroadcastLockedError()
@@ -9318,6 +9321,7 @@ class HogFlowViewSet(
                 hog_flow_id=hog_flow.id,
                 schedule_id=schedule.id,
                 fields=serializer.validated_data,
+                user_id=cast(User, request.user).id,
             )
         except BroadcastLocked:
             raise SentBroadcastLockedError()
