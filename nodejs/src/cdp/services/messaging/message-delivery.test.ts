@@ -1026,20 +1026,22 @@ describe('MessageDelivery', () => {
             return counts
         }
 
+        const outcomesSince = async (before: Map<string, number>): Promise<string[]> =>
+            [...(await countsByLabel())]
+                .flatMap(([outcome, count]) => Array(count - (before.get(outcome) ?? 0)).fill(outcome))
+                .sort()
+
         const outcomesOf = async (run: () => Promise<unknown>): Promise<string[]> => {
             const before = await countsByLabel()
             await run()
-            const after = await countsByLabel()
-            return [...after]
-                .flatMap(([outcome, count]) => Array(count - (before.get(outcome) ?? 0)).fill(outcome))
-                .sort()
+            return outcomesSince(before)
         }
 
         const reconciling = (notice: SesDeliveryNotice): Promise<string[]> =>
             outcomesOf(() => delivery().reconcileSesNotice(notice))
 
-        const twoWaitOn = async (pid: number): Promise<void> => {
-            for (let tries = 0; tries < 2_000; tries++) {
+        const twoWaitOn = async (pid: number, settledEarly: () => boolean): Promise<void> => {
+            for (let tries = 0; tries < 2_000 && !settledEarly(); tries++) {
                 const { rows } = await db.query<{ waiting: number }>(
                     `WITH RECURSIVE waiter(pid) AS (
                          SELECT pid FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))
@@ -1052,7 +1054,7 @@ describe('MessageDelivery', () => {
                     return
                 }
             }
-            throw new Error('the two notices never waited on the lock holder')
+            throw new Error('the two notices did not both wait on the lock holder')
         }
 
         it.each([null, 'observer'])('marks an unknown delivery sent, unknown_by %s', async (unknownBy) => {
@@ -1128,27 +1130,39 @@ describe('MessageDelivery', () => {
         it('keeps one provider id when two notices with different ids wait on the same row', async () => {
             const messageId = await settledWith(UNKNOWN)
             const first = await noticeFor(messageId, { providerMessageId: 'ses-1' })
+            const pool = new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: 1_000 })
+            tappedPools.push(pool)
+            const patient = delivery({
+                pool,
+                attemptTimeoutMs: 1_000,
+                statementTimeoutMs: 5_000,
+                observerMarginMs: 10_000,
+            })
+            const before = await countsByLabel()
             const holder = await db.connect()
-            let outcomes: Promise<string[]> | undefined
+            let calls: Promise<void>[] = []
+            let settledEarly = false
             try {
                 await holder.query('BEGIN')
                 await holder.query('SELECT 1 FROM cyclotron_email_deliveries WHERE message_id = $1 FOR UPDATE', [
                     messageId,
                 ])
-                outcomes = outcomesOf(() =>
-                    Promise.all([
-                        delivery().reconcileSesNotice(first),
-                        delivery().reconcileSesNotice({ ...first, providerMessageId: 'ses-2' }),
-                    ])
-                )
-                outcomes.catch(() => undefined)
-                await twoWaitOn(await pidOf(holder))
+                calls = [
+                    patient.reconcileSesNotice(first),
+                    patient.reconcileSesNotice({ ...first, providerMessageId: 'ses-2' }),
+                ]
+                void Promise.race(calls)
+                    .finally(() => (settledEarly = true))
+                    .catch(() => undefined)
+                await twoWaitOn(await pidOf(holder), () => settledEarly)
                 await holder.query('COMMIT')
             } finally {
                 holder.release(true)
+                await Promise.allSettled(calls)
             }
 
-            expect(await outcomes).toEqual(['conflict Send', 'reconciled Send'])
+            await Promise.all(calls)
+            expect(await outcomesSince(before)).toEqual(['conflict Send', 'reconciled Send'])
             expect(['ses-1', 'ses-2']).toContain((await stateOf(messageId)).provider_message_id)
         })
 
