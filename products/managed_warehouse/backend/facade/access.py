@@ -20,5 +20,9 @@ __all__ = [
 
 
 def data_imports_gigahog_shadow_enabled(organization_id: str) -> bool | None:
-    """The Gigahog shadow registration flag for the organization. Flag evaluation only; None when it gave no answer."""
-    return data_imports_gigahog_shadow_flag(organization_id)
+    """The Gigahog shadow registration flag for the organization, from the locally loaded flag definitions only.
+
+    It makes no network call, so the loader thread never waits on a flags request. None when the definitions gave no
+    answer.
+    """
+    return data_imports_gigahog_shadow_flag(organization_id, only_evaluate_locally=True)
