@@ -648,7 +648,7 @@ describe('hog error-tracking upload', () => {
     })
 
     test('upload escapes control characters in the paths of the maps it deletes', async () => {
-        const bundle = 'dist/a\u001b[2J.js'
+        const bundle = 'dist/a\u001b[2J\nb.js'
         const folder = project({ [bundle]: `a();\n//# debugId=${DEBUG_ID}\n`, [`${bundle}.map`]: MAP })
 
         const result = await runHog(['et', 'upload', 'dist', '--delete-after'], {
@@ -663,18 +663,23 @@ describe('hog error-tracking upload', () => {
         })
 
         expect(result.exitCode).toBe(EXIT_SUCCESS)
-        expect(result.stdout).toContain('Deleted dist/a\\x1b[2J.js.map')
+        expect(result.stdout).toContain('Deleted dist/a\\x1b[2J\\nb.js.map')
         expect(result.stdout).not.toContain('\u001b')
     })
 
     test('warning lines escape the terminal control characters a file name can carry', () => {
         expect(
             warningLines({
-                skipped: [{ path: 'dist/\u001b[2Japp.js', reason: 'its sourcemap is outside the selected paths' }],
+                skipped: [
+                    {
+                        path: 'dist/\u001b[2Japp\nDeleted /etc/hosts.js',
+                        reason: 'its sourcemap is outside the selected paths',
+                    },
+                ],
                 warnings: ['dist/\u001b]0;title\u0007app.js: Bun stops running this bundle'],
             })
         ).toEqual([
-            'Skipped dist/\\x1b[2Japp.js: its sourcemap is outside the selected paths',
+            'Skipped dist/\\x1b[2Japp\\nDeleted /etc/hosts.js: its sourcemap is outside the selected paths',
             'dist/\\x1b]0;title\\x07app.js: Bun stops running this bundle',
         ])
     })

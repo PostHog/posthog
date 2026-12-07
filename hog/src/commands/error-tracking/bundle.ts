@@ -3,12 +3,11 @@ import { relative, resolve } from 'node:path'
 
 import { defineCommand } from '@/core/command'
 import { EXIT_USAGE, HogError } from '@/core/errors'
-import { escapeControls } from '@/core/output'
 import { plural } from '@/core/text'
 import { bundleSources, removeOtherBundles } from '@/error-tracking/jvm'
 import { selectRoots } from '@/error-tracking/run'
 
-import { DRY_RUN_OPTION, warningLines } from './shared'
+import { DRY_RUN_OPTION, escapeLine, warningLines } from './shared'
 
 export default defineCommand({
     description: 'Bundle Java and Kotlin source files, so PostHog can show the code around each stack frame',
@@ -78,8 +77,8 @@ export default defineCommand({
                 ? `Dry run: ${files} would be bundled as ${result.id}. No file was written`
                 : `Bundled ${files} as ${result.id}`,
             effects: [
-                ...(result.path === null ? [] : [`Wrote ${escapeControls(result.path)}`]),
-                ...result.removed.map((path) => `Removed ${path}`),
+                ...(result.path === null ? [] : [`Wrote ${escapeLine(result.path)}`]),
+                ...result.removed.map((path) => `Removed ${escapeLine(path)}`),
             ],
         })
         out.notes({ warnings: warningLines(result) })

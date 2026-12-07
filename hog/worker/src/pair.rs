@@ -303,10 +303,18 @@ fn is_map_only(path: &Path, debug_id: Option<&str>, composed: bool) -> bool {
         && beside_executable(path)
 }
 
-// Bun names the map after `--outfile`: `app.map` beside `app`, or beside `app.exe` on Windows.
+// Bun names the map after `--outfile`: `app.map` beside `app`, or beside `app.exe` on Windows. Both
+// names come from the map's own file name, so they stay in its folder: `..map` names none.
 fn beside_executable(map: &Path) -> bool {
-    let executable = map.with_extension("");
-    is_bun_executable(&executable) || is_bun_executable(&executable.with_added_extension("exe"))
+    let Some(stem) = map
+        .file_stem()
+        .filter(|stem| !matches!(stem.to_str(), Some("." | "..")))
+    else {
+        return false;
+    };
+    let mut windows = stem.to_os_string();
+    windows.push(".exe");
+    is_bun_executable(&map.with_file_name(stem)) || is_bun_executable(&map.with_file_name(windows))
 }
 
 // Windows executables start with `MZ`, which `native` ignores: hog uploads no debug info from them.

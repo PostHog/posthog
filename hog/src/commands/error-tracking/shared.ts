@@ -196,11 +196,15 @@ export function releaseLines(out: Output, release: UploadReport['release']): str
     return release ? [`Release ${out.style(`${release.name}@${release.version}`, 'bold')}`] : []
 }
 
-// Skip reasons and warnings carry file names from the build, which can hold terminal escape sequences.
+// A file name from the build can hold terminal escape sequences, which would rewrite the terminal,
+// and newlines, which would start a forged line of output, so a printed line escapes both.
+export function escapeLine(text: string): string {
+    return escapeControls(text).replaceAll('\n', '\\n')
+}
+
+// Skip reasons and warnings carry file names from the build.
 export function warningLines(report: Pick<UploadReport, 'skipped' | 'warnings'>): string[] {
-    return [...report.skipped.map((skip) => `Skipped ${skip.path}: ${skip.reason}`), ...report.warnings].map(
-        escapeControls
-    )
+    return [...report.skipped.map((skip) => `Skipped ${skip.path}: ${skip.reason}`), ...report.warnings].map(escapeLine)
 }
 
 export function renderInjected(out: Output, injected: InjectedReport[]): void {
@@ -235,8 +239,8 @@ export function renderUpload(out: Output, report: UploadReport, effects: readonl
         effects: [
             ...releaseLines(out, report.release),
             ...effects,
-            ...(report.meta === null ? [] : [`Wrote ${escapeControls(report.meta)}`]),
-            ...report.deletedMaps.map((path) => `Deleted ${escapeControls(path)}`),
+            ...(report.meta === null ? [] : [`Wrote ${escapeLine(report.meta)}`]),
+            ...report.deletedMaps.map((path) => `Deleted ${escapeLine(path)}`),
         ],
     })
     if (report.symbolSets.length > 0) {
