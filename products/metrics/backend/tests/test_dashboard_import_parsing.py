@@ -16,6 +16,7 @@ from products.metrics.backend.dashboard_import.promql_text import (
     drop_match_all_matchers,
     metric_names,
     strip_grafana_ranges,
+    tokenize,
 )
 from products.metrics.backend.dashboard_import.spec import GridLayout, Threshold
 from products.metrics.backend.dashboard_import.tiles import display_settings
@@ -474,6 +475,18 @@ PROMQL_TEXT_GOLDEN = json.loads((Path(__file__).parent / "fixtures" / "promql_te
 @pytest.mark.parametrize("expr, expected", [(case["query"], case["metrics"]) for case in PROMQL_TEXT_GOLDEN["cases"]])
 def test_finds_the_metric_names_of_an_expression(expr: str, expected: list[str]) -> None:
     assert metric_names(expr) == expected
+
+
+@pytest.mark.parametrize(
+    "expr, kinds",
+    [
+        ('\\"' * 4096, ["punct", "unclosed"]),
+        ('up{job="api', ["ident", "punct", "ident", "punct", "unclosed"]),
+    ],
+    ids=["escaped_quotes", "unclosed_matcher"],
+)
+def test_an_unclosed_string_is_one_token_to_the_end(expr: str, kinds: list[str]) -> None:
+    assert [token.kind for token in tokenize(expr)] == kinds
 
 
 def test_reserved_words_match_the_golden_file() -> None:
