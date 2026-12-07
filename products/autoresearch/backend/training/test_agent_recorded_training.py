@@ -1,10 +1,13 @@
+from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
+import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
+from django.utils import timezone as django_timezone
 
 from parameterized import parameterized
 from rest_framework import status
@@ -26,6 +29,8 @@ from products.autoresearch.backend.presentation.views.serializers import (
     NEXT_STEP_MAX_LENGTH,
     NEXT_STEPS_MAX_ITEMS,
     OBJECT_JSON_MAX_BYTES,
+    VERDICT_NEXT_RUN_IN_DAYS_MAX,
+    VERDICT_REASON_MAX_LENGTH,
     CompleteTrainingRunSerializer,
     RecordIterationSerializer,
 )
@@ -82,6 +87,7 @@ class TestAgentRecordedTraining(TeamScopedTestMixin, APIBaseTest):
         runs_url: str | None = None,
         summary: str | None = None,
         headline: str | None = None,
+        baseline_of_model: str | None = None,
     ) -> Any:
         return self.client.post(
             f"{runs_url or self.runs_url}/{run_id}/iterations/",
@@ -94,6 +100,7 @@ class TestAgentRecordedTraining(TeamScopedTestMixin, APIBaseTest):
                 "agent_description": "test iteration",
                 **({"summary": summary} if summary is not None else {}),
                 **({"headline": headline} if headline is not None else {}),
+                **({"baseline_of_model": baseline_of_model} if baseline_of_model is not None else {}),
             },
             format="json",
         )
@@ -194,6 +201,40 @@ class TestAgentRecordedTraining(TeamScopedTestMixin, APIBaseTest):
         )
         assert resp.status_code == status.HTTP_400_BAD_REQUEST
 
+    @parameterized.expand(
+        [
+            ("current_champion", "champion", None, status.HTTP_201_CREATED),
+            # Promotion compares candidates with the baseline, so a refit of any other model would set a false bar.
+            ("challenger", "challenger", None, status.HTTP_400_BAD_REQUEST),
+            ("second_baseline_in_the_run", "champion", 0, status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_record_iteration_accepts_only_one_baseline_of_the_current_champion(
+        self, _name, role, existing_baseline_number, expected_status
+    ):
+        models = {
+            name: AutoresearchModel.objects.create(
+                pipeline=self.pipeline, role=model_role, model_recipe={}, recipe_hash=name, holdout_score=0.9
+            )
+            for name, model_role in [
+                ("champion", AutoresearchModel.Role.CHAMPION),
+                ("challenger", AutoresearchModel.Role.CHALLENGER),
+            ]
+        }
+        run_id = self._open_run()
+        if existing_baseline_number is not None:
+            resp = self._record(run_id, number=existing_baseline_number, baseline_of_model=str(models["champion"].pk))
+            assert resp.status_code == status.HTTP_201_CREATED, resp.json()
+
+        resp = self._record(run_id, number=1, baseline_of_model=str(models[role].pk))
+
+        assert resp.status_code == expected_status, resp.json()
+        recorded = AutoresearchIteration.objects.filter(training_run_id=UUID(run_id), iteration_number=1).first()
+        if expected_status == status.HTTP_201_CREATED:
+            assert recorded is not None and recorded.baseline_of_model_id == models["champion"].pk
+        else:
+            assert recorded is None
+
     def test_record_iteration_accepts_any_model_class(self):
         # model_class is informational at recording time — the agent's real model runs
         # as arbitrary code in a sandbox. The allowlist is enforced only at the legacy
@@ -286,29 +327,38 @@ class TestAgentRecordedTraining(TeamScopedTestMixin, APIBaseTest):
         ).exists()
 
     def test_complete_writes_backend_derived_summary(self):
-        run_id = self._open_run()
-        self._record(run_id, number=0, status_value="kept", holdout=0.75)
-        self._record(run_id, number=1, status_value="discarded", holdout=0.70)
-        self._record(
-            run_id,
-            number=2,
-            status_value="kept",
-            holdout=0.82,
-            spec={"model_class": "xgboost.XGBClassifier", "model_params": {}},
-        )
-        resp = self.client.post(f"{self.runs_url}/{run_id}/complete/", {}, format="json")
-        assert resp.status_code == status.HTTP_200_OK
-        summary = resp.json()["summary"]
-        assert summary["target_event"] == "$pageview"
-        assert summary["best_holdout_score"] == 0.82
-        assert summary["champion_promoted"] is True
-        assert summary["champion_model_class"] == "xgboost.XGBClassifier"
-        # kept iterations are ranked highest-AUC first; discarded land in dead_ends.
-        assert [it["iteration_number"] for it in summary["kept_ladder"]] == [2, 0]
-        assert [it["iteration_number"] for it in summary["dead_ends"]] == [1]
-        # Backend leaves the two judgment fields empty when the agent does not supply them.
-        assert summary["recommended_next"] == ""
-        assert summary["distillation"] == ""
+        with time_machine.travel(django_timezone.now(), tick=False):
+            run_id = self._open_run()
+            self._record(run_id, number=0, status_value="kept", holdout=0.75)
+            self._record(run_id, number=1, status_value="discarded", holdout=0.70)
+            self._record(
+                run_id,
+                number=2,
+                status_value="kept",
+                holdout=0.82,
+                spec={"model_class": "xgboost.XGBClassifier", "model_params": {}},
+            )
+            resp = self.client.post(f"{self.runs_url}/{run_id}/complete/", {}, format="json")
+            assert resp.status_code == status.HTTP_200_OK
+            summary = resp.json()["summary"]
+            assert summary["target_event"] == "$pageview"
+            assert summary["best_holdout_score"] == 0.82
+            assert summary["champion_promoted"] is True
+            assert summary["champion_model_class"] == "xgboost.XGBClassifier"
+            # kept iterations are ranked highest-AUC first; discarded land in dead_ends.
+            assert [it["iteration_number"] for it in summary["kept_ladder"]] == [2, 0]
+            assert [it["iteration_number"] for it in summary["dead_ends"]] == [1]
+            # Backend leaves the two judgment fields empty when the agent does not supply them.
+            assert summary["recommended_next"] == ""
+            assert summary["distillation"] == ""
+            assert resp.json()["research_evidence"] == {
+                "research_runs_since_gain": 1,
+                "champion_validated_dates": 0,
+                "first_outcome_due": (django_timezone.now() + timedelta(days=self.pipeline.horizon_days))
+                .date()
+                .isoformat(),
+                "consecutive_failed_runs": 0,
+            }
 
     def test_complete_persists_agent_summary_enrichment(self):
         run_id = self._open_run()
@@ -373,6 +423,35 @@ class TestAgentRecordedTraining(TeamScopedTestMixin, APIBaseTest):
         listed_run = next(r for r in self.client.get(f"{self.runs_url}/").json()["results"] if r["id"] == run_id)
         assert listed_run["headline"] == expected
         assert listed_run["iterations"][0]["headline"] == expected
+
+    @parameterized.expand(
+        [
+            (
+                verdict,
+                {"verdict": verdict, "verdict_reason": "Three runs found no gain.", "verdict_next_run_in_days": 14},
+                {"verdict": verdict, "verdict_reason": "Three runs found no gain.", "verdict_next_run_in_days": 14},
+            )
+            for verdict in ("continue", "refresh_only", "wait_for_outcomes", "needs_attention")
+        ]
+        + [
+            (
+                "unknown_verdict_dropped_with_its_reason",
+                {"verdict": "stop_forever", "verdict_reason": "Done.", "verdict_next_run_in_days": 7},
+                {"verdict": None, "verdict_reason": None, "verdict_next_run_in_days": None},
+            ),
+            ("no_verdict", {}, {"verdict": None, "verdict_reason": None, "verdict_next_run_in_days": None}),
+        ]
+    )
+    def test_complete_stores_the_agent_verdict(
+        self, _name: str, body: dict[str, Any], expected: dict[str, Any]
+    ) -> None:
+        run_id = self._open_run()
+        self._record(run_id, number=0)
+        resp = self.client.post(f"{self.runs_url}/{run_id}/complete/", body, format="json")
+        assert resp.status_code == status.HTTP_200_OK, resp.json()
+        assert {key: resp.json()[key] for key in expected} == expected
+        history_run = self.client.get(f"{self.runs_url}/history/").json()["runs"][0]
+        assert {key: history_run[key] for key in expected} == expected
 
     def test_complete_that_loses_the_race_to_failure_is_refused(self):
         run_id = self._open_run()
@@ -799,6 +878,36 @@ class TestAgentWriteSerializers(SimpleTestCase):
         serializer = CompleteTrainingRunSerializer(data={"next_steps": next_steps})
         assert not serializer.is_valid()
         assert "next_steps" in serializer.errors
+
+    @parameterized.expand(
+        [
+            ("verdict_normalized", {"verdict": " Refresh_Only "}, "verdict", "refresh_only"),
+            ("unknown_verdict", {"verdict": "stop"}, "verdict", None),
+            ("non_string_verdict", {"verdict": ["continue"]}, "verdict", None),
+            (
+                "long_reason_cut",
+                {"verdict_reason": "  No  gain\n" + "x" * VERDICT_REASON_MAX_LENGTH},
+                "verdict_reason",
+                ("No gain " + "x" * VERDICT_REASON_MAX_LENGTH)[:VERDICT_REASON_MAX_LENGTH],
+            ),
+            ("non_string_reason", {"verdict_reason": {"why": "saturated"}}, "verdict_reason", None),
+            ("interval_below_one", {"verdict_next_run_in_days": 0}, "verdict_next_run_in_days", None),
+            (
+                "interval_cut_to_max",
+                {"verdict_next_run_in_days": 10_000},
+                "verdict_next_run_in_days",
+                VERDICT_NEXT_RUN_IN_DAYS_MAX,
+            ),
+            ("interval_not_a_number", {"verdict_next_run_in_days": "soon"}, "verdict_next_run_in_days", None),
+            ("interval_boolean", {"verdict_next_run_in_days": True}, "verdict_next_run_in_days", None),
+        ]
+    )
+    def test_complete_never_rejects_a_bad_verdict(
+        self, _name: str, data: dict[str, Any], field: str, expected: Any
+    ) -> None:
+        serializer = CompleteTrainingRunSerializer(data=data)
+        assert serializer.is_valid(), serializer.errors
+        assert serializer.validated_data[field] == expected
 
     def test_complete_orders_explanation_features_strongest_first(self) -> None:
         serializer = CompleteTrainingRunSerializer(

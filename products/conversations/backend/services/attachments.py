@@ -103,13 +103,17 @@ def save_uploaded_media(
     *,
     validate_images: bool = True,
     raise_on_storage_error: bool = False,
+    pending: bool = False,
+    purpose: str = CONVERSATIONS_ATTACHMENT_MEDIA_PURPOSE,
+    created_by_id: int | None = None,
 ) -> UploadedMedia | None:
     """Persist a file to object storage via UploadedMedia, or return None on failure.
 
     Unless validate_images is False, stores the type that resolve_attachment_content_type
     returns, and rejects bytes that it finds invalid. With raise_on_storage_error, a failed
     object storage write raises AttachmentStorageError instead, so a caller that can retry
-    (a historical import) does not lose the file.
+    (a historical import) does not lose the file. A pending file has no public URL until its
+    caller clears the flag, and the abandoned-upload sweep deletes it if that never happens.
     """
     if not settings.OBJECT_STORAGE_ENABLED:
         logger.warning("conversations_attachment_no_object_storage", team_id=team.id)
@@ -126,8 +130,9 @@ def save_uploaded_media(
         team=team,
         file_name=file_name,
         content_type=content_type,
-        created_by=None,
-        purpose=CONVERSATIONS_ATTACHMENT_MEDIA_PURPOSE,
+        created_by_id=created_by_id,
+        purpose=purpose,
+        pending=pending,
     )
     try:
         save_content_to_object_storage(uploaded_media, content)

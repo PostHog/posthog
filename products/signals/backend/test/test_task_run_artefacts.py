@@ -1,10 +1,11 @@
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
 from django.db import transaction
+from django.utils import timezone
 
 from parameterized import parameterized
 
@@ -251,13 +252,17 @@ class TestTaskRunArtefacts(BaseTest):
         [
             ("settled_run_is_replaced", TaskRun.Status.FAILED, False),
             ("running_run_blocks", TaskRun.Status.IN_PROGRESS, True),
+            ("first_run_starting_blocks", None, True),
+            ("first_run_never_started_is_replaced", None, False, timedelta(minutes=3)),
         ]
     )
-    def test_rerun_over_another_tasks_claim(self, _name, holder_run_status, blocked):
+    def test_rerun_over_another_tasks_claim(self, _name, holder_run_status, blocked, holder_age=timedelta(0)):
         report = self._report()
         holder = self._task()
         record_implementation_task(team_id=self.team.id, report_id=str(report.id), task_id=str(holder.id))
-        TaskRun.objects.create(team=self.team, task=holder, status=holder_run_status)
+        Task.objects.filter(id=holder.id).update(created_at=timezone.now() - holder_age)
+        if holder_run_status is not None:
+            TaskRun.objects.create(team=self.team, task=holder, status=holder_run_status)
         holder_claim = get_active_claim(team_id=self.team.id, report_id=report.id)
         assert holder_claim is not None
         rerun = self._task(created_by=self.user)
@@ -285,16 +290,20 @@ class TestTaskRunArtefacts(BaseTest):
             ("running", TaskRun.Status.IN_PROGRESS, None, True),
             ("settled", TaskRun.Status.FAILED, None, False),
             ("shipped", TaskRun.Status.COMPLETED, "https://github.com/posthog/posthog/pull/1", False),
+            ("first_run_starting", None, None, True),
+            ("first_run_never_started", None, None, False, timedelta(minutes=3)),
         ]
     )
-    def test_implementation_in_flight_report_ids(self, _name, run_status, pr_url, expected):
+    def test_implementation_in_flight_report_ids(self, _name, run_status, pr_url, expected, task_age=timedelta(0)):
         report = self._report()
         idle_report = self._report()
         task = self._task()
         record_implementation_task(team_id=self.team.id, report_id=str(report.id), task_id=str(task.id))
-        TaskRun.objects.create(
-            team=self.team, task=task, status=run_status, output={"pr_url": pr_url} if pr_url else None
-        )
+        Task.objects.filter(id=task.id).update(created_at=timezone.now() - task_age)
+        if run_status is not None:
+            TaskRun.objects.create(
+                team=self.team, task=task, status=run_status, output={"pr_url": pr_url} if pr_url else None
+            )
 
         in_flight = implementation_in_flight_report_ids(
             team_id=self.team.id, report_ids=[str(report.id), str(idle_report.id)]

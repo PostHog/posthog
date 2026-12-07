@@ -4,6 +4,8 @@ from datetime import datetime
 from functools import cached_property
 from typing import Any, Optional
 
+from pydantic import BaseModel, ValidationError
+
 from posthog.schema import (
     BaseMathType,
     CachedMarketingAnalyticsRecommendationsQueryResponse,
@@ -17,6 +19,8 @@ from posthog.schema import (
     MarketingAnalyticsBaseColumns,
     MarketingAnalyticsDrillDownLevel,
     MarketingAnalyticsRecommendation,
+    MarketingAnalyticsRecommendationsConversionSource,
+    MarketingAnalyticsRecommendationsConversionSourceKind,
     MarketingAnalyticsRecommendationsDataGap,
     MarketingAnalyticsRecommendationsDataGapKind,
     MarketingAnalyticsRecommendationsQuery,
@@ -33,7 +37,7 @@ from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.database.models import DatabaseField
 from posthog.hogql.database.s3_table import S3Table
-from posthog.hogql.parser import parse_select
+from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.query import create_default_modifiers_for_team, execute_hogql_query
 
 from posthog.dataclasses import frozen
@@ -51,6 +55,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_analytics_tabl
 )
 from products.marketing_analytics.backend.hogql_queries.marketing_recommendations import (
     DISAPPROVED,
+    GOOGLE_ADS_ACCOUNT_LABEL,
     LIMITED_APPROVALS,
     RECOMMENDATION_SOURCE_TYPES,
     Ad,
@@ -59,6 +64,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     FlaggedAd,
     Keyword,
     KeywordTracking,
+    NetworkSpend,
     OrganicQueryStats,
     PolicyAds,
     PolicyTopic,
@@ -68,6 +74,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     TermKeywordStats,
     apply_resolutions,
     dedupe_account_agnostic_rules,
+    hidden_search_spend,
     recommend,
 )
 from products.marketing_analytics.backend.recommendation_access import can_resolve
@@ -83,6 +90,13 @@ from products.warehouse_sources.backend.facade.api import (
 class GoogleAdsSessions:
     total: int
     with_keyword: int
+
+
+@frozen
+class GoogleAdsCustomer:
+    descriptive_name: str | None = None
+    tracking_url_template: str | None = None
+    final_url_suffix: str | None = None
 
 
 ROW_LIMIT = 50000
@@ -125,6 +139,7 @@ class PostHogConversions:
     gap_message: str | None = None
     unmatched_campaigns: tuple[str, ...] = ()
     skipped_goals: tuple[str, ...] = ()
+    counted_goals: tuple[str, ...] = ()
 
 
 class _RecommendationGoalsTableQueryRunner(MarketingAnalyticsTableQueryRunner):
@@ -320,6 +335,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             by_campaign=dict(by_campaign),
             unmatched_campaigns=_unmatched_campaigns(sum(by_campaign.values()), unmatched),
             skipped_goals=tuple(goal.message for goal in skipped),
+            counted_goals=tuple(names),
         )
 
     @cached_property
@@ -393,6 +409,17 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             )
             has_performance_max = any(campaign.channel_type == "PERFORMANCE_MAX" for campaign in campaigns)
             data_gaps.extend(self._data_gaps(source, actions, missing, has_performance_max))
+            currency = self._currency(source)
+            customer = self._customer(source)
+            term_cost = self._search_term_cost_by_campaign(source)
+            if term_cost is not None and (hidden := hidden_search_spend(campaigns, term_cost, currency)):
+                data_gaps.append(
+                    MarketingAnalyticsRecommendationsDataGap(
+                        kind=MarketingAnalyticsRecommendationsDataGapKind.HIDDEN_SEARCH_SPEND,
+                        campaignTable=source.campaignTable,
+                        message=hidden,
+                    )
+                )
             results.extend(
                 recommend(
                     RecommendationInputs(
@@ -400,23 +427,28 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                         search_terms=tuple(self._search_terms(source, actions)),
                         organic_queries=organic_queries,
                         site_urls=site_urls,
-                        currency=self._currency(source),
+                        currency=currency,
                         days=self._days_with_data(source) or days,
                         term_keywords=tuple(self._term_keywords(source)),
                         ranking_pages=ranking_pages,
-                        keyword_tracking=self._keyword_tracking(source),
+                        keyword_tracking=self._keyword_tracking(customer),
                         ads=tuple(self._ads(source)),
                         keywords=tuple(self._keywords(source, organic_queries)),
                         excluded_searches=self._excluded_searches(source),
-                        policy_ads=tuple(self._policy_ads(source)),
+                        policy_ads=self._policy_ads(source),
                         flagged_ads=tuple(self._flagged_ads(source)),
                         customer_id=self._customer_id(source),
+                        account_name=self._account_name(source, customer),
                         search_term_conversions=posthog_by_campaign is None,
+                        posthog_conversions_unmatched=bool(posthog and posthog.unmatched_campaigns),
                     )
                 )
             )
         return MarketingAnalyticsRecommendationsQueryResponse(
-            results=dedupe_account_agnostic_rules(results), disclaimer=DISCLAIMER, dataGaps=data_gaps
+            results=dedupe_account_agnostic_rules(results),
+            disclaimer=DISCLAIMER,
+            dataGaps=data_gaps,
+            conversionSource=_conversion_source(posthog) if ads else None,
         )
 
     def _project_sources(self) -> list[MarketingAnalyticsRecommendationsSource]:
@@ -492,7 +524,8 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                     any({primary_status}), any(toString({status_reasons})),
                     any(campaign_budget_amount_micros) / 1000000, any({recommended_budget}) / 1000000,
                     any(toString({budget_id})), any(toString({serving_status})), any({target_cpa}) / 1000000,
-                    any(toString({tracking_url_template}))
+                    any(toString({tracking_url_template})), any(toString({search_partners})),
+                    any(toString({display}))
                 FROM {table} GROUP BY campaign_id
                 """,
                 source.campaignTable,
@@ -505,6 +538,8 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 serving_status=self._field(source.campaignTable, "campaign_status"),
                 target_cpa=self._field(source.campaignTable, "campaign_target_cpa_target_cpa_micros"),
                 tracking_url_template=self._field(source.campaignTable, "campaign_tracking_url_template"),
+                search_partners=self._field(source.campaignTable, "campaign_network_settings_target_search_network"),
+                display=self._field(source.campaignTable, "campaign_network_settings_target_content_network"),
             )
         }
         spend = {
@@ -519,20 +554,23 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 source.campaignStatsTable,
             )
         }
+        networks = self._network_spend(source.campaignStatsTable)
         shares = self._impression_shares(source.campaignImpressionShareTable)
         selected = self._selected_campaign_conversions(source.campaignConversionActionTable, actions)
         performance_max_terms = self._readable(source.performanceMaxSearchTermTable)
         campaigns = []
-        for campaign_id, (_, cost, conversions) in spend.items():
+        for campaign_id, (_, cost, google_conversions) in spend.items():
             definition = definitions.get(campaign_id)
             if not definition or not cost:
                 continue
+            conversions = google_conversions
             if posthog_by_campaign is not None:
                 conversions = posthog_by_campaign.get(campaign_id, 0.0)
             # Performance Max search terms count primary actions, and its brand leak subtracts them from the campaign.
             elif selected is not None and not (definition[2] == "PERFORMANCE_MAX" and performance_max_terms):
                 conversions = selected.get(campaign_id, 0.0)
             share = shares.get(campaign_id, (None, None, None))
+            campaign_networks = networks.get(campaign_id, {})
             campaigns.append(
                 CampaignStats(
                     id=campaign_id,
@@ -554,9 +592,33 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                     tracking_url_template=definition[10] or None,
                     # With conversions that match no campaign, a campaign without any may own some of them.
                     conversions_measured=not (has_unmatched_conversions and not conversions),
+                    google_conversions=float(google_conversions or 0) if posthog_by_campaign is not None else None,
+                    targets_search_partners=_setting(definition[11]),
+                    targets_display=_setting(definition[12]),
+                    google_search_spend=campaign_networks.get("SEARCH"),
+                    search_partners_spend=campaign_networks.get("SEARCH_PARTNERS"),
+                    display_spend=campaign_networks.get("CONTENT"),
                 )
             )
         return campaigns
+
+    def _network_spend(self, table: str) -> dict[str, dict[str, NetworkSpend]]:
+        by_campaign: dict[str, dict[str, NetworkSpend]] = defaultdict(dict)
+        if not self._has_field(table, "segments_ad_network_type"):
+            return by_campaign
+        for row in self._select(
+            """
+                SELECT toString(campaign_id), toString(segments_ad_network_type),
+                    sum(toFloat(metrics_cost_micros)) / 1000000, sum(toFloat(metrics_conversions))
+                FROM {table}
+                WHERE toDate(segments_date) >= toDate({date_from}) AND toDate(segments_date) <= toDate({date_to})
+                    AND toString(segments_ad_network_type) IN ('SEARCH', 'SEARCH_PARTNERS', 'CONTENT')
+                GROUP BY campaign_id, segments_ad_network_type
+                """,
+            table,
+        ):
+            by_campaign[row[0]][row[1]] = NetworkSpend(cost=float(row[2] or 0), conversions=float(row[3] or 0))
+        return by_campaign
 
     @cached_property
     def _google_ads_sessions(self) -> GoogleAdsSessions:
@@ -582,36 +644,43 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             return GoogleAdsSessions(total=0, with_keyword=0)
         return GoogleAdsSessions(total=int(rows[0][0] or 0), with_keyword=int(rows[0][1] or 0))
 
-    def _keyword_tracking(self, source: MarketingAnalyticsRecommendationsSource) -> KeywordTracking | None:
+    def _customer(self, source: MarketingAnalyticsRecommendationsSource) -> GoogleAdsCustomer:
+        table = source.customerTable
+        if not self._readable(table):
+            return GoogleAdsCustomer()
+        assert table
+        rows = self._select(
+            "SELECT any(toString({name})), any(toString({template})), any(toString({suffix})) FROM {table}",
+            table,
+            name=self._field(table, "customer_descriptive_name"),
+            template=self._field(table, "customer_tracking_url_template"),
+            suffix=self._field(table, "customer_final_url_suffix"),
+        )
+        if not rows:
+            return GoogleAdsCustomer()
+        name, template, suffix = rows[0]
+        return GoogleAdsCustomer(
+            descriptive_name=name or None, tracking_url_template=template or None, final_url_suffix=suffix or None
+        )
+
+    def _keyword_tracking(self, customer: GoogleAdsCustomer) -> KeywordTracking | None:
         sessions = self._google_ads_sessions
         if not sessions.total:
             return None
-        name, template, suffix = None, None, None
-        table = source.customerTable
-        if self._readable(table):
-            assert table
-            rows = self._select(
-                "SELECT any(toString({name})), any(toString({template})), any(toString({suffix})) FROM {table}",
-                table,
-                name=self._field(table, "customer_descriptive_name"),
-                template=self._field(table, "customer_tracking_url_template"),
-                suffix=self._field(table, "customer_final_url_suffix"),
-            )
-            if rows:
-                name, template, suffix = rows[0]
         return KeywordTracking(
-            account_name=name or self._account_label(source),
             sessions=sessions.total,
             sessions_with_keyword=sessions.with_keyword,
-            account_tracking_url_template=template or None,
-            account_final_url_suffix=suffix or None,
+            account_tracking_url_template=customer.tracking_url_template,
+            account_final_url_suffix=customer.final_url_suffix,
         )
 
-    def _account_label(self, source: MarketingAnalyticsRecommendationsSource) -> str:
+    def _account_name(self, source: MarketingAnalyticsRecommendationsSource, customer: GoogleAdsCustomer) -> str:
+        if customer.descriptive_name:
+            return customer.descriptive_name
         customer_id = self._customer_id(source)
         if customer_id and len(customer_id) == 10:
             customer_id = f"{customer_id[:3]}-{customer_id[3:6]}-{customer_id[6:]}"
-        return f"Google Ads account {customer_id}" if customer_id else "Google Ads account"
+        return f"{GOOGLE_ADS_ACCOUNT_LABEL} {customer_id}" if customer_id else GOOGLE_ADS_ACCOUNT_LABEL
 
     def _impression_shares(self, table: str | None) -> dict[str, tuple[float | None, ...]]:
         if not table or not self._readable(table):
@@ -723,6 +792,41 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             table,
             actions=ast.Constant(value=actions),
         )
+        return {row[0]: float(row[1] or 0) for row in rows}
+
+    def _search_term_cost_by_campaign(self, source: MarketingAnalyticsRecommendationsSource) -> dict[str, float] | None:
+        # Summed apart from the search term rows, which stop at the row limit and would make the rest look hidden.
+        if not self._readable(source.searchTermTable) or not self._readable(source.campaignStatsTable):
+            return None
+        assert source.searchTermTable and source.campaignStatsTable
+        rows = self._select(
+            """
+            SELECT toString(campaign_id), sum(toFloat(metrics_cost_micros)) / 1000000, max(toDate(segments_date))
+            FROM {table}
+            WHERE toDate(segments_date) >= toDate({date_from}) AND toDate(segments_date) <= toDate({date_to})
+            GROUP BY campaign_id
+            """,
+            source.searchTermTable,
+        )
+        if not rows:
+            return None
+        # Other channels keep serving after Search stops, so only campaigns with search terms date the sync.
+        last_campaign_day = self._select(
+            """
+            SELECT max(toDate(segments_date)) FROM {table}
+            WHERE toDate(segments_date) >= toDate({date_from}) AND toDate(segments_date) <= toDate({date_to})
+                AND has({campaign_ids}, toString(campaign_id))
+            """,
+            source.campaignStatsTable,
+            campaign_ids=ast.Constant(value=[row[0] for row in rows]),
+        )
+        # The two tables sync apart, so days the search terms have not synced yet would look hidden.
+        if (
+            not last_campaign_day
+            or not last_campaign_day[0][0]
+            or max(row[2] for row in rows) < last_campaign_day[0][0]
+        ):
+            return None
         return {row[0]: float(row[1] or 0) for row in rows}
 
     def _search_terms(
@@ -919,24 +1023,29 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             if row[0]
         ]
 
-    def _policy_ads(self, source: MarketingAnalyticsRecommendationsSource) -> list[PolicyAds]:
-        if not source.adTable or not self._readable(source.adTable):
-            return []
+    def _policy_ads(self, source: MarketingAnalyticsRecommendationsSource) -> tuple[PolicyAds, ...] | None:
+        if (
+            not source.adTable
+            or not self._readable(source.adTable)
+            or not self._has_field(source.adTable, "ad_group_ad_policy_summary_approval_status")
+        ):
+            return None
         # Counted in the query, so the row limit on the ad list never cuts a campaign's totals.
         rows = self._select(
             """
             SELECT toString(campaign_id), countIf({status} = {disapproved}), countIf(has({limited}, {status}))
             FROM {table}
-            WHERE ad_group_ad_status = 'ENABLED'
+            WHERE ad_group_ad_status = 'ENABLED' AND {serving_ad_group}
             GROUP BY campaign_id
             HAVING countIf({status} = {disapproved}) + countIf(has({limited}, {status})) > 0
             """,
             source.adTable,
+            serving_ad_group=self._in_enabled_ad_group(source),
             status=self._field(source.adTable, "ad_group_ad_policy_summary_approval_status"),
             disapproved=ast.Constant(value=DISAPPROVED),
             limited=ast.Array(exprs=[ast.Constant(value=status) for status in sorted(LIMITED_APPROVALS)]),
         )
-        return [PolicyAds(campaign_id=row[0], disapproved=int(row[1]), limited=int(row[2])) for row in rows]
+        return tuple(PolicyAds(campaign_id=row[0], disapproved=int(row[1]), limited=int(row[2])) for row in rows)
 
     def _flagged_ads(self, source: MarketingAnalyticsRecommendationsSource) -> list[FlaggedAd]:
         if not source.adTable or not self._readable(source.adTable):
@@ -947,12 +1056,14 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             f"""
             SELECT toString(campaign_id), toString({{ad_id}}), {{headlines}}, {{plain}}, {{policy_topics}}
             FROM {{table}}
-            WHERE ad_group_ad_status = 'ENABLED' AND ({{status}} = {{disapproved}} OR has({{limited}}, {{status}}))
+            WHERE ad_group_ad_status = 'ENABLED' AND {{serving_ad_group}}
+                AND ({{status}} = {{disapproved}} OR has({{limited}}, {{status}}))
             ORDER BY campaign_id, {{status}} != {{disapproved}}, {{ad_id}}
             LIMIT {FLAGGED_ADS_PER_CAMPAIGN} BY campaign_id
             LIMIT {ROW_LIMIT}
             """,
             source.adTable,
+            serving_ad_group=self._in_enabled_ad_group(source),
             status=status,
             ad_id=ad_id,
             headlines=self._field(source.adTable, "ad_group_ad_ad_responsive_search_ad_headlines"),
@@ -970,6 +1081,20 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             )
             for row in rows
         ]
+
+    def _in_enabled_ad_group(self, source: MarketingAnalyticsRecommendationsSource) -> ast.Expr:
+        if (
+            not source.adGroupTable
+            or not self._readable(source.adGroupTable)
+            or not self._has_field(source.adGroupTable, "ad_group_id")
+            or not self._has_field(source.adGroupTable, "ad_group_status")
+        ):
+            return ast.Constant(value=True)
+        # Ad groups sync apart from ads, so an ad group missing from the table still counts as enabled.
+        return parse_expr(
+            "toString(ad_group_id) NOT IN (SELECT toString(ad_group_id) FROM {ad_groups} WHERE toString(ad_group_status) != 'ENABLED')",
+            placeholders={"ad_groups": ast.Field(chain=list[str | int](source.adGroupTable.split(".")))},
+        )
 
     def _organic_queries(self, source: MarketingAnalyticsRecommendationsSource) -> list[OrganicQueryStats]:
         if not source.queryTable or not self._readable(source.queryTable):
@@ -1056,6 +1181,10 @@ def _posthog_conversions_failed() -> PostHogConversions:
     )
 
 
+def _setting(value: str | None) -> bool | None:
+    return {"true": True, "false": False}.get((value or "").lower())
+
+
 def _unmatched_campaigns(matched_conversions: float, unmatched: dict[str, float]) -> tuple[str, ...]:
     # An empty utm_campaign names nothing to map, and a few stray conversions must not block every campaign.
     named = {campaign: conversions for campaign, conversions in unmatched.items() if campaign.strip()}
@@ -1063,6 +1192,16 @@ def _unmatched_campaigns(matched_conversions: float, unmatched: dict[str, float]
     if total < UNMATCHED_MIN_SHARE * (matched_conversions + total):
         return ()
     return tuple(sorted(named, key=lambda campaign: -named[campaign]))
+
+
+def _conversion_source(posthog: PostHogConversions | None) -> MarketingAnalyticsRecommendationsConversionSource:
+    if posthog is None or posthog.by_campaign is None:
+        return MarketingAnalyticsRecommendationsConversionSource(
+            kind=MarketingAnalyticsRecommendationsConversionSourceKind.GOOGLE_ADS, goalNames=[]
+        )
+    return MarketingAnalyticsRecommendationsConversionSource(
+        kind=MarketingAnalyticsRecommendationsConversionSourceKind.POSTHOG, goalNames=list(posthog.counted_goals)
+    )
 
 
 def _posthog_gaps(posthog: PostHogConversions) -> list[MarketingAnalyticsRecommendationsDataGap]:
@@ -1103,6 +1242,7 @@ def _recommendation_source(source_type: str, tables: dict[str, str]) -> Marketin
             searchTermTable=tables.get("search_term_stats"),
             searchTermKeywordTable=tables.get("search_term_keyword_stats"),
             adTable=tables.get("ad"),
+            adGroupTable=tables.get("ad_group"),
             keywordTable=tables.get("keyword"),
             performanceMaxSearchTermTable=tables.get("performance_max_search_term_stats"),
             campaignConversionActionTable=tables.get("campaign_conversion_action_stats"),
@@ -1119,39 +1259,54 @@ def _recommendation_source(source_type: str, tables: dict[str, str]) -> Marketin
     )
 
 
-def _json_messages(value: str | None) -> list[dict[str, Any]]:
-    # The sync stores a repeated message field as a JSON list of JSON messages.
+class _TextAsset(BaseModel):
+    text: str = ""
+
+
+class _TextList(BaseModel):
+    texts: list[str] = []
+
+
+class _PolicyEvidence(BaseModel):
+    textList: _TextList | None = None
+
+
+class _PolicyTopicEntry(BaseModel):
+    topic: str
+    type: str | None = None
+    evidences: list[_PolicyEvidence] = []
+
+
+def _json_messages[M: BaseModel](value: str | None, model: type[M]) -> list[M]:
+    # The sync stores a repeated message field as a JSON list of JSON messages. A message that doesn't validate is skipped.
     try:
         items = json.loads(value) if value else []
-        parsed = [json.loads(item) if isinstance(item, str) else item for item in items]
-    except (ValueError, TypeError):
+    except ValueError:
         return []
-    return [item for item in parsed if isinstance(item, dict)]
+    messages = []
+    for item in items if isinstance(items, list) else []:
+        try:
+            messages.append(model.model_validate_json(item) if isinstance(item, str) else model.model_validate(item))
+        except ValidationError:
+            continue
+    return messages
 
 
 def _asset_texts(value: str | None) -> tuple[str, ...]:
-    return tuple(text for asset in _json_messages(value) if isinstance(text := asset.get("text"), str) and text)
-
-
-def _items(value: object) -> list[object]:
-    return value if isinstance(value, list) else []
+    return tuple(asset.text for asset in _json_messages(value, _TextAsset) if asset.text)
 
 
 def _policy_topics(value: str | None) -> tuple[PolicyTopic, ...]:
     return tuple(
         PolicyTopic(
-            topic=entry["topic"],
-            type=str(entry.get("type") or ""),
+            topic=entry.topic,
+            type=entry.type or "",
             texts=tuple(
-                text
-                for evidence in _items(entry.get("evidences"))
-                if isinstance(evidence, dict) and isinstance(text_list := evidence.get("textList"), dict)
-                for text in _items(text_list.get("texts"))
-                if isinstance(text, str) and text
+                text for evidence in entry.evidences if evidence.textList for text in evidence.textList.texts if text
             ),
         )
-        for entry in _json_messages(value)
-        if isinstance(entry.get("topic"), str) and entry["topic"]
+        for entry in _json_messages(value, _PolicyTopicEntry)
+        if entry.topic
     )
 
 

@@ -45,7 +45,7 @@ from posthog.clickhouse.query_tagging import (
 )
 from posthog.clickhouse.workload import PINNED_CLUSTER_WORKLOADS
 from posthog.dataclasses import frozen
-from posthog.errors import clickhouse_error_type, wrap_clickhouse_query_error
+from posthog.errors import clickhouse_error_type, sanitize_clickhouse_query_error, wrap_clickhouse_query_error
 from posthog.exceptions_capture import capture_exception
 from posthog.settings import CLICKHOUSE_PER_TEAM_QUERY_SETTINGS, DEBUG, TEST
 from posthog.utils import generate_short_id, patchable
@@ -372,6 +372,7 @@ def sync_execute(
     ch_user: ClickHouseUser = ClickHouseUser.DEFAULT,
     external_tables: Optional[list[ClickHouseExternalTable]] = None,
     send_receive_timeout: Optional[int] = None,
+    sanitize_errors: bool = False,
 ):
     """
     Executes a synchronous query on the ClickHouse database based on predefined workloads and tags.
@@ -409,6 +410,7 @@ def sync_execute(
         ClickHouseUser.DEFAULT.
     external_tables (Optional[list[ClickHouseExternalTable]]): Query-scoped external data tables
         sent alongside the query instead of inlined.
+    sanitize_errors (bool): Remove database error details before failures reach tracing.
 
     Returns:
     Union[List[Tuple], int, None]: The result of the query. For select queries, it returns a list of
@@ -503,15 +505,17 @@ def sync_execute(
 
     add_fallback_query_tags(tags)
 
+    routing_product = None if tags.product_from_client else tags.product
+
     # A ch_user tag wins on the Max AI worker, because the worker also hosts work with its own
     # ClickHouse user and concurrency budget, such as the alerts platform's AI insight checks.
-    if tags.product == Product.MAX_AI or (tags.service_name == "temporal-worker-max-ai" and not tags.ch_user):
+    if routing_product == Product.MAX_AI or (tags.service_name == "temporal-worker-max-ai" and not tags.ch_user):
         ch_user = ClickHouseUser.MAX_AI
-    elif tags.product == Product.ENDPOINTS:
+    elif routing_product == Product.ENDPOINTS:
         ch_user = ClickHouseUser.ENDPOINTS
-    elif tags.product == Product.BILLING:
+    elif routing_product == Product.BILLING:
         ch_user = ClickHouseUser.BILLING
-    elif tags.product == Product.LLM_ANALYTICS and tags.kind == "temporal" and ch_user == ClickHouseUser.DEFAULT:
+    elif routing_product == Product.LLM_ANALYTICS and tags.kind == "temporal" and ch_user == ClickHouseUser.DEFAULT:
         # Temporal only, because the interactive AI observability API shares this product tag and
         # belongs on APP rather than behind a batch concurrency budget. Callers that named a user
         # keep it, so HogQL's own metadata lookups don't spend the budget meant for real queries.
@@ -616,6 +620,8 @@ def sync_execute(
             workload=workload.value if workload else "None",
             chargeable=str(tags.chargeable or "0"),
         ).inc()
+        if sanitize_errors:
+            raise sanitize_clickhouse_query_error(e) from None
         err = wrap_clickhouse_query_error(e)
         # The wrapper returns the same object for anything that is not a ServerException. Raising
         # that with `from e` makes the exception its own __cause__.

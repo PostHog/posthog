@@ -1,3 +1,5 @@
+import { MOCK_DEFAULT_ORGANIZATION } from 'lib/api.mock'
+
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
@@ -5,10 +7,13 @@ import type { DashboardBasicApi } from '@posthog/products-dashboards/frontend/ge
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import * as retryImportModule from 'lib/utils/retryImport'
 import { maxGlobalLogic } from 'scenes/max/maxGlobalLogic'
 import { maxLogic } from 'scenes/max/maxLogic'
+import { organizationLogic } from 'scenes/organizationLogic'
 import { urls } from 'scenes/urls'
 
+import { aiPromptLogic } from '~/layout/ai/aiPromptLogic'
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { useMocks } from '~/mocks/jest'
 import { pinnedDashboardsModel } from '~/models/pinnedDashboardsModel'
@@ -24,6 +29,7 @@ describe('aiFirstHomepageLogic', () => {
 
     beforeEach(() => {
         localStorage.clear()
+        sessionStorage.clear()
         useMocks({
             get: {
                 '/api/environments/:team_id/conversations/': { results: [] },
@@ -84,12 +90,115 @@ describe('aiFirstHomepageLogic', () => {
 
         logic.actions.setQuery('what is my dau')
         logic.actions.submitQuery('ai')
+        if (sandboxFlagOn) {
+            expect(logic.values.mode).toEqual('idle')
+            expect(logic.values.threadStarted).toBe(false)
+        }
         await expectLogic(logic).delay(1)
 
         expect(router.values.location.pathname).toEqual(expectedPathname)
         expect(logic.values.mode).toEqual(expectedMode)
-        // The prompt rides along as `ask`, which the new surface's composer seeds and submits.
-        expect(router.values.searchParams.ask).toEqual(sandboxFlagOn ? 'what is my dau' : undefined)
+        expect(router.values.searchParams.ask).toBeUndefined()
+        expect(aiPromptLogic.values.pendingPrompts.scene?.prompt).toEqual(sandboxFlagOn ? 'what is my dau' : undefined)
+    })
+
+    it('keeps a second question in the input while the first one is still being handed off', async () => {
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.PHAI_SANDBOX_MODE], {
+            [FEATURE_FLAGS.PHAI_SANDBOX_MODE]: true,
+        })
+        router.actions.push(urls.projectHomepage())
+        aiPromptLogic.mount()
+        const realRetryImport = retryImportModule.retryImport
+        let releaseChunk = (): void => {}
+        const chunkLoaded = new Promise<void>((resolve) => {
+            releaseChunk = resolve
+        })
+        const loadChunk = jest.spyOn(retryImportModule, 'retryImport').mockImplementation(async (factory) => {
+            await chunkLoaded
+            return realRetryImport(factory)
+        })
+
+        try {
+            logic.actions.setQuery('what is my dau')
+            logic.actions.submitQuery('ai')
+            logic.actions.setQuery('what is my wau')
+            logic.actions.submitQuery('ai')
+            expect(logic.values).toMatchObject({ query: 'what is my wau', mode: 'idle' })
+            releaseChunk()
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(aiPromptLogic.values.pendingPrompts.scene?.prompt).toEqual('what is my dau')
+            expect(logic.values.query).toEqual('what is my wau')
+        } finally {
+            loadChunk.mockRestore()
+        }
+    })
+
+    it.each([
+        { shown: 'the homepage unmounts', leave: () => logic.unmount() },
+        {
+            shown: 'the person switches to search',
+            leave: () => {
+                logic.actions.setQuery('signups')
+                logic.actions.submitQuery('search')
+            },
+        },
+    ])('drops the new-view handoff when $shown while the chunk loads', async ({ leave }) => {
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.PHAI_SANDBOX_MODE], {
+            [FEATURE_FLAGS.PHAI_SANDBOX_MODE]: true,
+        })
+        router.actions.push(urls.projectHomepage())
+        aiPromptLogic.mount()
+        const realRetryImport = retryImportModule.retryImport
+        let releaseChunk = (): void => {}
+        const chunkLoaded = new Promise<void>((resolve) => {
+            releaseChunk = resolve
+        })
+        const loadChunk = jest.spyOn(retryImportModule, 'retryImport').mockImplementationOnce(async (factory) => {
+            await chunkLoaded
+            return realRetryImport(factory)
+        })
+
+        try {
+            logic.actions.setQuery('what is my dau')
+            logic.actions.submitQuery('ai')
+            leave()
+            releaseChunk()
+            await new Promise((resolve) => setImmediate(resolve))
+
+            expect(aiPromptLogic.values.pendingPrompts.scene).toBeNull()
+            expect(router.values.location.pathname).toEqual('/project/997/home')
+        } finally {
+            loadChunk.mockRestore()
+            if (!logic.isMounted()) {
+                logic.mount()
+            }
+        }
+    })
+
+    // Without the gate, the prompt was sent before the consent wall showed, and the user lost it.
+    it('holds an AI prompt in the input until the organization approves AI data processing', async () => {
+        organizationLogic.actions.loadCurrentOrganizationSuccess({
+            ...MOCK_DEFAULT_ORGANIZATION,
+            is_ai_data_processing_approved: false,
+        })
+        router.actions.push(urls.projectHomepage())
+
+        logic.actions.setQuery('what is my dau')
+        logic.actions.submitAiQuery()
+        await expectLogic(logic).toMatchValues({
+            mode: 'idle',
+            threadStarted: false,
+            query: 'what is my dau',
+            aiConsentRequired: true,
+        })
+
+        organizationLogic.actions.loadCurrentOrganizationSuccess({
+            ...MOCK_DEFAULT_ORGANIZATION,
+            is_ai_data_processing_approved: true,
+        })
+        logic.actions.submitAiQuery()
+        await expectLogic(logic).toMatchValues({ mode: 'ai', threadStarted: true, query: 'what is my dau' })
     })
 
     it('shares the rail row budget between pinned and recents, and fills suggestions to four', () => {

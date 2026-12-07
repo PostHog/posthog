@@ -17,7 +17,6 @@ export const ENGINE_LABELS: Record<string, string> = {
     'exa-answer': 'Exa',
     'gemini-google-search': 'Gemini',
     'perplexity-web-search': 'Perplexity',
-    'claude-no-search': 'Claude (no search)',
     'openai-no-search': 'ChatGPT (no search)',
 }
 
@@ -31,9 +30,17 @@ export const unavailableEngineReason = (setting: { available: boolean }): string
     setting.available ? undefined : "This engine isn't set up for this project yet."
 
 /** Engines that answer from training data alone. They never cite, so their columns show mentions. */
-const NO_SEARCH_ENGINES = new Set(['claude-no-search', 'openai-no-search'])
+const NO_SEARCH_ENGINES = new Set(['openai-no-search'])
 
 export const isNoSearchEngine = (engine: string): boolean => NO_SEARCH_ENGINES.has(engine)
+
+// Settings no longer offers these, but their past answers still show. A project that runs one keeps it listed,
+// so it can be switched off.
+const RETIRED_ENGINES = new Set(['perplexity-web-search', 'exa-answer', 'openai-no-search'])
+
+export const settingsEngines = <T extends { engine: string; enabled: boolean; available: boolean }>(
+    engines: readonly T[]
+): T[] => engines.filter((setting) => !RETIRED_ENGINES.has(setting.engine) || (setting.enabled && setting.available))
 
 // Matched on the id's prefix, so a new engine from the same assistant (a no-search variant, say) gets
 // its mark and color without an entry here.
@@ -177,19 +184,3 @@ export const windowRange = ({ window_from, window_to }: ReportWindow): string =>
     window_from === window_to
         ? `on ${windowDay(window_to)}`
         : `from ${windowDay(window_from)} to ${windowDay(window_to)}`
-
-/** The heading over a tab's numbers, such as "Oct 18 to Nov 17, Claude, topic Pricing". */
-export const filtersHeading = ({
-    window_from,
-    window_to,
-    engine,
-    topic,
-}: ReportWindow & {
-    engine?: string | null
-    topic?: string | null
-}): string =>
-    [
-        window_from === window_to ? windowDay(window_to) : `${windowDay(window_from)} to ${windowDay(window_to)}`,
-        engine ? engineLabel(engine) : 'all engines',
-        ...(topic === null || topic === undefined ? [] : [topic ? `topic ${topic}` : 'prompts with no topic']),
-    ].join(', ')

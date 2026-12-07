@@ -11,8 +11,8 @@ import { urls } from 'scenes/urls'
 import { Experiment, FeatureFlagType } from '~/types'
 
 import { hasEnded, isLaunched } from 'products/experiments/frontend/experimentStatus'
-
-import { featureFlagEligibleForExperiment } from './utils'
+import { featureFlagEligibleForExperiment } from 'products/experiments/frontend/utils'
+import { isV1FeatureFlagConfig } from 'products/feature_flags/frontend/featureFlagConfigFormat'
 
 interface ExperimentFlagKeyInputProps {
     flagKey: string
@@ -43,6 +43,7 @@ export function ExperimentFlagKeyInput({
     showReuseFlag,
     onToggleReuseFlag,
 }: ExperimentFlagKeyInputProps): JSX.Element {
+    // oxlint-disable-next-line react-doctor/rendering-hoist-jsx
     const resetAnalysisLink = (
         <Link to="https://posthog.com/docs/experiments/managing-lifecycle" target="_blank">
             Reset analysis
@@ -165,6 +166,11 @@ export function ExperimentFlagKeyInput({
                                         featureFlagEligibleForExperiment(flag)
                                     } catch (error) {
                                         disabledReason = (error as Error).message
+                                    }
+                                    // A copy keeps the source experiment's variants, so it can't run on a rule
+                                    if (!disabledReason && !isV1FeatureFlagConfig(flag.filters)) {
+                                        disabledReason =
+                                            "An experiment can't be copied onto a feature flag with rules yet."
                                     }
                                     return (
                                         <LemonButton

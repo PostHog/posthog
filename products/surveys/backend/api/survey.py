@@ -10,7 +10,7 @@ from uuid import UUID
 
 from django.conf import settings
 from django.core.cache import cache
-from django.db import models, transaction
+from django.db import models, router, transaction
 from django.db.models import QuerySet
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.http.request import split_domain_port
@@ -89,10 +89,16 @@ from products.approvals.backend.presentation.mixins import ApprovalHandlingMixin
 from products.approvals.backend.transactions import gated_atomic
 from products.feature_flags.backend.api.feature_flag import (
     BEHAVIOURAL_COHORT_FOUND_ERROR_CODE,
+    REALTIME_COHORT_NOT_READY_ERROR_CODE,
     MinimalFeatureFlagSerializer,
     assert_feature_flag_write_scope,
 )
-from products.feature_flags.backend.facade.api import create_flag, update_flag
+from products.feature_flags.backend.facade.api import (
+    create_flag,
+    lock_and_check_flag_activation,
+    lock_flags_with_dependencies,
+    update_flag,
+)
 from products.feature_flags.backend.facade.config import ConfigFormatError
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.ownership import FLAG_OWNER_SURVEY, assert_flag_available_for
@@ -109,6 +115,7 @@ from products.surveys.backend.internal_targeting import (
 )
 from products.surveys.backend.llm import gemini_configured
 from products.surveys.backend.models import (
+    ITERATION_SCHEDULE_FIELDS,
     MAX_ITERATION_COUNT,
     MAX_ITERATION_FREQUENCY_DAYS,
     Survey,
@@ -490,6 +497,57 @@ def get_survey_conditions_with_actions(
                 ]
             }
     return conditions
+
+
+def survey_flags_should_be_active(survey: "Survey") -> bool:
+    return bool(survey.start_date) and not survey.end_date and not survey.archived
+
+
+def lock_survey_flags(survey: "Survey", user: User) -> None:
+    """Lock the survey's flags with their dependencies and dependents in id order, as the flag serializer does.
+
+    Call it inside the transaction before any write to the survey row. A flag edit that holds a flag lock can
+    wait for the survey row, so a writer that holds the survey row first and then waits for a flag can deadlock with it.
+    """
+    flag_ids = [flag_id for flag_id in (survey.targeting_flag_id, survey.internal_targeting_flag_id) if flag_id]
+    if flag_ids:
+        lock_flags_with_dependencies(flag_ids, team=survey.team, user=user)
+
+
+def sync_survey_flags_active_state(survey: "Survey", user: User) -> None:
+    flag_ids = {
+        flag_field: getattr(survey, f"{flag_field}_id") for flag_field in ("targeting_flag", "internal_targeting_flag")
+    }
+    with transaction.atomic():
+        lock_survey_flags(survey, user)
+        # Lock the flags before reading the survey's lifecycle fields. The sync that takes the locks last then sees
+        # every start, end or archive write committed before it, so racing lifecycle changes converge on the
+        # survey's latest state. Fresh rows also keep the activity log, which diffs against the stored row, from
+        # logging a rollback of a concurrent targeting edit.
+        locked_flags = {
+            flag_field: FeatureFlag._base_manager.select_for_update().get(id=flag_id)
+            for flag_field, flag_id in flag_ids.items()
+            if flag_id is not None
+        }
+        # The router can send an opted-in Survey read to a replica, which can't see this transaction's writes.
+        stored_survey = (
+            Survey._base_manager.using(router.db_for_write(Survey))
+            .only("start_date", "end_date", "archived")
+            .get(id=survey.id)
+        )
+        should_be_active = survey_flags_should_be_active(stored_survey)
+        for flag_field, flag in locked_flags.items():
+            setattr(survey, flag_field, flag)
+            # A database constraint keeps an archived flag disabled, and a person archived it on purpose.
+            if flag.archived or flag.active == should_be_active:
+                continue
+            if should_be_active:
+                # This write skips the flag serializer, so the dependency runtime check runs here.
+                lock_and_check_flag_activation(flag.id, team=survey.team, user=user)
+            flag.active = should_be_active
+            # The flag's activity log names last_modified_by as the person who changed it.
+            flag.last_modified_by = user
+            flag.save(update_fields=["active", "last_modified_by", "updated_at"])
 
 
 @extend_schema_field(
@@ -2054,7 +2112,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
             and not self.instance.iteration_count
         )
 
-    def create(self, validated_data):
+    def create(self, validated_data: dict[str, Any]) -> Survey:
         if "remove_targeting_flag" in validated_data:
             validated_data.pop("remove_targeting_flag")
 
@@ -2081,6 +2139,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
         # `_create_or_update_targeting_flag` turns a gated mint into a 400 and rolls back its
         # change request in a savepoint, so `gated_atomic` has nothing to restore here.
         with transaction.atomic():
+            minted_targeting_flag = None
             if validated_data.get("targeting_flag_filters"):
                 assert_feature_flag_write_scope(
                     self.context["request"],
@@ -2088,10 +2147,10 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
                     resource_scope="survey:write",
                     team_id=self.context["team_id"],
                 )
-                targeting_feature_flag = self._create_or_update_targeting_flag(
+                minted_targeting_flag = self._create_or_update_targeting_flag(
                     None, validated_data["targeting_flag_filters"], validated_data["name"]
                 )
-                validated_data["targeting_flag_id"] = targeting_feature_flag.id
+                validated_data["targeting_flag_id"] = minted_targeting_flag.id
                 validated_data.pop("targeting_flag_filters")
 
             if "targeting_flag_filters" in validated_data:
@@ -2099,6 +2158,10 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
 
             validated_data["created_by"] = self.context["request"].user
             instance = super().create(validated_data)
+            # An attached flag keeps its owner's state until the survey's next update, but a flag minted
+            # here exists only for this survey and must match a survey created already running.
+            if minted_targeting_flag is not None:
+                sync_survey_flags_active_state(instance, self.context["request"].user)
             self._add_user_survey_interacted_filters(instance)
             self._associate_actions(instance, validated_data.get("conditions"))
             self._add_internal_response_sampling_filters(instance)
@@ -2116,7 +2179,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
 
         return instance
 
-    def update(self, instance: Survey, validated_data):
+    def update(self, instance: Survey, validated_data: dict[str, Any]) -> Survey:
         before_update = Survey.objects.get(pk=instance.pk)
         user = self.context["request"].user
         changes = []
@@ -2150,6 +2213,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
         # its internal flags join the block, so a gate refusing an internal flag cannot leave
         # the edits saved behind a 400.
         with gated_atomic():
+            lock_survey_flags(instance, user)
             if validated_data.get("remove_targeting_flag"):
                 if instance.targeting_flag:
                     assert_feature_flag_write_scope(
@@ -2227,16 +2291,12 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
             )
             changes.extend(non_foreign_table_relation_changes)
 
-            should_flag_be_active = self._should_survey_flags_be_active(instance)
-
             # Intentionally NOT gated on feature_flag:write: this only syncs the active state of
             # the survey's OWN dedicated targeting flag to the survey's running state (start/stop/
             # archive), which survey:write already controls. The flag's definition (its filters)
             # can only be set via the gated targeting_flag_filters path. Enforcement covers
             # definition writes, not this lifecycle mirror.
-            if instance.targeting_flag:
-                instance.targeting_flag.active = should_flag_be_active
-                instance.targeting_flag.save()
+            sync_survey_flags_active_state(instance, self.context["request"].user)
 
             self._add_user_survey_interacted_filters(instance)
             if "conditions" in validated_data:
@@ -2332,11 +2392,8 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
         instance.actions.set(existing_action_ids(project_id=self.context["project_id"], action_ids=action_ids))
         instance.save()
 
-    def _should_survey_flags_be_active(self, instance: Survey) -> bool:
-        return bool(instance.start_date) and not instance.end_date and not instance.archived
-
-    def _add_user_survey_interacted_filters(self, instance: Survey):
-        should_flag_be_active = self._should_survey_flags_be_active(instance)
+    def _add_user_survey_interacted_filters(self, instance: Survey) -> None:
+        should_flag_be_active = survey_flags_should_be_active(instance)
 
         survey_key = f"{instance.id}"
         if (instance.iteration_count or 0) > 0 or instance.repeats_on_schedule:
@@ -2352,10 +2409,6 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
             internal_targeting_flag = self._create_or_update_targeting_flag(
                 instance.internal_targeting_flag, serialized_data_filters, flag_name_suffix="-custom"
             )
-
-            internal_targeting_flag.active = should_flag_be_active
-            internal_targeting_flag.save()
-
             instance.internal_targeting_flag_id = internal_targeting_flag.id
 
             instance.save()
@@ -2680,12 +2733,16 @@ class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControl
                 "Cannot launch a survey with end_date in the past. Extend the end_date first."
             )
         if survey.start_date and survey.start_date <= now:
-            # Already launched — no-op, return current state.
+            # Already launched: keep start_date, but repair flags that a direct start_date write left inactive.
+            sync_survey_flags_active_state(survey, cast(User, request.user))
             return Response(SurveySerializer(survey, context=self.get_serializer_context()).data)
 
         previous_start = survey.start_date
         survey.start_date = now
-        survey.save(update_fields=["start_date"])
+        with transaction.atomic():
+            lock_survey_flags(survey, cast(User, request.user))
+            survey.save(update_fields=["start_date", *ITERATION_SCHEDULE_FIELDS])
+            sync_survey_flags_active_state(survey, cast(User, request.user))
 
         log_activity(
             organization_id=self.organization.id,
@@ -2727,11 +2784,13 @@ class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControl
         if survey.archived:
             raise exceptions.ValidationError("Cannot stop an archived survey. Unarchive it first if needed.")
         if survey.end_date and survey.end_date <= now:
+            sync_survey_flags_active_state(survey, cast(User, request.user))
             return Response(SurveySerializer(survey, context=self.get_serializer_context()).data)
 
         previous_end = survey.end_date
         survey.end_date = now
         survey.save(update_fields=["end_date"])
+        sync_survey_flags_active_state(survey, cast(User, request.user))
 
         log_activity(
             organization_id=self.organization.id,
@@ -4234,19 +4293,22 @@ def create_flag_with_survey_errors():
         matching_errors = [
             detail
             for detail in filters
-            if isinstance(detail, dict) and detail.get("code") == BEHAVIOURAL_COHORT_FOUND_ERROR_CODE
+            if isinstance(detail, dict)
+            and detail.get("code") in (BEHAVIOURAL_COHORT_FOUND_ERROR_CODE, REALTIME_COHORT_NOT_READY_ERROR_CODE)
         ]
-        if matching_errors:
-            original_detail = str(matching_errors[0].get("message"))
-            raise serializers.ValidationError(
-                detail=(
-                    f"{original_detail.replace('feature flags', 'surveys')} To show the survey after someone does an "
-                    "event, add an event trigger to the survey's display conditions. To keep this audience, duplicate "
-                    "the cohort as a static cohort and target that."
-                ),
-                code=BEHAVIOURAL_COHORT_FOUND_ERROR_CODE,
-            )
-        raise
+        if not matching_errors:
+            raise
+        survey_detail = str(matching_errors[0].get("message")).replace("feature flags", "surveys")
+        if matching_errors[0].get("code") == REALTIME_COHORT_NOT_READY_ERROR_CODE:
+            raise serializers.ValidationError(detail=survey_detail, code=REALTIME_COHORT_NOT_READY_ERROR_CODE)
+        raise serializers.ValidationError(
+            detail=(
+                f"{survey_detail} To show the survey after someone does an event, add an event trigger to the "
+                "survey's display conditions. To keep this audience, duplicate the cohort as a static cohort and "
+                "target that."
+            ),
+            code=BEHAVIOURAL_COHORT_FOUND_ERROR_CODE,
+        )
 
 
 def nh3_clean_with_allow_list(to_clean: str):

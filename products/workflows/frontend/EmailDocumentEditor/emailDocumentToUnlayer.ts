@@ -1,6 +1,8 @@
 import type { JSONContent } from '@tiptap/core'
 
-import { EmailBlockStyle, EmailPageStyle, EmailSides, resolvePageStyle } from './emailDocument'
+import { EmailBlockStyle, EmailPageStyle, EmailSides, SECTION_PADDING, resolvePageStyle } from './emailDocument'
+import { DEFAULT_MENU_PADDING_X, DEFAULT_MENU_PADDING_Y, safeMenuAttrs } from './emailMenu'
+import { safeSocialAttrs, socialNetwork } from './emailSocialIcons'
 import {
     isEmptyCondition,
     oldEditorBlockHtml,
@@ -222,6 +224,73 @@ function dividerContent(node: JSONContent, outer: EmailSides): Content {
     }
 }
 
+/** The old editor's own social block, so "Use old editor" keeps the icons editable there. */
+function socialContent(node: JSONContent, outer: EmailSides): Content | null {
+    const { icons, iconStyle, iconSize, spacing } = safeSocialAttrs(node.attrs)
+    if (!icons.length) {
+        return null
+    }
+    const style = styleOf(node)
+    return {
+        type: 'social',
+        values: {
+            icons: {
+                iconType: iconStyle,
+                icons: icons.map((icon) => ({
+                    name: socialNetwork(icon.network)?.label ?? icon.network,
+                    url: icon.url,
+                })),
+            },
+            iconSize,
+            spacing,
+            align: style.textAlign ?? 'center',
+            containerPadding: sidesCss(addSides(style.padding ?? DEFAULT_BLOCK_SIDES, outer)),
+            ...(style.backgroundColor ? { backgroundColor: style.backgroundColor } : {}),
+        },
+    }
+}
+
+/** The old editor's own menu, so "Use old editor" keeps the links editable there. */
+function menuContent(node: JSONContent, page: EmailPageStyle, outer: EmailSides): Content | null {
+    const { items, layout, separator } = safeMenuAttrs(node.attrs)
+    if (!items.length) {
+        return null
+    }
+    const style = styleOf(node)
+    return {
+        type: 'menu',
+        values: {
+            menu: {
+                // The link as this editor sends it, so a bare domain doesn't become a relative link there.
+                items: items.map((item, index) => ({
+                    key: String(index + 1),
+                    text: item.text,
+                    link: webLink(safeEmailLink(item.url)),
+                })),
+            },
+            ...(style.fontFamily
+                ? {
+                      fontFamily: {
+                          label: style.fontFamily,
+                          value: style.fontFamily,
+                          ...(style.fontUrl ? { url: style.fontUrl } : {}),
+                      },
+                  }
+                : {}),
+            fontSize: `${number(style.fontSize, page.fontSize)}px`,
+            ...(style.fontWeight ? { fontWeight: number(style.fontWeight, 400) } : {}),
+            letterSpacing: `${Number(style.letterSpacing) || 0}px`,
+            textColor: style.color ?? page.textColor,
+            linkColor: style.linkColor ?? page.linkColor,
+            align: style.textAlign ?? 'center',
+            layout,
+            separator: layout === 'vertical' ? '' : separator,
+            padding: `${number(style.innerPaddingY, DEFAULT_MENU_PADDING_Y)}px ${number(style.innerPaddingX, DEFAULT_MENU_PADDING_X)}px`,
+            containerPadding: sidesCss(addSides(style.padding ?? DEFAULT_BLOCK_SIDES, outer)),
+        },
+    }
+}
+
 function textContent(node: JSONContent, page: EmailPageStyle, contentWidth: number, outer: EmailSides): Content | null {
     const style = styleOf(node)
     const { kind, html } = oldEditorBlockHtml(node, page, contentWidth)
@@ -262,6 +331,10 @@ function blockContentOf(
             return buttonContent(node, page, outer)
         case 'horizontalRule':
             return dividerContent(node, outer)
+        case 'emailMenu':
+            return menuContent(node, page, outer)
+        case 'emailSocial':
+            return socialContent(node, outer)
         case 'emailHtml':
             return {
                 type: 'html',
@@ -323,7 +396,11 @@ function columnsRow(
                 block.type === 'emailColumns'
                     ? ({
                           type: 'html',
-                          values: { html: oldEditorBlockHtml(block, page, innerWidth).html, containerPadding: '0px' },
+                          values: {
+                              html: oldEditorBlockHtml(block, page, innerWidth).html,
+                              containerPadding: '0px',
+                              ...visibilityValues(block),
+                          },
                       } as Content)
                     : blockContent(block, page, innerWidth)
             )
@@ -332,6 +409,7 @@ function columnsRow(
             padding: sidesCss(addSides(padding, columnOuter)),
             backgroundColor: columnStyle.backgroundColor ?? style.backgroundColor ?? page.bodyBackgroundColor,
             border: buttonBorder(columnStyle, '#e5e5e5').border ?? {},
+            ...(columnStyle.borderRadius ? { borderRadius: `${number(columnStyle.borderRadius, 0)}px` } : {}),
         })
     })
     const sectionPadding = style.padding ?? NO_SIDES
@@ -341,6 +419,22 @@ function columnsRow(
         ...(style.backgroundColor ? { columnsBackgroundColor: style.backgroundColor } : {}),
         ...visibilityValues(node),
     })
+}
+
+/** The old editor has no sections, so one becomes a row whose only column draws the box. */
+function sectionAsColumns(node: JSONContent): JSONContent {
+    const style = styleOf(node)
+    return {
+        type: 'emailColumns',
+        attrs: { emailVisibility: node.attrs?.emailVisibility },
+        content: [
+            {
+                type: 'emailColumn',
+                attrs: { emailStyle: { ...style, padding: style.padding ?? SECTION_PADDING } },
+                content: node.content,
+            },
+        ],
+    }
 }
 
 /**
@@ -366,6 +460,9 @@ export function emailDocumentToUnlayer(doc: JSONContent): Record<string, any> {
         .map((block, index) => {
             if (block.type === 'emailColumns') {
                 return columnsRow(block, page, contentWidth, ids, outer(index))
+            }
+            if (block.type === 'emailSection') {
+                return columnsRow(sectionAsColumns(block), page, contentWidth, ids, outer(index))
             }
             const content = blockContent(block, page, contentWidth, outer(index))
             return content

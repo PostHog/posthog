@@ -10,16 +10,25 @@ from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 import modal
 from grpclib import GRPCError, Status
 from modal.client import _Client
-from modal.exception import AuthError, NotFoundError, PermissionDeniedError, ResourceExhaustedError, ServiceError
+from modal.exception import (
+    AuthError,
+    LogsFetchError,
+    NotFoundError,
+    PermissionDeniedError,
+    ResourceExhaustedError,
+    ServiceError,
+)
 from modal.types import BillingReportItem, WorkspaceBillingSummary
 from modal_proto import api_pb2
 
 from products.warehouse_sources.sources.modal._config import ModalSourceConfig
 from products.warehouse_sources.sources.modal.modal import (
     MAX_REPORT_RETRY_ATTEMPTS,
+    AppTarget,
     ModalAuthenticationError,
     ModalPermissionError,
     ModalResumeConfig,
+    log_rows,
     modal_source,
     strip_url_credentials,
     validate_credentials,
@@ -777,3 +786,391 @@ def test_workspace_members(
             },
         ]
     ]
+
+
+def function_stats_response(success: int = 0, containers: int = 0) -> api_pb2.FunctionGetTimeRangeStatsResponse:
+    return api_pb2.FunctionGetTimeRangeStatsResponse(
+        input_success_count=success,
+        input_failure_count=1 if success else 0,
+        container_started_count=containers,
+        container_total_count=containers,
+        variant_count=1,
+        input_percentile_stats={
+            "execution_time": api_pb2.StatsPercentileDistribution(
+                unit="ms",
+                percentiles=[
+                    api_pb2.StatsPercentile(percentile_basis_points=5000, value=120.0),
+                    api_pb2.StatsPercentile(percentile_basis_points=9990, value=850.5),
+                ],
+            )
+        },
+    )
+
+
+def single_app_list(app: api_pb2.AppListResponse.AppListItem) -> AsyncMock:
+    return AsyncMock(
+        side_effect=lambda request: api_pb2.AppListResponse(apps=[app] if request.environment_name == "main" else [])
+    )
+
+
+def request_window(request: api_pb2.FunctionGetTimeRangeStatsRequest | api_pb2.AppCountLogsRequest) -> tuple:
+    return request.since.ToDatetime(tzinfo=UTC), request.until.ToDatetime(tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("incremental", "watermark", "expected_start", "expected_windows"),
+    [
+        (False, None, datetime(2026, 3, 8, tzinfo=UTC), 8),
+        (True, None, datetime(2026, 3, 8, tzinfo=UTC), 8),
+        (True, "2026-03-14T06:00:00Z", datetime(2026, 3, 14, tzinfo=UTC), 2),
+        (False, "2026-03-14T06:00:00Z", datetime(2026, 3, 8, tzinfo=UTC), 8),
+        # Midnight before the 30-day limit is too old, so the sweep starts at the next midnight.
+        (True, "2026-01-01T00:00:00Z", datetime(2026, 2, 14, tzinfo=UTC), 30),
+    ],
+)
+def test_function_stats_request_daily_windows_up_to_now(
+    config: ModalSourceConfig,
+    inputs: SourceInputs,
+    manager: MagicMock,
+    real_client: modal.Client,
+    stub: MagicMock,
+    incremental: bool,
+    watermark: str | None,
+    expected_start: datetime,
+    expected_windows: int,
+) -> None:
+    inputs.schema_name = "function_stats"
+    inputs.should_use_incremental_field = incremental
+    inputs.db_incremental_field_last_value = watermark
+    app = app_item("ap-one")
+    app.created_at = (NOW - timedelta(days=90)).timestamp()
+    stub.AppList = single_app_list(app)
+    stub.AppGetInfo = AsyncMock(
+        return_value=api_pb2.AppGetInfoResponse(info=api_pb2.AppHandleMetadata(functions={"embed": "fu-one"}))
+    )
+    stub.FunctionGetTimeRangeStats = AsyncMock(return_value=function_stats_response(success=3))
+
+    rows = [row for batch in source_items(modal_source(config, inputs, manager)) for row in batch]
+
+    requests = [call.args[0] for call in stub.FunctionGetTimeRangeStats.call_args_list]
+    windows = [request_window(request) for request in requests]
+    assert len(windows) == expected_windows
+    assert windows[0][0] == expected_start
+    assert windows[0][0] >= NOW - timedelta(days=30)
+    assert windows[-1][1] == NOW
+    assert all(earlier[1] == later[0] for earlier, later in zip(windows, windows[1:]))
+    assert all(until - since <= timedelta(days=1) for since, until in windows)
+    assert all(request.function_id == "fu-one" and request.rollup for request in requests)
+    assert all(call.kwargs["retry"].total_timeout for call in stub.FunctionGetTimeRangeStats.call_args_list)
+    assert [(row["interval_start"], row["interval_end"]) for row in rows] == windows
+    assert [call.args[0].next_window_start for call in manager.save_state.call_args_list] == [
+        since.isoformat() for since, _ in windows
+    ]
+
+
+def test_function_stats_rows_skip_idle_days_and_unavailable_objects(
+    config: ModalSourceConfig, inputs: SourceInputs, manager: MagicMock, real_client: modal.Client, stub: MagicMock
+) -> None:
+    inputs.schema_name = "function_stats"
+    inputs.db_incremental_field_last_value = "2026-03-14T00:00:00Z"
+    live = app_item("ap-live")
+    live.created_at = (NOW - timedelta(days=30)).timestamp()
+    stopped_long_ago = app_item("ap-old", state=api_pb2.APP_STATE_STOPPED)
+    stopped_long_ago.created_at = (NOW - timedelta(days=20)).timestamp()
+    stopped_long_ago.stopped_at = (NOW - timedelta(days=10)).timestamp()
+    deleted = app_item("ap-deleted")
+    stub.AppList = AsyncMock(
+        side_effect=lambda request: api_pb2.AppListResponse(
+            apps=[live, stopped_long_ago, deleted] if request.environment_name == "main" else []
+        )
+    )
+
+    def app_info(request: api_pb2.AppGetInfoRequest, **_: object) -> api_pb2.AppGetInfoResponse:
+        if request.app_id == "ap-deleted":
+            raise NotFoundError("App not found")
+        return api_pb2.AppGetInfoResponse(
+            info=api_pb2.AppHandleMetadata(functions={"embed": "fu-one", "gone": "fu-gone"})
+        )
+
+    def function_stats(
+        request: api_pb2.FunctionGetTimeRangeStatsRequest, **_: object
+    ) -> api_pb2.FunctionGetTimeRangeStatsResponse:
+        if request.function_id == "fu-gone":
+            raise NotFoundError("Function not found")
+        # The first day is idle, the second (partial) day has activity.
+        if request_window(request)[0] == datetime(2026, 3, 14, tzinfo=UTC):
+            return function_stats_response()
+        return function_stats_response(success=5, containers=2)
+
+    stub.AppGetInfo = AsyncMock(side_effect=app_info)
+    stub.FunctionGetTimeRangeStats = AsyncMock(side_effect=function_stats)
+
+    batches = list(source_items(modal_source(config, inputs, manager)))
+
+    assert [call.args[0].app_id for call in stub.AppGetInfo.call_args_list] == ["ap-live", "ap-deleted"]
+    assert [call.args[0].function_id for call in stub.FunctionGetTimeRangeStats.call_args_list] == [
+        "fu-one",
+        "fu-gone",
+        "fu-one",
+    ]
+    assert batches == [
+        [
+            {
+                "function_id": "fu-one",
+                "function_name": "embed",
+                "app_id": "ap-live",
+                "app_name": "name-ap-live",
+                "environment_name": "main",
+                "interval_start": datetime(2026, 3, 15, tzinfo=UTC),
+                "interval_end": NOW,
+                "input_success_count": 5,
+                "input_failure_count": 1,
+                "input_timeout_count": 0,
+                "input_running_at_end_count": 0,
+                "container_started_count": 2,
+                "container_error_count": 0,
+                "container_creating_at_end_count": 0,
+                "container_total_count": 2,
+                "variant_count": 1,
+                "input_percentile_stats": {
+                    "execution_time": {"unit": "ms", "percentiles": {"p50": 120.0, "p99.9": 850.5}}
+                },
+                "container_percentile_stats": {},
+            }
+        ]
+    ]
+
+
+def log_batch(*items: api_pb2.TaskLogs, task_id: str = "ta-one") -> api_pb2.TaskLogsBatch:
+    return api_pb2.TaskLogsBatch(task_id=task_id, function_id="fu-one", input_id="in-batch", items=list(items))
+
+
+def count_response(since: datetime, lines: int) -> api_pb2.AppCountLogsResponse:
+    bucket = api_pb2.AppCountLogsResponse.LogBucket(stdout_logs=lines)
+    bucket.bucket_start_at.FromDatetime(since)
+    return api_pb2.AppCountLogsResponse(buckets=[bucket])
+
+
+def test_app_logs_fetch_hourly_windows_through_the_sdk(
+    config: ModalSourceConfig, inputs: SourceInputs, manager: MagicMock, real_client: modal.Client, stub: MagicMock
+) -> None:
+    inputs.schema_name = "app_logs"
+    inputs.incremental_field = "timestamp"
+    inputs.db_incremental_field_last_value = "2026-03-15T10:15:00Z"
+    live = app_item("ap-live")
+    old = app_item("ap-old", state=api_pb2.APP_STATE_STOPPED)
+    old.stopped_at = (NOW - timedelta(hours=5)).timestamp()
+    deleted = app_item("ap-deleted")
+    stub.AppList = AsyncMock(
+        side_effect=lambda request: api_pb2.AppListResponse(
+            apps=[live, old, deleted] if request.environment_name == "main" else []
+        )
+    )
+
+    def count_logs(request: api_pb2.AppCountLogsRequest, **_: object) -> api_pb2.AppCountLogsResponse:
+        if request.app_id == "ap-deleted":
+            raise NotFoundError("App not found")
+        # Only the 11:00 window has logs.
+        since = request_window(request)[0]
+        return count_response(since, 4) if since == datetime(2026, 3, 15, 11, tzinfo=UTC) else count_response(since, 0)
+
+    line_time = NOW.replace(hour=11, minute=5, second=0)
+    stub.AppCountLogs = AsyncMock(side_effect=count_logs)
+    stub.AppFetchLogs = AsyncMock(
+        return_value=api_pb2.AppFetchLogsResponse(
+            batches=[
+                log_batch(
+                    api_pb2.TaskLogs(
+                        data="starting\n",
+                        timestamp_ns=int(line_time.timestamp() * 1_000_000_000),
+                        file_descriptor=api_pb2.FILE_DESCRIPTOR_STDOUT,
+                        function_call_id="fc-one",
+                        input_id="in-item",
+                        container_id="ta-container",
+                    ),
+                    api_pb2.TaskLogs(task_state=api_pb2.TASK_STATE_ACTIVE),
+                    api_pb2.TaskLogs(
+                        data="Traceback\n",
+                        timestamp=line_time.timestamp() + 1,
+                        file_descriptor=api_pb2.FILE_DESCRIPTOR_STDERR,
+                    ),
+                    api_pb2.TaskLogs(
+                        data="Container started\n",
+                        timestamp=line_time.timestamp() + 2,
+                        file_descriptor=api_pb2.FILE_DESCRIPTOR_INFO,
+                    ),
+                )
+            ]
+        )
+    )
+
+    rows = [row for batch in source_items(modal_source(config, inputs, manager)) for row in batch]
+
+    counted = [(call.args[0].app_id, *request_window(call.args[0])) for call in stub.AppCountLogs.call_args_list]
+    hours = [datetime(2026, 3, 15, hour, tzinfo=UTC) for hour in (10, 11, 12)]
+    # Empty windows stop at the first count; the 11:00 window is counted again by the SDK fetch.
+    assert counted == [
+        ("ap-live", hours[0], hours[1]),
+        ("ap-deleted", hours[0], hours[1]),
+        ("ap-live", hours[1], hours[2]),
+        ("ap-live", hours[1], hours[2]),
+        ("ap-live", hours[2], NOW),
+    ]
+    assert stub.AppFetchLogs.call_args.args[0].app_id == "ap-live"
+    common = {"app_id": "ap-live", "app_name": "name-ap-live", "environment_name": "main", "function_id": "fu-one"}
+    assert [{k: v for k, v in row.items() if k != "id"} for row in rows] == [
+        {
+            **common,
+            "timestamp": line_time,
+            "source": "stdout",
+            "message": "starting\n",
+            "function_call_id": "fc-one",
+            "input_id": "in-item",
+            "task_id": "ta-one",
+            "container_id": "ta-container",
+            "sandbox_id": None,
+        },
+        {
+            **common,
+            "timestamp": line_time + timedelta(seconds=1),
+            "source": "stderr",
+            "message": "Traceback\n",
+            "function_call_id": None,
+            "input_id": "in-batch",
+            "task_id": "ta-one",
+            "container_id": "ta-one",
+            "sandbox_id": None,
+        },
+        {
+            **common,
+            "timestamp": line_time + timedelta(seconds=2),
+            "source": "system",
+            "message": "Container started\n",
+            "function_call_id": None,
+            "input_id": "in-batch",
+            "task_id": "ta-one",
+            "container_id": "ta-one",
+            "sandbox_id": None,
+        },
+    ]
+    assert len({row["id"] for row in rows}) == 3
+
+
+FIVE_MINUTE_FETCHES = [datetime(2026, 3, 15, 11, minute, tzinfo=UTC) for minute in range(0, 60, 5)]
+
+
+@pytest.mark.parametrize(
+    ("coarse_bucket_lines", "dense_bucket_secs", "expected_counts", "expected_fetches"),
+    [
+        # The SDK refines an hour down to 12-second buckets and a 5-minute window down to 2-second buckets.
+        # 30,000 lines fit the budget, but the SDK refuses the hour, so the source splits it.
+        (30_000, 12, 29, FIVE_MINUTE_FETCHES),
+        # 60,000 lines exceed the budget, so the source splits the hour before the SDK reads it.
+        (60_000, 12, 25, FIVE_MINUTE_FETCHES),
+        (30_000, 2, None, None),
+    ],
+)
+def test_app_logs_split_windows_that_are_too_busy(
+    config: ModalSourceConfig,
+    inputs: SourceInputs,
+    manager: MagicMock,
+    real_client: modal.Client,
+    stub: MagicMock,
+    coarse_bucket_lines: int,
+    dense_bucket_secs: int,
+    expected_counts: int | None,
+    expected_fetches: list[datetime] | None,
+) -> None:
+    inputs.schema_name = "app_logs"
+    manager.can_resume.return_value = True
+    manager.load_state.return_value = ModalResumeConfig(
+        next_window_start="2026-03-15T11:00:00+00:00", end="2026-03-15T12:00:00+00:00"
+    )
+    stub.AppList = single_app_list(app_item("ap-one"))
+    stub.AppCountLogs = AsyncMock(
+        side_effect=lambda request, **_: count_response(
+            request_window(request)[0], coarse_bucket_lines if request.bucket_secs >= dense_bucket_secs else 10
+        )
+    )
+    stub.AppFetchLogs = AsyncMock(
+        side_effect=lambda request: api_pb2.AppFetchLogsResponse(
+            batches=[log_batch(api_pb2.TaskLogs(data="line\n", timestamp=request.since.seconds))]
+        )
+    )
+
+    if expected_fetches is None:
+        with pytest.raises(LogsFetchError):
+            list(source_items(modal_source(config, inputs, manager)))
+        return
+
+    rows = [row for batch in source_items(modal_source(config, inputs, manager)) for row in batch]
+
+    assert stub.AppCountLogs.call_count == expected_counts
+    fetched = [request_window(call.args[0])[0] for call in stub.AppFetchLogs.call_args_list]
+    assert fetched == expected_fetches
+    assert len(rows) == len(expected_fetches)
+    assert [call.args[0] for call in manager.save_state.call_args_list] == [manager.load_state.return_value]
+
+
+@pytest.mark.parametrize(
+    ("saved_start", "expected_start"),
+    [
+        ("2026-03-14T00:00:00+00:00", datetime(2026, 3, 14, tzinfo=UTC)),
+        # The saved window aged past the 30-day limit between attempts.
+        ("2026-02-12T00:00:00+00:00", datetime(2026, 2, 14, tzinfo=UTC)),
+    ],
+)
+def test_function_stats_resume_from_saved_window_inside_history_limit(
+    config: ModalSourceConfig,
+    inputs: SourceInputs,
+    manager: MagicMock,
+    real_client: modal.Client,
+    stub: MagicMock,
+    saved_start: str,
+    expected_start: datetime,
+) -> None:
+    inputs.schema_name = "function_stats"
+    saved_end = datetime(2026, 3, 15, tzinfo=UTC)
+    manager.can_resume.return_value = True
+    manager.load_state.return_value = ModalResumeConfig(next_window_start=saved_start, end=saved_end.isoformat())
+    app = app_item("ap-one")
+    app.created_at = (NOW - timedelta(days=90)).timestamp()
+    stub.AppList = single_app_list(app)
+    stub.AppGetInfo = AsyncMock(
+        return_value=api_pb2.AppGetInfoResponse(info=api_pb2.AppHandleMetadata(functions={"embed": "fu-one"}))
+    )
+    stub.FunctionGetTimeRangeStats = AsyncMock(return_value=function_stats_response(success=1))
+
+    list(source_items(modal_source(config, inputs, manager)))
+
+    windows = [request_window(call.args[0]) for call in stub.FunctionGetTimeRangeStats.call_args_list]
+    assert windows[0][0] == expected_start
+    assert windows[-1][1] == saved_end
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "same_id"),
+    [
+        (None, None, True),
+        ("data", "other\n", False),
+        ("timestamp_ns", 2_000_000_000, False),
+        ("container_id", "ta-other", False),
+        ("file_descriptor", api_pb2.FILE_DESCRIPTOR_STDERR, False),
+    ],
+)
+def test_app_log_id_is_stable_and_tells_lines_apart(field: str | None, value: object, same_id: bool) -> None:
+    target = AppTarget(app=app_item("ap-one"), environment_name="main")
+    base = api_pb2.TaskLogs(
+        data="hello\n",
+        timestamp_ns=1_000_000_000,
+        file_descriptor=api_pb2.FILE_DESCRIPTOR_STDOUT,
+        container_id="ta-one",
+    )
+    changed = api_pb2.TaskLogs()
+    changed.CopyFrom(base)
+    if field:
+        setattr(changed, field, value)
+    (first,) = log_rows(log_batch(base), target)
+    (second,) = log_rows(log_batch(changed), target)
+
+    assert (first["id"] == second["id"]) is same_id

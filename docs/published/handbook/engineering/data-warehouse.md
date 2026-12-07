@@ -10,6 +10,11 @@ Projects with a connected warehouse source or warehouse table use ordinary empty
 
 Onboarding only checks warehouse setup for non-demo projects without events. Source detection returns an existence flag without serializing schemas, and table detection omits columns. Navigation refreshes an empty result so returning after source creation opens the Sources list.
 
+Self-managed table URLs must not contain user information or ambiguous host syntax.
+Supply storage credentials in the separate credential fields.
+URL validation and ClickHouse query construction enforce this rule, including for stored URLs.
+Encoded characters in object paths remain supported.
+
 ## Warehouse CDP producer
 
 Each team is limited to `ROWS_PER_SECOND` (2,000 rows per second) in `cdp_producer_rate.py`.
@@ -116,7 +121,9 @@ Saved SQL insight tables keep column headers visible while scrolling through row
 
 **Fix errors with AI** keeps its pending state and suggestion in the SQL tab that requested the fix. Other open tabs keep their own queries and can request independent fixes.
 
-The data warehouse sidebar lets you rename saved views. The dialog lists references from data model lineage. Renaming does not update SQL references in saved views, materialized views, endpoints, insights, dashboards, notebooks, or external systems.
+Renaming an authored model rewrites the models that read it in the same change. `POST /api/projects/{project_id}/warehouse_saved_queries/{id}/rename_plan/` with the new `name` lists each of them with its SQL before and after, any that cannot be rewritten, and a `plan_token`. `POST .../rename/` with the same `name` and `plan_token` applies it. The rename returns 409 when those models changed after the plan was made, 400 when any of them is blocked, and 403 unless you can edit all of them. Saved joins that name the model are renamed with it. A plain PATCH of `name` works only for a model that no other model reads and no saved join names. Only the references change, so no model is rebuilt. Each rewritten model's `updated_at` moves and its activity log names the rename that changed its query, while its `query_updated_at` stays put because its result is the same. Endpoints, insights, dashboards, notebooks, raw Trino views and external systems are not rewritten.
+
+The data warehouse sidebar lets you rename saved views. When other models read the view or saved joins name it, the dialog fetches the rename plan and shows each model's SQL before and after, any model that blocks the rename and the joins that move. Confirming sends the plan's token to `rename`. A view nothing reads is renamed in one step.
 
 Saved-query lineage endpoints return only neighboring saved views and warehouse tables the caller can read. PostHog system tables remain visible, denied nodes do not stop the walk, and dependency counts use the same filtered neighbors.
 
@@ -193,6 +200,12 @@ Direct connections group tables by schema. Search matches table and folder names
 In a SQL line or area chart, enable **Show moving average** under **Display** to overlay a trailing average on each series.
 The window defaults to three chart points in result order. Each point averages the available numeric values in its window, including the current point.
 
+## Incomplete last points on SQL charts
+
+In a SQL line or area chart, enable **Show last point as incomplete** under **Display** > **Lines** to dash the line into its last point, the way trends insights mark a period still in progress.
+The setting doesn't read dates, so turn it on when the query's last row covers a period that hasn't ended, such as today.
+Trend lines and moving averages still include the last point.
+
 ## SQL heatmaps
 
 For a 2D heatmap, **X-axis order** in the Series settings sorts columns ascending or descending by their labels, with numeric labels in numeric order.
@@ -228,6 +241,8 @@ In the worksheet editor, click a bar, line point, table cell, or pivot cell to e
 On authenticated dashboards in view mode, right-clicking a chart result opens a context menu beside the pointer. A left click keeps its usual action, such as opening the people modal, pinning a multi-series tooltip, or opening the BI drill-down dialog. Right-clicking a link or an input keeps the browser menu. Chart tooltips stay hidden until the menu closes. BI worksheets offer **View underlying rows**, then **Open in SQL editor**. Product analytics datapoints offer **View people**, **View recordings** when the existing drilldown selects matched recordings, then **Open in SQL editor**. Lifecycle results offer people and SQL only: their actor query identifies bucket members without projecting matched events. The people and SQL actions preserve the selected date, breakdown, and aggregation. SQL and recording links become available after the selected actor rows load. Selecting another result or closing the menu cancels any pending query. Recordings use matched session IDs; when no sessions match, the recordings action stays disabled. A left click, Escape, or a click outside closes the menu. Right-clicking another result moves the menu to it. Native links support opening actions in another tab. Exploration actions do not change dashboard filters or create saved insights. Public shares, embeds, exports, and layout editing retain their existing behavior.
 
 BI worksheet menus and the left-click **Explore this result** dialog offer **Filter dashboard by this result** for current-period dimension values. The dialog offers **Remove filter** when that result is already selected, and disables filtering for unsupported results. The selection filters other BI worksheets using the same table and connection, combining with their existing conditions before aggregation. The source worksheet retains its full results. Each insight card header shows its filter status beside the title, before the menu; the status stays visible when the title is truncated. Cards unaffected by the active BI filter dim to 30% opacity; the source and matching worksheets remain fully visible. Clearing the filter restores all cards. The BI selection appears beside the existing dashboard filters and unsaved-filter controls. Click it to see the source worksheet and affected count, or use **Clear BI filters** or **Remove filter** to restore the saved results. Selections persist in the dashboard URL without changing saved insights, including when dashboard dates or variables change. Changing the source worksheet's table, dimensions, comparison period, or Top N configuration clears the selection. Product analytics, raw SQL visualizations, query snapshots, public shares, embeds, exports, and layout editing do not participate. Grand totals, previous-period results, and Top N **Other** remain available for exploration only.
+
+Product analytics result menus also offer **Filter dashboard by this result**. The selected people, groups, or sessions filter compatible event-based insights while the source keeps its full results. Existing insight and dashboard conditions still apply. The **Insight** control beside dashboard filters shows the selection, source, and affected count; **Clear insight filter** or **Remove filter** restores the original view. Choosing another result replaces the selection, and BI and insight selections replace each other. The URL preserves the selection across reloads without saving dashboard settings or creating a cohort. SQL, BI worksheets, warehouse identities, funnels aggregated by a custom HogQL expression, synthetic **Other** breakdowns, and tiles that ignore dashboard filters do not participate. Public shares, embeds, exports, and layout editing remain unchanged.
 
 **Compare previous period** turns date comparison on or off in one click. The adjacent comparison picker still supports custom offsets. Select a bounded date range before enabling comparison.
 
@@ -282,11 +297,6 @@ This read-only check does not start or wait for materialization jobs.
 
 ## Apple Ads in Marketing analytics
 
-Marketing analytics support is controlled by the boolean organization flag `marketing-analytics-apple-ads` and is off by default.
-Enable the flag for an organization to show the integration and include its data in live and precomputed marketing queries.
-Disable it to stop using the integration in Marketing analytics without deleting the connection or its imported data.
-Data warehouse syncs continue independently of this flag.
-
 Sync `campaigns` and `campaign_report` to include Apple Ads in Marketing analytics.
 Sync `ad_groups` and `ad_group_report` to enable the ad group breakdown.
 Apple Ads does not provide an ad-level report through this connector.
@@ -296,11 +306,6 @@ Spend uses the currency in Apple's `localSpend` object and the reporting date to
 Apple does not report conversion revenue through these reports, so reported conversion value is zero.
 
 ## OpenAI Ads in Marketing analytics
-
-Marketing analytics support is controlled by the boolean organization flag `marketing-analytics-openai-ads` and is off by default.
-Enable the flag for an organization to show the integration and include its data in live and precomputed marketing queries.
-Disable it to stop using the integration in Marketing analytics without deleting the connection or its imported data.
-Data warehouse syncs continue independently of this flag.
 
 Sync `campaigns` and `campaign_insights` to include OpenAI Ads campaign delivery in Marketing analytics.
 Spend is already in major currency units; the importer adds `currency_code` from the account metadata so reports can convert spend at each bucket date.
@@ -324,11 +329,6 @@ Query execution errors still appear on the affected dashboard tile or table.
 
 ## Amazon Ads in Marketing analytics
 
-Marketing analytics support is controlled by the boolean organization flag `marketing-analytics-amazon-ads` and is off by default.
-Enable the flag for an organization to show the integration and include its data in live and precomputed marketing queries.
-Disable it to stop using the integration in Marketing analytics without deleting the connection or its imported data.
-Data warehouse syncs continue independently of this flag.
-
 Sync `sp_campaigns` and `sp_campaign_reports` to include Sponsored Products campaigns in Marketing analytics.
 Spend uses `cost`, with currency conversion at each report date using `campaign_budget_currency_code`.
 Reported conversions and revenue use the 14-day purchase and sales metrics; the other attribution windows are not added to these totals.
@@ -337,11 +337,6 @@ Sponsored Brands, Sponsored Display, ad groups, and individual ads are not inclu
 Monetary tiles require the report date and currency columns; reports without currency can still supply impressions and clicks.
 
 ## Rokt Ads in Marketing analytics
-
-Marketing analytics support is controlled by the boolean organization flag `marketing-analytics-rokt-ads` and is off by default.
-Enable the flag for an organization to show the integration and include its data in live and precomputed marketing queries.
-Disable it to stop using the integration in Marketing analytics without deleting the connection or its imported data.
-Data warehouse syncs continue independently of this flag.
 
 Sync `CampaignPerformance` to include Rokt Ads in Marketing analytics.
 The report provides campaign identity and daily metrics in one table, so the integration aggregates it without joining the report to itself.
@@ -502,14 +497,6 @@ To verify everything is working as expected:
 3. Once the source is created, click on the "MySQL" item. In the schemas table, click on the triple dot menu and select the "Reload" option.
 
 After the job runs, clicking on the synced table name should take you to your data.
-
-## Working with a MS SQL source
-
-You'll need to install MS SQL drivers for the PostHog app to connect to a MS SQL database. Learn the entire process in [posthog/warehouse/README.md](https://github.com/PostHog/posthog/blob/master/posthog/warehouse/README.md). Without the drivers, you'll get the following error when connecting a SQL database to data warehouse:
-
-```text
-symbol not found in flat namespace '_bcp_batch'
-```
 
 Scatter area selection follows legend visibility. Changing axes resets zoom, and numeric detail dimensions are available in the axis pickers. Charts with more than 100 color series, or more than one million point/series combinations, show a message asking you to reduce color cardinality or narrow filters. Pending worksheet edits must be run before drilling, and newly added scatter axes take effect after Run. Closing source preview cancels its query.
 

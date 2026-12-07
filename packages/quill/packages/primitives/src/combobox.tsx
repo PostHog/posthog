@@ -1,3 +1,4 @@
+import './popup-sibling.css'
 import './combobox.css'
 
 import { Combobox as ComboboxPrimitive } from '@base-ui/react'
@@ -31,21 +32,25 @@ function ComboboxValue({ ...props }: ComboboxPrimitive.Value.Props): React.React
     return <ComboboxPrimitive.Value data-slot="combobox-value" {...props} />
 }
 
-const ComboboxTrigger = React.forwardRef<HTMLButtonElement, ComboboxPrimitive.Trigger.Props>(
-    ({ className, children, ...props }, ref) => {
-        return (
-            <ComboboxPrimitive.Trigger
-                ref={ref}
-                data-slot="combobox-trigger"
-                className={cn('quill-combobox__trigger', className)}
-                {...props}
-            >
-                {children}
-                <ChevronDownIcon className="pointer-events-none size-3.5 text-muted-foreground" />
-            </ComboboxPrimitive.Trigger>
-        )
+const ComboboxTrigger = React.forwardRef<
+    HTMLButtonElement,
+    ComboboxPrimitive.Trigger.Props & {
+        /** Appends a chevron after the children. Turn it off for a button that shows no chevron, such as an "Add" button. */
+        showChevron?: boolean
     }
-)
+>(({ className, children, showChevron = true, ...props }, ref) => {
+    return (
+        <ComboboxPrimitive.Trigger
+            ref={ref}
+            data-slot="combobox-trigger"
+            className={cn('quill-combobox__trigger', className)}
+            {...props}
+        >
+            {children}
+            {showChevron && <ChevronDownIcon className="pointer-events-none size-3.5 text-muted-foreground" />}
+        </ComboboxPrimitive.Trigger>
+    )
+})
 ComboboxTrigger.displayName = 'ComboboxTrigger'
 
 const ComboboxClear = React.forwardRef<
@@ -113,8 +118,8 @@ const ComboboxContent = React.forwardRef<
     React.ComponentRef<typeof ComboboxPrimitive.Popup>,
     ComboboxPrimitive.Popup.Props & {
         /**
-         * Rendered in the positioner as the popup's sibling, escaping the popup's overflow. Use position: absolute —
-         * in-flow content here resizes the box the positioner measures.
+         * Rendered in the positioner beside the popup, escaping the popup's overflow. Its wrapper covers the popup's
+         * box, so position it absolute against that box. It fades in after the popup opens and hides when it closes.
          */
         popupSibling?: React.ReactNode
     } & Pick<ComboboxPrimitive.Positioner.Props, 'side' | 'align' | 'sideOffset' | 'alignOffset' | 'anchor'>
@@ -145,7 +150,6 @@ const ComboboxContent = React.forwardRef<
                 anchor={anchor}
                 className="isolate"
             >
-                {popupSibling}
                 <ComboboxPrimitive.Popup
                     ref={ref}
                     data-slot="combobox-content"
@@ -153,6 +157,11 @@ const ComboboxContent = React.forwardRef<
                     className={cn('quill-combobox__content group/combobox-content', className)}
                     {...props}
                 />
+                {popupSibling && (
+                    <div data-slot="combobox-popup-sibling" className="quill-popup-sibling">
+                        {popupSibling}
+                    </div>
+                )}
             </ComboboxPrimitive.Positioner>
         </ComboboxPrimitive.Portal>
     )

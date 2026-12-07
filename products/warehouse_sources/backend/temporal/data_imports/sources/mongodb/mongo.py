@@ -15,6 +15,8 @@ from urllib.parse import unquote_plus, urlparse
 
 import certifi
 import structlog
+import dns.resolver
+import dns.exception
 from bson import Binary, DatetimeMS, Decimal128, ObjectId, Timestamp, json_util
 from bson.binary import UuidRepresentation
 from bson.code import Code
@@ -213,13 +215,12 @@ def _process_nested_value(value: Any) -> Any:
 
 @frozen
 class CollectionIndexKeys:
-    """A collection's index keys, split by whether the key leads its index.
+    """The fields that lead an index the read path can use, under the rule of `_serves_range_and_sort`.
 
     `WHERE field >= last_max` queries are only accelerated by an index whose leading key is
     `field`; a non-leading position in a compound index doesn't support that access pattern.
     """
 
-    covered: frozenset[str]
     leading: frozenset[str]
 
 
@@ -230,17 +231,15 @@ def get_index_keys(collection: Collection) -> CollectionIndexKeys | None:
     matching index" apart from "we don't know what this collection is indexed on".
     """
     try:
-        covered: set[str] = set()
         leading: set[str] = set()
         for index in collection.list_indexes():
             keys = index.get("key")
             if not keys:
                 continue
-            covered.update(keys.keys())
             first_key = next(iter(keys.keys()), None)
-            if first_key is not None:
+            if first_key is not None and _serves_range_and_sort({**index, "key": list(keys.items())}, first_key):
                 leading.add(first_key)
-        return CollectionIndexKeys(covered=frozenset(covered), leading=frozenset(leading))
+        return CollectionIndexKeys(leading=frozenset(leading))
     except Exception as e:
         structlog.get_logger().warning("Failed to read index keys for MongoDB collection", exc_info=e)
         return None
@@ -261,16 +260,12 @@ def get_index_keys_by_collection(db: Database, collection_names: list[str]) -> d
         return dict(zip(collection_names, results))
 
 
-def filter_mongo_incremental_fields(
-    columns: list[tuple[str, str]], indexed_fields: frozenset[str]
-) -> list[tuple[str, IncrementalFieldType]]:
+def filter_mongo_incremental_fields(columns: list[tuple[str, str]]) -> list[tuple[str, IncrementalFieldType]]:
+    # A field with no index is still offered. The caller marks it `is_indexed: False`, so the user
+    # sees the full-scan warning instead of losing the field as a cursor.
     results: list[tuple[str, IncrementalFieldType]] = []
 
     for column_name, type in columns:
-        # Only include fields that have indexes
-        if column_name not in indexed_fields:
-            continue
-
         type = type.lower()
         if type == "timestamp":
             results.append((column_name, IncrementalFieldType.Timestamp))
@@ -299,12 +294,15 @@ def _build_query(
     if incremental_field is None or incremental_field_type is None:
         raise ValueError("incremental_field and incremental_field_type can't be None")
 
-    if db_incremental_field_last_value is None:
-        db_incremental_field_last_value = incremental_type_to_initial_value(incremental_field_type)
-
-    if incremental_field_type == IncrementalFieldType.ObjectID:
-        query = {incremental_field: {"$gt": _coerce_object_id_cursor(db_incremental_field_last_value), "$exists": True}}
+    numeric = incremental_field_type in (IncrementalFieldType.Integer, IncrementalFieldType.Numeric)
+    if db_incremental_field_last_value is None and numeric:
+        # The generic initial value of 0 would leave out zero and negative values on the first sync.
+        query = {incremental_field: {"$gte": float("-inf"), "$exists": True}}
     else:
+        if db_incremental_field_last_value is None:
+            db_incremental_field_last_value = incremental_type_to_initial_value(incremental_field_type)
+        if incremental_field_type == IncrementalFieldType.ObjectID:
+            db_incremental_field_last_value = _coerce_object_id_cursor(db_incremental_field_last_value)
         query = {incremental_field: {"$gt": db_incremental_field_last_value, "$exists": True}}
 
     if upper_bound is not None:
@@ -357,8 +355,8 @@ def _refuse_oob_domain(host: str, team_id: int) -> None:
     # before any DNS lookup of the host.
     if check_oob_domain(host, team_id) is not None:
         raise HostNotAllowedError(f"{DATABASE_HOST_NOT_ALLOWED_ERROR}: {OOB_DOMAIN_REFUSAL}")
-    # The domain matcher skips a name that holds "/" or "@", and pymongo decodes those from %2F and
-    # %40 and still looks the name up, so refuse a name that is not one plain host first.
+    # The domain matcher skips a name that holds "/" or "@". A server's hello reply can list a member
+    # with such a name, which `_create_checked_connection` looks up, so refuse it first.
     if is_cloud() and (malformed_host_error := _single_host_error(host)) is not None:
         raise HostNotAllowedError(f"{DATABASE_HOST_NOT_ALLOWED_ERROR}: {malformed_host_error}")
 
@@ -762,6 +760,27 @@ def _parse_connection_string(connection_string: str, database_override: str | No
     }
 
 
+# Plain LDH labels only: dnspython reads escapes such as `\.` inside a label, so a looser
+# suffix check could send the lookup to a name outside mongodb.net.
+_ATLAS_HOST_PATTERN = re.compile(r"(?:[a-z0-9-]+\.)+mongodb\.net", re.IGNORECASE)
+_SRV_PROBE_TIMEOUT_SECONDS = 5
+
+
+def is_atlas_srv_name(host: str) -> bool:
+    """Whether `host` is an Atlas cluster's SRV name, which only an SRV connection string can use.
+
+    Atlas publishes only SRV and TXT records for the cluster name (cluster0.abcde.mongodb.net),
+    so a standard connection string that names it never resolves. Its member hosts have A records.
+    """
+    if not _ATLAS_HOST_PATTERN.fullmatch(host):
+        return False
+    try:
+        dns.resolver.resolve(f"_mongodb._tcp.{host}", "SRV", lifetime=_SRV_PROBE_TIMEOUT_SECONDS)
+    except dns.exception.DNSException:
+        return False
+    return True
+
+
 def _get_schema_from_query(collection: Collection) -> list[tuple[str, str]]:
     """Infer schema from MongoDB collection using aggregation to get document keys and types."""
     try:
@@ -974,14 +993,14 @@ def _read_upper_bound(
             _serves_range_and_sort(spec, incremental_field) for spec in collection.index_information().values()
         )
         if not indexed:
-            # Without a usable index the lookup scans the whole collection a second time.
-            logger.debug(f"MongoDB: no usable index on {incremental_field}, so the read is not capped")
-            return None
+            logger.debug(f"MongoDB: no usable index on {incremental_field}, so the cap lookup scans the collection")
         newest = collection.find_one(
             query,
             {incremental_field: 1},
             sort=[(incremental_field, DESCENDING)],
-            max_time_ms=COLLECTION_STATS_TIMEOUT_MS,
+            # Without a usable index the lookup scans the whole collection, as the read after it does.
+            # A time limit would leave the read uncapped exactly where the cap is most needed.
+            max_time_ms=COLLECTION_STATS_TIMEOUT_MS if indexed else None,
         )
     except _UNREACHABLE_CLUSTER_ERRORS:
         raise
@@ -991,7 +1010,8 @@ def _read_upper_bound(
     if newest is None:
         # Nothing matches yet. Capping at the lower bound reads nothing, so a document written during
         # the read waits for the next run, as it does when the read is capped.
-        return query[incremental_field]["$gt"]
+        lower_bound = query[incremental_field]
+        return lower_bound["$gt"] if "$gt" in lower_bound else lower_bound["$gte"]
     return newest.get(incremental_field)
 
 

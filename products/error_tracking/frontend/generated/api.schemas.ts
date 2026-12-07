@@ -955,6 +955,29 @@ export interface ErrorTrackingIssueCohortReadApi {
     name: string
 }
 
+/**
+ * * `blue` - Blue
+ * * `teal` - Teal
+ * * `green` - Green
+ * * `yellow` - Yellow
+ * * `orange` - Orange
+ * * `red` - Red
+ * * `pink` - Pink
+ * * `purple` - Purple
+ */
+export type IssueTagColorEnumApi = (typeof IssueTagColorEnumApi)[keyof typeof IssueTagColorEnumApi]
+
+export const IssueTagColorEnumApi = {
+    Blue: 'blue',
+    Teal: 'teal',
+    Green: 'green',
+    Yellow: 'yellow',
+    Orange: 'orange',
+    Red: 'red',
+    Pink: 'pink',
+    Purple: 'purple',
+} as const
+
 export interface ErrorTrackingIssueTagReadApi {
     /** Key of the tag. To filter the issue list, put it in `issueTags.has` to keep the issues that have the tag, or in `issueTags.hasNot` to keep the issues that do not. */
     key: string
@@ -962,8 +985,41 @@ export interface ErrorTrackingIssueTagReadApi {
     label: string
     /** What the tag means, for a tooltip. */
     description: string
+    /** Color of the tag, from a fixed set of named colors. Null shows the tag in a color picked from its label.
+     *
+     * * `blue` - Blue
+     * * `teal` - Teal
+     * * `green` - Green
+     * * `yellow` - Yellow
+     * * `orange` - Orange
+     * * `red` - Red
+     * * `pink` - Pink
+     * * `purple` - Purple */
+    color: IssueTagColorEnumApi | null
     /** The tagger that applied the tag: `jev` for AI, `manual` for a person. */
     source: string
+}
+
+/**
+ * * `next_occurrence` - Next occurrence
+ * * `new_release` - New release
+ */
+export type ResolvedUntilEnumApi = (typeof ResolvedUntilEnumApi)[keyof typeof ResolvedUntilEnumApi]
+
+export const ResolvedUntilEnumApi = {
+    NextOccurrence: 'next_occurrence',
+    NewRelease: 'new_release',
+} as const
+
+export interface ErrorTrackingIssueReleaseReadApi {
+    /** ID of the release. */
+    id: string
+    /** Version of the release, as the build reported it. */
+    version: string
+    /** Project the release belongs to. */
+    project: string
+    /** When the release was created. Releases are ordered by it. */
+    created_at: string
 }
 
 /**
@@ -985,6 +1041,18 @@ export interface ErrorTrackingIssueReadApi {
     cohort: ErrorTrackingIssueCohortReadApi | null
     /** The enabled tags that are applied to the issue. Only issue detail returns it, and only while the project has an enabled tag. */
     tags?: ErrorTrackingIssueTagReadApi[]
+    /**
+     * When the issue was resolved. Null unless the status is resolved, and for issues resolved before this was recorded.
+     * @nullable
+     */
+    resolved_at: string | null
+    /** What reopens the issue while it is resolved. next_occurrence: any new exception. new_release: only an exception from a release newer than latest_release, or an exception without a release. Null unless the status is resolved. A resolved issue with null reopens on the next exception.
+     *
+     * * `next_occurrence` - Next occurrence
+     * * `new_release` - New release */
+    resolved_until: ResolvedUntilEnumApi | null
+    /** The newest release, by creation time, that an exception of this issue came from. An issue resolved until a new release stays resolved for exceptions from this release or older ones. Null when no exception of the issue had a release. */
+    latest_release: ErrorTrackingIssueReleaseReadApi | null
 }
 
 export interface PaginatedErrorTrackingIssueReadListApi {
@@ -1034,6 +1102,11 @@ export interface ErrorTrackingIssueWriteApi {
      * @nullable
      */
     description?: string | null
+    /** What reopens the issue while it is resolved. next_occurrence reopens it on any new exception. new_release reopens it only on an exception from a newer release than any it was seen in, or on an exception without a release. Send it together with status resolved. When omitted or null, an issue that becomes resolved gets next_occurrence, and an issue that is already resolved keeps its value.
+     *
+     * * `next_occurrence` - Next occurrence
+     * * `new_release` - New release */
+    resolved_until?: ResolvedUntilEnumApi | null
 }
 
 export interface PatchedErrorTrackingIssueWriteApi {
@@ -1055,6 +1128,11 @@ export interface PatchedErrorTrackingIssueWriteApi {
      * @nullable
      */
     description?: string | null
+    /** What reopens the issue while it is resolved. next_occurrence reopens it on any new exception. new_release reopens it only on an exception from a newer release than any it was seen in, or on an exception without a release. Send it together with status resolved. When omitted or null, an issue that becomes resolved gets next_occurrence, and an issue that is already resolved keeps its value.
+     *
+     * * `next_occurrence` - Next occurrence
+     * * `new_release` - New release */
+    resolved_until?: ResolvedUntilEnumApi | null
 }
 
 export type ErrorTrackingIssueAssigneeIdApi = number | string
@@ -1257,6 +1335,17 @@ export interface ErrorTrackingIssueTagCorrectionApi {
     label: string
     /** What the tag means, for a tooltip. */
     description: string
+    /** Color of the tag, from a fixed set of named colors. Null shows the tag in a color picked from its label.
+     *
+     * * `blue` - Blue
+     * * `teal` - Teal
+     * * `green` - Green
+     * * `yellow` - Yellow
+     * * `orange` - Orange
+     * * `red` - Red
+     * * `pink` - Pink
+     * * `purple` - Purple */
+    color: IssueTagColorEnumApi | null
     /** The tagger that applied the tag: `jev` for AI, `manual` for a person. */
     source: string
     /** Whether the tag is applied to the issue after the change. */
@@ -1291,6 +1380,11 @@ export interface ErrorTrackingIssueBulkRequestApi {
     status?: ErrorTrackingIssueWritableStatusEnumApi
     /** Assignment target. Required when action is assign; null unassigns. */
     assignee?: ErrorTrackingIssueAssigneeWriteApi | null
+    /** What reopens the issues while they are resolved, as on a single issue update. Only valid when action is set_status and status is resolved. When omitted or null, issues that become resolved get next_occurrence, and issues that are already resolved keep their value.
+     *
+     * * `next_occurrence` - Next occurrence
+     * * `new_release` - New release */
+    resolved_until?: ResolvedUntilEnumApi | null
 }
 
 export interface ErrorTrackingIssueExistsResponseApi {
@@ -1305,6 +1399,17 @@ export interface ErrorTrackingIssueTagDefinitionApi {
     label: string
     /** What the tag means, for a tooltip. */
     description: string
+    /** Color of the tag, from a fixed set of named colors. Null shows the tag in a color picked from its label.
+     *
+     * * `blue` - Blue
+     * * `teal` - Teal
+     * * `green` - Green
+     * * `yellow` - Yellow
+     * * `orange` - Orange
+     * * `red` - Red
+     * * `pink` - Pink
+     * * `purple` - Purple */
+    color: IssueTagColorEnumApi | null
 }
 
 export interface ErrorTrackingIssueTagDefinitionsResponseApi {
@@ -1397,6 +1502,76 @@ export interface ErrorTrackingTopFrameApi {
     column?: number
     /** Whether the frame is an application frame. */
     in_app?: boolean
+}
+
+/**
+ * * `chunk_not_uploaded` - Source map not uploaded
+ * * `no_source_map_linked` - Script links no source map
+ * * `file_not_reachable` - Script or source map not reachable
+ * * `invalid_source_map` - Source map URL returns something else
+ * * `too_large_to_fetch` - Too large to fetch
+ * * `bundle_not_injected` - Bundle not processed by the PostHog CLI
+ * * `mapping_not_uploaded` - Mapping file not uploaded
+ * * `dsym_not_uploaded` - dSYM not uploaded
+ * * `debug_symbols_not_uploaded` - Debug symbols not uploaded
+ */
+export type MissingSymbolsReasonEnumApi = (typeof MissingSymbolsReasonEnumApi)[keyof typeof MissingSymbolsReasonEnumApi]
+
+export const MissingSymbolsReasonEnumApi = {
+    ChunkNotUploaded: 'chunk_not_uploaded',
+    NoSourceMapLinked: 'no_source_map_linked',
+    FileNotReachable: 'file_not_reachable',
+    InvalidSourceMap: 'invalid_source_map',
+    TooLargeToFetch: 'too_large_to_fetch',
+    BundleNotInjected: 'bundle_not_injected',
+    MappingNotUploaded: 'mapping_not_uploaded',
+    DsymNotUploaded: 'dsym_not_uploaded',
+    DebugSymbolsNotUploaded: 'debug_symbols_not_uploaded',
+} as const
+
+/**
+ * * `javascript` - JavaScript
+ * * `java` - Android
+ * * `native` - iOS and native
+ */
+export type SymbolsPlatformEnumApi = (typeof SymbolsPlatformEnumApi)[keyof typeof SymbolsPlatformEnumApi]
+
+export const SymbolsPlatformEnumApi = {
+    Javascript: 'javascript',
+    Java: 'java',
+    Native: 'native',
+} as const
+
+export interface ErrorTrackingMissingSymbolsReasonApi {
+    /** Why the frames miss symbols, as a code. Each code maps to one kind of setup gap.
+     *
+     * * `chunk_not_uploaded` - Source map not uploaded
+     * * `no_source_map_linked` - Script links no source map
+     * * `file_not_reachable` - Script or source map not reachable
+     * * `invalid_source_map` - Source map URL returns something else
+     * * `too_large_to_fetch` - Too large to fetch
+     * * `bundle_not_injected` - Bundle not processed by the PostHog CLI
+     * * `mapping_not_uploaded` - Mapping file not uploaded
+     * * `dsym_not_uploaded` - dSYM not uploaded
+     * * `debug_symbols_not_uploaded` - Debug symbols not uploaded */
+    reason: MissingSymbolsReasonEnumApi
+    /** The platform of the frames. 'javascript' frames need source maps, 'java' (Android) frames need mapping files, and 'native' (iOS and native) frames need debug symbols.
+     *
+     * * `javascript` - JavaScript
+     * * `java` - Android
+     * * `native` - iOS and native */
+    platform: SymbolsPlatformEnumApi
+    /** How many in-app frames miss symbols for this reason. */
+    frames: number
+}
+
+export interface ErrorTrackingIssueMissingSymbolsApi {
+    /** How many in-app frames stay minified or unsymbolicated until the symbols are uploaded. */
+    frames: number
+    /** How many in-app frames the stack traces of the event have. */
+    in_app_frames: number
+    /** Why the frames miss symbols, most frames first. */
+    reasons: ErrorTrackingMissingSymbolsReasonApi[]
 }
 
 export interface ErrorTrackingLatestReleaseApi {
@@ -1562,6 +1737,8 @@ export interface ErrorTrackingIssueDetailApi {
     function?: string | null
     /** Top in_app application frame. */
     top_in_app_frame?: ErrorTrackingTopFrameApi
+    /** In-app frames of the latest event in dateRange that stay minified or unsymbolicated until the project uploads source maps, mapping files or debug symbols. Absent when no in-app frame misses symbols. */
+    missing_symbols?: ErrorTrackingIssueMissingSymbolsApi
     /** Latest release metadata. */
     latest_release?: ErrorTrackingLatestReleaseApi
     /** Release metadata from the issue's first event, found near first_seen and not limited by dateRange. Compare it with latest_release to see which release introduced the issue. Absent when the first event has no release metadata. */
@@ -2051,44 +2228,6 @@ export interface PaginatedErrorTrackingRecommendationListApi {
     results: ErrorTrackingRecommendationApi[]
 }
 
-/**
- * * `javascript` - JavaScript
- * * `java` - Android
- * * `native` - iOS and native
- */
-export type SymbolsPlatformEnumApi = (typeof SymbolsPlatformEnumApi)[keyof typeof SymbolsPlatformEnumApi]
-
-export const SymbolsPlatformEnumApi = {
-    Javascript: 'javascript',
-    Java: 'java',
-    Native: 'native',
-} as const
-
-/**
- * * `chunk_not_uploaded` - Source map not uploaded
- * * `no_source_map_linked` - Script links no source map
- * * `file_not_reachable` - Script or source map not reachable
- * * `invalid_source_map` - Source map URL returns something else
- * * `too_large_to_fetch` - Too large to fetch
- * * `bundle_not_injected` - Bundle not processed by the PostHog CLI
- * * `mapping_not_uploaded` - Mapping file not uploaded
- * * `dsym_not_uploaded` - dSYM not uploaded
- * * `debug_symbols_not_uploaded` - Debug symbols not uploaded
- */
-export type MissingSymbolsReasonEnumApi = (typeof MissingSymbolsReasonEnumApi)[keyof typeof MissingSymbolsReasonEnumApi]
-
-export const MissingSymbolsReasonEnumApi = {
-    ChunkNotUploaded: 'chunk_not_uploaded',
-    NoSourceMapLinked: 'no_source_map_linked',
-    FileNotReachable: 'file_not_reachable',
-    InvalidSourceMap: 'invalid_source_map',
-    TooLargeToFetch: 'too_large_to_fetch',
-    BundleNotInjected: 'bundle_not_injected',
-    MappingNotUploaded: 'mapping_not_uploaded',
-    DsymNotUploaded: 'dsym_not_uploaded',
-    DebugSymbolsNotUploaded: 'debug_symbols_not_uploaded',
-} as const
-
 export interface MissingSymbolsIssueApi {
     /** The issue ID. */
     id: string
@@ -2553,6 +2692,13 @@ export interface ErrorTrackingSettingsApi {
     ingestion_enabled?: boolean
     /** Whether PostHog writes an AI summary of each new issue in this project. Each summary uses the organization's AI credits. Setting it to true fails until the organization approves AI data processing. Setting it to false always succeeds. */
     ai_issue_summaries_enabled?: boolean
+    /**
+     * Days without a new exception before an active issue can resolve automatically. Issues with no exception recorded since receipt tracking began stay open. Null turns it off.
+     * @minimum 1
+     * @maximum 365
+     * @nullable
+     */
+    auto_resolve_after_days?: number | null
 }
 
 export interface PatchedErrorTrackingSettingsApi {
@@ -2586,6 +2732,13 @@ export interface PatchedErrorTrackingSettingsApi {
     ingestion_enabled?: boolean
     /** Whether PostHog writes an AI summary of each new issue in this project. Each summary uses the organization's AI credits. Setting it to true fails until the organization approves AI data processing. Setting it to false always succeeds. */
     ai_issue_summaries_enabled?: boolean
+    /**
+     * Days without a new exception before an active issue can resolve automatically. Issues with no exception recorded since receipt tracking began stay open. Null turns it off.
+     * @minimum 1
+     * @maximum 365
+     * @nullable
+     */
+    auto_resolve_after_days?: number | null
 }
 
 /**
@@ -2783,10 +2936,10 @@ export interface PaginatedErrorTrackingStackFrameListApi {
 }
 
 export interface ErrorTrackingStackFrameBatchGetRequestApi {
-    /** Raw frame IDs in 'hash/part' format to resolve in a single request. */
-    raw_ids: string[]
+    /** Raw frame IDs in 'hash/part' format to resolve in a single request. Send at most 1000 distinct IDs per request. Required when symbol_set is not set. */
+    raw_ids?: string[]
     /**
-     * Optional symbol set reference to scope the lookup to a single symbol set.
+     * Symbol set reference to scope the lookup to a single symbol set. Required when raw_ids is not set.
      * @nullable
      */
     symbol_set?: string | null
@@ -3002,6 +3155,17 @@ export interface ErrorTrackingSymbolSetBulkStartUploadResponseApi {
     id_map: ErrorTrackingSymbolSetBulkStartUploadResponseApiIdMap
 }
 
+/**
+ * * `property` - Properties match
+ * * `decision_model` - Decision model says yes
+ */
+export type IssueTagRuleKindEnumApi = (typeof IssueTagRuleKindEnumApi)[keyof typeof IssueTagRuleKindEnumApi]
+
+export const IssueTagRuleKindEnumApi = {
+    Property: 'property',
+    DecisionModel: 'decision_model',
+} as const
+
 export interface ErrorTrackingIssueTagRuleFilterGroupApi {
     type: FilterLogicalOperatorApi
     values: EventPropertyFilterApi[]
@@ -3034,9 +3198,27 @@ export interface ErrorTrackingIssueTagRuleApi {
     label: string
     /** What the tag means. Shown with the tag. */
     description: string
-    /** Property-group filters on event properties. They are checked against the first event of each new issue, and once a day against the events of the past day. A rule that filters on `$exception_list` is checked against the first event only. At least one filter is required. Person, cohort, HogQL and other filter types are rejected. */
+    /** Color of the tag, from a fixed set of named colors. Null shows the tag in a color picked from its label.
+     *
+     * * `blue` - Blue
+     * * `teal` - Teal
+     * * `green` - Green
+     * * `yellow` - Yellow
+     * * `orange` - Orange
+     * * `red` - Red
+     * * `pink` - Pink
+     * * `purple` - Purple */
+    color: IssueTagColorEnumApi | null
+    /** How the rule decides which issues get the tag. A `property` rule tags issues whose event properties match `filters`. A `decision_model` rule asks the decision model, an AI model that answers yes/no questions about an error. It reads the first exception of each new issue, and the issue gets the tag when its answer to `question` is yes. Existing issues are not checked. A rule keeps the kind it was created with.
+     *
+     * * `property` - Properties match
+     * * `decision_model` - Decision model says yes */
+    readonly kind: IssueTagRuleKindEnumApi
+    /** The yes/no question that a `decision_model` rule asks the decision model about each new issue. Empty for a `property` rule. */
+    readonly question: string
+    /** Property-group filters on event properties, for a `property` rule. They are checked against the first event of each new issue, and once a day against the events of the past day. A rule that filters on `$exception_list` is checked against the first event only. At least one filter is required. Person, cohort, HogQL and other filter types are rejected. A `decision_model` rule has an empty filter group. */
     filters: ErrorTrackingIssueTagRuleFiltersApi
-    /** Starts at 1, and goes up by one each time the filters change. */
+    /** Starts at 1, and goes up by one each time the filters or the question change. */
     readonly version: number
     /** Position in the list of tag rules. Lower values come first. Every matching rule applies its tag, whatever its position. */
     order_key: number
@@ -3051,9 +3233,29 @@ export interface ErrorTrackingIssueTagRuleApi {
     readonly updated_at: string
 }
 
+/**
+ * * `available` - Available
+ * * `ai_data_processing_not_approved` - AI data processing not approved
+ * * `unavailable` - Unavailable
+ */
+export type DecisionModelRuleAvailabilityEnumApi =
+    (typeof DecisionModelRuleAvailabilityEnumApi)[keyof typeof DecisionModelRuleAvailabilityEnumApi]
+
+export const DecisionModelRuleAvailabilityEnumApi = {
+    Available: 'available',
+    AiDataProcessingNotApproved: 'ai_data_processing_not_approved',
+    Unavailable: 'unavailable',
+} as const
+
 export interface ErrorTrackingIssueTagRuleListResponseApi {
     /** Tag rules in ascending order key. */
     results: ErrorTrackingIssueTagRuleApi[]
+    /** Whether the project can create `decision_model` rules. `available` means it can. `ai_data_processing_not_approved` means it can after an organization admin approves AI data processing in organization settings. `unavailable` means it cannot.
+     *
+     * * `available` - Available
+     * * `ai_data_processing_not_approved` - AI data processing not approved
+     * * `unavailable` - Unavailable */
+    decision_model_rule_availability: DecisionModelRuleAvailabilityEnumApi
 }
 
 export interface ErrorTrackingIssueTagRuleCreateRequestApi {
@@ -3067,8 +3269,29 @@ export interface ErrorTrackingIssueTagRuleCreateRequestApi {
      * @maxLength 1000
      */
     description?: string
-    /** Property-group filters on event properties. They are checked against the first event of each new issue, and once a day against the events of the past day. A rule that filters on `$exception_list` is checked against the first event only. At least one filter is required. Person, cohort, HogQL and other filter types are rejected. */
-    filters: ErrorTrackingIssueTagRuleFiltersApi
+    /** Color of the tag, from a fixed set of named colors. Null shows the tag in a color picked from its label. Defaults to null.
+     *
+     * * `blue` - Blue
+     * * `teal` - Teal
+     * * `green` - Green
+     * * `yellow` - Yellow
+     * * `orange` - Orange
+     * * `red` - Red
+     * * `pink` - Pink
+     * * `purple` - Purple */
+    color?: IssueTagColorEnumApi | null
+    /** How the rule decides which issues get the tag. A `property` rule tags issues whose event properties match `filters`. A `decision_model` rule asks the decision model, an AI model that answers yes/no questions about an error. It reads the first exception of each new issue, and the issue gets the tag when its answer to `question` is yes. Existing issues are not checked. A rule keeps the kind it was created with. Defaults to `property`.
+     *
+     * * `property` - Properties match
+     * * `decision_model` - Decision model says yes */
+    kind?: IssueTagRuleKindEnumApi
+    /** Property-group filters on event properties, for a `property` rule. They are checked against the first event of each new issue, and once a day against the events of the past day. A rule that filters on `$exception_list` is checked against the first event only. At least one filter is required. Person, cohort, HogQL and other filter types are rejected. Required for a `property` rule. A `decision_model` rule does not take filters. */
+    filters?: ErrorTrackingIssueTagRuleFiltersApi
+    /**
+     * The yes/no question of a `decision_model` rule. Required for that kind. A `property` rule does not take a question. Ask what caused the error, for example "Did this error happen because a network request failed or timed out?". The decision model is rarely confident about how an error affects a person, so those questions tag few issues. The decision model reads the error type and message, the stack trace, the error level, the page URL without query parameters, the SDK, and whether the error was handled. It does not read custom properties or the person. To tag by those, use a `property` rule. When the decision model is not confident that the answer is yes, the issue gets no tag.
+     * @maxLength 500
+     */
+    question?: string
     /**
      * Position in the list of tag rules. Lower values come first. Defaults to 0.
      * @minimum -2147483648
@@ -3088,8 +3311,24 @@ export interface ErrorTrackingIssueTagRuleUpdateRequestApi {
      * @maxLength 1000
      */
     description?: string
-    /** Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags. */
+    /** Replacement color. Null switches to a color picked from the label. Omit to keep the existing color.
+     *
+     * * `blue` - Blue
+     * * `teal` - Teal
+     * * `green` - Green
+     * * `yellow` - Yellow
+     * * `orange` - Orange
+     * * `red` - Red
+     * * `pink` - Pink
+     * * `purple` - Purple */
+    color?: IssueTagColorEnumApi | null
+    /** Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags. A `decision_model` rule does not take filters. */
     filters?: ErrorTrackingIssueTagRuleFiltersApi
+    /**
+     * Replacement yes/no question for a `decision_model` rule. Omit to keep the existing question. A `property` rule does not take a question. A new question applies to new issues. Issues that already have the tag keep it, and the rule keeps its key. Ask what caused the error, for example "Did this error happen because a network request failed or timed out?". The decision model is rarely confident about how an error affects a person, so those questions tag few issues. The decision model reads the error type and message, the stack trace, the error level, the page URL without query parameters, the SDK, and whether the error was handled. It does not read custom properties or the person. To tag by those, use a `property` rule. When the decision model is not confident that the answer is yes, the issue gets no tag.
+     * @maxLength 500
+     */
+    question?: string
 }
 
 export interface PatchedErrorTrackingIssueTagRuleUpdateRequestApi {
@@ -3103,8 +3342,24 @@ export interface PatchedErrorTrackingIssueTagRuleUpdateRequestApi {
      * @maxLength 1000
      */
     description?: string
-    /** Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags. */
+    /** Replacement color. Null switches to a color picked from the label. Omit to keep the existing color.
+     *
+     * * `blue` - Blue
+     * * `teal` - Teal
+     * * `green` - Green
+     * * `yellow` - Yellow
+     * * `orange` - Orange
+     * * `red` - Red
+     * * `pink` - Pink
+     * * `purple` - Purple */
+    color?: IssueTagColorEnumApi | null
+    /** Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags. A `decision_model` rule does not take filters. */
     filters?: ErrorTrackingIssueTagRuleFiltersApi
+    /**
+     * Replacement yes/no question for a `decision_model` rule. Omit to keep the existing question. A `property` rule does not take a question. A new question applies to new issues. Issues that already have the tag keep it, and the rule keeps its key. Ask what caused the error, for example "Did this error happen because a network request failed or timed out?". The decision model is rarely confident about how an error affects a person, so those questions tag few issues. The decision model reads the error type and message, the stack trace, the error level, the page URL without query parameters, the SDK, and whether the error was handled. It does not read custom properties or the person. To tag by those, use a `property` rule. When the decision model is not confident that the answer is yes, the issue gets no tag.
+     * @maxLength 500
+     */
+    question?: string
 }
 
 /**
@@ -3328,6 +3583,16 @@ export type ErrorTrackingReleasesListParams = {
      * The initial index from which to return the results.
      */
     offset?: number
+    /**
+     * Exact release name (app or service name).
+     * @minLength 1
+     */
+    project?: string
+    /**
+     * Exact release version.
+     * @minLength 1
+     */
+    version?: string
 }
 
 export type ErrorTrackingSpikeEventsListParams = {

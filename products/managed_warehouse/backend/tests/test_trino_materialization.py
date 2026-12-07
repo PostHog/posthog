@@ -10,6 +10,7 @@ from parameterized import parameterized
 
 from posthog.schema import HogQLQuery
 
+from posthog.hogql.database.trino_locator import TrinoModelLocatorKey
 from posthog.hogql.parser import parse_select
 
 from posthog.models import Team
@@ -101,6 +102,7 @@ class TestTrinoShadowMaterialization(BaseTest):
         connect.assert_called_once_with(
             str(self.organization.pk),
             principal=f"posthog:trino-materialization:team:{self.team.pk}:view:{self.saved_query_id}",
+            source="posthog-materialization",
         )
         assert self.cursor.execute.call_args_list[0].args == (
             f'CREATE SCHEMA IF NOT EXISTS "org_""catalog"."posthog_data_modeling_team_{self.team.pk}"',
@@ -402,7 +404,11 @@ class TestTrinoShadowMaterialization(BaseTest):
                     events_table="events", persons_table="persons", data_imports_schema="imports"
                 ),
             )
-        assert locators["orders"] == (self.connection.catalog, written.schema_name, written.table_name)
+        assert locators[TrinoModelLocatorKey(saved_query_id=str(self.saved_query_id))] == (
+            self.connection.catalog,
+            written.schema_name,
+            written.table_name,
+        )
         assert written.table_name == f"model_{self.saved_query_id.hex}"
 
 

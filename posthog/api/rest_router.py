@@ -8,6 +8,7 @@ from posthog.api import (
     metalytics,
     my_notifications,
     project,
+    sharing,
     terminal_netplay,
     user_integration,
     user_push_token,
@@ -23,16 +24,14 @@ from posthog.products import load_product_modules
 from posthog.settings import EE_AVAILABLE
 from posthog.workload_identity.trust_policy import WorkloadTrustPolicyRequestViewSet, WorkloadTrustPolicyViewSet
 
+from products.session_replay.backend.api.session_recording_api import SessionRecordingViewSet
+
 from ee.api.quota_limits import QuotaLimitsViewSet
 from ee.api.vercel import vercel_installation, vercel_product, vercel_proxy, vercel_resource
 
-from ..session_recordings.session_recording_api import SessionRecordingViewSet
-from ..session_recordings.session_recording_external_reference_api import SessionRecordingExternalReferenceViewSet
-from ..session_recordings.session_recording_playlist_api import SessionRecordingPlaylistViewSet
 from ..taxonomy import property_definition_api
 from . import (
     advanced_activity_logs,
-    async_migration,
     authentication,
     cimd_verification_token,
     cli_auth,
@@ -67,7 +66,8 @@ from . import (
     role_external_reference,
     schema_property_group,
     search,
-    sharing,
+    service_account,
+    tag_definition,
     tagged_item,
     uploaded_media,
     user,
@@ -274,6 +274,9 @@ projects_router.register(
 )
 
 projects_router.register(r"tags", tagged_item.TaggedItemViewSet, "project_tags", ["project_id"])
+projects_router.register(
+    r"tag_definitions", tag_definition.TagDefinitionViewSet, "project_tag_definitions", ["project_id"]
+)
 projects_router.register(r"query", query.QueryViewSet, "project_query", ["team_id"])
 projects_router.register(
     r"data_deletion_requests",
@@ -305,6 +308,12 @@ organizations_router.register(
     r"oauth_applications",
     OrganizationOAuthApplicationViewSet,
     "organization_oauth_applications",
+    ["organization_id"],
+)
+organizations_router.register(
+    r"service_accounts",
+    service_account.ServiceAccountViewSet,
+    "organization_service_accounts",
     ["organization_id"],
 )
 organizations_router.register(
@@ -419,7 +428,6 @@ router.register(r"cli-auth", cli_auth.CLIAuthViewSet, "cli_auth")
 router.register(r"oauth_device", OAuthDeviceViewSet, "oauth_device")
 router.register(r"instance_status", instance_status.InstanceStatusViewSet, "instance_status")
 router.register(r"dead_letter_queue", dead_letter_queue.DeadLetterQueueViewSet, "dead_letter_queue")
-router.register(r"async_migrations", async_migration.AsyncMigrationsViewset, "async_migrations")
 router.register(r"instance_settings", instance_settings.InstanceSettingsViewset, "instance_settings")
 router.register(r"debug_ch_queries", debug_ch_queries.DebugCHQueries, "debug_ch_queries")
 router.register(r"query_performance_proxy", QueryPerformanceProxyViewSet, "query_performance_proxy")
@@ -445,24 +453,11 @@ projects_router.register(
     ["team_id"],  # TODO: Can be removed?
 )
 
+# Session replay registers here, not from its routes.py, until its viewsets reach replay code through its facade.
 legacy_project_session_recordings_router = projects_router.register(
     r"session_recordings",
     SessionRecordingViewSet,
     "project_session_recordings",
-    ["team_id"],
-)
-
-projects_router.register(
-    r"session_recording_external_references",
-    SessionRecordingExternalReferenceViewSet,
-    "project_session_recording_external_references",
-    ["team_id"],
-)
-
-projects_router.register(
-    r"session_recording_playlists",
-    SessionRecordingPlaylistViewSet,
-    "project_session_recording_playlist",
     ["team_id"],
 )
 
@@ -499,8 +494,6 @@ else:
     projects_router.register(r"persons", PersonViewSet, "project_persons", ["team_id"])
     router.register(r"person", LegacyPersonViewSet, "persons")
 
-# session_recordings sharing nest stays central — the session_recordings viewsets
-# still live under posthog/session_recordings/ rather than in a product folder.
 legacy_project_session_recordings_router.register(
     r"sharing",
     sharing.SharingConfigurationViewSet,

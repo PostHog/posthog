@@ -43,6 +43,7 @@ import { DashboardTileSectionBand } from 'products/dashboards/frontend/component
 import { TileGroupTakeOutDropZone } from 'products/dashboards/frontend/components/TileGroupTakeOutDropZone'
 import { getDashboardTileSpacingGap } from 'products/dashboards/frontend/dashboardCustomization'
 import { type LayoutGesturePerformance, LayoutGestureMonitor } from 'products/dashboards/frontend/dashboardPerformance'
+import { dashboardResultFilterLogic } from 'products/dashboards/frontend/dashboardResultFilterLogic'
 import { getGroupTitlesByTileId, hasTileDecorations } from 'products/dashboards/frontend/dashboardTileGroups'
 import { type DashboardSection, getSectionGroupKey } from 'products/dashboards/frontend/dashboardTileSections'
 import { useCarryTile } from 'products/dashboards/frontend/useCarryTile'
@@ -62,6 +63,7 @@ const CONTAINER_PADDING: [number, number] = [0, 0]
 
 interface DashboardItemsProps {
     showCreateAnomalyAlertButton?: boolean
+    stickyTabsTop?: number
 }
 
 type DashboardWidgetItemProps = React.ComponentProps<typeof DashboardWidgetItem>
@@ -115,7 +117,7 @@ function sidewaysBoundedStrategy(gridWidth: number): PositionStrategy {
     }
 }
 
-export function DashboardItems({ showCreateAnomalyAlertButton }: DashboardItemsProps = {}): JSX.Element {
+export function DashboardItems({ showCreateAnomalyAlertButton, stickyTabsTop }: DashboardItemsProps = {}): JSX.Element {
     const {
         dashboard,
         tiles,
@@ -159,6 +161,13 @@ export function DashboardItems({ showCreateAnomalyAlertButton }: DashboardItemsP
     const canCrossFilter = placement === DashboardPlacement.Dashboard && !isSharedView()
     useMountedLogic(
         biDashboardCrossFilterLogic({
+            dashboardId: dashboard?.id ?? 0,
+            tiles: canCrossFilter ? (tiles ?? []) : [],
+            loadQueue: queryLoadQueue,
+        })
+    )
+    useMountedLogic(
+        dashboardResultFilterLogic({
             dashboardId: dashboard?.id ?? 0,
             tiles: canCrossFilter ? (tiles ?? []) : [],
             loadQueue: queryLoadQueue,
@@ -1005,6 +1014,7 @@ export function DashboardItems({ showCreateAnomalyAlertButton }: DashboardItemsP
             {gridWidth > 0 && activeTabIndex >= 0 && (
                 <div className={clsx(showDecorationSpace && 'mt-10', 'mb-8')}>
                     <DashboardTileGroupTabs
+                        loading={dashboardLoading || dashboardStreaming}
                         sections={tileGroupSections}
                         activeSectionKey={tileGroupSections[activeTabIndex].key}
                         onSelect={selectTileGroupTab}
@@ -1020,6 +1030,7 @@ export function DashboardItems({ showCreateAnomalyAlertButton }: DashboardItemsP
                         getAddTileOptions={getAddTileOptions}
                         getEmptyGroupAddAction={getTabEmptyAddAction}
                         onAddGroup={onAddTileGroup}
+                        stickyTop={stickyTabsTop}
                     >
                         {renderSectionGrid(tileGroupSections[activeTabIndex], activeTabIndex)}
                     </DashboardTileGroupTabs>

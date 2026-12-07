@@ -1,13 +1,21 @@
 import { useValues } from 'kea'
-import { useMemo } from 'react'
+import { useCallback, useMemo } from 'react'
 
-import { type AnomalyMarker, AnomalyPointsLayer, type Series, TimeSeriesLineChart } from '@posthog/quill-charts'
+import {
+    type AnomalyMarker,
+    AnomalyPointsLayer,
+    createTooltipDateFormatter,
+    DefaultTooltip,
+    type Series,
+    TimeSeriesLineChart,
+    type TooltipContext,
+} from '@posthog/quill-charts'
 
 import { makeChartErrorHandler } from 'lib/charts/chartErrorHandler'
 import { useChartTheme } from 'lib/charts/hooks'
 import { getColorVar } from 'lib/colors'
 import { LemonSkeleton } from 'lib/lemon-ui/LemonSkeleton'
-import { humanFriendlyNumber } from 'lib/utils/numbers'
+import { humanFriendlyNumber, significantDecimalPlaces } from 'lib/utils/numbers'
 import { teamLogic } from 'scenes/teamLogic'
 
 import type { AnomalySeriesApi } from 'products/signals/frontend/generated/api.schemas'
@@ -21,9 +29,12 @@ import {
     EARLIER_ANOMALY_FILL_OPACITY,
     earlierAnomalyPointColor,
 } from './anomalyChartStyle'
+import { AnomalyJudgeVerdict } from './AnomalyJudgeVerdict'
 import { AnomalyRangeStartLine } from './AnomalyRangeStartLine'
 
 const handleChartError = makeChartErrorHandler('anomalies-tab-row-chart')
+
+const formatAnomalyValue = (value: number): string => humanFriendlyNumber(value, significantDecimalPlaces(value))
 
 export interface AnomalyRowChartProps {
     series: AnomalySeriesApi
@@ -55,6 +66,25 @@ export function AnomalyRowChart({ series, dateFrom, dateTo }: AnomalyRowChartPro
     const tickFormatter = useMemo(
         () => anomalyAxisTickFormatter(series.interval, timezone, labelCount),
         [series.interval, timezone, labelCount]
+    )
+    // The render prop replaces the built-in tooltip, so it brings the date header the chart would set itself.
+    const tooltipLabelFormatter = useMemo(
+        () => createTooltipDateFormatter({ interval: series.interval, timezone, allDays: data?.labels }),
+        [series.interval, timezone, data?.labels]
+    )
+    const renderTooltip = useCallback(
+        (context: TooltipContext) => {
+            const verdict = data?.verdicts[context.dataIndex]
+            return (
+                <DefaultTooltip
+                    {...context}
+                    labelFormatter={tooltipLabelFormatter}
+                    valueFormatter={formatAnomalyValue}
+                    footer={verdict ? <AnomalyJudgeVerdict verdict={verdict} /> : undefined}
+                />
+            )
+        },
+        [data, tooltipLabelFormatter]
     )
     const chartSeries = useMemo<Series[]>(
         () => (data ? [{ key: series.series_key, label: series.series_label || 'Value', data: data.values }] : []),
@@ -104,10 +134,10 @@ export function AnomalyRowChart({ series, dateFrom, dateTo }: AnomalyRowChartPro
                     xAxis: { timezone, interval: series.interval, tickFormatter },
                     xScale: 'time',
                     xDomain: data.xDomain,
-                    yAxis: { tickFormatter: (value) => humanFriendlyNumber(value) },
+                    yAxis: { tickFormatter: formatAnomalyValue },
                     showGrid: true,
-                    tooltip: { valueFormatter: (value) => humanFriendlyNumber(value) },
                 }}
+                tooltip={renderTooltip}
                 onError={handleChartError}
             >
                 <AnomalyBucketShading

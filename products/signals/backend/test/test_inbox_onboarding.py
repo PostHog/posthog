@@ -23,6 +23,7 @@ from posthog.models.team.team import Team
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.oauth_provenance import SANDBOX_OAUTH_APP_CLIENT_IDS
 
+from products.signals.backend.facade.constants import MAX_SCOUT_SUGGESTION_GOAL_CHARS
 from products.signals.backend.first_report_experiment import DISPATCHED_VARIANT_KEY
 from products.signals.backend.models import (
     SignalFirstReportNotification,
@@ -106,6 +107,38 @@ class TestInboxOnboarding(APIBaseTest):
         assert capture.call_args.kwargs["groups"]["organization"] == str(self.organization.id)
         assert flag.call_args.args == ("self-driving-ubp", str(self.user.distinct_id))
         assert flag.call_args.kwargs["groups"]["organization"] == str(self.organization.id)
+
+    @parameterized.expand(
+        [
+            ("test", False, True),
+            ("control", False, True),
+            (None, False, False),
+            ("test", True, False),
+        ]
+    )
+    def test_github_optional_experiment_exposes_projects_without_github_once(
+        self, variant: str | None, connected: bool, exposed: bool
+    ) -> None:
+        if connected:
+            Integration.objects.create(team=self.team, kind="github")
+        with (
+            patch("products.signals.backend.github_optional.get_feature_flag_or_none", return_value=variant),
+            patch("products.signals.backend.github_optional.ph_background_capture") as background_capture,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            for _ in range(2):
+                response = self.client.post(f"{self.url}expose/", {}, format="json")
+                assert response.status_code == 200, response.json()
+        capture = background_capture.return_value
+        if not exposed:
+            capture.assert_not_called()
+            return
+        capture.assert_called_once()
+        assert capture.call_args.kwargs["event"] == "$experiment_exposure"
+        assert capture.call_args.kwargs["distinct_id"] == str(self.team.uuid)
+        assert capture.call_args.kwargs["groups"]["project"] == str(self.team.uuid)
+        assert capture.call_args.kwargs["properties"]["$feature/self-driving-github-optional"] == variant
+        assert capture.call_args.kwargs["properties"]["$feature_flag_response"] == variant
 
     @parameterized.expand(
         [
@@ -227,14 +260,23 @@ class TestInboxOnboarding(APIBaseTest):
             (True, False, 200, False),
             (True, False, 200, True),
             (True, False, 403, True, False),
+            (True, False, 200, False, True, True),
         ]
     )
     def test_pilot_activation_requires_eligibility_and_keeps_implementation_off(
-        self, eligible: bool, automatic: bool, status: int, child_environment: bool, parent_task_editor: bool = True
+        self,
+        eligible: bool,
+        automatic: bool,
+        status: int,
+        child_environment: bool,
+        parent_task_editor: bool = True,
+        guided: bool = False,
     ) -> None:
         self.draft.update(
             activation_mode="github_optional", automatic_implementation=automatic, suggestions=[self.suggestion]
         )
+        if guided:
+            self.draft.update(setup_mode="guided", suggestions=[])
         SignalScoutConfig.objects.create(team=self.team, skill_name=self.scout_skill_name, enabled=True, emit=True)
         activation_team = self.team
         if child_environment:
@@ -270,10 +312,10 @@ class TestInboxOnboarding(APIBaseTest):
             assert config.autostart_enabled is False
             assert SignalTeamConfig.objects.get(team=self.team).autostart_enabled is False
             assert config.onboarding["completed_at"]
-            assert config.onboarding["jobs"] == {"scout": "pending", "recommendations": "pending"}
+            jobs = {"scout": "pending", "recommendations": "skipped" if guided else "pending"}
+            assert config.onboarding["jobs"] == jobs
             assert {call.args for call in launch.call_args_list} == {
-                (activation_team.id, "scout"),
-                (activation_team.id, "recommendations"),
+                (activation_team.id, job) for job, job_status in jobs.items() if job_status == "pending"
             }
         else:
             assert not config.onboarding.get("completed_at")
@@ -388,6 +430,12 @@ class TestInboxOnboarding(APIBaseTest):
         response = self.client.post(f"{self.url}{action}", self.draft, format="json")
         assert response.status_code == 403, response.content
         assert self.client.get(self.url).status_code == 200
+        assert SignalTeamConfig.objects.get(team=self.team).onboarding is None
+
+    def test_draft_refuses_an_overlong_suggestion_goal(self) -> None:
+        self.draft["suggestions"] = [{**self.suggestion, "goal": "x" * (MAX_SCOUT_SUGGESTION_GOAL_CHARS + 1)}]
+        response = self.client.post(self.url, self.draft, format="json")
+        assert response.status_code == 400, response.content
         assert SignalTeamConfig.objects.get(team=self.team).onboarding is None
 
     def test_onboarding_activity_masks_scout_drafts(self) -> None:

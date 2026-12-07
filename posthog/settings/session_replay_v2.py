@@ -6,10 +6,12 @@ from posthog.settings.base_variables import DEBUG, TEST
 from posthog.settings.utils import str_to_bool
 
 if TEST or DEBUG:
-    SESSION_RECORDING_V2_S3_ENDPOINT = os.getenv("SESSION_RECORDING_V2_S3_ENDPOINT", "http://seaweedfs:8333")
-    SESSION_RECORDING_V2_S3_ACCESS_KEY_ID: Optional[str] = os.getenv("SESSION_RECORDING_V2_S3_ACCESS_KEY_ID", "any")
+    SESSION_RECORDING_V2_S3_ENDPOINT = os.getenv("SESSION_RECORDING_V2_S3_ENDPOINT", "http://objectstorage:19000")
+    SESSION_RECORDING_V2_S3_ACCESS_KEY_ID: Optional[str] = os.getenv(
+        "SESSION_RECORDING_V2_S3_ACCESS_KEY_ID", "object_storage_root_user"
+    )
     SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY: Optional[str] = os.getenv(
-        "SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY", "any"
+        "SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY", "object_storage_root_password"
     )
 else:
     SESSION_RECORDING_V2_S3_ENDPOINT = os.getenv("SESSION_RECORDING_V2_S3_ENDPOINT", "")
@@ -30,6 +32,11 @@ if TEST or DEBUG:
     RECORDING_API_URL = os.getenv("RECORDING_API_URL", "http://localhost:6741")
 else:
     RECORDING_API_URL = os.getenv("RECORDING_API_URL", "")
+
+# A recording-api pool only recording exports call, so an export never queues behind playback.
+RECORDING_API_EXPORT_URL = os.getenv("RECORDING_API_EXPORT_URL", RECORDING_API_URL if TEST or DEBUG else "")
+# A headless Service over that pool, whose DNS answer lists its ready pods. Without it, a run starts without waiting.
+RECORDING_API_EXPORT_PODS_HOST = os.getenv("RECORDING_API_EXPORT_PODS_HOST", "")
 
 # Dedicated signing secret for the team-scoped JWTs that authorize recording-api calls.
 # Kept off SECRET_KEY/JWT_SIGNING_KEY (which are fleet-wide) so only the designated minters

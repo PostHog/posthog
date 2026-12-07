@@ -12,6 +12,7 @@ import { CustomerioImportModal } from '../Workflows/import/CustomerioImportModal
 import { CustomerIOAutomationsImportItem } from './CustomerIOAutomationsImportItem'
 import { customerIOImportLogic } from './customerIOImportLogic'
 import { CustomerIOImportSteps } from './CustomerIOImportSteps'
+import type { ImportSetupNextStep } from './ImportNextActions'
 import { providerImportLogic } from './providerImportLogic'
 import { ProviderImportPanel } from './ProviderImportPanel'
 import { ProviderLogo } from './ProviderLogo'
@@ -86,7 +87,13 @@ function ProviderPicker(): JSX.Element {
     )
 }
 
-function SelectedProvider({ provider }: { provider: ImportProviderOptionApi }): JSX.Element {
+function SelectedProvider({
+    provider,
+    setupNextStep,
+}: {
+    provider: ImportProviderOptionApi
+    setupNextStep?: ImportSetupNextStep
+}): JSX.Element {
     const { hasSeveralProviders, showsAutomationImport } = useValues(providerImportLogic)
     const { selectProvider } = useActions(providerImportLogic)
     const { isAdminOrOwner } = useValues(organizationLogic)
@@ -113,15 +120,15 @@ function SelectedProvider({ provider }: { provider: ImportProviderOptionApi }): 
                     <AccessDenied object="Customer.io integration" inline />
                 </>
             ) : isCustomerIO ? (
-                <CustomerIOImportSteps provider={provider} />
+                <CustomerIOImportSteps provider={provider} setupNextStep={setupNextStep} />
             ) : (
-                <ProviderImportPanel provider={provider} pinActions />
+                <ProviderImportPanel provider={provider} pinActions setupNextStep={setupNextStep} />
             )}
         </div>
     )
 }
 
-function ProviderImportModalContent(): JSX.Element {
+function ProviderImportModalContent({ setupNextStep }: { setupNextStep?: ImportSetupNextStep }): JSX.Element {
     const { selectedProvider, importProviders, importProvidersLoading } = useValues(providerImportLogic)
     const { loadImportProviders } = useActions(providerImportLogic)
 
@@ -139,16 +146,33 @@ function ProviderImportModalContent(): JSX.Element {
             </LemonBanner>
         )
     }
-    return selectedProvider === null ? <ProviderPicker /> : <SelectedProvider provider={selectedProvider} />
+    return selectedProvider === null ? (
+        <ProviderPicker />
+    ) : (
+        <SelectedProvider provider={selectedProvider} setupNextStep={setupNextStep} />
+    )
 }
 
-export function ProviderImportModal(): JSX.Element {
+export function ProviderImportModal({
+    setupNextStep,
+}: {
+    /** Offered beside the actions an import's results suggest, for a window opened from a setup flow. */
+    setupNextStep?: ImportSetupNextStep
+} = {}): JSX.Element {
     useMountedLogic(customerIOImportLogic)
-    const { isImportModalOpen, selectedProvider, showsAutomationImport } = useValues(providerImportLogic)
+    const { isImportModalOpen, ignoreCloseRequests, selectedProvider, showsAutomationImport } =
+        useValues(providerImportLogic)
     const { closeImportModal } = useActions(providerImportLogic)
     const { isAdminOrOwner } = useValues(organizationLogic)
 
     const isCustomerIO = selectedProvider?.key === CUSTOMERIO_PROVIDER
+    const customerIOImports = [
+        'categories',
+        'unsubscribed users',
+        'suppressed addresses',
+        ...(showsAutomationImport ? ['automations'] : []),
+        ...(selectedProvider?.steps.some((step) => step.key === 'transactional') ? ['transactional messages'] : []),
+    ]
     const title = isCustomerIO
         ? 'Customer.io integration'
         : selectedProvider
@@ -161,20 +185,18 @@ export function ProviderImportModal(): JSX.Element {
                 title={title}
                 description={
                     isCustomerIO
-                        ? showsAutomationImport
-                            ? isAdminOrOwner === false
-                                ? 'Import automations from Customer.io as draft workflows.'
-                                : 'Import categories, unsubscribed users, suppressed addresses and automations from Customer.io.'
-                            : 'Import categories, unsubscribed users and suppressed addresses from Customer.io.'
+                        ? showsAutomationImport && isAdminOrOwner === false
+                            ? 'Import automations from Customer.io as draft workflows.'
+                            : `Import ${customerIOImports.slice(0, -1).join(', ')} and ${customerIOImports.at(-1)} from Customer.io.`
                         : selectedProvider
                           ? undefined
                           : 'Bring your data with you when you move to PostHog.'
                 }
                 isOpen={isImportModalOpen}
-                onClose={closeImportModal}
+                onClose={() => !ignoreCloseRequests && closeImportModal()}
                 width={640}
             >
-                <ProviderImportModalContent />
+                <ProviderImportModalContent setupNextStep={setupNextStep} />
             </LemonModal>
             <CustomerioImportModal />
         </>

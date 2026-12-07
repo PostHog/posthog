@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 from django.apps import apps
 from django.core.cache import cache
 from django.db import OperationalError, connection
+from django.db.models import F
 from django.http import QueryDict
 from django.test import SimpleTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
@@ -952,6 +953,41 @@ class TestSignalReportListAPI(APIBaseTest):
         }
         row = next(r for r in self.client.get(self._list_url()).json()["results"] if r["id"] == str(step.id))
         assert row["plan"] is None
+
+    def test_open_checks_show_on_the_detail_and_not_in_the_list(self):
+        report = self._create_report()
+        other_report = self._create_report()
+        checks = {}
+        for title, status_, target in [
+            ("Pending check", SignalReportCheck.Status.PENDING, report),
+            ("Active check", SignalReportCheck.Status.ACTIVE, report),
+            ("Passed check", SignalReportCheck.Status.PASSED, report),
+            ("Other report's check", SignalReportCheck.Status.ACTIVE, other_report),
+        ]:
+            checks[title] = SignalReportCheck.objects.for_team(self.team.id).create(
+                team_id=self.team.id,
+                report=target,
+                title=title,
+                kind=SignalReportCheck.Kind.METRIC_THRESHOLD,
+                config={"metric_id": "errors", "comparison": {"operator": "lte", "value": 70}},
+                soak_minutes=1440,
+                status=status_,
+                next_run_at=timezone.now() + timedelta(hours=6),
+                expires_at=timezone.now() + timedelta(days=30),
+            )
+
+        detail = self.client.get(f"/api/projects/{self.team.id}/signals/reports/{report.id}/").json()
+        assert detail["open_checks"] == [
+            {
+                "id": str(checks[title].id),
+                "title": title,
+                "kind": "metric_threshold",
+                "status": status_,
+            }
+            for title, status_ in [("Active check", "active"), ("Pending check", "pending")]
+        ]
+        row = next(r for r in self.client.get(self._list_url()).json()["results"] if r["id"] == str(report.id))
+        assert row["open_checks"] is None
 
     def _link(self, source: SignalReport, target: SignalReport, kind: ReportLinkKind) -> None:
         SignalReportArtefact.add_log(
@@ -2310,6 +2346,7 @@ class TestSignalReportListAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK
         row = next(r for r in response.json()["results"] if r["id"] == str(report.id))
         assert row["is_suggested_reviewer"] is True
+        assert row["suggested_reviewer_count"] == 1
 
     @parameterized.expand(
         [
@@ -3119,18 +3156,84 @@ class TestSignalReportListAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK
 
-    def test_section_counts_refuse_a_private_scout_trial(self) -> None:
+    @parameterized.expand([("section_counts",), ("for_you_count",)])
+    def test_count_endpoints_refuse_a_private_scout_trial(self, endpoint: str) -> None:
         self._create_report()
         with patch("products.signals.backend.views.trial_store_for_request", return_value=MagicMock()):
-            response = self.client.get(f"{self._list_url()}section_counts/")
+            response = self.client.get(f"{self._list_url()}{endpoint}/")
 
         assert response.status_code == status.HTTP_403_FORBIDDEN
 
-    def test_section_counts_reject_a_condition_a_section_sets(self) -> None:
-        response = self.client.get(f"{self._list_url()}section_counts/?status=ready")
+    @parameterized.expand([("section_counts",), ("for_you_count",)])
+    def test_count_endpoints_reject_a_condition_they_set(self, endpoint: str) -> None:
+        response = self.client.get(f"{self._list_url()}{endpoint}/?status=ready")
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json()["attr"] == "status"
+
+    def _report_naming_me(self) -> SignalReport:
+        report = self._create_report()
+        SignalReportArtefact.objects.create(
+            team=self.team,
+            report=report,
+            type=SignalReportArtefact.ArtefactType.SUGGESTED_REVIEWERS,
+            content=json.dumps([{"user_uuid": str(self.user.uuid)}]),
+        )
+        return report
+
+    def test_for_you_count_matches_the_for_you_list_total(self) -> None:
+        self._report_naming_me()
+        self._create_report(title="Names nobody")
+        unlisted = self._report_naming_me()
+        config = SignalScoutConfig.objects.create(
+            team=self.team, skill_name="signals-scout-digest", output_destinations={"inbox": False}
+        )
+        task = apps.get_model("tasks", "Task").objects.create(team=self.team, title="scout", description="d")
+        SignalScoutRun.objects.create(
+            team=self.team,
+            task_run=apps.get_model("tasks", "TaskRun").objects.create(team=self.team, task=task),
+            scout_config=config,
+            skill_name=config.skill_name,
+            skill_version=1,
+            emitted_report_ids=[str(unlisted.id)],
+        )
+
+        response = self.client.get(f"{self._list_url()}for_you_count/")
+        list_count = self.client.get(self._list_url(view="for_you", count_only="true")).json()["count"]
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json() == {"count": 1}
+        assert list_count == 1
+
+    @parameterized.expand([("for_you_first", "true", ["mine", "newer"]), ("project_order", "false", ["newer", "mine"])])
+    def test_list_pages_for_you_reports_first_on_request(self, _name: str, for_you_first: str, expected: list) -> None:
+        mine = self._report_naming_me()
+        SignalReport.objects.filter(pk=mine.pk).update(created_at=timezone.now() - timedelta(days=1))
+        newer = self._create_report(title="Names nobody")
+        ids = {str(mine.id): "mine", str(newer.id): "newer"}
+
+        pages = [
+            self.client.get(self._list_url(sort="newest", for_you_first=for_you_first, limit=1, offset=offset))
+            for offset in (0, 1)
+        ]
+
+        assert [page.status_code for page in pages] == [status.HTTP_200_OK, status.HTTP_200_OK]
+        assert [ids[page.json()["results"][0]["id"]] for page in pages] == expected
+
+    def test_for_you_count_is_cached_for_each_person(self) -> None:
+        url = f"{self._list_url()}for_you_count/"
+        self._report_naming_me()
+        assert self.client.get(url).json() == {"count": 1}
+
+        self._report_naming_me()
+        assert self.client.get(url).json() == {"count": 1}
+
+        self.client.force_login(User.objects.create_and_join(self.organization, "teammate@example.com", None))
+        assert self.client.get(url).json() == {"count": 0}
+
+        cache.clear()
+        self.client.force_login(self.user)
+        assert self.client.get(url).json() == {"count": 2}
 
     def test_priority_preference_uses_personal_threshold_then_project_threshold(self):
         reports_by_priority: dict[str, SignalReport] = {}
@@ -5861,7 +5964,17 @@ class TestSignalReportLegacyTaskArtefactList(APIBaseTest):
         # Listing must not write the synthetic artefacts — the backfill owns that.
         assert not SignalReportArtefact.objects.filter(report=report).exists()
 
-    def test_synthetic_rows_count_and_interleave_chronologically(self):
+    @parameterized.expand(
+        [
+            ("unfiltered", {}, 4, ["newer", "note", "middle", "older"]),
+            ("task_runs_only", {"type": "task_run"}, 3, ["newer", "middle", "older"]),
+            ("note_only", {"type": "note"}, 1, ["note"]),
+            ("second_page_of_task_runs", {"type": "task_run", "limit": 1, "offset": 1}, 3, ["middle"]),
+        ]
+    )
+    def test_synthetic_rows_count_and_interleave_chronologically(
+        self, _name: str, query: dict[str, str | int], expected_count: int, expected_rows: list[str]
+    ) -> None:
         report = self._create_report()
         older_task = self._create_task()
         newer_task = self._create_task()
@@ -5876,18 +5989,25 @@ class TestSignalReportLegacyTaskArtefactList(APIBaseTest):
             task_id=str(self._create_task().id),
         )
         SignalReportArtefact.objects.filter(id=middle.id).update(created_at=timezone.now() - timedelta(hours=1))
+        note = SignalReportArtefact.objects.create(
+            team=self.team,
+            report=report,
+            type=SignalReportArtefact.ArtefactType.NOTE,
+            content=json.dumps({"note": "Checked the export job."}),
+        )
+        SignalReportArtefact.objects.filter(id=note.id).update(created_at=F("created_at") - timedelta(minutes=30))
         newer = SignalReportTask.objects.create(
             team=self.team, report=report, task=newer_task, relationship="implementation"
         )
+        ids = {"newer": str(newer.id), "note": str(note.id), "middle": str(middle.id), "older": str(older.id)}
 
-        response = self.client.get(self._artefacts_url(str(report.id)))
+        response = self.client.get(self._artefacts_url(str(report.id)), query)
         assert response.status_code == status.HTTP_200_OK, response.json()
         body = response.json()
-        # count covers the real artefact plus both synthetic legacy rows.
-        assert body["count"] == 3
+        # count covers every matching row, real and synthetic, not only the page.
+        assert body["count"] == expected_count
         # Default order is newest-first; the legacy rows land at their own timestamps, not appended last.
-        ids_newest_first = [a["id"] for a in body["results"]]
-        assert ids_newest_first == [str(newer.id), str(middle.id), str(older.id)]
+        assert [a["id"] for a in body["results"]] == [ids[name] for name in expected_rows]
 
     def test_legacy_rows_do_not_cross_reports(self):
         report = self._create_report()

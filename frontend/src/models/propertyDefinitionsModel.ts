@@ -166,7 +166,11 @@ const constructValuesEndpoint = (
 ): string => {
     let basePath: string
 
-    if (type === PropertyDefinitionType.Session) {
+    if (
+        type === PropertyDefinitionType.Session ||
+        type === PropertyDefinitionType.Event ||
+        type === PropertyDefinitionType.Person
+    ) {
         basePath = `api/projects/${teamId}/${type}s/values`
     } else if (type === PropertyDefinitionType.FlagValue) {
         // FlagValue is project-scoped, so use the project-scoped endpoint
@@ -179,7 +183,7 @@ const constructValuesEndpoint = (
 
     let eventParams = ''
     for (const eventName of eventNames || []) {
-        eventParams += `&event_name=${eventName}`
+        eventParams += `&event_name=${encodeURIComponent(eventName)}`
     }
 
     // Add property filters

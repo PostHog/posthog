@@ -37,6 +37,11 @@ def record(key: str) -> ScriptedResponse:
         ("Bills", "accounts-payable/bill"),
         ("GLAccounts", "general-ledger/account"),
         ("JournalEntries", "general-ledger/journal-entry"),
+        ("Locations", "company-config/location"),
+        ("Departments", "company-config/department"),
+        ("GLBudgets", "general-ledger/budget"),
+        ("Employees", "company-config/employee"),
+        ("Projects", "projects/project"),
     ],
 )
 def test_query_pages_hydrate_records_and_commit_checkpoint(schema: str, object_name: str) -> None:
@@ -63,6 +68,136 @@ def test_query_pages_hydrate_records_and_commit_checkpoint(schema: str, object_n
         "username": ["user@example"],
     }
     assert all(request.headers["authorization"] == "Bearer example-access-token" for request in result.requests[1:])
+
+
+@pytest.mark.parametrize(
+    ("detail", "expected"),
+    [
+        (
+            {
+                "key": "32",
+                "name": "Example Person",
+                "SSN": "000000000",
+                "birthDate": "1990-01-01",
+                "gender": "example",
+                "ach": {"enabled": True, "accountNumber": "0000"},
+                "bankFileSetup": [{"bankAccountNumber": "0000"}],
+                "employeeRates": [{"annualSalary": "1"}],
+                "form1099": {"type": "example"},
+                "primaryContact": {"id": "c1", "email1": "person@example.com", "mailingAddress": {"city": "Town"}},
+                "department": {"id": "D1"},
+            },
+            {
+                "key": "32",
+                "name": "Example Person",
+                "primaryContact": {"id": "c1", "email1": "person@example.com"},
+                "department": {"id": "D1"},
+            },
+        ),
+        (
+            {"key": "32", "SSN": None, "primaryContact": None},
+            {"key": "32", "primaryContact": None},
+        ),
+        ({"key": "32"}, {"key": "32"}),
+    ],
+)
+def test_employee_rows_leave_out_personal_and_payroll_fields(detail: dict[str, Any], expected: dict[str, Any]) -> None:
+    result = SourceDriver(SageIntacctSource(), config()).run(
+        "Employees", [token(), page(["32"], None), ScriptedResponse(json={"ia::result": detail})]
+    )
+    assert result.raised is None
+    assert result.rows == [expected]
+
+
+def test_other_tables_keep_fields_named_like_employee_exclusions() -> None:
+    detail = {"key": "100", "gender": "example", "primaryContact": {"mailingAddress": {"city": "Town"}}}
+    result = SourceDriver(SageIntacctSource(), config()).run(
+        "Customers", [token(), page(["100"], None), ScriptedResponse(json={"ia::result": detail})]
+    )
+    assert result.raised is None
+    assert result.rows == [detail]
+
+
+def model() -> ScriptedResponse:
+    return ScriptedResponse(
+        json={
+            "ia::result": {
+                "fields": {"key": {"type": "string"}, "amount": {"type": "string"}, "secret": {"writeOnly": True}},
+                "groups": {
+                    "audit": {"fields": {"modifiedDateTime": {"type": "string"}}},
+                    "dimensions": {"refs": {"location": {"fields": {"id": {"type": "string"}}}}},
+                },
+                "refs": {"glAccount": {"fields": {"key": {}, "id": {}}}},
+                "lists": {"taxEntries": {"fields": {"key": {}}}},
+            }
+        }
+    )
+
+
+def query_page(rows: list[dict[str, Any]], next_start: int | None) -> ScriptedResponse:
+    return ScriptedResponse(json={"ia::result": rows, "ia::meta": {"next": next_start}})
+
+
+@pytest.mark.parametrize(
+    ("schema", "object_name"),
+    [
+        ("JournalEntryLines", "general-ledger/journal-entry-line"),
+        ("InvoiceLines", "accounts-receivable/invoice-line"),
+        ("BillLines", "accounts-payable/bill-line"),
+        ("ARPayments", "accounts-receivable/payment"),
+        ("APPayments", "accounts-payable/payment"),
+    ],
+)
+def test_high_volume_tables_read_model_fields_from_query_without_detail_requests(schema: str, object_name: str) -> None:
+    result = SourceDriver(SageIntacctSource(), config()).run(
+        schema,
+        [
+            token(),
+            model(),
+            query_page([{"key": "7", "amount": "1.00", "audit.modifiedDateTime": "t", "glAccount.id": "4000"}], 1001),
+            query_page([{"key": "1001", "dimensions.location.id": None}], None),
+        ],
+    )
+    assert result.raised is None
+    assert len(result.requests) == 4
+    assert result.paths[1] == "/ia/api/v1/services/core/model"
+    assert parse_qs(result.requests[1].url.split("?", 1)[1]) == {"name": [object_name]}
+    assert result.requests[2].json() == {
+        "object": object_name,
+        "fields": [
+            "key",
+            "amount",
+            "audit.modifiedDateTime",
+            "dimensions.location.id",
+            "glAccount.key",
+            "glAccount.id",
+        ],
+        "orderBy": [{"key": "asc"}],
+        "size": 1000,
+        "start": 1,
+    }
+    assert result.requests[3].json()["start"] == 1001
+    assert result.rows == [
+        {"key": "7", "amount": "1.00", "audit": {"modifiedDateTime": "t"}, "glAccount": {"id": "4000"}},
+        {"key": "1001", "dimensions": {"location": {"id": None}}},
+    ]
+    assert result.saved_states == result.committed_states == [SageIntacctResumeConfig(next_start=1001)]
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ({"ia::result": {"fields": {"amount": {}}}}, "without a key field"),
+        ({"ia::result": []}, "invalid object model"),
+    ],
+)
+def test_invalid_object_model_fails_before_query(body: dict[str, Any], message: str) -> None:
+    result = SourceDriver(SageIntacctSource(), config()).run(
+        "JournalEntryLines", [token(), ScriptedResponse(json=body)]
+    )
+    assert isinstance(result.raised, ValueError)
+    assert message in str(result.raised)
+    assert len(result.requests) == 2
 
 
 def test_resume_starts_at_saved_page_and_ignores_reference_href() -> None:

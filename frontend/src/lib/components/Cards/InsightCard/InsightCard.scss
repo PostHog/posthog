@@ -19,7 +19,8 @@
         }
     }
 
-    &:has([data-bi-filter-status='unaffected']) {
+    &:has([data-bi-filter-status='unaffected']),
+    &:has([data-insight-filter-status='unaffected']) {
         opacity: 0.3;
     }
 
@@ -53,16 +54,12 @@
     overflow: auto;
     border-radius: 0 0 var(--radius) var(--radius);
 
-    .LineGraph,
-    .AnnotationsOverlay {
-        padding: 0.5rem;
+    &.DataVisualization > .bg-surface-primary {
+        border-radius: 0;
     }
 
-    // Hog-charts doesn't need the legacy padding compensation — its canvas is
-    // absolutely positioned, so the inherited overlay padding pushes badges
-    // below the x-axis instead of aligning them.
-    .HogChartsAnnotationsLayer .AnnotationsOverlay {
-        padding: 0;
+    .LineGraph {
+        padding: 0.5rem;
     }
 
     .LemonTable {

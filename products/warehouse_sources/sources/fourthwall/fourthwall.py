@@ -127,10 +127,68 @@ class ProductTemplatePaginator(BasePaginator):
         return f"ProductTemplatePaginator(page={self.page})"
 
 
+class MembershipPaginator(BasePaginator):
+    """Page Fourthwall's memberships API.
+
+    Its lists take `page` and `limit` and return `{<rows>, pagination: {page, pages, ...}}`. The
+    docs do not say whether `page` starts at 0 or 1, so the first request sends no page and each
+    later one asks for the page after the one the response reports. The walk stops after the
+    last reported page or on an empty page, which ends it under either base.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.page: Optional[int] = None
+
+    def _apply_page(self, request: Request) -> None:
+        if self.page is not None:
+            request.params = {**(request.params or {}), "page": self.page}
+
+    def init_request(self, request: Request) -> None:
+        self._apply_page(request)
+
+    def update_state(self, response: Response, data: Optional[list[Any]] = None) -> None:
+        if not data:
+            self._has_next_page = False
+            return
+
+        pagination = response.json().get("pagination")
+        page = pagination.get("page") if isinstance(pagination, dict) else None
+        pages = pagination.get("pages") if isinstance(pagination, dict) else None
+        if not isinstance(page, int) or not isinstance(pages, int):
+            raise ValueError("Fourthwall memberships response has no pagination page count")
+        if self.page is not None and page != self.page:
+            # The API ignored the requested page; following it would loop on the same rows.
+            raise ValueError(f"Fourthwall returned page {page} when page {self.page} was requested")
+
+        if page >= pages:
+            self._has_next_page = False
+            return
+        self.page = page + 1
+        self._has_next_page = True
+
+    def update_request(self, request: Request) -> None:
+        self._apply_page(request)
+
+    def get_resume_state(self) -> Optional[dict[str, Any]]:
+        return {"page": self.page} if self._has_next_page and self.page is not None else None
+
+    def set_resume_state(self, state: dict[str, Any]) -> None:
+        page = state.get("page")
+        if page is not None:
+            self.page = int(page)
+            self._has_next_page = True
+
+    def __str__(self) -> str:
+        return f"MembershipPaginator(page={self.page})"
+
+
 def get_resource(endpoint: str, should_use_incremental_field: bool) -> EndpointResource:
     config = FOURTHWALL_ENDPOINTS[endpoint]
 
-    endpoint_config: Endpoint = {"path": config.path}
+    # An absolute URL overrides the client's version-pinned base URL for this endpoint only.
+    path = f"{api_root(config.api_version)}{config.path}" if config.api_version else config.path
+    endpoint_config: Endpoint = {"path": path}
 
     if config.page_in_path:
         # First page is 1; the paginator rewrites the trailing segment for later pages.
@@ -138,9 +196,14 @@ def get_resource(endpoint: str, should_use_incremental_field: bool) -> EndpointR
         endpoint_config["data_selector"] = "results"
         endpoint_config["data_selector_required"] = True
         endpoint_config["paginator"] = ProductTemplatePaginator()
+    elif config.membership_paginated:
+        endpoint_config["params"] = {**config.params, "limit": PAGE_SIZE}
+        endpoint_config["data_selector"] = config.data_selector or "results"
+        endpoint_config["data_selector_required"] = True
+        endpoint_config["paginator"] = MembershipPaginator()
     elif config.paginated:
-        endpoint_config["params"] = {"size": PAGE_SIZE}
-        endpoint_config["data_selector"] = "results"
+        endpoint_config["params"] = {**config.params, "size": PAGE_SIZE}
+        endpoint_config["data_selector"] = config.data_selector or "results"
         # `results` is a required field of Fourthwall's page envelope, so a response without it
         # is a changed API shape — fail loud rather than quietly syncing zero rows.
         endpoint_config["data_selector_required"] = True
@@ -149,6 +212,11 @@ def get_resource(endpoint: str, should_use_incremental_field: bool) -> EndpointR
         endpoint_config["paginator"] = PageNumberPaginator(base_page=0, page_param="page", total_path="totalPages")
     else:
         endpoint_config["paginator"] = "single_page"
+        if config.params:
+            endpoint_config["params"] = dict(config.params)
+        if config.data_selector:
+            endpoint_config["data_selector"] = config.data_selector
+            endpoint_config["data_selector_required"] = True
 
     if should_use_incremental_field and config.incremental_param:
         endpoint_config["incremental"] = {

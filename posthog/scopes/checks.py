@@ -61,6 +61,7 @@ def scopes_not_covered(held_scopes: Iterable[str], required_scopes: Iterable[str
 LEGACY_SCOPE_FALLBACKS: dict[str, str] = {
     # Notes moved from `account:*` to `account_note:*`, so keys and tokens issued before the split keep working.
     "account_note": "account",
+    "feature_request": "customer_analytics",
     "inbox": "task",
     # Permanent: `hog_flow:write` stays a supported way to set recipient preferences. Keep it on low use.
     "messaging_preference": "hog_flow",
@@ -83,3 +84,26 @@ def scopes_covered_by_legacy_fallback(held_scopes: Iterable[str], missing_scopes
         if not scopes_not_covered(held, [legacy_scope]):
             covered[scope] = legacy_scope
     return covered
+
+
+def _covers(held: frozenset[str], scope: str) -> bool:
+    return not scopes_not_covered(held, [scope]) or bool(scopes_covered_by_legacy_fallback(held, [scope]))
+
+
+def scopes_held_by_both(first: Iterable[str], second: Iterable[str]) -> list[str]:
+    """The scopes that both sets cover, sorted. Each set covers a scope as `scopes_not_covered` and
+    LEGACY_SCOPE_FALLBACKS decide, so `x:write` on one side and `x:read` on the other give `x:read`.
+    `*` on one side keeps the other side, but never an internal scope object, as `*` cannot reach those."""
+    first_set, second_set = frozenset(first), frozenset(second)
+    if "*" in second_set:
+        first_set, second_set = second_set, first_set
+    if "*" in first_set:
+        if "*" in second_set:
+            return ["*"]
+        return sorted(
+            scope
+            for scope in _with_read_halves(second_set)
+            if scope.partition(":")[0] not in exposure.INTERNAL_API_SCOPE_OBJECTS
+        )
+    candidates = _with_read_halves(first_set) | _with_read_halves(second_set)
+    return sorted(scope for scope in candidates if _covers(first_set, scope) and _covers(second_set, scope))

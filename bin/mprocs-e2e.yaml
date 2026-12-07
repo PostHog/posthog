@@ -9,6 +9,7 @@ procs:
     backend:
         shell: 'uv sync --active && bin/wait-for-docker && ./bin/start-backend'
         ready_pattern: 'Listening at'
+        depends_on: [docker-compose]
         env:
             DATABASE_URL: 'postgres://posthog:posthog@localhost:5432/posthog_e2e_test'
             CLICKHOUSE_DATABASE: 'posthog_test'
@@ -20,10 +21,12 @@ procs:
             E2E_TESTING: '1'
             PERSON_ON_EVENTS_OVERRIDE: '1'
             PERSONHOG_ADDR: 'localhost:50052'
+            PERSONHOG_LIFECYCLE_ADDR: 'localhost:50054'
 
     celery-worker:
         shell: 'uv sync --active && bin/wait-for-docker && ./bin/start-celery worker'
         ready_pattern: 'celery@'
+        depends_on: [docker-compose]
         env:
             DATABASE_URL: 'postgres://posthog:posthog@localhost:5432/posthog_e2e_test'
             CLICKHOUSE_DATABASE: 'posthog_test'
@@ -35,6 +38,7 @@ procs:
             E2E_TESTING: '1'
             MCP_CATALOG_SYNC_ON_WORKER_READY: '0'
             PERSONHOG_ADDR: 'localhost:50052'
+            PERSONHOG_LIFECYCLE_ADDR: 'localhost:50054'
 
     frontend:
         shell: './bin/start-frontend'
@@ -43,7 +47,7 @@ procs:
             E2E_TESTING: '1'
 
     docker-compose:
-        shell: 'docker compose -p posthog -f docker-compose.dev.yml -f docker-compose.profiles.yml up --pull always -d && docker compose -p posthog -f docker-compose.dev.yml -f docker-compose.profiles.yml --profile ingestion up -d personhog-replica personhog-router && echo "docker-compose ready" && docker compose -p posthog -f docker-compose.dev.yml -f docker-compose.profiles.yml logs --tail=100 -f'
+        shell: 'docker compose -p posthog -f docker-compose.dev.yml -f docker-compose.profiles.yml up --pull always -d && docker compose -p posthog -f docker-compose.dev.yml -f docker-compose.profiles.yml --profile ingestion up -d personhog-replica personhog-router personhog-router-leader personhog-leader personhog-identity personhog-writer personhog-publisher personhog-changelog-relay && echo "docker-compose ready" && docker compose -p posthog -f docker-compose.dev.yml -f docker-compose.profiles.yml logs --tail=100 -f'
         ready_pattern: 'docker-compose ready'
 
     reset-db:
@@ -69,6 +73,7 @@ procs:
             echo "=== Done ==="
         autostart: false
         ready_pattern: '=== Done ==='
+        depends_on: [docker-compose]
         env:
             PGHOST: 'localhost'
             PGPORT: '5432'
@@ -81,6 +86,7 @@ procs:
             DEBUG: '1'
             E2E_TESTING: '1'
             PERSONHOG_ADDR: 'localhost:50052'
+            PERSONHOG_LIFECYCLE_ADDR: 'localhost:50054'
 
 mouse_scroll_speed: 1
 scrollback: 10000

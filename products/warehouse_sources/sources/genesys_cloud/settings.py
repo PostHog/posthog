@@ -83,6 +83,8 @@ class GenesysCloudEndpointConfig:
     parent_id_param: str | None = None
     parent_key: str | None = None
     page_size: int = LISTING_PAGE_SIZE
+    # Fan-out endpoints: False when the child listing pages only by the cursor in nextUri, not by page number.
+    child_page_number: bool = True
     # Fan-out endpoints: 400 error codes that mean the parent has no rows, for example a removed user.
     skipped_error_codes: tuple[str, ...] = ()
     partition_key: str | None = None
@@ -265,6 +267,41 @@ GENESYS_CLOUD_ENDPOINTS: dict[str, GenesysCloudEndpointConfig] = {
         kind="listing",
         path="/api/v2/outbound/campaigns",
         permission="outbound:campaign:view",
+    ),
+    "roles": GenesysCloudEndpointConfig(
+        name="roles",
+        primary_keys=["id"],
+        kind="listing",
+        path="/api/v2/authorization/roles",
+        permission="authorization:role:view",
+    ),
+    # The teams listing pages by cursor, so the fan-out walks it by cursor too. expand=entities adds each member's name.
+    "team_members": GenesysCloudEndpointConfig(
+        name="team_members",
+        primary_keys=["teamId", "id"],
+        kind="fan_out",
+        path="/api/v2/teams/{parent_id}/members",
+        permission="groups:team:view",
+        params={"expand": "entities"},
+        parent="teams",
+        parent_key="teamId",
+        child_page_number=False,
+    ),
+    # Includes individual members, owners, and people added by a dynamic group rule.
+    "group_members": GenesysCloudEndpointConfig(
+        name="group_members",
+        primary_keys=["groupId", "id"],
+        kind="fan_out",
+        path="/api/v2/groups/{parent_id}/members",
+        parent="groups",
+        parent_key="groupId",
+    ),
+    "external_contact_notes": GenesysCloudEndpointConfig(
+        name="external_contact_notes",
+        primary_keys=["id"],
+        kind="scan",
+        path="/api/v2/externalcontacts/scan/notes",
+        permission="externalContacts:contact:view",
     ),
 }
 

@@ -9,6 +9,7 @@ import { FEATURE_FLAGS } from 'lib/constants'
 import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { tabUiStateLogic } from 'lib/logic/tabUiStateLogic'
 import { navigateToHref } from 'lib/utils/navigateToHref'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { maxGlobalLogic } from 'scenes/max/maxGlobalLogic'
 import { maxLogic, parseCommandString } from 'scenes/max/maxLogic'
 import { HOMEPAGE_SUGGESTION_TOPICS } from 'scenes/max/suggestionTopics'
@@ -119,6 +120,7 @@ export interface aiFirstHomepageLogicValues {
     featureFlags: FeatureFlagsSet // featureFlagLogic
     conversationHistory: ConversationDetail[] // maxGlobalLogic
     conversationHistoryLoading: boolean // maxGlobalLogic
+    dataProcessingAccepted: boolean // maxGlobalLogic
     effectivePhaiView: PhaiViewMode // maxGlobalLogic
     isPhaiSandboxFlagOn: boolean // maxGlobalLogic
     conversationId: string | null // maxLogic
@@ -132,6 +134,7 @@ export interface aiFirstHomepageLogicValues {
     currentTeam: TeamPublicType | TeamType | null // teamLogic
     currentTeamId: number | null // teamLogic
     user: UserType | null // userLogic
+    aiConsentRequired: boolean
     animationPhase: AnimationPhase
     displayedSuggestionItems: HomepageGridItem[]
     fillInHint: string | null
@@ -186,6 +189,9 @@ export interface aiFirstHomepageLogicActions {
     gridItemClicked: (item: HomepageGridItem) => {
         item: HomepageGridItem
     }
+    handOffQuery: (prompt: string) => {
+        prompt: string
+    }
     loadLatestWebTask: (_: void) => void
     loadLatestWebTaskFailure: (
         error: string,
@@ -200,6 +206,9 @@ export interface aiFirstHomepageLogicActions {
     ) => {
         latestWebTask: TaskListItemApi | null
         payload?: void
+    }
+    requireAiConsent: () => {
+        value: true
     }
     returnToIdle: () => {
         value: true
@@ -221,6 +230,9 @@ export interface aiFirstHomepageLogicActions {
     }
     setSelectedTopic: (key: string | null) => {
         key: string | null
+    }
+    submitAiQuery: () => {
+        value: true
     }
     submitQuery: (mode: 'ai' | 'search') => {
         mode: 'ai' | 'search'
@@ -289,7 +301,13 @@ export const aiFirstHomepageLogic = kea<aiFirstHomepageLogicType>([
             tabUiStateLogic,
             ['chatDraftFor'],
             maxGlobalLogic,
-            ['effectivePhaiView', 'isPhaiSandboxFlagOn', 'conversationHistory', 'conversationHistoryLoading'],
+            [
+                'effectivePhaiView',
+                'isPhaiSandboxFlagOn',
+                'conversationHistory',
+                'conversationHistoryLoading',
+                'dataProcessingAccepted',
+            ],
             featureFlagLogic,
             ['featureFlags'],
         ],
@@ -305,6 +323,11 @@ export const aiFirstHomepageLogic = kea<aiFirstHomepageLogicType>([
 
     actions({
         submitQuery: (mode: 'search' | 'ai') => ({ mode }),
+        // Submits the typed prompt to PostHog AI, or shows the consent notice instead when the
+        // organization hasn't approved AI data processing, so the prompt stays in the input.
+        submitAiQuery: true,
+        requireAiConsent: true,
+        handOffQuery: (prompt: string) => ({ prompt }),
         enterAiMode: (trigger: string) => ({ trigger }),
         setQuery: (query: string) => ({ query }),
         setAnimationPhase: (phase: AnimationPhase) => ({ phase }),
@@ -373,6 +396,13 @@ export const aiFirstHomepageLogic = kea<aiFirstHomepageLogicType>([
             {
                 setQuery: (_, { query }) => query,
                 returnToIdle: () => '',
+            },
+        ],
+        aiConsentRequired: [
+            false,
+            {
+                requireAiConsent: () => true,
+                returnToIdle: () => false,
             },
         ],
         threadStarted: [
@@ -555,7 +585,7 @@ export const aiFirstHomepageLogic = kea<aiFirstHomepageLogicType>([
                             actions.setFillInHint(fillInHint)
                             document.querySelector<HTMLElement>('#homepage-input')?.focus()
                         } else {
-                            actions.submitQuery('ai')
+                            actions.submitAiQuery()
                         }
                         cache.disposables.dispose('suggestionTyping')
                     }
@@ -595,24 +625,50 @@ export const aiFirstHomepageLogic = kea<aiFirstHomepageLogicType>([
             cache.disposables.dispose('suggestionTyping')
             actions.setChatDraftForTab(HOMEPAGE_IDLE_DRAFT_KEY, '')
         },
+        submitAiQuery: () => {
+            if (!values.dataProcessingAccepted) {
+                // Stop a still-running suggestion typewriter, so approval sends the prompt the user held.
+                cache.disposables.dispose('suggestionTyping')
+                posthog.capture('homepage ai consent required')
+                actions.requireAiConsent()
+                return
+            }
+            actions.submitQuery('ai')
+        },
+        handOffQuery: async ({ prompt }) => {
+            if (cache.launching) {
+                actions.setQuery(prompt)
+                return
+            }
+            cache.launching = true
+            const disposables = cache.disposables
+            const handoff = {}
+            cache.handoff = handoff
+            const opened = await openAiPrompt(prompt, {
+                target: 'scene',
+                isCancelled: () => disposables.isDisposed || cache.handoff !== handoff,
+            })
+            cache.launching = false
+            if (!opened && !disposables.isDisposed && !values.query) {
+                actions.setQuery(prompt)
+            }
+        },
         submitQuery: async ({ mode }, breakpoint) => {
             // A manual submit mid-animation sends what's in the input; the typewriter must not
             // keep typing into the started thread (no-op when the animation already finished)
             cache.disposables.dispose('suggestionTyping')
+            if (mode === 'search') {
+                cache.handoff = null
+            }
 
             // Once the draft has been submitted, it's no longer a draft — clear it so we don't
             // resurrect it as "unsent input" the next time the homepage is mounted.
             actions.setChatDraftForTab(HOMEPAGE_IDLE_DRAFT_KEY, '')
 
-            // The homepage chat only drives the legacy runtime, so on the new PostHog AI surface a prompt
-            // submitted here would start a LangGraph conversation that surface never shows. Hand it to
-            // /ai instead, which seeds its composer from `ask` and submits it. An AI submit with no
-            // prompt is a chat being restored from `?mode=ai&chat=…` — that still opens here.
             if (mode === 'ai' && values.effectivePhaiView === 'new' && values.query.trim()) {
-                router.actions.push(urls.ai(undefined, values.query))
-                // Undo the mode flip the reducers just made, so the legacy homepage thread never mounts
-                // and fires a second, competing send while the route change lands.
+                const prompt = values.query
                 actions.returnToIdle()
+                actions.handOffQuery(prompt)
                 return
             }
 

@@ -148,7 +148,6 @@ CONTRACT_FIXTURES = [entry for entry in MANIFEST["artifacts"] if entry["kind"] =
 
 VALID_DOCUMENTS: list[tuple[str, dict[str, Any]]] = [
     ("empty_rules", config()),
-    ("null_default", config(default_value=None)),
     ("float_version_literal", config(version=2.0)),
     ("targeted_with_person_property", config(targeted(targeting={"properties": [person()]}))),
     ("targeted_without_operator", config(targeted(targeting={"properties": [person(operator=None, negation=None)]}))),
@@ -157,11 +156,15 @@ VALID_DOCUMENTS: list[tuple[str, dict[str, Any]]] = [
     ("unicode_description_and_metadata", config(targeted(description="Préview 🦔", metadata={"label": "🦔"}))),
     ("empty_metadata", config(targeted(metadata={}))),
     (
-        "exact_finite_number_boundaries",
+        "number_comparison_finite_boundaries",
         config(
             targeted(
                 targeting={
-                    "properties": [person(value=[sys.float_info.max, -sys.float_info.max, int(sys.float_info.max)])]
+                    "properties": [
+                        person(operator="lt", value=sys.float_info.max),
+                        person(operator="gt", value=-sys.float_info.max),
+                        person(operator="lte", value=int(sys.float_info.max)),
+                    ]
                 }
             )
         ),
@@ -177,6 +180,43 @@ VALID_DOCUMENTS: list[tuple[str, dict[str, Any]]] = [
     ("return_default", config(rollout(on_rollout_miss="return_default"))),
     ("explicit_person_assignment", config(rollout(assign_by=PERSON_ASSIGNMENT))),
     ("seed_max_length", config(rollout(seed="s" * MAX_SEED_LENGTH))),
+    # gt, gte, lt and lte keep numbers; the text operators take strings and booleans.
+    *[
+        (
+            f"{operator}_{name}",
+            config(targeted(targeting={"properties": [person(operator=operator, value=value)]})),
+        )
+        for operator in ("gt", "gte", "lt", "lte")
+        for name, value in [("integer", 7), ("integral_float", 7.0), ("negative_float", -1.5)]
+    ],
+    *[
+        (
+            f"{operator}_string_{name}",
+            config(targeted(targeting={"properties": [person(operator=operator, value=value)]})),
+        )
+        for operator in ("gt", "gte", "lt", "lte")
+        for name, value in [
+            ("integer", "10"),
+            ("plus_sign", "+5"),
+            ("leading_point", ".5"),
+            ("trailing_point", "5."),
+            ("leading_zero", "07"),
+            ("exponent", "-1.5E-3"),
+            ("largest_finite_exponent", "1e308"),
+        ]
+    ],
+    *[
+        (name, config(targeted(targeting={"properties": [prop]})))
+        for name, prop in [
+            ("exact_boolean", person(value=True)),
+            ("exact_empty_string", person(value="")),
+            ("exact_strings_and_booleans", person(value=[True, "7"])),
+            ("is_not_boolean", person(operator="is_not", value=False)),
+            ("icontains_multi_empty", person(operator="icontains_multi", value=[])),
+            ("is_set_null", person(operator="is_set", value=None)),
+            ("is_not_set_absent", without(person(operator="is_not_set"), "value")),
+        ]
+    ],
     (
         "all_operator_value_shapes",
         config(
@@ -361,6 +401,7 @@ INVALID_DOCUMENTS: list[tuple[str, object, list[tuple[str, str]]]] = [
         [("invalid", "filters.rules[0].value")],
     ),
     ("missing_default", without(config(), "default_value"), [("required", "filters.default_value")]),
+    ("boolean_null_default", config(default_value=None), [("invalid", "filters.default_value")]),
     ("default_zero", config(default_value=0), [("invalid", "filters.default_value")]),
     ("default_one", config(default_value=1), [("invalid", "filters.default_value")]),
     ("default_string", config(default_value="true"), [("invalid", "filters.default_value")]),
@@ -689,6 +730,19 @@ INVALID_DOCUMENTS: list[tuple[str, object, list[tuple[str, str]]]] = [
         config(targeted(targeting={"properties": [person(operator="gt", value=True)]})),
         [("invalid", "filters.rules[0].targeting.properties[0].value")],
     ),
+    *[
+        (
+            f"numeric_operator_{name}",
+            config(targeted(targeting={"properties": [person(operator=operator, value=value)]})),
+            [("invalid", "filters.rules[0].targeting.properties[0].value")],
+        )
+        for name, operator, value in [
+            ("text", "gt", "abc"),
+            ("infinity", "lt", "Infinity"),
+            ("overflow", "lt", "1e999"),
+            ("trailing_newline", "gt", "5\n"),
+        ]
+    ],
     (
         "list_operator_string",
         config(targeted(targeting={"properties": [person(operator="icontains_multi", value="a")]})),
@@ -702,21 +756,6 @@ INVALID_DOCUMENTS: list[tuple[str, object, list[tuple[str, str]]]] = [
     (
         "semver_number",
         config(targeted(targeting={"properties": [person(operator="semver_eq", value=1)]})),
-        [("invalid", "filters.rules[0].targeting.properties[0].value")],
-    ),
-    (
-        "exact_nan",
-        config(targeted(targeting={"properties": [person(value=float("nan"))]})),
-        [("invalid", "filters.rules[0].targeting.properties[0].value")],
-    ),
-    (
-        "omitted_operator_nan",
-        config(targeted(targeting={"properties": [without(person(), "operator") | {"value": float("nan")}]})),
-        [("invalid", "filters.rules[0].targeting.properties[0].value")],
-    ),
-    (
-        "null_operator_infinity",
-        config(targeted(targeting={"properties": [person(operator=None, value=float("inf"))]})),
         [("invalid", "filters.rules[0].targeting.properties[0].value")],
     ),
     (
@@ -940,26 +979,41 @@ class TestValidateConfig:
 
     @parameterized.expand(
         [
-            ("boolean", 1, "Must be true or false"),
-            ("string", "", "Must be a non-empty string"),
-            ("number", "1", "Must be a number from -9007199254740991 to 9007199254740991"),
-            (
-                "object",
-                [],
-                "Must be an object at most 20 levels deep with numbers from -9007199254740991 to 9007199254740991",
-            ),
+            ("boolean", 1, "Must be true or false", "Must be true or false."),
+            ("string", "", "Must be a non-empty string", "Must be a non-empty string, or null."),
+            *[
+                (return_type, invalid, message, f"{message}, or null.")
+                for return_type, invalid, message in [
+                    ("number", "1", "Must be a number from -9007199254740991 to 9007199254740991"),
+                    (
+                        "object",
+                        [],
+                        "Must be an object at most 20 levels deep with numbers from -9007199254740991 to 9007199254740991",
+                    ),
+                ]
+            ],
         ]
     )
-    def test_value_errors_name_the_type_and_allow_null_only_for_the_default(
-        self, return_type: str, invalid: Any, message: str
+    def test_value_errors_name_the_type_and_allow_null_only_for_a_non_boolean_default(
+        self, return_type: str, invalid: Any, message: str, default_message: str
     ) -> None:
         document = config(targeted(value=invalid), return_type=return_type, default_value=invalid)
         with pytest.raises(ConfigValidationError) as exc_info:
             validate_config(document, limits=LIMITS)
         assert [(error.attr, error.detail) for error in exc_info.value.errors] == [
-            ("filters.default_value", f"{message}, or null."),
+            ("filters.default_value", default_message),
             ("filters.rules[0].value", f"{message}."),
         ]
+
+    def test_a_boolean_default_is_true_or_false_and_other_defaults_may_be_null(self) -> None:
+        with pytest.raises(ConfigValidationError) as exc_info:
+            validate_config(config(default_value=None), limits=LIMITS)
+        assert [(error.attr, error.detail) for error in exc_info.value.errors] == [
+            ("filters.default_value", "Must be true or false.")
+        ]
+        for return_type in ("string", "number", "object"):
+            validated = validate_config(config(return_type=return_type, default_value=None), limits=LIMITS)
+            assert validated.default_value is None
 
     @parameterized.expand(
         [
@@ -1035,11 +1089,10 @@ class TestValidateConfig:
                 }
             ),
             rollout(rollout_percentage=33.33, assign_by=PERSON_ASSIGNMENT, metadata={"note": "x"}),
-            default_value=None,
         )
         validated = validate_config(document, limits=LIMITS)
         assert validated == ValidatedConfig(
-            default_value=None,
+            default_value="false",
             rules=(
                 ValidatedRule(
                     id=TARGETED_ID,
@@ -1105,6 +1158,187 @@ class TestValidateConfig:
         assert plain.rules[0].predicates == spelled.rules[0].predicates
 
 
+TEXT_OPERATORS = (
+    "exact",
+    "is_not",
+    "icontains",
+    "not_icontains",
+    "icontains_multi",
+    "not_icontains_multi",
+    "starts_with",
+    "not_starts_with",
+    "ends_with",
+    "not_ends_with",
+    "regex",
+    "not_regex",
+)
+VALUE_PATH = "filters.rules[0].targeting.properties[0].value"
+TEXT_NUMBER_DETAIL = 'This operator compares text, so send a number as a string, such as "7".'
+
+
+def _as_text(value: Any) -> Any:
+    """The value with each number replaced by the JSON text the flags service compares."""
+    if isinstance(value, list):
+        return [_as_text(item) for item in value]
+    return json.dumps(value) if isinstance(value, int | float) and not isinstance(value, bool) else value
+
+
+class TestTextFilterValues:
+    @parameterized.expand(
+        [
+            ("exact_integer", person(value=7), [""]),
+            ("exact_integral_float", person(value=7.0), [""]),
+            ("exact_without_operator", without(person(value=7), "operator"), [""]),
+            ("exact_null_operator", person(operator=None, value=7), [""]),
+            ("exact_list_items", person(value=["41", 42, True, 43.5]), ["[1]", "[3]"]),
+            ("is_not_number", person(operator="is_not", value=-1.5), [""]),
+            ("is_not_list_item", person(operator="is_not", value=[7]), ["[0]"]),
+            ("icontains_multi_item", person(operator="icontains_multi", value=["a", 7]), ["[1]"]),
+            ("not_icontains_multi_item", person(operator="not_icontains_multi", value=[0]), ["[0]"]),
+            *[
+                (f"{operator}_number", person(operator=operator, value=7), [""])
+                for operator in TEXT_OPERATORS
+                if operator not in ("exact", "is_not", "icontains_multi", "not_icontains_multi")
+            ],
+        ]
+    )
+    def test_a_number_is_rejected_and_its_text_is_accepted(
+        self, _name: str, prop: dict[str, Any], rejected: list[str]
+    ) -> None:
+        assert errors_of(config(targeted(targeting={"properties": [prop]}))) == [
+            ("invalid", f"{VALUE_PATH}{suffix}") for suffix in rejected
+        ]
+        validate_config(
+            config(targeted(targeting={"properties": [{**prop, "value": _as_text(prop["value"])}]})), limits=LIMITS
+        )
+
+    @parameterized.expand([("scalar", 7, VALUE_PATH), ("list_item", ["7", 7], f"{VALUE_PATH}[1]")])
+    def test_the_error_says_to_send_the_number_as_a_string(self, _name: str, value: Any, attr: str) -> None:
+        with pytest.raises(ConfigValidationError) as exc_info:
+            validate_config(config(targeted(targeting={"properties": [person(value=value)]})), limits=LIMITS)
+        assert [(error.attr, error.detail) for error in exc_info.value.errors] == [(attr, TEXT_NUMBER_DETAIL)]
+
+    @parameterized.expand(
+        [
+            ("exact_null", person(value=None), [""]),
+            ("exact_absent", without(person(), "value"), [""]),
+            ("exact_null_without_operator", {"key": "plan", "type": "person"}, [""]),
+            ("is_not_object", person(operator="is_not", value={"plan": "pro"}), [""]),
+            ("exact_empty_list", person(value=[]), [""]),
+            ("exact_nested_list_item", person(value=["pro", ["team"]]), ["[1]"]),
+            ("exact_object_item", person(value=[{"plan": "pro"}]), ["[0]"]),
+            ("exact_null_item", person(value=["pro", None]), ["[1]"]),
+            ("icontains_multi_boolean_item", person(operator="icontains_multi", value=["a", True]), ["[1]"]),
+            (
+                "not_icontains_multi_null_item",
+                person(operator="not_icontains_multi", value=[None, ["a"]]),
+                ["[0]", "[1]"],
+            ),
+            ("icontains_null", person(operator="icontains", value=None), [""]),
+            ("gt_null", person(operator="gt", value=None), [""]),
+            ("is_date_after_number", person(operator="is_date_after", value=20240101), [""]),
+            ("is_date_exact_null", person(operator="is_date_exact", value=None), [""]),
+        ]
+    )
+    def test_other_value_shapes_are_rejected(self, _name: str, prop: dict[str, Any], rejected: list[str]) -> None:
+        assert errors_of(config(targeted(targeting={"properties": [prop]}))) == [
+            ("invalid", f"{VALUE_PATH}{suffix}") for suffix in rejected
+        ]
+
+    @parameterized.expand(
+        [
+            ("exact", person(value=None), VALUE_PATH, "Must be a string, a boolean or a non-empty array of them."),
+            ("exact_item", person(value=["a", None]), f"{VALUE_PATH}[1]", "Must be a string or a boolean."),
+            ("multi_item", person(operator="icontains_multi", value=[False]), f"{VALUE_PATH}[0]", "Must be a string."),
+            # A scalar is not an array; sending the number's text would still be rejected, so the detail says so.
+            ("multi_number", person(operator="icontains_multi", value=7), VALUE_PATH, "Must be an array."),
+            ("not_multi_number", person(operator="not_icontains_multi", value=7.5), VALUE_PATH, "Must be an array."),
+            ("multi_string", person(operator="icontains_multi", value="7"), VALUE_PATH, "Must be an array."),
+            ("exact_nan", person(value=float("nan")), VALUE_PATH, "Must be a finite number."),
+            (
+                "omitted_operator_nan",
+                without(person(value=float("nan")), "operator"),
+                VALUE_PATH,
+                "Must be a finite number.",
+            ),
+            (
+                "null_operator_infinity",
+                person(operator=None, value=float("inf")),
+                VALUE_PATH,
+                "Must be a finite number.",
+            ),
+            ("is_set_nan", person(operator="is_set", value=float("nan")), VALUE_PATH, "Must be a finite number."),
+        ]
+    )
+    def test_shape_errors_name_the_accepted_types(
+        self, _name: str, prop: dict[str, Any], attr: str, detail: str
+    ) -> None:
+        with pytest.raises(ConfigValidationError) as exc_info:
+            validate_config(config(targeted(targeting={"properties": [prop]})), limits=LIMITS)
+        assert [(error.attr, error.detail) for error in exc_info.value.errors] == [(attr, detail)]
+
+    def test_config_version_1_still_takes_numbers_on_text_operators(self) -> None:
+        properties = [
+            {"key": "app_build", "type": "person", "operator": operator, "value": value}
+            for operator, value in [
+                ("exact", 7),
+                ("is_not", [7, "8"]),
+                ("icontains_multi", [7, True]),
+                (None, 7.0),
+                ("exact", None),
+                ("is_date_after", 20240101),
+            ]
+        ]
+        assert filters_validation.collect_filters_violations({"groups": [{"properties": properties}]}) == []
+
+
+NUMERIC_DETAIL = 'Must be a number, or a string that holds a finite decimal number such as "7.5".'
+
+
+class TestNumericComparisonStrings:
+    @parameterized.expand(
+        [
+            # Python's float() reads each of these as a number.
+            ("leading_space", " 7"),
+            ("trailing_space", "7 "),
+            ("trailing_newline", "7\n"),
+            ("underscore", "1_000"),
+            ("arabic_indic_digit", "\u0663"),
+            ("fullwidth_digit", "\uff17"),
+            ("inf", "inf"),
+            ("signed_infinity", "-Infinity"),
+            ("nan", "NaN"),
+            ("overflow", "1e999"),
+            ("negative_overflow", "-1e309"),
+            ("empty", ""),
+            ("text", "abc"),
+            ("hexadecimal", "0x10"),
+            ("sign_only", "-"),
+            ("point_only", "."),
+            ("exponent_without_digits", "1e"),
+            ("exponent_without_mantissa", "e5"),
+            ("two_points", "1.2.3"),
+            ("fractional_exponent", "1e5.5"),
+            ("two_signs", "+-5"),
+        ]
+    )
+    def test_a_string_that_is_not_a_finite_decimal_number_is_rejected(self, _name: str, value: str) -> None:
+        for operator in ("gt", "gte", "lt", "lte"):
+            with pytest.raises(ConfigValidationError) as exc_info:
+                validate_config(
+                    config(targeted(targeting={"properties": [person(operator=operator, value=value)]})), limits=LIMITS
+                )
+            assert [(error.attr, error.detail) for error in exc_info.value.errors] == [(VALUE_PATH, NUMERIC_DETAIL)]
+
+    @parameterized.expand([("boolean", True), ("list", ["7"]), ("null", None)])
+    def test_a_value_of_another_type_gets_the_same_detail(self, _name: str, value: Any) -> None:
+        with pytest.raises(ConfigValidationError) as exc_info:
+            validate_config(
+                config(targeted(targeting={"properties": [person(operator="gt", value=value)]})), limits=LIMITS
+            )
+        assert [(error.attr, error.detail) for error in exc_info.value.errors] == [(VALUE_PATH, NUMERIC_DETAIL)]
+
+
 def _contract_path(instance_path: str, expected: dict[str, Any]) -> str:
     attr = "filters" + re.sub(r"/(\d+)", r"[\1]", instance_path).replace("/", ".")
     # Upstream writes the field name in `message_contains` for these two keywords,
@@ -1158,6 +1392,13 @@ class TestReleasedContract:
         assert (safe_number["minimum"], safe_number["maximum"]) == (-MAX_SAFE_INTEGER, MAX_SAFE_INTEGER)
         assert set(RETURN_TYPES) == {entry["value"] for entry in registry["return_types"]}
         assert set(RULE_TYPES) == {entry["value"] for entry in registry["rule_types"]}
+        assert "numeric_string_finite" in {entry["id"] for entry in registry["semantic_constraints"]}
+        (numeric_string,) = [
+            value["pattern"]
+            for entry in CONFIG_SCHEMA["$defs"]["propertyFilter"]["allOf"]
+            if "pattern" in (value := entry.get("then", {}).get("properties", {}).get("value", {}))
+        ]
+        assert config_validation._NUMERIC_STRING.pattern == numeric_string
 
     def test_field_name_sets_agree_with_the_released_schema(self) -> None:
         defs = CONFIG_SCHEMA["$defs"]

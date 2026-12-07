@@ -98,7 +98,13 @@ function nextJobsPollDelay(softFailureCount: number): number {
 // dropped edits like sync_frequency.
 // Incremental is missing here on purpose: it merges on a primary key, which differs per table and
 // so cannot come from one batch choice.
-export type BulkSyncMethod = 'full_refresh' | 'append'
+export type BulkSyncMethod = 'full_refresh' | 'append' | 'xmin'
+
+// xmin reads Postgres' system column, so only a source that can sync it gets the option. The schema
+// API still refuses a table that has no physical `xmin`, such as a view.
+export function bulkSyncMethodOptions(sourceSupportsXmin: boolean): BulkSyncMethod[] {
+    return sourceSupportsXmin ? ['full_refresh', 'append', 'xmin'] : ['full_refresh', 'append']
+}
 
 // CDC and webhook tables are held back because moving them off their sync method drops changes
 // that only a full resync recovers.
@@ -111,6 +117,13 @@ export function bulkSyncMethodDisabledReason(
     }
     if (syncType === 'append' && schemas.some((schema) => !schema.incremental_field)) {
         return 'Append needs an incremental field, which some selected tables have not got'
+    }
+    // The schema API refuses a switch to xmin without a key, and a table already on xmin keeps its own.
+    if (
+        syncType === 'xmin' &&
+        schemas.some((schema) => schema.sync_type !== 'xmin' && !schema.primary_key_columns?.length)
+    ) {
+        return 'xmin needs a primary key, which some selected tables have not got'
     }
     return undefined
 }
@@ -1317,6 +1330,7 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
                         }
                     } catch (error: any) {
                         for (const failedUpdate of batchSchemaUpdates) {
+                            // oxlint-disable-next-line react-doctor/js-cache-property-access
                             delete schemaUpdateCache.inFlightSchemaUpdates[failedUpdate.schema.id]
 
                             // If a newer edit for this schema is queued, fold the failed fields into it
@@ -1544,6 +1558,7 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
             reloadSchema: async ({ schema }) => {
                 const runReload = async (): Promise<void> => {
                     // Optimistic UI updates before sending updates to the backend
+                    // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
                     const clonedSource = JSON.parse(JSON.stringify(values.source)) as ExternalDataSource
                     const schemaIndex = clonedSource.schemas.findIndex((n) => n.id === schema.id)
                     clonedSource.status = ExternalDataJobStatus.Running
@@ -1571,6 +1586,7 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
             },
             resyncSchema: async ({ schema }) => {
                 // Optimistic UI updates before sending updates to the backend
+                // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
                 const clonedSource = JSON.parse(JSON.stringify(values.source)) as ExternalDataSource
                 const schemaIndex = clonedSource.schemas.findIndex((n) => n.id === schema.id)
                 clonedSource.status = ExternalDataJobStatus.Running
@@ -1607,6 +1623,7 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
             },
             deleteTable: async ({ schema }) => {
                 // Optimistic UI updates before sending updates to the backend
+                // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
                 const clonedSource = JSON.parse(JSON.stringify(values.source)) as ExternalDataSource
                 const schemaIndex = clonedSource.schemas.findIndex((n) => n.id === schema.id)
                 if (schemaIndex === -1) {

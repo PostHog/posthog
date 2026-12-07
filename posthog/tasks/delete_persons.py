@@ -134,6 +134,9 @@ def delete_persons_async(
     organization_id: str | None,
     was_impersonated: bool,
     unmatched_distinct_ids: list[str] | None = None,
+    # Accepted and ignored so that workers already run this release before producers send it.
+    # During a rolling deploy, a worker on an older release raises TypeError on an unknown keyword.
+    slot_deferrals: int = 0,
 ) -> None:
     unmatched_distinct_ids = unmatched_distinct_ids or []
     retries = self.request.retries
@@ -185,7 +188,7 @@ def delete_persons_async(
     summary = ", ".join(f"{step}={count}" for step, count in failures_by_step.items())
     if not failed_uuids and not unmatched_failed:
         # Every failed person is deleted and no longer resolves, so a retry would find nothing. The
-        # step's own metric reports the failure, and the deletion sweep repairs an unpublished tombstone.
+        # step's own metric reports the failure.
         logger.warning(
             "delete_persons_async finished with failures a retry cannot fix",
             team_id=team_id,

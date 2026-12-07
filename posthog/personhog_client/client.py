@@ -44,8 +44,6 @@ from posthog.personhog_client.proto import (
     DeleteHashKeyOverridesByTeamsResponse,
     DeletePersonsBatchForTeamRequest,
     DeletePersonsBatchForTeamResponse,
-    DeletePersonsRequest,
-    DeletePersonsResponse,
     DeleteTombstonedPersonsRequest,
     DeleteTombstonedPersonsResponse,
     EnsurePersonVersionFloorsRequest,
@@ -95,16 +93,12 @@ from posthog.personhog_client.proto import (
     PersonHogServiceStub,
     PersonsByDistinctIdsInTeamResponse,
     PersonsResponse,
-    RaisePersonVersionFloorsRequest,
-    RaisePersonVersionFloorsResponse,
     RaisePersonVersionRequest,
     RaisePersonVersionResponse,
     RestorePersonsRequest,
     RestorePersonsResponse,
     SetPersonDistinctIdVersionFloorRequest,
     SetPersonDistinctIdVersionFloorResponse,
-    SetPersonVersionFloorRequest,
-    SetPersonVersionFloorResponse,
     SplitPersonRequest,
     SplitPersonResponse,
     UpdateGroupRequest,
@@ -189,9 +183,8 @@ class PersonHogLifecycleUnavailable(RuntimeError):
 class PersonHogLifecycleClient:
     """The identity server's sagas, reached as ``client.lifecycle`` over their own channel.
 
-    The facade and the lifecycle service both have a DeletePersons, with opposite consistency: the
-    facade writes the replica's database directly, a saga fences the person's leader first. Keeping
-    the sagas behind their own namespace makes the destination visible at every call site.
+    A saga fences the person's leader before it writes, while the facade's writes go to the replica's
+    database directly. The separate namespace makes the destination visible at every call site.
     """
 
     def __init__(self, stub: PersonHogLifecycleStub | None, timeout: float) -> None:
@@ -299,9 +292,6 @@ class PersonHogClient:
 
     # -- Person deletes --
 
-    def delete_persons(self, request: DeletePersonsRequest, timeout: float | None = None) -> DeletePersonsResponse:
-        return self._stub.DeletePersons(request, timeout=timeout or self._timeout)
-
     def delete_persons_batch_for_team(
         self, request: DeletePersonsBatchForTeamRequest, timeout: float | None = None
     ) -> DeletePersonsBatchForTeamResponse:
@@ -339,11 +329,6 @@ class PersonHogClient:
     ) -> SetPersonDistinctIdVersionFloorResponse:
         return self._stub.SetPersonDistinctIdVersionFloor(request, timeout=timeout or self._timeout)
 
-    def set_person_version_floor(
-        self, request: SetPersonVersionFloorRequest, timeout: float | None = None
-    ) -> SetPersonVersionFloorResponse:
-        return self._stub.SetPersonVersionFloor(request, timeout=timeout or self._timeout)
-
     # -- Version floors --
 
     def ensure_person_version_floors(
@@ -360,11 +345,6 @@ class PersonHogClient:
         self, request: ListPersonsForTeamRequest, timeout: float | None = None
     ) -> ListPersonsForTeamResponse:
         return self._stub.ListPersonsForTeam(request, timeout=timeout or self._timeout)
-
-    def raise_person_version_floors(
-        self, request: RaisePersonVersionFloorsRequest, timeout: float | None = None
-    ) -> RaisePersonVersionFloorsResponse:
-        return self._stub.RaisePersonVersionFloors(request, timeout=timeout or self._timeout)
 
     def raise_person_version(
         self, request: RaisePersonVersionRequest, timeout: float | None = None

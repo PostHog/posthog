@@ -3,7 +3,7 @@ from typing import Any, cast
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.response import Response
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
@@ -13,8 +13,9 @@ from posthog.models import User
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.replay_vision.backend.api.cloud_only import ReplayVisionCloudOnly
 from products.replay_vision.backend.api.scout_permissions import ScoutDataAccessPermission
-from products.replay_vision.backend.models.replay_scanner import ScannerType
+from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerOrigin
 from products.replay_vision.backend.scanner_access import scanner_for_recording_derived_read
+from products.replay_vision.backend.scope.load import experiment_id_of
 from products.replay_vision.backend.scout_source import SCOUT_SOURCE_PRODUCT
 from products.replay_vision.backend.scout_template_sync import claim_template_scout
 from products.replay_vision.backend.scout_templates import PLACEHOLDER_PATTERN, ScoutTemplateKey, scout_templates_for
@@ -107,8 +108,15 @@ class ScannerScoutViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     required_scopes = ["replay_scanner:write", "session_recording:read", "llm_skill:write", "signal_scout:write"]
     serializer_class = ScannerScoutCreateSerializer
 
-    def _scanner_for_writing(self) -> Any:
+    def _configured_scanner(self) -> ReplayScanner:
         scanner = scanner_for_recording_derived_read(self)
+        # An inline scanner is never swept, listed or edited, so a scout on it would spend credits on a frozen result nobody can manage.
+        if scanner.origin != ScannerOrigin.CONFIGURED:
+            raise NotFound()
+        return scanner
+
+    def _scanner_for_writing(self) -> ReplayScanner:
+        scanner = self._configured_scanner()
         # Creating a scout points an agent at this scanner's observations on a schedule and spends
         # credits doing it, so it takes the same editor access as changing the scanner itself.
         access = UserAccessControl(user=cast(User, self.request.user), team=self.team)
@@ -117,13 +125,21 @@ class ScannerScoutViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         return scanner
 
     @extend_schema(
-        responses={200: ScannerScoutTemplateSerializer(many=True)},
+        responses={
+            200: ScannerScoutTemplateSerializer(many=True),
+            404: OpenApiResponse(description="No saved scanner with this id; one-off scan scanners have no scouts."),
+        },
         description="The scout templates this scanner offers, rendered for it, in the order the picker shows them.",
     )
     @action(detail=False, methods=["get"], required_scopes=["replay_scanner:read", "session_recording:read"])
     def templates(self, request: Any, **kwargs: Any) -> Response:
-        scanner = scanner_for_recording_derived_read(self)
-        templates = scout_templates_for(str(scanner.id), scanner.scanner_type, scanner.name or "")
+        scanner = self._configured_scanner()
+        templates = scout_templates_for(
+            str(scanner.id),
+            scanner.scanner_type,
+            scanner.name or "",
+            watches_experiment=experiment_id_of(scanner) is not None,
+        )
         return Response(ScannerScoutTemplateSerializer(templates, many=True).data)
 
     @extend_schema(
@@ -137,6 +153,7 @@ class ScannerScoutViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 description="The scout already existed; the supplied config was applied.",
             ),
             403: OpenApiResponse(description="The caller may not edit this scanner."),
+            404: OpenApiResponse(description="No saved scanner with this id; one-off scan scanners have no scouts."),
         },
         description="Create a scout that watches this scanner, recorded as belonging to it.",
     )
@@ -153,8 +170,12 @@ class ScannerScoutViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         validated = payload.validated_data
         config_options = dict(validated.get("config", {}))
         if validated["variant_analysis"]:
-            if scanner.scanner_type != ScannerType.EXPERIMENT:
-                raise ValidationError({"variant_analysis": "Variant analysis needs an experiment scanner."})
+            # On the experiment it watches, not the type it is: a scope puts any answer format on an
+            # experiment, and those variants have a readout to analyse like any other.
+            if experiment_id_of(scanner) is None:
+                raise ValidationError(
+                    {"variant_analysis": "Variant analysis needs a scanner that watches an experiment."}
+                )
             existing = signals_facade.scouts_for_source(
                 scanner.team_id, SCOUT_SOURCE_PRODUCT, str(scanner.id), tag=VARIANT_ANALYSIS_TAG
             )

@@ -24,7 +24,7 @@ from temporalio.common import RetryPolicy
 
 from posthog.integrations import IntegrationManager, IntegrationNotFound
 from posthog.models.integration import MISSING_CERT_PATH, TLS, Authority, Credentials, PostgreSQLIntegration
-from posthog.psycopg_helpers import is_resolvable_hostname, resolve_psycopg_hostaddr_with_timeout
+from posthog.psycopg_helpers import UserServerAsyncCursor, is_resolvable_hostname, resolve_psycopg_hostaddr_with_timeout
 from posthog.security.url_validation import (
     INVALID_HOST_MESSAGE,
     UNREACHABLE_HOST_MESSAGE,
@@ -376,6 +376,7 @@ class PostgreSQLClient:
                     sslmode=self.ssl_mode,
                     sslrootcert=ssl_root_cert,
                     connect_timeout=self.connection_timeout,
+                    cursor_factory=UserServerAsyncCursor,
                 )
         except psycopg.errors.ConnectionTimeout as err:
             raise PostgreSQLConnectionError(
@@ -1224,6 +1225,7 @@ class PostgresBatchExportWorkflow(PostHogWorkflow):
             backfill_details=inputs.backfill_details,
             is_backfill=is_backfill,
             batch_export_model=inputs.batch_export_model,
+            use_new_events_schema=inputs.use_new_events_schema,
             batch_export_id=inputs.batch_export_id,
             destination_default_fields=postgres_default_fields(),
             integration_id=inputs.integration_id,

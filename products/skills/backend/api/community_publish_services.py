@@ -36,7 +36,6 @@ from .community_scout_config import validate_shareable_scout_config
 from .skill_services import (
     MAX_SKILL_BODY_BYTES,
     MAX_SKILL_FILE_BYTES,
-    MAX_SKILL_FILE_COUNT,
     RESERVED_SKILL_NAMES,
     SKILL_NAME_PATTERN,
     bundled_skill_name_error,
@@ -54,6 +53,9 @@ MAX_SLUG_LENGTH = 64
 # Keep these aligned with PostHog/community-skills scripts/build_registry.py.
 MAX_COMMUNITY_FILE_BYTES = 256 * 1024
 MAX_COMMUNITY_SKILL_BYTES = 1024 * 1024
+# The catalog builder sets no file count. This is the limit the community skills docs publish, so it
+# does not follow MAX_SKILL_FILE_COUNT when the store limit changes.
+MAX_COMMUNITY_SKILL_FILE_COUNT = 200
 # GitHub caps one create-tree request at 7 MB, and commit_files_to_branch inlines every file's
 # content in that single request, so a skill above the cap can only ever fail with a 502. Measured
 # against the escaped form the request actually carries, and held under the cap for the frontmatter,
@@ -99,6 +101,10 @@ class CommunitySkillPublishValidationError(CommunitySkillPublishError):
     this one is fixed by editing the skill, and republishing it unchanged fails the same way, so the
     endpoint answers it 400 rather than the 502 it answers an unreachable GitHub with.
     """
+
+
+def community_skill_name_taken_message(slug: str) -> str:
+    return f"A community skill named '{slug}' already exists. Rename your skill to publish it as a new one."
 
 
 class _CommunitySkillsPublisher(GitHubIntegration):
@@ -438,8 +444,10 @@ def _validate_entry_caps(*, body: str, files: list[dict[str, str]]) -> None:
         raise CommunitySkillPublishValidationError(
             f"The skill body must be under {MAX_SKILL_BODY_BYTES // 1_000_000} MB."
         )
-    if len(files) > MAX_SKILL_FILE_COUNT:
-        raise CommunitySkillPublishValidationError(f"A skill can publish at most {MAX_SKILL_FILE_COUNT} files.")
+    if len(files) > MAX_COMMUNITY_SKILL_FILE_COUNT:
+        raise CommunitySkillPublishValidationError(
+            f"A skill can publish at most {MAX_COMMUNITY_SKILL_FILE_COUNT} files."
+        )
     # The catalog reads SKILL.md with universal newlines, then strips its body and excludes frontmatter.
     total_bytes = len(body.replace("\r\n", "\n").replace("\r", "\n").strip().encode("utf-8"))
     for file in files:
@@ -725,6 +733,7 @@ def publish_skill_to_community(
 
     branch = f"{COMMUNITY_SKILLS_BRANCH_PREFIX}{slug}-{publisher_branch_key(publisher_id)}"
     try:
+        _refuse_skill_already_on_base_branch(publisher, slug)
         return _write_branch_and_pull_request(
             publisher, rendered=rendered, slug=slug, name=name, author_handle=author_handle, branch=branch
         )
@@ -735,6 +744,17 @@ def publish_skill_to_community(
         raise CommunitySkillPublishError(
             "Could not reach GitHub to publish this skill. Try again in a few minutes."
         ) from err
+
+
+def _refuse_skill_already_on_base_branch(publisher: GitHubIntegration, slug: str) -> None:
+    """Refuse a publish whose skill directory the base branch already holds.
+
+    The catalog table is filled by a periodic sync, so it does not list a skill that merged after the
+    last sync or an entry that sync skipped. The base branch is what the publish commit replaces.
+    """
+    skill_md = f"{SKILLS_DIR}/{slug}/SKILL.md"
+    if publisher.get_file_entry(settings.COMMUNITY_SKILLS_GITHUB_REPO, skill_md, ref=COMMUNITY_SKILLS_PR_BASE_BRANCH):
+        raise CommunitySkillPublishValidationError(community_skill_name_taken_message(slug))
 
 
 def _write_branch_and_pull_request(

@@ -24,6 +24,7 @@ from products.warehouse_sources.backend.models.ssh_tunnel import (
     SSHGatewayClosedBeforeBannerError,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.clickhouse.clickhouse import (
+    INVALID_ARROW_STREAM_RESPONSE,
     NOT_A_CLICKHOUSE_HTTP_RESPONSE,
     BypassEnvProxy,
     ClickHouseConnectionError,
@@ -462,6 +463,7 @@ class ClickHouseSource(SimpleSource[ClickHouseSourceConfig], SSHTunnelMixin, Val
             # interface, so retrying replays the identical failure. We match the stable phrase
             # from the wrapped message, not the volatile per-request URL or host.
             "did not return a valid ClickHouse response": NOT_A_CLICKHOUSE_HTTP_RESPONSE,
+            "ArrowStream data that failed validation": INVALID_ARROW_STREAM_RESPONSE,
             # MEMORY_LIMIT_EXCEEDED — the source ClickHouse server (per-query
             # `max_memory_usage` budget or a server-wide OvercommitTracker kill)
             # ran out of memory running our extraction query. We already stream
@@ -571,6 +573,8 @@ class ClickHouseSource(SimpleSource[ClickHouseSourceConfig], SSHTunnelMixin, Val
             # `_get_client`'s in-process retry never sees it; Temporal's activity retry
             # reopens a fresh tunnel + client and resumes from the last committed cursor.
             "Connection broken: IncompleteRead",
+            # The same drop landing between chunks of the chunked response.
+            "Response ended prematurely",
             # pyarrow raises this `OSError` from its own IPC framing (not urllib3) when the
             # connection carrying `query_arrow_stream` closes mid-message: the Arrow message
             # header already promised a body length, and the stream delivered fewer bytes
@@ -597,6 +601,25 @@ class ClickHouseSource(SimpleSource[ClickHouseSourceConfig], SSHTunnelMixin, Val
             # entry covers the case where the server stays saturated past all in-process
             # attempts, so Temporal's own retry — with a fresh backoff budget — isn't noise.
             "TOO_MANY_SIMULTANEOUS_QUERIES",
+            # QUOTA_EXCEEDED (code 201) — the connecting user has a server-side quota (e.g. a
+            # rolling-hour execution_time budget) and this sync pushed it over. Unlike the
+            # Code: 241/243/396 capacity limits above, a quota clears on its own once its interval
+            # ends (the message names exactly when), so it must not disable the schema — that
+            # would leave every table on this source off until a person notices and re-enables
+            # each one, well after the cause already cleared. Temporal's own retry budget is far
+            # shorter than a typical quota window, so the schema staying enabled for its next
+            # scheduled run — after the window has had more time to close — is what actually
+            # recovers this. We match the error-code name, which a quota-enforcing proxy in front
+            # of ClickHouse (not just ClickHouse itself) could also raise, rather than "Code: 201".
+            "QUOTA_EXCEEDED",
+        }
+
+    def get_retry_exhausted_errors(self) -> dict[str, str]:
+        return {
+            # Shown on `latest_error` once a run's retries run out while the quota is still active.
+            # The schema itself stays enabled (see `get_retryable_errors`), so this only replaces
+            # the raw driver text with something a customer can act on.
+            "QUOTA_EXCEEDED": "Your ClickHouse user has exceeded a query quota configured on the server (for example an hourly execution-time limit). This will retry automatically once the quota's interval resets. If it keeps happening, ask your ClickHouse administrator to raise the quota for this user.",
         }
 
     @contextmanager
@@ -782,7 +805,11 @@ class ClickHouseSource(SimpleSource[ClickHouseSourceConfig], SSHTunnelMixin, Val
                 return value
         return None
 
-    def get_connection_metadata(self, config: ClickHouseSourceConfig, team_id: int) -> dict[str, object]:
+    def get_connection_metadata(
+        self, config: ClickHouseSourceConfig, team_id: int, require_ssl: bool = False
+    ) -> dict[str, object]:
+        # `require_ssl` keeps signature parity with Postgres/MySQL; ClickHouse TLS is governed by
+        # `config.secure`.
         with self.with_ssh_tunnel(config, team_id) as (host, port):
             return get_clickhouse_connection_metadata(
                 host=host,
