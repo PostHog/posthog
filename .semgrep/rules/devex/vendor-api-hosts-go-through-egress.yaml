@@ -31,6 +31,9 @@ rules:
       paths:
           exclude:
               - posthog/egress/**
+              # Dev tooling runs outside the Django app, so it cannot import posthog.egress.
+              - tools/**
+              - bin/**
               # Warehouse sources run on the customer's own credentials and keep their own clients.
               - products/warehouse_sources/sources/**
               - '**/test/**'

@@ -16,19 +16,20 @@ from typing import Any
 from urllib.parse import urlparse
 
 import requests
+from requests.adapters import HTTPAdapter
 
 from posthog.egress.github.limiter import classify_github_resource, consume_github_installation_sync
 from posthog.egress.github.observability import github_egress
 from posthog.egress.limiter.policies import Priority
-from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClient
+from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClient, api_url
 
 # The GitHub REST API version we pin every request to. Lives here (not integration.py) so the egress
 # layer stays free of any posthog.models import; integration.py imports it back from here.
 GITHUB_API_VERSION = "2022-11-28"
 
-GITHUB_API_HOST = "api.github.com"
-GITHUB_API_URL = f"https://{GITHUB_API_HOST}"
-GITHUB_RAW_URL = "https://raw.githubusercontent.com"
+_API_HOST = "api.github.com"
+_API_URL = "https://api.github.com"
+_RAW_URL = "https://raw.githubusercontent.com"
 
 
 class GitHubEgressBudgetExhausted(EgressBudgetExhausted):
@@ -141,9 +142,24 @@ class GitHubClient(EgressClient):
 _github_client = GitHubClient()
 
 
-def _check_github_path(path: str) -> None:
-    if not path.startswith("/") or "://" in path:
-        raise ValueError(f"GitHub path must start with '/' and carry no scheme or host, got {path!r}")
+def _pooled_session(base_url: str, pool_size: int) -> requests.Session:
+    session = requests.Session()
+    session.mount(base_url, HTTPAdapter(pool_connections=pool_size, pool_maxsize=pool_size))
+    return session
+
+
+def github_api_session(pool_size: int) -> requests.Session:
+    """A session for :func:`github_request` that keeps ``pool_size`` connections to the API host.
+
+    requests pools ten connections by default and discards the overflow, so a caller that runs more
+    threads than that passes its worker count here, or most of a batch pays a fresh TLS handshake.
+    """
+    return _pooled_session(_API_URL, pool_size)
+
+
+def github_raw_session(pool_size: int) -> requests.Session:
+    """Like :func:`github_api_session`, for :func:`github_raw_request`."""
+    return _pooled_session(_RAW_URL, pool_size)
 
 
 def github_api_path(url: str) -> str:
@@ -152,11 +168,12 @@ def github_api_path(url: str) -> str:
     For URLs GitHub hands back, such as a ``Link: <...>; rel="next"`` page or a ``url`` field in a
     payload. Raises ``ValueError`` for any other scheme or host, so a forged or unexpected URL never
     receives the caller's token."""
+    # The error does not repeat the URL, because a URL from a response can carry a token in its query.
     parsed = urlparse(url)
-    if parsed.scheme != "https" or parsed.netloc != GITHUB_API_HOST:
-        raise ValueError(f"Not a GitHub API URL: {url!r}")
+    if parsed.scheme != "https" or parsed.netloc != _API_HOST:
+        raise ValueError("Not a GitHub API URL: it must be https on the GitHub API host, with no userinfo or port")
     if not parsed.path.startswith("/"):
-        raise ValueError(f"GitHub API URL has no path: {url!r}")
+        raise ValueError("GitHub API URL has no path")
     if parsed.query:
         return f"{parsed.path}?{parsed.query}"
     return parsed.path
@@ -175,18 +192,19 @@ def github_request(
     session: requests.Session | None = None,
     **kwargs: Any,
 ) -> requests.Response:
-    """Make a gated, recorded request to ``GITHUB_API_URL + path``, for example ``/repos/o/r/pulls``.
+    """Make a gated, recorded request to the GitHub API at ``path``, for example ``/repos/o/r/pulls``.
 
-    ``path`` may carry a query string. It must start with ``/`` and name no scheme or host, so the
+    ``path`` may carry a query string. ``api_url`` refuses one that could change the host, so the
     GitHub API host stays in this module; :func:`github_api_path` converts a ``next`` link.
     ``installation_id`` is the shared budget owner — pass it when known so the call is gated (at
     ``priority``) and the rate-limit gauges are set; leave it ``None`` for identity-blind callers
     (raw PATs, PostHog's public token), which record volume only. ``source`` attributes the call to
     a subsystem. ``headers`` must carry the caller's ``Authorization``."""
-    _check_github_path(path)
+    # Unlike the other domains, redirects are followed: job logs and tarballs redirect to download
+    # hosts, and requests drops Authorization on a redirect to another host.
     return _github_client.request(
         method,
-        f"{GITHUB_API_URL}{path}",
+        api_url(_API_URL, path),
         source=source,
         headers=headers,
         scope=installation_id,
@@ -211,13 +229,12 @@ def github_raw_request(
     session: requests.Session | None = None,
     stream: bool = False,
 ) -> requests.Response:
-    """Like :func:`github_request`, for a file on ``GITHUB_RAW_URL + path``, for example
+    """Like :func:`github_request`, for a file on the raw content host at ``path``, for example
     ``/owner/repo/main/README.md``. Gated and recorded the same way: raw downloads authenticated with an
     installation token draw on that installation's ``core`` budget."""
-    _check_github_path(path)
     return _github_client.request(
         method,
-        f"{GITHUB_RAW_URL}{path}",
+        api_url(_RAW_URL, path),
         source=source,
         headers=headers,
         scope=installation_id,

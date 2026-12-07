@@ -22,8 +22,8 @@ import structlog
 from owners_yaml import PathKind
 
 from posthog.egress.github.transport import (
-    GITHUB_API_URL,
     GitHubRateLimitError,
+    github_api_session,
     github_request,
     raise_if_github_rate_limited,
 )
@@ -35,6 +35,7 @@ from posthog.models.integration import GitHubIntegration
 from posthog.models.integration.github import _is_safe_github_repo_path, _is_safe_github_sha
 from posthog.ownership.repo_files import (
     _ABSENT,
+    _FETCH_WORKERS,
     _MAX_FILE_BYTES,
     CachedRepoFiles,
     GitHubRepoFiles,
@@ -44,7 +45,6 @@ from posthog.ownership.repo_files import (
     _cached_by_path,
     _fetch_all,
     capped_text,
-    pooled_session,
 )
 from posthog.utils import get_safe_cache, safe_cache_set
 
@@ -230,7 +230,7 @@ class GitHubFilesFetcher:
         self._resolved_token: str | None = None
         self._installation_id = installation_id
         self._priority = priority
-        self._session = pooled_session(GITHUB_API_URL)
+        self._session = github_api_session(_FETCH_WORKERS)
 
     def head_commit_sha(self, repository: str, deadline: float | None = None) -> str | None:
         """The commit at the head of the repository's default branch, or None when there is none.
