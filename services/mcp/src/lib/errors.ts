@@ -548,9 +548,10 @@ export function formatPermissionErrorMessage(error: PostHogPermissionError): str
     }
 
     // The backend sends this reason when a token restricted to some projects calls an organization endpoint.
-    // A self-hosted PostHog from before the reason sends only this detail.
     if (
         error.reason === 'organization_access_required' ||
+        // A self-hosted PostHog from before the reason sends only this detail, so the text match stays
+        // for those servers. Delete it when the MCP stops supporting them.
         // nosemgrep: mcp-reads-api-error-fields-not-text
         error.detail.includes('API keys with scoped projects are only supported on project-based endpoints')
     ) {
