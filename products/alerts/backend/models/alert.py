@@ -229,6 +229,9 @@ class AlertConfiguration(ModelActivityMixin, CreatedMetaFields, UUIDTModel):
         db_default=PlatformAlertOwner.SOURCE.value,
     )
     owner_changed_at = models.DateTimeField(null=True, blank=True)
+    # Not a column: the platform's copy holds it as its grouping. None until a read of the copy sets
+    # it, so a write that never read it keeps the stored grouping instead of resetting it.
+    fires_per_breakdown_value: bool | None = None
 
     class Meta:
         db_table = "posthog_alertconfiguration"
@@ -291,6 +294,7 @@ class AlertConfiguration(ModelActivityMixin, CreatedMetaFields, UUIDTModel):
             evaluation_delay_intervals=self.evaluation_delay_intervals,
             investigation_agent_enabled=self.investigation_agent_enabled,
             investigation_gates_notifications=self.investigation_gates_notifications,
+            fires_per_breakdown_value=bool(self.fires_per_breakdown_value),
         )
 
     @property
@@ -306,6 +310,7 @@ class AlertConfiguration(ModelActivityMixin, CreatedMetaFields, UUIDTModel):
             setattr(self, field, value)
         self.schedule_start_time = settings.schedule_start_time
         self.created_by_id = settings.created_by_id
+        self.fires_per_breakdown_value = settings.fires_per_breakdown_value
         if settings.threshold is None:
             self.threshold = None
         elif self.threshold is None:
@@ -403,6 +408,7 @@ class AlertConfiguration(ModelActivityMixin, CreatedMetaFields, UUIDTModel):
             "enabled": self.enabled,
             "investigation_agent_enabled": self.investigation_agent_enabled,
             "skip_weekend": bool(self.skip_weekend),
+            "fires_per_breakdown_value": bool(self.fires_per_breakdown_value),
             "has_schedule_restriction": has_schedule_restriction,
             "has_threshold": has_threshold,
             "threshold_type": threshold_type,

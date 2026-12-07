@@ -286,6 +286,7 @@ class MovedAlertSettings:
     schedule_start_time: str | None
     created_by_id: int | None = None
     threshold_name: str | None = None
+    fires_per_breakdown_value: bool = False
 
 
 @frozen
@@ -350,3 +351,4 @@ class AlertValidationState:
     evaluation_delay_intervals: int
     investigation_agent_enabled: bool
     investigation_gates_notifications: bool
+    fires_per_breakdown_value: bool = False

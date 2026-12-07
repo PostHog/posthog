@@ -68,6 +68,9 @@ const alertCreate = (): ToolBase<ReturnType<typeof AlertCreateSchema>, WithPostH
         if (params.investigation_inconclusive_action !== undefined) {
             body['investigation_inconclusive_action'] = params.investigation_inconclusive_action
         }
+        if (params.fires_per_breakdown_value !== undefined) {
+            body['fires_per_breakdown_value'] = params.fires_per_breakdown_value
+        }
         const result = await context.api.request<Schemas.Alert>({
             method: 'POST',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/alerts/`,
@@ -304,6 +307,9 @@ const alertUpdate = (): ToolBase<ReturnType<typeof AlertUpdateSchema>, WithPostH
         }
         if (params.investigation_inconclusive_action !== undefined) {
             body['investigation_inconclusive_action'] = params.investigation_inconclusive_action
+        }
+        if (params.fires_per_breakdown_value !== undefined) {
+            body['fires_per_breakdown_value'] = params.fires_per_breakdown_value
         }
         const result = await context.api.request<Schemas.Alert>({
             method: 'PATCH',

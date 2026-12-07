@@ -1416,6 +1416,12 @@ export const AlertsCreateBody = () => zod.object({
         .describe(
             "How to handle an 'inconclusive' verdict: whether gated notifications fire and whether the investigation surfaces in the Signals inbox. 'notify' is the safe default — an agent that can't be sure is itself useful signal. False positives never reach the inbox regardless of this setting.\n\n\* `notify` - Notify\n\* `suppress` - Suppress"
         ),
+    fires_per_breakdown_value: zod
+        .boolean()
+        .optional()
+        .describe(
+            "Whether each breakdown value fires and resolves on its own, with its own notification. When false (the default), the alert fires once when any value breaches. Threshold alerts on trends insights with a breakdown only. Changing it ends the alert's open firings."
+        ),
 })
 
 export const AlertsRetrieveParams = () => zod.object({
@@ -2856,6 +2862,12 @@ export const AlertsPartialUpdateBody = () => zod.object({
         .optional()
         .describe(
             "How to handle an 'inconclusive' verdict: whether gated notifications fire and whether the investigation surfaces in the Signals inbox. 'notify' is the safe default — an agent that can't be sure is itself useful signal. False positives never reach the inbox regardless of this setting.\n\n\* `notify` - Notify\n\* `suppress` - Suppress"
+        ),
+    fires_per_breakdown_value: zod
+        .boolean()
+        .optional()
+        .describe(
+            "Whether each breakdown value fires and resolves on its own, with its own notification. When false (the default), the alert fires once when any value breaches. Threshold alerts on trends insights with a breakdown only. Changing it ends the alert's open firings."
         ),
 })
 

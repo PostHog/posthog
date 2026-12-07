@@ -37,6 +37,7 @@ from products.alerts.backend.platform_cutover import (
 )
 from products.alerts.backend.platform_insight_alert import (
     alert_from_platform,
+    insight_grouping,
     insight_of,
     insight_row_settings,
     interval_of,
@@ -54,7 +55,6 @@ from products.alerts_platform.backend.facade.api import (
 )
 from products.alerts_platform.backend.facade.contracts import (
     SOURCE_CONDITION_KEY,
-    Grouping,
     InvalidPlatformAlertEdit,
     PlatformAlertConfigurationEdit,
     PlatformAlertConfigurationView,
@@ -119,7 +119,7 @@ def create_native_alert(
             name=upsert.name,
             enabled=upsert.enabled,
             source_config=upsert.source_config,
-            grouping=Grouping(),
+            grouping=upsert.grouping,
             schedule_restriction=upsert.schedule_restriction,
             evaluation_periods=upsert.evaluation_periods,
             datapoints_to_alarm=upsert.datapoints_to_alarm,
@@ -201,7 +201,7 @@ def on_updated(alert: AlertConfiguration, *, snooze_changed: bool, rescheduled: 
     update_owned_copy(
         team_id=alert.team_id,
         legacy_configuration_id=alert.id,
-        change=_platform_change_of(upsert),
+        change=_platform_change_of(upsert, per_breakdown_value=alert.fires_per_breakdown_value),
         snooze_until=alert.snoozed_until,
         snooze_changed=snooze_changed,
         cadence=upsert,
@@ -250,7 +250,12 @@ def _apply_changes(alert: AlertConfiguration, changes: Mapping[str, Any]) -> Non
 
 
 def hand_over_new_alert(
-    *, team_id: int, alert_id: UUID, at: datetime, threshold: NewAlertThreshold | None = None
+    *,
+    team_id: int,
+    alert_id: UUID,
+    at: datetime,
+    threshold: NewAlertThreshold | None = None,
+    fires_per_breakdown_value: bool = False,
 ) -> bool:
     """Hands an alert created in the caller's transaction to the platform unless its team keeps its
     alerts on insight. False when the alert stays with insight.
@@ -260,6 +265,7 @@ def hand_over_new_alert(
     alert = _locked(team_id, alert_id)
     if alert is None:
         return False
+    alert.fires_per_breakdown_value = fires_per_breakdown_value
     if threshold is not None:
         alert.threshold = Threshold(
             team_id=team_id,
@@ -327,12 +333,17 @@ def _locked(team_id: int, alert_id: UUID) -> AlertConfiguration | None:
 
 
 def _platform_change_of(
-    upsert: PlatformAlertUpsert,
+    upsert: PlatformAlertUpsert, *, per_breakdown_value: bool | None
 ) -> Callable[[PlatformAlertConfigurationEdit], PlatformAlertConfigurationEdit]:
-    # Only the settings an insight alert has. The platform's own, such as grouping, keep what the
-    # copy stores, so an edit through the insight API never resets them.
+    # Only the settings an insight alert has. The platform's own, such as evaluation periods, keep
+    # what the copy stores, so an edit through the insight API never resets them.
     shared = {field: getattr(upsert, field) for field in _EDITED_FIELDS}
-    return lambda stored: replace(stored, enabled=upsert.enabled, **shared)
+    return lambda stored: replace(
+        stored,
+        enabled=upsert.enabled,
+        grouping=insight_grouping(stored.grouping, per_breakdown_value=per_breakdown_value),
+        **shared,
+    )
 
 
 def guard_native_insight_edit(
@@ -431,7 +442,7 @@ def write_native_alert_edit(
         team_id=team_id,
         source_kinds=[SourceKind.INSIGHT.value],
         configuration_id=view.id,
-        change=_platform_change_of(upsert),
+        change=_platform_change_of(upsert, per_breakdown_value=alert.fires_per_breakdown_value),
         snooze_until=alert.snoozed_until,
         snooze_changed=snooze_changed,
         cadence=upsert,

@@ -763,6 +763,12 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
         "Time-series Trends only. A positive delay requires check_ongoing_interval=false. Uses the insight interval, "
         "not the check frequency. Allows late data to arrive, but also delays detection of real problems.",
     )
+    fires_per_breakdown_value = serializers.BooleanField(
+        required=False,
+        help_text="Whether each breakdown value fires and resolves on its own, with its own notification. "
+        "When false (the default), the alert fires once when any value breaches. Threshold alerts on trends "
+        "insights with a breakdown only. Changing it ends the alert's open firings.",
+    )
     created_by = UserBasicSerializer(read_only=True)
     checks = AlertCheckSerializer(
         many=True,
@@ -965,6 +971,7 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
             "investigation_agent_enabled",
             "investigation_gates_notifications",
             "investigation_inconclusive_action",
+            "fires_per_breakdown_value",
             "search_match_type",
             "managed_via",
         ]
@@ -984,7 +991,7 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
         stamps: dict[str, datetime] = getattr(instance, "managed_via", {})
         return {client: self.fields["created_at"].to_representation(at) for client, at in stamps.items()}
 
-    def to_representation(self, instance):
+    def to_representation(self, instance: AlertConfiguration) -> dict[str, Any]:
         # Deferred: the insight API serializer drags the product-analytics query-runner chain;
         # keeping it out of module scope lets this module connect its delete receivers at
         # AppConfig.ready() without pulling that chain onto startup.
@@ -995,6 +1002,7 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
         subscribers = shown if shown is not None else instance.subscribed_users.all()
         data["subscribed_users"] = UserBasicSerializer(subscribers, many=True, read_only=True).data
         data["insight"] = InsightBasicSerializer(instance.insight).data
+        data["fires_per_breakdown_value"] = bool(instance.fires_per_breakdown_value)
         if data.get("checks_total") is None:
             data.pop("checks_total", None)
         return data
@@ -1066,12 +1074,17 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
                 else None
             )
 
+            per_breakdown_value = validated_data.pop("fires_per_breakdown_value", False)
             instance: AlertConfiguration = super().create(validated_data)
             if instance.schedule_start_time is not None:
                 instance.next_check_at = next_check_at_after_schedule_restriction_change(instance)
                 instance.save(update_fields=["next_check_at"])
             if hand_over_new_alert(
-                team_id=instance.team_id, alert_id=instance.id, at=timezone.now(), threshold=new_threshold
+                team_id=instance.team_id,
+                alert_id=instance.id,
+                at=timezone.now(),
+                threshold=new_threshold,
+                fires_per_breakdown_value=per_breakdown_value,
             ):
                 instance.refresh_from_db(fields=["owner", "owner_changed_at"])
                 if threshold_data:
@@ -1079,6 +1092,9 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
                     threshold.id = instance.id
                     threshold.created_at = instance.created_at
                     instance.threshold = threshold
+                instance.fires_per_breakdown_value = per_breakdown_value
+            elif per_breakdown_value:
+                raise ValidationError({"fires_per_breakdown_value": [_PER_VALUE_NEEDS_PLATFORM]})
             elif threshold_data:
                 instance.refresh_from_db(fields=["threshold"])
 
@@ -1463,7 +1479,7 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
         except ValueError:
             raise serializers.ValidationError("Invalid schedule restriction.")
 
-    def validate(self, attrs):
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         team = self.context["get_team"]()
         actor = self.context["request"].user
         insight = attrs.get("insight") or (self.instance.insight if self.instance else None)
@@ -1472,6 +1488,8 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
         if insight.team_id != team.id:
             raise ValidationError({"insight": ["This insight does not belong to your team."]})
         _require_metrics_scope_for_programmatic_auth(self.context, insight)
+        if attrs.get("fires_per_breakdown_value") and self.instance is not None and not self.instance.platform_owned:
+            raise ValidationError({"fires_per_breakdown_value": [_PER_VALUE_NEEDS_PLATFORM]})
         owner = self.instance.created_by if self.instance else actor
         if self.instance is not None and attrs.get("enabled") is True and not self.instance.enabled:
             try:
@@ -1495,6 +1513,9 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
             return {**attrs, **validated}
         except AlertWriteRefused as error:
             raise ValidationError(error.detail, code=error.code) from error
+
+
+_PER_VALUE_NEEDS_PLATFORM: Final = "This alert can't fire per breakdown value yet."
 
 
 @frozen

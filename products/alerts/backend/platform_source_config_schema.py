@@ -13,7 +13,12 @@ from posthog.schema import AlertCondition, InsightThreshold
 
 from products.alerts.backend.facade.contracts import INSIGHT_EVENT_IDS_BY_INCIDENT_ACTION
 from products.alerts.backend.platform_hooks import viewable_alert_insights
-from products.alerts.backend.platform_insight_alert import INSIGHT_ROW_SETTINGS, RECURRENCE, insight_activity_source
+from products.alerts.backend.platform_insight_alert import (
+    INSIGHT_ROW_SETTINGS,
+    RECURRENCE,
+    fires_per_breakdown_value,
+    insight_activity_source,
+)
 from products.alerts.backend.platform_ownership import (
     admit_platform_write,
     creates_native_alert,
@@ -21,6 +26,7 @@ from products.alerts.backend.platform_ownership import (
     remove_alert_destinations,
 )
 from products.alerts_platform.backend.facade.contracts import (
+    SOURCE_CONDITION_KEY,
     GroupingMode,
     InvalidPlatformAlertEdit,
     NativeAlertLifecycle,
@@ -88,9 +94,11 @@ class InsightPlatformAlertSourceConfig(BaseModel):
 
 
 def validate_insight_edit(edit: PlatformAlertConfigurationEdit) -> None:
-    # The insight row has no place for these, and a value it cannot store would be lost on handback.
     if edit.grouping.mode != GroupingMode.SINGLE:
-        raise InvalidPlatformAlertEdit("grouping", "An insight alert cannot be grouped through this API yet.")
+        if not fires_per_breakdown_value(edit.grouping):
+            raise InvalidPlatformAlertEdit("grouping", "An insight alert can only be grouped by its breakdown value.")
+        if (edit.source_config.get(SOURCE_CONDITION_KEY) or {}).get("detector"):
+            raise InvalidPlatformAlertEdit("grouping", "Only a threshold alert can fire per breakdown value.")
     for name, value, stored in (
         ("evaluation_periods", edit.evaluation_periods, 1),
         ("datapoints_to_alarm", edit.datapoints_to_alarm, 1),

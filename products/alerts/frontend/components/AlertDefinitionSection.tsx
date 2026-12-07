@@ -1,4 +1,4 @@
-import { LemonBanner } from '@posthog/lemon-ui'
+import { LemonBanner, LemonCheckbox } from '@posthog/lemon-ui'
 
 import { LemonRadio } from 'lib/lemon-ui/LemonRadio'
 
@@ -149,9 +149,22 @@ export function AlertDefinitionSection({
                 <LemonBanner type="warning">
                     {alertMode === 'detector'
                         ? 'For trends with breakdown, the detector will independently monitor each breakdown value (up to 25) and fire if any is anomalous.'
-                        : 'For trends with breakdown, the alert will fire if any of the breakdown values breaches the threshold.'}
+                        : alertForm.fires_per_breakdown_value
+                          ? 'For trends with breakdown, each breakdown value that breaches the threshold fires and resolves on its own, with its own notification.'
+                          : 'For trends with breakdown, the alert will fire if any of the breakdown values breaches the threshold.'}
                 </LemonBanner>
             )}
+            {/* Also shown when already on for an insight that lost its breakdown, so it can be turned off. */}
+            {(trends.isBreakdownValid || !!alertForm.fires_per_breakdown_value) &&
+                isTrendsAlertConfig(alertForm.config) &&
+                alertMode === 'threshold' && (
+                    <LemonCheckbox
+                        checked={!!alertForm.fires_per_breakdown_value}
+                        onChange={(checked) => onSetAlertFormValue('fires_per_breakdown_value', checked)}
+                        data-attr="alertForm-fires-per-breakdown-value"
+                        label="Alert on each breakdown value separately"
+                    />
+                )}
             <div
                 className={
                     twoColumnLayout ? 'grid items-start gap-6 md:grid-cols-[minmax(0,55%)_minmax(0,1fr)]' : 'space-y-3'

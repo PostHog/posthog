@@ -9,6 +9,7 @@ from posthog.models import Organization, Team, User
 from products.alerts.backend.evaluation.validation import (
     THRESHOLD_BOUNDS_REQUIRED_MESSAGE,
     config_without_refused_ongoing_flag,
+    has_trends_breakdown,
     should_default_check_ongoing_interval,
     validate_alert_config,
     validate_alert_insight_query,
@@ -118,6 +119,22 @@ def validate_alert_write(
         if str(e) == THRESHOLD_BOUNDS_REQUIRED_MESSAGE:
             raise AlertWriteRefused({"threshold": {"configuration": [THRESHOLD_BOUNDS_REQUIRED_MESSAGE]}})
         raise AlertWriteRefused(str(e))
+
+    stored_per_breakdown_value = bool(instance and instance.fires_per_breakdown_value)
+    per_breakdown_value = attrs.get("fires_per_breakdown_value", stored_per_breakdown_value)
+    if per_breakdown_value and detector_config is not None:
+        raise AlertWriteRefused(
+            {
+                "fires_per_breakdown_value": [
+                    "Only threshold alerts can fire per breakdown value, not anomaly detection."
+                ]
+            }
+        )
+    # Only a write that turns it on, so an insight that lost its breakdown never blocks other edits.
+    if per_breakdown_value and not stored_per_breakdown_value and not has_trends_breakdown(query):
+        raise AlertWriteRefused(
+            {"fires_per_breakdown_value": ["Add a breakdown to this trends insight to fire per breakdown value."]}
+        )
 
     # The AI detector's own rules (rollout, consent, cadence, cap) run in create/update
     # through admit_llm_alert_write, under the locks they need.

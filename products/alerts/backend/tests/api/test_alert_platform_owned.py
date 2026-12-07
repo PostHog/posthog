@@ -69,7 +69,7 @@ from products.alerts.backend.models.alert import (
 )
 from products.alerts.backend.models.investigation import InsightAlertInvestigation
 from products.alerts.backend.platform_hooks import insight_alert_creator
-from products.alerts.backend.platform_insight_alert import rowless_insight_alert_view
+from products.alerts.backend.platform_insight_alert import BREAKDOWN_GROUPING, rowless_insight_alert_view
 from products.alerts.backend.platform_investigation_detail import SUPPRESSED_BY_AGENT_KEY
 from products.alerts.backend.platform_native_cleanup import NativeCleanupInputs, delete_native_alert, native_alert_ids
 from products.alerts.backend.platform_subscribers import SUBSCRIBER_EVENT_KINDS
@@ -82,6 +82,7 @@ from products.alerts_platform.backend.facade.api import (
     create_alert_destinations,
     get_configuration,
     list_alert_destinations,
+    list_configurations,
     record_verdict_change,
     set_subscriber_destinations,
     subscriber_user_ids_by_public_id,
@@ -93,6 +94,7 @@ from products.alerts_platform.backend.facade.contracts import (
     AlertDestinationData,
     AlertEventKind,
     DestinationType,
+    Grouping,
     InvalidPlatformAlertEdit,
     NewAlertDestination,
     PlatformAlertConfigurationEdit,
@@ -1126,6 +1128,92 @@ class TestPlatformOwnedInsightAlertWrites(APIBaseTest):
                 configuration_id=self.copy_id,
                 change=change,
             )
+
+    def _give_the_insight_a_breakdown(self) -> None:
+        insight = Insight.objects.get(id=self.alert.insight_id)
+        # A time series, because anomaly detection refuses the fixture's bold-number display before this check.
+        query = {key: value for key, value in insight.query.items() if key != "trendsFilter"}
+        insight.query = {**query, "breakdownFilter": {"breakdown": "$browser", "breakdown_type": "event"}}
+        insight.save(update_fields=["query"])
+
+    @parameterized.expand([("native", True), ("copy", False)])
+    def test_firing_per_breakdown_value_is_the_copys_grouping_and_other_edits_keep_it(
+        self, _name: str, native: bool
+    ) -> None:
+        self._give_the_insight_a_breakdown()
+        if native:
+            self._forget_the_insight_row()
+        alert_url = f"{self.url}/{self.copy_id if native else self.alert.id}"
+
+        turned_on = self.client.patch(alert_url, {"fires_per_breakdown_value": True}, format="json")
+        assert turned_on.status_code == status.HTTP_200_OK, turned_on.json()
+        renamed = self.client.patch(alert_url, {"name": "renamed"}, format="json")
+        assert renamed.status_code == status.HTTP_200_OK, renamed.json()
+
+        assert self._copy().grouping == BREAKDOWN_GROUPING
+        assert self.client.get(alert_url).json()["fires_per_breakdown_value"] is True
+
+        turned_off = self.client.patch(alert_url, {"fires_per_breakdown_value": False}, format="json")
+        assert turned_off.status_code == status.HTTP_200_OK, turned_off.json()
+        assert (self._copy().grouping, turned_off.json()["fires_per_breakdown_value"]) == (Grouping(), False)
+        if not native:
+            logged = [
+                (change["before"], change["after"])
+                for row in ActivityLog.objects.filter(team_id=self.team.id, item_id=str(self.alert.id)).order_by(
+                    "created_at"
+                )
+                for change in (row.detail or {}).get("changes") or []
+                if change["field"] == "fires_per_breakdown_value"
+            ]
+            assert logged == [(False, True), (True, False)]
+
+    @parameterized.expand(
+        [
+            ("insight_without_a_breakdown", False, None),
+            ("anomaly_detector", True, {"type": "zscore", "threshold": 0.95, "window": 30}),
+        ]
+    )
+    def test_firing_per_breakdown_value_is_refused_where_the_check_cannot_split_by_value(
+        self, _name: str, breakdown: bool, detector: dict[str, Any] | None
+    ) -> None:
+        if breakdown:
+            self._give_the_insight_a_breakdown()
+        body: dict[str, Any] = {"fires_per_breakdown_value": True}
+        if detector is not None:
+            body["detector_config"] = detector
+
+        response = self.client.patch(f"{self.url}/{self.alert.id}", body, format="json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["attr"] == "fires_per_breakdown_value"
+        assert self._copy().grouping == Grouping()
+
+    @parameterized.expand([("native", True), ("handed_over", False)])
+    def test_a_create_can_fire_per_breakdown_value(self, _name: str, native: bool) -> None:
+        self._give_the_insight_a_breakdown()
+        with patch("products.alerts.backend.presentation.views.alert.creates_native_alert", return_value=native):
+            response = self.client.post(
+                self.url,
+                {
+                    "insight": self.alert.insight_id,
+                    "name": "per value",
+                    "subscribed_users": [self.user.id],
+                    "condition": {"type": "absolute_value"},
+                    "config": {"type": "TrendsAlertConfig", "series_index": 0},
+                    "threshold": {"configuration": {"type": "absolute", "bounds": {"upper": 100}}},
+                    "fires_per_breakdown_value": True,
+                },
+                format="json",
+            )
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        assert response.json()["fires_per_breakdown_value"] is True
+        with team_scope(self.team.id):
+            page = list_configurations(
+                team_id=self.team.id, source_kinds=[SourceKind.INSIGHT.value], limit=10, offset=0
+            )
+        (created,) = [view for view in page.configurations if view.name == "per value"]
+        assert created.grouping == BREAKDOWN_GROUPING
 
     def test_each_subscriber_writer_keeps_the_copys_subscriber_destinations_in_step(self) -> None:
         other = User.objects.create_and_join(self.organization, "other@example.com", None)

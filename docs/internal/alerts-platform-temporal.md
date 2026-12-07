@@ -415,6 +415,9 @@ A grouped check that writes no group row writes one row for the whole configurat
 Insight groups by breakdown value, with `keys` set to `["breakdown"]`.
 `check_alert_per_series` judges every series on its own, where production's `check_alert_for_insight` stops at the first series that breaches, and the adapter runs each value through the shared machine against its own instance.
 Only threshold alerts can group; a detector scores its series together.
+The insight alert API turns grouping on through `fires_per_breakdown_value`, which it accepts only for a threshold alert on a trends insight with a breakdown.
+An insight API edit that leaves the field out keeps the stored grouping.
+Every firing value of one check shares that check's single chart render, so grouping adds messages, not renders.
 
 `alerts_platform_checks_skipped_total{source,reason}` counts these by reason.
 

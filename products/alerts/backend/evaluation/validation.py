@@ -378,6 +378,18 @@ def config_without_refused_ongoing_flag(
     return None
 
 
+def has_trends_breakdown(query: dict) -> bool:
+    """Whether the insight is a trends query with a breakdown, the only kind an alert can fire per value of."""
+    if get_from_dict_or_attr(query, "kind") in WRAPPER_NODE_KINDS:
+        query = get_from_dict_or_attr(query, "source")
+    if get_from_dict_or_attr(query, "kind") != NodeKind.TRENDS_QUERY:
+        return False
+    try:
+        return _has_breakdown(TrendsQuery.model_validate(query))
+    except PydanticValidationError:
+        return False
+
+
 def validate_alert_config(
     query: dict,
     condition: dict | None,

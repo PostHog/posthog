@@ -16186,6 +16186,8 @@ export namespace Schemas {
        * * `notify` - Notify
        * * `suppress` - Suppress */
       investigation_inconclusive_action?: AlertInvestigationInconclusiveActionEnum;
+      /** Whether each breakdown value fires and resolves on its own, with its own notification. When false (the default), the alert fires once when any value breaches. Threshold alerts on trends insights with a breakdown only. Changing it ends the alert's open firings. */
+      fires_per_breakdown_value?: boolean;
       /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of a searched field) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`. */
       readonly search_match_type: SearchMatchTypeEnum | null;
       /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
@@ -95634,6 +95636,8 @@ export namespace Schemas {
        * * `notify` - Notify
        * * `suppress` - Suppress */
       investigation_inconclusive_action?: AlertInvestigationInconclusiveActionEnum;
+      /** Whether each breakdown value fires and resolves on its own, with its own notification. When false (the default), the alert fires once when any value breaches. Threshold alerts on trends insights with a breakdown only. Changing it ends the alert's open firings. */
+      fires_per_breakdown_value?: boolean;
       /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of a searched field) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`. */
       readonly search_match_type?: SearchMatchTypeEnum | null;
       /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
