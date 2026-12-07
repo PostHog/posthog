@@ -18,6 +18,7 @@ from posthog.paging import Page, PageRequest
 
 from products.signals.backend.artefact_schemas import ActionabilityAssessment
 from products.signals.backend.models import MAX_SCOUT_REPORT_NOTES, SignalReport, SignalReportArtefact
+from products.signals.backend.report_relationships import RELATIONSHIP_PAGE_DEFAULT_LIMIT
 from products.signals.backend.scout_harness.trial_state import ScoutTrialStore, TrialReport
 from products.signals.backend.serializers import ReportMetricListSerializer, ReportMetricSerializer
 from products.signals.backend.suggested_reviewer_index import report_ids_naming_reviewers
@@ -181,13 +182,22 @@ class TrialInboxReads:
                 list[JsonValue], serializer(metrics, many=True, context=self.view.get_serializer_context()).data
             )
 
-    def detail(self, report_id: str) -> dict[str, JsonValue] | None:
+    def detail(
+        self,
+        report_id: str,
+        *,
+        relationships_offset: int = 0,
+        relationships_limit: int = RELATIONSHIP_PAGE_DEFAULT_LIMIT,
+    ) -> dict[str, JsonValue] | None:
         report = self.store.get_report(report_id)
         if report is None:
             return None
         if report.source_report_id is not None:
             original = self.view.get_object()
-            data = self.view.get_serializer(original, context=self.view._enriched_report_context(original)).data
+            context = self.view._enriched_report_context(
+                original, relationships_offset=relationships_offset, relationships_limit=relationships_limit
+            )
+            data = self.view.get_serializer(original, context=context).data
             document = self.overlay(report, data)
         else:
             if report.document.get("status") not in self.view._visible_statuses():

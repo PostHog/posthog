@@ -990,11 +990,13 @@ class TestSignalReportListAPI(APIBaseTest):
         row = next(r for r in self.client.get(self._list_url()).json()["results"] if r["id"] == str(report.id))
         assert row["open_checks"] is None
 
-    def _link(self, source: SignalReport, target: SignalReport, kind: ReportLinkKind) -> None:
+    def _link(
+        self, source: SignalReport, target: SignalReport, kind: ReportLinkKind, reason: str | None = None
+    ) -> None:
         SignalReportArtefact.add_log(
             team_id=self.team.id,
             report_id=str(source.id),
-            content=ReportLink(kind=kind, report_id=str(target.id)),
+            content=ReportLink(kind=kind, report_id=str(target.id), reason=reason),
             attribution=ArtefactAttribution.system(),
         )
 
@@ -1085,7 +1087,7 @@ class TestSignalReportListAPI(APIBaseTest):
                 removed.status = SignalReport.Status.DELETED
                 removed.save()
         self._link(steps[2], steps[1], ReportLinkKind.DEPENDS_ON)
-        self._link(plan, old, ReportLinkKind.RECURRENCE_OF)
+        self._link(plan, old, ReportLinkKind.RECURRENCE_OF, reason="The same error returned after the fix.")
         self._link(plan, old, ReportLinkKind.FOLLOW_UP_OF)
 
         response = self.client.get(self._list_url(scope="entire_project", limit=50))
@@ -1115,6 +1117,8 @@ class TestSignalReportListAPI(APIBaseTest):
             ("follow_up_of", "outgoing", "the old report", None),
         ]
         assert rows[str(plan.id)]["has_more"] is True
+        # Notes stay on the detail read, so list rows carry no free-form link text.
+        assert all("reason" not in link for link in rows[str(plan.id)]["preview"])
         assert preview(rows[str(steps[2].id)]) == [
             ("part_of", "outgoing", "the plan", 3),
             ("depends_on", "outgoing", "step 2", None),
@@ -1128,6 +1132,7 @@ class TestSignalReportListAPI(APIBaseTest):
         ).json()["relationships"]
         assert first["counts"] == second["counts"] == plan_counts
         assert first["total"] == 7
+        assert first["relationships"][0]["reason"] == "The same error returned after the fix."
         assert [
             (link["kind"], link["report"]["title"]) for link in first["relationships"] + second["relationships"]
         ] == [

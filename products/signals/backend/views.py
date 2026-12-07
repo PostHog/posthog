@@ -3833,18 +3833,18 @@ class SignalReportViewSet(
 
     @validated_request(query_serializer=SignalReportRetrieveQuerySerializer, responses={200: SignalReportSerializer})
     def retrieve(self, request: ValidatedRequest, *args, **kwargs):
+        paging = {
+            "relationships_offset": request.validated_query_data["relationships_offset"],
+            "relationships_limit": request.validated_query_data["relationships_limit"],
+        }
         with trial_state_errors():
             store = trial_store_for_request(request, self.team_id)
             if store is not None:
-                private = TrialInboxReads(self, store).detail(str(kwargs["pk"]))
+                private = TrialInboxReads(self, store).detail(str(kwargs["pk"]), **paging)
                 if private is not None:
                     return Response(private)
         report = self.get_object()
-        context = self._enriched_report_context(
-            report,
-            relationships_offset=request.validated_query_data["relationships_offset"],
-            relationships_limit=request.validated_query_data["relationships_limit"],
-        )
+        context = self._enriched_report_context(report, **paging)
         serializer = self.get_serializer(report, context=context)
         return Response(serializer.data)
 

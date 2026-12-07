@@ -2236,11 +2236,10 @@ class RelatedReportRefSerializer(serializers.Serializer):
     )
 
 
-class ReportRelationshipSerializer(serializers.Serializer):
+class ReportRelationshipPreviewSerializer(serializers.Serializer):
     kind = serializers.ChoiceField(choices=ReportLinkKind.choices, help_text="The stored link type.")
     direction = serializers.ChoiceField(choices=RelationshipDirection.choices, help_text=_RELATIONSHIP_DIRECTION_HELP)
     report = RelatedReportRefSerializer(help_text="The report at the other end of the link.")
-    reason = serializers.CharField(allow_null=True, help_text="The one-line note the link was written with, if any.")
     step_position = serializers.IntegerField(
         allow_null=True,
         help_text=(
@@ -2249,6 +2248,10 @@ class ReportRelationshipSerializer(serializers.Serializer):
             "Incoming, it is the other report's position in this plan. Null for other kinds."
         ),
     )
+
+
+class ReportRelationshipSerializer(ReportRelationshipPreviewSerializer):
+    reason = serializers.CharField(allow_null=True, help_text="The one-line note the link was written with, if any.")
 
 
 class RelationshipCountSerializer(serializers.Serializer):
@@ -2262,7 +2265,7 @@ class ReportRelationshipSummarySerializer(serializers.Serializer):
     counts = RelationshipCountSerializer(
         many=True, help_text="Visible links by kind and direction. Only pairs with at least one link are listed."
     )
-    preview = ReportRelationshipSerializer(
+    preview = ReportRelationshipPreviewSerializer(
         many=True,
         help_text=(
             "Up to 5 links: the first of each kind, then one from each kind and direction in turn. Ordered by kind "

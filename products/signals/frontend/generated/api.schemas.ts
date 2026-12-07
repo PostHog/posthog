@@ -3285,15 +3285,15 @@ export interface ReportRelationshipApi {
     /** The report at the other end of the link. */
     report: RelatedReportRefApi
     /**
-     * The one-line note the link was written with, if any.
-     * @nullable
-     */
-    reason: string | null
-    /**
      * For `part_of` only: the step's position in its plan, counted from 1 among the plan's live steps in the order `plan.steps` uses. Outgoing, it is this report's position in the other report's plan. Incoming, it is the other report's position in this plan. Null for other kinds.
      * @nullable
      */
     step_position: number | null
+    /**
+     * The one-line note the link was written with, if any.
+     * @nullable
+     */
+    reason: string | null
 }
 
 export interface ReportRelationshipPageApi {
@@ -3723,13 +3723,36 @@ export interface ReportLinkSummaryApi {
     other_links: OtherReportLinkApi[]
 }
 
+export interface ReportRelationshipPreviewApi {
+    /** The stored link type.
+     *
+     * * `depends_on` - Depends on
+     * * `part_of` - Part of
+     * * `follow_up_of` - Follow-up of
+     * * `duplicate_of` - Duplicate of
+     * * `recurrence_of` - Recurrence of */
+    kind: ReportLinkKindEnumApi
+    /** `outgoing`: this report `kind` the other report, as stored on this report. `incoming`: the other report `kind` this report. An incoming `part_of` is a step of this plan, and an incoming `recurrence_of` is a later report that says this one came back.
+     *
+     * * `outgoing` - Outgoing
+     * * `incoming` - Incoming */
+    direction: RelationshipDirectionEnumApi
+    /** The report at the other end of the link. */
+    report: RelatedReportRefApi
+    /**
+     * For `part_of` only: the step's position in its plan, counted from 1 among the plan's live steps in the order `plan.steps` uses. Outgoing, it is this report's position in the other report's plan. Incoming, it is the other report's position in this plan. Null for other kinds.
+     * @nullable
+     */
+    step_position: number | null
+}
+
 export interface ReportRelationshipSummaryApi {
     /** Visible direct links of the report, in both directions. 0 when none. */
     total: number
     /** Visible links by kind and direction. Only pairs with at least one link are listed. */
     counts: RelationshipCountApi[]
     /** Up to 5 links: the first of each kind, then one from each kind and direction in turn. Ordered by kind (`recurrence_of`, `duplicate_of`, `part_of`, `depends_on`, `follow_up_of`), outgoing before incoming, then oldest first, with plan steps in plan order. */
-    preview: ReportRelationshipApi[]
+    preview: ReportRelationshipPreviewApi[]
     /** True when `total` exceeds the preview. Read every link with inbox-reports-retrieve. */
     has_more: boolean
 }
