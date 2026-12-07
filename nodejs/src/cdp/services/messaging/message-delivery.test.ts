@@ -2,7 +2,12 @@ import { randomUUID as uuidv4 } from 'crypto'
 import { readFileSync } from 'fs'
 import { join } from 'path'
 import { Pool, PoolClient, PoolConfig, QueryConfig, QueryResult } from 'pg'
+import pino from 'pino'
 import { register } from 'prom-client'
+import { Writable } from 'stream'
+
+import { parseJSON } from '~/common/utils/json-parse'
+import { logger } from '~/common/utils/logger'
 
 import { deadlineRemainingMs } from '../../utils/deadline'
 import { SesDeliveryNotice } from './helpers/ses-delivery-notice'
@@ -1040,6 +1045,29 @@ describe('MessageDelivery', () => {
         const reconciling = (notice: SesDeliveryNotice): Promise<string[]> =>
             outcomesOf(() => delivery().reconcileSesNotice(notice))
 
+        const errorsLoggedBy = async (run: () => Promise<unknown>): Promise<Record<string, unknown>[]> => {
+            let output = ''
+            const sink = new Writable({
+                write(chunk, _encoding, callback) {
+                    output += chunk.toString()
+                    callback()
+                },
+            })
+            const real = logger as unknown as { pino: pino.Logger }
+            const pinoBefore = real.pino
+            real.pino = pino({ level: 'debug' }, sink)
+            try {
+                await run()
+            } finally {
+                real.pino = pinoBefore
+            }
+            return output
+                .split('\n')
+                .filter(Boolean)
+                .map((line) => parseJSON(line))
+                .filter((record) => record.level === pino.levels.values.error)
+        }
+
         const twoWaitOn = async (pid: number, settledEarly: () => boolean): Promise<void> => {
             for (let tries = 0; tries < 2_000 && !settledEarly(); tries++) {
                 const { rows } = await db.query<{ waiting: number }>(
@@ -1101,10 +1129,14 @@ describe('MessageDelivery', () => {
 
             const first = await reconciling(notice)
             const afterFirst = await stateOf(messageId)
-            const second = await reconciling({ ...notice, eventType: 'Delivery' })
+            let second: string[] = []
+            const errors = await errorsLoggedBy(async () => {
+                second = await reconciling({ ...notice, eventType: 'Delivery' })
+            })
 
             expect([first, second]).toEqual([['reconciled Send'], ['duplicate Delivery']])
             expect(await stateOf(messageId)).toEqual(afterFirst)
+            expect(errors).toEqual([])
         })
 
         it('fills in a missing provider id on a sent delivery', async () => {
@@ -1121,10 +1153,23 @@ describe('MessageDelivery', () => {
             const messageId = await settledWith(UNKNOWN)
             const first = await noticeFor(messageId, { providerMessageId: 'ses-1' })
 
-            const outcomes = [await reconciling(first), await reconciling({ ...first, providerMessageId: 'ses-2' })]
+            const outcomes = [await reconciling(first)]
+            const errors = await errorsLoggedBy(async () => {
+                outcomes.push(await reconciling({ ...first, providerMessageId: 'ses-2' }))
+            })
 
             expect(outcomes).toEqual([['reconciled Send'], ['conflict Send']])
             expect(await stateOf(messageId)).toMatchObject({ state: 'sent', provider_message_id: 'ses-1' })
+            expect(errors).toEqual([
+                expect.objectContaining({
+                    msg: expect.stringContaining('An SES notice contradicts the recorded email delivery'),
+                    messageId,
+                    teamId: TEAM_ID,
+                    state: 'sent',
+                    existingProviderMessageId: 'ses-1',
+                    incomingProviderMessageId: 'ses-2',
+                }),
+            ])
         })
 
         it('keeps one provider id when two notices with different ids wait on the same row', async () => {
@@ -1173,10 +1218,22 @@ describe('MessageDelivery', () => {
             const messageId = await settledWith(outcome)
             const before = await stateOf(messageId)
 
-            const outcomes = await reconciling(await noticeFor(messageId, { eventType: 'Delivery' }))
+            const notice = await noticeFor(messageId, { eventType: 'Delivery' })
+            let outcomes: string[] = []
+            const errors = await errorsLoggedBy(async () => {
+                outcomes = await reconciling(notice)
+            })
 
             expect(outcomes).toEqual(['unexpected_state Delivery'])
             expect(await stateOf(messageId)).toEqual(before)
+            expect(errors).toEqual([
+                expect.objectContaining({
+                    messageId,
+                    eventType: 'Delivery',
+                    state: before.state,
+                    incomingProviderMessageId: 'ses-message-1',
+                }),
+            ])
         })
 
         it.each<[string, string, (notice: SesDeliveryNotice) => Partial<SesDeliveryNotice>]>([
