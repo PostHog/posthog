@@ -113,12 +113,14 @@ def _endpoint_config(endpoint: str, should_use_incremental_field: bool = False) 
 
 
 class TestGetResource:
-    @pytest.mark.parametrize("endpoint", [name for name in ENDPOINTS if not FOURTHWALL_ENDPOINTS[name].paginated])
-    def test_bare_array_endpoints_take_no_selector_and_a_single_page(self, endpoint):
+    @pytest.mark.parametrize(
+        "endpoint, expected_selector",
+        [("membership_tiers", None), ("giveaway_packages", "packages")],
+    )
+    def test_unpaginated_endpoints_select_their_own_rows_from_a_single_page(self, endpoint, expected_selector):
         # A `results` selector here would match nothing and sync zero rows.
         endpoint_config = _endpoint_config(endpoint)
-
-        assert "data_selector" not in endpoint_config
+        assert endpoint_config.get("data_selector") == expected_selector
         assert endpoint_config["paginator"] == "single_page"
 
     def test_only_orders_declares_a_server_side_incremental_filter(self):
@@ -148,6 +150,110 @@ class TestProductTemplatePagination:
             "/open-api/v1.0/product-templates/page/4",
             "/open-api/v1.0/product-templates/page/5",
         ]
+
+
+def _driver() -> SourceDriver:
+    return SourceDriver(FourthwallSource(), FourthwallSourceConfig(username="api-user", password="api-secret"))
+
+
+def _membership_page(key: str, ids: list[int], page: int, pages: int) -> ScriptedResponse:
+    return ScriptedResponse(
+        json={key: [{"id": i} for i in ids], "pagination": {"page": page, "pages": pages, "limit": PAGE_SIZE}}
+    )
+
+
+class TestMembershipPagination:
+    @pytest.mark.parametrize(
+        "endpoint, key, path",
+        [
+            ("membership_posts", "posts", "/open-api/v1.1/memberships/posts"),
+            ("membership_post_tags", "tags", "/open-api/v1.1/memberships/tags/posts"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "script, expected_pages",
+        [
+            # 1-based: the walk stops on the page the response reports as the last one.
+            ([(1, 2), (2, 2)], [None, "2"]),
+            # 0-based: the last reported page is pages - 1, so one empty page ends the walk.
+            ([(0, 2), (1, 2), None], [None, "1", "2"]),
+        ],
+    )
+    def test_walks_every_page_under_either_page_base(self, endpoint, key, path, script, expected_pages):
+        responses = [
+            _membership_page(key, [index * 10 + 1, index * 10 + 2], *step)
+            if step
+            else ScriptedResponse(json={key: [], "pagination": {"page": 2, "pages": 2, "limit": PAGE_SIZE}})
+            for index, step in enumerate(script)
+        ]
+
+        result = _driver().run(endpoint, responses)
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == [1, 2, 11, 12]
+        # The memberships API exists only under v1.1, whatever the source's version pin.
+        assert {request.path for request in result.requests} == {path}
+        assert [request.param("page") for request in result.requests] == expected_pages
+        assert {request.param("limit") for request in result.requests} == {str(PAGE_SIZE)}
+
+    def test_posts_request_every_state(self):
+        # `state` is required; without `All` scheduled posts would be left out.
+        result = _driver().run("membership_posts", [_membership_page("posts", [1], 1, 1)])
+
+        assert result.raised is None
+        assert result.requests[0].param("state") == "All"
+
+    def test_resumes_from_saved_page(self):
+        result = _driver().run(
+            "membership_post_tags",
+            [_membership_page("tags", [7], 3, 3)],
+            resume_state=FourthwallResumeConfig(paginator_state={"page": 3}),
+        )
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == [7]
+        assert [request.param("page") for request in result.requests] == ["3"]
+
+    @pytest.mark.parametrize(
+        "second_response",
+        [
+            # The API ignored the requested page; following it would loop on the same rows.
+            _membership_page("tags", [1], 1, 3),
+            # Without a page count the walk cannot tell where the list ends.
+            ScriptedResponse(json={"tags": [{"id": 2}]}),
+        ],
+    )
+    def test_fails_loudly_on_an_unexpected_pagination_envelope(self, second_response):
+        result = _driver().run("membership_post_tags", [_membership_page("tags", [1], 1, 3), second_response])
+
+        assert isinstance(result.raised, ValueError)
+
+
+class TestPlatformEndpoints:
+    def test_thank_you_contributions_request_every_state_and_walk_pages(self):
+        result = _driver().run(
+            "thank_you_contributions",
+            [
+                ScriptedResponse(json={"results": [{"id": "kd_1"}], "page": 0, "totalPages": 2}),
+                ScriptedResponse(json={"results": [{"id": "kd_2"}], "page": 1, "totalPages": 2}),
+            ],
+        )
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == ["kd_1", "kd_2"]
+        assert [request.param("page") for request in result.requests] == ["0", "1"]
+        assert {request.path for request in result.requests} == {"/open-api/v1.0/thank-you-contributions"}
+        assert result.requests[0].query["state"] == ("WAITING", "SKIPPED", "SENT", "CANCELLED")
+
+    def test_giveaway_packages_read_rows_from_the_packages_key(self):
+        result = _driver().run(
+            "giveaway_packages",
+            [ScriptedResponse(json={"packages": [{"packageId": "gpg_1", "createdAt": "2026-05-01T10:00:00Z"}]})],
+        )
+
+        assert result.raised is None
+        assert [row["packageId"] for row in result.rows] == ["gpg_1"]
+        assert [request.path for request in result.requests] == ["/open-api/v1.0/giveaway-links/packages"]
 
 
 class TestIncrementalRequests:

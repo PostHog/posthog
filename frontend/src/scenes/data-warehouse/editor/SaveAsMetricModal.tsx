@@ -36,6 +36,7 @@ export function SaveAsMetricModal(): JSX.Element {
     const { closeSaveAsMetricModal, saveAsMetricSubmit } = useActions(sqlEditorLogic)
     const { allMetrics } = useValues(metricsLogic)
     const [fields, setFields] = useState<SaveAsMetricFields>(EMPTY_FIELDS)
+    // oxlint-disable-next-line react-doctor/rerender-state-only-in-handlers
     const [query, setQuery] = useState('')
     const [showErrors, setShowErrors] = useState(false)
 
