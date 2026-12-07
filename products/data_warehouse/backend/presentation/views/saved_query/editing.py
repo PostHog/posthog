@@ -727,12 +727,8 @@ class DataWarehouseSavedQuerySerializer(
         engine: ViewEngine,
     ) -> None:
         schedules = bool(sync_frequency) and sync_frequency != "never"
-        edits_a_materialized_query = (
-            "query" in validated_data
-            and engine.can_materialize.available
-            and modeling_api.saved_query_still_materializes(instance.team_id, instance.id)
-        )
-        if not (schedules or edits_a_materialized_query):
+        edits_a_materializable_query = "query" in validated_data and engine.can_materialize.available
+        if not (schedules or edits_a_materializable_query):
             return
         # Scheduling a view is the same grant as materializing it directly.
         modeling_api.assert_user_can_read_saved_query(

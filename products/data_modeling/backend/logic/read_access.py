@@ -2,11 +2,14 @@
 
 from rest_framework import exceptions
 
+from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
+from posthog.hogql.functions.prompt_jev import is_decision_call
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer import prepare_and_print_ast
 from posthog.hogql.property_access_types import RestrictedProperty
+from posthog.hogql.visitor import CloningVisitor
 
 from posthog.models import User
 from posthog.rbac.query_access import assert_user_can_read_sql
@@ -70,5 +73,17 @@ def _clickhouse_sql(
         database=database,
         restricted_properties=masked_properties,
     )
-    clickhouse_sql, _ = prepare_and_print_ast(parse_select(sql), context=context, dialect="clickhouse")
+    query = _DecisionCallsAsTuples().visit(parse_select(sql))
+    clickhouse_sql, _ = prepare_and_print_ast(query, context=context, dialect="clickhouse")
     return clickhouse_sql
+
+
+class _DecisionCallsAsTuples(CloningVisitor):
+    def visit_call(self, node: ast.Call) -> ast.Call:
+        call = super().visit_call(node)
+        if not is_decision_call(call.name):
+            return call
+        return ast.Call(
+            name="tuple",
+            args=[arg.value if isinstance(arg, ast.NamedArgument) else arg for arg in call.args],
+        )

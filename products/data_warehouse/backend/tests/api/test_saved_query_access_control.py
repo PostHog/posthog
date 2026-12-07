@@ -8,6 +8,7 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 from rest_framework import status
+from rest_framework.exceptions import PermissionDenied
 from temporalio.service import RPCError, RPCStatusCode
 
 from posthog.constants import AvailableFeature
@@ -16,7 +17,12 @@ from posthog.models.user import User
 
 from products.access_control.backend.facade.testing import create_property_access_control
 from products.access_control.backend.models.access_control import AccessControl
-from products.data_modeling.backend.facade.api import mark_node_suspended, set_declared_target, suspension_state
+from products.data_modeling.backend.facade.api import (
+    assert_user_can_read_saved_query,
+    mark_node_suspended,
+    set_declared_target,
+    suspension_state,
+)
 from products.data_modeling.backend.facade.contracts import Bound, SavedQueryFrequencyBounds, TargetBounds
 from products.data_modeling.backend.facade.models import DAG, DataWarehouseSavedQuery, Edge, Node, NodeType
 from products.data_tools.backend.models.datawarehouse_saved_query_folder import DataWarehouseSavedQueryFolder
@@ -670,10 +676,11 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
 
         self.assertEqual(response.status_code == status.HTTP_403_FORBIDDEN, denied, response.content)
 
-    def test_editing_a_materialized_view_to_read_a_denied_property_is_denied(self):
+    @parameterized.expand([("materialized_view", True), ("view_another_materialization_reads", False)])
+    def test_editing_a_view_to_read_a_denied_property_is_denied(self, _name, is_materialized):
         self._deny_event_property_to_editor("secret_field")
         self.view.query = {"kind": "HogQLQuery", "query": "select event from events"}
-        self.view.is_materialized = True
+        self.view.is_materialized = is_materialized
         self.view.save()
 
         response = self.client.patch(
@@ -688,6 +695,26 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.content)
         self.view.refresh_from_db()
         self.assertEqual(self.view.query["query"], "select event from events")
+
+    @parameterized.expand(
+        [
+            ("decision_call_skips_the_property", "select jev(event, 'Is this a purchase?') from events", False),
+            (
+                "decision_call_reads_the_property",
+                "select jev(properties.secret_field, 'Is this a purchase?') from events",
+                True,
+            ),
+        ]
+    )
+    def test_read_check_looks_inside_decision_calls(self, _name, sql, denied):
+        self._deny_event_property_to_editor("secret_field")
+        self.view.query = {"kind": "HogQLQuery", "query": sql}
+
+        if denied:
+            with self.assertRaises(PermissionDenied):
+                assert_user_can_read_saved_query(self.view, self.editor_user)
+        else:
+            assert_user_can_read_saved_query(self.view, self.editor_user)
 
     def _view_node(self, dag: DAG, name: str, sql: str, *, reads: Node | None = None) -> Node:
         saved_query = DataWarehouseSavedQuery.objects.create(
