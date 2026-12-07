@@ -2,12 +2,19 @@
 
 from typing import Any, cast
 
+from django.core.exceptions import ValidationError
+from django.db.models import ForeignKey
+
 from posthog.models import Organization, User
-from posthog.scopes.catalog import APIScopeObject
 
-from products.access_control.backend.facade.user_access_control import RESOURCE_FALLBACK_MAP, UserAccessControl
+from products.access_control.backend.facade.object_names import display_model
+from products.access_control.backend.facade.user_access_control import (
+    RESOURCE_FALLBACK_MAP,
+    UserAccessControl,
+    fallback_parent_field,
+)
 
-from ..facade.contracts import Context, ObjectIds, ParentCheck, Resource, Subject
+from ..facade.contracts import CheckRequest, Context, ObjectIds, Parent, Resource, Subject
 from ..facade.enums import Action, ResourceType
 from .legacy import (
     MEMBERSHIP_LEVELS,
@@ -18,6 +25,7 @@ from .legacy import (
     _principal_key,
     _scope,
     _user_permissions,
+    check,
     property_access_levels,
     property_level_allows,
 )
@@ -94,32 +102,81 @@ def _list_project_objects(
     else:
         ids, excluded = access_filter.blocked_ids, True
     exempt = creator_exempt and (bool(ids) or not excluded)
+    if excluded:
+        # The parent's rules can hide only rows the list lets through, and never a creator's own row.
+        ids = ids | _rows_the_parent_hides(access, resource, subject)
     return ObjectIds(
         ids=ids,
         complete=True,
         excluded=excluded,
         creator_exempt=exempt,
         creator_user_id=principal.pk if exempt else None,
-        parent_check=_parent_check(access, _scope(resource.type), access_filter.only_allowed),
     )
 
 
-def _parent_check(access: UserAccessControl, scope: APIScopeObject, only_allowed: bool) -> ParentCheck | None:
-    """The rows whose parent's rules can hide them, as the warehouse table list hides them today.
+def _rows_the_parent_hides(access: UserAccessControl, resource: Resource, subject: Subject | None) -> frozenset[str]:
+    """The ids of the rows that their parent's rules hide, as the warehouse table list hides them today.
 
     The list filter reads only each object's own rules. The table list then hides each table that its
-    source denies, except for an org admin, and except when the user has no access to the type. Then the
-    list keeps only the user's own and granted objects, and a rule on the parent cannot change that.
+    source denies, except for an org admin. Each candidate row gets the same object check that a retrieve
+    of the row runs, with its parent, so a creator keeps their own rows.
     """
+    scope = _scope(resource.type)
     parent = RESOURCE_FALLBACK_MAP.get(scope)
-    if parent is None or only_allowed or access.is_organization_admin:
-        return None
-    if not access.has_resource_access(parent):
-        # Without access to the parent type, any parent can hide its rows, so every row with a parent needs a check.
-        return ParentCheck(type=ResourceType(parent), parent_ids=None)
-    # With access to both types, only a parent that a rule denies can hide a row.
-    denied_parents = access.blocked_resource_ids_by_scope.get(parent, frozenset())
-    return ParentCheck(type=ResourceType(parent), parent_ids=denied_parents) if denied_parents else None
+    if parent is None or access.is_organization_admin:
+        return frozenset()
+    found = display_model(scope)
+    parent_field = fallback_parent_field(found.model, parent) if found is not None else None
+    if found is None or parent_field is None:
+        raise NotImplementedError(f"The SDK cannot find the parent of a {resource.type} row.")
+    # The base manager also reads soft-deleted rows, which some lists show.
+    candidates = found.model._base_manager.filter(team_id=resource.project_id)
+    # nosemgrep: orm-field-injection the field name comes from the model's own _meta, never from a request
+    candidates = candidates.filter(**{f"{parent_field.attname}__isnull": False})
+    if access.has_resource_access(parent):
+        # With access to both types, only a parent that a rule denies can hide a row.
+        parent_ids = _valid_values(parent_field, access.blocked_resource_ids_by_scope.get(parent, frozenset()))
+        if not parent_ids:
+            return frozenset()
+        # nosemgrep: orm-field-injection the field name comes from the model's own _meta, never from a request
+        candidates = candidates.filter(**{f"{parent_field.attname}__in": parent_ids})
+    has_creator = hasattr(found.model, "created_by")
+    rows = list(
+        candidates.values_list("pk", parent_field.attname, "created_by_id")
+        if has_creator
+        else candidates.values_list("pk", parent_field.attname)
+    )
+    if not rows:
+        return frozenset()
+    allowed = check(
+        [
+            CheckRequest(
+                resource=Resource(
+                    type=resource.type,
+                    id=str(row[0]),
+                    project_id=resource.project_id,
+                    created_by_id=row[2] if has_creator else None,
+                    parent=Parent(type=ResourceType(parent), id=str(row[1])),
+                ),
+                action=Action.VIEW,
+                subject=subject,
+            )
+            for row in rows
+        ],
+        None,
+    )
+    return frozenset(str(row[0]) for row, row_allowed in zip(rows, allowed, strict=True) if not row_allowed)
+
+
+def _valid_values(field: ForeignKey, values: frozenset[str]) -> list[object]:
+    """The values the field's column can hold. A rule's object id is free text, and one bad id must not break the lookup."""
+    valid = []
+    for value in values:
+        try:
+            valid.append(field.target_field.to_python(value))
+        except ValidationError:
+            continue
+    return valid
 
 
 def _list_projects(session: Session, resource: Resource, action: Action, subject: Subject | None) -> ObjectIds:

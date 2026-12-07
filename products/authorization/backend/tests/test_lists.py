@@ -299,6 +299,18 @@ class TestListsMatchCurrentRules(BaseTest):
             expected = expected.exclude(id__in=denied_table_ids(self.team.id, access))
         assert {table.name for table in filtered} == {table.name for table in expected}
 
+        # One-object callers, such as the HogQL adapter, read the same result through `allows`.
+        result = authorization.list_objects(
+            resource=Resource(type=ResourceType.WAREHOUSE_TABLE, project_id=self.team.id),
+            action=Action.QUERY if include_all_if_admin else Action.VIEW,
+            subject=Subject(user_id=self.user.id),
+            creator_exempt=True,
+        )
+        allowed = {
+            table.name for table in tables if result.allows(str(table.id), created_by_user_id=table.created_by_id)
+        }
+        assert allowed == {table.name for table in expected}
+
     @parameterized.expand(
         [
             ("project_scoped", Dashboard, True),

@@ -7,19 +7,14 @@ The filters give the same SQL as the current access rules' own filters.
 from typing import TYPE_CHECKING, TypeVar
 from uuid import UUID
 
-from django.core.exceptions import ValidationError
-from django.db.models import ForeignKey, Model, Q, QuerySet
+from django.db.models import Model, Q, QuerySet
 
 from posthog.models import Team, User
 
-from products.access_control.backend.facade.user_access_control import (
-    UserAccessControl,
-    fallback_parent_field,
-    model_to_resource,
-)
+from products.access_control.backend.facade.user_access_control import UserAccessControl, model_to_resource
 
 from ..facade import api
-from ..facade.contracts import CheckRequest, Parent, ParentCheck, Resource, Subject
+from ..facade.contracts import Resource, Subject
 from ..facade.enums import Action, ResourceType
 
 if TYPE_CHECKING:
@@ -70,75 +65,13 @@ def filter_queryset(
     )
     if result.excluded:
         if not result.ids:
-            filtered = queryset
-        elif creator is not None:
-            filtered = queryset.exclude(Q(id__in=result.ids) & ~creator)
-        else:
-            filtered = queryset.exclude(id__in=result.ids)
-    elif creator is not None:
-        filtered = queryset.filter(Q(id__in=result.ids) | creator)
-    else:
-        filtered = queryset.filter(id__in=result.ids)
-    if result.parent_check is None:
-        return filtered
-    return _exclude_rows_the_parent_hides(filtered, resource, result.parent_check, subject)
-
-
-def _exclude_rows_the_parent_hides(
-    queryset: QuerySet[M], resource: Resource, parent_check: ParentCheck, subject: Subject | None
-) -> QuerySet[M]:
-    """Remove the rows whose own rules do not allow them and whose parent's rules deny them.
-
-    Each candidate row gets the same object check that a retrieve of the row runs, with its parent.
-    """
-    parent_field = fallback_parent_field(queryset.model, parent_check.type.value)
-    if parent_field is None:
-        return queryset
-    # nosemgrep: orm-field-injection the field name comes from the model's own _meta, never from a request
-    candidates = queryset.filter(**{f"{parent_field.attname}__isnull": False})
-    if parent_check.parent_ids is not None:
-        parent_ids = _valid_values(parent_field, parent_check.parent_ids)
-        if not parent_ids:
             return queryset
-        # nosemgrep: orm-field-injection the field name comes from the model's own _meta, never from a request
-        candidates = candidates.filter(**{f"{parent_field.attname}__in": parent_ids})
-    has_creator = hasattr(queryset.model, "created_by")
-    rows = list(
-        candidates.values_list("pk", parent_field.attname, "created_by_id")
-        if has_creator
-        else candidates.values_list("pk", parent_field.attname)
-    )
-    if not rows:
-        return queryset
-    allowed = api.check(
-        [
-            CheckRequest(
-                resource=Resource(
-                    type=resource.type,
-                    id=str(row[0]),
-                    project_id=resource.project_id,
-                    created_by_id=row[2] if has_creator else None,
-                    parent=Parent(type=parent_check.type, id=str(row[1])),
-                ),
-                action=Action.VIEW,
-                subject=subject,
-            )
-            for row in rows
-        ]
-    )
-    hidden = [row[0] for row, row_allowed in zip(rows, allowed, strict=True) if not row_allowed]
-    return queryset.exclude(pk__in=hidden) if hidden else queryset
-
-
-def _valid_values(field: ForeignKey, values: frozenset[str]) -> list[object]:
-    """The values the field's column can hold. A rule's object id is free text, and one bad id must not break the lookup."""
-    valid = []
-    for value in values:
-        try:
-            valid.append(field.target_field.to_python(value))
-        except ValidationError:
-            continue
-    return valid
+        if creator is not None:
+            return queryset.exclude(Q(id__in=result.ids) & ~creator)
+        return queryset.exclude(id__in=result.ids)
+    if creator is not None:
+        return queryset.filter(Q(id__in=result.ids) | creator)
+    return queryset.filter(id__in=result.ids)
 
 
 def filter_projects(
