@@ -5,7 +5,6 @@ from django.db.models import Q
 from django.utils.dateparse import parse_datetime
 
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
-from rest_framework.request import Request
 
 from posthog.models import Team, User
 
@@ -113,7 +112,6 @@ def respond_to_need(
     parent_run_id: UUID,
     need_id: UUID,
     option: str,
-    scout_request: Request | None = None,
 ) -> CommandOutcome:
     topic = _parent(team, user, parent_task_id, topic_id, parent_run_id)
     open_items = open_needs(topic.state)
@@ -139,8 +137,7 @@ def respond_to_need(
         topic_id,
         command,
         agent_task_id=parent_task_id,
-        answer_message_id=turn.message_id if option == "answer" or need["kind"] == "goal_offer" else None,
-        scout_request=scout_request,
+        answer_message_id=turn.message_id if option == "answer" else None,
     )
     return CommandOutcome(**result)
 

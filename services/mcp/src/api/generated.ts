@@ -63284,6 +63284,22 @@ export namespace Schemas {
       Goal?: string;
     };
 
+    export type HogActivityChangeKind = typeof HogActivityChangeKind[keyof typeof HogActivityChangeKind];
+
+
+    export const HogActivityChangeKind = {
+      MissionSet: 'mission_set',
+    } as const;
+
+    /**
+     * Identity and value of a mission change.
+     */
+    export type HogActivityChange = {
+      id: string;
+      kind: HogActivityChangeKind;
+      mission: string;
+    };
+
     export interface HogActivity {
       /** When it happened. */
       at: string;
@@ -63293,6 +63309,8 @@ export namespace Schemas {
       subject: HogActivitySubject;
       /** What happened. */
       text: string;
+      /** Identity and value of a mission change. */
+      change?: HogActivityChange;
     }
 
     /**
@@ -64492,11 +64510,6 @@ export namespace Schemas {
          */
       gap: number | null;
       /**
-         * Latest value outside this segment.
-         * @nullable
-         */
-      rest_after: number | null;
-      /**
          * Complement value minus segment value in the latest period.
          * @nullable
          */
@@ -64688,7 +64701,7 @@ export namespace Schemas {
     export interface HogNeed {
       /** Card ID shared by the main timeline and Needs you. */
       id: string;
-      /** Kind of question or decision, such as goal_offer for a suggested daily check. */
+      /** Kind of question or decision, such as approval for a task waiting to start. */
       kind: string;
       /** Question shown in chat. Task and goal research questions are capped at 200 characters. */
       question: string;
@@ -64862,6 +64875,11 @@ export namespace Schemas {
       at?: string;
       run?: string;
       system?: boolean;
+      change?: {
+      id: string;
+      kind: 'mission_set';
+      mission: string;
+    };
       /**
          * Visible tool steps in this run. Zero means no steps. Absent when the count is unavailable.
          * @minimum 0
@@ -71835,8 +71853,6 @@ export namespace Schemas {
          * @nullable
          */
       finished_at: string | null;
-      /** Whether the run is the first one of its task. */
-      initial: boolean;
       /** Run log as JSON lines. */
       logs: string;
       /**
@@ -72177,6 +72193,151 @@ export namespace Schemas {
       revision: number;
     }
 
+    export interface HogsGitHubContext {
+      /** Whether the person has a GitHub connection. */
+      connected: boolean;
+      /** Whether GitHub repository lookup failed. */
+      unavailable: boolean;
+      /** Repositories the person can link. */
+      repositories: string[];
+    }
+
+    export interface HogsGoalMeasurement {
+      /**
+         * When the outcome was measured.
+         * @nullable
+         */
+      at: string | null;
+      /** Periods measured before and after the change. */
+      comparison: HogGoalComparison | null;
+      /** Summary of the measured outcome. */
+      text: string;
+      /** Finding this measurement replaces. */
+      supersedes_finding: string;
+      /** Proposal this measurement checks. */
+      proposal_id: string;
+    }
+
+    /**
+     * * `measurement` - Measurement
+     * * `check` - Check
+     */
+    export type HogsGoalStatusSourceEnum = typeof HogsGoalStatusSourceEnum[keyof typeof HogsGoalStatusSourceEnum];
+
+
+    export const HogsGoalStatusSourceEnum = {
+      Measurement: 'measurement',
+      Check: 'check',
+    } as const;
+
+    export interface HogsGoalStatusProposal {
+      /** ID of the open proposal. */
+      id: string;
+      /** Change the Hog proposes. */
+      step: string;
+      /** Current status of the proposal. */
+      status: string;
+      /**
+         * When the change went live.
+         * @nullable
+         */
+      live_at: string | null;
+      /**
+         * Link to the pull request.
+         * @nullable
+         */
+      pr_url: string | null;
+      /**
+         * Saved fact describing the outcome.
+         * @nullable
+         */
+      outcome_fact: string | null;
+    }
+
+    export interface HogsGoalStatusQuestion {
+      /** Question about this goal. */
+      question: string;
+      /** Current status of the question. */
+      status: string;
+    }
+
+    export interface HogsGoalStatus {
+      /** What the goal aims to improve or protect. */
+      goal: string;
+      /**
+         * Name of the saved insight.
+         * @nullable
+         */
+      insight: string | null;
+      /** Latest source of goal status.
+       *
+       * * `measurement` - Measurement
+       * * `check` - Check */
+      current: HogsGoalStatusSourceEnum;
+      /** Latest goal check. */
+      last_check: HogGoalTrend | null;
+      /** Latest measurement after a change. */
+      last_measurement: HogsGoalMeasurement | null;
+      /** Recent proposals for the goal. */
+      proposals: HogsGoalStatusProposal[];
+      /** Recent questions about the goal. */
+      questions: HogsGoalStatusQuestion[];
+    }
+
+    export interface HogsLinkedRoutine {
+      /** ID of the routine in this Hog. */
+      id: string;
+      /** Routine name. */
+      name: string;
+      /** System that runs the routine. */
+      backend: string;
+      /** ID of the routine in its system. */
+      external_id: string;
+      /** When the routine runs. */
+      trigger: string;
+    }
+
+    /**
+     * * `not_enabled_in_project` - Not Enabled In Project
+     * * `not_connected` - Not Connected
+     * * `needs_reconnect` - Needs Reconnect
+     * * `connected` - Connected
+     */
+    export type HogsMcpServerStateEnum = typeof HogsMcpServerStateEnum[keyof typeof HogsMcpServerStateEnum];
+
+
+    export const HogsMcpServerStateEnum = {
+      NotEnabledInProject: 'not_enabled_in_project',
+      NotConnected: 'not_connected',
+      NeedsReconnect: 'needs_reconnect',
+      Connected: 'connected',
+    } as const;
+
+    export interface HogsMcpServer {
+      /** ID to use when requesting this service. */
+      id: string;
+      /** Service name. */
+      name: string;
+      /** Connection status for this person and project.
+       *
+       * * `not_enabled_in_project` - Not Enabled In Project
+       * * `not_connected` - Not Connected
+       * * `needs_reconnect` - Needs Reconnect
+       * * `connected` - Connected */
+      state: HogsMcpServerStateEnum;
+      /** Where this Hog can use the connection: chat, tasks, watches, or routines. */
+      usable_by: string[];
+      /** Link to the service connection settings. */
+      href: string;
+    }
+
+    export interface HogsOpenProposal {
+      /** ID of the open proposal. */
+      id: string;
+      /** Change the Hog proposes. */
+      step: string;
+    }
+
     export interface HogsRoutine {
       /** The topic-local routine key. */
       id: string;
@@ -72360,7 +72521,61 @@ export namespace Schemas {
       readonly created_at: string;
     }
 
-    export type HogsTopicDetailsContext = { [key: string]: unknown };
+    export interface HogsWorkflowMcpTool {
+      /** Exact name of the tool. */
+      name: string;
+      /** JSON Schema for the tool arguments. */
+      input_schema: unknown;
+      /** Whether the workflow agent has approval to call this tool. */
+      status: string;
+    }
+
+    export interface HogsWorkflowMcpServer {
+      /** Service name. */
+      name: string;
+      /** ID to use in the workflow step. */
+      gateway_server_id: string;
+      /** Whether the workflow agent can use the service. */
+      status: string;
+      /** Available tools and their approvals. */
+      tools?: HogsWorkflowMcpTool[];
+    }
+
+    export interface HogsWorkflowMcp {
+      /** Workflow access for the selected service. */
+      servers: HogsWorkflowMcpServer[];
+    }
+
+    export interface HogsTopicContext {
+      /** Goals saved for this Hog. */
+      goals: HogGoal[];
+      /** Facts saved for this Hog. */
+      facts: HogFact[];
+      /** Rules that limit the Hog's actions. */
+      rules: HogRule[];
+      /** Resources linked to this Hog. */
+      context_sources: HogContextSource[];
+      /** External service connection status. */
+      mcp_servers: HogsMcpServer[];
+      /** Latest status for each goal. */
+      goal_status: HogsGoalStatus[];
+      /** Proposals waiting for a decision. */
+      open_proposals: HogsOpenProposal[];
+      /** Workflows linked to this Hog. */
+      routines: HogsLinkedRoutine[];
+      /** Paths to recent routine results, newest first. */
+      routine_results: string[];
+      /** Paths to files saved in this Hog. */
+      files: string[];
+      /** Watches and their recent reports. */
+      scouts: HogScout[];
+      /** Repositories available to the Hog conversation. */
+      github?: HogsGitHubContext;
+      /** Workflow tools for the requested service. */
+      workflow_mcp?: HogsWorkflowMcp;
+      /** Text of the requested routine result. */
+      routine_result?: HogsFileText;
+    }
 
     export interface HogsTopicDetails {
       readonly id: string;
@@ -72370,7 +72585,7 @@ export namespace Schemas {
       /** @nullable */
       readonly conversation_id: string | null;
       readonly created_at: string;
-      readonly context: HogsTopicDetailsContext;
+      readonly context: HogsTopicContext;
     }
 
     export interface HoneybadgerFaultSignalExtra {

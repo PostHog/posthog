@@ -321,14 +321,6 @@
     }
 }
 
-.HogsWork__placeholder {
-    width: 180px;
-    height: 10px;
-    margin: 9px 0 15px;
-    background: var(--fill-hover);
-    border-radius: 999px;
-}
-
 .HogsWork__swap:has(> .HogsWork__current) {
     flex: 0 1 auto;
     overflow: hidden;

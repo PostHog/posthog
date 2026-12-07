@@ -21,7 +21,7 @@ import {
 
 import { Link, LinkPrimitive } from 'lib/lemon-ui/Link'
 
-import { QuillAssistantBubble, QuillAssistantMarkdown } from 'products/posthog_ai/frontend/api/primitives'
+import { QuillAssistantMarkdown } from 'products/posthog_ai/frontend/api/primitives'
 
 import type {
     EmphasisEnumApi,
@@ -37,7 +37,7 @@ import { HogClampText } from './HogClampText'
 import type { HogNeedAnswer } from './hogNeedAnswer'
 import { HogShowDetails } from './HogShowDetails'
 
-const MESSAGE_ONLY = new Set(['change_live', 'change_retry', 'budget', 'scout', 'goal_offer'])
+const MESSAGE_ONLY = new Set(['change_live', 'change_retry', 'budget', 'scout'])
 
 const WRAP = 'h-auto min-h-6 max-w-full shrink whitespace-normal text-start [overflow-wrap:anywhere]'
 
@@ -158,24 +158,6 @@ export function HogChatNeed({
         const messageOnly = !!resolution?.message && MESSAGE_ONLY.has(need.kind)
         const status = resolution?.message ?? outcome ?? (resolved ? 'Answered.' : 'This no longer needs a reply.')
         const statusBelowAnswer = !!answer?.message && !messageOnly
-        if (need.kind === 'goal_offer' && resolved && resolution?.message) {
-            return (
-                <div className="HogsChatProposal--resolved" data-attr="hogs-need-done">
-                    <div className="HogsChatProposal__resolved">
-                        <IconCheck aria-hidden />
-                        <HogClampText
-                            text={heading}
-                            lines={1}
-                            className="HogsChatNeed__question"
-                            attr="hogs-goal-offer-more"
-                        />
-                    </div>
-                    <QuillAssistantBubble>
-                        <QuillAssistantMarkdown content={resolution.message} id={`${id}-recap`} />
-                    </QuillAssistantBubble>
-                </div>
-            )
-        }
         return (
             <div className="HogsChatProposal--resolved" data-attr="hogs-need-done">
                 <p className="HogsChatProposal__resolved">
@@ -185,11 +167,7 @@ export function HogChatNeed({
                         {answer?.text && !statusBelowAnswer && (
                             <span className="HogsChatNeed__answer">{answer.text}</span>
                         )}
-                        {!statusBelowAnswer && (
-                            <span className={need.kind === 'goal_offer' ? 'whitespace-pre-line' : undefined}>
-                                {status}
-                            </span>
-                        )}
+                        {!statusBelowAnswer && <span>{status}</span>}
                     </span>
                 </p>
                 {followed && <HogChatTasks hog={hog} tasks={[followed]} live={live} state={state} />}

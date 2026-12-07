@@ -1,0 +1,42 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "id": {
+            "type": "string"
+        },
+        "next_step": {
+            "description": "Choose one follow-up to suggest.\n\n* `look_deeper` - Check the report\n* `change_product` - Propose a product change\n* `ask_person` - Ask a question",
+            "enum": ["look_deeper", "change_product", "ask_person"],
+            "type": "string"
+        },
+        "product_change": {
+            "description": "Use for a product change.",
+            "properties": {
+                "basis_id": {
+                    "description": "The ID of the report being reviewed.",
+                    "maxLength": 250,
+                    "type": "string"
+                },
+                "effect": {
+                    "description": "What the change should do.\n\n* `moves_measure` - Moves the measure\n* `fixes_tracking` - Restores missing events\n* `adds_data` - Adds data for a later check",
+                    "enum": ["moves_measure", "fixes_tracking", "adds_data"],
+                    "type": "string"
+                },
+                "text": {
+                    "description": "The product change and the condition where it applies.",
+                    "maxLength": 400,
+                    "type": "string"
+                }
+            },
+            "required": ["text", "effect", "basis_id"],
+            "type": "object"
+        },
+        "text": {
+            "description": "For a question or a check, give one short sentence.",
+            "maxLength": 200,
+            "type": "string"
+        }
+    },
+    "required": ["id", "next_step"],
+    "type": "object"
+}

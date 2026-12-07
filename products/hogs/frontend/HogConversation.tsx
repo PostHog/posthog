@@ -220,7 +220,7 @@ export function HogConversation({ project, hog }: { project: number; hog: string
         const answer = snapshot && need && needAnswer(snapshot.state, need, shown)
         if (answer) {
             answers.set(need.id, answer)
-            if (answer.message && need.kind !== 'goal_offer') {
+            if (answer.message) {
                 answerStatus.set(answer.message, need.resolution?.message ?? 'Answered.')
             }
         }
@@ -427,7 +427,7 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                                                     hog={hog}
                                                     label="Changes"
                                                     entries={row.messages.map((entry) =>
-                                                        systemReference(snapshot.state, entry.text)
+                                                        systemReference(snapshot.state, entry.text, entry.change)
                                                     )}
                                                 />
                                             </div>
@@ -549,7 +549,11 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                                                             ...row.messages
                                                                 .slice(1)
                                                                 .map((entry) =>
-                                                                    systemReference(snapshot.state, entry.text)
+                                                                    systemReference(
+                                                                        snapshot.state,
+                                                                        entry.text,
+                                                                        entry.change
+                                                                    )
                                                                 ),
                                                         ]}
                                                     />

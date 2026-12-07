@@ -38,7 +38,6 @@ logger = structlog.get_logger(__name__)
 LEARNING = "Learning the normal range."
 OPPORTUNITY_PERIODS = 4
 REFERENCE_LOOKBACK_WINDOWS = 6
-MEASUREMENT_VERSION = 2
 
 
 @frozen
@@ -351,10 +350,9 @@ def _check(goal: dict, query: GoalQuery | None, now: datetime, proposals: list[d
 
     query_key = _query_key(query)
     changed_measure = goal.get("query_key") not in (None, query_key)
-    upgrade = bool(previous or goal["baseline"]) and goal.get("measurement_version") != MEASUREMENT_VERSION
+    first_supported_check = bool(previous) and goal.get("query_key") is None
     old_goal = goal
-    legacy_end = (goal["baseline"] or {}).get("end") if upgrade and not changed_measure else None
-    if changed_measure or upgrade:
+    if changed_measure or first_supported_check:
         goal = {
             **goal,
             "revision": goal["revision"] + 1,
@@ -393,9 +391,7 @@ def _check(goal: dict, query: GoalQuery | None, now: datetime, proposals: list[d
     if derived and (first_reference or requested):
         initial_window_start = end - timedelta(days=_period_days(period, anchor, baseline))
         reference_end = anchor if requested else mature_end(query.team, initial_window_start, period)
-        if legacy_end and not requested:
-            reference_end = date.fromisoformat(legacy_end)
-        history, refreshed = _reference_history(query, reference_end, period, backfill=not requested and not legacy_end)
+        history, refreshed = _reference_history(query, reference_end, period, backfill=not requested)
         if refreshed is not None:
             baseline, requested = refreshed, False
 
@@ -473,7 +469,6 @@ def _check(goal: dict, query: GoalQuery | None, now: datetime, proposals: list[d
         before=old_goal,
         update={
             "revision": goal["revision"],
-            "measurement_version": MEASUREMENT_VERSION,
             "query_key": query_key,
             "volume_shift_periods": streak,
             "suggested_rhythm": suggestion,
@@ -488,7 +483,7 @@ def _check(goal: dict, query: GoalQuery | None, now: datetime, proposals: list[d
             "flat_counted_through": counted_through,
             "flat_periods": flat_periods,
         },
-        replace_trigger=changed_measure or upgrade or new_episode,
+        replace_trigger=changed_measure or first_supported_check or new_episode,
         trigger=trigger,
     )
 

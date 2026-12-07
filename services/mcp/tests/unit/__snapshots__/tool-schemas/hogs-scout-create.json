@@ -1,12 +1,25 @@
 {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
+        "connector_server_ids": {
+            "description": "List IDs from the connection status list for services this watch needs. Each must be usable by watches.",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 10,
+            "type": "array"
+        },
         "cron": {
             "description": "Optional five-field schedule in the project's timezone. Defaults to the native scout cadence.",
             "maxLength": 100,
             "type": "string"
         },
         "id": {
+            "type": "string"
+        },
+        "insight_short_id": {
+            "description": "Give the saved insight's short ID if this Scout checks one. Goals already check their own insights.",
+            "maxLength": 12,
             "type": "string"
         },
         "instructions": {

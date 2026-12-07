@@ -87,14 +87,18 @@ def notice_line(text: str) -> str:
     return line
 
 
-def conversation_notice(state: dict, event_id: str, thread_id: str | None, text: str, now: str) -> None:
+def conversation_notice(
+    state: dict, event_id: str, thread_id: str | None, text: str, now: str, *, change: dict | None = None
+) -> None:
     line = notice_line(text)
     thread = next((row for row in state.get("threads", []) if row["id"] == thread_id), None)
     if thread is None:
-        conversation_event(state, event_id, line, now, system=True)
+        thread = conversation_event(state, event_id, line, now, system=True)
     else:
         thread["outcomes"].append({"Reply": {"to": "User", "text": line, "at": now, "system": True}})
         thread.update(updated_at=now)
+    if change is not None:
+        thread["outcomes"][-1]["Reply"]["change"] = change
 
 
 def _check_message_id(state: dict[str, Any], message_id: str) -> None:

@@ -40,7 +40,6 @@ from products.hogs.backend.task_results import research_result
 from products.hogs.backend.tasks import schedule_topic_reconciliation
 from products.hogs.backend.topic_domain.commands import timestamp
 from products.hogs.backend.topic_domain.common import title_line
-from products.hogs.backend.topic_domain.inbox import notice_line
 from products.hogs.backend.topic_domain.needs import open_needs, reply_context
 from products.hogs.backend.topic_domain.rules import MERGE, REPOSITORY_SCOPE, repository_scope
 from products.hogs.backend.topic_domain.tasks import FOLLOW_UP_APPROVAL, decide
@@ -419,15 +418,6 @@ def stopped_children_context(topic: Topic, previous: ChatTurn | None) -> str:
     return "The person stopped these child tasks:\n" + "\n".join(f"- {title}" for title in titles)
 
 
-LEGACY_FAILURE_PREFIXES = (
-    "agent_error: API Error: 402",
-    "agent_error: API Error: 401",
-    "LOCAL_POSTHOG_CODE_MONOREPO_ROOT is invalid",
-    "Couldn't get a PostHog AI token for this run (reason: ",
-    "Agent server crashed: ",
-)
-
-
 def run_answer(run: TaskRunDTO | None) -> str | None:
     output = run.output if run is not None and isinstance(run.output, dict) else {}
     question = output.get("question")
@@ -471,12 +461,6 @@ def start_failure(run: TaskRunDTO | None) -> str | None:
         failure = state.get("startup_failure")
         return (failure.get("reason") if isinstance(failure, dict) else None) or "AgentServerStartupError"
     return None
-
-
-def plain_reply(text: str, *, task: bool = False) -> str:
-    if text.startswith(LEGACY_FAILURE_PREFIXES):
-        return _failure_text(text, None, "failed", task=task)
-    return normalize_reply_links(text)
 
 
 def _failure_text(error: str, kind: str | None, status: str, *, task: bool) -> str:
@@ -551,18 +535,28 @@ def goal_recap(topic: Topic, goal: dict) -> str:
     )
 
 
-def mission_saved_in_turn(topic: Topic, thread: dict, turns: list[ChatTurn]) -> bool:
-    if thread.get("mission_recap_run") == str(turns[-1].run_id):
-        return True
-    expected = notice_line(f"Set the mission to “{topic.mission}”.")
-    started = timestamp(turns[0].created_at)
-    return bool(topic.mission) and any(
-        (reply := outcome.get("Reply", {})).get("system")
-        and reply.get("text") == expected
-        and reply.get("at", "") >= started
-        for outcome in thread.get("outcomes", [])
-        if isinstance(outcome, dict)
+def mission_change_in_turn(topic: Topic, thread: dict, turns: list[ChatTurn]) -> str | None:
+    change_id = next(
+        (
+            change["id"]
+            for row in reversed(topic.state["activity"])
+            if (change := row.get("change")) and change["kind"] == "mission_set"
+        ),
+        None,
     )
+    started = timestamp(turns[0].created_at)
+    if (
+        change_id
+        and topic.mission
+        and any(
+            (reply := outcome.get("Reply", {})).get("change", {}).get("id") == change_id
+            and reply.get("at", "") >= started
+            for outcome in thread.get("outcomes", [])
+            if isinstance(outcome, dict)
+        )
+    ):
+        return change_id
+    return None
 
 
 def chat_model_access(topic: Topic) -> dict[str, str]:
@@ -583,7 +577,7 @@ def notice_thread(topic: Topic, task_id: UUID) -> str | None:
 def steer_turn(topic: Topic, owner: User, current: ChatTurn, message_id: UUID, text: str) -> bool:
     if topic.conversation_id is None or current.target_message_id:
         return False
-    status_output = bool(topic.state.get("chat_output_schema_version") or topic.state.get("chat_goal_status_output"))
+    status_output = bool(topic.state.get("chat_output_schema_version"))
     try:
         delivered = api.signal_task_run_user_message(
             current.run_id,
@@ -817,14 +811,13 @@ def _close_turns(
             reply = "Stopped."
         elif target.get("fact_ack_run") == str(turn.run_id):
             reply, has_reply = "Saved. I'll use this at the next check.", True
-        elif mission_saved_in_turn(topic, target, turns):
+        elif mission_change := mission_change_in_turn(topic, target, turns):
             reply, has_reply = mission_recap(topic, target), True
             if reply.startswith("Mission: "):
-                notice = notice_line(f"Set the mission to “{topic.mission}”.")
                 target["outcomes"] = [
                     outcome
                     for outcome in target["outcomes"]
-                    if not ((message := outcome.get("Reply", {})).get("system") and message.get("text") == notice)
+                    if outcome.get("Reply", {}).get("change", {}).get("id") != mission_change
                 ]
             elif status == "completed" and target.get("watch_created_run") == str(turn.run_id):
                 target["outcomes"].append(
@@ -909,7 +902,6 @@ def _close_turns(
                     else:
                         thread.pop("run_failed", None)
                     thread.pop("access_request_run", None)
-                    thread.pop("mission_recap_run", None)
                     thread.pop("held_followup_run", None)
                     thread.pop("watch_created_run", None)
                     thread.pop("watch_confirmation", None)

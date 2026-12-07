@@ -439,29 +439,6 @@
     }
 }
 
-.HogsNew__ideas {
-    display: grid;
-    gap: 2px;
-    margin-top: 10px;
-}
-
-.HogsNew__ideas small {
-    color: var(--muted-foreground);
-}
-
-.HogsNew__ideas button {
-    padding: 5px 0;
-    font-size: 13px;
-    text-align: left;
-    cursor: pointer;
-    background: transparent;
-    border: 0;
-}
-
-.HogsNew__ideas button:hover {
-    color: var(--primary);
-}
-
 .HogsDesk[data-overview='false']:not([data-overlay='true']) .HogsOverview {
     visibility: hidden;
 }

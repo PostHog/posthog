@@ -96,10 +96,7 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         for envelope in request.validated_data["commands"]:
             command = envelope["command"]
             kind = command.get("kind")
-            accepts_goal = kind == "ResolveNeed" and command.get("option") == "check_daily"
-            if (accepts_goal or kind in {"AddGoal", "EditGoal", "SetGoalInsight"}) and scopes_caller_lacks(
-                request, ["insight:read"]
-            ):
+            if kind in {"AddGoal", "EditGoal", "SetGoalInsight"} and scopes_caller_lacks(request, ["insight:read"]):
                 results.append(
                     CommandOutcome(
                         status="rejected", id=envelope["id"], reason="You need permission to read the insight."
@@ -108,7 +105,7 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 continue
             scout_request = None
             if (
-                (accepts_goal or kind in {"AddGoal", "EditGoal", "SetGoalRhythm"})
+                kind in {"AddGoal", "EditGoal", "SetGoalRhythm"}
                 and not scopes_caller_lacks(request, ["signal_scout:write", "llm_skill:write"])
                 and canonical_scout_access(self)
             ):

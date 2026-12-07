@@ -26,7 +26,610 @@ export interface PaginatedHogsTopicListApi {
     results: HogsTopicApi[]
 }
 
-export type HogsTopicDetailsApiContext = { [key: string]: unknown }
+export interface HogGoalInsightApi {
+    /** Short ID of the saved insight. */
+    short_id: string
+    /** Name of the saved insight. */
+    name: string
+}
+
+/**
+ * * `primary` - Primary
+ * * `secondary` - Secondary
+ */
+export type HogGoalRoleEnumApi = (typeof HogGoalRoleEnumApi)[keyof typeof HogGoalRoleEnumApi]
+
+export const HogGoalRoleEnumApi = {
+    Primary: 'primary',
+    Secondary: 'secondary',
+} as const
+
+/**
+ * * `up` - Higher is better
+ * * `down` - Lower is better
+ */
+export type HogGoalDirectionEnumApi = (typeof HogGoalDirectionEnumApi)[keyof typeof HogGoalDirectionEnumApi]
+
+export const HogGoalDirectionEnumApi = {
+    Up: 'up',
+    Down: 'down',
+} as const
+
+/**
+ * * `day` - Day
+ * * `week` - Week
+ * * `month` - Month
+ */
+export type CalendarUnitEnumApi = (typeof CalendarUnitEnumApi)[keyof typeof CalendarUnitEnumApi]
+
+export const CalendarUnitEnumApi = {
+    Day: 'day',
+    Week: 'week',
+    Month: 'month',
+} as const
+
+/**
+ * * `derived` - Derived
+ * * `person` - Person
+ */
+export type HogGoalRhythmSourceEnumApi = (typeof HogGoalRhythmSourceEnumApi)[keyof typeof HogGoalRhythmSourceEnumApi]
+
+export const HogGoalRhythmSourceEnumApi = {
+    Derived: 'derived',
+    Person: 'person',
+} as const
+
+export interface HogGoalRhythmApi {
+    /** Calendar period compared by the check.
+     *
+     * * `day` - Day
+     * * `week` - Week
+     * * `month` - Month */
+    period: CalendarUnitEnumApi
+    /** How the cadence was chosen.
+     *
+     * * `derived` - Derived
+     * * `person` - Person */
+    source: HogGoalRhythmSourceEnumApi
+}
+
+export interface HogGoalSampleApi {
+    /** First project-local date in the window, inclusive. */
+    start: string
+    /** End of the window, exclusive. */
+    end: string
+    /**
+     * Exact measured value for the window.
+     * @nullable
+     */
+    value: number | null
+    /**
+     * Funnel entrants, when applicable.
+     * @nullable
+     */
+    entrants: number | null
+    /**
+     * Funnel entrants who converted, when applicable.
+     * @nullable
+     */
+    converted: number | null
+}
+
+export interface HogGoalBaselineApi {
+    /** First project-local date in the window, inclusive. */
+    start: string
+    /** End of the window, exclusive. */
+    end: string
+    /** Median value of the calibration periods. */
+    center: number
+    /** Half-width of the normal range around the median. */
+    band: number
+    /** Number of complete calibration periods. */
+    periods: number
+    /** Observed calibration period nearest the median. */
+    representative: HogGoalSampleApi
+}
+
+/**
+ * * `better` - Better
+ * * `worse` - Worse
+ * * `flat` - Flat
+ * * `learning` - Learning
+ * * `unknown` - Unknown
+ */
+export type HogGoalTrendDirectionEnumApi =
+    (typeof HogGoalTrendDirectionEnumApi)[keyof typeof HogGoalTrendDirectionEnumApi]
+
+export const HogGoalTrendDirectionEnumApi = {
+    Better: 'better',
+    Worse: 'worse',
+    Flat: 'flat',
+    Learning: 'learning',
+    Unknown: 'unknown',
+} as const
+
+/**
+ * * `count` - Count
+ * * `percent` - Percent
+ */
+export type HogGoalTrendUnitEnumApi = (typeof HogGoalTrendUnitEnumApi)[keyof typeof HogGoalTrendUnitEnumApi]
+
+export const HogGoalTrendUnitEnumApi = {
+    Count: 'count',
+    Percent: 'percent',
+} as const
+
+export interface HogGoalWindowApi {
+    /** First project-local date in the window, inclusive. */
+    start: string
+    /** End of the window, exclusive. */
+    end: string
+}
+
+export interface HogGoalTrendApi {
+    /** Latest result against the normal range.
+     *
+     * * `better` - Better
+     * * `worse` - Worse
+     * * `flat` - Flat
+     * * `learning` - Learning
+     * * `unknown` - Unknown */
+    state: HogGoalTrendDirectionEnumApi
+    /**
+     * Most recent complete-period value.
+     * @nullable
+     */
+    value: number | null
+    /** Funnel conversion is a fraction from zero to one.
+     *
+     * * `count` - Count
+     * * `percent` - Percent */
+    unit?: HogGoalTrendUnitEnumApi | null
+    /**
+     * Calibration periods needed while learning.
+     * @minimum 0
+     */
+    periods_needed?: number
+    /**
+     * Usable calibration periods while learning.
+     * @minimum 0
+     */
+    periods_have?: number
+    /** Period measured by the latest check. */
+    window: HogGoalWindowApi | null
+    /** When the result was measured. */
+    checked_at: string
+    /** Why there is no comparison yet. */
+    reason?: string
+}
+
+export interface HogGoalApi {
+    /** Goal ID. */
+    id: string
+    /** What the goal asks for, in the person's words. */
+    text: string
+    /** Saved insight that measures the goal. */
+    insight: HogGoalInsightApi
+    /** Primary or secondary goal.
+     *
+     * * `primary` - Primary
+     * * `secondary` - Secondary */
+    role: HogGoalRoleEnumApi
+    /** Which direction is better.
+     *
+     * * `up` - Higher is better
+     * * `down` - Lower is better */
+    better_when: HogGoalDirectionEnumApi
+    /** Cadence for complete periods. */
+    rhythm: HogGoalRhythmApi
+    /** Revision of the goal's comparison settings. */
+    revision: number
+    /** Frozen normal range, once calibrated. */
+    baseline: HogGoalBaselineApi | null
+    /** Whether the person asked to refresh the normal range. */
+    baseline_requested: boolean
+    /** Latest complete-period comparison. */
+    trend: HogGoalTrendApi | null
+    /** Consecutive complete periods within the normal range. */
+    flat_periods: number
+    /**
+     * Identity of the current sustained trend.
+     * @nullable
+     */
+    episode: string | null
+    /** A comparison period the person may choose.
+     *
+     * * `day` - Day
+     * * `week` - Week
+     * * `month` - Month */
+    suggested_rhythm: CalendarUnitEnumApi | null
+}
+
+/**
+ * * `owner_said` - Stated by the owner
+ * * `data` - Found in data
+ */
+export type HogFactOriginEnumApi = (typeof HogFactOriginEnumApi)[keyof typeof HogFactOriginEnumApi]
+
+export const HogFactOriginEnumApi = {
+    OwnerSaid: 'owner_said',
+    Data: 'data',
+} as const
+
+export interface HogFactSourceApi {
+    /** Link to the evidence, or empty for a named source. */
+    url: string
+    /** Display name for the evidence link. */
+    label: string
+    /** Owner message that supplied the fact. */
+    message_id?: string
+}
+
+export interface HogFactProvenanceApi {
+    /** Who stated the fact, such as 'You' or 'Topic agent'. */
+    author: string
+    /** Channel the fact came from, such as 'user', 'chat' or a connection name. */
+    via: string
+    /** When the fact was stated. */
+    at: string
+    /** Where the fact came from.
+     *
+     * * `owner_said` - Stated by the owner
+     * * `data` - Found in data */
+    fact_origin?: HogFactOriginEnumApi
+    /**
+     * Conversation thread the fact came from.
+     * @nullable
+     */
+    thread?: string | null
+    /** Evidence link, when the agent attached one. */
+    source?: HogFactSourceApi
+}
+
+export interface HogFactApi {
+    /** Fact ID. */
+    id: string
+    /** The fact, as one sentence. */
+    text: string
+    /** Who stated the fact, where and when. */
+    provenance: HogFactProvenanceApi
+    /**
+     * ID of the newer fact that replaces this one.
+     * @nullable
+     */
+    superseded_by: string | null
+    /**
+     * ID of the fact that made this one false.
+     * @nullable
+     */
+    invalidated_by?: string | null
+    /**
+     * When the fact was withdrawn.
+     * @nullable
+     */
+    withdrawn_at?: string | null
+}
+
+/**
+ * Allow, Ask, or Deny for an action Hogs can enforce.
+ */
+export type HogRuleApiEffect = {
+    Allow?:
+        | 'start-follow-up'
+        | 'user-reply'
+        | 'topic-reply'
+        | 'slack-reply'
+        | 'slack-post-general'
+        | 'github-reply'
+        | 'linear-reply'
+        | 'jira-reply'
+        | 'gitlab-reply'
+        | 'posthog-reply'
+        | 'github-other-repositories'
+        | 'github-merge'
+        | string
+    Ask?:
+        | 'start-follow-up'
+        | 'user-reply'
+        | 'topic-reply'
+        | 'slack-reply'
+        | 'slack-post-general'
+        | 'github-reply'
+        | 'linear-reply'
+        | 'jira-reply'
+        | 'gitlab-reply'
+        | 'posthog-reply'
+        | 'github-other-repositories'
+        | 'github-merge'
+        | string
+    Deny?:
+        | 'start-follow-up'
+        | 'user-reply'
+        | 'topic-reply'
+        | 'slack-reply'
+        | 'slack-post-general'
+        | 'github-reply'
+        | 'linear-reply'
+        | 'jira-reply'
+        | 'gitlab-reply'
+        | 'posthog-reply'
+        | 'github-other-repositories'
+        | 'github-merge'
+        | string
+}
+
+export interface HogRuleApi {
+    /** Rule ID. */
+    id: string
+    /** The rule, in the person's words. */
+    text: string
+    /** Allow, Ask, or Deny for an action Hogs can enforce. */
+    effect: HogRuleApiEffect
+    /**
+     * Task whose approval created the rule.
+     * @nullable
+     */
+    from_task: string | null
+    /** When the rule was added. */
+    created_at: string
+}
+
+export interface HogContextSourceApi {
+    /** Source link ID. */
+    id: string
+    /** Connection that owns the source, such as 'posthog' or 'github'. */
+    connection: string
+    /** Kind of source, such as 'dashboard', 'insight' or 'repository'. */
+    kind: string
+    /** Identifier of the source in its connection. */
+    key: string
+    /** Display name of the source. */
+    label: string
+}
+
+/**
+ * * `not_enabled_in_project` - Not Enabled In Project
+ * * `not_connected` - Not Connected
+ * * `needs_reconnect` - Needs Reconnect
+ * * `connected` - Connected
+ */
+export type HogsMcpServerStateEnumApi = (typeof HogsMcpServerStateEnumApi)[keyof typeof HogsMcpServerStateEnumApi]
+
+export const HogsMcpServerStateEnumApi = {
+    NotEnabledInProject: 'not_enabled_in_project',
+    NotConnected: 'not_connected',
+    NeedsReconnect: 'needs_reconnect',
+    Connected: 'connected',
+} as const
+
+export interface HogsMcpServerApi {
+    /** ID to use when requesting this service. */
+    id: string
+    /** Service name. */
+    name: string
+    /** Connection status for this person and project.
+     *
+     * * `not_enabled_in_project` - Not Enabled In Project
+     * * `not_connected` - Not Connected
+     * * `needs_reconnect` - Needs Reconnect
+     * * `connected` - Connected */
+    state: HogsMcpServerStateEnumApi
+    /** Where this Hog can use the connection: chat, tasks, watches, or routines. */
+    usable_by: string[]
+    /** Link to the service connection settings. */
+    href: string
+}
+
+/**
+ * * `measurement` - Measurement
+ * * `check` - Check
+ */
+export type HogsGoalStatusSourceEnumApi = (typeof HogsGoalStatusSourceEnumApi)[keyof typeof HogsGoalStatusSourceEnumApi]
+
+export const HogsGoalStatusSourceEnumApi = {
+    Measurement: 'measurement',
+    Check: 'check',
+} as const
+
+export interface HogGoalComparisonApi {
+    /** Measured period representing the normal range. */
+    before: HogGoalSampleApi
+    /** Completed window that triggered research. */
+    after: HogGoalSampleApi
+}
+
+export interface HogsGoalMeasurementApi {
+    /**
+     * When the outcome was measured.
+     * @nullable
+     */
+    at: string | null
+    /** Periods measured before and after the change. */
+    comparison: HogGoalComparisonApi | null
+    /** Summary of the measured outcome. */
+    text: string
+    /** Finding this measurement replaces. */
+    supersedes_finding: string
+    /** Proposal this measurement checks. */
+    proposal_id: string
+}
+
+export interface HogsGoalStatusProposalApi {
+    /** ID of the open proposal. */
+    id: string
+    /** Change the Hog proposes. */
+    step: string
+    /** Current status of the proposal. */
+    status: string
+    /**
+     * When the change went live.
+     * @nullable
+     */
+    live_at: string | null
+    /**
+     * Link to the pull request.
+     * @nullable
+     */
+    pr_url: string | null
+    /**
+     * Saved fact describing the outcome.
+     * @nullable
+     */
+    outcome_fact: string | null
+}
+
+export interface HogsGoalStatusQuestionApi {
+    /** Question about this goal. */
+    question: string
+    /** Current status of the question. */
+    status: string
+}
+
+export interface HogsGoalStatusApi {
+    /** What the goal aims to improve or protect. */
+    goal: string
+    /**
+     * Name of the saved insight.
+     * @nullable
+     */
+    insight: string | null
+    /** Latest source of goal status.
+     *
+     * * `measurement` - Measurement
+     * * `check` - Check */
+    current: HogsGoalStatusSourceEnumApi
+    /** Latest goal check. */
+    last_check: HogGoalTrendApi | null
+    /** Latest measurement after a change. */
+    last_measurement: HogsGoalMeasurementApi | null
+    /** Recent proposals for the goal. */
+    proposals: HogsGoalStatusProposalApi[]
+    /** Recent questions about the goal. */
+    questions: HogsGoalStatusQuestionApi[]
+}
+
+export interface HogsOpenProposalApi {
+    /** ID of the open proposal. */
+    id: string
+    /** Change the Hog proposes. */
+    step: string
+}
+
+export interface HogsLinkedRoutineApi {
+    /** ID of the routine in this Hog. */
+    id: string
+    /** Routine name. */
+    name: string
+    /** System that runs the routine. */
+    backend: string
+    /** ID of the routine in its system. */
+    external_id: string
+    /** When the routine runs. */
+    trigger: string
+}
+
+export interface HogScoutReportApi {
+    /** Report ID. */
+    id: string
+    /** Report title. */
+    title: string
+    /** Report summary. */
+    summary: string
+    /** When the scout filed the report. */
+    filed_at: string
+}
+
+export interface HogScoutApi {
+    /** Scout ID. */
+    id: string
+    /** Skill the scout runs. */
+    skill_name: string
+    /** Display name of the scout. */
+    name: string
+    /** Whether the scout runs. */
+    enabled: boolean
+    /** Reports the scout filed. */
+    reports: HogScoutReportApi[]
+}
+
+export interface HogsGitHubContextApi {
+    /** Whether the person has a GitHub connection. */
+    connected: boolean
+    /** Whether GitHub repository lookup failed. */
+    unavailable: boolean
+    /** Repositories the person can link. */
+    repositories: string[]
+}
+
+export interface HogsWorkflowMcpToolApi {
+    /** Exact name of the tool. */
+    name: string
+    /** JSON Schema for the tool arguments. */
+    input_schema: unknown
+    /** Whether the workflow agent has approval to call this tool. */
+    status: string
+}
+
+export interface HogsWorkflowMcpServerApi {
+    /** Service name. */
+    name: string
+    /** ID to use in the workflow step. */
+    gateway_server_id: string
+    /** Whether the workflow agent can use the service. */
+    status: string
+    /** Available tools and their approvals. */
+    tools?: HogsWorkflowMcpToolApi[]
+}
+
+export interface HogsWorkflowMcpApi {
+    /** Workflow access for the selected service. */
+    servers: HogsWorkflowMcpServerApi[]
+}
+
+export interface HogsFileTextApi {
+    /** The file path in the Hog. */
+    path: string
+    /** The file revision this text comes from. */
+    revision: number
+    /** Up to 16,000 characters of the file, starting at the offset. */
+    text: string
+    /**
+     * Pass this as offset to read the next part. Null when the file ends here.
+     * @nullable
+     */
+    next_offset: number | null
+}
+
+export interface HogsTopicContextApi {
+    /** Goals saved for this Hog. */
+    goals: HogGoalApi[]
+    /** Facts saved for this Hog. */
+    facts: HogFactApi[]
+    /** Rules that limit the Hog's actions. */
+    rules: HogRuleApi[]
+    /** Resources linked to this Hog. */
+    context_sources: HogContextSourceApi[]
+    /** External service connection status. */
+    mcp_servers: HogsMcpServerApi[]
+    /** Latest status for each goal. */
+    goal_status: HogsGoalStatusApi[]
+    /** Proposals waiting for a decision. */
+    open_proposals: HogsOpenProposalApi[]
+    /** Workflows linked to this Hog. */
+    routines: HogsLinkedRoutineApi[]
+    /** Paths to recent routine results, newest first. */
+    routine_results: string[]
+    /** Paths to files saved in this Hog. */
+    files: string[]
+    /** Watches and their recent reports. */
+    scouts: HogScoutApi[]
+    /** Repositories available to the Hog conversation. */
+    github?: HogsGitHubContextApi
+    /** Workflow tools for the requested service. */
+    workflow_mcp?: HogsWorkflowMcpApi
+    /** Text of the requested routine result. */
+    routine_result?: HogsFileTextApi
+}
 
 export interface HogsTopicDetailsApi {
     readonly id: string
@@ -36,7 +639,7 @@ export interface HogsTopicDetailsApi {
     /** @nullable */
     readonly conversation_id: string | null
     readonly created_at: string
-    readonly context: HogsTopicDetailsApiContext
+    readonly context: HogsTopicContextApi
 }
 
 /**
@@ -97,17 +700,6 @@ export const HogsContextKindEnumApi = {
 } as const
 
 /**
- * * `owner_said` - Stated by the owner
- * * `data` - Found in data
- */
-export type HogFactOriginEnumApi = (typeof HogFactOriginEnumApi)[keyof typeof HogFactOriginEnumApi]
-
-export const HogFactOriginEnumApi = {
-    OwnerSaid: 'owner_said',
-    Data: 'data',
-} as const
-
-/**
  * * `chat` - chat
  * * `tasks` - tasks
  * * `watches` - watches
@@ -120,41 +712,6 @@ export const ConnectorForEnumApi = {
     Tasks: 'tasks',
     Watches: 'watches',
     Routines: 'routines',
-} as const
-
-/**
- * * `up` - Higher is better
- * * `down` - Lower is better
- */
-export type HogGoalDirectionEnumApi = (typeof HogGoalDirectionEnumApi)[keyof typeof HogGoalDirectionEnumApi]
-
-export const HogGoalDirectionEnumApi = {
-    Up: 'up',
-    Down: 'down',
-} as const
-
-/**
- * * `primary` - Primary
- * * `secondary` - Secondary
- */
-export type HogGoalRoleEnumApi = (typeof HogGoalRoleEnumApi)[keyof typeof HogGoalRoleEnumApi]
-
-export const HogGoalRoleEnumApi = {
-    Primary: 'primary',
-    Secondary: 'secondary',
-} as const
-
-/**
- * * `day` - Day
- * * `week` - Week
- * * `month` - Month
- */
-export type CalendarUnitEnumApi = (typeof CalendarUnitEnumApi)[keyof typeof CalendarUnitEnumApi]
-
-export const CalendarUnitEnumApi = {
-    Day: 'day',
-    Week: 'week',
-    Month: 'month',
 } as const
 
 /**
@@ -621,20 +1178,6 @@ export interface HogsConversationBindingApi {
     task_id: string
 }
 
-export interface HogsFileTextApi {
-    /** The file path in the Hog. */
-    path: string
-    /** The file revision this text comes from. */
-    revision: number
-    /** Up to 16,000 characters of the file, starting at the offset. */
-    text: string
-    /**
-     * Pass this as offset to read the next part. Null when the file ends here.
-     * @nullable
-     */
-    next_offset: number | null
-}
-
 export interface HogsFileWriteApi {
     /**
      * A stable ID for this write, reused when retrying. Any text up to 200 characters, such as a UUID or a short name like 'signups-report-1'.
@@ -925,308 +1468,6 @@ export interface HogStopWorkApi {
  */
 export type HogChangesApiLiveScouts = { [key: string]: string[] }
 
-export interface HogGoalInsightApi {
-    /** Short ID of the saved insight. */
-    short_id: string
-    /** Name of the saved insight. */
-    name: string
-}
-
-/**
- * * `derived` - Derived
- * * `person` - Person
- */
-export type HogGoalRhythmSourceEnumApi = (typeof HogGoalRhythmSourceEnumApi)[keyof typeof HogGoalRhythmSourceEnumApi]
-
-export const HogGoalRhythmSourceEnumApi = {
-    Derived: 'derived',
-    Person: 'person',
-} as const
-
-export interface HogGoalRhythmApi {
-    /** Calendar period compared by the check.
-     *
-     * * `day` - Day
-     * * `week` - Week
-     * * `month` - Month */
-    period: CalendarUnitEnumApi
-    /** How the cadence was chosen.
-     *
-     * * `derived` - Derived
-     * * `person` - Person */
-    source: HogGoalRhythmSourceEnumApi
-}
-
-export interface HogGoalSampleApi {
-    /** First project-local date in the window, inclusive. */
-    start: string
-    /** End of the window, exclusive. */
-    end: string
-    /**
-     * Exact measured value for the window.
-     * @nullable
-     */
-    value: number | null
-    /**
-     * Funnel entrants, when applicable.
-     * @nullable
-     */
-    entrants: number | null
-    /**
-     * Funnel entrants who converted, when applicable.
-     * @nullable
-     */
-    converted: number | null
-}
-
-export interface HogGoalBaselineApi {
-    /** First project-local date in the window, inclusive. */
-    start: string
-    /** End of the window, exclusive. */
-    end: string
-    /** Median value of the calibration periods. */
-    center: number
-    /** Half-width of the normal range around the median. */
-    band: number
-    /** Number of complete calibration periods. */
-    periods: number
-    /** Observed calibration period nearest the median. */
-    representative: HogGoalSampleApi
-}
-
-/**
- * * `better` - Better
- * * `worse` - Worse
- * * `flat` - Flat
- * * `learning` - Learning
- * * `unknown` - Unknown
- */
-export type HogGoalTrendDirectionEnumApi =
-    (typeof HogGoalTrendDirectionEnumApi)[keyof typeof HogGoalTrendDirectionEnumApi]
-
-export const HogGoalTrendDirectionEnumApi = {
-    Better: 'better',
-    Worse: 'worse',
-    Flat: 'flat',
-    Learning: 'learning',
-    Unknown: 'unknown',
-} as const
-
-/**
- * * `count` - Count
- * * `percent` - Percent
- */
-export type HogGoalTrendUnitEnumApi = (typeof HogGoalTrendUnitEnumApi)[keyof typeof HogGoalTrendUnitEnumApi]
-
-export const HogGoalTrendUnitEnumApi = {
-    Count: 'count',
-    Percent: 'percent',
-} as const
-
-export interface HogGoalWindowApi {
-    /** First project-local date in the window, inclusive. */
-    start: string
-    /** End of the window, exclusive. */
-    end: string
-}
-
-export interface HogGoalTrendApi {
-    /** Latest result against the normal range.
-     *
-     * * `better` - Better
-     * * `worse` - Worse
-     * * `flat` - Flat
-     * * `learning` - Learning
-     * * `unknown` - Unknown */
-    state: HogGoalTrendDirectionEnumApi
-    /**
-     * Most recent complete-period value.
-     * @nullable
-     */
-    value: number | null
-    /** Funnel conversion is a fraction from zero to one.
-     *
-     * * `count` - Count
-     * * `percent` - Percent */
-    unit?: HogGoalTrendUnitEnumApi | null
-    /**
-     * Calibration periods needed while learning.
-     * @minimum 0
-     */
-    periods_needed?: number
-    /**
-     * Usable calibration periods while learning.
-     * @minimum 0
-     */
-    periods_have?: number
-    /** Period measured by the latest check. */
-    window: HogGoalWindowApi | null
-    /** When the result was measured. */
-    checked_at: string
-    /** Why there is no comparison yet. */
-    reason?: string
-}
-
-export interface HogGoalApi {
-    /** Goal ID. */
-    id: string
-    /** What the goal asks for, in the person's words. */
-    text: string
-    /** Saved insight that measures the goal. */
-    insight: HogGoalInsightApi
-    /** Primary or secondary goal.
-     *
-     * * `primary` - Primary
-     * * `secondary` - Secondary */
-    role: HogGoalRoleEnumApi
-    /** Which direction is better.
-     *
-     * * `up` - Higher is better
-     * * `down` - Lower is better */
-    better_when: HogGoalDirectionEnumApi
-    /** Cadence for complete periods. */
-    rhythm: HogGoalRhythmApi
-    /** Revision of the goal's comparison settings. */
-    revision: number
-    /** Frozen normal range, once calibrated. */
-    baseline: HogGoalBaselineApi | null
-    /** Whether the person asked to refresh the normal range. */
-    baseline_requested: boolean
-    /** Latest complete-period comparison. */
-    trend: HogGoalTrendApi | null
-    /** Consecutive complete periods within the normal range. */
-    flat_periods: number
-    /**
-     * Identity of the current sustained trend.
-     * @nullable
-     */
-    episode: string | null
-    /** A comparison period the person may choose.
-     *
-     * * `day` - Day
-     * * `week` - Week
-     * * `month` - Month */
-    suggested_rhythm: CalendarUnitEnumApi | null
-}
-
-export interface HogFactSourceApi {
-    /** Link to the evidence, or empty for a named source. */
-    url: string
-    /** Display name for the evidence link. */
-    label: string
-    /** Owner message that supplied the fact. */
-    message_id?: string
-}
-
-export interface HogFactProvenanceApi {
-    /** Who stated the fact, such as 'You' or 'Topic agent'. */
-    author: string
-    /** Channel the fact came from, such as 'user', 'chat' or a connection name. */
-    via: string
-    /** When the fact was stated. */
-    at: string
-    /** Where the fact came from.
-     *
-     * * `owner_said` - Stated by the owner
-     * * `data` - Found in data */
-    fact_origin?: HogFactOriginEnumApi
-    /**
-     * Conversation thread the fact came from.
-     * @nullable
-     */
-    thread?: string | null
-    /** Evidence link, when the agent attached one. */
-    source?: HogFactSourceApi
-}
-
-export interface HogFactApi {
-    /** Fact ID. */
-    id: string
-    /** The fact, as one sentence. */
-    text: string
-    /** Who stated the fact, where and when. */
-    provenance: HogFactProvenanceApi
-    /**
-     * ID of the newer fact that replaces this one.
-     * @nullable
-     */
-    superseded_by: string | null
-    /**
-     * ID of the fact that made this one false.
-     * @nullable
-     */
-    invalidated_by?: string | null
-    /**
-     * When the fact was withdrawn.
-     * @nullable
-     */
-    withdrawn_at?: string | null
-}
-
-/**
- * Allow, Ask, or Deny for an action Hogs can enforce.
- */
-export type HogRuleApiEffect = {
-    Allow?:
-        | 'start-follow-up'
-        | 'user-reply'
-        | 'topic-reply'
-        | 'slack-reply'
-        | 'slack-post-general'
-        | 'github-reply'
-        | 'linear-reply'
-        | 'jira-reply'
-        | 'gitlab-reply'
-        | 'posthog-reply'
-        | 'github-other-repositories'
-        | 'github-merge'
-        | string
-    Ask?:
-        | 'start-follow-up'
-        | 'user-reply'
-        | 'topic-reply'
-        | 'slack-reply'
-        | 'slack-post-general'
-        | 'github-reply'
-        | 'linear-reply'
-        | 'jira-reply'
-        | 'gitlab-reply'
-        | 'posthog-reply'
-        | 'github-other-repositories'
-        | 'github-merge'
-        | string
-    Deny?:
-        | 'start-follow-up'
-        | 'user-reply'
-        | 'topic-reply'
-        | 'slack-reply'
-        | 'slack-post-general'
-        | 'github-reply'
-        | 'linear-reply'
-        | 'jira-reply'
-        | 'gitlab-reply'
-        | 'posthog-reply'
-        | 'github-other-repositories'
-        | 'github-merge'
-        | string
-}
-
-export interface HogRuleApi {
-    /** Rule ID. */
-    id: string
-    /** The rule, in the person's words. */
-    text: string
-    /** Allow, Ask, or Deny for an action Hogs can enforce. */
-    effect: HogRuleApiEffect
-    /**
-     * Task whose approval created the rule.
-     * @nullable
-     */
-    from_task: string | null
-    /** When the rule was added. */
-    created_at: string
-}
-
 /**
  * Last known run health, such as 'Unknown' or 'Ok'.
  */
@@ -1247,19 +1488,6 @@ export interface HogRoutineApi {
     enabled: boolean
     /** Last known run health, such as 'Unknown' or 'Ok'. */
     health: HogRoutineApiHealth
-}
-
-export interface HogContextSourceApi {
-    /** Source link ID. */
-    id: string
-    /** Connection that owns the source, such as 'posthog' or 'github'. */
-    connection: string
-    /** Kind of source, such as 'dashboard', 'insight' or 'repository'. */
-    kind: string
-    /** Identifier of the source in its connection. */
-    key: string
-    /** Display name of the source. */
-    label: string
 }
 
 export interface HogBudgetLimitApi {
@@ -1455,13 +1683,6 @@ export interface HogGoalFindingApi {
     route_reason?: string
     /** Result from a follow-up check. */
     research_result?: HogResearchTaskResultApi
-}
-
-export interface HogGoalComparisonApi {
-    /** Measured period representing the normal range. */
-    before: HogGoalSampleApi
-    /** Completed window that triggered research. */
-    after: HogGoalSampleApi
 }
 
 /**
@@ -1713,11 +1934,6 @@ export interface HogGoalSegmentApi {
      */
     gap: number | null
     /**
-     * Latest value outside this segment.
-     * @nullable
-     */
-    rest_after: number | null
-    /**
      * Complement value minus segment value in the latest period.
      * @nullable
      */
@@ -1918,7 +2134,7 @@ export interface HogNeedResolutionApi {
 export interface HogNeedApi {
     /** Card ID shared by the main timeline and Needs you. */
     id: string
-    /** Kind of question or decision, such as goal_offer for a suggested daily check. */
+    /** Kind of question or decision, such as approval for a task waiting to start. */
     kind: string
     /** Question shown in chat. Task and goal research questions are capped at 200 characters. */
     question: string
@@ -2110,6 +2326,11 @@ export type HogThreadApiOutcomesItem =
               at?: string
               run?: string
               system?: boolean
+              change?: {
+                  id: string
+                  kind: 'mission_set'
+                  mission: string
+              }
               /**
                * Visible tool steps in this run. Zero means no steps. Absent when the count is unavailable.
                * @minimum 0
@@ -2255,6 +2476,12 @@ export interface HogTaskApi {
     updated_at: string
 }
 
+export type HogActivityApiChangeKind = (typeof HogActivityApiChangeKind)[keyof typeof HogActivityApiChangeKind]
+
+export const HogActivityApiChangeKind = {
+    MissionSet: 'mission_set',
+} as const
+
 /**
  * Who did it: 'User', 'Agent', or an Inbox thread.
  */
@@ -2273,6 +2500,15 @@ export type HogActivityApiSubject =
           Goal?: string
       }
 
+/**
+ * Identity and value of a mission change.
+ */
+export type HogActivityApiChange = {
+    id: string
+    kind: HogActivityApiChangeKind
+    mission: string
+}
+
 export interface HogActivityApi {
     /** When it happened. */
     at: string
@@ -2282,6 +2518,8 @@ export interface HogActivityApi {
     subject: HogActivityApiSubject
     /** What happened. */
     text: string
+    /** Identity and value of a mission change. */
+    change?: HogActivityApiChange
 }
 
 /**
@@ -2332,30 +2570,6 @@ export interface HogHistoryEntryApi {
     at: string
     /** The change, such as TaskMoved or FactRemoved with its details. */
     kind: HogHistoryEntryApiKind
-}
-
-export interface HogScoutReportApi {
-    /** Report ID. */
-    id: string
-    /** Report title. */
-    title: string
-    /** Report summary. */
-    summary: string
-    /** When the scout filed the report. */
-    filed_at: string
-}
-
-export interface HogScoutApi {
-    /** Scout ID. */
-    id: string
-    /** Skill the scout runs. */
-    skill_name: string
-    /** Display name of the scout. */
-    name: string
-    /** Whether the scout runs. */
-    enabled: boolean
-    /** Reports the scout filed. */
-    reports: HogScoutReportApi[]
 }
 
 /**
@@ -3694,8 +3908,6 @@ export interface HogTaskAttemptApi {
      * @nullable
      */
     finished_at: string | null
-    /** Whether the run is the first one of its task. */
-    initial: boolean
     /** Run log as JSON lines. */
     logs: string
     /**

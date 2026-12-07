@@ -1,0 +1,14 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "id": {
+            "type": "string"
+        },
+        "task": {
+            "description": "A task in this Hog, or omit to stop its active work.",
+            "type": "string"
+        }
+    },
+    "required": ["id"],
+    "type": "object"
+}

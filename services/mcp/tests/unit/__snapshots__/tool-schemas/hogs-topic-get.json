@@ -9,7 +9,7 @@
             "type": "number"
         },
         "result_path": {
-            "description": "Read a routine result file from this topic.",
+            "description": "Read a routine result file from this Hog.",
             "type": "string"
         },
         "workflow_server_id": {

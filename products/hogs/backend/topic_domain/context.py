@@ -300,13 +300,15 @@ def _set_routine(state: JsonObject, binding: JsonObject, now: str) -> None:
             routine_review_changed(state, task_id, now)
 
 
-def apply(state: JsonObject, command: JsonObject, now: str) -> bool:
+def apply(state: JsonObject, command: JsonObject, now: str, *, change_id: str | None = None) -> bool:
     match command["kind"]:
         case "SetMission":
             if "expected" in command and command["expected"] != state["topic"]["mission"]:
                 raise ValidationError(CHANGED_ELSEWHERE)
             state["topic"]["mission"] = command["mission"]
-            _topic_changed(state, now, f"Set the mission to “{command['mission']}”.")
+            mission = command["mission"]
+            _topic_changed(state, now, f"Set the mission to “{mission}”.")
+            state["activity"][-1]["change"] = {"kind": "mission_set", "id": change_id, "mission": mission}
         case "SetBudget":
             state["topic"]["budget"] = {"weekly_usd": command["weekly_usd"]}
             _topic_changed(state, now, "Changed the weekly budget.")

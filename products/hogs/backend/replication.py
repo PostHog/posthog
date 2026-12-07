@@ -152,13 +152,13 @@ def apply_command(
         notice = state["activity"][-1]
         notice["actor"] = "Agent"
         thread_id = notice_thread(topic, agent_task_id)
-        conversation_notice(state, str(command_id), thread_id, notice["text"], notice["at"])
+        conversation_notice(
+            state, str(command_id), thread_id, notice["text"], notice["at"], change=notice.get("change")
+        )
         if agent_task_id == topic.conversation_id and thread_id:
             turn = topic.turns.filter(finished_at=None).last()
             if turn:
                 thread = next(row for row in state["threads"] if row["id"] == thread_id)
-                if kind == "SetMission":
-                    thread["mission_recap_run"] = str(turn.run_id)
                 if kind == "AddRule":
                     thread.setdefault("setup_rules", []).append(command["rule"]["id"])
                 if kind == "AddGoal":

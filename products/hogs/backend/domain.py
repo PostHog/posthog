@@ -113,7 +113,7 @@ def _edit_topic(state: dict, envelope: dict, now: str, goal_insight: dict | None
         case _:
             count = len(state["history"])
             if not (
-                context.apply(state, command, now)
+                context.apply(state, command, now, change_id=envelope["id"])
                 or goals.apply(state, {**command, "id": envelope["id"], **(goal_insight or {})}, now)
                 or research.apply(state, command, now)
                 or tasks.apply(state, command, now)

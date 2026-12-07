@@ -2,7 +2,13 @@ import { ApiError } from 'lib/api-error'
 
 import { isChangeNotice } from './chatReferences'
 import { hogsV1Commands } from './generated/api'
-import type { HogCommandEnvelopeApi, HogNeedApi, HogSnapshotApi, HogThreadApi } from './generated/api.schemas'
+import type {
+    HogActivityApi,
+    HogCommandEnvelopeApi,
+    HogNeedApi,
+    HogSnapshotApi,
+    HogThreadApi,
+} from './generated/api.schemas'
 
 export function messageParts(text: string): { body: string; context: string } {
     const start = /(?:^|\n\n)(?=File · |About the )/.exec(text)
@@ -44,6 +50,7 @@ export interface ConversationMessage {
     workSeconds?: number
     thread?: string
     system?: boolean
+    change?: HogActivityApi['change']
     proposal?: string
     background?: boolean
     need?: HogNeedApi
@@ -69,7 +76,12 @@ function changesAfterReply(entries: ThreadEntry[]): ThreadEntry[] {
     const ordered: ThreadEntry[] = []
     for (const [index, entry] of entries.entries()) {
         const { message } = entry
-        if (index < last && message.system && !message.needReceipt && isChangeNotice(message.text)) {
+        if (
+            index < last &&
+            message.system &&
+            !message.needReceipt &&
+            (message.change || isChangeNotice(message.text))
+        ) {
             held.push(entry)
             continue
         }
@@ -162,6 +174,7 @@ export function conversation(snapshot: HogSnapshotApi): ConversationMessage[] {
                         steps: reply.steps_count,
                         workSeconds: reply.work_duration_seconds,
                         system: reply.system,
+                        change: reply.change,
                         proposal: index === 0 ? proposalInThread(thread) : undefined,
                         need: index === 0 ? thread.need : undefined,
                         needReceipt: index > 0 && !!thread.need && !!reply.system,

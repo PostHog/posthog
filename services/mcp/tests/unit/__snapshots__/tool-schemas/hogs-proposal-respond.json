@@ -1,0 +1,18 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "approve": {
+            "description": "True to approve. False to decline.",
+            "type": "boolean"
+        },
+        "id": {
+            "type": "string"
+        },
+        "proposal_id": {
+            "description": "ID of the open proposal the person answered.",
+            "type": "string"
+        }
+    },
+    "required": ["id", "proposal_id", "approve"],
+    "type": "object"
+}

@@ -89,6 +89,19 @@ _EFFECT = {
     "maxProperties": 1,
     "additionalProperties": False,
 }
+_MISSION_CHANGE = _object(
+    ("id", "kind", "mission"),
+    id=_ID,
+    kind={"type": "string", "enum": ["mission_set"]},
+    mission=_STRING,
+)
+
+
+@extend_schema_field(_MISSION_CHANGE)
+class HogMissionChangeField(serializers.JSONField):
+    pass
+
+
 _OUTCOME = _variant(
     Reply=_object(
         ("to", "text"),
@@ -97,6 +110,7 @@ _OUTCOME = _variant(
         at=_TIME,
         run=_ID,
         system=_BOOLEAN,
+        change=_MISSION_CHANGE,
         steps_count={
             **_INTEGER,
             "minimum": 0,
@@ -310,8 +324,6 @@ class HogGoalSegmentSerializer(serializers.Serializer):
         allow_null=True, help_text="Fraction of the total change, for additive measures."
     )
     gap = serializers.FloatField(allow_null=True, help_text="Segment's change minus the change in its complement.")
-
-    rest_after = serializers.FloatField(allow_null=True, help_text="Latest value outside this segment.")
     level_gap = serializers.FloatField(
         allow_null=True, help_text="Complement value minus segment value in the latest period."
     )
@@ -606,7 +618,7 @@ class HogNeedResolutionSerializer(serializers.Serializer):
 class HogNeedSerializer(serializers.Serializer):
     id = serializers.UUIDField(help_text="Card ID shared by the main timeline and Needs you.")
     kind = serializers.CharField(
-        help_text="Kind of question or decision, such as goal_offer for a suggested daily check."
+        help_text="Kind of question or decision, such as approval for a task waiting to start."
     )
     question = serializers.CharField(
         help_text="Question shown in chat. Task and goal research questions are capped at 200 characters."
@@ -701,6 +713,7 @@ class HogActivitySerializer(serializers.Serializer):
     actor = HogVariantField(help_text="Who did it: 'User', 'Agent', or an Inbox thread.")
     subject = HogSubjectField(help_text="What changed: 'Topic', or a Task, Thread, Fact or Rule with its ID.")
     text = serializers.CharField(help_text="What happened.")
+    change = HogMissionChangeField(required=False, help_text="Identity and value of a mission change.")
 
 
 class HogHistoryEntrySerializer(serializers.Serializer):
@@ -1175,7 +1188,6 @@ class HogTaskAttemptSerializer(serializers.Serializer):
     task_id = serializers.UUIDField(help_text="PostHog task that ran.")
     started_at = serializers.DateTimeField(allow_null=True, help_text="When the run started.")
     finished_at = serializers.DateTimeField(allow_null=True, help_text="When the run finished or stopped.")
-    initial = serializers.BooleanField(help_text="Whether the run is the first one of its task.")
     logs = serializers.CharField(allow_blank=True, help_text="Run log as JSON lines.")
     reply = serializers.CharField(allow_null=True, allow_blank=True, help_text="Final answer of the run.")
     followup = serializers.CharField(allow_null=True, allow_blank=True, help_text="Pending follow-up message.")

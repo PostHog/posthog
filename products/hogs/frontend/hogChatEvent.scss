@@ -74,25 +74,10 @@ a.HogsChatEvent__subject:focus-visible {
     }
 }
 
-.HogsChatEvidence__reference {
-    color: var(--hogs-muted);
-}
-
 .HogsChatEvidence__period {
     flex-basis: 100%;
     font-size: 12px;
     color: var(--hogs-muted);
-}
-
-.HogsChatEvidence__limit {
-    margin: 8px 0 0;
-    line-height: 18px;
-    color: var(--hogs-muted);
-
-    strong {
-        font-weight: 500;
-        color: var(--foreground);
-    }
 }
 
 .HogsNeed {
@@ -211,12 +196,6 @@ a.HogsChatEvent__subject:focus-visible {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-}
-
-.HogsNeed__link {
-    align-self: flex-start;
-    margin-top: 2px;
-    font-size: 13px;
 }
 
 .HogsNeed__actions {

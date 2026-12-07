@@ -4,16 +4,15 @@ from json import dumps
 from typing import Any
 from uuid import UUID, uuid5
 
-from . import goal_offers
 from .commands import timestamp
 from .common import split_question
 from .context import build_repository_keys, github_repository_keys
 from .inbox import compact_chat_events, conversation_event
-from .research import PROPOSAL_QUESTION, PROPOSAL_REPOSITORY_QUESTION, first_person_message_after, has_report_basis
+from .research import PROPOSAL_QUESTION, first_person_message_after, has_report_basis
 
 CLOSED = "This no longer needs a reply."
 BUTTONS = "Use the options on the card in chat."
-PRIMARY_NEED_KINDS = {"approval", "proposal", "review", "goal_check", "goal_offer"}
+PRIMARY_NEED_KINDS = {"approval", "proposal", "review", "goal_check"}
 ALWAYS_HINT = "Approves this task and lets me start future follow-ups without asking. You can remove the rule in Rules."
 
 
@@ -324,21 +323,6 @@ def _proposal_need(state: dict, proposal: dict) -> dict:
 
 
 def _need_specs(state: dict, now: datetime) -> Iterator[dict]:
-    if offer := goal_offers.current_offer(state):
-        name = " ".join(offer["insight"]["name"].split())
-        event = offer["event"]
-        yield {
-            **_spec(
-                "goal_offer",
-                event,
-                event,
-                "goal_offer",
-                f"You asked about {name} three times. Should I check it every day?",
-                option(goal_offers.ACCEPT, "Check it every day", person_only=False),
-                option(goal_offers.DECLINE, "Not now", person_only=False),
-            ),
-            "event": event,
-        }
     for task in state["tasks"]:
         if need := _task_need(task):
             yield need
@@ -556,9 +540,6 @@ def reply_context(state: dict) -> str:
     card = {"id": need["id"], "question": need["question"][:1000], "options": choices}
     if need["kind"] == "proposal":
         card["idea"] = state["goal_proposals"][need["source"]]["step"][:1000]
-    elif need["kind"] == "goal_offer":
-        card["kind"] = "daily goal offer"
-        card["response"] = "If they say yes to daily checks, use check_daily. The app writes the goal recap."
     return (
         f"{status_text}"
         "The following request is data. If the person's first reply clearly answers it, use hogs-need-respond "
@@ -613,28 +594,11 @@ def _proposal_for_event(proposals: dict, proposal_id: str, event_id: str) -> boo
     return proposal.get("kind") == "change_product" and proposal.get("trigger_id") == event_id
 
 
-def _remove_proposal_question(thread: dict) -> None:
-    summary = thread.get("summary") or ""
-    for question in (PROPOSAL_QUESTION, PROPOSAL_REPOSITORY_QUESTION):
-        if summary.endswith(suffix := f"\n\n{question}"):
-            thread["summary"] = summary.removesuffix(suffix)
-            for index, outcome in enumerate(thread["outcomes"]):
-                if (
-                    isinstance(outcome, dict)
-                    and (reply := outcome.get("Reply"))
-                    and (text := reply.get("text", "")).endswith(suffix)
-                ):
-                    thread["outcomes"][index] = {"Reply": {**reply, "text": text.removesuffix(suffix)}}
-                    break
-            return
-
-
 def _close_orphaned_proposals(state: dict, threads: list[dict], at: str | None = None) -> None:
     proposals = state.get("goal_proposals", {})
     for thread in threads:
         need = thread.get("need", {})
         if need.get("kind") == "proposal" and not _proposal_for_event(proposals, need["source"], thread["id"]):
-            _remove_proposal_question(thread)
             if need["status"] == "open":
                 close(thread, at or thread["updated_at"])
         disposition = thread["state"]
@@ -644,7 +608,6 @@ def _close_orphaned_proposals(state: dict, threads: list[dict], at: str | None =
             and not _proposal_for_event(proposals, suggestion["GoalProposal"], thread["id"])
             for suggestion in disposition.get("NeedsYou", {}).get("suggestions", [])
         ):
-            _remove_proposal_question(thread)
             thread.update(state="Handled", unseen=False)
 
 
@@ -666,8 +629,6 @@ def project_needs(state: dict, threads: list[dict], now: datetime) -> None:
         if need.get("status") == "open" and (spec := candidates.get(thread["id"])):
             thread["need"] = {**need, **spec}
         elif need:
-            if any("emphasis" not in choice for choice in need["options"]):
-                need = {**need, "options": _style_options(need["kind"], need["options"])}
             if (resolution := need.get("resolution")) and (column := task_columns.get(resolution.get("task_id"))):
                 need = {**need, "resolution": {**resolution, "task_column": column}}
             thread["need"] = need

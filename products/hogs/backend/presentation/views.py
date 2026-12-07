@@ -29,8 +29,15 @@ from products.hogs.backend.facade.contracts import (
 from products.hogs.backend.presentation.replica_serializers import (
     HogChatEditSerializer,
     HogCommandReceiptSerializer,
+    HogContextSourceSerializer,
+    HogFactSerializer,
+    HogGoalComparisonSerializer,
+    HogGoalSerializer,
+    HogGoalTrendSerializer,
     HogNeedResponseSerializer,
     HogProposalResponseSerializer,
+    HogRuleSerializer,
+    HogScoutSerializer,
     HogStopWorkSerializer,
 )
 from products.hogs.backend.presentation.scout_access import canonical_scout_access, show_scouts
@@ -411,8 +418,119 @@ class HogsTopicSerializer(serializers.Serializer):
     created_at = serializers.DateTimeField(read_only=True)
 
 
+class HogsOpenProposalSerializer(serializers.Serializer):
+    id = serializers.UUIDField(help_text="ID of the open proposal.")
+    step = serializers.CharField(help_text="Change the Hog proposes.")
+
+
+class HogsGoalStatusProposalSerializer(HogsOpenProposalSerializer):
+    status = serializers.CharField(help_text="Current status of the proposal.")
+    live_at = serializers.DateTimeField(allow_null=True, help_text="When the change went live.")
+    pr_url = serializers.URLField(allow_null=True, help_text="Link to the pull request.")
+    outcome_fact = serializers.CharField(allow_null=True, help_text="Saved fact describing the outcome.")
+
+
+class HogsGoalStatusQuestionSerializer(serializers.Serializer):
+    question = serializers.CharField(help_text="Question about this goal.")
+    status = serializers.CharField(help_text="Current status of the question.")
+
+
+class HogsGoalMeasurementSerializer(serializers.Serializer):
+    at = serializers.DateTimeField(allow_null=True, help_text="When the outcome was measured.")
+    comparison = HogGoalComparisonSerializer(allow_null=True, help_text="Periods measured before and after the change.")
+    text = serializers.CharField(allow_blank=True, help_text="Summary of the measured outcome.")
+    supersedes_finding = serializers.UUIDField(help_text="Finding this measurement replaces.")
+    proposal_id = serializers.UUIDField(help_text="Proposal this measurement checks.")
+
+
+class HogsGoalStatusSource(models.TextChoices):
+    MEASUREMENT = "measurement"
+    CHECK = "check"
+
+
+class HogsGoalStatusSerializer(serializers.Serializer):
+    goal = serializers.CharField(help_text="What the goal aims to improve or protect.")
+    insight = serializers.CharField(allow_null=True, help_text="Name of the saved insight.")
+    current = serializers.ChoiceField(choices=HogsGoalStatusSource.choices, help_text="Latest source of goal status.")
+    last_check = HogGoalTrendSerializer(allow_null=True, help_text="Latest goal check.")
+    last_measurement = HogsGoalMeasurementSerializer(allow_null=True, help_text="Latest measurement after a change.")
+    proposals = HogsGoalStatusProposalSerializer(many=True, help_text="Recent proposals for the goal.")
+    questions = HogsGoalStatusQuestionSerializer(many=True, help_text="Recent questions about the goal.")
+
+
+class HogsLinkedRoutineSerializer(serializers.Serializer):
+    id = serializers.CharField(help_text="ID of the routine in this Hog.")
+    name = serializers.CharField(help_text="Routine name.")
+    backend = serializers.CharField(help_text="System that runs the routine.")
+    external_id = serializers.CharField(help_text="ID of the routine in its system.")
+    trigger = serializers.CharField(help_text="When the routine runs.")
+
+
+class HogsGitHubContextSerializer(serializers.Serializer):
+    connected = serializers.BooleanField(help_text="Whether the person has a GitHub connection.")
+    unavailable = serializers.BooleanField(help_text="Whether GitHub repository lookup failed.")
+    repositories = serializers.ListField(child=serializers.CharField(), help_text="Repositories the person can link.")
+
+
+class HogsMcpServerState(models.TextChoices):
+    NOT_ENABLED_IN_PROJECT = "not_enabled_in_project"
+    NOT_CONNECTED = "not_connected"
+    NEEDS_RECONNECT = "needs_reconnect"
+    CONNECTED = "connected"
+
+
+class HogsMcpServerSerializer(serializers.Serializer):
+    id = serializers.UUIDField(help_text="ID to use when requesting this service.")
+    name = serializers.CharField(help_text="Service name.")
+    state = serializers.ChoiceField(
+        choices=HogsMcpServerState.choices,
+        help_text="Connection status for this person and project.",
+    )
+    usable_by = serializers.ListField(
+        child=serializers.CharField(),
+        help_text="Where this Hog can use the connection: chat, tasks, watches, or routines.",
+    )
+    href = serializers.CharField(help_text="Link to the service connection settings.")
+
+
+class HogsWorkflowMcpToolSerializer(serializers.Serializer):
+    name = serializers.CharField(help_text="Exact name of the tool.")
+    input_schema = serializers.JSONField(help_text="JSON Schema for the tool arguments.")
+    status = serializers.CharField(help_text="Whether the workflow agent has approval to call this tool.")
+
+
+class HogsWorkflowMcpServerSerializer(serializers.Serializer):
+    name = serializers.CharField(help_text="Service name.")
+    gateway_server_id = serializers.UUIDField(help_text="ID to use in the workflow step.")
+    status = serializers.CharField(help_text="Whether the workflow agent can use the service.")
+    tools = HogsWorkflowMcpToolSerializer(many=True, required=False, help_text="Available tools and their approvals.")
+
+
+class HogsWorkflowMcpSerializer(serializers.Serializer):
+    servers = HogsWorkflowMcpServerSerializer(many=True, help_text="Workflow access for the selected service.")
+
+
+class HogsTopicContextSerializer(serializers.Serializer):
+    goals = HogGoalSerializer(many=True, help_text="Goals saved for this Hog.")
+    facts = HogFactSerializer(many=True, help_text="Facts saved for this Hog.")
+    rules = HogRuleSerializer(many=True, help_text="Rules that limit the Hog's actions.")
+    context_sources = HogContextSourceSerializer(many=True, help_text="Resources linked to this Hog.")
+    mcp_servers = HogsMcpServerSerializer(many=True, help_text="External service connection status.")
+    goal_status = HogsGoalStatusSerializer(many=True, help_text="Latest status for each goal.")
+    open_proposals = HogsOpenProposalSerializer(many=True, help_text="Proposals waiting for a decision.")
+    routines = HogsLinkedRoutineSerializer(many=True, help_text="Workflows linked to this Hog.")
+    routine_results = serializers.ListField(
+        child=serializers.CharField(), help_text="Paths to recent routine results, newest first."
+    )
+    files = serializers.ListField(child=serializers.CharField(), help_text="Paths to files saved in this Hog.")
+    scouts = HogScoutSerializer(many=True, help_text="Watches and their recent reports.")
+    github = HogsGitHubContextSerializer(required=False, help_text="Repositories available to the Hog conversation.")
+    workflow_mcp = HogsWorkflowMcpSerializer(required=False, help_text="Workflow tools for the requested service.")
+    routine_result = HogsFileTextSerializer(required=False, help_text="Text of the requested routine result.")
+
+
 class HogsTopicDetailsSerializer(HogsTopicSerializer):
-    context = serializers.DictField(read_only=True)
+    context = HogsTopicContextSerializer(read_only=True)
 
 
 class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
@@ -781,16 +899,12 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         starter = self._delegating_run(request)
         payload = HogNeedResponseSerializer(data=request.data)
         payload.is_valid(raise_exception=True)
-        accepts_goal = payload.validated_data["option"] == "check_daily"
-        if accepts_goal and scopes_caller_lacks(request, ["insight:read"]):
-            raise PermissionDenied("You need permission to read the insight.")
         result = api.respond_to_need(
             team=self.team,
             user=request.user,
             topic_id=pk,
             parent_task_id=starter.parent_task_id,
             parent_run_id=starter.parent_run_id,
-            scout_request=self._scout_request(request) if accepts_goal else None,
             **payload.validated_data,
         )
         return Response(HogCommandReceiptSerializer(result).data)

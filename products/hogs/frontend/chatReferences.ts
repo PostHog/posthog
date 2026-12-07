@@ -1,6 +1,6 @@
 import { stripMarkdown } from 'lib/utils/markdown'
 
-import type { HogSnapshotApi, HogTaskApi, HogTopicStateApi } from './generated/api.schemas'
+import type { HogActivityApi, HogSnapshotApi, HogTaskApi, HogTopicStateApi } from './generated/api.schemas'
 import { type HogSection, sectionItems } from './hogSections'
 import type { conversation } from './replica'
 
@@ -32,7 +32,6 @@ function unquoted(text: string): string {
 
 const SYSTEM_CHANGES: [RegExp, string, Parameters<typeof sectionItems>[1]][] = [
     [/^Added the goal\s+(.+)$/s, 'Goal added', 'mission'],
-    [/^Set the mission to\s+(.+)$/s, 'Mission set', 'mission'],
     [/^Learned\s+(.+)$/s, 'Fact learned', 'facts'],
     [/^Removed the fact\s+(.+)$/s, 'Fact removed', 'facts'],
     [/^Added the rule\s+(.+)$/s, 'Rule added', 'rules'],
@@ -46,7 +45,14 @@ export function isChangeNotice(text: string): boolean {
     return SYSTEM_CHANGES.some(([pattern]) => pattern.test(text.trim()))
 }
 
-export function systemReference(state: HogTopicStateApi, text: string): ChatReference {
+export function systemReference(
+    state: HogTopicStateApi,
+    text: string,
+    change?: HogActivityApi['change']
+): ChatReference {
+    if (change) {
+        return { label: 'Mission set', text: withoutFinalPeriod(change.mission), section: 'mission' }
+    }
     const line = text.trim()
     for (const [pattern, label, section] of SYSTEM_CHANGES) {
         const match = pattern.exec(line)
@@ -106,7 +112,9 @@ export function chatReferences(
         }
     }
     const activities = [...(state.activity ?? [])].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
-    const notices = messages.filter((message) => message.system).map((message) => plainLine(message.text))
+    const notices = messages.filter((message) => message.system)
+    const noticeIds = new Set(notices.flatMap(({ change }) => (change ? [change.id] : [])))
+    const noticeLines = notices.filter(({ change }) => !change).map(({ text }) => plainLine(text))
     let i = 0
     let start = -Infinity
     const turns = messages.filter(
@@ -129,8 +137,18 @@ export function chatReferences(
         )
         while (i < activities.length && Date.parse(activities[i].at) < end) {
             const activity = activities[i++]
+            const { change } = activity
+            if (Date.parse(activity.at) <= start) {
+                continue
+            }
+            if (change) {
+                if (activity.actor === 'Agent' && !noticeIds.has(change.id)) {
+                    add(msg.id, systemReference(state, activity.text, change))
+                }
+                continue
+            }
             const line = plainLine(activity.text)
-            if (Date.parse(activity.at) <= start || notices.some((notice) => announces(notice, line))) {
+            if (noticeLines.some((notice) => announces(notice, line))) {
                 continue
             }
             const subject = activity.subject

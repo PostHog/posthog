@@ -2,14 +2,47 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
         "action": {
+            "anyOf": [
+                {
+                    "description": "* `start-follow-up` - start-follow-up\n* `user-reply` - user-reply\n* `topic-reply` - topic-reply\n* `slack-reply` - slack-reply\n* `slack-post-general` - slack-post-general\n* `github-reply` - github-reply\n* `linear-reply` - linear-reply\n* `jira-reply` - jira-reply\n* `gitlab-reply` - gitlab-reply\n* `posthog-reply` - posthog-reply\n* `github-other-repositories` - github-other-repositories\n* `github-merge` - github-merge",
+                    "enum": [
+                        "start-follow-up",
+                        "user-reply",
+                        "topic-reply",
+                        "slack-reply",
+                        "slack-post-general",
+                        "github-reply",
+                        "linear-reply",
+                        "jira-reply",
+                        "gitlab-reply",
+                        "posthog-reply",
+                        "github-other-repositories",
+                        "github-merge"
+                    ],
+                    "type": "string"
+                },
+                {
+                    "enum": [""],
+                    "type": "string"
+                }
+            ],
             "default": "",
-            "description": "Rule only: the kind of action, such as 'feature-flag-change'.",
-            "maxLength": 80,
+            "description": "Required for a rule. For one repository only, use github-other-repositories and deny. To leave merging to the person, use github-merge and deny.\n\n* `start-follow-up` - start-follow-up\n* `user-reply` - user-reply\n* `topic-reply` - topic-reply\n* `slack-reply` - slack-reply\n* `slack-post-general` - slack-post-general\n* `github-reply` - github-reply\n* `linear-reply` - linear-reply\n* `jira-reply` - jira-reply\n* `gitlab-reply` - gitlab-reply\n* `posthog-reply` - posthog-reply\n* `github-other-repositories` - github-other-repositories\n* `github-merge` - github-merge"
+        },
+        "better_when": {
+            "description": "Required for a goal. Use up if a higher value is better or down if a lower value is better.\n\n* `up` - Higher is better\n* `down` - Lower is better",
+            "enum": ["up", "down"],
             "type": "string"
         },
-        "current": {
-            "description": "Goal only: the latest measured value.",
-            "type": "number"
+        "connector_for": {
+            "default": "chat",
+            "description": "Where the connection is needed. Use watches or routines only for work that runs in the background.\n\n* `chat` - chat\n* `tasks` - tasks\n* `watches` - watches\n* `routines` - routines",
+            "enum": ["chat", "tasks", "watches", "routines"],
+            "type": "string"
+        },
+        "connector_server_id": {
+            "description": "For a connection request, give the service ID from the Hog's connection status list.",
+            "type": "string"
         },
         "effect": {
             "default": "ask",
@@ -17,17 +50,43 @@
             "enum": ["ask", "allow", "deny"],
             "type": "string"
         },
+        "fact_only": {
+            "default": false,
+            "description": "Use true only if the person just shared a fact and asked for nothing else.",
+            "type": "boolean"
+        },
         "id": {
             "type": "string"
         },
+        "insight_short_id": {
+            "default": "",
+            "description": "Required for a goal. Find or create a saved insight and give its short ID.",
+            "maxLength": 12,
+            "type": "string"
+        },
         "kind": {
-            "description": "What to save: a new mission that replaces the current one, a goal, a fact, or a rule about what you may do.\n\n* `mission` - mission\n* `goal` - goal\n* `fact` - fact\n* `rule` - rule",
-            "enum": ["mission", "goal", "fact", "rule"],
+            "description": "Save a mission, goal, fact or rule, or request connector or repository access from the person.\n\n* `mission` - mission\n* `goal` - goal\n* `fact` - fact\n* `rule` - rule\n* `connector` - connector\n* `repository_access` - repository access",
+            "enum": ["mission", "goal", "fact", "rule", "connector", "repository_access"],
+            "type": "string"
+        },
+        "origin": {
+            "description": "Required for a fact. Use owner_said for what the person just told you, or data for what you found.\n\n* `owner_said` - Stated by the owner\n* `data` - Found in data",
+            "enum": ["owner_said", "data"],
+            "type": "string"
+        },
+        "period": {
+            "description": "Goal only: use day, week, or month if the person asked for it. Otherwise omit it.\n\n* `day` - Day\n* `week` - Week\n* `month` - Month",
+            "enum": ["day", "week", "month"],
+            "type": "string"
+        },
+        "role": {
+            "description": "Required for a goal. Choose primary or secondary.\n\n* `primary` - Primary\n* `secondary` - Secondary",
+            "enum": ["primary", "secondary"],
             "type": "string"
         },
         "source_label": {
             "default": "",
-            "description": "Fact only: the name a person sees for the evidence, such as the insight name.",
+            "description": "Fact only: the name of the evidence, such as the insight name or a source the person named. A name without a URL is enough.",
             "maxLength": 120,
             "type": "string"
         },
@@ -37,19 +96,9 @@
             "maxLength": 1000,
             "type": "string"
         },
-        "target": {
-            "description": "Goal only: the value to reach or stay under.",
-            "type": "number"
-        },
         "text": {
-            "description": "The mission, goal, fact or rule, as one clear sentence.",
+            "description": "For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. For the github-other-repositories rule, give just owner/repository. For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the context sentence or GitHub repository as owner/repository. Leave it empty for a connection request.",
             "maxLength": 500,
-            "type": "string"
-        },
-        "unit": {
-            "default": "",
-            "description": "Goal only: the unit, such as 'per week'.",
-            "maxLength": 40,
             "type": "string"
         }
     },

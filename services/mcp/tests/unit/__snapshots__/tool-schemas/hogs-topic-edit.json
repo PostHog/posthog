@@ -1,0 +1,306 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "command": {
+            "anyOf": [
+                {
+                    "description": "Change the mission.",
+                    "properties": {
+                        "expected": {
+                            "anyOf": [
+                                {
+                                    "type": "string"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Mission the person edited. A different current mission rejects the change."
+                        },
+                        "kind": {
+                            "description": "Command kind.",
+                            "enum": ["SetMission"],
+                            "type": "string"
+                        },
+                        "mission": {
+                            "description": "New mission in the person's own words. Keep their pronouns, such as tell me. Use you if addressing them. Never refer to them as the owner.",
+                            "type": "string"
+                        }
+                    },
+                    "required": ["mission", "kind"],
+                    "type": "object"
+                },
+                {
+                    "description": "Save a goal’s text, insight, direction, and optional new rhythm together.",
+                    "properties": {
+                        "better_when": {
+                            "description": "* `up` - Higher is better\n* `down` - Lower is better",
+                            "enum": ["up", "down"],
+                            "type": "string"
+                        },
+                        "goal": {
+                            "description": "Goal ID.",
+                            "type": "string"
+                        },
+                        "insight_short_id": {
+                            "description": "Short ID of a saved insight in the project.",
+                            "maxLength": 12,
+                            "type": "string"
+                        },
+                        "kind": {
+                            "description": "Command kind.",
+                            "enum": ["EditGoal"],
+                            "type": "string"
+                        },
+                        "period": {
+                            "anyOf": [
+                                {
+                                    "description": "* `day` - Day\n* `week` - Week\n* `month` - Month",
+                                    "enum": ["day", "week", "month"],
+                                    "type": "string"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "New period chosen by the person.\n\n* `day` - Day\n* `week` - Week\n* `month` - Month"
+                        },
+                        "text": {
+                            "description": "One clause describing the goal, without numbers.",
+                            "maxLength": 90,
+                            "type": "string"
+                        }
+                    },
+                    "required": ["goal", "text", "insight_short_id", "better_when", "kind"],
+                    "type": "object"
+                },
+                {
+                    "description": "Promote a goal and demote the previous primary.",
+                    "properties": {
+                        "goal": {
+                            "description": "Goal ID.",
+                            "type": "string"
+                        },
+                        "kind": {
+                            "description": "Command kind.",
+                            "enum": ["SetGoalRole"],
+                            "type": "string"
+                        },
+                        "role": {
+                            "description": "The role for this goal.\n\n* `primary` - Primary\n* `secondary` - Secondary",
+                            "enum": ["primary", "secondary"],
+                            "type": "string"
+                        }
+                    },
+                    "required": ["goal", "role", "kind"],
+                    "type": "object"
+                },
+                {
+                    "description": "Set the goal's comparison period.",
+                    "properties": {
+                        "goal": {
+                            "description": "Goal ID.",
+                            "type": "string"
+                        },
+                        "kind": {
+                            "description": "Command kind.",
+                            "enum": ["SetGoalRhythm"],
+                            "type": "string"
+                        },
+                        "period": {
+                            "description": "Period chosen by the person.\n\n* `day` - Day\n* `week` - Week\n* `month` - Month",
+                            "enum": ["day", "week", "month"],
+                            "type": "string"
+                        }
+                    },
+                    "required": ["goal", "period", "kind"],
+                    "type": "object"
+                },
+                {
+                    "description": "Remove a goal and promote a replacement if needed.",
+                    "properties": {
+                        "goal": {
+                            "description": "Goal ID.",
+                            "type": "string"
+                        },
+                        "kind": {
+                            "description": "Command kind.",
+                            "enum": ["RemoveGoal"],
+                            "type": "string"
+                        },
+                        "promote": {
+                            "anyOf": [
+                                {
+                                    "type": "string"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Secondary goal to promote."
+                        }
+                    },
+                    "required": ["goal", "kind"],
+                    "type": "object"
+                },
+                {
+                    "description": "Dismiss the current rhythm suggestion.",
+                    "properties": {
+                        "goal": {
+                            "description": "Goal ID.",
+                            "type": "string"
+                        },
+                        "kind": {
+                            "description": "Command kind.",
+                            "enum": ["DismissGoalRhythm"],
+                            "type": "string"
+                        }
+                    },
+                    "required": ["goal", "kind"],
+                    "type": "object"
+                },
+                {
+                    "description": "Use recent complete periods to learn a new normal range.",
+                    "properties": {
+                        "goal": {
+                            "description": "Goal ID.",
+                            "type": "string"
+                        },
+                        "kind": {
+                            "description": "Command kind.",
+                            "enum": ["AcceptGoalBaseline"],
+                            "type": "string"
+                        }
+                    },
+                    "required": ["goal", "kind"],
+                    "type": "object"
+                },
+                {
+                    "description": "Remove a fact.",
+                    "properties": {
+                        "fact": {
+                            "description": "Fact to remove.",
+                            "type": "string"
+                        },
+                        "kind": {
+                            "description": "Command kind.",
+                            "enum": ["RemoveFact"],
+                            "type": "string"
+                        }
+                    },
+                    "required": ["fact", "kind"],
+                    "type": "object"
+                },
+                {
+                    "description": "Restore a removed fact.",
+                    "properties": {
+                        "fact": {
+                            "description": "Fact to restore.",
+                            "type": "string"
+                        },
+                        "kind": {
+                            "description": "Command kind.",
+                            "enum": ["RestoreFact"],
+                            "type": "string"
+                        }
+                    },
+                    "required": ["fact", "kind"],
+                    "type": "object"
+                },
+                {
+                    "description": "Unlink a source.",
+                    "properties": {
+                        "kind": {
+                            "description": "Command kind.",
+                            "enum": ["RemoveContextSource"],
+                            "type": "string"
+                        },
+                        "source": {
+                            "description": "Source link to remove.",
+                            "type": "string"
+                        }
+                    },
+                    "required": ["source", "kind"],
+                    "type": "object"
+                },
+                {
+                    "description": "Rename the Hog.",
+                    "properties": {
+                        "kind": {
+                            "description": "Command kind.",
+                            "enum": ["RenameTopic"],
+                            "type": "string"
+                        },
+                        "name": {
+                            "description": "New name.",
+                            "type": "string"
+                        }
+                    },
+                    "required": ["name", "kind"],
+                    "type": "object"
+                },
+                {
+                    "description": "Change the portrait and color.",
+                    "properties": {
+                        "icon": {
+                            "description": "New icon.",
+                            "properties": {
+                                "color": {
+                                    "description": "Background color name, such as 'ink' or 'teal'.",
+                                    "type": "string"
+                                },
+                                "hedgehog": {
+                                    "description": "Portrait name, such as 'classic' or 'wizard'.",
+                                    "type": "string"
+                                }
+                            },
+                            "required": ["hedgehog", "color"],
+                            "type": "object"
+                        },
+                        "kind": {
+                            "description": "Command kind.",
+                            "enum": ["SetTopicIcon"],
+                            "type": "string"
+                        }
+                    },
+                    "required": ["icon", "kind"],
+                    "type": "object"
+                },
+                {
+                    "description": "Set the Hog’s weekly budget.",
+                    "properties": {
+                        "kind": {
+                            "description": "Command kind.",
+                            "enum": ["SetBudget"],
+                            "type": "string"
+                        },
+                        "weekly_usd": {
+                            "anyOf": [
+                                {
+                                    "minimum": 1,
+                                    "type": "number"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Weekly limit of at least $1. Null means no limit."
+                        }
+                    },
+                    "required": ["weekly_usd", "kind"],
+                    "type": "object"
+                }
+            ],
+            "description": "The change requested by the person."
+        },
+        "id": {
+            "type": "string"
+        },
+        "request_id": {
+            "description": "ID for this change. Reuse it when retrying.",
+            "type": "string"
+        }
+    },
+    "required": ["id", "request_id", "command"],
+    "type": "object"
+}

@@ -172,7 +172,6 @@ class TestTopics(APIBaseTest):
             complete_task_run(team_id=team_id, run_id=turn.run_id, output=output)
             finish_turn(turn.run_id, team_id)
             state = self.client.get(root + f"topics/{topic_id}/").json()["state"]
-            assert not [row for row in state["threads"] if row.get("need", {}).get("kind") == "goal_offer"]
             thread = next(row for row in state["threads"] if row["id"] == str(turn.message_id))
             return thread["outcomes"][-1]["Reply"]["text"]
 
@@ -798,9 +797,8 @@ class TestTopics(APIBaseTest):
             )
         setup_thread = self.client.get(url).json()["state"]["threads"][0]
         assert setup_thread["unseen"] is False
-        topic.refresh_from_db()
-        topic.state["threads"][0].pop("mission_recap_run", None)
-        topic.save(update_fields=["state"])
+        live_mission = next(row["Reply"]["change"] for row in setup_thread["outcomes"] if "change" in row["Reply"])
+        assert live_mission["kind"] == "mission_set" and live_mission["mission"] == mission
         recap = "I saved the mission and the goal. Next, I can also make a dashboard."
         complete_task_run(team_id=self.team.pk, run_id=turn.run_id, output={"reply": recap})
         finish_turn(turn.run_id, self.team.pk)
@@ -808,6 +806,8 @@ class TestTopics(APIBaseTest):
         assert len(state["scouts"]) == len(state["topic"]["goals"]) == 1
         assert state["threads"][0]["state"] == "Handled"
         replies = [row["Reply"] for row in state["threads"][0]["outcomes"]]
+        assert replies[0]["change"] == live_mission
+        assert next(row["change"] for row in state["activity"] if "change" in row) == live_mission
         assert [row["text"] for row in replies] == [
             f"Set the mission to “{mission}”.",
             "Added the goal “Improve activation”.",
@@ -1460,14 +1460,11 @@ class TestTopics(APIBaseTest):
             reply = question["outcomes"][0]["Reply"]
             assert reply["text"].endswith(proposal["step"])
             orphan_id = str(uuid4())
-            old_text = reply["text"] + "\n\nShould I start this task?"
             orphan = {
                 **question,
                 "id": orphan_id,
                 "key": f"chat-event:{orphan_id}",
                 "need": {**question["need"], "id": orphan_id, "source": str(uuid4())},
-                "summary": old_text,
-                "outcomes": [{"Reply": {**reply, "text": old_text}}],
             }
             topic.refresh_from_db()
             topic.state["threads"].append(orphan)

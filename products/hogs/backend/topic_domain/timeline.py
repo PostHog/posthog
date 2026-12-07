@@ -2,7 +2,6 @@ from datetime import datetime
 
 _CHANGES = (
     "Added the goal ",
-    "Set the mission to ",
     "Learned ",
     "Removed the fact ",
     "Added the rule ",
@@ -42,7 +41,7 @@ def _thread_items(thread: dict, tasks: dict) -> list[tuple[str, str, str, bool]]
         at = reply.get("at") or thread["updated_at"]
         row = (f"{thread['id']}-reply-{index}", at, at, False)
         if index < last_reply and reply.get("system") and not (thread.get("need") and index > 0):
-            if reply["text"].strip().startswith(_CHANGES):
+            if reply.get("change") or reply["text"].strip().startswith(_CHANGES):
                 held.append(row)
                 continue
         items.append(row)

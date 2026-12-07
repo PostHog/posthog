@@ -20,7 +20,7 @@ from posthog.models import Team, User
 from products.hogs.backend import replication, scouts
 from products.hogs.backend.board import finish_board, stop_jobs
 from products.hogs.backend.budget import week_spend
-from products.hogs.backend.chat import finish_turn, plain_reply, related_turns, stop_turn
+from products.hogs.backend.chat import finish_turn, related_turns, stop_turn
 from products.hogs.backend.connectors import status as connector_status
 from products.hogs.backend.domain import transition
 from products.hogs.backend.facade.contracts import ChangesPage, CommandOutcome, FileData, TopicBudget, TopicDetails
@@ -33,6 +33,7 @@ from products.hogs.backend.model_selection import available_chat_models, resolve
 from products.hogs.backend.models import BoardRun, ChatTurn, CommandReceipt, FileRevision, Topic
 from products.hogs.backend.routines import sync_routine_status
 from products.hogs.backend.scout_registry import scout_team_id
+from products.hogs.backend.source_links import normalize_reply_links
 from products.hogs.backend.topic_domain import research
 from products.hogs.backend.topic_domain.commands import timestamp
 from products.hogs.backend.topic_domain.common import error_text
@@ -266,7 +267,7 @@ def _plain_outcomes(outcomes: list[Any], turns: list[tuple[str, str]]) -> list[A
         if not _is_reply(outcome):
             plain.append(outcome)
             continue
-        reply = {**outcome["Reply"], "text": plain_reply(outcome["Reply"]["text"])}
+        reply = {**outcome["Reply"], "text": normalize_reply_links(outcome["Reply"]["text"])}
         if known is not None:
             at, run = next(known)
             reply.setdefault("at", at)
@@ -309,10 +310,6 @@ def _research_copy(state: dict, threads: list[dict]) -> dict:
                 finding["not_proven"] = ""
             if has_card:
                 finding.pop("details", None)
-        elif row["finding"].startswith("Research follow-up: "):
-            finding.update(
-                finding=f"The follow-up check is complete. {finding['cause']}", cause="", evidence=[], not_proven=""
-            )
         elif row["evidence"]:
             headline = describe_evidence(row["evidence"], recorded_events=row.get("recorded_events", False))
             finding.update(
@@ -335,12 +332,6 @@ def _research_copy(state: dict, threads: list[dict]) -> dict:
                         outcome["Reply"]["text"] = (
                             after + plain_research_text(outcome["Reply"]["text"][len(before) :])
                         ).strip()
-        elif thread.get("summary") == "Stop requested." and thread["key"] == f"chat-event:{key}":
-            line = "Asked the running work to stop."
-            thread.update(summary=line, subject=line)
-            for outcome in thread["outcomes"]:
-                if "Reply" in outcome and outcome["Reply"]["text"] == "Stop requested.":
-                    outcome["Reply"]["text"] = line
 
     goals = {goal["id"]: goal for goal in state["topic"]["goals"]}
     proposals = {
@@ -375,18 +366,11 @@ def _plain_state(state: dict, replied: dict[str, list[tuple[str, str]]]) -> dict
         for thread in state.get("threads", [])
     ]
     project_needs(state, threads, timezone.now())
-    for thread in threads:
-        disposition = thread["state"]
-        if isinstance(disposition, dict) and any(
-            isinstance(suggestion, dict) and "Setup" in suggestion
-            for suggestion in disposition.get("NeedsYou", {}).get("suggestions", [])
-        ):
-            thread.update(state="Handled", unseen=False)
     tasks = []
     for item in state.get("tasks", []):
         task = dict(item)
         if isinstance(task.get("result"), str):
-            task["result"] = plain_reply(task["result"], task=task.get("assignment") != "ChatAnswer")
+            task["result"] = normalize_reply_links(task["result"])
         tasks.append(task)
     topic = state["topic"]
     public = {
@@ -394,23 +378,18 @@ def _plain_state(state: dict, replied: dict[str, list[tuple[str, str]]]) -> dict
         for key, value in state.items()
         if key
         not in {
-            "setup_pending",
-            "setup_run",
             "pending_chat_stops",
             "goal_scout_runs",
             "scout_registry",
             "scout_stop",
-            "chat_goal_status_output",
             "last_visited_at",
-            "insight_interest",
-            "daily_goal_offer",
         }
     }
     return {
         **public,
         "activity": [
             {**row, "text": notice_line(row["text"])}
-            if row["actor"] == "Agent" and row["text"].startswith("Set the mission to ")
+            if row["actor"] == "Agent" and row.get("change", {}).get("kind") == "mission_set"
             else row
             for row in state.get("activity", [])
         ],
@@ -446,6 +425,9 @@ def _plain_state(state: dict, replied: dict[str, list[tuple[str, str]]]) -> dict
         "pending_goal_research": [
             {
                 **{key: value for key, value in trigger.items() if key != "followup"},
+                "segments": [
+                    {key: value for key, value in row.items() if key != "rest_after"} for row in trigger["segments"]
+                ],
                 **(
                     {
                         "reason": "The check ended without a usable result."

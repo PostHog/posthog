@@ -1,0 +1,19 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "id": {
+            "type": "string"
+        },
+        "need_id": {
+            "description": "Card ID the person is answering.",
+            "type": "string"
+        },
+        "option": {
+            "description": "An option offered by the card.",
+            "maxLength": 32,
+            "type": "string"
+        }
+    },
+    "required": ["id", "need_id", "option"],
+    "type": "object"
+}

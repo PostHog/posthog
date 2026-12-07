@@ -15,7 +15,7 @@ import products.hogs.backend.service as service
 import products.hogs.backend.replication as replication
 from products.hogs.backend.board import RETRY_MESSAGE, send_task_message
 from products.hogs.backend.budget import BUDGET_USED, BudgetUsed, budget_blocked, weekly_limit
-from products.hogs.backend.chat import goal_recap, start_turn
+from products.hogs.backend.chat import start_turn
 from products.hogs.backend.connectors import confirm as confirm_connector
 from products.hogs.backend.domain import transition
 from products.hogs.backend.github import repository_suggestion, selected_repositories
@@ -24,7 +24,7 @@ from products.hogs.backend.locks import lock_owner
 from products.hogs.backend.models import CommandReceipt, Topic
 from products.hogs.backend.scout_registry import scout_team_id
 from products.hogs.backend.tasks.tasks import check_topic_goals, schedule_topic_reconciliation
-from products.hogs.backend.topic_domain import context, goal_offers, needs, research
+from products.hogs.backend.topic_domain import context, needs, research
 from products.hogs.backend.topic_domain.commands import timestamp, weekly_budget
 from products.hogs.backend.topic_domain.inbox import conversation_event
 from products.signals.backend.facade import api as signals
@@ -351,30 +351,6 @@ def _implementation_action(topic: Topic, source: str, action: str) -> str | None
     return "Retry requested."
 
 
-def _goal_offer(topic: Topic, key: UUID, action: str, request: Request | None) -> str:
-    if not (offer := goal_offers.current_offer(topic.state)):
-        raise ValidationError("This request is no longer open.")
-    if action == goal_offers.DECLINE:
-        topic.state.pop("daily_goal_offer")
-        return "Left the insight without a daily check."
-    insight = offer["insight"]
-    _send(
-        topic,
-        key,
-        {
-            "kind": "AddGoal",
-            "text": goal_offers.goal_name(insight["name"]),
-            "insight_short_id": insight["short_id"],
-            "period": "day",
-            "role": "secondary" if topic.state["topic"]["goals"] else "primary",
-            "better_when": "up",
-        },
-        request,
-    )
-    topic.state.pop("daily_goal_offer")
-    return goal_recap(topic, next(goal for goal in topic.state["topic"]["goals"] if goal["id"] == str(key)))
-
-
 def _perform(
     topic: Topic, key: UUID, need: dict, action: str, payload: dict, request: Request | None, message_id: str | None
 ) -> str | None:
@@ -424,8 +400,6 @@ def _perform(
             thread["report_reaction"].pop("need", None)
             thread["report_reaction"].pop("report", None)
             return "Skipped the check."
-        case "goal_offer":
-            return _goal_offer(topic, key, action, request)
         case "implementation":
             return _implementation_action(topic, source, action)
         case "goal":
