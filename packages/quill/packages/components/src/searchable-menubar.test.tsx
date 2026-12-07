@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { useState } from 'react'
 
 import {
     SearchableMenubar,
@@ -7,23 +8,30 @@ import {
     SearchableMenubarMenu,
 } from './searchable-menubar'
 
-describe('SearchableMenubar', () => {
-    afterEach(cleanup)
-
-    it('finds an item of a closed menu and toggles it from the search result', async () => {
-        const onCheckedChange = jest.fn()
-        render(
+function LegendToggle(): React.ReactElement {
+    const [legend, setLegend] = useState(false)
+    return (
+        <>
+            <output>{legend ? 'Legend shown' : 'Legend hidden'}</output>
             <SearchableMenubar>
                 <SearchableMenubarMenu label="File">
                     <SearchableMenubarItem>Export</SearchableMenubarItem>
                 </SearchableMenubarMenu>
                 <SearchableMenubarMenu label="View">
-                    <SearchableMenubarCheckboxItem checked={false} onCheckedChange={onCheckedChange}>
+                    <SearchableMenubarCheckboxItem checked={legend} onCheckedChange={setLegend}>
                         Show legend
                     </SearchableMenubarCheckboxItem>
                 </SearchableMenubarMenu>
             </SearchableMenubar>
-        )
+        </>
+    )
+}
+
+describe('SearchableMenubar', () => {
+    afterEach(cleanup)
+
+    it('finds an item of a closed menu and toggles it from the search result', async () => {
+        render(<LegendToggle />)
 
         const fileTrigger = await screen.findByText('File')
         await act(async () => {
@@ -39,6 +47,6 @@ describe('SearchableMenubar', () => {
             fireEvent.click(result)
         })
 
-        expect(onCheckedChange).toHaveBeenCalledWith(true)
+        expect(await screen.findByText('Legend shown')).toBeTruthy()
     })
 })
