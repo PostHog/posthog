@@ -3032,12 +3032,11 @@ class TaskRun(models.Model):
             run = cls.objects.select_for_update().filter(id=run_id).only("id", "team_id").first()
             if run is None:
                 return 0
-            registrations = AgentEgressRegistration.objects.for_team(run.team_id).filter(
-                task_run_id=run.id, revoked=False
-            )
+            registrations = AgentEgressRegistration.objects.for_team(run.team_id).filter(task_run_id=run.id)
             if sandbox_id is not None:
                 registrations = registrations.filter(sandbox_id=sandbox_id)
-            return registrations.update(
+            registrations.filter(revoked=True).update(git_read_grant=None, github_api_read_grant=None)
+            return registrations.filter(revoked=False).update(
                 revoked=True,
                 revoked_at=django_timezone.now(),
                 revoked_by="tasks-worker",
