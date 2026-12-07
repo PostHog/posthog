@@ -1348,10 +1348,13 @@ export const WarehouseSavedQueriesCheckIncrementalCreateBody = /* @__PURE__ */ z
  * Accepts a list of view IDs in the request body: {"view_ids": ["id1", "id2", ...]}
  * This endpoint is idempotent - calling it on models that are already running is safe.
  */
+export const warehouseSavedQueriesResumeSchedulesCreateBodyViewIdsMax = 100
+
 export const WarehouseSavedQueriesResumeSchedulesCreateBody = /* @__PURE__ */ zod
     .object({
         view_ids: zod
             .array(zod.uuid())
+            .max(warehouseSavedQueriesResumeSchedulesCreateBodyViewIdsMax)
             .describe(
                 'Ids of the saved queries to resume. An id is ignored when it is not in this project, has been deleted, or you cannot edit it.'
             ),

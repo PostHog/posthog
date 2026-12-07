@@ -3262,7 +3262,10 @@ export interface IncrementalEligibilityApi {
  * Body of the `resume_schedules` action.
  */
 export interface SavedQueryResumeSchedulesRequestApi {
-    /** Ids of the saved queries to resume. An id is ignored when it is not in this project, has been deleted, or you cannot edit it. */
+    /**
+     * Ids of the saved queries to resume. An id is ignored when it is not in this project, has been deleted, or you cannot edit it.
+     * @maxItems 100
+     */
     view_ids: string[]
 }
 
