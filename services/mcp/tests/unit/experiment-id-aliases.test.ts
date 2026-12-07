@@ -169,7 +169,7 @@ describe('feature flag id aliases', () => {
     const REQUIRED_EXTRAS: Record<string, Record<string, unknown>> = {
         'feature-flags-test-evaluation-create': { distinct_id: 'user-1' },
         'feature-flag-get-version': { version_number: 2 },
-        'feature-flag-replication-preview': { project_id: 2 },
+        'feature-flag-replication-preview': { target_project_id: 2 },
         'feature-flag-restore-version': { version_number: 2, version: 3 },
         'feature-flag-roll-out-to-everyone': { version: 3 },
         'feature-flag-rules-update': {
