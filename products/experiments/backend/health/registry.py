@@ -378,6 +378,7 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "results and the CUPED adjustment."
         ),
         run=pre_exposure_difference,
+        runs_on_flag_rule=True,
         read=pre_exposure_difference_values,
         read_rows=pre_exposure_difference_rows,
         rule=ExperimentHealthCheckRule(
