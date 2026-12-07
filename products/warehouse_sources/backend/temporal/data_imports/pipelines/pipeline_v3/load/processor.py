@@ -132,18 +132,21 @@ def _load_reported(
     # The consumer is where v3 merges — the memory-heavy phase — actually run, so it must self-report
     # like the import activity does. Its own span key: extract (activity) and load (here) run
     # concurrently for the same job and must not clobber each other's reports.
-    with workload_reporting(
-        team_id=export_signal.team_id,
-        schema_id=str(export_signal.schema_id),
-        run_id=f"{export_signal.job_id}:load",
-        host=socket.gethostname(),
-        initial_phase="load",
+    # The job scope also covers the failure handling below, so a customer line written there still reaches the sync's log.
+    with (
+        workload_reporting(
+            team_id=export_signal.team_id,
+            schema_id=str(export_signal.schema_id),
+            run_id=f"{export_signal.job_id}:load",
+            host=socket.gethostname(),
+            initial_phase="load",
+        ),
+        ExitStack() as job_scope,
     ):
         # Reconnect stale app-DB connections up front so the ORM queries below don't burn all batch attempts.
         close_old_connections()
         try:
-            with ExitStack() as job_scope:
-                _load_batches(batches, progress_callback, verify_ownership, attempt, job_scope)
+            _load_batches(batches, progress_callback, verify_ownership, attempt, job_scope)
         except OwnershipLostError:
             # Benign fencing abandon: the engine re-raises this without writing a
             # failure status, so it must not count as a load failure in analytics either.

@@ -164,7 +164,7 @@ def scoped_job_context(
     pipeline_version: str | None = None,
     workflow_run_id: str | None = None,
 ) -> Iterator[JobContext]:
-    """Context-manager variant for tests / synthetic call sites.
+    """Binds a sync's job context for one block, such as one batch load inside the queue consumer.
 
     Restores the previous job context, structlog contextvars and exception context on exit, so a
     caller's own log fields survive a nested sync and test isolation doesn't depend on later activities.
