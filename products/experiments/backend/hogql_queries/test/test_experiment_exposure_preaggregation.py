@@ -1097,8 +1097,8 @@ class TestExperimentExposurePreaggregation(ExperimentQueryRunnerBaseTest):
             team=self.team,
             user_facing=False,
             error_event_context=None,
-            byte_limited_scans=frozenset({known}),
         )
+        runner.byte_limited_scans = frozenset({known})
 
         with self.assertRaises(Exception) as raised:
             runner.calculate()

@@ -21,7 +21,6 @@ from posthog.schema import (
 
 from posthog.clickhouse.client.connection import Workload
 from posthog.clickhouse.query_tagging import tag_queries
-from posthog.hogql_queries.query_runner import ExecutionMode
 from posthog.sync import database_sync_to_async
 from posthog.temporal.common.heartbeat_sync import HeartbeaterSync
 
@@ -220,10 +219,6 @@ def _calculate_experiment_regular_metric_sync(
     query_to_utc = experiment_window_end(experiment, now_utc)
 
     display_key: str | None = None
-    scan_memo = ByteLimitedScanMemo(team_id=experiment.team_id, experiment_id=experiment_id)
-    byte_limit_lowered_before_run = scan_memo.byte_limit_lowered()
-    query_runner: ExperimentQueryRunner | None = None
-    calculation_config: MetricCalculationConfig | None = None
     try:
         # Inside the try so a malformed stored metric dict follows the same
         # failure path as a query error instead of escaping the activity.
@@ -262,11 +257,11 @@ def _calculate_experiment_regular_metric_sync(
                 error_message=_SETTINGS_DRIFT_MESSAGE,
                 skipped=True,
             )
-        query_runner.byte_limited_scans = scan_memo.known_scans(calculation_config, window=query_to_utc)
         display_key = calculation_config.legacy_key()
         tag_queries(trigger="warming/experiment_timeseries")
-        result = query_runner.run(execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
-        scan_memo.forget(calculation_config, window=query_to_utc, scan=query_runner.direct_scan)
+        result = ByteLimitedScanMemo(team_id=experiment.team_id, experiment_id=experiment_id).run_query(
+            query_runner, calculation_config, window=query_to_utc
+        )
         result_dict = sanitize_non_finite(result.model_dump(mode="json"))
 
         record_daily_metric_result(
@@ -335,14 +330,6 @@ def _calculate_experiment_regular_metric_sync(
         )
 
     except Exception as e:
-        if calculation_config is not None and query_runner is not None:
-            scan_memo.record_failure(
-                calculation_config,
-                window=query_to_utc,
-                scan=query_runner.direct_scan,
-                error=e,
-                byte_limit_lowered_before_run=byte_limit_lowered_before_run,
-            )
         # A broken metric config fails deterministically: return it (not raise) so Temporal
         # doesn't retry and the worker interceptor doesn't report it to error tracking.
         is_permanent = classify_experiment_query_error(e) == "validation_error"
@@ -541,10 +528,6 @@ def _calculate_experiment_saved_metric_sync(
     query_to_utc = experiment_window_end(experiment, now_utc)
 
     display_key: str | None = None
-    scan_memo = ByteLimitedScanMemo(team_id=experiment.team_id, experiment_id=experiment_id)
-    byte_limit_lowered_before_run = scan_memo.byte_limit_lowered()
-    query_runner: ExperimentQueryRunner | None = None
-    calculation_config: MetricCalculationConfig | None = None
     try:
         # Inside the try so a malformed stored metric dict follows the same
         # failure path as a query error instead of escaping the activity.
@@ -583,11 +566,11 @@ def _calculate_experiment_saved_metric_sync(
                 error_message=_SETTINGS_DRIFT_MESSAGE,
                 skipped=True,
             )
-        query_runner.byte_limited_scans = scan_memo.known_scans(calculation_config, window=query_to_utc)
         display_key = calculation_config.legacy_key()
         tag_queries(trigger="warming/experiment_timeseries")
-        result = query_runner.run(execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
-        scan_memo.forget(calculation_config, window=query_to_utc, scan=query_runner.direct_scan)
+        result = ByteLimitedScanMemo(team_id=experiment.team_id, experiment_id=experiment_id).run_query(
+            query_runner, calculation_config, window=query_to_utc
+        )
         result_dict = sanitize_non_finite(result.model_dump(mode="json"))
 
         record_daily_metric_result(
@@ -656,14 +639,6 @@ def _calculate_experiment_saved_metric_sync(
         )
 
     except Exception as e:
-        if calculation_config is not None and query_runner is not None:
-            scan_memo.record_failure(
-                calculation_config,
-                window=query_to_utc,
-                scan=query_runner.direct_scan,
-                error=e,
-                byte_limit_lowered_before_run=byte_limit_lowered_before_run,
-            )
         # A broken metric config fails deterministically: return it (not raise) so Temporal
         # doesn't retry and the worker interceptor doesn't report it to error tracking.
         is_permanent = classify_experiment_query_error(e) == "validation_error"

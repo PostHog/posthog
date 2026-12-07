@@ -72,6 +72,23 @@ class TestDailyMetricActivities(ExperimentQueryRunnerBaseTest):
             mock_runner_class.return_value.direct_scan = None
             yield mock_runner_class
 
+    def _attach_purchase_metric(self, experiment: Experiment, kind: str) -> dict:
+        metric_dict = ExperimentMeanMetric(uuid=str(uuid4()), source=EventsNode(event="purchase")).model_dump(
+            mode="json"
+        )
+        if kind == "regular":
+            experiment.metrics = [metric_dict]
+            experiment.save()
+        else:
+            ExperimentToSavedMetric.objects.create(
+                experiment=experiment,
+                saved_metric=ExperimentSavedMetric.objects.create(
+                    name="saved", team=self.team, query=metric_dict, created_by=self.user
+                ),
+                metadata={"type": "primary"},
+            )
+        return metric_dict
+
     def _hold_window(self, experiment_id: int, metric_uuid: str, query_to: datetime, fingerprint: str | None) -> None:
         if fingerprint is not None:
             ExperimentMetricResult.objects.create(
@@ -185,20 +202,7 @@ class TestDailyMetricActivities(ExperimentQueryRunnerBaseTest):
             start_date=datetime(2020, 1, 1, 0, 0, 0),
             end_date=datetime(2020, 1, 5, 0, 0, 0),
         )
-        metric_dict = ExperimentMeanMetric(uuid=str(uuid4()), source=EventsNode(event="purchase")).model_dump(
-            mode="json"
-        )
-        if kind == "regular":
-            experiment.metrics = [metric_dict]
-            experiment.save()
-        else:
-            ExperimentToSavedMetric.objects.create(
-                experiment=experiment,
-                saved_metric=ExperimentSavedMetric.objects.create(
-                    name="saved", team=self.team, query=metric_dict, created_by=self.user
-                ),
-                metadata={"type": "primary"},
-            )
+        metric_dict = self._attach_purchase_metric(experiment, kind)
         settings_a = get_metric_calculation_config(experiment, metric_dict["uuid"])
         assert settings_a is not None
         queued_key = settings_a.key_for_version(key_version)
@@ -445,20 +449,7 @@ class TestDailyMetricActivities(ExperimentQueryRunnerBaseTest):
         experiment = self.create_experiment(
             feature_flag=self.create_feature_flag(), start_date=datetime(2020, 1, 1, 0, 0, 0)
         )
-        metric_dict = ExperimentMeanMetric(uuid=str(uuid4()), source=EventsNode(event="purchase")).model_dump(
-            mode="json"
-        )
-        if kind == "regular":
-            experiment.metrics = [metric_dict]
-            experiment.save()
-        else:
-            ExperimentToSavedMetric.objects.create(
-                experiment=experiment,
-                saved_metric=ExperimentSavedMetric.objects.create(
-                    name="saved", team=self.team, query=metric_dict, created_by=self.user
-                ),
-                metadata={"type": "primary"},
-            )
+        metric_dict = self._attach_purchase_metric(experiment, kind)
         queued_key = self._queued_key(experiment, metric_dict["uuid"])
         read_error = wrap_clickhouse_query_error(ServerException("Limit for bytes to read exceeded", code=307))
 

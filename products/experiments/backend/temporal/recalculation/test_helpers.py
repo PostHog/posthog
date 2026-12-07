@@ -2,17 +2,25 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime
 
 from unittest.mock import MagicMock, patch
 
+from django.utils import timezone
+
 from posthog.schema import PrecomputationMode
 
+from posthog.models.team import Team
+from posthog.models.user import User
+
+from products.experiments.backend.models.experiment import Experiment, ExperimentMetricsRecalculation
 from products.experiments.backend.temporal.models import RecalculationProgressUpdate
 from products.experiments.backend.temporal.recalculation.calculation import (
     _calculate_experiment_metric_for_recalculation_sync,
 )
 from products.experiments.backend.temporal.recalculation.discovery import _discover_experiment_metrics_sync
 from products.experiments.backend.temporal.recalculation.progress import _update_recalculation_progress_sync
+from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
 _discover_raw = _discover_experiment_metrics_sync.func  # type: ignore[attr-defined]
 
@@ -61,12 +69,68 @@ def _patched_runner() -> Iterator[MagicMock]:
     with patch("products.experiments.backend.temporal.recalculation.calculation.ExperimentQueryRunner") as mock_runner:
         # A MagicMock in this attribute can't be stored in `metric_errors`.
         mock_runner.return_value.exposures_path = None
-        # A mocked runner sends no query, so it scans nothing.
+        # A MagicMock in this attribute reads as a direct scan, so the memo would record the mock's byte-limit errors.
         mock_runner.return_value.direct_scan = None
         yield mock_runner
 
 
 _QUERY_TO = "2026-05-29T12:00:00+00:00"
+
+
+class CalculationRowsMixin:
+    team: Team
+    user: User
+
+    def _flag(self, key: str) -> FeatureFlag:
+        return FeatureFlag.objects.create(
+            team=self.team,
+            created_by=self.user,
+            key=key,
+            name=f"Flag for {key}",
+            filters={
+                "groups": [{"properties": [], "rollout_percentage": 100}],
+                "multivariate": {
+                    "variants": [
+                        {"key": "control", "name": "Control", "rollout_percentage": 50},
+                        {"key": "test", "name": "Test", "rollout_percentage": 50},
+                    ]
+                },
+            },
+        )
+
+    def _experiment(self, flag_key: str, *, with_start_date: bool = True, metrics=None) -> Experiment:
+        exp = Experiment.objects.create(
+            team=self.team,
+            created_by=self.user,
+            feature_flag=self._flag(flag_key),
+            name="exp",
+            start_date=timezone.now() if with_start_date else None,
+        )
+        if metrics is not None:
+            exp.metrics = metrics
+            exp.save()
+        return exp
+
+    def _recalc(
+        self,
+        exp: Experiment,
+        *,
+        metric_uuids: list[str],
+        total: int | None = None,
+        query_to: datetime | None = None,
+        trigger: str = ExperimentMetricsRecalculation.Trigger.MANUAL,
+    ) -> ExperimentMetricsRecalculation:
+        """Create a recalc row in the post-discovery + post-start state, so the calculate activity's
+        input-validation guards (metric_uuids membership, query_to set) are satisfied as the workflow
+        would have set them."""
+        return ExperimentMetricsRecalculation.objects.create(
+            team=self.team,
+            experiment=exp,
+            metric_uuids=metric_uuids,
+            total_metrics=total if total is not None else len(metric_uuids),
+            query_to=query_to or datetime.fromisoformat(_QUERY_TO),
+            trigger=trigger,
+        )
 
 
 def _mean_metric(uuid: str) -> dict:

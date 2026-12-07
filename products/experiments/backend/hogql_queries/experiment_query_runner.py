@@ -2,7 +2,7 @@ import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from functools import cached_property
-from typing import NoReturn, Optional
+from typing import Optional
 
 import structlog
 import posthoganalytics
@@ -147,14 +147,10 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
         error_event_context: Optional[str] = "ui",
         experiment: Optional[Experiment] = None,
         team_experiments_config: Optional[TeamExperimentsConfig] = None,
-        byte_limited_scans: frozenset[DirectScan] = frozenset(),
         **kwargs,
     ) -> None:
         super().__init__(*args, **kwargs)
         self.user_facing = user_facing
-        # Direct scans of this window that are known to reach the byte limit, from `ByteLimitedScanMemo`. A query that
-        # covers one of them fails without its scan.
-        self.byte_limited_scans = byte_limited_scans
         self.max_execution_time = max_execution_time if max_execution_time is not None else MAX_EXECUTION_TIME
         self.bypass_warehouse_access_control = bypass_warehouse_access_control
         self._requested_as_of = as_of
@@ -243,6 +239,8 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
         self._is_precomputed: bool = False  # exposures precompute
         self.exposures_path: ExposuresPath | None = None
         self._metric_events_precomputed: bool = False
+        # Set by `ByteLimitedScanMemo.run_query`. A query that covers one of these scans fails without its scan.
+        self.byte_limited_scans: frozenset[DirectScan] = frozenset()
         # The sides that the built query reads from the events table. None until the runner builds the query, so a
         # query that a known byte-limited scan stopped leaves it None.
         self.direct_scan: DirectScan | None = None
@@ -365,9 +363,11 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
             feature_flag_rule_id=self.feature_flag_rule_id,
         )
 
-    def _fail_on_byte_limited_scan(self, scan: DirectScan) -> NoReturn:
-        """Raise the byte-limit error of the direct scan without the scan, because the same scan of a window that this
-        window contains already reached the limit."""
+    def _fail_on_known_byte_limited_scan(self, scan: DirectScan) -> None:
+        """Raise the byte-limit error of `scan` without the scan when `scan` covers a known byte-limited scan, because
+        the same scan of a window that this window contains already reached the limit."""
+        if not any(scan.covers(known) for known in self.byte_limited_scans):
+            return
         # metric_errors and the metric calculation health check read where the failed query read the exposures.
         self.exposures_path = ExposuresPath.DIRECT_SCAN if scan.exposures else ExposuresPath.PRECOMPUTED
         BYTE_LIMITED_SCANS_SKIPPED.labels(direct_scan=scan.label).inc()
@@ -454,8 +454,7 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
                     )
 
         scan = DirectScan(exposures=not self._is_precomputed, metric_events=not self._metric_events_precomputed)
-        if any(scan.covers(known) for known in self.byte_limited_scans):
-            self._fail_on_byte_limited_scan(scan)
+        self._fail_on_known_byte_limited_scan(scan)
         self.direct_scan = scan
 
         return builder.build_query(

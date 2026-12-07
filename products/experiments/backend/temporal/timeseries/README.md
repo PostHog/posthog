@@ -46,7 +46,7 @@ When they do not, the activity skips the metric: it stores no result or failure,
 The workflow counts such metrics as skipped, not as failed, and the next scheduled run computes them under the new settings.
 
 A direct scan that reached the ClickHouse byte limit reaches it again for every window that contains its window.
-After the settings check, the activity passes the runner the byte-limited scans of the queued config from `ByteLimitedScanMemo`, which the recalculation shares.
+After the settings check, the activity runs the query through `ByteLimitedScanMemo.run_query` under the queued config, as the recalculation does.
 A query that would repeat one of them fails with the same `byte_limit` error and sends no query, so the activity's retries and the next days cost no scan until the entry expires.
 See "Direct scans past the byte limit" in [`../ARCHITECTURE.md`](../ARCHITECTURE.md).
 

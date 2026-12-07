@@ -17,7 +17,6 @@ from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.exceptions import ClickHouseAtCapacity
 from posthog.exceptions_capture import capture_exception
-from posthog.hogql_queries.query_runner import ExecutionMode
 from posthog.models.scoping import team_scope
 from posthog.sync import database_sync_to_async_pool
 from posthog.temporal.common.errors import NonReportableApplicationError
@@ -197,15 +196,6 @@ def _calculate_experiment_metric_for_recalculation_sync(
         calc_started_at = time.perf_counter()
         query_from = experiment.start_date
 
-        scan_memo = ByteLimitedScanMemo(team_id=state.team_id, experiment_id=experiment_id)
-        # The retry button scans again, so a person can recover a metric whose read got cheaper.
-        byte_limited_scans = (
-            frozenset()
-            if state.trigger == ExperimentMetricsRecalculation.Trigger.MANUAL_RETRY
-            else scan_memo.known_scans(calculation_config, window=query_to_dt)
-        )
-        byte_limit_lowered_before_run = scan_memo.byte_limit_lowered()
-
         runner: ExperimentQueryRunner | None = None
 
         def record_terminal_error(message: str, error_type: str, *, retriable: bool) -> None:
@@ -263,7 +253,6 @@ def _calculate_experiment_metric_for_recalculation_sync(
                 max_execution_time=METRIC_CALC_MAX_EXECUTION_TIME_SECONDS,
                 experiment=experiment,
                 team_experiments_config=team_config,
-                byte_limited_scans=byte_limited_scans,
             )
 
             # Attribute CH load back to this team + product so query_log analysis can tell whose recalc is
@@ -277,8 +266,13 @@ def _calculate_experiment_metric_for_recalculation_sync(
                 # Also covers the precompute inserts, which run inside this context.
                 ch_user=recalculation_clickhouse_user(task_queue),
             ):
-                result = runner.run(execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
-            scan_memo.forget(calculation_config, window=query_to_dt, scan=runner.direct_scan)
+                result = ByteLimitedScanMemo(team_id=state.team_id, experiment_id=experiment_id).run_query(
+                    runner,
+                    calculation_config,
+                    window=query_to_dt,
+                    # The retry button scans again, so a person can recover a metric whose read got cheaper.
+                    read_entries=state.trigger != ExperimentMetricsRecalculation.Trigger.MANUAL_RETRY,
+                )
             result_dict = sanitize_non_finite(result.model_dump(mode="json"))
 
             with transaction.atomic():
@@ -399,13 +393,6 @@ def _calculate_experiment_metric_for_recalculation_sync(
             ) from e
 
         except Exception as e:
-            scan_memo.record_failure(
-                calculation_config,
-                window=query_to_dt,
-                scan=runner.direct_scan if runner is not None else None,
-                error=e,
-                byte_limit_lowered_before_run=byte_limit_lowered_before_run,
-            )
             message = str(e)[: attempt_records._MAX_ERROR_MESSAGE_LENGTH]
             error_type = classify_experiment_query_error(e)
             is_permanent = error_type in NON_RETRYABLE_ERROR_TYPES or isinstance(e, ValueError)

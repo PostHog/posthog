@@ -20,18 +20,22 @@ The entries live in Redis. A lost entry costs one more scan, so a Redis error on
 """
 
 from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
 
 import structlog
+from pydantic import BaseModel
 
 from posthog.clickhouse.client.execute import kill_switch_overrides
 from posthog.dataclasses import frozen
+from posthog.hogql_queries.query_runner import ExecutionMode
 from posthog.redis import get_client
 
 from products.experiments.backend.hogql_queries.error_handling import is_byte_limit_error
 from products.experiments.backend.metric_calculation.config import CALCULATION_KEY_VERSION, MetricCalculationConfig
 
-# A scan only reads more as its window grows, so a new scan before this age almost always fails again. After this age,
-# one new scan checks whether a change outside the calculation key made the read fit. The retry button checks at once.
+if TYPE_CHECKING:
+    from products.experiments.backend.hogql_queries.experiment_query_runner import ExperimentQueryRunner
+
 BYTE_LIMITED_SCAN_MAX_AGE = timedelta(days=7)
 
 _KEY_PREFIX = "experiments:byte_limited_scan:v1"
@@ -69,12 +73,12 @@ _DIRECT_SCANS = (
 )
 
 
-def _parse_window(raw: bytes | str | None) -> datetime | None:
+def _parse_window(raw: bytes | None) -> datetime | None:
     if raw is None:
         return None
     try:
-        return datetime.fromisoformat(raw.decode() if isinstance(raw, bytes) else raw)
-    except (ValueError, UnicodeDecodeError):
+        return datetime.fromisoformat(raw.decode())
+    except ValueError:
         return None
 
 
@@ -90,37 +94,52 @@ class ByteLimitedScanMemo:
     team_id: int
     experiment_id: int
 
-    def known_scans(self, calculation_config: MetricCalculationConfig, *, window: datetime) -> frozenset[DirectScan]:
-        """The direct scans under this config that reached the byte limit within `BYTE_LIMITED_SCAN_MAX_AGE`, at a
-        window that `window` contains. A query of `window` that covers one of them reaches the limit too."""
-        failed_windows = self._failed_windows(_config_key(calculation_config))
-        return frozenset(scan for scan, failed_window in failed_windows.items() if failed_window <= window)
-
-    def byte_limit_lowered(self) -> bool:
-        """Whether the ClickHouse kill switch lowers the team's `max_bytes_to_read` now."""
-        return "max_bytes_to_read" in kill_switch_overrides(self.team_id)
-
-    def record_failure(
+    def run_query(
         self,
+        runner: "ExperimentQueryRunner",
         calculation_config: MetricCalculationConfig,
         *,
         window: datetime,
-        scan: DirectScan | None,
-        error: Exception,
-        byte_limit_lowered_before_run: bool,
+        read_entries: bool = True,
+    ) -> BaseModel:
+        """Run the query of `runner` at `window`. With `read_entries`, the runner fails at once when its query covers a
+        scan that reached the byte limit under this config at a window that `window` contains. A scan that reaches the
+        limit makes an entry, and a scan that completes removes the entries that it covers."""
+        config_key = _config_key(calculation_config)
+        if read_entries:
+            runner.byte_limited_scans = frozenset(self._failed_scans(config_key, window=window))
+        byte_limit_lowered_before_run = self._byte_limit_lowered()
+        try:
+            result = runner.run(execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
+        except Exception as error:
+            if is_byte_limit_error(error):
+                self._record_failure(
+                    config_key,
+                    window=window,
+                    scan=runner.direct_scan,
+                    byte_limit_lowered_before_run=byte_limit_lowered_before_run,
+                )
+            raise
+        self._forget(config_key, window=window, scan=runner.direct_scan)
+        return result
+
+    def _byte_limit_lowered(self) -> bool:
+        return "max_bytes_to_read" in kill_switch_overrides(self.team_id)
+
+    def _record_failure(
+        self, config_key: str, *, window: datetime, scan: DirectScan | None, byte_limit_lowered_before_run: bool
     ) -> None:
-        """Remember `scan` when it reached the byte limit at `window`. `scan` is None when the runner sent no query,
-        which includes a query that a known scan stopped, so a skipped scan never extends the life of its entry.
-        `byte_limit_lowered_before_run` is what `byte_limit_lowered` returned before the runner ran."""
-        if not is_byte_limit_error(error) or scan is None or not scan.reads_events:
+        """Remember `scan` as a scan that reached the byte limit at `window`. `scan` is None when the runner sent no
+        query, which includes a query that a known scan stopped, so a skipped scan never extends the life of its
+        entry."""
+        if scan is None or not scan.reads_events:
             return
         # The kill switch lowers the limit only for a while, so a scan that reached the lowered limit can fit later.
         # The query read under the limit at the time it was sent, which is between the check before the run and this
         # check. So a lowered limit at either check makes no entry. A kill switch that turns on and off again between
         # the two checks stays unseen.
-        if byte_limit_lowered_before_run or self.byte_limit_lowered():
+        if byte_limit_lowered_before_run or self._byte_limit_lowered():
             return
-        config_key = _config_key(calculation_config)
         try:
             get_client().set(self._key(config_key, scan), window.isoformat(), ex=BYTE_LIMITED_SCAN_MAX_AGE)
         except Exception:
@@ -134,16 +153,15 @@ class ByteLimitedScanMemo:
             window=window.isoformat(),
         )
 
-    def forget(self, calculation_config: MetricCalculationConfig, *, window: datetime, scan: DirectScan | None) -> None:
+    def _forget(self, config_key: str, *, window: datetime, scan: DirectScan | None) -> None:
         """Remove the failures that a completed scan of `window` disproves: the scan read at least their bytes and
         stayed under the limit."""
         if scan is None or not scan.reads_events:
             return
-        config_key = _config_key(calculation_config)
         disproved = [
             self._key(config_key, known)
-            for known, failed_window in self._failed_windows(config_key).items()
-            if scan.covers(known) and failed_window <= window
+            for known in self._failed_scans(config_key, window=window)
+            if scan.covers(known)
         ]
         if not disproved:
             return
@@ -154,14 +172,19 @@ class ByteLimitedScanMemo:
                 "experiment_byte_limited_scan_delete_failed", experiment_id=self.experiment_id, exc_info=True
             )
 
-    def _failed_windows(self, config_key: str) -> dict[DirectScan, datetime]:
+    def _failed_scans(self, config_key: str, *, window: datetime) -> list[DirectScan]:
+        """The direct scans under this config that reached the byte limit within `BYTE_LIMITED_SCAN_MAX_AGE`, at a
+        window that `window` contains. A query of `window` that covers one of them reaches the limit too."""
         try:
             values = get_client().mget([self._key(config_key, scan) for scan in _DIRECT_SCANS])
         except Exception:
             logger.warning("experiment_byte_limited_scan_read_failed", experiment_id=self.experiment_id, exc_info=True)
-            return {}
-        windows = {scan: _parse_window(raw) for scan, raw in zip(_DIRECT_SCANS, values, strict=True)}
-        return {scan: failed_window for scan, failed_window in windows.items() if failed_window is not None}
+            return []
+        return [
+            scan
+            for scan, raw in zip(_DIRECT_SCANS, values, strict=True)
+            if (failed_window := _parse_window(raw)) is not None and failed_window <= window
+        ]
 
     def _key(self, config_key: str, scan: DirectScan) -> str:
         return f"{_KEY_PREFIX}:{self.experiment_id}:{config_key}:{scan.label}"

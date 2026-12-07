@@ -246,7 +246,7 @@ So after it reached the limit, it reaches the limit again on every later run, bu
 `ByteLimitedScanMemo` (`metric_calculation/byte_limited_scans.py`) keeps such failures in Redis, by experiment, calculation config, and the sides that the query read from the events table.
 It keys a config by the newest calculation key version, whatever version the results use, because version 1 leaves out settings that change the read, such as the CUPED lookback.
 That version also fixes the start date, so a later window under the same key reads at least the bytes of an earlier one.
-The calc activity and the daily timeseries activities read the entries before the runner runs, and pass them as `byte_limited_scans`.
+The calc activity and the daily timeseries activities run the query through `ByteLimitedScanMemo.run_query`, which reads the entries before the runner runs and passes them as the runner's `byte_limited_scans`.
 
 The runner still runs its precompute builds.
 Before it builds the query, it fails with the `byte_limit` error and message of the scan when two conditions hold: the sides that it would read from the events table include every side of an entry, and its window contains the window of the entry.
