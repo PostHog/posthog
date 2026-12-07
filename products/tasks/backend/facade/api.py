@@ -6647,7 +6647,7 @@ def signal_task_run_user_message(
         )
     except RPCError as e:
         if e.status == RPCStatusCode.NOT_FOUND:
-            if claimed_warm_run:
+            if (run.state or {}).get("await_user_message"):
                 with transaction.atomic():
                     claimed = TaskRun.objects.select_for_update().get(id=run.id, team_id=team_id)
                     state = claimed.state or {}
