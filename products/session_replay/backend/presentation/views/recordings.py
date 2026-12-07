@@ -941,7 +941,7 @@ class SessionRecordingViewSet(
                     PersonalAPIKeyAuthentication, request.successful_authenticator
                 ).personal_api_key.user.distinct_id
             elif isinstance(request.user, AnonymousUser):
-                return "shared" if request.GET.get("sharing_access_token", None) else "anonymous"
+                return "shared" if is_sharing_request(request) else "anonymous"
             else:
                 # Service credentials authenticate as synthetic users, which the request's user type leaves out.
                 return "anonymous"  # type: ignore[unreachable]

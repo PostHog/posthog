@@ -5,6 +5,12 @@ through `SharingPasswordProtectedAuthentication` when it has one. Code that pick
 serializer, queryset or limit by testing only the first class gives a password-protected share the
 response meant for a project member.
 
+The test flags an `isinstance` call, or a `type(...) is` comparison, that names the token class.
+It passes when the same call, or another `isinstance` call joined to it by `or`, names the
+password class. A check that names only the password class is allowed, because the password
+authenticator has its own behavior, such as the unlock page. The test does not follow a tuple
+of classes that is stored in a variable first.
+
 To clear a violation, call `is_sharing_request(request)` from `posthog.auth`, or test both classes.
 Add the scope to `SINGLE_CLASS_CHECKS` instead only when the check must tell the two apart, with the reason.
 
@@ -13,6 +19,8 @@ Add the scope to `SINGLE_CLASS_CHECKS` instead only when the check must tell the
 
 import ast
 from pathlib import Path
+
+import pytest
 
 from repo_invariant_scan_scope import ScanScope
 
@@ -42,21 +50,49 @@ def _names(node: ast.AST) -> set[str]:
     return names
 
 
+def _isinstance_classes(node: ast.AST) -> set[str] | None:
+    if not (isinstance(node, ast.Call) and len(node.args) == 2):
+        return None
+    func = node.func
+    name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+    return _names(node.args[1]) if name == "isinstance" else None
+
+
+def _type_is_classes(node: ast.AST) -> set[str] | None:
+    if not (isinstance(node, ast.Compare) and isinstance(node.left, ast.Call)):
+        return None
+    left = node.left
+    if not (isinstance(left.func, ast.Name) and left.func.id == "type"):
+        return None
+    if not all(isinstance(op, ast.Is | ast.Eq | ast.In) for op in node.ops):
+        return None
+    return set().union(*(_names(comparator) for comparator in node.comparators))
+
+
+def _check_classes(node: ast.AST) -> set[str] | None:
+    return _isinstance_classes(node) or _type_is_classes(node)
+
+
 def _single_class_checks(tree: ast.AST) -> list[tuple[str, int]]:
     found: list[tuple[str, int]] = []
 
-    def visit(node: ast.AST, scope: tuple[str, ...]) -> None:
+    def check(classes: set[str], lineno: int, scope: tuple[str, ...]) -> None:
+        if TOKEN_CLASS in classes and PASSWORD_CLASS not in classes:
+            found.append((".".join(scope), lineno))
+
+    def visit(node: ast.AST, scope: tuple[str, ...], judged: bool = False) -> None:
         if isinstance(node, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
             scope = (*scope, node.name)
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "isinstance"
-            and len(node.args) == 2
-        ):
-            classes = _names(node.args[1])
-            if TOKEN_CLASS in classes and PASSWORD_CLASS not in classes:
-                found.append((".".join(scope), node.lineno))
+        if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
+            operand_classes = [_check_classes(value) for value in node.values]
+            check(set().union(*(classes for classes in operand_classes if classes)), node.lineno, scope)
+            for value, classes in zip(node.values, operand_classes):
+                visit(value, scope, judged=classes is not None)
+            return
+        if not judged:
+            classes = _check_classes(node)
+            if classes is not None:
+                check(classes, getattr(node, "lineno", 0), scope)
         for child in ast.iter_child_nodes(node):
             visit(child, scope)
 
@@ -89,3 +125,22 @@ def test_sharing_authenticator_checks_admit_both_classes() -> None:
     )
     stale = {key for key in SINGLE_CLASS_CHECKS if scope.covers(key.split("::")[0])} - seen_keys
     assert not stale, f"Remove these entries from SINGLE_CLASS_CHECKS, which no longer match a check: {sorted(stale)}"
+
+
+@pytest.mark.parametrize(
+    "source, flagged",
+    [
+        (f"isinstance(a, {TOKEN_CLASS})", True),
+        (f"not isinstance(a, {TOKEN_CLASS})", True),
+        (f"builtins.isinstance(a, {TOKEN_CLASS})", True),
+        (f"type(a) is {TOKEN_CLASS}", True),
+        (f"isinstance(a, {TOKEN_CLASS}) or isinstance(a, Other)", True),
+        (f"x or (y and isinstance(a, {TOKEN_CLASS}))", True),
+        (f"isinstance(a, {TOKEN_CLASS} | {PASSWORD_CLASS})", False),
+        (f"isinstance(a, ({TOKEN_CLASS}, {PASSWORD_CLASS}))", False),
+        (f"isinstance(a, {TOKEN_CLASS}) or isinstance(a, {PASSWORD_CLASS})", False),
+        (f"isinstance(a, {PASSWORD_CLASS})", False),
+    ],
+)
+def test_single_class_check_detection(source: str, flagged: bool) -> None:
+    assert bool(_single_class_checks(ast.parse(source))) is flagged
