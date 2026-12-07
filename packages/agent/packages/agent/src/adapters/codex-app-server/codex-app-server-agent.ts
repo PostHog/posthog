@@ -131,6 +131,10 @@ import {
   stripSyntheticNulls,
   toStrictOutputSchema,
 } from "./structured-output";
+import {
+  recordCodexSessionThread,
+  resolveCodexSessionThread,
+} from "./thread-state";
 import { TurnController } from "./turn-controller";
 import { mergeUsage, UsageTracker } from "./usage-tracker";
 
@@ -837,26 +841,32 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       );
     }
 
+    const sourceThreadId = params.threadId
+      ? await resolveCodexSessionThread(params.threadId)
+      : undefined;
     const result = await this.rpc.request<{ thread?: AppServerThread }>(
       method,
       {
         model: this.config.model,
         cwd: params.cwd,
         ...(this.serviceTier ? { serviceTier: this.serviceTier } : {}),
-        ...(params.threadId ? { threadId: params.threadId } : {}),
+        ...(sourceThreadId ? { threadId: sourceThreadId } : {}),
         ...(developerInstructions ? { developerInstructions } : {}),
         ...(config ? { config } : {}),
       },
     );
     const thread = result?.thread;
-    const threadId = thread?.id ?? params.threadId;
+    const threadId = thread?.id ?? sourceThreadId;
     if (!threadId) {
       throw new Error(`codex app-server ${method} returned no thread id`);
     }
     this.threadId = threadId;
     this.threadPath = thread?.path ?? undefined;
     this.threadConfig = config;
-    this.sessionId = threadId;
+    this.sessionId =
+      method === APP_SERVER_METHODS.THREAD_RESUME && params.threadId
+        ? params.threadId
+        : threadId;
     this.restoreSubagentRelationships(thread);
     if (method === APP_SERVER_METHODS.THREAD_START && params.meta?.nativeGoal) {
       await this.restoreGoal(params.meta.nativeGoal);
@@ -1252,6 +1262,12 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       if (!forkId) return false;
       this.threadId = forkId;
       this.threadPath = result.thread?.path ?? undefined;
+      await recordCodexSessionThread(this.sessionId ?? parentId, forkId).catch(
+        (error) =>
+          this.logger.warn("Recording the forked codex thread failed", {
+            error: String(error),
+          }),
+      );
       return true;
     } catch (error) {
       this.logger.warn("Forking the thread without reasoning items failed", {

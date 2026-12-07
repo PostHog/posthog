@@ -1,4 +1,4 @@
-import { readdir } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -10,8 +10,7 @@ import path from "node:path";
  */
 export async function hasCodexThreadState(threadId: string): Promise<boolean> {
   if (!threadId) return false;
-  const codexHome = process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
-  const sessionsDir = path.join(codexHome, "sessions");
+  const sessionsDir = path.join(codexHome(), "sessions");
   const suffix = `-${threadId}.jsonl`;
   try {
     const entries = await readdir(sessionsDir, { recursive: true });
@@ -22,4 +21,36 @@ export async function hasCodexThreadState(threadId: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+function codexHome(): string {
+  return process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
+}
+
+function sessionThreadFile(sessionId: string): string {
+  return path.join(
+    codexHome(),
+    "sessions",
+    "posthog-thread-successors",
+    sessionId,
+  );
+}
+
+export async function recordCodexSessionThread(
+  sessionId: string,
+  threadId: string,
+): Promise<void> {
+  const file = sessionThreadFile(sessionId);
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, threadId);
+}
+
+export async function resolveCodexSessionThread(
+  sessionId: string,
+): Promise<string> {
+  const threadId = await readFile(sessionThreadFile(sessionId), "utf8").then(
+    (text) => text.trim(),
+    () => "",
+  );
+  return threadId || sessionId;
 }
