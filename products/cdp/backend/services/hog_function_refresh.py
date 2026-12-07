@@ -6,7 +6,13 @@ from django.core.paginator import Paginator
 
 import structlog
 
-from posthog.hogql.compiler.bytecode_signing import count_unsigned_programs, sign_bytecode
+from posthog.hogql.compiler.bytecode_signing import (
+    TEMPLATE_SCOPE,
+    count_unsigned_programs,
+    sign_bytecode,
+    signing_is_configured,
+    verify_bytecode,
+)
 
 from posthog.dataclasses import frozen
 
@@ -21,6 +27,10 @@ from products.cdp.backend.models.hog_functions.hog_function import (
 from products.cdp.backend.validation import compile_hog, generate_template_bytecode
 
 logger = structlog.get_logger(__name__)
+
+
+class RefreshCannotSign(Exception):
+    pass
 
 
 @frozen
@@ -119,12 +129,12 @@ def _set_signature(team_id: int, item: dict[str, Any]) -> None:
     try:
         signature = sign_bytecode(team_id, item["bytecode"])
     except ValueError:
-        # A signature of the bytecode this compile replaced would read as tampered, not as unsigned.
-        item.pop("bytecode_sig", None)
-        return
-    # Without a key nothing is checked either, so a stored signature stays.
+        signature = None
     if signature:
         item["bytecode_sig"] = signature
+    else:
+        # A signature of the bytecode this compile replaced would read as invalid, not as unsigned.
+        item.pop("bytecode_sig", None)
 
 
 def refresh_code(hog_function: HogFunction) -> Refresh:
@@ -285,6 +295,10 @@ def refresh_hog_functions(
     code_skipped = 0
     unsigned = 0
 
+    if not dry_run and not signing_is_configured():
+        # Without a key the refresh stores recompiled bytecode with no signature, and the CDP services refuse it.
+        raise RefreshCannotSign("HOG_BYTECODE_SIGNING_KEYS is not set, so the refresh cannot sign. Use --dry-run.")
+
     out.info("Starting HogFunction refresh..." + (" (dry run, nothing is saved)" if dry_run else ""))
 
     if templates:
@@ -318,6 +332,9 @@ def refresh_hog_functions(
         for hog_function in page.object_list:
             try:
                 total_processed += 1
+                # A dry run saves nothing, so it counts what is unsigned before the refresh.
+                if dry_run and unsigned_programs(hog_function):
+                    unsigned += 1
                 refreshed_code = refresh_code(hog_function)
                 refreshed = refresh_input_templates(hog_function)
                 refreshed_mapping_filters = refresh_mapping_filters(hog_function)
@@ -378,7 +395,7 @@ def refresh_hog_functions(
         f"Updated: {total_updated}, "
         f"Code stamped: {code_stamped}, "
         f"Code skipped: {code_skipped}, "
-        f"Functions with unsigned bytecode: {unsigned}, "
+        f"Functions with unsigned bytecode{' before the refresh' if dry_run else ''}: {unsigned}, "
         f"Filters stamped: {filters_stamped}, "
         f"Filters skipped: {filters_skipped}, "
         f"Inputs stamped: {inputs_stamped}, "
@@ -395,10 +412,16 @@ def refresh_templates(out: RefreshOutput, dry_run: bool) -> None:
     signed = 0
     unsigned = 0
     for template in HogFunctionTemplate.objects.order_by("id").iterator(chunk_size=500):
-        if dry_run or template.code_language != "hog":
+        if template.code_language != "hog":
+            continue
+        if dry_run:
+            if template.bytecode is not None and not verify_bytecode(
+                TEMPLATE_SCOPE, template.bytecode, template.bytecode_sig
+            ):
+                unsigned += 1
             continue
         template.compile_and_sign_bytecode()
-        if template.bytecode is not None:
+        if template.bytecode is not None and template.bytecode_sig:
             # Not save(): it recomputes the sha, and older versions of a template would then
             # collide with the current one. Functions keep pointing at the sha they were made from.
             HogFunctionTemplate.objects.filter(pk=template.pk).update(
@@ -408,4 +431,7 @@ def refresh_templates(out: RefreshOutput, dry_run: bool) -> None:
         else:
             unsigned += 1
             out.warning(f"Template bytecode left unsigned: {template.template_id} ({template.sha})")
-    out.info(f"Templates signed: {signed}, templates left unsigned: {unsigned}")
+    if dry_run:
+        out.info(f"Templates unsigned before the refresh: {unsigned}")
+    else:
+        out.info(f"Templates signed: {signed}, templates left unsigned: {unsigned}")

@@ -13,7 +13,8 @@ class Command(BaseCommand):
         "conversion.events = [{filters: <object>}] and clears the property slot. Behaviour-neutral "
         "(no bytecode compiled here; it recompiles on the next save) and idempotent. Default dry-run; "
         "pass --live-run to apply. The serializer guard prevents new rows in this shape, so this only "
-        "needs to run once per environment."
+        "needs to run once per environment. The moved bytecode is unsigned, so run refresh_hog_flows "
+        "afterwards, or the CDP services refuse it once they enforce signatures."
     )
 
     def add_arguments(self, parser):

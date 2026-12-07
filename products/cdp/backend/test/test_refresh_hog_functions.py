@@ -4,7 +4,8 @@ from io import StringIO
 from posthog.test.base import BaseTest
 from unittest.mock import ANY, patch
 
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
+from django.test import override_settings
 
 from parameterized import parameterized
 
@@ -417,6 +418,15 @@ class TestRefreshHogFunctions(BaseTest):
         assert "Filters stamped: 1" in out.getvalue()
         assert "Inputs stamped: 1" in out.getvalue()
         assert "Dry run" in out.getvalue()
+        # Stored before signing, so it counts as unsigned before the refresh.
+        assert "Functions with unsigned bytecode before the refresh: 1" in out.getvalue()
+
+    @patch("products.cdp.backend.models.hog_functions.hog_function.reload_hog_functions_on_workers")
+    def test_refuses_to_save_without_a_signing_key(self, mock_reload):
+        with override_settings(HOG_BYTECODE_SIGNING_KEYS=[]):
+            with self.assertRaises(CommandError):
+                call_command("refresh_hog_functions", hog_function_id=str(self.hog_function1.id), stdout=StringIO())
+        assert mock_reload.call_count == 0
 
     @patch("products.cdp.backend.models.hog_functions.hog_function.reload_hog_functions_on_workers")
     def test_signs_every_template_version_and_keeps_its_sha(self, mock_reload):

@@ -3529,8 +3529,8 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
                     "configuration": {
                         **EXAMPLE_FULL,
                         "bytecode": client_bytecode,
-                        "bytecode_sig": "v1.forged",
-                        "filters": {"bytecode": client_bytecode, "bytecode_sig": "v1.forged"},
+                        "bytecode_sig": "v1.invalid",
+                        "filters": {"bytecode": client_bytecode, "bytecode_sig": "v1.invalid"},
                     },
                 },
             )

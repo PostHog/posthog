@@ -1,6 +1,6 @@
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 
-from products.cdp.backend.services.hog_function_refresh import EXECUTED_TYPES, refresh_hog_functions
+from products.cdp.backend.services.hog_function_refresh import EXECUTED_TYPES, RefreshCannotSign, refresh_hog_functions
 
 
 class _CommandOutput:
@@ -51,6 +51,12 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
+        try:
+            self._refresh(options)
+        except RefreshCannotSign as e:
+            raise CommandError(str(e))
+
+    def _refresh(self, options):
         refresh_hog_functions(
             _CommandOutput(self),
             types=options.get("type") or ["destination"],
