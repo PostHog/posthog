@@ -810,12 +810,13 @@ class TestExperimentBreakdown(ExperimentQueryRunnerBaseTest):
             assert re.findall(r"\b(\w+) AS MATERIALIZED\b", sql) == (["entity_metrics"] if supported else [])
             assert ("enable_materialized_cte=1" in sql) is supported
 
-        assert results[True].baseline is not None
-        assert results[True].baseline.covariate_sum == control_covariate_sum
-        assert results[True].breakdown_results is not None
-        assert len(results[True].breakdown_results) == 2
+        materialized = results[True]
+        assert materialized.baseline is not None
+        assert materialized.baseline.covariate_sum == control_covariate_sum
+        assert materialized.breakdown_results is not None
+        assert len(materialized.breakdown_results) == 2
         debug_sql = {"clickhouse_sql", "hogql"}
-        assert results[True].model_dump(exclude=debug_sql) == results[False].model_dump(exclude=debug_sql)
+        assert materialized.model_dump(exclude=debug_sql) == results[False].model_dump(exclude=debug_sql)
 
     @time_machine.travel("2020-01-01T12:00:00Z", tick=False)
     @snapshot_clickhouse_queries
