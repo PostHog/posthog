@@ -1,3 +1,4 @@
+import re
 import time
 from enum import StrEnum
 from typing import Any
@@ -6,7 +7,7 @@ from urllib.parse import urljoin, urlparse
 import requests
 
 from posthog.egress.slack.observability import record_slack_api_response, slack_egress
-from posthog.egress.transport.transport import RecordedEgressClient, api_url
+from posthog.egress.transport.transport import EgressRedirectRefused, RecordedEgressClient, api_url
 
 _API_URL = "https://slack.com/api"
 
@@ -73,12 +74,40 @@ def slack_request(
     )
 
 
-def is_slack_file_url(url: str) -> bool:
-    parsed = urlparse(url)
+def _prepared_slack_file_url(url: str) -> str | None:
+    """The URL that requests would send for ``url``, or None when that is not a Slack file URL.
+
+    The check reads the prepared URL, not ``url`` itself, because ``urlparse`` and requests can read
+    one string as two different hosts. ``https://outside.invalid\\@files.slack.com/file`` parses as a
+    Slack host but is sent to ``outside.invalid`` with the bot token, so a backslash or an ``@`` in the
+    authority is refused before anything is parsed.
+    """
+    if "\\" in url:
+        return None
+    _, separator, rest = url.partition("://")
+    authority = re.split(r"[/?#]", rest, maxsplit=1)[0] if separator else ""
+    if "@" in authority:
+        return None
+    try:
+        prepared_url = requests.Request("GET", url).prepare().url or ""
+    except requests.RequestException:
+        return None
+    parsed = urlparse(prepared_url)
+    if parsed.scheme != "https" or parsed.username is not None or parsed.password is not None:
+        return None
+    try:
+        if parsed.port is not None:
+            return None
+    except ValueError:
+        return None
     hostname = parsed.hostname or ""
-    if parsed.scheme != "https":
-        return False
-    return any(hostname == suffix or hostname.endswith(f".{suffix}") for suffix in _FILE_HOST_SUFFIXES)
+    if not any(hostname == suffix or hostname.endswith(f".{suffix}") for suffix in _FILE_HOST_SUFFIXES):
+        return None
+    return prepared_url
+
+
+def is_slack_file_url(url: str) -> bool:
+    return _prepared_slack_file_url(url) is not None
 
 
 class SlackFileRefusal(StrEnum):
@@ -129,25 +158,30 @@ def slack_file_request(
             # download from consuming time the caller's remaining work needs.
             hop_timeout = min(timeout, seconds_left)
 
-        if not is_slack_file_url(next_url):
+        prepared_url = _prepared_slack_file_url(next_url)
+        if prepared_url is None:
             raise SlackFileRequestRefused(SlackFileRefusal.HOST, host=urlparse(next_url).hostname)
+        next_url = prepared_url
 
-        response = SlackClient(app_id).request(
-            "GET",
-            next_url,
-            source=source,
-            scope=None,
-            endpoint=endpoint,
-            headers=headers,
-            timeout=hop_timeout,
-            allow_redirects=False,
-            stream=stream,
-        )
-        if not response.is_redirect:
-            return response
-
-        location = response.headers.get("Location")
-        response.close()
+        try:
+            return SlackClient(app_id).request(
+                "GET",
+                next_url,
+                source=source,
+                scope=None,
+                endpoint=endpoint,
+                headers=headers,
+                timeout=hop_timeout,
+                allow_redirects=False,
+                stream=stream,
+            )
+        except EgressRedirectRefused as redirect:
+            # The transport refuses every redirect. This helper follows Slack's file redirects itself,
+            # after the next hop passes the same host check as the first.
+            if redirect.response is None:
+                raise
+            location = redirect.response.headers.get("Location")
+            redirect.response.close()
         if not location:
             raise SlackFileRequestRefused(SlackFileRefusal.REDIRECT_WITHOUT_LOCATION)
         next_url = urljoin(next_url, location)

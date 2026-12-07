@@ -86,7 +86,7 @@ def _parse_search_results(payload: object, icon_url_base: str) -> list[dict[str,
         if not isinstance(domain, str) or not isinstance(name, str):
             continue
         domain = domain.lower()
-        if len(domain) > _MAX_DOMAIN_LENGTH or not _DOMAIN_RE.match(domain):
+        if len(domain) > _MAX_DOMAIN_LENGTH or not _DOMAIN_RE.fullmatch(domain):
             continue
         results.append({"id": domain, "name": name, "url": f"{icon_url_base}{domain}"})
 
@@ -167,7 +167,7 @@ class CDPIconsService:
         # must never reach logo.dev nor mint a 24h entry in the shared cache. Domains are
         # case-insensitive, so lowercase first or each case variant would cache separately.
         domain = id.lower()
-        if len(domain) > _MAX_DOMAIN_LENGTH or not _DOMAIN_RE.match(domain):
+        if len(domain) > _MAX_DOMAIN_LENGTH or not _DOMAIN_RE.fullmatch(domain):
             raise NotFound()
 
         publishable_key = settings.LOGO_DEV_PUBLISHABLE_KEY

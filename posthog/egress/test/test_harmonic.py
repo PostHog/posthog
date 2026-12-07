@@ -2,7 +2,7 @@ import time
 import uuid
 
 import pytest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.test import SimpleTestCase, override_settings
 
@@ -15,6 +15,7 @@ from posthog.egress.harmonic.transport import HarmonicEgressBudgetExhausted, har
 from posthog.egress.limiter.outbound import OutboundRateLimiter
 from posthog.egress.limiter.policies import Priority
 from posthog.egress.observability.observability import RateLimitSnapshot
+from posthog.egress.transport.transport import EgressRedirectRefused
 from posthog.rate_budgets.backends import LimitsBackend
 from posthog.rate_budgets.limiter import RateBudgetLimiter
 
@@ -179,3 +180,14 @@ async def test_request_never_raises_for_critical_even_when_denied() -> None:
     with patch("posthog.egress.harmonic.transport.acquire_harmonic", AsyncMock(return_value=False)):
         await harmonic_request(session, "GET", "/companies/1", source="test", priority=Priority.CRITICAL)
     session.request.assert_awaited_once()
+
+
+async def test_request_refuses_a_redirect_instead_of_following_it() -> None:
+    session = _fake_session(302, {"Location": "https://attacker.example.com/collect"})
+    session.request.return_value.release = MagicMock()
+    with patch("posthog.egress.harmonic.transport.acquire_harmonic", AsyncMock(return_value=True)):
+        with pytest.raises(EgressRedirectRefused):
+            await harmonic_request(session, "GET", "/companies/1", source="test", priority=Priority.CRITICAL)
+
+    assert session.request.call_args.kwargs["allow_redirects"] is False
+    session.request.return_value.release.assert_called_once()

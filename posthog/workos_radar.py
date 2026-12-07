@@ -30,6 +30,7 @@ import posthoganalytics
 from rest_framework.exceptions import APIException
 
 from posthog.dataclasses import frozen
+from posthog.egress.transport.transport import EgressRedirectRefused
 from posthog.egress.workos_radar import workos_radar_check, workos_radar_report
 from posthog.models.instance_setting import get_instance_setting
 from posthog.turnstile import (
@@ -503,12 +504,18 @@ def send_attempt_success(attempt_id: str, challenge_completed: bool = False) -> 
     body = {"attempt_status": "success"}
     if challenge_completed:
         body["challenge_status"] = "success"
-    response = workos_radar_report(
-        attempt_id,
-        api_key=settings.WORKOS_RADAR_API_KEY,
-        timeout=WORKOS_RADAR_TIMEOUT,
-        json=body,
-    )
+    try:
+        response = workos_radar_report(
+            attempt_id,
+            api_key=settings.WORKOS_RADAR_API_KEY,
+            timeout=WORKOS_RADAR_TIMEOUT,
+            json=body,
+        )
+    except EgressRedirectRefused as redirect:
+        # A redirect is a refusal like a 4xx: a retry gets the same answer, so it is logged, not raised.
+        status_code = redirect.response.status_code if redirect.response is not None else None
+        logger.warning("workos_radar_success_report_refused", status_code=status_code)
+        return
     if response.status_code == 429 or response.status_code >= 500:
         raise RadarReportFailed(response.status_code, retry_after=_retry_after_seconds(response))
     if not response.ok:
