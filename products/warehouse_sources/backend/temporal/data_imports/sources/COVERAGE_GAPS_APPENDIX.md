@@ -10775,10 +10775,10 @@ Note: Current coverage is exactly the Administration + Usage API surface and is 
 
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/openai/openai-openapi/master/openapi.yaml>
 
-- [ ] `Decisions usage (GET /organization/usage/decisions)` — Decisions API usage buckets, the one usage endpoint missing next to the ten usage\_\* tables we sync (medium)
-- [ ] `Files (GET /files)` — Uploaded files with purpose, size and creation time, a lookup for batches and fine-tuning jobs (medium)
-- [ ] `Agent sessions (GET /agents/sessions)` — Managed agent sessions, a new beta object with its own events and turns (medium)
-- [ ] `Vector store files (GET /vector_stores/{vector_store_id}/files)` — Files attached to each synced vector store, with processing status (low)
+- [x] `Decisions usage (GET /organization/usage/decisions)` — Decisions API usage buckets, the one usage endpoint missing next to the ten usage\_\* tables we sync (medium). Added as `usage_decisions`
+- [x] `Files (GET /files)` — Uploaded files with purpose, size and creation time, a lookup for batches and fine-tuning jobs (medium). Added as `files`
+- [x] `Agent sessions (GET /agents/sessions)` — Managed agent sessions, a new beta object with its own events and turns (medium). Added as `agent_sessions`
+- [x] `Vector store files (GET /vector_stores/{vector_store_id}/files)` — Files attached to each synced vector store, with processing status (low). Added as `vector_store_files`
 - [ ] `Containers (GET /containers)` — Code interpreter containers, a lookup for container usage (low)
 - [ ] `Project roles (GET /projects/{project_id}/roles)` — Roles scoped to each synced project, complements the org roles table (low)
 

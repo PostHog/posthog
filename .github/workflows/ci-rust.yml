@@ -119,6 +119,8 @@ jobs:
                         # The rust mirror of the AI event limits has a parity test against the shared json.
                         - 'products/ai_observability/shared/crosslang/**'
                         - 'products/error_tracking/backend/tests/fixtures/issue_change_data.json'
+                        # common-log-redaction tests against the shared log scrubbing cases.
+                        - 'common/log-scrubbing/**'
                         # cohort-seeder mirrors the flag_evaluations TTL and has a parity test against the shared json.
                         - 'posthog/models/flag_evaluations/crosslang/**'
                         # Hypercache contract: Python serializer changes may break Rust deserialization
@@ -914,6 +916,7 @@ jobs:
                       rust/
                       proto/
                       products/error_tracking/backend/tests/fixtures/issue_change_data.json
+                      common/log-scrubbing/
                       .github/actions/setup-protoc/
                       .github/actions/setup-rust/
                       .github/actions/setup-sccache/

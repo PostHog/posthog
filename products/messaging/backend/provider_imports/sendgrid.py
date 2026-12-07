@@ -101,7 +101,6 @@ IMPORT_TAG = "imported-from-sendgrid"
 MAIL_FROM_DEFAULT = "feedback"
 OPT_OUT_PAGE_SIZE = 500
 MAX_SAMPLE_DATA_LENGTH = 2000
-CONTACTS_FLAG = "workflows-sendgrid-contacts-import"
 # Each list becomes its own cohort, and the contacts step saves them all in one transaction.
 MAX_LISTS = 500
 TOO_MANY_LISTS_MESSAGE = (
@@ -201,7 +200,6 @@ class SendGridImportProvider(ImportProvider):
     label = ImportProviderKey.SENDGRID.label
     retains_credentials = False
     resumes_after_failure = True
-    feature_flag = "workflows-sendgrid-import"
     image_source = EmailImageSource(
         key="sendgrid",
         label="SendGrid",
@@ -357,10 +355,8 @@ class SendGridImportProvider(ImportProvider):
             requires=OPT_OUT_STEPS,
             needs=OPT_OUT_STEPS,
             counts_as_events=True,
-            feature_flag=CONTACTS_FLAG,
-            hidden_note="Contacts don't become people, and segments stay in SendGrid.",
         ),
-        new_people_step("SendGrid", CONTACTS_FLAG),
+        new_people_step("SendGrid"),
     )
 
     def check_credentials(

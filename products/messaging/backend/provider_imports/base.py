@@ -73,10 +73,6 @@ class ImportStepSpec:
     total_from: tuple[str, ...] = ()
     # Creates or updates people, and each of those counts as an event on the bill.
     counts_as_events: bool = False
-    # Hides the step, and refuses to start it, unless this flag is on for the team.
-    feature_flag: str | None = None
-    # Added to the provider's `not_imported` while the flag hides the step.
-    hidden_note: str = ""
     # Added to the provider's `next_steps` while the step is shown.
     next_steps: tuple[str, ...] = ()
     # Left unselected until the person picks it, because it changes more than what PostHog stores about the import.
@@ -205,8 +201,6 @@ class ImportProvider(ABC):
     retains_credentials: ClassVar[bool] = True
     # A new run continues each failed step of the run before it, when a step's checkpoint stays valid between runs.
     resumes_after_failure: ClassVar[bool] = False
-    # Hides the provider unless this flag is on for the team.
-    feature_flag: ClassVar[str | None] = None
     api_key_label: ClassVar[str] = "API key"
     api_key_help: ClassVar[str] = ""
     api_key_url: ClassVar[str | None] = None
@@ -214,8 +208,6 @@ class ImportProvider(ABC):
     not_imported: ClassVar[str] = ""
     # What the person does once the import has finished, in order.
     next_steps: ClassVar[tuple[str, ...]] = ()
-    # The step in `next_steps` that asks for images to be uploaded by hand. Hidden while imports copy them.
-    hosted_images_next_step: ClassVar[str | None] = None
     settings: ClassVar[tuple[ImportSettingSpec, ...]] = ()
     # Where the tool hosts images uploaded to it. None for a tool whose emails only show images hosted elsewhere.
     image_source: ClassVar[EmailImageSource | None] = None

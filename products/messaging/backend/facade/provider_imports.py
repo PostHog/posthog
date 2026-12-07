@@ -14,7 +14,6 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from posthog.dataclasses import frozen
-from posthog.ph_client import feature_enabled_or_false
 
 from products.messaging.backend.models.provider_import_run import (
     ImportProviderKey,
@@ -27,7 +26,6 @@ from products.messaging.backend.provider_imports.base import (
     ImportCredentialsConflict,
     ImportCredentialsInvalid,
     ImportCredentialsMissing,
-    ImportProvider,
     ImportProviderUnavailable,
     ImportStepSpec,
     UnknownImportStep,
@@ -41,8 +39,6 @@ PROVIDER_IMPORT_STATUS_CHOICES: list[tuple[str, str]] = [
     (value, str(label)) for value, label in ProviderImportStatus.choices
 ]
 IMPORT_STEP_STATUS_CHOICES: list[tuple[str, str]] = [(value, str(label)) for value, label in ImportStepStatus.choices]
-
-TEMPLATE_IMAGES_FLAG = "workflows-import-template-images"
 
 # Steps that write people and cohorts, so starting one needs the rights the people upload needs.
 CONTACT_STEPS = frozenset({"contacts", NEW_PEOPLE_STEP, "contact_properties"})
@@ -155,8 +151,8 @@ class ProviderImportRunState:
     settings: Mapping[str, str] = field(default_factory=dict)
 
 
-def list_import_providers(team_uuid: str, organization_id: str) -> list[ImportProviderOption]:
-    """The providers this team can import from."""
+def list_import_providers() -> list[ImportProviderOption]:
+    """The providers a team can import from."""
     return [
         ImportProviderOption(
             key=provider.key,
@@ -171,14 +167,13 @@ def list_import_providers(team_uuid: str, organization_id: str) -> list[ImportPr
                     opt_in=spec.opt_in,
                 )
                 for spec in provider.steps
-                if _flag_enabled(spec.feature_flag, team_uuid, organization_id)
             ),
             retains_credentials=provider.retains_credentials,
             api_key_label=provider.api_key_label,
             api_key_help=provider.api_key_help,
             api_key_url=provider.api_key_url,
-            not_imported=_not_imported(provider, team_uuid, organization_id),
-            next_steps=_next_steps(provider, team_uuid, organization_id),
+            not_imported=provider.not_imported,
+            next_steps=(*provider.next_steps, *(step for spec in provider.steps for step in spec.next_steps)),
             settings=tuple(
                 ImportSettingOption(
                     key=spec.key,
@@ -191,52 +186,11 @@ def list_import_providers(team_uuid: str, organization_id: str) -> list[ImportPr
             ),
         )
         for provider in PROVIDERS.values()
-        if _flag_enabled(provider.feature_flag, team_uuid, organization_id)
     ]
 
 
-def _next_steps(provider: ImportProvider, team_uuid: str, organization_id: str) -> tuple[str, ...]:
-    provider_steps = provider.next_steps
-    if provider.hosted_images_next_step is not None and _flag_enabled(TEMPLATE_IMAGES_FLAG, team_uuid, organization_id):
-        provider_steps = tuple(step for step in provider_steps if step != provider.hosted_images_next_step)
-    return (
-        *provider_steps,
-        *(
-            step
-            for spec in provider.steps
-            if _flag_enabled(spec.feature_flag, team_uuid, organization_id)
-            for step in spec.next_steps
-        ),
-    )
-
-
-def _not_imported(provider: ImportProvider, team_uuid: str, organization_id: str) -> str:
-    hidden_notes = (
-        spec.hidden_note
-        for spec in provider.steps
-        if spec.hidden_note and not _flag_enabled(spec.feature_flag, team_uuid, organization_id)
-    )
-    return " ".join(filter(None, (provider.not_imported, *hidden_notes)))
-
-
-def _flag_enabled(feature_flag: str | None, team_uuid: str, organization_id: str) -> bool:
-    if feature_flag is None:
-        return True
-    return feature_enabled_or_false(
-        feature_flag,
-        team_uuid,
-        groups={"organization": organization_id},
-        group_properties={"organization": {"id": organization_id}},
-        send_feature_flag_events=False,
-    )
-
-
-def template_image_access(
-    team_uuid: str, organization_id: str, *, can_upload: Callable[[], bool]
-) -> runs.ImageAccess | None:
-    """Whether an import copies the images its emails show. None while that is off for the team."""
-    if not _flag_enabled(TEMPLATE_IMAGES_FLAG, team_uuid, organization_id):
-        return None
+def template_image_access(*, can_upload: Callable[[], bool]) -> runs.ImageAccess:
+    """Whether an import may copy the images its emails show."""
     return runs.COPY_IMAGES if can_upload() else runs.NO_IMAGE_ACCESS
 
 

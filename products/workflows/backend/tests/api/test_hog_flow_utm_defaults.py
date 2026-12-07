@@ -13,6 +13,7 @@ from posthog.models.utils import generate_random_token_personal, hash_key_value
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
+from products.cdp.backend.test.liquid_validate_fake import BROKEN_LIQUID, fake_liquid_validate_api
 from products.workflows.backend.facade.contracts import TeamUtmDefaults
 from products.workflows.backend.facade.writes import apply_email_utm_defaults
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
@@ -471,3 +472,42 @@ class TestHogFlowUtmDefaults(APIBaseTest):
         assert sorted(edit[0] for edit in mock_publish.call_args.kwargs["edits"]) == sorted(
             str(flow.id) for flow in flows
         )
+
+    def test_apply_utm_defaults_succeeds_on_active_workflow_with_stored_broken_email_liquid(self) -> None:
+        template_response = self.client.post(
+            f"/api/projects/{self.team.id}/messaging_templates/",
+            {
+                "name": "Broken Liquid email template",
+                "content": {"email": {"subject": f"Hello {BROKEN_LIQUID}", "html": "<p>Hello</p>"}},
+                "type": "email",
+            },
+            format="json",
+        )
+        assert template_response.status_code == 201, template_response.json()
+        action = _email_action(
+            utm_tags_enabled=True,
+            template_uuid=template_response.json()["id"],
+        )
+        # Leave the stored body empty so _apply_email_template_content materializes the broken Liquid
+        # from the saved MessageTemplate during apply_utm_defaults, ensuring the live-edit unchanged-input
+        # exemption cannot satisfy this test if the utm_defaults_apply bypass is removed.
+        action["config"]["inputs"]["email"]["value"] = {
+            "to": "{{ person.properties.email }}",
+            "from": "noreply@example.com",
+        }
+        flow = HogFlow.objects.create(
+            team=self.team,
+            name="Live flow with stored broken email liquid",
+            status=HogFlow.State.ACTIVE,
+            actions=[TRIGGER, action],
+        )
+
+        with fake_liquid_validate_api() as api:
+            applied = self.client.post(
+                f"/api/projects/{self.team.id}/hog_flows/apply_utm_defaults", {"dry_run": False}, format="json"
+            )
+
+        assert applied.status_code == 200, applied.json()
+        assert applied.json()["workflows_updated"] == 1
+        assert api.received == []
+        assert self._email_config(flow)["utm_params"] == {"utm_source": "newsletter"}

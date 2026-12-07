@@ -490,7 +490,6 @@ class TestCustomerIOContacts(ClickhouseTestMixin, _CustomerIOTestCase):
         assert not Cohort.objects.filter(team=self.team).exists()
 
 
-PROVIDER_FLAGS_PATH = "products.messaging.backend.facade.provider_imports.feature_enabled_or_false"
 TRANSACTIONAL_MESSAGES = [
     {"id": 1, "name": "All uncategorized email messages", "send_to_unsubscribed": True},
     {"id": 7, "name": "Password reset", "send_to_unsubscribed": True, "link_tracking": False},
@@ -604,8 +603,7 @@ class TestCustomerIOTransactionalMessages(APIBaseTest):
         assert progress["status"] == "failed"
         assert not MessageTemplate.objects.filter(team_id=self.team.id).exists()
 
-    @patch(PROVIDER_FLAGS_PATH, return_value=True)
-    def test_restricted_property_access_refuses_the_step(self, _flags: MagicMock) -> None:
+    def test_restricted_property_access_refuses_the_step(self) -> None:
         self._verified_sender()
         set_member_property_access(team=self.team, membership=self.organization_membership, access="restricted")
 
