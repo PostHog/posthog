@@ -17816,6 +17816,107 @@ export namespace Schemas {
       viewed_scope_empty: boolean;
     }
 
+    export type LengthEnum = typeof LengthEnum[keyof typeof LengthEnum];
+
+
+    export const LengthEnum = {
+      Short: 'short',
+      Medium: 'medium',
+      Long: 'long',
+    } as const;
+
+    /**
+     * `experiment`: summarizes how each watched variant of an experiment is experienced.
+     */
+    export interface ExperimentScannerConfig {
+      /**
+         * What the scanner looks for, in plain language.
+         * @maxLength 20000
+         */
+      prompt: string;
+      /** How long each summary runs. */
+      length?: LengthEnum;
+      /** The experiment the scanner watches. Omitted when you can't view the experiment. */
+      experiment_id?: number | null;
+      /** Variant keys to watch; null watches every variant. */
+      variants?: string[] | null;
+      /** Sample each watched variant about evenly instead of in proportion to its rollout. */
+      balance_variants?: boolean;
+      /** Save disabled on a draft experiment and turn on when it launches. */
+      start_on_launch?: boolean;
+    }
+
+    export interface ScorerScale {
+      /** Lowest score; must be below `max`. */
+      min: number;
+      /** Highest score. */
+      max: number;
+      /** What the score measures, e.g. `buying intent`. */
+      label?: string | null;
+    }
+
+    /**
+     * `scorer`: scores each session on a numeric scale.
+     */
+    export interface ScorerScannerConfig {
+      /**
+         * What the scanner looks for, in plain language.
+         * @maxLength 20000
+         */
+      prompt: string;
+      /** The range scores fall in. */
+      scale: ScorerScale;
+    }
+
+    /**
+     * `classifier`: tags each session from a fixed set of categories.
+     */
+    export interface ClassifierScannerConfig {
+      /**
+         * What the scanner looks for, in plain language.
+         * @maxLength 20000
+         */
+      prompt: string;
+      /**
+         * The categories to pick from, unique after slugifying, each at most 100 characters.
+         * @minItems 1
+         * @maxItems 100
+         */
+      tags: string[];
+      /** Allow more than one category per session. */
+      multi_label?: boolean;
+      /** Let the model add its own tags alongside the fixed categories. */
+      allow_freeform_tags?: boolean;
+    }
+
+    /**
+     * `summarizer`: a free-text summary of each session.
+     */
+    export interface SummarizerScannerConfig {
+      /**
+         * What the scanner looks for, in plain language.
+         * @maxLength 20000
+         */
+      prompt: string;
+      /** How long the summary runs. */
+      length?: LengthEnum;
+    }
+
+    /**
+     * `monitor`: an open-ended observation against the prompt.
+     */
+    export interface MonitorScannerConfig {
+      /**
+         * What the scanner looks for, in plain language.
+         * @maxLength 20000
+         */
+      prompt: string;
+      /** Let the model answer `inconclusive` when the session can't settle the question. */
+      allow_inconclusive?: boolean;
+    }
+
+    export type AnyScannerConfig = ExperimentScannerConfig | ScorerScannerConfig | ClassifierScannerConfig | SummarizerScannerConfig | MonitorScannerConfig;
+
     export interface AppSandboxContract {
       status: string;
       restart_count: number;
@@ -44180,7 +44281,7 @@ export namespace Schemas {
        * * `experiment` - Experiment */
       scanner_type: ScannerTypeEnum;
       /** Type-specific config for the drafted `scanner_type`; always includes `prompt`. */
-      scanner_config: unknown;
+      scanner_config: AnyScannerConfig;
       /** Why the draft picked this scanner type and configuration, addressed to the user. */
       rationale: string;
       /** `RecordingsQuery` narrowing which sessions get scanned; null when the draft targets every session. */
@@ -56902,6 +57003,30 @@ export namespace Schemas {
       Ineligible: 'ineligible',
     } as const;
 
+    export type ObservationErrorKindEnum = typeof ObservationErrorKindEnum[keyof typeof ObservationErrorKindEnum];
+
+
+    export const ObservationErrorKindEnum = {
+      ProviderTransient: 'provider_transient',
+      ProviderRejected: 'provider_rejected',
+      RasterizationFailed: 'rasterization_failed',
+      ValidationFailed: 'validation_failed',
+      InfraTransient: 'infra_transient',
+      InternalError: 'internal_error',
+      Orphaned: 'orphaned',
+      PiiDetected: 'pii_detected',
+      NoRecording: 'no_recording',
+      TooShort: 'too_short',
+      TooInactive: 'too_inactive',
+      TooLong: 'too_long',
+      NoEvents: 'no_events',
+      NoSnapshots: 'no_snapshots',
+      TooLarge: 'too_large',
+      NotExposed: 'not_exposed',
+      ExperimentUnresolved: 'experiment_unresolved',
+      NoAiConsent: 'no_ai_consent',
+    } as const;
+
     /**
      * Experiment scanners with balanced sampling: the 0..1 rate each watched variant was sampled at by the tick that dispatched this scan. Null otherwise, so even per-variant counts can be read against the rates that produced them.
      * @nullable
@@ -56931,7 +57056,7 @@ export namespace Schemas {
       /** Whether the observation was run with Signal emission enabled. */
       emits_signals: boolean;
       /** Scanner-type-specific configuration at run time (prompt, tags, scale, etc.). */
-      scanner_config: unknown;
+      scanner_config: AnyScannerConfig;
       /**
          * Experiment scanners with balanced sampling: the 0..1 rate each watched variant was sampled at by the tick that dispatched this scan. Null otherwise, so even per-variant counts can be read against the rates that produced them.
          * @nullable
@@ -57140,6 +57265,8 @@ export namespace Schemas {
       readonly status: ObservationStatusEnum;
       /** Populated on terminal non-success statuses; formatted as `kind:human-readable message`. For `ineligible`, kind is one of no_recording / too_short / too_inactive / too_long / no_events / no_snapshots / too_large / not_exposed / experiment_unresolved. For `failed`, kind is one of provider_transient / provider_rejected / rasterization_failed / validation_failed / infra_transient / internal_error / orphaned / pii_detected. */
       readonly error_reason: string;
+      /** The kind half of `error_reason`, parsed. Null while the observation is pending, running or succeeded, and for a reason this API doesn't recognize. */
+      readonly error_kind: ObservationErrorKindEnum | null;
       /** Temporal workflow id for progress queries and debugging. Empty until the workflow starts. */
       readonly workflow_id: string;
       /** Frozen view of the scanner at run time; scanner edits do not retroactively mutate this observation. */
@@ -83119,7 +83246,7 @@ export namespace Schemas {
       /** The prompt text this version ran with, taken from the observation run snapshots. */
       prompt: string;
       /** The full type-specific config this version ran with (prompt plus, depending on scanner type, allow_inconclusive, tags, scale, or length), taken from the observation run snapshots. */
-      scanner_config: unknown;
+      scanner_config: AnyScannerConfig;
       /**
          * The scanner type this version ran as.
          * @nullable
@@ -88301,8 +88428,8 @@ export namespace Schemas {
       entry_point?: string | null;
       /** Set with `enabled: true` to turn on a scanner whose creator can no longer view recordings. The caller becomes the scanner's creator, and scheduled scans then run as the caller. Without it, that request fails with code `scanner_creator_lost_access`. */
       take_over_as_creator?: boolean;
-      /** Type-specific configuration. All scanner types require `prompt`; monitors add optional `allow_inconclusive`, classifiers add `tags`, scorers add `scale`, summarizers add optional `length`. */
-      scanner_config: unknown;
+      /** Type-specific configuration, shaped by `scanner_type`. All scanner types require `prompt`; monitors add optional `allow_inconclusive`, classifiers add `tags`, scorers add `scale`, summarizers add optional `length`, and experiment scanners add `experiment_id`. */
+      scanner_config: AnyScannerConfig;
       /** The current prompt condensed by AI into the one question the scanner answers about a session. Falls back to the prompt's first line when no question matches the current prompt. */
       readonly prompt_question: string;
       /** Persisted `RecordingsQuery` shape used to pick candidate sessions. `date_from`/`date_to` are stripped on save — the schedule controls time, not the user. */
@@ -88365,10 +88492,10 @@ export namespace Schemas {
          */
       readonly estimated_monthly_credits: number | null;
       /** Credits billed for this scanner's observations created in the current billing period (1 credit = $0.01), each at the price frozen when it succeeded. Deleted observations still count. */
-      readonly credits_this_month: number;
+      readonly credits_this_period: number;
       /** Billed observations this scanner created in the current billing period, including deleted ones. */
-      readonly observations_this_month: number;
-      /** Credits counted against `credit_limit` for the current billing period: settled receipts plus in-flight observations, priced from their frozen snapshot model. This is what the limit gate measures, so it includes work still in progress. It is not the same as `credits_this_month`, which counts only succeeded observations. For a `free_only` scanner bound by the organization's free credits, this is the organization's usage, not the scanner's own. */
+      readonly observations_this_period: number;
+      /** Credits counted against `credit_limit` for the current billing period: settled receipts plus in-flight observations, priced from their frozen snapshot model. This is what the limit gate measures, so it includes work still in progress. It is not the same as `credits_this_period`, which counts only succeeded observations. For a `free_only` scanner bound by the organization's free credits, this is the organization's usage, not the scanner's own. */
       readonly credits_used_against_limit: number;
       /** True when the organization's free credits bind this `free_only` scanner rather than its own `credit_limit`. `credits_used_against_limit` is then the organization's usage, measured against its free credits. */
       readonly limit_from_free_credits: boolean;
@@ -103146,8 +103273,8 @@ export namespace Schemas {
       entry_point?: string | null;
       /** Set with `enabled: true` to turn on a scanner whose creator can no longer view recordings. The caller becomes the scanner's creator, and scheduled scans then run as the caller. Without it, that request fails with code `scanner_creator_lost_access`. */
       take_over_as_creator?: boolean;
-      /** Type-specific configuration. All scanner types require `prompt`; monitors add optional `allow_inconclusive`, classifiers add `tags`, scorers add `scale`, summarizers add optional `length`. */
-      scanner_config?: unknown;
+      /** Type-specific configuration, shaped by `scanner_type`. All scanner types require `prompt`; monitors add optional `allow_inconclusive`, classifiers add `tags`, scorers add `scale`, summarizers add optional `length`, and experiment scanners add `experiment_id`. */
+      scanner_config?: AnyScannerConfig;
       /** The current prompt condensed by AI into the one question the scanner answers about a session. Falls back to the prompt's first line when no question matches the current prompt. */
       readonly prompt_question?: string;
       /** Persisted `RecordingsQuery` shape used to pick candidate sessions. `date_from`/`date_to` are stripped on save — the schedule controls time, not the user. */
@@ -103210,10 +103337,10 @@ export namespace Schemas {
          */
       readonly estimated_monthly_credits?: number | null;
       /** Credits billed for this scanner's observations created in the current billing period (1 credit = $0.01), each at the price frozen when it succeeded. Deleted observations still count. */
-      readonly credits_this_month?: number;
+      readonly credits_this_period?: number;
       /** Billed observations this scanner created in the current billing period, including deleted ones. */
-      readonly observations_this_month?: number;
-      /** Credits counted against `credit_limit` for the current billing period: settled receipts plus in-flight observations, priced from their frozen snapshot model. This is what the limit gate measures, so it includes work still in progress. It is not the same as `credits_this_month`, which counts only succeeded observations. For a `free_only` scanner bound by the organization's free credits, this is the organization's usage, not the scanner's own. */
+      readonly observations_this_period?: number;
+      /** Credits counted against `credit_limit` for the current billing period: settled receipts plus in-flight observations, priced from their frozen snapshot model. This is what the limit gate measures, so it includes work still in progress. It is not the same as `credits_this_period`, which counts only succeeded observations. For a `free_only` scanner bound by the organization's free credits, this is the organization's usage, not the scanner's own. */
       readonly credits_used_against_limit?: number;
       /** True when the organization's free credits bind this `free_only` scanner rather than its own `credit_limit`. `credits_used_against_limit` is then the organization's usage, measured against its free credits. */
       readonly limit_from_free_credits?: boolean;
@@ -139526,6 +139653,13 @@ export namespace Schemas {
       ready_at: string | null;
       /** Whether the organization's Trino catalog is backed by hoglake. Hoglake credentials reach nothing otherwise. */
       hoglake: boolean;
+      /** Whether the organization's Trino logins can also read the `hoglake` catalog, read-only, next to their own catalog. */
+      shared_hoglake_access: boolean;
+      /**
+         * Schema in the shared `hoglake` catalog that holds this project's events and warehouse source imports. Null unless `shared_hoglake_access` is true.
+         * @nullable
+         */
+      readonly shared_hoglake_schema: string | null;
       /** Trino connection target. Null until Trino is ready and reachable. */
       connection: WarehouseTrinoConnection | null;
     }
@@ -163788,6 +163922,15 @@ export namespace Schemas {
     export type VisionAlertsEventsListParams = {
     /**
      * Narrow the history to one event kind.
+     *
+     * * `check` - Check
+     * * `reset` - Reset
+     * * `enable` - Enable
+     * * `disable` - Disable
+     * * `snooze` - Snooze
+     * * `unsnooze` - Unsnooze
+     * * `threshold_change` - Threshold change
+     * @minLength 1
      */
     kind?: VisionAlertsEventsListKind;
     /**
@@ -163805,12 +163948,12 @@ export namespace Schemas {
 
     export const VisionAlertsEventsListKind = {
       Check: 'check',
-      Disable: 'disable',
-      Enable: 'enable',
       Reset: 'reset',
+      Enable: 'enable',
+      Disable: 'disable',
       Snooze: 'snooze',
-      ThresholdChange: 'threshold_change',
       Unsnooze: 'unsnooze',
+      ThresholdChange: 'threshold_change',
     } as const;
 
     export type VisionGroupsListParams = {
@@ -163821,11 +163964,13 @@ export namespace Schemas {
     /**
      * Count members from this time: ISO 8601 or relative like `-7d`. Defaults to `-30d`. The window spans at most 90 days with `scanner_id`, and at most 30 days without it.
      * @minLength 1
+     * @maxLength 64
      */
     date_from?: string;
     /**
      * Count members up to this time: ISO 8601, relative, or `now`. Defaults to now.
      * @minLength 1
+     * @maxLength 64
      */
     date_to?: string;
     /**
@@ -163882,11 +164027,13 @@ export namespace Schemas {
     /**
      * Count members from this time: ISO 8601 or relative like `-7d`. Defaults to `-30d`. The window spans at most 90 days with `scanner_id`, and at most 30 days without it.
      * @minLength 1
+     * @maxLength 64
      */
     date_from?: string;
     /**
      * Count members up to this time: ISO 8601, relative, or `now`. Defaults to now.
      * @minLength 1
+     * @maxLength 64
      */
     date_to?: string;
     /**
@@ -164030,11 +164177,13 @@ export namespace Schemas {
     /**
      * Only observations analyzed at or after this time. Accepts ISO 8601, a relative date like `-7d`, or `now`; values without an explicit offset are interpreted in the project's timezone.
      * @minLength 1
+     * @maxLength 64
      */
     date_from?: string;
     /**
      * Only observations analyzed at or before this time. Accepts ISO 8601, a relative date like `-1d`, or `now` for the current time; omit it to query through the current time. Date-only values include the whole day, interpreted in the project's timezone.
      * @minLength 1
+     * @maxLength 64
      */
     date_to?: string;
     /**
@@ -164115,7 +164264,7 @@ export namespace Schemas {
      */
     offset?: number;
     /**
-     * Sort scanners by name, created_at, updated_at, scanner_type, enabled, sampling_rate, created_by, credits_this_month. Prefix with `-` for descending.
+     * Sort scanners by name, created_at, updated_at, scanner_type, enabled, sampling_rate, created_by, credits_this_period. Prefix with `-` for descending.
      */
     order_by?: string;
     /**
@@ -164510,7 +164659,7 @@ export namespace Schemas {
      */
     min_score?: number;
     /**
-     * Window size in days for the coverage `recent_sessions` count. Clamped to [1, 365]. Defaults to 14 when omitted.
+     * Window size in days for the coverage `recent_sessions` count. Clamped to [1, 365]. Defaults to 14.
      */
     recent_days?: number;
     /**
@@ -164622,11 +164771,13 @@ export namespace Schemas {
     /**
      * Count members from this time: ISO 8601 or relative like `-7d`. Defaults to `-30d`. The window spans at most 90 days with `scanner_id`, and at most 30 days without it.
      * @minLength 1
+     * @maxLength 64
      */
     date_from?: string;
     /**
      * Count members up to this time: ISO 8601, relative, or `now`. Defaults to now.
      * @minLength 1
+     * @maxLength 64
      */
     date_to?: string;
     /**
@@ -164670,11 +164821,13 @@ export namespace Schemas {
     /**
      * Count members from this time: ISO 8601 or relative like `-7d`. Defaults to `-30d`. The window spans at most 90 days with `scanner_id`, and at most 30 days without it.
      * @minLength 1
+     * @maxLength 64
      */
     date_from?: string;
     /**
      * Count members up to this time: ISO 8601, relative, or `now`. Defaults to now.
      * @minLength 1
+     * @maxLength 64
      */
     date_to?: string;
     /**
