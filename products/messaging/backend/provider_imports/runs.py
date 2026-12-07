@@ -76,6 +76,10 @@ class ProviderImportAlreadyRunning(Exception):
     pass
 
 
+class ProviderImportLostStartRace(ProviderImportAlreadyRunning):
+    """Another start claimed the run after this one had already checked the key with the provider."""
+
+
 class InvalidImportSettings(Exception):
     pass
 
@@ -155,7 +159,7 @@ def start_run(
                 run.temporary_api_key = credentials.api_key
             run.save(update_fields=["integration", "temporary_api_key"])
     except IntegrityError as e:
-        raise ProviderImportAlreadyRunning(f"A {provider.label} import is already running.") from e
+        raise ProviderImportLostStartRace(f"A {provider.label} import is already running.") from e
 
     try:
         start_provider_import_workflow(team_id=team_id, run_id=run.id, steps=ordered_steps)

@@ -248,14 +248,14 @@ class ProviderUnavailable(APIException):
 
 
 # Rejections the request causes on its own: a step or setting the provider lacks, a missing key, or a run already
-# going. None of them reach the provider, so they cost the project nothing.
+# going when the request starts. None of them reach the provider, so they cost the project nothing.
 _LOCAL_REJECTIONS = frozenset({"unknown_provider", "invalid_steps", "invalid_settings", "missing_credentials"})
 
 
 def _provider_not_reached(error: Exception) -> bool:
     if isinstance(error, ProviderImportRejected):
         return error.reason in _LOCAL_REJECTIONS
-    return isinstance(error, ProviderImportConflict)
+    return isinstance(error, ProviderImportConflict) and not error.provider_reached
 
 
 class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):

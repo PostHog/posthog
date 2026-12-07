@@ -356,6 +356,27 @@ class TestProviderImportsAPI(APIBaseTest):
         assert reached_customerio == [400, 400, 400, 429]
         assert teammate.status_code == status.HTTP_429_TOO_MANY_REQUESTS
 
+    @patch.object(provider_key_budget, "PROJECT_BUDGET", Budget(burst=1, per_hour=1))
+    def test_a_start_that_loses_the_race_to_another_start_keeps_its_charge(
+        self, mock_client_class: MagicMock, _start_workflow: MagicMock
+    ) -> None:
+        def another_start_claims_the_run(*args: object, **kwargs: object) -> MagicMock:
+            ProviderImportRun.objects.for_team(self.team.id).create(
+                team=self.team, provider="customerio", steps=["suppressions"], status="queued"
+            )
+            return MagicMock()
+
+        # The concurrent start lands while this one is checking the key with Customer.io.
+        mock_client_class.side_effect = another_start_claims_the_run
+        start = {"provider": "customerio", "steps": ["suppressions"], "api_key": "app-key"}
+
+        lost_race = self.client.post(self._url(), start)
+        mock_client_class.side_effect = None
+        next_start = self.client.post(self._url(), start)
+
+        assert lost_race.status_code == status.HTTP_409_CONFLICT, lost_race.json()
+        assert next_start.status_code == status.HTTP_429_TOO_MANY_REQUESTS, next_start.json()
+
     @parameterized.expand(
         [
             ("from_an_agent", "posthog/mcp-server", status.HTTP_400_BAD_REQUEST),
