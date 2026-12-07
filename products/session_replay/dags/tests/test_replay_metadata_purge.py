@@ -5,8 +5,9 @@ import pytest
 from clickhouse_driver import Client
 
 from posthog.clickhouse.cluster import ClickhouseCluster, Query
-from posthog.clickhouse.replay_metadata_purge import REPLAY_METADATA_PURGE_WORKLIST_TABLE
-from posthog.dags.replay_metadata_purge import apply_replay_deleted_mask_job, replay_metadata_purge_job
+
+from products.session_replay.backend.sql.replay_metadata_purge import REPLAY_METADATA_PURGE_WORKLIST_TABLE
+from products.session_replay.dags.replay_metadata_purge import apply_replay_deleted_mask_job, replay_metadata_purge_job
 
 TEAM = 101
 OTHER_TEAM = 202
