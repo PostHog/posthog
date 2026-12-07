@@ -452,7 +452,7 @@ const EXPECTATIONS: Expectation[] = [
         { name: 'fork PR', github: pullRequest({ fork: true }) },
         {
             runs: ['jest', 'frontend_tests'],
-            skipped: ['dynamic-ci-filter', 'capture-jest-selection', 'report-test-signals', 'calculate-running-time'],
+            skipped: ['dynamic-ci-filter', 'capture-jest-selection', 'report-test-signals'],
         }
     ),
     frontend(
@@ -1927,7 +1927,7 @@ describe('CI workflow run plans', () => {
             runs: false,
         },
     ])('stale backend coverage cleanup on $name', ({ backend, django, products, gate, runs }) => {
-        const step = workflow(DEPOT_BACKEND).jobs['calculate-running-time']!.steps!.find(
+        const step = workflow(DEPOT_BACKEND).jobs['clear-stale-coverage']!.steps!.find(
             (step) => step.id === 'coverage-cleanup'
         )!
         expect(
@@ -1968,14 +1968,14 @@ describe('CI workflow run plans', () => {
                 ...allFiltersChanged(workflow(DEPOT_BACKEND)),
                 ...backendSelectors,
                 ...frontendOnlyFilters,
-                'calculate-running-time': { 'coverage-cleanup': { outputs: { needed: 'true' } } },
+                'clear-stale-coverage': { 'coverage-cleanup': { outputs: { needed: 'true' } } },
             },
         })
         expect(plan.errors).toEqual([])
         expect(
-            plan.jobs['calculate-running-time']?.steps.find((step) => step.id === 'coverage-cleanup')?.runs ?? false
+            plan.jobs['clear-stale-coverage']?.steps.find((step) => step.id === 'coverage-cleanup')?.runs ?? false
         ).toBe(runs)
-        const cleanup = plan.jobs['calculate-running-time']?.steps.find(
+        const cleanup = plan.jobs['clear-stale-coverage']?.steps.find(
             (step) => step.name === 'Clear stale backend coverage and test time warnings'
         )
         expect(cleanup?.runs ?? false).toBe(runs)

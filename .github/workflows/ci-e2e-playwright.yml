@@ -1372,27 +1372,6 @@ jobs:
             contents: read
             actions: read
         steps:
-            - name: Get telemetry app token
-              id: telemetry-app-token
-              if: github.run_attempt == '1'
-              continue-on-error: true
-              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-              with:
-                  client-id: ${{ vars.GH_APP_TELEMETRY_APP_ID }}
-                  private-key: ${{ secrets.GH_APP_TELEMETRY_PRIVATE_KEY }}
-            - name: Capture running time to DevEx PostHog
-              if: github.run_attempt == '1'
-              continue-on-error: true
-              uses: PostHog/posthog-github-action@e2b4660315e1cdf938f7917358f25e47f566535e # v2.0.0
-              with:
-                  posthog-token: ${{ secrets.POSTHOG_DEVEX_PROJECT_API_TOKEN }}
-                  event: 'posthog-ci-running-time'
-                  capture-run-duration: true
-                  capture-job-durations: true
-                  github-token: ${{ steps.telemetry-app-token.outputs.token || github.token }}
-                  status-job: 'Playwright tests pass'
-                  runner: 'depot'
-
             # Spec-selection telemetry -> DevEx project (347861), where the CI-savings and
             # fallback-rate insights live. Emitted whenever the heavy job actually ran, so
             # full runs (this event's `mode=full`, `selection_eligible=false`) provide the

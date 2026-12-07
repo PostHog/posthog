@@ -165,8 +165,6 @@ The gate job's own conclusion changed on 2026-09-04: a superseded gate recorded 
 A metric that drops the superseded rows from the numerator and the denominator stays comparable across that date.
 One that filters on the gate job's conclusion alone does not.
 The run's conclusion lives in the warehouse table `github_workflow_runs`.
-The `posthog-ci-running-time` event cannot supply it: the action fills that event's `conclusion` property from the job named in its `status-job` input, and every caller passes a gate job name.
-It writes the same value to the `workflow_run` group, so both of those fields carry a gate conclusion under a run-shaped name.
 A metric keyed on jobs joins `github_workflow_jobs` to that table on `run_id`, then scopes the job side to a single `run_attempt`.
 The runs snapshot keeps one row per run id, at its newest attempt, so an unscoped read stamps that conclusion onto every earlier attempt's gate and counts the gate once per attempt.
 Do not enforce that scope by joining `run_attempt` equality: it blanks or drops every earlier attempt, which is the population that actually ran after a partial re-run (`products/engineering_analytics/backend/logic/views/job_costs.py` records that decision).
@@ -530,7 +528,7 @@ Copy the shape from `capture-jest-selection` in `ci-frontend.yml`:
 - Give the fallback a **closed category** plus an unbounded **detail**. The category is what you group by; the detail is what tells you which glob to attack.
 - Emit the counts from **every** branch of the selector, including the ones that narrow to nothing.
 - `continue-on-error`, `github.run_attempt == '1'`, and the same-repo `if:` — telemetry never reds CI, never double-counts a re-run, and forks have no secret.
-- Do not duplicate timings. `posthog-ci-running-time-job` already carries each job's duration; join it on `run_id`.
+- Do not duplicate timings. The warehouse table `github_workflow_jobs` already carries each job's duration; join it on `run_id`.
 
 What this still does not answer is whether a narrowed run would have **caught** what broke.
 Only backend scores that, in `tools/test_selection_verdict.py`, which reads the run's JUnit and reports recall.

@@ -1507,59 +1507,14 @@ jobs:
                       --signals-only \
                       ./junit-artifacts
 
-    calculate-running-time:
-        name: Calculate running time
-        needs:
-            [
-                jest,
-                jest-replay-shared,
-                frontend-typescript-checks,
-                frontend-format,
-                frontend-bundle-size,
-                frontend_tests,
-                changes,
-            ]
-        # Depot: chained behind the gate. See "Runners" in /authoring-ci-workflows.
-        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
-        timeout-minutes: 5
-        if: # Run on pull requests to PostHog/posthog + on PostHog/posthog outside of PRs - but never on forks or Dependabot (no secrets access)
-            ${{ !cancelled() && github.actor != 'dependabot[bot]' &&
-            needs.changes.outputs.frontend_code == 'true' && (
-            (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'PostHog/posthog') ||
-            (github.event_name != 'pull_request' && github.repository == 'PostHog/posthog')) }}
-        permissions:
-            contents: read
-            actions: read
-        steps:
-            - name: Get telemetry app token
-              id: telemetry-app-token
-              if: github.run_attempt == '1'
-              continue-on-error: true
-              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-              with:
-                  client-id: ${{ vars.GH_APP_TELEMETRY_APP_ID }}
-                  private-key: ${{ secrets.GH_APP_TELEMETRY_PRIVATE_KEY }}
-            - name: Capture running time to DevEx PostHog
-              if: github.run_attempt == '1'
-              continue-on-error: true
-              uses: PostHog/posthog-github-action@e2b4660315e1cdf938f7917358f25e47f566535e # v2.0.0
-              with:
-                  posthog-token: ${{ secrets.POSTHOG_DEVEX_PROJECT_API_TOKEN }}
-                  event: 'posthog-ci-running-time'
-                  capture-run-duration: true
-                  capture-job-durations: true
-                  github-token: ${{ steps.telemetry-app-token.outputs.token || github.token }}
-                  status-job: 'Frontend Tests Pass'
-                  runner: 'depot'
-
     # Jest-selection telemetry -> DevEx project (347861), alongside the equivalent
     # events for the backend (posthog-ci-test-selection) and Playwright
     # (posthog-ci-e2e-spec-selection). Without it the fallback rate of this selector
     # is only readable by opening runs one at a time.
     # Emitted on full runs too — the merge queue's trunk-merge/** run raises a
     # pull_request event, so `mode=full` there is the baseline selective runs are
-    # measured against. Minutes are not duplicated here: join run_id to the runId on
-    # posthog-ci-running-time-job, which already carries each shard's duration.
+    # measured against. Minutes are not duplicated here: join run_id to the warehouse
+    # table github_workflow_jobs, which carries each shard's duration.
     # Telemetry never reds CI (continue-on-error).
     # hogli-lint: not-a-required-gate — reads results to describe the run, gates nothing
     capture-jest-selection:

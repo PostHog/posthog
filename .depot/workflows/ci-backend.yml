@@ -28,11 +28,8 @@
 #   .agents/skills/depot-ci/references/posthog-check-run-semantics.md.
 # - github.token can only cancel GitHub Actions runs. To stop after a deterministic failure,
 #   use `depot ci cancel` with DEPOT_CI_CANCEL_TOKEN.
-# - The Actions API cannot look up a Depot run ID. calculate-running-time therefore uses
-#   .github/scripts/capture_depot_running_time.py to read `depot ci workflow show` with
-#   DEPOT_CI_CANCEL_TOKEN. It sends the same events and property keys as
-#   PostHog/posthog-github-action, with runner `depot-ci`. Attempt guards belong on steps
-#   because Depot evaluates `github.run_attempt` as empty in a job-level `if`.
+# - Attempt guards belong on steps because Depot evaluates `github.run_attempt` as empty
+#   in a job-level `if`.
 # - The test-new-events-schema label doubles the matrices. A manual run uses only the
 #   events_json rows so trial runs cover the same schema as PR runs.
 # - Per-segment split plans, .test_durations.core and .test_durations.temporal, remain absent
@@ -5890,8 +5887,8 @@ jobs:
                   retention-days: 2
                   overwrite: true
 
-    calculate-running-time:
-        name: Calculate running time
+    clear-stale-coverage:
+        name: Clear stale backend coverage
         needs: [changes, django, turbo-tests, django_tests]
         runs-on: depot-ubuntu-24.04
         timeout-minutes: 5
@@ -5915,29 +5912,15 @@ jobs:
                   needs.turbo-tests.result == 'skipped' &&
                   needs.django_tests.result == 'success'
               run: echo "needed=true" >> "$GITHUB_OUTPUT"
-            # Depot evaluates github.run_attempt as empty in a job-level `if`, so the attempt guard sits on the steps.
             - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               id: checkout
-              if: github.run_attempt == '1' || steps.coverage-cleanup.outputs.needed == 'true'
+              if: steps.coverage-cleanup.outputs.needed == 'true'
               continue-on-error: true
               with:
                   sparse-checkout: |
-                      .github/scripts/capture_depot_running_time.py
                       frontend/bin/ci-report/update-ci-report.mjs
                       .nvmrc
                   sparse-checkout-cone-mode: false
-            - uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
-              id: setup-depot
-              if: github.run_attempt == '1' && steps.checkout.outcome == 'success'
-              continue-on-error: true
-            - name: Capture running time to DevEx PostHog
-              if: github.run_attempt == '1' && steps.setup-depot.outcome == 'success'
-              continue-on-error: true
-              env:
-                  DEPOT_TOKEN: ${{ secrets.DEPOT_CI_CANCEL_TOKEN }}
-                  POSTHOG_DEVEX_PROJECT_API_TOKEN: ${{ secrets.POSTHOG_DEVEX_PROJECT_API_TOKEN }}
-                  STATUS_JOB: django_tests
-              run: python3 .github/scripts/capture_depot_running_time.py
             - name: Get app token for coverage cleanup
               id: coverage-cleanup-token
               if: steps.coverage-cleanup.outputs.needed == 'true' && steps.checkout.outcome == 'success' && hashFiles('frontend/bin/ci-report/update-ci-report.mjs') != ''

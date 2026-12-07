@@ -60,9 +60,8 @@ jobs:
                       .github/actions/setup-uv
                   sparse-checkout-cone-mode: false
 
-            # Share the telemetry app with the frontend, Storybook, and Playwright
-            # calculate-running-time jobs to avoid more traffic on the posthog-tests
-            # app used by ci-alerts-devex. Fall back to github.token if token creation fails.
+            # Use the telemetry app to avoid more traffic on the posthog-tests app used by
+            # ci-alerts-devex. Fall back to github.token if token creation fails.
             - name: Mint telemetry GitHub token
               id: app-token
               continue-on-error: true
