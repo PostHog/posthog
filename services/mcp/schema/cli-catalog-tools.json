@@ -30188,6 +30188,7 @@
                     "monitoring_summary.lead_check.next_measurement_at",
                     "monitoring_summary.checks",
                     "monitoring_outcome",
+                    "relationship_summary",
                     "created_at",
                     "updated_at"
                 ],
@@ -30428,7 +30429,18 @@
             "path": "/api/projects/{project_id}/signals/reports/{id}/",
             "pathParams": ["id"],
             "fallbacks": [],
-            "query": null,
+            "query": [
+                {
+                    "param": "relationships_limit",
+                    "key": "relationships_limit",
+                    "csv": false
+                },
+                {
+                    "param": "relationships_offset",
+                    "key": "relationships_offset",
+                    "csv": false
+                }
+            ],
             "body": null,
             "injectBody": {},
             "softDelete": null,

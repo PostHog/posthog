@@ -79,7 +79,9 @@ async function claimFromFreshReport(
 ): Promise<FreshClaimAttempt> {
     let fresh: SignalReportApi
     try {
-        fresh = await withInboxWriteTimeout('claim', (options) => signalsReportsRetrieve(teamId, reportId, options))
+        fresh = await withInboxWriteTimeout('claim', (options) =>
+            signalsReportsRetrieve(teamId, reportId, undefined, options)
+        )
     } catch {
         return { fresh: null, updated: null }
     }

@@ -735,6 +735,13 @@ tools:
             an empty `source_products` or a null `scout_name` does not mean the report has none. A report in
             `monitoring` has shipped its fix, and its `monitoring_summary` says where the verification stands: read each
             check's timing and result with inbox-report-checks-list.
+
+            Each row's `relationship_summary` shows how the report links to other reports, in both directions, so you
+            do not need the work log to find plans, duplicates, or recurrences. `counts` gives the number of links for
+            each `kind` and `direction`, and `preview` shows up to 5 of them with the other report's id, title, and
+            status. `outgoing` means this report `kind` the other one. `incoming` means the other report `kind` this
+            one: an incoming `part_of` is a step of this plan. When `has_more` is true, read every link with
+            inbox-reports-retrieve. `total` 0 means the report has no links.
         agent_note: >
             A report with `work_state` `unclaimed` is free to take, unless its `status` is `suppressed`. Before you
             change code for a report, read it with inbox-reports-retrieve and claim it with inbox-reports-claim. Put the
@@ -804,6 +811,7 @@ tools:
                 - monitoring_summary.lead_check.next_measurement_at
                 - monitoring_summary.checks
                 - monitoring_outcome
+                - relationship_summary
                 - created_at
                 - updated_at
     inbox-reports-merge:
@@ -938,7 +946,11 @@ tools:
             candidate, in_progress, pending_input, ready, or failed state, so a suppressed report must be restored with
             inbox-reports-set-state first. `plan` is the plan the report leads or belongs to, and `plan.steps` lists its
             steps in order. When the inbox-reports-plan-steps tools are available, use them to add or remove a step, and
-            inbox-reports-plan-step-dependencies-update to change what a step builds on.
+            inbox-reports-plan-step-dependencies-update to change what a step builds on. `relationships` lists every
+            direct link between this report and another, in both directions, with the same kinds, directions, and
+            counts as the list's `relationship_summary`. For a `part_of` link, `step_position` is the step's place in
+            that plan, counted from 1 in the order `plan.steps` uses. When `relationships.next_offset` is not null, call again with `relationships_offset` set to it
+            for the next page.
         agent_note: >
             Before you change code, claim the report with inbox-reports-claim and read its work log with
             inbox-report-artefacts-list. If `assignee` shows another person or their agent, ask your user before you

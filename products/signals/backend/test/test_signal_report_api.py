@@ -100,6 +100,7 @@ from products.signals.backend.report_merge import MERGE_DISMISSAL_REASON
 from products.signals.backend.report_monitoring_aggregation import MonitoringAggregation
 from products.signals.backend.report_monitoring_attempts import check_definition_version, current_monitoring_attempt
 from products.signals.backend.report_monitoring_outcomes import AGGREGATION_REASONS, ALL_CHECKS_CANCELLED_REASON
+from products.signals.backend.report_relationships import relationship_summaries
 from products.signals.backend.report_repository import INBOX_REPOSITORY_REASON
 from products.signals.backend.scout_harness.profile.builders import _recent_reviewer_corrections
 from products.signals.backend.serializers import ReportMetricListSerializer, SignalReportFilterQuerySerializer
@@ -1046,7 +1047,8 @@ class TestSignalReportListAPI(APIBaseTest):
         assert rows[str(recurrence.id)]["report"]["id"] == str(resolved.id)
         assert rows[str(recurrence.id)]["report"]["status"] == "resolved"
 
-    def test_link_summaries_issue_constant_queries(self) -> None:
+    @parameterized.expand([("link_summaries", link_summaries), ("relationship_summaries", relationship_summaries)])
+    def test_page_link_reads_issue_constant_queries(self, _name: str, read_page) -> None:
         def seed(count: int) -> list[str]:
             ids = []
             for i in range(count):
@@ -1059,14 +1061,90 @@ class TestSignalReportListAPI(APIBaseTest):
 
         single = seed(1)
         with CaptureQueriesContext(connection) as for_one:
-            link_summaries(team_id=self.team.id, report_ids=single, monitoring_enabled=True)
+            read_page(team_id=self.team.id, report_ids=single, monitoring_enabled=True)
 
         page = single + seed(4)
         with CaptureQueriesContext(connection) as for_many:
-            result = link_summaries(team_id=self.team.id, report_ids=page, monitoring_enabled=True)
+            result = read_page(team_id=self.team.id, report_ids=page, monitoring_enabled=True)
 
         assert len(result) == 10
         assert len(for_many.captured_queries) == len(for_one.captured_queries)
+
+    def test_list_and_detail_agree_on_every_visible_relationship(self) -> None:
+        plan = self._create_report(title="the plan")
+        old = self._create_report(title="the old report", status=SignalReport.Status.CLOSED)
+        steps = []
+        for position in range(1, 6):
+            step = self._create_report(title=f"step {position}")
+            self._link(step, plan, ReportLinkKind.PART_OF)
+            steps.append(step)
+            if position == 2:
+                removed = self._create_report(title="a removed step")
+                self._link(removed, plan, ReportLinkKind.PART_OF)
+                self._link(plan, removed, ReportLinkKind.DEPENDS_ON)
+                removed.status = SignalReport.Status.DELETED
+                removed.save()
+        self._link(steps[2], steps[1], ReportLinkKind.DEPENDS_ON)
+        self._link(plan, old, ReportLinkKind.RECURRENCE_OF)
+        self._link(plan, old, ReportLinkKind.FOLLOW_UP_OF)
+
+        response = self.client.get(self._list_url(scope="entire_project", limit=50))
+
+        assert response.status_code == status.HTTP_200_OK
+        rows = {row["id"]: row["relationship_summary"] for row in response.json()["results"]}
+
+        def preview(summary: dict) -> list[tuple[str, str, str, int | None]]:
+            return [
+                (link["kind"], link["direction"], link["report"]["title"], link["step_position"])
+                for link in summary["preview"]
+            ]
+
+        plan_counts = [
+            {"kind": "recurrence_of", "direction": "outgoing", "count": 1},
+            {"kind": "part_of", "direction": "incoming", "count": 5},
+            {"kind": "follow_up_of", "direction": "outgoing", "count": 1},
+        ]
+        # Five steps would fill the preview alone, so the first pass keeps one link of each kind.
+        assert rows[str(plan.id)]["total"] == 7
+        assert rows[str(plan.id)]["counts"] == plan_counts
+        assert preview(rows[str(plan.id)]) == [
+            ("recurrence_of", "outgoing", "the old report", None),
+            ("part_of", "incoming", "step 1", 1),
+            ("part_of", "incoming", "step 2", 2),
+            ("part_of", "incoming", "step 3", 3),
+            ("follow_up_of", "outgoing", "the old report", None),
+        ]
+        assert rows[str(plan.id)]["has_more"] is True
+        assert preview(rows[str(steps[2].id)]) == [
+            ("part_of", "outgoing", "the plan", 3),
+            ("depends_on", "outgoing", "step 2", None),
+        ]
+        assert rows[str(steps[2].id)]["has_more"] is False
+
+        detail_url = f"/api/projects/{self.team.id}/signals/reports/{plan.id}/"
+        first = self.client.get(detail_url, {"relationships_limit": 4}).json()["relationships"]
+        second = self.client.get(
+            detail_url, {"relationships_limit": 4, "relationships_offset": first["next_offset"]}
+        ).json()["relationships"]
+        assert first["counts"] == second["counts"] == plan_counts
+        assert first["total"] == 7
+        assert [
+            (link["kind"], link["report"]["title"]) for link in first["relationships"] + second["relationships"]
+        ] == [
+            ("recurrence_of", "the old report"),
+            *(("part_of", f"step {position}") for position in range(1, 6)),
+            ("follow_up_of", "the old report"),
+        ]
+        assert second["next_offset"] is None
+
+        old_detail = self.client.get(f"/api/projects/{self.team.id}/signals/reports/{old.id}/").json()
+        assert [
+            (link["kind"], link["direction"], link["report"]["id"])
+            for link in old_detail["relationships"]["relationships"]
+        ] == [
+            ("recurrence_of", "incoming", str(plan.id)),
+            ("follow_up_of", "incoming", str(plan.id)),
+        ]
 
     @parameterized.expand([("unassigned", False), ("assigned", True)])
     def test_channel_id_is_the_same_in_the_list_and_the_detail(self, _name, assign):

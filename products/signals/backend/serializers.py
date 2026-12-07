@@ -104,6 +104,11 @@ from products.signals.backend.report_monitoring_summary import (
     ReportMonitoringOutcome,
     ReportMonitoringSummary,
 )
+from products.signals.backend.report_relationships import (
+    RelationshipDirection,
+    ReportRelationshipPage,
+    ReportRelationshipSummary,
+)
 from products.signals.backend.report_search import (
     DEFAULT_LIMIT as REPORT_SEARCH_DEFAULT_LIMIT,
     MAX_LIMIT as REPORT_SEARCH_MAX_LIMIT,
@@ -2215,6 +2220,80 @@ class ReportLinkSummarySerializer(serializers.Serializer):
     )
 
 
+_RELATIONSHIP_DIRECTION_HELP = (
+    "`outgoing`: this report `kind` the other report, as stored on this report. `incoming`: the other report "
+    "`kind` this report. An incoming `part_of` is a step of this plan, and an incoming `recurrence_of` is a later "
+    "report that says this one came back."
+)
+
+
+class RelatedReportRefSerializer(serializers.Serializer):
+    id = serializers.UUIDField(help_text="The other report's id. Read it in full with inbox-reports-retrieve.")
+    title = serializers.CharField(allow_null=True, help_text="The other report's title.")
+    status = serializers.ChoiceField(
+        choices=SignalReport.Status.choices,
+        help_text="The other report's status. Monitoring reads as resolved when its rollout is disabled.",
+    )
+
+
+class ReportRelationshipSerializer(serializers.Serializer):
+    kind = serializers.ChoiceField(choices=ReportLinkKind.choices, help_text="The stored link type.")
+    direction = serializers.ChoiceField(choices=RelationshipDirection.choices, help_text=_RELATIONSHIP_DIRECTION_HELP)
+    report = RelatedReportRefSerializer(help_text="The report at the other end of the link.")
+    reason = serializers.CharField(allow_null=True, help_text="The one-line note the link was written with, if any.")
+    step_position = serializers.IntegerField(
+        allow_null=True,
+        help_text=(
+            "For `part_of` only: the step's position in its plan, counted from 1 among the plan's live steps in "
+            "the order `plan.steps` uses. Outgoing, it is this report's position in the other report's plan. "
+            "Incoming, it is the other report's position in this plan. Null for other kinds."
+        ),
+    )
+
+
+class RelationshipCountSerializer(serializers.Serializer):
+    kind = serializers.ChoiceField(choices=ReportLinkKind.choices, help_text="The stored link type.")
+    direction = serializers.ChoiceField(choices=RelationshipDirection.choices, help_text=_RELATIONSHIP_DIRECTION_HELP)
+    count = serializers.IntegerField(help_text="How many visible links of this kind and direction the report has.")
+
+
+class ReportRelationshipSummarySerializer(serializers.Serializer):
+    total = serializers.IntegerField(help_text="Visible direct links of the report, in both directions. 0 when none.")
+    counts = RelationshipCountSerializer(
+        many=True, help_text="Visible links by kind and direction. Only pairs with at least one link are listed."
+    )
+    preview = ReportRelationshipSerializer(
+        many=True,
+        help_text=(
+            "Up to 5 links: the first of each kind, then one from each kind and direction in turn. Ordered by kind "
+            "(`recurrence_of`, `duplicate_of`, `part_of`, `depends_on`, `follow_up_of`), outgoing before incoming, "
+            "then oldest first, with plan steps in plan order."
+        ),
+    )
+    has_more = serializers.BooleanField(
+        help_text="True when `total` exceeds the preview. Read every link with inbox-reports-retrieve."
+    )
+
+
+class ReportRelationshipPageSerializer(serializers.Serializer):
+    total = serializers.IntegerField(help_text="Visible direct links of the report, in both directions. 0 when none.")
+    counts = RelationshipCountSerializer(
+        many=True, help_text="Visible links by kind and direction. Only pairs with at least one link are listed."
+    )
+    relationships = ReportRelationshipSerializer(
+        many=True,
+        help_text=(
+            "One page of the report's visible direct links, in the same order as the list's preview: by kind "
+            "(`recurrence_of`, `duplicate_of`, `part_of`, `depends_on`, `follow_up_of`), outgoing before incoming, "
+            "then oldest first, with plan steps in plan order."
+        ),
+    )
+    next_offset = serializers.IntegerField(
+        allow_null=True,
+        help_text="Pass as `relationships_offset` to read the next page. Null on the last page.",
+    )
+
+
 class ReportSourceSuggestionSerializer(serializers.Serializer):
     product = serializers.ChoiceField(
         choices=SuggestedSourceProduct.choices,
@@ -3251,6 +3330,14 @@ class SignalReportSerializer(serializers.ModelSerializer):
             "responses, because finding a plan's steps costs several queries per report."
         ),
     )
+    relationships = serializers.SerializerMethodField(
+        help_text=(
+            "Every visible direct link between this report and another, in both directions, one page at a time: "
+            "plans and their steps, dependencies, duplicates, recurrences, and follow-ups. Page with "
+            "`relationships_offset` and `relationships_limit`. Deleted reports are left out of the links and the "
+            "counts. Null in list responses, which carry `relationship_summary` instead."
+        ),
+    )
     decisions = serializers.SerializerMethodField(
         help_text=(
             "The current value of each decision made about the report (repository, priority, actionability, "
@@ -3320,6 +3407,7 @@ class SignalReportSerializer(serializers.ModelSerializer):
             "ranking",
             "plan",
             "open_checks",
+            "relationships",
         ]
         read_only_fields = fields
         extra_kwargs = {
@@ -3353,6 +3441,12 @@ class SignalReportSerializer(serializers.ModelSerializer):
     @extend_schema_field(serializers.ChoiceField(choices=SignalReport.Status.choices))
     def get_status(self, obj: SignalReport) -> str:
         return self._display_status(obj, obj.status)
+
+    @extend_schema_field(ReportRelationshipPageSerializer(allow_null=True))
+    def get_relationships(self, obj: SignalReport) -> dict[str, object] | None:
+        pages: dict[str, ReportRelationshipPage] = self.context.get("report_relationships_map", {})
+        page = pages.get(str(obj.id))
+        return dict(ReportRelationshipPageSerializer(page).data) if page is not None else None
 
     @extend_schema_field(ReportPlanSerializer(allow_null=True))
     def get_plan(self, obj: SignalReport) -> dict | None:
@@ -3899,6 +3993,14 @@ class SignalReportListSerializer(SignalReportSerializer):
             "live report, is no plan, or the inbox card links rollout is off for the organization."
         ),
     )
+    relationship_summary = serializers.SerializerMethodField(
+        help_text=(
+            "The report's visible direct links to other reports, in both directions: counts by kind and "
+            "direction, a preview of up to 5 links that covers every kind present, and `has_more`. `total` 0 "
+            "means no links. Null only when the links could not be read. inbox-reports-retrieve returns every "
+            "link in `relationships`."
+        ),
+    )
 
     class Meta(SignalReportSerializer.Meta):
         fields = [
@@ -3910,6 +4012,7 @@ class SignalReportListSerializer(SignalReportSerializer):
             "monitoring_summary",
             "monitoring_outcome",
             "link_summary",
+            "relationship_summary",
         ]
         read_only_fields = fields
 
@@ -3918,6 +4021,12 @@ class SignalReportListSerializer(SignalReportSerializer):
         summaries: dict[str, ReportLinkSummary] = self.context.get("link_summaries_map", {})
         summary = summaries.get(str(obj.id))
         return dict(ReportLinkSummarySerializer(summary).data) if summary is not None else None
+
+    @extend_schema_field(ReportRelationshipSummarySerializer(allow_null=True))
+    def get_relationship_summary(self, obj: SignalReport) -> dict[str, object] | None:
+        summaries: dict[str, ReportRelationshipSummary] = self.context.get("relationship_summaries_map", {})
+        summary = summaries.get(str(obj.id))
+        return dict(ReportRelationshipSummarySerializer(summary).data) if summary is not None else None
 
     @extend_schema_field(ReportMonitoringSummarySerializer(allow_null=True))
     def get_monitoring_summary(self, obj: SignalReport) -> dict[str, object] | None:

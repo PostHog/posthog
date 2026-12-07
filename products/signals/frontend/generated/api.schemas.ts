@@ -3198,6 +3198,119 @@ export interface ReportOpenCheckApi {
 }
 
 /**
+ * * `depends_on` - Depends on
+ * * `part_of` - Part of
+ * * `follow_up_of` - Follow-up of
+ * * `duplicate_of` - Duplicate of
+ * * `recurrence_of` - Recurrence of
+ */
+export type ReportLinkKindEnumApi = (typeof ReportLinkKindEnumApi)[keyof typeof ReportLinkKindEnumApi]
+
+export const ReportLinkKindEnumApi = {
+    DependsOn: 'depends_on',
+    PartOf: 'part_of',
+    FollowUpOf: 'follow_up_of',
+    DuplicateOf: 'duplicate_of',
+    RecurrenceOf: 'recurrence_of',
+} as const
+
+/**
+ * * `outgoing` - Outgoing
+ * * `incoming` - Incoming
+ */
+export type RelationshipDirectionEnumApi =
+    (typeof RelationshipDirectionEnumApi)[keyof typeof RelationshipDirectionEnumApi]
+
+export const RelationshipDirectionEnumApi = {
+    Outgoing: 'outgoing',
+    Incoming: 'incoming',
+} as const
+
+export interface RelationshipCountApi {
+    /** The stored link type.
+     *
+     * * `depends_on` - Depends on
+     * * `part_of` - Part of
+     * * `follow_up_of` - Follow-up of
+     * * `duplicate_of` - Duplicate of
+     * * `recurrence_of` - Recurrence of */
+    kind: ReportLinkKindEnumApi
+    /** `outgoing`: this report `kind` the other report, as stored on this report. `incoming`: the other report `kind` this report. An incoming `part_of` is a step of this plan, and an incoming `recurrence_of` is a later report that says this one came back.
+     *
+     * * `outgoing` - Outgoing
+     * * `incoming` - Incoming */
+    direction: RelationshipDirectionEnumApi
+    /** How many visible links of this kind and direction the report has. */
+    count: number
+}
+
+export interface RelatedReportRefApi {
+    /** The other report's id. Read it in full with inbox-reports-retrieve. */
+    id: string
+    /**
+     * The other report's title.
+     * @nullable
+     */
+    title: string | null
+    /** The other report's status. Monitoring reads as resolved when its rollout is disabled.
+     *
+     * * `potential` - Potential
+     * * `candidate` - Candidate
+     * * `in_progress` - In Progress
+     * * `pending_input` - Pending Input
+     * * `ready` - Ready
+     * * `monitoring` - Monitoring
+     * * `resolved` - Resolved
+     * * `closed` - Closed
+     * * `failed` - Failed
+     * * `deleted` - Deleted
+     * * `suppressed` - Suppressed */
+    status: SignalReportStatusEnumApi
+}
+
+export interface ReportRelationshipApi {
+    /** The stored link type.
+     *
+     * * `depends_on` - Depends on
+     * * `part_of` - Part of
+     * * `follow_up_of` - Follow-up of
+     * * `duplicate_of` - Duplicate of
+     * * `recurrence_of` - Recurrence of */
+    kind: ReportLinkKindEnumApi
+    /** `outgoing`: this report `kind` the other report, as stored on this report. `incoming`: the other report `kind` this report. An incoming `part_of` is a step of this plan, and an incoming `recurrence_of` is a later report that says this one came back.
+     *
+     * * `outgoing` - Outgoing
+     * * `incoming` - Incoming */
+    direction: RelationshipDirectionEnumApi
+    /** The report at the other end of the link. */
+    report: RelatedReportRefApi
+    /**
+     * The one-line note the link was written with, if any.
+     * @nullable
+     */
+    reason: string | null
+    /**
+     * For `part_of` only: the step's position in its plan, counted from 1 among the plan's live steps in the order `plan.steps` uses. Outgoing, it is this report's position in the other report's plan. Incoming, it is the other report's position in this plan. Null for other kinds.
+     * @nullable
+     */
+    step_position: number | null
+}
+
+export interface ReportRelationshipPageApi {
+    /** Visible direct links of the report, in both directions. 0 when none. */
+    total: number
+    /** Visible links by kind and direction. Only pairs with at least one link are listed. */
+    counts: RelationshipCountApi[]
+    /** One page of the report's visible direct links, in the same order as the list's preview: by kind (`recurrence_of`, `duplicate_of`, `part_of`, `depends_on`, `follow_up_of`), outgoing before incoming, then oldest first, with plan steps in plan order. */
+    relationships: ReportRelationshipApi[]
+    /**
+     * Pass as `relationships_offset` to read the next page. Null on the last page.
+     * @nullable
+     */
+    next_offset: number | null
+}
+
+/**
  * * `not_on_track` - Not on track
  * * `on_track` - On track
  * * `awaiting_reading` - Awaiting first reading
@@ -3579,23 +3692,6 @@ export interface LinkPlanSummaryApi {
     lead_step_id: string
 }
 
-/**
- * * `depends_on` - Depends on
- * * `part_of` - Part of
- * * `follow_up_of` - Follow-up of
- * * `duplicate_of` - Duplicate of
- * * `recurrence_of` - Recurrence of
- */
-export type ReportLinkKindEnumApi = (typeof ReportLinkKindEnumApi)[keyof typeof ReportLinkKindEnumApi]
-
-export const ReportLinkKindEnumApi = {
-    DependsOn: 'depends_on',
-    PartOf: 'part_of',
-    FollowUpOf: 'follow_up_of',
-    DuplicateOf: 'duplicate_of',
-    RecurrenceOf: 'recurrence_of',
-} as const
-
 export interface OtherReportLinkApi {
     /** How this report relates to the other.
      *
@@ -3625,6 +3721,17 @@ export interface ReportLinkSummaryApi {
     plan: LinkPlanSummaryApi | null
     /** This report's other outgoing links to live reports, oldest first. Links inside the same plan are left out, and so is a `follow_up_of` to the report a `recurrence_of` strip names. */
     other_links: OtherReportLinkApi[]
+}
+
+export interface ReportRelationshipSummaryApi {
+    /** Visible direct links of the report, in both directions. 0 when none. */
+    total: number
+    /** Visible links by kind and direction. Only pairs with at least one link are listed. */
+    counts: RelationshipCountApi[]
+    /** Up to 5 links: the first of each kind, then one from each kind and direction in turn. Ordered by kind (`recurrence_of`, `duplicate_of`, `part_of`, `depends_on`, `follow_up_of`), outgoing before incoming, then oldest first, with plan steps in plan order. */
+    preview: ReportRelationshipApi[]
+    /** True when `total` exceeds the preview. Read every link with inbox-reports-retrieve. */
+    has_more: boolean
 }
 
 export interface SignalReportListApi {
@@ -3778,6 +3885,8 @@ export interface SignalReportListApi {
      * @nullable
      */
     readonly open_checks: readonly ReportOpenCheckApi[] | null
+    /** Every visible direct link between this report and another, in both directions, one page at a time: plans and their steps, dependencies, duplicates, recurrences, and follow-ups. Page with `relationships_offset` and `relationships_limit`. Deleted reports are left out of the links and the counts. Null in list responses, which carry `relationship_summary` instead. */
+    readonly relationships: ReportRelationshipPageApi | null
     /**
      * Sort key from the ranker named by the list response's ranker field, for sort=recommended and sort=personal only. Lower keys rank first, so rows from several requests merge in the order of one request. The priority ranker uses the priority rank only, from 0 (P0) to 5 (no priority). For the personal ranker, a report in the stored personal ranking gets its position in that ranking from 0, and every other report gets the number of those positions plus its priority rank. Null for every other sort.
      * @nullable
@@ -3801,6 +3910,8 @@ export interface SignalReportListApi {
     readonly monitoring_outcome: ReportMonitoringOutcomeApi | null
     /** The one link the inbox row shows, read for the whole page at once. Null when the report links to no live report, is no plan, or the inbox card links rollout is off for the organization. */
     readonly link_summary: ReportLinkSummaryApi | null
+    /** The report's visible direct links to other reports, in both directions: counts by kind and direction, a preview of up to 5 links that covers every kind present, and `has_more`. `total` 0 means no links. Null only when the links could not be read. inbox-reports-retrieve returns every link in `relationships`. */
+    readonly relationship_summary: ReportRelationshipSummaryApi | null
 }
 
 export interface PaginatedSignalReportListListApi {
@@ -4425,6 +4536,8 @@ export interface SignalReportApi {
      * @nullable
      */
     readonly open_checks: readonly ReportOpenCheckApi[] | null
+    /** Every visible direct link between this report and another, in both directions, one page at a time: plans and their steps, dependencies, duplicates, recurrences, and follow-ups. Page with `relationships_offset` and `relationships_limit`. Deleted reports are left out of the links and the counts. Null in list responses, which carry `relationship_summary` instead. */
+    readonly relationships: ReportRelationshipPageApi | null
 }
 
 /**
@@ -14953,6 +15066,20 @@ export const SignalsReportsListAssignee = {
     Me: 'me',
     Mine: 'mine',
 } as const
+
+export type SignalsReportsRetrieveParams = {
+    /**
+     * How many links one page of `relationships` holds. Defaults to 50, at most 200.
+     * @minimum 1
+     * @maximum 200
+     */
+    relationships_limit?: number
+    /**
+     * Where the page of `relationships` starts. Pass the previous page's `relationships.next_offset`.
+     * @minimum 0
+     */
+    relationships_offset?: number
+}
 
 export type SignalsReportsPlanStepsDestroyParams = {
     /**
