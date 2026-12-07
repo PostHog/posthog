@@ -72,6 +72,7 @@ from posthog.models import OrganizationMembership, SharingConfiguration, Team, U
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.file_system.file_system import FileSystem
 from posthog.models.project import Project
+from posthog.models.share_password import SharePassword
 from posthog.query_scan.findings import build_warning
 from posthog.query_scan.flag import QueryScanFlag, QueryScanMode
 from posthog.query_scan.test.slots import stored_slot
@@ -2796,6 +2797,45 @@ class TestInsight(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
             response_correct_token_list.json(),
         )
         self.assertEqual(response_correct_token_list.json()["count"], 0)
+
+    @parameterized.expand(
+        [
+            ("token_retrieve", "token", "{insight_id}/"),
+            ("token_list", "token", ""),
+            ("token_basic_list", "token", "?basic=true"),
+            ("password_retrieve", "password", "{insight_id}/"),
+        ]
+    )
+    def test_share_authenticated_request_gets_no_member_emails(self, _name: str, auth: str, path: str) -> None:
+        insight = Insight.objects.create(
+            name="Foobar",
+            query=default_pageview_query(),
+            team=self.team,
+            created_by=self.user,
+            last_modified_by=self.user,
+        )
+        sharing_configuration = SharingConfiguration.objects.create(
+            team=self.team, insight=insight, enabled=True, password_required=auth == "password"
+        )
+        self.client.logout()
+
+        url = f"/api/projects/{self.team.id}/insights/{path.format(insight_id=insight.id)}"
+        if auth == "token":
+            separator = "&" if "?" in url else "?"
+            response = self.client.get(f"{url}{separator}sharing_access_token={sharing_configuration.access_token}")
+        else:
+            share_password = SharePassword.objects.create(
+                sharing_configuration=sharing_configuration, password_hash="unused", created_by=self.user
+            )
+            jwt_token = sharing_configuration.generate_password_protected_token(share_password)
+            response = self.client.get(url, headers={"authorization": f"Bearer {jwt_token}"})
+
+        assert response.status_code == 200, response.json()
+        body = response.json()
+        serialized_insight = body["results"][0] if "results" in body else body
+        assert serialized_insight["created_by"]["first_name"] == self.user.first_name
+        assert "email" not in serialized_insight["created_by"]
+        assert self.user.email not in response.content.decode()
 
     @parameterized.expand([("single_id", 1), ("bulk_ids", 3)])
     @time_machine.travel("2022-03-22T00:00:00.000Z", tick=False)

@@ -21,6 +21,7 @@ from posthog.models.organization import OrganizationMembership
 from posthog.models.organization_notification_lock import LOCKABLE_NOTIFICATION_SETTINGS
 from posthog.models.project import Project
 from posthog.models.user import UserType
+from posthog.shared_link_user import SharedLinkUser
 
 tracer = trace.get_tracer(__name__)
 
@@ -92,6 +93,16 @@ class UserBasicSerializer(serializers.ModelSerializer):
             "hedgehog_config",
             "role_at_organization",
         ]
+
+    def to_representation(self, instance: Any) -> Any:
+        data = super().to_representation(instance)
+        # Every serializer that nests a user object comes through here. Holders of a share link or a
+        # share password are anonymous to the organization, so they never get member email addresses,
+        # whichever view the share token reaches.
+        request = self.context.get("request")
+        if isinstance(getattr(request, "user", None), SharedLinkUser):
+            data.pop("email", None)
+        return data
 
     def get_hedgehog_config(self, user: User) -> Optional[dict]:
         if user.hedgehog_config:
