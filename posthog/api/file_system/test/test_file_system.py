@@ -1946,7 +1946,7 @@ class TestFileSystemAPIAdvancedPermissions(APIBaseTest):
         self._create_access_control("notebook", None, "none")
         now = timezone.now()
         for item_type, ref in (
-            ("dashboard", self.file_b.ref),
+            ("dashboard", str(self.file_b.ref)),
             ("dashboard", str(denied_dashboard.id)),
             ("notebook", notebook.short_id),
         ):
