@@ -1,4 +1,5 @@
-// Weekly CI digest for #alerts-devex. It compares the last 7 complete UTC days with the 7 days before.
+// Weekly CI digest for #alerts-devex. It compares the last 7 complete UTC days with the median of the
+// 4 weeks before, so one holiday or incident week does not set the baseline.
 // Spend covers every repository in the organization. Runner, Depot CI and container build minutes come
 // from Depot's usage API. Cache storage is not counted in weekly spend. The contract line starts from
 // Depot's credit balance, which is current as of the last invoice, and subtracts this month's usage.
@@ -36,6 +37,7 @@ const DEPOT_CI_USD_PER_VCPU_MINUTE = 0.003
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const WEEK_MS = 7 * DAY_MS
+const BASELINE_WEEKS = 4
 
 // Keep this, plus one day's retries, inside the job's timeout-minutes.
 const DEPOT_TIME_BUDGET_MS = 20 * 60 * 1000
@@ -203,8 +205,15 @@ function unavailable(what) {
     }
 }
 
-// Null when either week cannot be read, because a partial total would mislead.
-async function readSpend(weekStart, weekEnd) {
+// The week that starts `weeksAgo` weeks before the report week. 0 is the report week.
+function weekRange(weekEnd, weeksAgo) {
+    const end = new Date(weekEnd.getTime() - weeksAgo * WEEK_MS)
+    return [new Date(end.getTime() - WEEK_MS), end]
+}
+
+// Spend for the report week and each baseline week, newest first. Null when any week cannot be
+// read, because a partial total would mislead.
+async function readSpend(weekEnd) {
     if (!DEPOT_TOKEN) {
         console.warn('DEPOT_TOKEN not set. Posting without spend.')
         return null
@@ -213,14 +222,16 @@ async function readSpend(weekStart, weekEnd) {
     if (!contract) {
         console.warn('Depot contract variables missing or invalid. Posting without the contract sentence.')
     }
-    const lastWeek = await spend(weekStart, weekEnd).catch(unavailable('Spend'))
-    const priorWeek =
-        lastWeek && (await spend(new Date(weekStart.getTime() - WEEK_MS), weekStart).catch(unavailable('Spend')))
-    if (!priorWeek) {
-        return null
+    const weeks = []
+    for (let weeksAgo = 0; weeksAgo <= BASELINE_WEEKS; weeksAgo++) {
+        const week = await spend(...weekRange(weekEnd, weeksAgo)).catch(unavailable('Spend'))
+        if (!week) {
+            return null
+        }
+        weeks.push(week)
     }
     const used = contract && (await contractUsed(weekEnd).catch(unavailable('Contract spend')))
-    return { lastWeek, priorWeek, contract: used == null ? null : { ...contract, used } }
+    return { weeks, contract: used == null ? null : { ...contract, used } }
 }
 
 function prWorkflowHealth(dateFrom, dateTo) {
@@ -405,47 +416,67 @@ function cell(text) {
 
 const HIDDEN = 'hidden in dry runs'
 
-// Null when either week lacks the metric, so a source that is not synced yet gives a shorter table.
-function compare(metric, current, previous, format) {
-    if (current == null || previous == null) {
+// Null when the report week or the baseline lacks the metric, so a source that is not synced yet
+// gives a shorter table.
+function compare(metric, current, baseline, format) {
+    if (current == null || baseline == null) {
         return null
     }
-    return [metric, format(current), format(previous), fmtDelta(current, previous)]
+    return [metric, format(current), format(baseline), fmtDelta(current, baseline)]
 }
 
-function spendRows({ lastWeek: last, priorWeek: prior }, overview) {
-    const perPr = (week, merges) => (merges ? (week.repoRunners + week.repoDepotCi) / merges : null)
-    return [
-        compare('Depot spend, list price', last.total, prior.total, fmtUsd),
-        compare('└ runners', last.runners, prior.runners, fmtUsd),
-        compare('└ Depot CI', last.depotCi, prior.depotCi, fmtUsd),
-        compare('└ container builds', last.containerBuilds, prior.containerBuilds, fmtUsd),
-        compare(
-            'posthog CI $ / merged PR',
-            perPr(last, overview.merged_pr_count),
-            perPr(prior, overview.merged_pr_count_prev),
-            fmtUsd
-        ),
+// Null when any week lacks the value, so the baseline never covers fewer weeks than it claims.
+function median(values) {
+    if (values.some((value) => value == null)) {
+        return null
+    }
+    const sorted = [...values].sort((a, b) => a - b)
+    const middle = sorted.length / 2
+    return Number.isInteger(middle) ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[Math.floor(middle)]
+}
+
+// weekSpend is undefined when Depot could not be read, which leaves every spend figure empty.
+function weekFigures(overview, weekSpend) {
+    return {
+        total: weekSpend?.total,
+        runners: weekSpend?.runners,
+        depotCi: weekSpend?.depotCi,
+        containerBuilds: weekSpend?.containerBuilds,
+        repoCiPerMergedPr:
+            weekSpend && overview.merged_pr_count
+                ? (weekSpend.repoRunners + weekSpend.repoDepotCi) / overview.merged_pr_count
+                : null,
+        mergedPrs: overview.merged_pr_count,
+        readyToMerge: overview.median_ready_to_merge_seconds,
+        openToMerge: overview.median_open_to_merge_seconds,
+    }
+}
+
+function tableRows(weeks) {
+    const [last, ...baselineWeeks] = weeks
+    const baseline = Object.fromEntries(
+        Object.keys(last).map((key) => [key, median(baselineWeeks.map((week) => week[key]))])
+    )
+    const row = (metric, key, format) => compare(metric, last[key], baseline[key], format)
+    const spend = [
+        row('Depot spend, list price', 'total', fmtUsd),
+        row('└ runners', 'runners', fmtUsd),
+        row('└ Depot CI', 'depotCi', fmtUsd),
+        row('└ container builds', 'containerBuilds', fmtUsd),
+        row('posthog CI $ / merged PR', 'repoCiPerMergedPr', fmtUsd),
     ].filter(Boolean)
-}
-
-function tableRows(overview, weeks) {
-    const spend = weeks ? spendRows(weeks, overview) : []
-    // Both weeks need ready→merge to compare like with like. Otherwise the row shows open→merge.
-    const ready = overview.median_ready_to_merge_seconds != null && overview.median_ready_to_merge_seconds_prev != null
+    // Every week needs ready→merge to compare like with like. Otherwise the row shows open→merge.
+    const ready = last.readyToMerge != null && baseline.readyToMerge != null
     return [
         // Actions logs are public, so a dry run prints no spend.
         ...(DRY_RUN ? spend.map(([metric]) => [metric, HIDDEN, HIDDEN, HIDDEN]) : spend),
-        compare('merged PRs', overview.merged_pr_count, overview.merged_pr_count_prev, fmtInt),
-        compare(
-            ready ? 'ready→merge median' : 'open→merge median',
-            ready ? overview.median_ready_to_merge_seconds : overview.median_open_to_merge_seconds,
-            ready ? overview.median_ready_to_merge_seconds_prev : overview.median_open_to_merge_seconds_prev,
-            fmtLongDuration
-        ),
+        row('merged PRs', 'mergedPrs', fmtInt),
+        ready
+            ? row('ready→merge median', 'readyToMerge', fmtLongDuration)
+            : row('open→merge median', 'openToMerge', fmtLongDuration),
     ]
         .filter(Boolean)
-        .map((row) => row.map(cell))
+        .map((cells) => cells.map(cell))
 }
 
 function buildBlocks(weekStart, weekEnd, rows, notes) {
@@ -458,7 +489,7 @@ function buildBlocks(weekStart, weekEnd, rows, notes) {
         {
             type: 'table',
             column_settings: [{ align: 'left' }, { align: 'right' }, { align: 'right' }, { align: 'right' }],
-            rows: [[cell('metric'), cell('last week'), cell('week before'), cell('change')], ...rows],
+            rows: [[cell('metric'), cell('last week'), cell(`${BASELINE_WEEKS}-week median`), cell('change')], ...rows],
         },
     ]
     for (const note of notes) {
@@ -472,12 +503,12 @@ function buildBlocks(weekStart, weekEnd, rows, notes) {
     return blocks
 }
 
-function spendNotes(weeks, weekEnd) {
-    if (!weeks?.contract) {
+function spendNotes(depot, weekEnd) {
+    if (!depot?.contract) {
         return []
     }
     return [
-        DRY_RUN ? `Depot contract sentence ${HIDDEN}.` : contractSummary(weeks.contract, weeks.lastWeek.total, weekEnd),
+        DRY_RUN ? `Depot contract sentence ${HIDDEN}.` : contractSummary(depot.contract, depot.weeks[0].total, weekEnd),
     ]
 }
 
@@ -510,25 +541,29 @@ export async function main() {
     const weekEnd = new Date()
     weekEnd.setUTCHours(0, 0, 0, 0)
     const weekStart = new Date(weekEnd.getTime() - WEEK_MS)
-    const [overview, weeks, slowWorkflows] = await Promise.all([
-        // Every figure carries its value for the 7 days before date_from, so one call covers both weeks.
-        withRetry(() =>
-            api('repo_overview', {
-                date_from: weekStart.toISOString(),
-                date_to: weekEnd.toISOString(),
-                include_series: 'false',
-                source_id: SOURCE_ID,
-                repo: GITHUB_REPOSITORY,
+    const [overviews, depot, slowWorkflows] = await Promise.all([
+        Promise.all(
+            Array.from({ length: BASELINE_WEEKS + 1 }, (_, weeksAgo) => {
+                const [from, to] = weekRange(weekEnd, weeksAgo)
+                return withRetry(() =>
+                    api('repo_overview', {
+                        date_from: from.toISOString(),
+                        date_to: to.toISOString(),
+                        include_series: 'false',
+                        source_id: SOURCE_ID,
+                        repo: GITHUB_REPOSITORY,
+                    })
+                )
             })
         ),
-        readSpend(weekStart, weekEnd),
+        readSpend(weekEnd),
         readSlowWorkflows(weekStart, weekEnd),
     ])
-    const rows = tableRows(overview, weeks)
+    const rows = tableRows(overviews.map((overview, weeksAgo) => weekFigures(overview, depot?.weeks[weeksAgo])))
     if (rows.length === 0) {
         throw new Error('No figures to post. Check the GitHub and Depot sources and DEPOT_TOKEN.')
     }
-    const notes = [...spendNotes(weeks, weekEnd), ...slowWorkflowNotes(slowWorkflows)]
+    const notes = [...spendNotes(depot, weekEnd), ...slowWorkflowNotes(slowWorkflows)]
     const blocks = buildBlocks(weekStart, weekEnd, rows, notes)
     if (DRY_RUN) {
         console.info(JSON.stringify(blocks, null, 2))

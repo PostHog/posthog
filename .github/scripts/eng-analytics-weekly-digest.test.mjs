@@ -1,12 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-const OVERVIEW = {
-    merged_pr_count: 100,
-    merged_pr_count_prev: 70,
-    median_ready_to_merge_seconds: 3600,
-    median_ready_to_merge_seconds_prev: 7200,
-}
 const ENV = {
     POSTHOG_HOST: 'https://example.com',
     POSTHOG_PROJECT_ID: '1',
@@ -24,9 +18,29 @@ const ENV = {
 }
 const WEEK = '2026-09-28T00:00:00.000Z'
 const PRIOR_WEEK = '2026-09-21T00:00:00.000Z'
+const TWO_WEEKS_BEFORE = '2026-09-14T00:00:00.000Z'
+const THREE_WEEKS_BEFORE = '2026-09-07T00:00:00.000Z'
+const FOUR_WEEKS_BEFORE = '2026-08-31T00:00:00.000Z'
 const LAST_WEEK_DAY = '2026-10-01T00:00:00.000Z'
+// The week before is a holiday-like dip, so the median of the four weeks differs from both it and
+// their mean.
+const OVERVIEWS = {
+    [WEEK]: { merged_pr_count: 100, median_ready_to_merge_seconds: 3600 },
+    [PRIOR_WEEK]: { merged_pr_count: 70, median_ready_to_merge_seconds: 7200 },
+    [TWO_WEEKS_BEFORE]: { merged_pr_count: 90, median_ready_to_merge_seconds: 5400 },
+    [THREE_WEEKS_BEFORE]: { merged_pr_count: 110, median_ready_to_merge_seconds: 3600 },
+    [FOUR_WEEKS_BEFORE]: { merged_pr_count: 100, median_ready_to_merge_seconds: 3600 },
+}
+// Runners $400, Depot CI $1,200, builds $400: $2,000, all in this repository.
+const BASELINE_WEEK_USAGE = {
+    githubActionsJobs: [{ repo: 'PostHog/posthog', total: { minutesBilled: 100_000 } }],
+    depotCi: [{ repo: 'PostHog/posthog', workflowPath: 'ci-backend.yml', vcpuMinutesBilled: 400_000 }],
+    containerBuild: [{ minutesBilled: 10_000 }],
+}
 // Runners $600 ($400 in this repository), builds $400, Depot CI $1,200 ($900 here): $2,200, all in
-// October. The week before: runners $200, builds $200, Depot CI $300: $700. Every other day has no usage.
+// October. The week before: runners $200, builds $200, Depot CI $300: $700. Two and three weeks before:
+// $2,000 each. Four weeks before: runners $600, Depot CI $1,500, builds $600: $2,700. Every other day
+// has no usage.
 const DEPOT_USAGE = {
     [LAST_WEEK_DAY]: {
         githubActionsJobs: [
@@ -45,6 +59,13 @@ const DEPOT_USAGE = {
         githubActionsJobs: [{ repo: 'PostHog/posthog', total: { minutesBilled: 50_000 } }],
         depotCi: [{ repo: 'PostHog/posthog', workflowPath: 'ci-backend.yml', vcpuMinutesBilled: 100_000 }],
         containerBuild: [{ minutesBilled: 5_000 }],
+    },
+    [TWO_WEEKS_BEFORE]: BASELINE_WEEK_USAGE,
+    [THREE_WEEKS_BEFORE]: BASELINE_WEEK_USAGE,
+    [FOUR_WEEKS_BEFORE]: {
+        githubActionsJobs: [{ repo: 'PostHog/posthog', total: { minutesBilled: 150_000 } }],
+        depotCi: [{ repo: 'PostHog/posthog', workflowPath: 'ci-backend.yml', vcpuMinutesBilled: 500_000 }],
+        containerBuild: [{ minutesBilled: 15_000 }],
     },
 }
 // $12,200 left as of the last invoice, less October's $2,200: $50,000 of $60,000 used.
@@ -100,7 +121,7 @@ async function runDigest(
                 const health = workflowHealth[parsed.searchParams.get('date_from')]
                 return health instanceof Response ? health : Response.json(health)
             }
-            return Response.json(OVERVIEW)
+            return Response.json(OVERVIEWS[parsed.searchParams.get('date_from')])
         }
         if (href.startsWith('https://api.depot.dev/')) {
             maxDepotInFlight = Math.max(maxDepotInFlight, ++depotInFlight)
@@ -172,8 +193,8 @@ describe('weekly engineering analytics digest', () => {
             assert.ok(usageRanges.every((range) => Date.parse(range.endAt) - Date.parse(range.startAt) === 86_400_000))
             assert.deepEqual(
                 [...new Set(usageRanges.map((range) => range.startAt.slice(0, 10)))].sort(),
-                Array.from({ length: 14 }, (_, i) =>
-                    new Date(Date.parse(PRIOR_WEEK) + i * 86_400_000).toISOString().slice(0, 10)
+                Array.from({ length: 35 }, (_, i) =>
+                    new Date(Date.parse(FOUR_WEEKS_BEFORE) + i * 86_400_000).toISOString().slice(0, 10)
                 )
             )
             assert.equal(requests.filter((request) => request.url.endsWith('/GetCreditBalance')).length, 1)
@@ -183,14 +204,15 @@ describe('weekly engineering analytics digest', () => {
             assert.equal(overviewUrl.searchParams.get('repo'), 'PostHog/posthog')
             assert.match(blocks[0].text.text, /2026-09-28 to 2026-10-04 UTC/)
             assert.deepEqual(tableText(blocks), [
-                ['Depot spend, list price', '$2,200', '$700', '+214.3%'],
-                ['└ runners', '$600', '$200', '+200.0%'],
-                ['└ Depot CI', '$1,200', '$300', '+300.0%'],
-                ['└ container builds', '$400', '$200', '+100.0%'],
-                ['posthog CI $ / merged PR', '$13', '$7', '+82.0%'],
-                ['merged PRs', '100', '70', '+42.9%'],
-                ['ready→merge median', '1h', '2h', '-50.0%'],
+                ['Depot spend, list price', '$2,200', '$2,000', '+10.0%'],
+                ['└ runners', '$600', '$400', '+50.0%'],
+                ['└ Depot CI', '$1,200', '$1,200', '+0.0%'],
+                ['└ container builds', '$400', '$400', '+0.0%'],
+                ['posthog CI $ / merged PR', '$13', '$16', '-19.6%'],
+                ['merged PRs', '100', '95', '+5.3%'],
+                ['ready→merge median', '1h', '1h15m', '-20.0%'],
             ])
+            assert.equal(blocks[1].rows[0][2].text, '4-week median')
             assert.match(blocks[2].text.text, /\$50,000 of \$60,000 of list-price credit used through 2026-10-04/)
             assert.match(
                 blocks[2].text.text,
