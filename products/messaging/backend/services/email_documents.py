@@ -87,6 +87,13 @@ def edit_document_email(email: dict[str, Any], operations: list[dict[str, Any]])
         )
     if kinds != {True}:
         return None
+    if email.get("html") == "":
+        raise serializers.ValidationError(
+            {
+                "operations": "This email is sent as plain text only, so its design isn't used. Send a new document "
+                "in place of the design to send it with a design again."
+            }
+        )
     doc = current_document(email)
     if doc is None:
         raise serializers.ValidationError(

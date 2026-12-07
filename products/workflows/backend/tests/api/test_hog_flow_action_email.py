@@ -254,6 +254,17 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
         )
 
         flow = HogFlow.objects.get(pk=flow_id)
+        _stored_email_value(flow).update(html="", text="Plain text only")
+        flow.save()
+        actions = flow.actions
+        del next(a for a in actions if a["id"] == "email_1")["config"]["inputs"]["email"]["value"]["html"]
+        saved = self.client.patch(f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"actions": actions})
+
+        assert saved.status_code == 200, saved.json()
+        plain = _stored_email_value(HogFlow.objects.get(pk=flow_id))
+        assert (plain["html"], plain["text"]) == ("", "Plain text only")
+
+        flow = HogFlow.objects.get(pk=flow_id)
         _stored_email_value(flow)["html"] = "<p>Edited in the old editor</p>"
         flow.save()
         resent = self.client.patch(

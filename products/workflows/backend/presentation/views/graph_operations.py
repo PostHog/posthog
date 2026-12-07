@@ -26,7 +26,9 @@ def _fail(message: str) -> NoReturn:
 
 
 def _email_value(action: dict) -> Any:
-    email = ((action.get("config") or {}).get("inputs") or {}).get("email")
+    config = action.get("config")
+    inputs = config.get("inputs") if isinstance(config, dict) else None
+    email = inputs.get("email") if isinstance(inputs, dict) else None
     return email.get("value") if isinstance(email, dict) else None
 
 
@@ -39,9 +41,13 @@ def _email_document(action: dict) -> Any:
 
 def _replace_email_document(action: dict, patch: dict, stored_doc: Any, stored_html: Any) -> None:
     doc = _email_document(patch)
-    if doc is None or doc == stored_doc or _email_value(patch).get("html") not in (None, stored_html):
+    sent_html = _email_value(patch).get("html") if doc is not None else None
+    # An empty html is a plain-text email, which a new document doesn't turn back into html.
+    if doc is None or doc == stored_doc or sent_html == "" or sent_html not in (None, stored_html):
         return
     value = _email_value(action)
+    if not isinstance(value, dict):
+        return
     # A merge would keep the html of the old document, so the step would send the old email. A new document
     # replaces the old one whole, and the server renders html, text and design from it on save. Html sent back
     # unchanged belongs to the old document. The stored document sent back unchanged may be stale after an
@@ -68,7 +74,8 @@ def apply_graph_operations(
             if action is None:
                 _fail(f"update_action: action '{op['id']}' not found")
             stored_doc = deepcopy(_email_document(action))
-            stored_html = (_email_value(action) or {}).get("html")
+            stored_value = _email_value(action)
+            stored_html = stored_value.get("html") if isinstance(stored_value, dict) else None
             deep_merge(action, op["patch"])
             _replace_email_document(action, op["patch"], stored_doc, stored_html)
 

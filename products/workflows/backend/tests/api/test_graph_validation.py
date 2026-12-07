@@ -129,7 +129,9 @@ class TestApplyGraphOperations(TestCase):
                 "id": "a",
                 "name": "a",
                 "type": "function",
-                "config": {"inputs": {"url": {"value": "old"}, "keep": {"value": "v"}}},
+                "config": {
+                    "inputs": {"url": {"value": "old"}, "keep": {"value": "v"}, "email": {"value": "a@example.com"}}
+                },
             },
         ]
         ops = [{"op": "update_action", "id": "a", "patch": {"config": {"inputs": {"url": {"value": "new"}}}}}]
@@ -137,6 +139,7 @@ class TestApplyGraphOperations(TestCase):
         a = next(x for x in new_actions if x["id"] == "a")
         assert a["config"]["inputs"]["url"]["value"] == "new"
         assert a["config"]["inputs"]["keep"]["value"] == "v"  # untouched sibling preserved
+        assert a["config"]["inputs"]["email"]["value"] == "a@example.com"
 
     def test_update_action_null_leaf_deletes_key(self):
         actions = [TRIGGER, {"id": "a", "name": "a", "type": "function", "config": {"x": 1, "y": 2}}]
