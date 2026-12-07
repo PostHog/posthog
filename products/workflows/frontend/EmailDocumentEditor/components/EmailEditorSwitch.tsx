@@ -112,7 +112,7 @@ function ConvertedNotice(): JSX.Element | null {
                 title="The email now and in the new editor"
                 width={1100}
             >
-                <div className="grid grid-cols-2 gap-2">
+                <div className="ph-no-capture grid grid-cols-2 gap-2">
                     <div className="flex flex-col gap-1 min-w-0">
                         <span className="text-xs font-semibold">Now</span>
                         <iframe

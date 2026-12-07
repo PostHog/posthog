@@ -504,7 +504,9 @@ describe('emailTemplaterLogic', () => {
                                 '<a href="&#32;{person.properties.url}">Padded</a>' +
                                 '<a href="https://example.com/{person.properties.slug}/\\{id}">Path</a>' +
                                 '<a title="Use href=" href="https://example.com/{person.properties.slug}">Help</a>' +
-                                '<p title="Hi {person.properties.name}">Hi</p>',
+                                '<p title="Hi {person.properties.name}">Hi</p>' +
+                                '<meta http-equiv="refresh" content="0;url={person.properties.url}">' +
+                                '<p style="color:{person.properties.color}" {person.properties.attrs}>Styled</p>',
                         },
                     },
                 ],
@@ -528,6 +530,10 @@ describe('emailTemplaterLogic', () => {
             )
             expect(saved.html).toContain(
                 `<p title="{extractRegex(f'Hi {person.properties.name}', '^([^\\x22\\x3c\\x3e]*)$')}">Hi</p>`
+            )
+            expect(saved.html).toContain('<meta http-equiv="refresh" content="" />')
+            expect(saved.html).toContain(
+                `<p style="{extractRegex(f'color:{person.properties.color}', '^([^\\x22\\x3c\\x3e\\x28\\x29\\x5c]*)$')}">Styled</p>`
             )
             expect(withCheckedHogUrls(saved.html)).toEqual(saved.html)
             expect(saved.html).not.toContain('{{')

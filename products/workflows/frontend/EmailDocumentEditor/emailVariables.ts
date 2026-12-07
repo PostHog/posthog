@@ -147,6 +147,9 @@ const LEADING_WHITESPACE = /^(?:\s|&#0*(?:9|10|12|13|32);|&#x0*(?:9|a|c|d|20);|&
 const CHECKED_VALUE = '{extractRegex('
 // A value that ends the attribute, or starts a tag, could add its own attributes or tags to the email.
 const ATTRIBUTE_SAFE = '[^\\x22\\x3c\\x3e]*'
+// In a style, parentheses and backslashes are how css loads a url or escapes its way to one.
+const STYLE_SAFE = '[^\\x22\\x3c\\x3e\\x28\\x29\\x5c]*'
+const VARIABLE = /\{[^{}]*\}/g
 
 function hogString(value: string): string {
     return value
@@ -156,8 +159,12 @@ function hogString(value: string): string {
 }
 
 /** Rewrites one attribute whose value has a variable in it, so the send checks the value once it's filled in. */
-function checkedAttribute(name: string, value: string): string {
+function checkedAttribute(tagName: string, name: string, value: string): string {
     const key = name.toLowerCase()
+    // A meta tag's content can refresh the email to another page, which no filled-in value should decide.
+    if (tagName === 'meta' && key === 'content') {
+        return `${name}=""`
+    }
     const isUrl = URL_ATTRIBUTES.has(key)
     const trimmed = isUrl ? value.replace(LEADING_WHITESPACE, '').trim() : value
     // The check is written in double quotes, which a double quote in the value would end early.
@@ -166,7 +173,8 @@ function checkedAttribute(name: string, value: string): string {
     }
     const template = hogString(trimmed)
     if (!isUrl) {
-        return `${name}="${CHECKED_VALUE}f'${template}', '^(${ATTRIBUTE_SAFE})$')}"`
+        const safe = key === 'style' ? STYLE_SAFE : ATTRIBUTE_SAFE
+        return `${name}="${CHECKED_VALUE}f'${template}', '^(${safe})$')}"`
     }
     const start = LINK_ATTRIBUTES.has(key) ? '(?i:https?:|mailto:|tel:)|#|/' : '(?i:https?:)|/'
     // The value is filled in once and sent only if it matches, so the value checked is the value sent. The pattern has
@@ -181,7 +189,10 @@ function checkedTag(html: string, from: number): { text: string; end: number } {
     while (i < html.length && !/[\s/>]/.test(html[i])) {
         i++
     }
-    text += html.slice(from, i)
+    // A variable in a tag or attribute name would write the tag itself, so it's left out.
+    const tagName = html.slice(from + 1, i).replace(VARIABLE, '')
+    text += `<${tagName}`
+    const tagKey = tagName.toLowerCase()
     while (i < html.length) {
         const spaceStart = i
         while (i < html.length && /[\s/]/.test(html[i])) {
@@ -196,12 +207,13 @@ function checkedTag(html: string, from: number): { text: string; end: number } {
             i++
         }
         const name = html.slice(attributeStart, i)
+        const nameHasVariable = name.includes('{')
         let j = i
         while (j < html.length && /\s/.test(html[j])) {
             j++
         }
         if (html[j] !== '=') {
-            text += name
+            text += nameHasVariable ? '' : name
             continue
         }
         j++
@@ -222,7 +234,14 @@ function checkedTag(html: string, from: number): { text: string; end: number } {
             value = html.slice(valueStart, j)
         }
         const original = html.slice(attributeStart, j)
-        text += value.includes('{') && !value.startsWith(CHECKED_VALUE) ? checkedAttribute(name, value) : original
+        if (nameHasVariable) {
+            text += ''
+        } else {
+            text +=
+                value.includes('{') && !value.startsWith(CHECKED_VALUE)
+                    ? checkedAttribute(tagKey, name, value)
+                    : original
+        }
         i = j
     }
     if (html[i] === '>') {
