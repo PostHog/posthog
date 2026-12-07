@@ -1949,31 +1949,49 @@ def _assert_can_read_account_view_columns(
     saved_query = saved_query_model.objects.filter(id=saved_query_id, team_id=team_id).exclude(deleted=True).first()
     if saved_query is None:
         return
-    if not _can_access(_warehouse_resource(ResourceType.WAREHOUSE_VIEW, saved_query), access, Action.VIEW):
+    if contracts.CUSTOM_PROPERTY_QUERY_SCOPE in access.missing_scopes or not _can_access(
+        _warehouse_resource(ResourceType.WAREHOUSE_VIEW, saved_query), access, Action.VIEW
+    ):
         raise ResourceForbiddenError()
+    from posthog.models import User  # noqa: PLC0415
+
+    _assert_user_can_read_view_columns(saved_query, columns, User.objects.get(pk=access.subject.user_id))
+
+
+def _assert_user_can_read_view_columns(saved_query: Any, columns: list[str], user: "User") -> None:
     from posthog.hogql import ast  # noqa: PLC0415
     from posthog.hogql.database.database import Database  # noqa: PLC0415
     from posthog.hogql.errors import ExposedHogQLError, ResolutionError, TableAccessDeniedError  # noqa: PLC0415
 
-    from posthog.models import User  # noqa: PLC0415
     from posthog.rbac.query_access import reads_properties_masked_for_user, resolve_select_as_user  # noqa: PLC0415
 
-    user = User.objects.get(pk=access.subject.user_id)
-    database = Database.create_for(team_id=team_id, user=user)
-    if database.is_table_access_denied(saved_query.name):
-        raise ResourceForbiddenError()
+    database = Database.create_for(team_id=saved_query.team_id, user=user)
+    _assert_name_resolves_to_view(database, saved_query)
     view_read = ast.SelectQuery(
         select=[ast.Field(chain=[column]) for column in columns],
         select_from=ast.JoinExpr(table=ast.Field(chain=[saved_query.name])),
     )
     try:
-        resolve_select_as_user(view_read, team_id, user, database=database)
+        resolve_select_as_user(view_read, saved_query.team_id, user, database=database)
     except TableAccessDeniedError:
         raise ResourceForbiddenError()
     except (ExposedHogQLError, ResolutionError) as err:
         raise CustomPropertySourceValidationError(f"Saved query can't be read: {err}")
-    if reads_properties_masked_for_user(view_read, team_id, user, database=database):
+    if reads_properties_masked_for_user(view_read, saved_query.team_id, user, database=database):
         raise ResourceForbiddenError()
+
+
+def _assert_name_resolves_to_view(database: Any, saved_query: Any) -> None:
+    from posthog.hogql.errors import ExposedHogQLError, ResolutionError  # noqa: PLC0415
+
+    if database.is_table_access_denied(saved_query.name):
+        raise ResourceForbiddenError()
+    try:
+        table = database.get_table(saved_query.name)
+    except (ExposedHogQLError, ResolutionError) as err:
+        raise CustomPropertySourceValidationError(f"Saved query can't be read: {err}")
+    if str(saved_query.id) not in (getattr(table, "id", None), getattr(table, "saved_query_id", None)):
+        raise CustomPropertySourceValidationError(_VIEW_NAME_TAKEN_ERROR)
 
 
 def _warehouse_resource(resource_type: ResourceType, obj: Any) -> Resource:
@@ -2313,6 +2331,7 @@ def _enqueue_initial_account_property_sync(source: CustomPropertySource) -> None
 # materialized-view path. These share the sync-now / backfill / run-history machinery.
 _WAREHOUSE_PROFILE_TARGETS = (TargetType.PERSON.value, TargetType.GROUP.value)
 
+_VIEW_NAME_TAKEN_ERROR = "Another table already uses this view's name. Rename the view to use it here."
 _ONE_PROFILE_BINDING_ERROR = "A person/group property source needs exactly one of external_data_schema and saved_query."
 
 

@@ -946,6 +946,26 @@ class TestCustomPropertySourceFacade(TeamScopedTestMixin, BaseTest):
         with pytest.raises(facade.ResourceForbiddenError):
             self._create(saved_query_id=logs_named_view.id, access=access)
 
+    def test_create_account_source_refuses_a_view_whose_name_resolves_to_another_table(self):
+        events_named_view = apps.get_model("data_modeling", "DataWarehouseSavedQuery").objects.create(
+            team=self.team,
+            name="events",
+            query={"kind": "HogQLQuery", "query": "select 'acme' as org_id, '10' as mrr"},
+            columns=saved_query_columns(["org_id", "mrr"]),
+        )
+        access = contracts.CustomPropertyAccess(subject=Subject(user_id=self.user.pk))
+
+        with pytest.raises(facade.CustomPropertySourceValidationError, match="Rename the view"):
+            self._create(saved_query_id=events_named_view.id, access=access)
+
+    def test_create_account_source_requires_the_query_read_scope(self):
+        access = contracts.CustomPropertyAccess(
+            subject=Subject(user_id=self.user.pk), missing_scopes=frozenset({contracts.CUSTOM_PROPERTY_QUERY_SCOPE})
+        )
+
+        with pytest.raises(facade.ResourceForbiddenError):
+            self._create(access=access)
+
     @parameterized.expand(
         [
             ("reads_the_property", "select distinct_id as org_id, properties.secret_field as mrr from events", True),

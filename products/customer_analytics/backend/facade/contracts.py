@@ -42,6 +42,8 @@ CUSTOM_PROPERTY_ACCESS_SCOPES = {
     (ResourceType.HOG_FLOW, Action.VIEW): "hog_flow:read",
 }
 
+CUSTOM_PROPERTY_QUERY_SCOPE = "query:read"
+
 
 @frozen
 class CustomPropertyAccess:
