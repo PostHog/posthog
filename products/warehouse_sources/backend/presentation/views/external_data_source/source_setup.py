@@ -38,6 +38,7 @@ from products.data_warehouse.backend.facade.api import (
     is_any_external_data_schema_paused,
     is_custom_source_ai_builder_enabled_for_team,
 )
+from products.warehouse_sources.backend.connector_gateway.executor import get_executor
 from products.warehouse_sources.backend.facade.api import (
     effective_source_status,
     latest_source_error,
@@ -2844,7 +2845,8 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
         try:
             # preview_resource runs its own SSRF host check and bounded live read, so no
             # separate validate_credentials probe — the read is the credential check.
-            result = source.preview_resource(
+            result = get_executor(self.team_id).preview_resource(
+                source_type,
                 cast(CustomSourceConfig, source_config),
                 self.team_id,
                 serializer.validated_data["resource_name"],

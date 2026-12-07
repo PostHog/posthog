@@ -24,6 +24,7 @@ from products.data_warehouse.backend.facade.api import (
     get_webhook_url,
     sync_external_data_job_workflow,
 )
+from products.warehouse_sources.backend.connector_gateway.executor import get_executor
 from products.warehouse_sources.backend.facade.models import ExternalDataSchema, ExternalDataSource
 from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore
 from products.warehouse_sources.backend.facade.source_management import (
@@ -256,6 +257,7 @@ class ExternalDataSourceWebhookSetupMixin(base.ExternalDataSourceViewSetBase):
                 hog_fn_result,
                 self.team_id,
                 api_version=source.resolve_api_version(instance.api_version),
+                executor=get_executor(self.team_id),
             )
         except Exception as e:
             base.capture_exception(e, {"source_id": source_id, "team_id": self.team_id})
@@ -397,8 +399,12 @@ class ExternalDataSourceWebhookSetupMixin(base.ExternalDataSourceViewSetBase):
             source_inputs = SourceInputsStore.load(instance)
             if source_inputs:
                 config = source.parse_config(source_inputs)
-                external_status = source.get_external_webhook_info(
-                    config, webhook_url, self.team_id, api_version=source.resolve_api_version(instance.api_version)
+                external_status = get_executor(self.team_id).get_webhook_info(
+                    source_type,
+                    config,
+                    self.team_id,
+                    webhook_url,
+                    api_version=source.resolve_api_version(instance.api_version),
                 )
                 missing_events = self._compute_missing_webhook_events(source, config, instance, external_status)
         except Exception as e:
@@ -467,9 +473,10 @@ class ExternalDataSourceWebhookSetupMixin(base.ExternalDataSourceViewSetBase):
         blocked_reason = self._webhook_creation_blocked_reason(source, instance)
 
         effective_api_version = source.resolve_api_version(instance.api_version)
+        executor = get_executor(self.team_id)
         try:
             config = source.parse_config(source_inputs)
-            source_schemas = source.get_schemas(config, self.team_id, api_version=effective_api_version)
+            source_schemas = executor.get_schemas(source_type, config, self.team_id, api_version=effective_api_version)
         except ValidationError as e:
             return Response(
                 status=status.HTTP_400_BAD_REQUEST,
@@ -521,7 +528,7 @@ class ExternalDataSourceWebhookSetupMixin(base.ExternalDataSourceViewSetBase):
             )
 
         result = create_and_register_webhook(
-            source, config, hog_fn_result, self.team_id, api_version=effective_api_version
+            source, config, hog_fn_result, self.team_id, api_version=effective_api_version, executor=executor
         )
 
         return Response(
@@ -617,10 +624,11 @@ class ExternalDataSourceWebhookSetupMixin(base.ExternalDataSourceViewSetBase):
         }
         hog_function.save(update_fields=["inputs", "encrypted_inputs"])
 
-        success, error = source.webhook_inputs_updated(
+        success, error = get_executor(self.team_id).webhook_inputs_updated(
+            source_type,
             config,
-            get_webhook_url(hog_function.id),
             self.team.pk,
+            get_webhook_url(hog_function.id),
             inputs,
             api_version=source.resolve_api_version(instance.api_version),
         )
@@ -701,6 +709,7 @@ class ExternalDataSourceWebhookSetupMixin(base.ExternalDataSourceViewSetBase):
             config=config,
             source_id=str(instance.pk),
             api_version=source.resolve_api_version(instance.api_version),
+            executor=get_executor(self.team_id),
         )
 
         return Response(

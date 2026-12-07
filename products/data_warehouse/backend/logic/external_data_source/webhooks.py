@@ -1,5 +1,5 @@
 import dataclasses
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
 
@@ -16,6 +16,9 @@ from products.warehouse_sources.backend.facade.source_management import (
     WebhookSource,
     WebhookSyncResult,
 )
+
+if TYPE_CHECKING:
+    from products.warehouse_sources.backend.facade.connector_executor import ConnectorExecutor
 
 
 def get_webhook_url(hog_function_id: str) -> str:
@@ -147,13 +150,21 @@ def create_and_register_webhook(
     hog_fn_result: WebhookHogFunctionCreateResult,
     team_id: int,
     api_version: str | None = None,
+    executor: "ConnectorExecutor | None" = None,
 ) -> WebhookSetupResult:
-    """Create the external webhook and save any extra inputs (e.g. signing secret) onto the HogFunction."""
+    """Create the external webhook and save any extra inputs (e.g. signing secret) onto the HogFunction.
+
+    With an `executor`, the call to the external service goes through it; without one, it runs on `source`.
+    """
     assert hog_fn_result.hog_function_id is not None
 
-    result: WebhookCreationResult = source.create_webhook(
-        config, hog_fn_result.webhook_url, team_id, api_version=api_version
-    )
+    result: WebhookCreationResult
+    if executor is not None:
+        result = executor.create_webhook(
+            source.source_type, config, team_id, hog_fn_result.webhook_url, api_version=api_version
+        )
+    else:
+        result = source.create_webhook(config, hog_fn_result.webhook_url, team_id, api_version=api_version)
 
     if result.success and result.extra_inputs:
         store_webhook_extra_inputs(hog_fn_result.hog_function_id, team_id, result.extra_inputs)
@@ -193,8 +204,12 @@ def delete_webhook_and_hog_function(
     config: Config,
     source_id: str,
     api_version: str | None = None,
+    executor: "ConnectorExecutor | None" = None,
 ) -> WebhookDeletionSetupResult:
-    """Delete the HogFunction and attempt to remove the external webhook."""
+    """Delete the HogFunction and attempt to remove the external webhook.
+
+    With an `executor`, the call to the external service goes through it; without one, it runs on `source`.
+    """
 
     try:
         hog_function = HogFunction.objects.get(
@@ -208,9 +223,13 @@ def delete_webhook_and_hog_function(
 
     webhook_url = get_webhook_url(hog_function.id)
 
-    external_result: WebhookDeletionResult = source.delete_webhook(
-        config, webhook_url, team.pk, api_version=api_version
-    )
+    external_result: WebhookDeletionResult
+    if executor is not None:
+        external_result = executor.delete_webhook(
+            source.source_type, config, team.pk, webhook_url, api_version=api_version
+        )
+    else:
+        external_result = source.delete_webhook(config, webhook_url, team.pk, api_version=api_version)
 
     hog_function.deleted = True
     hog_function.enabled = False
