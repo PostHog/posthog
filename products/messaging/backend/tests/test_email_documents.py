@@ -99,6 +99,15 @@ class TestEmailDocuments(SimpleTestCase):
         rendered = fake_render_email_document(DOC)
         assert (email["html"], email["text"], email["design"]) == (rendered.html, rendered.text, rendered.design)
 
+    def test_a_document_too_deep_to_copy_is_refused_even_next_to_html(self, _renderer) -> None:
+        node: dict[str, Any] = _paragraph("deep")
+        for _ in range(40):
+            node = {"type": "blockquote", "content": [node]}
+        email = {"html": "<p>saved by the editor</p>", "design": {"emailDocument": {"doc": {**DOC, "content": [node]}}}}
+
+        with self.assertRaises(serializers.ValidationError):
+            render_document_email(email, None, error_key="design")
+
     def test_own_plain_text_is_kept(self, _renderer) -> None:
         doc = {**DOC, "attrs": {**DOC["attrs"], "ownPlainText": True}}
         email: dict[str, Any] = {"text": "Mine", "design": {"emailDocument": {"doc": doc}}}

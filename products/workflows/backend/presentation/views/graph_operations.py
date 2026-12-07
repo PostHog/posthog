@@ -73,6 +73,9 @@ def apply_graph_operations(
             action = actions_by_id.get(op["id"])
             if action is None:
                 _fail(f"update_action: action '{op['id']}' not found")
+            if _email_document(op["patch"]) is None:
+                deep_merge(action, op["patch"])
+                continue
             stored_doc = deepcopy(_email_document(action))
             stored_value = _email_value(action)
             stored_html = stored_value.get("html") if isinstance(stored_value, dict) else None

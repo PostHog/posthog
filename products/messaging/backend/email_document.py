@@ -20,11 +20,11 @@ RENDERER_COMMAND = ["node", "--max-old-space-size=512", str(RENDERER_PATH)]
 RENDER_TIMEOUT_SECONDS = 15
 # Real emails are a few kilobytes of document, nested a handful of levels. The renderer's work grows faster than the
 # document, and a deep tree breaks Python's own copies of it, so anything far past a real email is refused up front.
-MAX_DOCUMENT_BYTES = 200_000
+MAX_DOCUMENT_BYTES = 100_000
 MAX_DOCUMENT_DEPTH = 64
 
 
-def document_size_problem(value: Any) -> str | None:
+def document_size_problem(value: Any, *, check_size: bool = True) -> str | None:
     """Why a document, or a node or patch for one, is too big or too deep to take, or None when it isn't."""
     stack: list[tuple[Any, int]] = [(value, 1)]
     while stack:
@@ -33,7 +33,7 @@ def document_size_problem(value: Any) -> str | None:
             return f"The email document is nested more than {MAX_DOCUMENT_DEPTH} levels deep."
         children = node.values() if isinstance(node, dict) else node if isinstance(node, list) else ()
         stack.extend((child, depth + 1) for child in children if isinstance(child, dict | list))
-    if len(json.dumps(value)) > MAX_DOCUMENT_BYTES:
+    if check_size and len(json.dumps(value)) > MAX_DOCUMENT_BYTES:
         return f"The email document is larger than {MAX_DOCUMENT_BYTES // 1000} KB."
     return None
 
