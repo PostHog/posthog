@@ -90,6 +90,7 @@ describe("RunBudgetGuard", () => {
     ["claude-sonnet-5-5", 14.6],
     ["@cf/zai-org/glm-5.2", 7.46],
     ["moonshotai/kimi-k3.1-pro", 14.2],
+    ["moonshotai/kimi-k3.1-pro-highspeed", 28.2],
     ["deepseek-ai/deepseek-v4-flash-0731", 1.807],
   ])("prices %s at its own rates", (model, perMillionEach) => {
     const cost = estimateMessageCostUsd(
