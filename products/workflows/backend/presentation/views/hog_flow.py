@@ -449,6 +449,7 @@ from products.workflows.backend.presentation.views.message_assets import (
     MessageAssetsRequestSerializer,
 )
 from products.workflows.backend.presentation.views.messaging_overview import (
+    FILTER_PARAMETER,
     MessagingOverviewQuerySerializer,
     MessagingOverviewSerializer,
 )
@@ -6579,6 +6580,7 @@ class HogFlowViewSet(
         )
         return Response(SendCalendarFlowSerializer(flows, many=True).data)
 
+    @extend_schema(parameters=[FILTER_PARAMETER])
     @validated_request(
         query_serializer=MessagingOverviewQuerySerializer,
         responses={200: OpenApiResponse(response=MessagingOverviewSerializer)},

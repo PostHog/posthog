@@ -16,6 +16,8 @@ Transactional email is never delayed by the send-time caps, but it is still char
 - Staff controls: the team's Django admin page (view state, set/pin a tier, recompute now).
 - Audit trail: every tier or pin change writes an `email_sending_tier_changed` row to the team's activity log, with the before and after values and the decision reason (`staff_set` for a tier staff set by hand). Staff rows name the acting user. Sweep and backfill rows carry a trigger with the job type and a per-run id. The rows are staff-only in the activity log (`products/workflows/backend/services/email_sending_tier_audit.py`).
 - Customer surface: the Reputation tab's sending allowance card, shown only while the team is enforced.
+  The Messaging page's health card, behind `email-messaging-home`, shows the same tier and the last day's sends.
+  It shows the daily cap under the same rule as the card: only while the allowance is enforced, so not in `off` or `shadow` mode, and not after a failed tier lookup.
   On cloud, a note under the Transactional emails list says those emails count toward the allowance and still go out after it is used up, with a link to the sending reputation docs (`TransactionalEmailsTable.tsx`).
 - Agent surface: the `workflows-reputation-get` MCP tool returns the same allowance (`sending_allowance` on `GET hog_flows/reputation`).
 - Raise requests: the card's "Request a higher allowance" link opens a support ticket whose hidden context starts with `Email sending tier increase request`, followed by the project ID, tier, usage, and 30-day rates.

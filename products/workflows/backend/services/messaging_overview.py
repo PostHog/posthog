@@ -11,7 +11,9 @@ from posthog.clickhouse.client.connection import Workload
 from posthog.clickhouse.client.execute import sync_execute
 from posthog.clickhouse.query_tagging import Feature, tag_queries
 from posthog.dataclasses import frozen
+from posthog.models import TaggedItem
 from posthog.models.app_metrics2.sql import APP_METRICS2_TTL_DAYS
+from posthog.models.tagged_item_registry import object_column_for
 from posthog.permissions import filter_visible_project_objects
 from posthog.schema_enums import ProductKey
 
@@ -43,6 +45,8 @@ HOURLY_UP_TO: Final = timedelta(hours=48)
 DEFAULT_PAGE_SIZE: Final = 25
 MAX_PAGE_SIZE: Final = 100
 FAILURE_RATE_WARNING: Final = 0.05
+MAX_ATTENTION_ROWS: Final = 10
+FILTER_KEYS: Final = frozenset({"type", "channel", "status", "tag", "owner"})
 
 MESSAGE_KIND_BY_WORKFLOW_KIND: Final[Mapping[WorkflowKind, MessagingOverviewKind]] = {
     WorkflowKind.MESSAGING: MessagingOverviewKind.WORKFLOW,
@@ -55,6 +59,7 @@ REPORTED_CHANNELS: Final = (MessageChannel.EMAIL, MessageChannel.PUSH)
 
 METRIC_BY_FIELD: Final[Mapping[str, str]] = {
     "email_sent": "email_sent",
+    "email_untracked": "email_untracked",
     "email_delivered": "email_delivered",
     "email_opened": "email_opened",
     "email_clicked": "email_link_clicked",
@@ -100,18 +105,52 @@ class OverviewWindow:
 
 
 @frozen
+class MessageFilter:
+    key: str
+    value: str
+    negated: bool = False
+
+
+class MessageFilterError(ValueError):
+    pass
+
+
+@frozen
 class OverviewQuery:
     window: OverviewWindow
     workflow_ids: frozenset[str] | None = None
     tab: MessagingOverviewTab = MessagingOverviewTab.ALL
     search: str = ""
+    filters: tuple[MessageFilter, ...] = ()
     limit: int = DEFAULT_PAGE_SIZE
     offset: int = 0
 
 
 @frozen
+class HedgehogProfile:
+    use_as_profile: bool | None
+    color: str | None
+    accessories: tuple[str, ...] | None
+    skin: str | None
+
+
+@frozen
+class MessagingOverviewCreator:
+    uuid: UUID
+    first_name: str
+    last_name: str
+    email: str
+    hedgehog_config: HedgehogProfile | None
+
+    @property
+    def full_name(self) -> str:
+        return f"{self.first_name} {self.last_name}".strip()
+
+
+@frozen
 class MetricCounts:
     email_sent: int = 0
+    email_untracked: int = 0
     email_delivered: int = 0
     email_opened: int = 0
     email_clicked: int = 0
@@ -128,6 +167,10 @@ class MetricCounts:
     @classmethod
     def from_metrics(cls, metrics: Mapping[str, int]) -> "MetricCounts":
         return cls(**{field: metrics.get(metric, 0) for field, metric in METRIC_BY_FIELD.items()})
+
+    @property
+    def tracked_email_sent(self) -> int:
+        return max(self.email_sent - self.email_untracked, 0)
 
     @property
     def sent(self) -> int:
@@ -191,6 +234,8 @@ class MessageRow:
     attention_reasons: tuple[MessagingAttentionReason, ...]
     counts: MetricCounts
     sent_delta_pct: float | None
+    created_by: MessagingOverviewCreator | None = None
+    tags: tuple[str, ...] = ()
     sent_series: tuple[int, ...] | None = None
     bounce_series: tuple[int, ...] | None = None
     open_series: tuple[int, ...] | None = None
@@ -235,7 +280,10 @@ class MessagingOverview:
     tab_counts: Mapping[str, int]
     count: int
     messages: tuple[MessageRow, ...]
+    attention: tuple[MessageRow, ...]
     filter_options: tuple[FilterOption, ...]
+    available_tags: tuple[str, ...]
+    available_owners: tuple[MessagingOverviewCreator, ...]
 
 
 class OverviewRangeError(ValueError):
@@ -272,6 +320,51 @@ def resolve_window(
     )
 
 
+def parse_message_filters(items: Iterable[str]) -> tuple[MessageFilter, ...]:
+    filters: list[MessageFilter] = []
+    for item in items:
+        text = item.strip()
+        negated = text.startswith("-")
+        key, separator, value = text.removeprefix("-").partition(":")
+        key, value = key.strip().lower(), value.strip().lower()
+        if not separator or key not in FILTER_KEYS or not value:
+            raise MessageFilterError(
+                f"Write each filter as key:value or -key:value, with a key from {', '.join(sorted(FILTER_KEYS))}."
+            )
+        filters.append(MessageFilter(key=key, value=value, negated=negated))
+    return tuple(filters)
+
+
+def matches_filters(row: MessageRow, filters: Sequence[MessageFilter]) -> bool:
+    wanted: dict[str, set[str]] = {}
+    for message_filter in filters:
+        if message_filter.negated:
+            if message_filter.value in _filter_values(row, message_filter.key):
+                return False
+        else:
+            wanted.setdefault(message_filter.key, set()).add(message_filter.value)
+    return all(values & _filter_values(row, key) for key, values in wanted.items())
+
+
+def _filter_values(row: MessageRow, key: str) -> frozenset[str]:
+    if key == "type":
+        values: set[str] = {row.kind.value}
+    elif key == "channel":
+        values = {channel.value for channel in row.channels}
+    elif key == "status":
+        values = {
+            row.status,
+            *([row.broadcast_state] if row.broadcast_state else []),
+            *(["paused"] if row.paused else []),
+        }
+    elif key == "tag":
+        values = set(row.tags)
+    else:
+        creator = row.created_by
+        values = {str(creator.uuid), creator.email, creator.full_name} if creator else set()
+    return frozenset(value.lower() for value in values if value)
+
+
 def build_messaging_overview(
     *, team_id: int, viewer_user_id: int | None, can_read_project_wide: bool, query: OverviewQuery
 ) -> MessagingOverview:
@@ -298,12 +391,19 @@ def build_messaging_overview(
     tab_counts = {tab.value: sum(1 for row in rows if _TAB_MEMBERSHIP[tab](row)) for tab in MessagingOverviewTab}
     search = query.search.strip().lower()
     listed = sorted(
-        (row for row in rows if _TAB_MEMBERSHIP[query.tab](row) and (not search or search in row.name.lower())),
-        key=lambda row: (-row.counts.sent, row.name.lower(), row.workflow_id),
+        (
+            row
+            for row in rows
+            if _TAB_MEMBERSHIP[query.tab](row)
+            and (not search or search in row.name.lower())
+            and matches_filters(row, query.filters)
+        ),
+        key=_list_order,
     )
     page = listed[query.offset : query.offset + query.limit]
+    attention = sorted((row for row in rows if row.needs_attention), key=_list_order)[:MAX_ATTENTION_ROWS]
     sparklines = reader.sparklines({row.workflow_id: sources[row.workflow_id] for row in page})
-    code_email_ids = _code_email_ids(team_id, page)
+    code_email_ids = _code_email_ids(team_id, [*page, *attention])
 
     return MessagingOverview(
         date_from=query.window.start,
@@ -325,8 +425,20 @@ def build_messaging_overview(
         messages=tuple(
             _page_row(row, sparklines[row.workflow_id], code_email_ids.get(row.workflow_id)) for row in page
         ),
+        attention=tuple(replace(row, code_email_id=code_email_ids.get(row.workflow_id)) for row in attention),
         filter_options=filter_options,
+        available_tags=tuple(sorted({tag for flow in flows for tag in flow.tags}, key=lambda tag: (tag.lower(), tag))),
+        available_owners=_owners(flows),
     )
+
+
+def _list_order(row: MessageRow) -> tuple[int, str, str]:
+    return (-row.counts.sent, row.name.lower(), row.workflow_id)
+
+
+def _owners(flows: Iterable["_Flow"]) -> tuple[MessagingOverviewCreator, ...]:
+    owners = {flow.created_by.uuid: flow.created_by for flow in flows if flow.created_by is not None}
+    return tuple(sorted(owners.values(), key=lambda owner: (owner.full_name.lower(), owner.email.lower())))
 
 
 @frozen
@@ -342,6 +454,8 @@ class _Flow:
     origin_product: str | None
     template_id: str | None
     updated_at: datetime
+    created_by: MessagingOverviewCreator | None
+    tags: tuple[str, ...]
 
 
 def _sees_every_flow(team_id: int, viewer_user_id: int | None) -> bool:
@@ -395,12 +509,57 @@ def _visible_messaging_flows(team_id: int, viewer_user_id: int | None) -> list[_
         "broadcast_status",
         "template_uuid",
         "updated_at",
+        "created_by__uuid",
+        "created_by__first_name",
+        "created_by__last_name",
+        "created_by__email",
+        "created_by__hedgehog_config",
         *(f"sends_{channel.value}" for channel in REPORTED_CHANNELS),
     )
-    return [_to_flow(row) for row in rows]
+    flows = list(rows)
+    tags = _tags_by_flow([row["id"] for row in flows])
+    return [_to_flow(row, tags.get(str(row["id"]), ())) for row in flows]
 
 
-def _to_flow(row: Mapping[str, object]) -> _Flow:
+def _tags_by_flow(flow_ids: Sequence[object]) -> dict[str, tuple[str, ...]]:
+    if not flow_ids:
+        return {}
+    names: dict[str, set[str]] = {}
+    for flow_id, name in TaggedItem.objects.for_objects(HogFlow, flow_ids).values_list(
+        object_column_for(HogFlow), "tag__name"
+    ):
+        names.setdefault(str(flow_id), set()).add(name)
+    return {flow_id: tuple(sorted(tags, key=lambda tag: (tag.lower(), tag))) for flow_id, tags in names.items()}
+
+
+def _creator(row: Mapping[str, object]) -> MessagingOverviewCreator | None:
+    uuid = row["created_by__uuid"]
+    if not isinstance(uuid, UUID):
+        return None
+    return MessagingOverviewCreator(
+        uuid=uuid,
+        first_name=str(row["created_by__first_name"] or ""),
+        last_name=str(row["created_by__last_name"] or ""),
+        email=str(row["created_by__email"] or ""),
+        hedgehog_config=_hedgehog_profile(row["created_by__hedgehog_config"]),
+    )
+
+
+def _hedgehog_profile(config: object) -> HedgehogProfile | None:
+    if not isinstance(config, dict) or not config:
+        return None
+    # Version 2 configs keep the look under actor_options, as UserBasicSerializer reads them.
+    look = (config.get("actor_options") or {}) if config.get("version") == 2 else config
+    accessories = look.get("accessories")
+    return HedgehogProfile(
+        use_as_profile=config.get("use_as_profile"),
+        color=look.get("color"),
+        accessories=tuple(str(item) for item in accessories) if isinstance(accessories, list) else None,
+        skin=look.get("skin"),
+    )
+
+
+def _to_flow(row: Mapping[str, object], tags: tuple[str, ...]) -> _Flow:
     channels = tuple(channel for channel in REPORTED_CHANNELS if row[f"sends_{channel.value}"])
     origin_product = row["origin_product"] if isinstance(row["origin_product"], str) else None
     workflow_kind = OWNED_ORIGIN_KINDS.get(origin_product or "", WorkflowKind.MESSAGING)
@@ -424,6 +583,8 @@ def _to_flow(row: Mapping[str, object]) -> _Flow:
         if origin_product == HogFlowOriginProduct.TRANSACTIONAL_EMAILS and isinstance(template_uuid, str)
         else None,
         updated_at=updated_at,
+        created_by=_creator(row),
+        tags=tags,
     )
 
 
@@ -572,6 +733,8 @@ def _message_row(
         sent_delta_pct=_delta_pct(counts.sent, (previous or MetricCounts()).sent)
         if window.previous_start is not None
         else None,
+        created_by=flow.created_by,
+        tags=flow.tags,
     )
 
 
@@ -648,7 +811,7 @@ def _email_health(
         email_sending_paused=sending_paused,
         sending_allowance=SendingAllowance(
             tier=allowance.tier,
-            emails_per_day=allowance.emails_per_day,
+            emails_per_day=allowance.emails_per_day if allowance.enforced else None,
             emails_sent_last_day=allowance.emails_sent_last_day,
         )
         if allowance is not None
@@ -672,9 +835,9 @@ def _highlights(rows: Sequence[MessageRow]) -> Highlights:
     return Highlights(
         top_volume=best((row.counts.sent, row) for row in rows),
         top_click_rate=best(
-            (row.counts.email_clicked / row.counts.email_sent, row)
+            (row.counts.email_clicked / row.counts.tracked_email_sent, row)
             for row in rows
-            if row.counts.email_sent >= MIN_EVIDENCE_SAMPLE
+            if row.counts.tracked_email_sent >= MIN_EVIDENCE_SAMPLE
         ),
         top_conversions=best((row.counts.workflow_conversions, row) for row in rows),
         watch_out=best((worst_rate(row), row) for row in rows if row.needs_attention),

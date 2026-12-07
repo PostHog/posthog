@@ -4,8 +4,10 @@ from uuid import UUID
 from django.db.models import TextChoices
 from django.utils import timezone
 
+from drf_spectacular.utils import OpenApiParameter, extend_schema_field
 from rest_framework import serializers
 
+from posthog.api.fields import JSONTolerantListField
 from posthog.api.utils import parse_id_list
 
 from products.workflows.backend.facade.enums import (
@@ -19,13 +21,37 @@ from products.workflows.backend.facade.enums import (
 )
 from products.workflows.backend.facade.messaging_overview import (
     DEFAULT_PAGE_SIZE,
+    MAX_ATTENTION_ROWS,
     MAX_PAGE_SIZE,
+    MessageFilterError,
+    MessageRow,
     OverviewQuery,
     OverviewRangeError,
+    parse_message_filters,
     resolve_window,
 )
 
 COUNT_HELP = "Event counts in the range, not unique recipients."
+MAX_FILTERS = 20
+MAX_FILTER_LENGTH = 255
+FILTER_HELP_TEXT = (
+    "Filters for the `messages` list, repeated once per filter, such as `filter=type:broadcast&filter=-tag:test`. "
+    "Each is `key:value`, or `-key:value` to exclude, and matches without regard to case. "
+    "Keys: `type` (workflow, broadcast or transactional), `channel` (email or push), "
+    "`status` (the workflow status draft or active, the broadcast state, or paused), `tag`, and "
+    "`owner` (the creator's UUID, email or full name). Values of one key match any; different keys must all match. "
+    "Totals, series, health, highlights, attention and tab counts ignore it."
+)
+# Generated clients repeat an array's key only when the spec marks it exploded, and the query serializer's own
+# parameter carries no explode, so the view adds this one after it.
+FILTER_PARAMETER = OpenApiParameter(
+    name="filter",
+    type={"type": "array", "items": {"type": "string", "maxLength": MAX_FILTER_LENGTH}, "maxItems": MAX_FILTERS},
+    location=OpenApiParameter.QUERY,
+    required=False,
+    explode=True,
+    description=FILTER_HELP_TEXT,
+)
 
 
 class MessagingBroadcastState(TextChoices):
@@ -69,6 +95,13 @@ class MessagingOverviewQuerySerializer(serializers.Serializer):
     search = serializers.CharField(
         required=False, allow_blank=True, default="", max_length=200, help_text="Case-insensitive message name filter."
     )
+    filter = JSONTolerantListField(
+        child=serializers.CharField(max_length=MAX_FILTER_LENGTH),
+        required=False,
+        default=list,
+        max_length=MAX_FILTERS,
+        help_text=FILTER_HELP_TEXT,
+    )
     limit = serializers.IntegerField(
         required=False, default=DEFAULT_PAGE_SIZE, min_value=1, max_value=MAX_PAGE_SIZE, help_text="Page size."
     )
@@ -86,11 +119,16 @@ class MessagingOverviewQuerySerializer(serializers.Serializer):
         except OverviewRangeError as error:
             raise serializers.ValidationError({"date_from": str(error)})
         workflow_ids = parse_id_list(data.get("workflow_ids"), name="workflow_ids", parse=_uuid_string)
+        try:
+            filters = parse_message_filters(data["filter"])
+        except MessageFilterError as error:
+            raise serializers.ValidationError({"filter": str(error)})
         data["query"] = OverviewQuery(
             window=window,
             workflow_ids=frozenset(workflow_ids) if workflow_ids is not None else None,
             tab=MessagingOverviewTab(data["tab"]),
             search=data["search"],
+            filters=filters,
             limit=data["limit"],
             offset=data["offset"],
         )
@@ -110,6 +148,12 @@ def _uuid_string(value: str) -> str:
 
 class MessagingCountsSerializer(serializers.Serializer):
     email_sent = serializers.IntegerField(help_text=f"Emails sent. {COUNT_HELP}")
+    email_untracked = serializers.IntegerField(
+        help_text=(
+            "Emails sent with open and click tracking off, part of email_sent. These can record no open or click. "
+            f"A send with only click tracking off is not counted here. {COUNT_HELP}"
+        )
+    )
     email_delivered = serializers.IntegerField(help_text=f"Emails the recipient's mail server accepted. {COUNT_HELP}")
     email_opened = serializers.IntegerField(help_text=f"Email opens. {COUNT_HELP}")
     email_clicked = serializers.IntegerField(help_text=f"Email link clicks. {COUNT_HELP}")
@@ -140,7 +184,11 @@ class MessagingSeriesSerializer(serializers.Serializer):
 class MessagingSendingAllowanceSerializer(serializers.Serializer):
     tier = serializers.IntegerField(help_text="The project's email sending tier.")
     emails_per_day = serializers.IntegerField(
-        allow_null=True, help_text="Emails the tier allows per day. Null when unlimited."
+        allow_null=True,
+        help_text=(
+            "Emails the tier allows per day. Null while sending tiers cap no sends, "
+            "or when the project's tier could not be read."
+        ),
     )
     emails_sent_last_day = serializers.IntegerField(help_text="Emails sent in the last 24 hours.")
 
@@ -169,6 +217,27 @@ class MessagingHealthSerializer(serializers.Serializer):
     )
     sending_allowance = MessagingSendingAllowanceSerializer(
         allow_null=True, help_text="The project's sending allowance. Null without project-wide workflow access."
+    )
+
+
+class MessagingOverviewHedgehogSerializer(serializers.Serializer):
+    use_as_profile = serializers.BooleanField(
+        allow_null=True, help_text="Whether the person shows their hedgehog as their profile picture."
+    )
+    color = serializers.CharField(allow_null=True, help_text="The hedgehog's color.")
+    accessories = serializers.ListField(
+        child=serializers.CharField(), allow_null=True, help_text="The accessories the hedgehog wears."
+    )
+    skin = serializers.CharField(allow_null=True, help_text="The hedgehog's skin.")
+
+
+class MessagingOverviewCreatorSerializer(serializers.Serializer):
+    uuid = serializers.UUIDField(help_text="The person's user UUID.")
+    first_name = serializers.CharField(allow_blank=True, help_text="The person's first name.")
+    last_name = serializers.CharField(allow_blank=True, help_text="The person's last name.")
+    email = serializers.EmailField(help_text="The person's email address.")
+    hedgehog_config = MessagingOverviewHedgehogSerializer(
+        allow_null=True, help_text="The person's hedgehog, for the profile picture. Null when they have none."
     )
 
 
@@ -202,6 +271,10 @@ class MessagingMessageSerializer(serializers.Serializer):
         allow_null=True,
         help_text="Change in sends against the previous range, in percent. Null when that range has no sends or no data.",
     )
+    created_by = MessagingOverviewCreatorSerializer(
+        allow_null=True, help_text="Who created the workflow. Null when the person is gone or PostHog created it."
+    )
+    tags = serializers.ListField(child=serializers.CharField(), help_text="The workflow's tags, in alphabetical order.")
     sent_series = serializers.ListField(
         child=serializers.IntegerField(), allow_null=True, help_text="Sends per bucket of the series labels."
     )
@@ -214,6 +287,39 @@ class MessagingMessageSerializer(serializers.Serializer):
     click_series = serializers.ListField(
         child=serializers.IntegerField(), allow_null=True, help_text="Email link clicks per bucket."
     )
+
+
+class MessagingAttentionRowSerializer(serializers.Serializer):
+    workflow_id = serializers.UUIDField(help_text="ID of the workflow behind the message.")
+    name = serializers.CharField(help_text="The message's name.")
+    kind = serializers.ChoiceField(choices=MessagingOverviewKind.choices, help_text="What kind of message it is.")
+    channels = serializers.ListField(
+        child=serializers.ChoiceField(choices=MessageChannel.choices), help_text="Channels the message sends on."
+    )
+    status = serializers.ChoiceField(choices=HogFlowState.choices, help_text="The workflow's saved status.")
+    broadcast_state = serializers.ChoiceField(
+        choices=MessagingBroadcastState.choices,
+        allow_null=True,
+        help_text="The status the broadcasts page shows. Null when the message is not a broadcast.",
+    )
+    is_code_send = serializers.BooleanField(help_text="Whether code sends the email under a template key.")
+    code_email_id = serializers.UUIDField(allow_null=True, help_text="ID of the code email. Null for other messages.")
+    template_id = serializers.UUIDField(
+        allow_null=True, help_text="ID of the transactional email's template. Null for other messages."
+    )
+    attention_reasons = serializers.ListField(
+        child=serializers.ChoiceField(choices=MessagingAttentionReason.choices), help_text="The problems found."
+    )
+    sent = serializers.SerializerMethodField(help_text=f"Emails and push notifications sent. {COUNT_HELP}")
+    email_sent = serializers.SerializerMethodField(help_text=f"Emails sent. {COUNT_HELP}")
+
+    @extend_schema_field(serializers.IntegerField())
+    def get_sent(self, row: MessageRow) -> int:
+        return row.counts.sent
+
+    @extend_schema_field(serializers.IntegerField())
+    def get_email_sent(self, row: MessageRow) -> int:
+        return row.counts.email_sent
 
 
 class MessagingFilterOptionSerializer(serializers.Serializer):
@@ -235,7 +341,8 @@ class MessagingHighlightSerializer(serializers.Serializer):
 class MessagingHighlightsSerializer(serializers.Serializer):
     top_volume = MessagingHighlightSerializer(allow_null=True, help_text="The message with the most sends.")
     top_click_rate = MessagingHighlightSerializer(
-        allow_null=True, help_text="The message with the best click rate, from 20 emails sent."
+        allow_null=True,
+        help_text="The message with the best click rate, from 20 tracked emails sent. Untracked sends do not count.",
     )
     top_conversions = MessagingHighlightSerializer(allow_null=True, help_text="The message with the most conversions.")
     watch_out = MessagingHighlightSerializer(
@@ -260,4 +367,17 @@ class MessagingOverviewSerializer(serializers.Serializer):
     tab_counts = serializers.DictField(child=serializers.IntegerField(), help_text="Messages per tab.")
     count = serializers.IntegerField(help_text="Messages in the chosen tab that match the search.")
     messages = MessagingMessageSerializer(many=True, help_text="One page of the messages, most sends first.")
+    attention = MessagingAttentionRowSerializer(
+        many=True,
+        help_text=(
+            f"Up to {MAX_ATTENTION_ROWS} selected messages that need attention, most sends first. "
+            "The tab, search and filter do not apply."
+        ),
+    )
     filter_options = MessagingFilterOptionSerializer(many=True, help_text="Every message you can view, for a picker.")
+    available_tags = serializers.ListField(
+        child=serializers.CharField(), help_text="Every tag on a message you can view, in alphabetical order."
+    )
+    available_owners = MessagingOverviewCreatorSerializer(
+        many=True, help_text="Every person who created a message you can view, by name."
+    )

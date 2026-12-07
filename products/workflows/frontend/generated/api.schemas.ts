@@ -2353,6 +2353,8 @@ export const MessagingOverviewIntervalEnumApi = {
 export interface MessagingCountsApi {
     /** Emails sent. Event counts in the range, not unique recipients. */
     email_sent: number
+    /** Emails sent with open and click tracking off, part of email_sent. These can record no open or click. A send with only click tracking off is not counted here. Event counts in the range, not unique recipients. */
+    email_untracked: number
     /** Emails the recipient's mail server accepted. Event counts in the range, not unique recipients. */
     email_delivered: number
     /** Email opens. Event counts in the range, not unique recipients. */
@@ -2434,7 +2436,7 @@ export interface MessagingSendingAllowanceApi {
     /** The project's email sending tier. */
     tier: number
     /**
-     * Emails the tier allows per day. Null when unlimited.
+     * Emails the tier allows per day. Null while sending tiers cap no sends, or when the project's tier could not be read.
      * @nullable
      */
     emails_per_day: number | null
@@ -2514,7 +2516,7 @@ export interface MessagingHighlightApi {
 export interface MessagingHighlightsApi {
     /** The message with the most sends. */
     top_volume: MessagingHighlightApi | null
-    /** The message with the best click rate, from 20 emails sent. */
+    /** The message with the best click rate, from 20 tracked emails sent. Untracked sends do not count. */
     top_click_rate: MessagingHighlightApi | null
     /** The message with the most conversions. */
     top_conversions: MessagingHighlightApi | null
@@ -2543,6 +2545,42 @@ export const MessagingBroadcastStateEnumApi = {
     Failed: 'failed',
     Archived: 'archived',
 } as const
+
+export interface MessagingOverviewHedgehogApi {
+    /**
+     * Whether the person shows their hedgehog as their profile picture.
+     * @nullable
+     */
+    use_as_profile: boolean | null
+    /**
+     * The hedgehog's color.
+     * @nullable
+     */
+    color: string | null
+    /**
+     * The accessories the hedgehog wears.
+     * @nullable
+     */
+    accessories: string[] | null
+    /**
+     * The hedgehog's skin.
+     * @nullable
+     */
+    skin: string | null
+}
+
+export interface MessagingOverviewCreatorApi {
+    /** The person's user UUID. */
+    uuid: string
+    /** The person's first name. */
+    first_name: string
+    /** The person's last name. */
+    last_name: string
+    /** The person's email address. */
+    email: string
+    /** The person's hedgehog, for the profile picture. Null when they have none. */
+    hedgehog_config: MessagingOverviewHedgehogApi | null
+}
 
 export interface MessagingMessageApi {
     /** ID of the workflow behind the message. */
@@ -2602,6 +2640,10 @@ export interface MessagingMessageApi {
      * @nullable
      */
     sent_delta_pct: number | null
+    /** Who created the workflow. Null when the person is gone or PostHog created it. */
+    created_by: MessagingOverviewCreatorApi | null
+    /** The workflow's tags, in alphabetical order. */
+    tags: string[]
     /**
      * Sends per bucket of the series labels.
      * @nullable
@@ -2622,6 +2664,55 @@ export interface MessagingMessageApi {
      * @nullable
      */
     click_series: number[] | null
+}
+
+export interface MessagingAttentionRowApi {
+    /** ID of the workflow behind the message. */
+    workflow_id: string
+    /** The message's name. */
+    name: string
+    /** What kind of message it is.
+     *
+     * * `workflow` - Workflow
+     * * `broadcast` - Broadcast
+     * * `transactional` - Transactional */
+    kind: MessagingOverviewKindEnumApi
+    /** Channels the message sends on. */
+    channels: MessageChannelEnumApi[]
+    /** The workflow's saved status.
+     *
+     * * `draft` - Draft
+     * * `active` - Active
+     * * `archived` - Archived */
+    status: HogFlowStateEnumApi
+    /** The status the broadcasts page shows. Null when the message is not a broadcast.
+     *
+     * * `draft` - Draft
+     * * `scheduled` - Scheduled
+     * * `sending` - Sending
+     * * `sent` - Sent
+     * * `partially_sent` - Partially Sent
+     * * `failed` - Failed
+     * * `archived` - Archived */
+    broadcast_state: MessagingBroadcastStateEnumApi | null
+    /** Whether code sends the email under a template key. */
+    is_code_send: boolean
+    /**
+     * ID of the code email. Null for other messages.
+     * @nullable
+     */
+    code_email_id: string | null
+    /**
+     * ID of the transactional email's template. Null for other messages.
+     * @nullable
+     */
+    template_id: string | null
+    /** The problems found. */
+    attention_reasons: MessagingAttentionReasonEnumApi[]
+    /** Emails and push notifications sent. Event counts in the range, not unique recipients. */
+    readonly sent: number
+    /** Emails sent. Event counts in the range, not unique recipients. */
+    readonly email_sent: number
 }
 
 export interface MessagingFilterOptionApi {
@@ -2670,8 +2761,14 @@ export interface MessagingOverviewApi {
     count: number
     /** One page of the messages, most sends first. */
     messages: MessagingMessageApi[]
+    /** Up to 10 selected messages that need attention, most sends first. The tab, search and filter do not apply. */
+    attention: MessagingAttentionRowApi[]
     /** Every message you can view, for a picker. */
     filter_options: MessagingFilterOptionApi[]
+    /** Every tag on a message you can view, in alphabetical order. */
+    available_tags: string[]
+    /** Every person who created a message you can view, by name. */
+    available_owners: MessagingOverviewCreatorApi[]
 }
 
 export interface WorkflowStatsRowApi {
@@ -4484,6 +4581,12 @@ export type HogFlowsMessagingOverviewRetrieveParams = {
      * End of the range as an ISO 8601 datetime, when date_from is a datetime. Defaults to now.
      */
     date_to?: string
+    /**
+     * Filters for the `messages` list, repeated once per filter, such as `filter=type:broadcast&filter=-tag:test`. Each is `key:value`, or `-key:value` to exclude, and matches without regard to case. Keys: `type` (workflow, broadcast or transactional), `channel` (email or push), `status` (the workflow status draft or active, the broadcast state, or paused), `tag`, and `owner` (the creator's UUID, email or full name). Values of one key match any; different keys must all match. Totals, series, health, highlights, attention and tab counts ignore it.
+     * @maxItems 20
+     * @items.maxLength 255
+     */
+    filter?: string[]
     /**
      * Page size.
      * @minimum 1

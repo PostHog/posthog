@@ -1,14 +1,21 @@
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import UUID
 
 import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin
+from unittest.mock import patch
 
-from django.test import override_settings
+from django.core.cache import cache
+from django.db import DatabaseError, connection
+from django.test import SimpleTestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.api.tagged_item import set_tags_on_object
 from posthog.constants import AvailableFeature
 from posthog.models.instance_setting import override_instance_config
 from posthog.models.organization import OrganizationMembership
@@ -17,9 +24,17 @@ from posthog.test.fixtures import create_app_metric2
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.messaging.backend.facade.testing import create_code_email_for_test
-from products.workflows.backend.facade.enums import HogFlowBatchJobState
+from products.workflows.backend.facade.enums import HogFlowBatchJobState, MessageChannel, MessagingOverviewKind
 from products.workflows.backend.facade.testing import create_batch_job_for_test
 from products.workflows.backend.models import HogFlow, HogFlowBatchJob, HogFlowSchedule, TeamWorkflowsConfig
+from products.workflows.backend.services.messaging_overview import (
+    MessageFilterError,
+    MessageRow,
+    MessagingOverviewCreator,
+    MetricCounts,
+    matches_filters,
+    parse_message_filters,
+)
 
 NOW = datetime(2026, 11, 20, 12, 30, tzinfo=UTC)
 
@@ -61,7 +76,7 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
             timestamp=at,
         )
 
-    def _get(self, **params: str) -> dict[str, Any]:
+    def _get(self, **params: str | list[str]) -> dict[str, Any]:
         response = self.client.get(f"/api/projects/{self.team.pk}/hog_flows/messaging_overview/", params)
         assert response.status_code == status.HTTP_200_OK, response.json()
         return response.json()
@@ -226,6 +241,123 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
             assert member_view["health"]["sending_allowance"] is None
             assert "email_sending_paused" not in member_view["health"]["status_reasons"]
 
+    @parameterized.expand(
+        [
+            ("enforced", "enforce", False, 100),
+            ("shadow", "shadow", False, None),
+            ("off", "off", False, None),
+            ("enforced_after_a_failed_tier_lookup", "enforce", True, None),
+        ]
+    )
+    def test_shows_the_daily_cap_only_while_the_allowance_is_enforced(
+        self, _name: str, mode: str, lookup_fails: bool, emails_per_day: int | None
+    ) -> None:
+        self._flow("Onboarding")
+        cache.clear()
+
+        failing_lookup = (
+            patch(
+                "products.workflows.backend.utils.email_sending_tiers._resolve_team_email_sending_tier",
+                side_effect=DatabaseError,
+            )
+            if lookup_fails
+            else nullcontext()
+        )
+        with (
+            override_settings(WORKFLOWS_EMAIL_TIER_MODE=mode, WORKFLOWS_EMAIL_TIER_DAILY_CAPS=[100, 1000]),
+            failing_lookup,
+        ):
+            allowance = self._get()["health"]["sending_allowance"]
+
+        assert allowance["emails_per_day"] == emails_per_day
+
+    def test_rates_clicks_against_tracked_sends_only(self) -> None:
+        mostly_untracked = self._flow("Mostly untracked")
+        few_tracked = self._flow("Few tracked")
+        tracked = self._flow("Tracked")
+        for flow, sent, untracked, clicked in (
+            (mostly_untracked, 1000, 900, 20),
+            (few_tracked, 30, 15, 10),
+            (tracked, 100, 0, 15),
+        ):
+            self._metric(flow.id, "email_sent", sent)
+            self._metric(flow.id, "email_untracked", untracked)
+            self._metric(flow.id, "email_link_clicked", clicked)
+
+        body = self._get()
+
+        assert body["highlights"]["top_click_rate"] == {
+            "workflow_id": str(mostly_untracked.id),
+            "name": "Mostly untracked",
+            "kind": "workflow",
+            "value": 0.2,
+        }
+        assert body["totals"]["email_untracked"] == 915
+        assert self._rows(body)["Mostly untracked"]["counts"]["email_untracked"] == 900
+
+    def test_lists_creators_and_tags_and_filters_only_the_table(self) -> None:
+        owner = User.objects.create_and_join(
+            self.organization, "owner@example.com", "testtest", first_name="Ada", last_name="Byron"
+        )
+        owner.hedgehog_config = {"use_as_profile": True, "color": "blue", "accessories": ["beret"]}
+        owner.save()
+        self.user.first_name = "Zoe"
+        self.user.save()
+        welcome = self._flow("Welcome", created_by=owner)
+        launch = self._flow("Launch", origin_product=HogFlow.OriginProduct.BROADCASTS, created_by=self.user)
+        bouncing = self._flow("Bouncing", steps=[EMAIL_STEP, PUSH_STEP])
+        set_tags_on_object(["onboarding", "growth"], welcome)
+        set_tags_on_object(["growth"], launch)
+        self._metric(welcome.id, "email_sent", 30)
+        self._metric(launch.id, "email_sent", 20)
+        self._metric(bouncing.id, "email_sent", 100)
+        self._metric(bouncing.id, "email_bounced_hard", 10)
+
+        unfiltered = self._get()
+        growth_not_broadcast = self._get(filter=["tag:GROWTH", "-type:broadcast"])
+        either_owner = self._get(filter=["owner:ADA BYRON", f"owner:{self.user.email}"])
+
+        rows = self._rows(unfiltered)
+        assert rows["Welcome"]["created_by"] == {
+            "uuid": str(owner.uuid),
+            "first_name": "Ada",
+            "last_name": "Byron",
+            "email": "owner@example.com",
+            "hedgehog_config": {"use_as_profile": True, "color": "blue", "accessories": ["beret"], "skin": None},
+        }
+        assert (rows["Welcome"]["tags"], rows["Launch"]["tags"], rows["Bouncing"]["tags"]) == (
+            ["growth", "onboarding"],
+            ["growth"],
+            [],
+        )
+        assert rows["Bouncing"]["created_by"] is None
+        assert unfiltered["available_tags"] == ["growth", "onboarding"]
+        assert [owner["email"] for owner in unfiltered["available_owners"]] == ["owner@example.com", self.user.email]
+        assert [row["name"] for row in growth_not_broadcast["messages"]] == ["Welcome"]
+        assert growth_not_broadcast["count"] == 1
+        assert growth_not_broadcast["totals"] == unfiltered["totals"]
+        assert growth_not_broadcast["tab_counts"] == unfiltered["tab_counts"]
+        assert [
+            (row["name"], row["attention_reasons"], row["broadcast_state"]) for row in growth_not_broadcast["attention"]
+        ] == [("Bouncing", ["bounce_rate_high"], None), ("Launch", ["broadcast_failed"], "failed")]
+        assert growth_not_broadcast["attention"][0]["email_sent"] == 100
+        assert [row["name"] for row in either_owner["messages"]] == ["Welcome", "Launch"]
+
+    def test_loads_creators_and_tags_without_a_query_per_message(self) -> None:
+        def count_queries() -> int:
+            with CaptureQueriesContext(connection) as queries:
+                self._get()
+            return len(queries)
+
+        set_tags_on_object(["growth"], self._flow("First", created_by=self.user))
+        self._get()
+        one_message = count_queries()
+        for index in range(4):
+            member = User.objects.create_and_join(self.organization, f"member{index}@example.com", "testtest")
+            set_tags_on_object([f"tag-{index}", "growth"], self._flow(f"Flow {index}", created_by=member))
+
+        assert count_queries() == one_message
+
     def test_warns_about_failures_even_when_no_email_was_sent(self) -> None:
         flow = self._flow("Broken")
         self._metric(flow.id, "email_failed", 100)
@@ -373,11 +505,88 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
                 "date_from",
             ),
             ("bad_workflow_id", {"workflow_ids": "not-a-uuid"}, "workflow_ids"),
+            ("unknown_filter_key", {"filter": "color:red"}, "filter"),
+            ("filter_without_value", {"filter": "tag: "}, "filter"),
+            ("too_many_filters", {"filter": [f"tag:t{index}" for index in range(21)]}, "filter"),
             ("date_to_with_preset", {"date_from": "7d", "date_to": "2026-11-01T00:00:00Z"}, "date_to"),
             ("page_too_large", {"limit": "500"}, "limit"),
         ]
     )
-    def test_rejects_invalid_parameters(self, _name: str, params: dict[str, str], field: str) -> None:
+    def test_rejects_invalid_parameters(self, _name: str, params: dict[str, Any], field: str) -> None:
         response = self.client.get(f"/api/projects/{self.team.pk}/hog_flows/messaging_overview/", params)
 
         assert (response.status_code, response.json()["attr"]) == (status.HTTP_400_BAD_REQUEST, field)
+
+
+def _row(
+    *,
+    kind: MessagingOverviewKind = MessagingOverviewKind.WORKFLOW,
+    channels: tuple[MessageChannel, ...] = (MessageChannel.EMAIL,),
+    status: str = HogFlow.State.ACTIVE,
+    broadcast_state: str | None = None,
+    paused: bool = False,
+    tags: tuple[str, ...] = (),
+    created_by: MessagingOverviewCreator | None = None,
+) -> MessageRow:
+    return MessageRow(
+        workflow_id="0193a1b2-0000-7000-8000-000000000001",
+        name="Welcome",
+        kind=kind,
+        channels=channels,
+        status=status,
+        broadcast_state=broadcast_state,
+        is_code_send=False,
+        code_email_id=None,
+        template_id=None,
+        email_sending_paused=False,
+        paused=paused,
+        updated_at=NOW,
+        needs_attention=False,
+        attention_reasons=(),
+        counts=MetricCounts(),
+        sent_delta_pct=None,
+        created_by=created_by,
+        tags=tags,
+    )
+
+
+ADA = MessagingOverviewCreator(
+    uuid=UUID("0193a1b2-0000-7000-8000-0000000000ad"),
+    first_name="Ada",
+    last_name="Byron",
+    email="ada@example.com",
+    hedgehog_config=None,
+)
+
+
+class TestMessageFilters(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("no_filters", [], _row(), True),
+            ("type", ["type:Broadcast"], _row(kind=MessagingOverviewKind.BROADCAST), True),
+            ("other_type", ["type:broadcast"], _row(), False),
+            ("one_key_matches_any_value", ["type:broadcast", "type:workflow"], _row(), True),
+            ("every_key_must_match", ["type:workflow", "channel:push"], _row(), False),
+            ("channel", ["channel:push"], _row(channels=(MessageChannel.EMAIL, MessageChannel.PUSH)), True),
+            ("negated_channel", ["-channel:email"], _row(), False),
+            ("status", ["status:draft"], _row(status=HogFlow.State.DRAFT), True),
+            ("broadcast_state", ["status:scheduled"], _row(broadcast_state="scheduled"), True),
+            ("paused", ["status:paused"], _row(paused=True), True),
+            ("not_paused", ["status:paused"], _row(), False),
+            ("tag_ignores_case", ["tag:Growth"], _row(tags=("growth",)), True),
+            ("tag_is_exact", ["tag:grow"], _row(tags=("growth",)), False),
+            ("negated_tag", ["tag:growth", "-tag:test"], _row(tags=("growth", "test")), False),
+            ("owner_by_email", ["owner:ADA@example.com"], _row(created_by=ADA), True),
+            ("owner_by_name", ["owner: ada byron "], _row(created_by=ADA), True),
+            ("owner_by_uuid", [f"owner:{ADA.uuid}"], _row(created_by=ADA), True),
+            ("no_owner", ["owner:ada@example.com"], _row(), False),
+            ("negated_owner_without_one", ["-owner:ada@example.com"], _row(), True),
+        ]
+    )
+    def test_matches_rows(self, _name: str, items: list[str], row: MessageRow, expected: bool) -> None:
+        assert matches_filters(row, parse_message_filters(items)) is expected
+
+    @parameterized.expand([("no_separator", "growth"), ("unknown_key", "name:x"), ("empty_value", "-tag:")])
+    def test_rejects_malformed_filters(self, _name: str, item: str) -> None:
+        with self.assertRaises(MessageFilterError):
+            parse_message_filters([item])
