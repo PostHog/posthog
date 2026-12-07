@@ -16,7 +16,7 @@ from posthog.models.user import User
 from posthog.ph_client import feature_enabled_or_false
 
 from products.workflows.backend.facade.contracts import WorkflowStale
-from products.workflows.backend.facade.enums import HogFlowABTestMetric
+from products.workflows.backend.facade.enums import HogFlowABTestMetric, HogFlowABTestMode
 from products.workflows.backend.models.team_workflows_config import TeamWorkflowsConfig
 from products.workflows.backend.services.timing_reschedule import parse_delay_duration_seconds
 from products.workflows.backend.services.workflow_classification import SANDBOX_EMAIL_ACTION_TYPE
@@ -58,7 +58,7 @@ class ABTestConfigSerializer(serializers.Serializer):
     metric = serializers.ChoiceField(choices=HogFlowABTestMetric.choices)
     goal = serializers.DictField(required=False, allow_null=True)
     mode = serializers.ChoiceField(
-        choices=["split", "pilot"],
+        choices=HogFlowABTestMode.choices,
         required=False,
         help_text="Broadcasts only. split sends each arm to half the audience. pilot sends each to 10% and the winner to the rest.",
     )

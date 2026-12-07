@@ -297,7 +297,7 @@ def get_audience_snapshot_page(
     return AudiencePage(
         ids=[str(person_id) for person_id, _ in rows],
         has_more=len(rows) == page_size,
-        arms=[arm for _, arm in rows] if arms is not None else None,
+        arms=[arm or "" for _, arm in rows] if arms is not None else None,
     )
 
 
