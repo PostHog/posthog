@@ -6881,7 +6881,7 @@ Note: Harvest API only; the docs page is a single static HTML reference so the f
 
 ## Gridly — gaps
 
-Today (10): `automation_executions`, `branches`, `columns`, `databases`, `dependencies`, `grids`, `projects`, `record_histories`, `records`, `views`
+Today (13): `automation_executions`, `automations`, `branches`, `columns`, `databases`, `dependencies`, `glossaries`, `grids`, `projects`, `record_histories`, `records`, `translation_memories`, `views`
 
 Diffed against: <https://www.gridly.com/docs/api/>
 
@@ -6893,9 +6893,9 @@ Diffed against: <https://www.gridly.com/docs/api/>
 - [x] `dependencies (GET /v1/views/{viewId}/dependencies)` — source-to-target column mapping that explains translation status columns (medium)
 - [x] `branches (GET /v1/branches?gridId=)` — branch metadata needed to interpret records synced from a branched grid (medium)
 - [x] `automation executions (GET /v1/automations/{id}/executions)` — run history with status and timing - the analytical table for automation reliability (medium)
-- [ ] `automations (GET /v1/automations)` — lookup naming the automations whose executions you would analyze (medium)
-- [ ] `glossaries (GET /v1/glossaries)` — terminology lookup joined to localization records (low)
-- [ ] `translation memories (GET /v1/transmems)` — TM inventory for leverage/reuse reporting (low)
+- [x] `automations (GET /v1/automations)` — lookup naming the automations whose executions you would analyze (medium)
+- [x] `glossaries (GET /v1/glossaries)` — terminology lookup joined to localization records (low)
+- [x] `translation memories (GET /v1/transmems)` — TM inventory for leverage/reuse reporting (low)
 
 Note: The connector is scoped to a single configured view (view_id is a required credential field), so records/columns are per-view content rather than a thin catalog. Columns are not a separate API call - they are read out of GET /v1/views/{viewId}. CDN publish/unpublish, tasks and shareable links were excluded as plumbing.
 
