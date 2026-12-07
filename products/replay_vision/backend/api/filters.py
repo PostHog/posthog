@@ -9,6 +9,7 @@ from django.db.models import F, Q, QuerySet
 import django_filters
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
+from rest_framework.fields import empty
 
 from products.replay_vision.backend.search import parse_date_bound
 
@@ -42,8 +43,9 @@ class CsvField(serializers.CharField):
         super().__init__(**kwargs)
         self._choices = frozenset(choices) if choices is not None else None
 
-    def to_internal_value(self, data: Any) -> list[str]:  # type: ignore[override]
-        values = split_csv(super().to_internal_value(data))
+    # Parsed after `CharField` validation, so its validators (NUL bytes, length) see the raw text.
+    def run_validation(self, data: Any = empty) -> list[str]:
+        values = split_csv(super().run_validation(data))
         if self._choices is not None and (error := _invalid_choices_error(values, self._choices)):
             raise serializers.ValidationError(error)
         return values
@@ -57,8 +59,8 @@ class DateBoundField(serializers.CharField):
         super().__init__(**kwargs)
         self._end_of_range = end_of_range
 
-    def to_internal_value(self, data: Any) -> datetime:  # type: ignore[override]
-        value = super().to_internal_value(data)
+    def run_validation(self, data: Any = empty) -> datetime:
+        value = super().run_validation(data)
         try:
             return parse_date_bound(
                 value,
