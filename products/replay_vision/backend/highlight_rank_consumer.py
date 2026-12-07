@@ -35,7 +35,7 @@ from products.replay_vision.backend.embeddings import (
     OBSERVATION_EMBEDDING_MODEL,
 )
 from products.replay_vision.backend.highlight_feed_groups import feed_group_cache
-from products.replay_vision.backend.highlight_rank.rank_store import RankRequest, has_feed_group, rank_observation
+from products.replay_vision.backend.highlight_rank.rank_store import RankRequest, rank_observation
 from products.replay_vision.backend.highlight_semantics import SemanticAssignment, assign_semantics
 from products.replay_vision.backend.highlight_themes import name_theme
 
@@ -177,11 +177,7 @@ class HighlightRankConsumer:
             await sync_to_async(close_old_connections)()
             try:
                 outcome = await rank_observation(request)
-                # A redelivery whose rank already has its group skips the assignment and the scanner centre lock it takes.
-                if outcome == "ranked" or (
-                    outcome == "already_ranked"
-                    and not await sync_to_async(has_feed_group)(request.team_id, request.observation_id)
-                ):
+                if outcome != "missing":
                     await self._semantics(request)
                 self._first_failed_at.pop(request.observation_id, None)
                 return outcome

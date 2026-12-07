@@ -54,11 +54,6 @@ def _has_current_rank(team_id: int, observation_id: str) -> bool:
     return current_ranks(team_id).filter(observation_id=observation_id).exists()
 
 
-def has_feed_group(team_id: int, observation_id: str) -> bool:
-    """Whether the observation's current rank already has its feed group, so assigning semantics again changes nothing."""
-    return current_ranks(team_id).filter(observation_id=observation_id, feed_group_id__isnull=False).exists()
-
-
 def current_ranks(team_id: int) -> QuerySet[ReplayObservationRank]:
     """The team's rank rows written under the current anchors."""
     return ReplayObservationRank.objects.for_team(team_id).filter(anchor_version=taxonomy.ANCHOR_VERSION)

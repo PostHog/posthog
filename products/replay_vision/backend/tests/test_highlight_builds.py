@@ -238,7 +238,7 @@ class TestHighlightBuilds(BaseTest):
         before = ReplayHighlightFeedState.objects.for_team(self.team.id).get()
 
         with time_machine.travel(_NOW + STALE_AFTER + timedelta(minutes=1), tick=False):
-            served = stored_generation(self.team.id, ANCHOR_VERSION, timezone.now())
+            served = stored_generation(self.team.id, timezone.now())
             after_read = ReplayHighlightFeedState.objects.for_team(self.team.id).get()
             swept = [rebuild_changed_feeds(ANCHOR_VERSION), rebuild_changed_feeds(ANCHOR_VERSION)]
 
@@ -248,10 +248,10 @@ class TestHighlightBuilds(BaseTest):
     def test_a_team_without_a_build_reads_none_until_the_sweep_builds_it(self) -> None:
         self._ranked(10, age=timedelta(hours=1))
 
-        unbuilt = stored_generation(self.team.id, ANCHOR_VERSION, _NOW)
+        unbuilt = stored_generation(self.team.id, _NOW)
         swept = rebuild_changed_feeds(ANCHOR_VERSION)
 
-        assert (unbuilt, swept, stored_generation(self.team.id, ANCHOR_VERSION, _NOW)) == (None, 1, 1)
+        assert (unbuilt, swept, stored_generation(self.team.id, _NOW)) == (None, 1, 1)
 
     def test_the_rebuild_activity_works_through_every_due_batch(self) -> None:
         other = Team.objects.create(organization=self.organization, name="other")
@@ -282,11 +282,11 @@ class TestHighlightBuilds(BaseTest):
         self._ranked(10, age=timedelta(hours=1))
         build_highlight_feed(self.team.id, ANCHOR_VERSION)
 
-        first = stored_generation(self.team.id, ANCHOR_VERSION, _NOW)
+        first = stored_generation(self.team.id, _NOW)
         with time_machine.travel(_NOW + timedelta(minutes=10), tick=False):
             build_highlight_feed(self.team.id, ANCHOR_VERSION, force=True)
-            later_page = stored_generation(self.team.id, ANCHOR_VERSION, _NOW)
-            new_load = stored_generation(self.team.id, ANCHOR_VERSION, timezone.now())
+            later_page = stored_generation(self.team.id, _NOW)
+            new_load = stored_generation(self.team.id, timezone.now())
 
         assert (first, later_page, new_load) == (1, 1, 2)
         assert ReplayHighlightFeedEntry.objects.for_team(self.team.id).filter(generation=1).exists()

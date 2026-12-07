@@ -21,11 +21,7 @@ import structlog
 from rest_framework.exceptions import ValidationError
 
 from posthog.hogql import ast
-from posthog.hogql.constants import HogQLGlobalSettings
 
-from posthog.clickhouse.client.connection import ClickHouseUser
-from posthog.clickhouse.query_tagging import Feature
-from posthog.clickhouse.workload import Workload
 from posthog.dataclasses import frozen
 from posthog.models.team import Team
 from posthog.models.user import User
@@ -34,7 +30,7 @@ if TYPE_CHECKING:
     from products.replay_vision.backend.scope.experiment import ExperimentScope
 
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
-from products.replay_vision.backend.queries.execution import run_query
+from products.replay_vision.backend.queries.scanner_candidate_query import execute_candidate_query
 
 logger = structlog.get_logger(__name__)
 
@@ -207,15 +203,11 @@ def _variant_exposure_counts(
         group_by=[ast.Field(chain=["variant"])],
     )
     try:
-        rows = run_query(
+        rows = execute_candidate_query(
             counts_query,
             team=team,
             query_type="ReplayVisionVariantExposureCountsQuery",
-            # Follows the caller: the sweep and backfill ticks run in a worker, a backfill quote in a request.
-            workload=Workload.DEFAULT,
-            ch_user=ClickHouseUser.REPLAY_VISION,
-            feature=Feature.ENRICHMENT,
-            settings=HogQLGlobalSettings(max_execution_time=max_execution_time_seconds),
+            max_execution_time_seconds=max_execution_time_seconds,
             scanner_id=scanner_id,
         )
     except Exception:

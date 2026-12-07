@@ -216,7 +216,7 @@ def build_highlight_feed(team_id: int, anchor_version: int, *, wait: bool = True
     return generation
 
 
-def stored_generation(team_id: int, anchor_version: int, as_of: datetime) -> int | None:
+def stored_generation(team_id: int, as_of: datetime) -> int | None:
     """The stored build a load at `as_of` reads: the newest kept build that was current by then, so later pages stay on
     the build the first page read. None when the team has no build yet, so the load ranks its window on the spot until
     the sweep builds one. Never writes, because page loads read it."""
@@ -224,7 +224,7 @@ def stored_generation(team_id: int, anchor_version: int, as_of: datetime) -> int
     if state is None or state.built_at is None:
         return None
     current_by_then = [build[0] for build in state.builds if datetime.fromisoformat(build[1]) <= as_of]
-    # A load that began before any kept build reads the oldest one, which its first page built or read.
+    # A load that began before any kept build reads the oldest one, which its first page read.
     return max(current_by_then) if current_by_then else min(build[0] for build in state.builds)
 
 
