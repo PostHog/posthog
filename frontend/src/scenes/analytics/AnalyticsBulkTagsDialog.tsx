@@ -19,7 +19,7 @@ import { TagsCombobox } from 'lib/components/Scenes/TagsCombobox'
 import { useTagPages } from 'lib/components/useTagPages'
 import { pluralize } from 'lib/utils/strings'
 
-import { BULK_TAGS_MAX_TAGS, BULK_TAGS_MAX_TAG_LENGTH, analyticsSelectionLogic } from './analyticsSelectionLogic'
+import { analyticsSelectionLogic, bulkTagsDisabledReason } from './analyticsSelectionLogic'
 
 /** Adds tags to, or removes them from, every selected dashboard and insight in the Analytics list. */
 export function AnalyticsBulkTagsDialog(): JSX.Element {
@@ -31,13 +31,7 @@ export function AnalyticsBulkTagsDialog(): JSX.Element {
     const adding = bulkTagsAction === 'add'
     const taggableCount = taggableSelectedItems.length
     const untouchedCount = selectedItems.length - taggableCount
-    const applyDisabledReason = !tags.length
-        ? 'Pick at least one tag'
-        : tags.length > BULK_TAGS_MAX_TAGS
-          ? `Pick at most ${BULK_TAGS_MAX_TAGS} tags`
-          : tags.some((tag) => tag.length > BULK_TAGS_MAX_TAG_LENGTH)
-            ? `A tag can have at most ${BULK_TAGS_MAX_TAG_LENGTH} characters`
-            : undefined
+    const applyDisabledReason = bulkTagsDisabledReason(tags)
 
     // Each open starts empty, and a failed save keeps the picks so the person can try again.
     useEffect(() => {

@@ -24,8 +24,8 @@ export type AnalyticsBulkTagAction = 'add' | 'remove'
 // and at most this many changes (ids × distinct tags).
 const BULK_TAGS_MAX_IDS = 500
 const BULK_TAGS_MAX_OPERATIONS = 10_000
-export const BULK_TAGS_MAX_TAGS = 100
-export const BULK_TAGS_MAX_TAG_LENGTH = 255
+const BULK_TAGS_MAX_TAGS = 100
+const BULK_TAGS_MAX_TAG_LENGTH = 255
 // Each selected insight costs one lookup, so a large selection is capped rather than fired at once.
 const BULK_TAGS_LOOKUP_CONCURRENCY = 10
 const BULK_TAGS_WRITE_CONCURRENCY = 1
@@ -33,6 +33,23 @@ const BULK_TAGS_WRITE_CONCURRENCY = 1
 /** The row id of an item in the list, which is also the key of its selection. */
 export function analyticsItemRowId(item: Pick<AnalyticsItem, 'type' | 'id'>): string {
     return shareTargetKey({ type: item.type, ref: item.id })
+}
+
+export function bulkTagsDisabledReason(tags: string[]): string | undefined {
+    if (!tags.length) {
+        return 'Pick at least one tag'
+    }
+    if (tags.length > BULK_TAGS_MAX_TAGS) {
+        return `Pick at most ${BULK_TAGS_MAX_TAGS} tags`
+    }
+    if (tags.some((tag) => tag.length > BULK_TAGS_MAX_TAG_LENGTH)) {
+        return `A tag can have at most ${BULK_TAGS_MAX_TAG_LENGTH} characters`
+    }
+    return undefined
+}
+
+function numericIds(refs: string[]): number[] {
+    return refs.filter((ref) => /^[1-9]\d*$/.test(ref) && Number.isSafeInteger(Number(ref))).map(Number)
 }
 
 function chunk(ids: number[], tagCount: number): number[][] {
@@ -207,7 +224,9 @@ export const analyticsSelectionLogic = kea<analyticsSelectionLogicType>([
             const tagCount = new Set(tags).size
             cache.bulkTagsInFlight = true
             try {
-                const dashboardIds = items.filter((item) => item.type === 'dashboard').map((item) => Number(item.id))
+                const dashboardIds = numericIds(
+                    items.filter((item) => item.type === 'dashboard').map((item) => item.id)
+                )
                 // The list knows an insight by its short id, and the bulk endpoint takes the numeric one.
                 const lookups = new ConcurrencyController(BULK_TAGS_LOOKUP_CONCURRENCY)
                 const insightIds = (
