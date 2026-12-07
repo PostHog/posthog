@@ -572,7 +572,7 @@ class TestFrameConverters(SimpleTestCase):
             ("time to convert (previous)", {}, [[60, 120], [2, 0]]),
         ]
 
-    @parameterized.expand([("CalendarHeatmap",), ("BoxPlot",), ("SlopeGraph",)])
+    @parameterized.expand([("BoxPlot",), ("SlopeGraph",)])
     def test_trends_displays_without_an_aggregate_keep_the_raw_result(self, display: str) -> None:
         query = {
             "kind": "TrendsQuery",
@@ -582,6 +582,19 @@ class TestFrameConverters(SimpleTestCase):
         result = {"results": [{"label": "$pageview", "data": [1, 2], "days": ["2026-09-18", "2026-09-19"]}]}
 
         assert frames_for(QueryBatchLanguage.QUERY, query, result) is None
+
+    def test_calendar_heatmap_is_one_row_per_day_and_hour(self) -> None:
+        query = {
+            "kind": "TrendsQuery",
+            "series": [{"kind": "EventsNode", "event": "$pageview"}],
+            "trendsFilter": {"display": "CalendarHeatmap"},
+        }
+        heatmap = {"data": [{"row": 1, "column": 9, "value": 4}, {"row": 7, "column": 23, "value": 2}]}
+        result = {"results": [{"label": "$pageview", "data": [], "calendar_heatmap_data": heatmap}]}
+
+        assert _shape(frames_for(QueryBatchLanguage.QUERY, query, result)) == [
+            ("$pageview", {}, [[1, 7], [9, 23], [4, 2]]),
+        ]
 
     def test_retention_keeps_the_aggregated_property_and_raw_breakdowns_apart(self) -> None:
         def cohort(breakdown: str, value: float) -> dict[str, Any]:
