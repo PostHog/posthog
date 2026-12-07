@@ -276,15 +276,19 @@ describe('SQL table rendering', () => {
     })
 
     it.each([
-        { templateId: 'equals', bytecode: ['bad'], captureTelemetry: true },
-        { templateId: 'equals', bytecode: ['_H', 1, 999], captureTelemetry: true },
-        { templateId: 'equals', bytecode: ['_H', 1, 29, 39, -3], captureTelemetry: true },
-        { templateId: 'equals', bytecode: { 0: '_H', length: 1, stack: [] }, captureTelemetry: true },
+        { templateId: 'not_a_template', bytecode: ['bad'], captureTelemetry: true },
+        { templateId: 'not_a_template', bytecode: ['_H', 1, 999], captureTelemetry: true },
+        { templateId: 'not_a_template', bytecode: ['_H', 1, 29, 39, -3], captureTelemetry: true },
+        { templateId: 'not_a_template', bytecode: { 0: '_H', length: 1, stack: [] }, captureTelemetry: true },
         { templateId: 'not_a_template', bytecode: undefined, captureTelemetry: true },
-        { templateId: 'equals', bytecode: ['_H', 1, 32, 'x', 2, 'print', 1, 35, 29, 38], captureTelemetry: true },
-        { templateId: 'equals', bytecode: ['bad'], captureTelemetry: false },
-        { templateId: 'equals', bytecode: ['_H', 1, 999], captureTelemetry: false },
-        { templateId: 'equals', bytecode: ['_H', 1, 29, 39, -3], captureTelemetry: false },
+        {
+            templateId: 'not_a_template',
+            bytecode: ['_H', 1, 32, 'x', 2, 'print', 1, 35, 29, 38],
+            captureTelemetry: true,
+        },
+        { templateId: 'not_a_template', bytecode: ['bad'], captureTelemetry: false },
+        { templateId: 'not_a_template', bytecode: ['_H', 1, 999], captureTelemetry: false },
+        { templateId: 'not_a_template', bytecode: ['_H', 1, 29, 39, -3], captureTelemetry: false },
     ])(
         'bounds invalid formatting reports for $templateId $bytecode, telemetry=$captureTelemetry',
         ({ templateId, bytecode, captureTelemetry }) => {

@@ -10,6 +10,7 @@ import { convertTableValue } from './dataVisualizationLogic'
 import { ColumnScalar } from './types'
 
 const invalidFormattingRules = new WeakSet<ConditionalFormattingRule>()
+const failedFormattingRules = new WeakSet<ConditionalFormattingRule>()
 const ruleBytecode = new WeakMap<ConditionalFormattingRule, unknown[] | null>()
 
 function bytecodeFor(rule: ConditionalFormattingRule): unknown[] | null {
@@ -68,7 +69,13 @@ export function conditionalFormattingColor(
                 }
                 return { rule: n, result: result.result }
             } catch {
-                reportInvalidFormattingRule(n, 'Invalid hog bytecode for conditional formatting', captureExceptions)
+                // A failure on one cell, such as text too long for replaceAll, leaves the rule on for the others.
+                if (!failedFormattingRules.has(n)) {
+                    failedFormattingRules.add(n)
+                    if (captureExceptions) {
+                        posthog.captureException(new Error('Conditional formatting rule failed on a cell'))
+                    }
+                }
                 return { rule: n, result: false }
             }
         })

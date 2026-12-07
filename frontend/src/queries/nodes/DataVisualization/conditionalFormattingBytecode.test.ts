@@ -3,12 +3,8 @@ import { execHog } from 'lib/hog'
 import { ConditionalFormattingRule } from '~/queries/schema/schema-general'
 
 import { conditionalFormattingColor } from './conditionalFormatting'
-import {
-    FORMATTING_FUNCTIONS,
-    formattingRuleBytecode,
-    rebuildFormattingBytecode,
-} from './conditionalFormattingBytecode'
-import { FORMATTING_TEMPLATES } from './types'
+import { FORMATTING_FUNCTIONS, rebuildFormattingBytecode } from './conditionalFormattingBytecode'
+import { ColumnScalar, FORMATTING_TEMPLATES } from './types'
 
 // Compiled from the Hog in each name with posthog.hogql.compiler.bytecode.create_bytecode.
 const CUSTOM_PROGRAMS: [string, unknown[], { value: unknown; input: unknown }, unknown][] = [
@@ -316,36 +312,45 @@ function run(bytecode: unknown[], value: unknown, input: unknown): ReturnType<ty
     })
 }
 
+function colors(rules: ConditionalFormattingRule[], value: unknown, columnType: ColumnScalar = 'INTEGER'): boolean {
+    return conditionalFormattingColor(rules, execHog, 'value', columnType, value, false, false) !== undefined
+}
+
+const TEMPLATE_RESULTS_FOR_0_1_2_AGAINST_1: [string, boolean[]][] = [
+    ['equals', [false, true, false]],
+    ['not_equals', [true, false, true]],
+    ['greater_than', [false, false, true]],
+    ['greater_than_equal', [false, true, true]],
+    ['less_than', [true, false, false]],
+    ['less_than_equal', [true, true, false]],
+    ['is_null', [false, false, false]],
+    ['is_not_null', [true, true, true]],
+]
+
 describe('conditional formatting bytecode', () => {
     it.each(
         FORMATTING_TEMPLATES.flatMap((t) => [undefined, null, [], [...t.bytecode]].map((stored) => [t.id, stored]))
-    )('runs the %s template when the rule stores %j', (templateId, stored) => {
-        const template = FORMATTING_TEMPLATES.find((t) => t.id === templateId)
-        expect(formattingRuleBytecode(rule(templateId as string, stored))).toEqual(template?.bytecode)
+    )('colors cells as the %s template says when the rule stores %j', (templateId, stored) => {
+        const expected = TEMPLATE_RESULTS_FOR_0_1_2_AGAINST_1.find(([id]) => id === templateId)?.[1]
+        expect([0, 1, 2].map((value) => colors([rule(templateId as string, stored)], value))).toEqual(expected)
     })
 
-    it.each([
-        ['equals', [false, true, false]],
-        ['not_equals', [true, false, true]],
-        ['greater_than', [false, false, true]],
-        ['greater_than_equal', [false, true, true]],
-        ['less_than', [true, false, false]],
-        ['less_than_equal', [true, true, false]],
-        ['is_null', [false, false, false]],
-        ['is_not_null', [true, true, true]],
-    ])('the %s template bytecode does what its Hog says for 0, 1 and 2 against 1', (templateId, expected) => {
-        const template = FORMATTING_TEMPLATES.find((t) => t.id === templateId)
-        expect([0, 1, 2].map((value) => run(template?.bytecode ?? [], value, 1).result)).toEqual(expected)
-        if (templateId === 'is_null' || templateId === 'is_not_null') {
-            expect(run(template?.bytecode ?? [], null, 1).result).toBe(templateId === 'is_null')
+    it.each(TEMPLATE_RESULTS_FOR_0_1_2_AGAINST_1)(
+        'the %s template bytecode does what its Hog says for 0, 1 and 2 against 1',
+        (templateId, expected) => {
+            const template = FORMATTING_TEMPLATES.find((t) => t.id === templateId)
+            expect([0, 1, 2].map((value) => run(template?.bytecode ?? [], value, 1).result)).toEqual(expected)
+            if (templateId === 'is_null' || templateId === 'is_not_null') {
+                expect(run(template?.bytecode ?? [], null, 1).result).toBe(templateId === 'is_null')
+            }
         }
-    })
+    )
 
     it.each(CUSTOM_PROGRAMS)('keeps the custom program %s working', (_name, bytecode, globals, expected) => {
-        const rebuilt = formattingRuleBytecode(rule('equals', bytecode))
-        expect(rebuilt).toEqual(bytecode)
-        const outcome = run(rebuilt as unknown[], globals.value, globals.input)
-        expect({ result: outcome.result, error: outcome.error }).toEqual({ result: expected, error: undefined })
+        const columnType = typeof globals.input === 'number' ? 'INTEGER' : 'UNKNOWN'
+        expect(colors([rule('equals', bytecode, String(globals.input))], globals.value, columnType)).toBe(
+            expected === true
+        )
     })
 
     it.each([
@@ -425,9 +430,47 @@ describe('conditional formatting bytecode', () => {
         expect(color).toBeTruthy()
     })
 
-    it.each(REJECTED_PROGRAMS)('refuses %s', (_name, bytecode) => {
-        expect(formattingRuleBytecode(rule('equals', bytecode))).toBeNull()
-        expect(formattingRuleBytecode(rule('not_a_template', bytecode))).toBeNull()
+    it.each(REJECTED_PROGRAMS)(
+        'refuses %s, and falls back to the template when the rule names one',
+        (_name, bytecode) => {
+            expect([0, 1, 2].map((value) => colors([rule('not_a_template', bytecode)], value))).toEqual([
+                false,
+                false,
+                false,
+            ])
+            expect([0, 1, 2].map((value) => colors([rule('equals', bytecode)], value))).toEqual([false, true, false])
+        }
+    )
+
+    it('keeps coloring other cells after a rule fails on one cell', () => {
+        // return length(replaceAll(value, '', input)) > 0
+        const bytecode = [
+            '_H',
+            1,
+            33,
+            0,
+            32,
+            'value',
+            1,
+            1,
+            32,
+            '',
+            32,
+            'input',
+            1,
+            1,
+            2,
+            'replaceAll',
+            3,
+            2,
+            'length',
+            1,
+            13,
+            38,
+        ]
+        const formattingRule = rule('equals', bytecode, 'x'.repeat(20))
+        expect(colors([formattingRule], 'a'.repeat(1000), 'STRING')).toBe(false)
+        expect(colors([formattingRule], 'a', 'STRING')).toBe(true)
     })
 
     it('never lets a random or mutated program run anything off the list', () => {

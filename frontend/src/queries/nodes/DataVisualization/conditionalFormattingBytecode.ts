@@ -299,5 +299,6 @@ export function formattingRuleBytecode(rule: ConditionalFormattingRule): unknown
     if (template && storedIsEmpty) {
         return template.bytecode
     }
-    return rebuildFormattingBytecode(stored)
+    // A template's own program stands in for stored code that fails the check, as the editor does on open.
+    return rebuildFormattingBytecode(stored) ?? template?.bytecode ?? null
 }
