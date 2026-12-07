@@ -42,6 +42,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     PolicyTopic,
 )
 from products.marketing_analytics.backend.hogql_queries.marketing_recommendations_query_runner import (
+    ROW_LIMIT,
     MarketingAnalyticsRecommendationsQueryRunner,
     _asset_texts,
     _policy_topics,
@@ -753,7 +754,8 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             sourceType="GoogleAds", campaignTable=tables["campaign"], campaignStatsTable=tables["campaign_stats"]
         )
 
-    def test_ad_copy_reads_enabled_search_ad_groups_with_their_ads_and_spend(self) -> None:
+    @parameterized.expand([("under_the_row_limit", ROW_LIMIT), ("at_the_row_limit", 1)])
+    def test_ad_copy_reads_enabled_search_ad_groups_with_their_ads_and_spend(self, _name: str, row_limit: int) -> None:
         campaigns = self._table(
             "campaign",
             CAMPAIGN_COLUMNS,
@@ -780,13 +782,15 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             "ad",
             ad_columns,
             ",".join(ad_columns) + "\n"
+            "12,1,ENABLED,RESPONSIVE_SEARCH_AD,GOOD\n"
+            "12,1,ENABLED,RESPONSIVE_SEARCH_AD,AVERAGE\n"
+            "13,1,ENABLED,RESPONSIVE_SEARCH_AD,POOR\n"
             "11,1,ENABLED,RESPONSIVE_SEARCH_AD,AVERAGE\n"
             # A paused ad and an expanded text ad do not lift the ad group's best ad strength.
             "11,1,PAUSED,RESPONSIVE_SEARCH_AD,EXCELLENT\n"
             "11,1,ENABLED,EXPANDED_TEXT_AD,\n"
-            "12,1,ENABLED,RESPONSIVE_SEARCH_AD,GOOD\n"
-            "12,1,ENABLED,RESPONSIVE_SEARCH_AD,AVERAGE\n"
-            "13,1,ENABLED,RESPONSIVE_SEARCH_AD,POOR\n",
+            # Ads in ad groups that did not spend can take the row limit from the ones that did.
+             + "".join(f"{ad_group},1,ENABLED,RESPONSIVE_SEARCH_AD,GOOD\n" for ad_group in range(1, 11)),
         )
         ad_group_columns = {
             "ad_group_id": "Int64",
@@ -813,29 +817,30 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             },
             "ad_group_id,segments_date,metrics_cost_micros,metrics_impressions\n"
             "11,2026-01-15,300000000,2000\n"
-            "12,2026-01-15,300000000,2000\n"
+            "12,2026-01-15,200000000,2000\n"
             "13,2026-01-15,300000000,2000\n"
             # Spend after the selected dates does not count.
             "11,2026-02-05,900000000,5000\n",
         )
 
-        response = MarketingAnalyticsRecommendationsQueryRunner(
-            query=MarketingAnalyticsRecommendationsQuery(
-                dateRange=DateRange(date_from="2026-01-01", date_to="2026-01-30"),
-                sources=[
-                    MarketingAnalyticsRecommendationsSource(
-                        sourceType="GoogleAds",
-                        campaignTable=campaigns,
-                        campaignStatsTable=stats,
-                        adTable=ads,
-                        adGroupTable=ad_groups,
-                        adGroupStatsTable=ad_group_stats,
-                    )
-                ],
-            ),
-            team=self.team,
-            user=self.user,
-        ).calculate()
+        with patch(f"{MarketingAnalyticsRecommendationsQueryRunner.__module__}.ROW_LIMIT", row_limit):
+            response = MarketingAnalyticsRecommendationsQueryRunner(
+                query=MarketingAnalyticsRecommendationsQuery(
+                    dateRange=DateRange(date_from="2026-01-01", date_to="2026-01-30"),
+                    sources=[
+                        MarketingAnalyticsRecommendationsSource(
+                            sourceType="GoogleAds",
+                            campaignTable=campaigns,
+                            campaignStatsTable=stats,
+                            adTable=ads,
+                            adGroupTable=ad_groups,
+                            adGroupStatsTable=ad_group_stats,
+                        )
+                    ],
+                ),
+                team=self.team,
+                user=self.user,
+            ).calculate()
 
         assert [
             (rec.subject, rec.campaign, rec.action, rec.reason.split(". ")[0])

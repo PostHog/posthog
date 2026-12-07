@@ -1038,50 +1038,47 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             and self._has_field(ad_group_table, "ad_group_type")
         ):
             return []
-        strengths = {
-            row[0]: tuple(row[1])
-            for row in self._select(
-                """
-                SELECT toString(ad_group_id), groupArray(toString(ad_group_ad_ad_strength))
-                FROM {table}
+        # One query, so the row limit drops the smallest spenders instead of leaving an ad group without its ads.
+        rows = self._select(
+            f"""
+            SELECT ad_group.campaign_id, ad_group.id, ad_group.name, spend.cost, spend.impressions, ads.strengths
+            FROM (
+                SELECT toString(campaign_id) AS campaign_id, toString(ad_group_id) AS id, any(ad_group_name) AS name
+                FROM {{table}}
+                WHERE ad_group_status = 'ENABLED' AND toString(ad_group_type) = 'SEARCH_STANDARD'
+                GROUP BY campaign_id, ad_group_id
+            ) AS ad_group
+            INNER JOIN (
+                SELECT toString(ad_group_id) AS id, sum(toFloat(metrics_cost_micros)) / 1000000 AS cost,
+                    sum(toFloat(metrics_impressions)) AS impressions
+                FROM {{stats}}
+                WHERE toDate(segments_date) >= toDate({{date_from}}) AND toDate(segments_date) <= toDate({{date_to}})
+                GROUP BY ad_group_id
+                HAVING cost > 0
+            ) AS spend ON spend.id = ad_group.id
+            LEFT JOIN (
+                SELECT toString(ad_group_id) AS id, groupArray(toString(ad_group_ad_ad_strength)) AS strengths
+                FROM {{ads}}
                 WHERE ad_group_ad_status = 'ENABLED' AND toString(ad_group_ad_ad_type) = 'RESPONSIVE_SEARCH_AD'
                 GROUP BY ad_group_id
-                """,
-                ad_table,
-            )
-        }
-        spend = {
-            row[0]: (float(row[1] or 0), float(row[2] or 0))
-            for row in self._select(
-                """
-                SELECT toString(ad_group_id), sum(toFloat(metrics_cost_micros)) / 1000000,
-                    sum(toFloat(metrics_impressions))
-                FROM {table}
-                WHERE toDate(segments_date) >= toDate({date_from}) AND toDate(segments_date) <= toDate({date_to})
-                GROUP BY ad_group_id
-                """,
-                stats_table,
-            )
-        }
+            ) AS ads ON ads.id = ad_group.id
+            ORDER BY spend.cost DESC
+            LIMIT {ROW_LIMIT}
+            """,
+            ad_group_table,
+            stats=ast.Field(chain=list[str | int](stats_table.split("."))),
+            ads=ast.Field(chain=list[str | int](ad_table.split("."))),
+        )
         return [
             AdGroupAds(
                 campaign_id=row[0],
                 ad_group_id=row[1],
                 name=row[2] or row[1],
-                cost=spend[row[1]][0],
-                impressions=spend[row[1]][1],
-                ad_strengths=strengths.get(row[1], ()),
+                cost=float(row[3]),
+                impressions=float(row[4] or 0),
+                ad_strengths=tuple(row[5] or ()),
             )
-            for row in self._select(
-                """
-                SELECT toString(campaign_id), toString(ad_group_id), any(ad_group_name)
-                FROM {table}
-                WHERE ad_group_status = 'ENABLED' AND toString(ad_group_type) = 'SEARCH_STANDARD'
-                GROUP BY campaign_id, ad_group_id
-                """,
-                ad_group_table,
-            )
-            if row[1] in spend and spend[row[1]][0]
+            for row in rows
         ]
 
     def _policy_ads(self, source: MarketingAnalyticsRecommendationsSource) -> tuple[PolicyAds, ...] | None:
