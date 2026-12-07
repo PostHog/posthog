@@ -36,12 +36,11 @@ FETCH_TIMEOUT_SECONDS = 5 * 60
 TELEMETRY_WAIT_SECONDS = 5.0
 SHELLS = frozenset({"sh", "bash", "zsh", "fish"})
 AGENTS = frozenset({"claude", "codex"})
-# The sync daemon of `hogli devbox` and its SSH transports keep the directory the daemon started in.
-SYNC_DAEMONS = frozenset({"mutagen"})
-# The dev stack's process runners, and the web server and Celery when run by hand, as in watch.py.
+# The dev stack's process runners, and the web server and Celery when run by hand, as in watch.py,
+# plus Django's own development server.
 # `phrocs mcp` is the MCP server an agent starts, not the dev stack.
 STACK_RUNNERS = frozenset({"phrocs", "mprocs"})
-STACK_COMMAND_PARTS = ("granian", "run_autoreload_celery")
+STACK_COMMAND_PARTS = ("granian", "run_autoreload_celery", "manage.py runserver")
 
 
 class Outcome(StrEnum):
@@ -211,6 +210,8 @@ def _other_processes() -> list[Process] | None:
         )
     except (OSError, subprocess.SubprocessError):
         return None
+    if result.returncode != 0:
+        return None
     processes = []
     for line in result.stdout.splitlines():
         fields = line.split(None, 2)
@@ -289,8 +290,6 @@ def blocks_refresh(process: Process, by_pid: dict[int, Process]) -> bool:
     chain = _with_ancestors(process, by_pid)
     if any(_is_dev_stack(member) for member in chain):
         return True
-    if any(_program(member) in SYNC_DAEMONS for member in chain):
-        return False
     if _program(process) in SHELLS:
         return _runs_a_script(process)
     return not _started_by_an_agent(chain)
@@ -351,6 +350,10 @@ def refresh(root: Path, *, processes: Callable[[], list[Process] | None]) -> tup
     # Sampled after the fetch, which can take minutes, so a process started meanwhile still counts.
     if is_in_use(root, processes()):
         return state, Outcome.IN_USE
+
+    # An idle shell in the checkout does not block, so someone can switch branches after `read_state`.
+    if _git_out(root, "symbolic-ref", "--short", "-q", "HEAD") != default_branch:
+        return state, Outcome.OTHER_BRANCH
 
     # Hooks off, because the fetched commits could add or change one and it would run unattended.
     # --no-overwrite-ignore stops git from replacing an ignored local file such as `.env`, which a
