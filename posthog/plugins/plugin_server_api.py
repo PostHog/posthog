@@ -1,13 +1,22 @@
+import io
 import re
+import hmac
 import json
+import uuid
+import socket
+import hashlib
 import http.client
 from datetime import timedelta
 from time import monotonic
-from typing import Any, Optional, Union
+from typing import Any, Literal, Optional, Union
+from urllib.parse import urlsplit
+
+from django.conf import settings
 
 import requests
 import structlog
 from requests.adapters import HTTPAdapter
+from requests.structures import CaseInsensitiveDict
 
 from posthog.jwt import PosthogJwtAudience
 from posthog.models.utils import UUIDT
@@ -453,6 +462,144 @@ def send_transactional_email(
         headers={"Authorization": f"Bearer {_mint_transactional_email_jwt(team_id, hog_flow_id=hog_flow_id)}"},
         timeout=timeout,
     )
+
+
+WORKFLOWS_TRANSACTIONAL_PUSH_JWT_PURPOSE = ScopedServiceJwtPurpose(
+    audience=PosthogJwtAudience.WORKFLOWS_SEND_TRANSACTIONAL_PUSH,
+    settings_name="WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRETS",
+    default_ttl=timedelta(minutes=2),
+)
+
+
+# Mirrors TokenMacPurpose in nodejs/src/cdp/services/hogflows/transactional-push.ts.
+TransactionalPushMacPurpose = Literal["body", "person"]
+
+
+def transactional_push_mac(signing_key: str, purpose: TransactionalPushMacPurpose, value: bytes) -> str:
+    """Keyed, because anyone holding a token reads its claims and could guess a short login code or a distinct ID
+    from a plain hash. The key is derived from the push signing key, so it signs nothing else and rotates with it."""
+    purpose_key = hmac.new(
+        signing_key.encode(), f"posthog:workflows:send_transactional_push:{purpose}".encode(), hashlib.sha256
+    ).digest()
+    return hmac.new(purpose_key, value, hashlib.sha256).hexdigest()
+
+
+def _mint_transactional_push_jwt(team_id: int, hog_flow_id: str, distinct_id: str, body: bytes) -> str:
+    """A token for one push request to one person. The CDP service accepts each `jti` once, so a retry needs a new
+    token."""
+    if not WORKFLOWS_TRANSACTIONAL_PUSH_JWT_PURPOSE.enabled():
+        raise RuntimeError("WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRET is not configured, cannot send push")
+    signing_key = WORKFLOWS_TRANSACTIONAL_PUSH_JWT_PURPOSE.signing_keys()[0]
+    return WORKFLOWS_TRANSACTIONAL_PUSH_JWT_PURPOSE.mint(
+        {
+            "team_id": team_id,
+            "hog_flow_id": hog_flow_id,
+            # A hash, because a long non-ASCII distinct ID makes the token too large for the CDP service's headers.
+            "person_mac": transactional_push_mac(signing_key, "person", distinct_id.encode()),
+            # So whoever holds the token can't send another message with it.
+            "body_mac": transactional_push_mac(signing_key, "body", body),
+            "jti": uuid.uuid4().hex,
+        }
+    )
+
+
+class TransactionalPushDeadlineExceeded(requests.Timeout):
+    pass
+
+
+TRANSACTIONAL_PUSH_CONNECT_TIMEOUT_SECONDS = 2
+TRANSACTIONAL_PUSH_MAX_RESPONSE_BYTES = 64 * 1024
+
+
+def send_transactional_push(team_id: int, hog_flow_id: str, payload: dict, *, deadline: float) -> requests.Response:
+    """Run a transactional push's workflow once. `payload` carries the recipient's distinct_id and the template
+    variables. 202 means queued, 429 means the team is over its quota. Gives up at `deadline`, a `monotonic()` time,
+    even while the CDP service is still sending its answer."""
+    if not settings.CDP_TRANSACTIONAL_PUSH_API_URL:
+        raise RuntimeError("CDP_TRANSACTIONAL_PUSH_API_URL is not configured, cannot send push")
+    # Compact, so the bytes sent match the size Django checked. The token signs these exact bytes.
+    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+    token = _mint_transactional_push_jwt(team_id, hog_flow_id, payload["distinct_id"], body)
+    return _post_within_deadline(
+        settings.CDP_TRANSACTIONAL_PUSH_API_URL + f"/api/projects/{team_id}/hog_flows/{hog_flow_id}/transactional_push",
+        data=body,
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json", "Accept-Encoding": "identity"},
+        deadline=deadline,
+    )
+
+
+class _ReadsUntilDeadline(io.RawIOBase):
+    """Socket reads that each wait at most until the deadline, so an answer that trickles in still ends there."""
+
+    def __init__(self, sock: socket.socket, deadline: float) -> None:
+        self._sock = sock
+        # A socket file keeps the socket open after http.client closes the connection under a finished response.
+        self._raw = sock.makefile("rb", buffering=0)
+        self._deadline = deadline
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int | None:
+        left = self._deadline - monotonic()
+        if left <= 0:
+            raise TimeoutError("The push request ran past its deadline")
+        self._sock.settimeout(left)
+        return self._raw.readinto(buffer)
+
+    def close(self) -> None:
+        self._raw.close()
+        super().close()
+
+
+def _response_reading_until(deadline: float) -> Any:
+    class _ResponseReadingUntilDeadline(http.client.HTTPResponse):
+        def __init__(self, sock: socket.socket, *args: Any, **kwargs: Any) -> None:
+            super().__init__(sock, *args, **kwargs)
+            self.fp = io.BufferedReader(_ReadsUntilDeadline(sock, deadline))
+
+    return _ResponseReadingUntilDeadline
+
+
+def _post_within_deadline(url: str, *, data: bytes, headers: dict[str, str], deadline: float) -> requests.Response:
+    """POST on a connection of its own that gives up at `deadline`. Requests only times out a silent socket, so an
+    answer whose headers or body trickle in could hold the worker much longer. A redirect is returned unread."""
+    left = deadline - monotonic()
+    if left <= 0:
+        raise TransactionalPushDeadlineExceeded("The push request ran past its deadline")
+    parts = urlsplit(url)
+    connection_class = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+    connection = connection_class(
+        parts.hostname or "", parts.port, timeout=min(TRANSACTIONAL_PUSH_CONNECT_TIMEOUT_SECONDS, left)
+    )
+    connection.response_class = _response_reading_until(deadline)
+    try:
+        connection.connect()
+        if connection.sock is not None:
+            connection.sock.settimeout(max(deadline - monotonic(), 0.001))
+        path = parts.path + (f"?{parts.query}" if parts.query else "")
+        connection.request("POST", path, body=data, headers=headers)
+        answer = connection.getresponse()
+        content = b""
+        if not 300 <= answer.status < 400:
+            content = answer.read(TRANSACTIONAL_PUSH_MAX_RESPONSE_BYTES + 1)
+            if len(content) > TRANSACTIONAL_PUSH_MAX_RESPONSE_BYTES:
+                raise requests.ConnectionError("The push answer is larger than expected")
+    except (OSError, http.client.HTTPException) as e:
+        if monotonic() >= deadline:
+            raise TransactionalPushDeadlineExceeded("The push request ran past its deadline") from e
+        if isinstance(e, TimeoutError):
+            raise requests.ReadTimeout(str(e)) from e
+        raise requests.ConnectionError(str(e)) from e
+    finally:
+        connection.close()
+    response = requests.Response()
+    response.status_code = answer.status
+    response.headers = CaseInsensitiveDict(answer.getheaders())
+    response._content = content
+    response.encoding = "utf-8"
+    response.url = url
+    return response
 
 
 def send_accepted_transactional_email(
