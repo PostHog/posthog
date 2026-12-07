@@ -1249,7 +1249,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === "EEXIST") ownsCopy = false;
       this.logger.warn("Forking the thread without reasoning items failed", {
-        error: String(error),
+        code: errorCode(error),
       });
       return false;
     } finally {
@@ -1271,7 +1271,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       });
     } catch (error) {
       this.logger.warn("Discarding an unused fork failed", {
-        error: String(error),
+        code: errorCode(error),
       });
       return;
     }
@@ -1366,7 +1366,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       });
     } catch (error) {
       this.logger.warn("Restoring the goal on the fork failed", {
-        error: String(error),
+        code: errorCode(error),
       });
     }
   }
@@ -2029,10 +2029,9 @@ export class CodexAppServerAgent extends BaseAcpAgent {
               sessionId: this.sessionId,
             })
             .catch((error) =>
-              this.logger.warn(
-                "Background turn start notification failed",
-                error,
-              ),
+              this.logger.warn("Background turn start notification failed", {
+                code: errorCode(error),
+              }),
             );
         }
         this.turns.onStarted(turnId);
@@ -3100,4 +3099,8 @@ function mergeDeveloperInstructions(
   }
   if (systemPrompt.includes(developerInstructions)) return systemPrompt;
   return `${developerInstructions}\n\n${systemPrompt}`;
+}
+
+function errorCode(error: unknown): unknown {
+  return (error as { code?: unknown } | null)?.code;
 }
