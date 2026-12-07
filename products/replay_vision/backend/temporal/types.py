@@ -329,6 +329,7 @@ class EmitObservationSignalInputs(BaseModel, frozen=True):
     observation_id: UUID
     exported_asset_id: int
     signals: list[SignalFinding]
+    attempt_created_at: dt.datetime | None = None
 
 
 class MarkObservationSucceededInputs(BaseModel, frozen=True):

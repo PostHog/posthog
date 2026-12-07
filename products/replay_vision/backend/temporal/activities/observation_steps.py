@@ -171,6 +171,7 @@ async def finalize_observation_activity(inputs: FinalizeObservationInputs) -> No
                         observation_id=inputs.observation_id,
                         exported_asset_id=inputs.exported_asset_id,
                         signals=call_output.signals,
+                        attempt_created_at=inputs.attempt_created_at,
                     )
                 ),
                 SIGNAL_EMISSION_TIMEOUT_SECONDS + _SIGNAL_EMISSION_GRACE_SECONDS,
