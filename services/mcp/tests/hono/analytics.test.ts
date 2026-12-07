@@ -826,6 +826,7 @@ describe('Hono MCP analytics contexts', () => {
             ['the skill-store install command', 'skill-store-install-command', { rotate: false }, false],
             ['the get-started setup steps', 'get-started', {}, false],
             ['PostHog home', 'home', {}, false],
+            ['the PostHog home sections', 'home-data', { part: 'events', project_id: 1, after: null }, false],
             [
                 'an exec command that mentions home',
                 'exec',

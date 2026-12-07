@@ -1,10 +1,11 @@
-import { ExternalLink, RefreshCw, Sparkles } from 'lucide-react'
+import { RefreshCw, Sparkles } from 'lucide-react'
 
 import { Button, Heading, Text, ToggleGroup, ToggleGroupItem } from '@posthog/quill'
 
 import type { HomeBriefingDays } from '../../apps/home-data'
 import { PostHogLogo } from '../PostHogLogo'
 import type { HomeStatus } from './home-view'
+import { OpenLinkButton } from './OpenLinkButton'
 
 export type HomeRefreshState = 'idle' | 'refreshing' | 'failed' | 'unsupported'
 
@@ -108,18 +109,7 @@ export function HomeHeader({
                             <RefreshCw />
                         </Button>
                     )}
-                    <Button
-                        variant="outline"
-                        size="sm"
-                        render={<a href={posthogUrl} target="_blank" rel="noreferrer" />}
-                        onClick={(event) => {
-                            event.preventDefault()
-                            openLink(posthogUrl)
-                        }}
-                    >
-                        Open in PostHog
-                        <ExternalLink />
-                    </Button>
+                    <OpenLinkButton url={posthogUrl} onOpen={openLink} />
                 </div>
             </div>
             <Text

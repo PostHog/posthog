@@ -7,14 +7,18 @@ import { deltaDescription, formatMetricValue, kpiMetrics, metricDelta } from './
 export interface HomeContextView {
     projectId: number
     projectName: string
+    firstEvent: boolean
     briefing: HomeBriefing | null
     dashboard: { id: number; name: string } | null
 }
 
 // Page paths, sources and event names come from anyone who visits the user's site, so they stay out of the
 // model's context. The model can still query them when the user asks.
-export function homeModelContext({ projectId, projectName, briefing, dashboard }: HomeContextView): string {
+export function homeModelContext({ projectId, projectName, firstEvent, briefing, dashboard }: HomeContextView): string {
     const lines = [`The user has PostHog home open for the project "${projectName}" (project ID ${projectId}).`]
+    if (firstEvent) {
+        lines.push(`PostHog project ${projectId} received its first event, so event queries can return rows.`)
+    }
     if (briefing) {
         lines.push('', `${briefing.period_label}, compared with the period before:`)
         for (const metric of kpiMetrics(briefing)) {

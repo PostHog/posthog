@@ -2,7 +2,14 @@ import type { Schemas } from '@/api/generated'
 import { hasTimeoutCause, isExpectedApiError, PostHogApiError, PostHogPermissionError } from '@/lib/errors'
 import { getPostHogClient } from '@/lib/posthog'
 import type { Context } from '@/tools/types'
-import { HOME_DATA_TOOL_NAME, type HomePartError, type HomePartRequest } from '@/ui-apps/apps/home-data'
+import {
+    HOME_DATA_TOOL_NAME,
+    type HOME_TOOL_NAME,
+    type HomePartError,
+    type HomePartRequest,
+} from '@/ui-apps/apps/home-data'
+
+export type HomeToolName = typeof HOME_TOOL_NAME | typeof HOME_DATA_TOOL_NAME
 
 export type HomeProject = Pick<
     Schemas.ProjectBackwardCompat,
@@ -28,7 +35,12 @@ export function homePartError(part: HomePartRequest['part'], message: string): H
 
 // Each section turns its errors into a message or a smaller result, so the page shows what did load. Errors that come
 // from a limit, an access rule or a slow query are expected, and the others point to a bug.
-export function captureHomeError(context: Context, part: HomePartRequest['part'], error: unknown): void {
+export function captureHomeError(
+    context: Context,
+    part: HomePartRequest['part'],
+    error: unknown,
+    tool: HomeToolName = HOME_DATA_TOOL_NAME
+): void {
     if (
         isExpectedApiError(error) ||
         hasTimeoutCause(error) ||
@@ -43,10 +55,10 @@ export function captureHomeError(context: Context, part: HomePartRequest['part']
                 distinctId,
                 properties: {
                     team: 'growth',
-                    tool: HOME_DATA_TOOL_NAME,
+                    tool,
                     home_part: part,
                     suppress_analytics: apiKey.suppress_analytics === true,
-                    $exception_fingerprint: `${HOME_DATA_TOOL_NAME}:${part}`,
+                    $exception_fingerprint: `${tool}:${part}`,
                 },
             })
         } catch {

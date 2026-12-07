@@ -1,6 +1,5 @@
-import { ErrorCode } from '@modelcontextprotocol/sdk/types.js'
-
 import type { ShellAccess } from '../../lib/client-detection'
+import { hostCannotCallTools } from '../lib/tool-call-errors'
 
 export const GET_STARTED_TOOL_NAME = 'get-started'
 
@@ -27,9 +26,15 @@ export type CheckStep =
     | { state: 'stopped'; reason: CheckStopReason }
     | { state: 'checking'; failures: number }
 
+export type FirstEventCheck =
+    | { state: 'checking' }
+    | { state: 'received' }
+    | { state: 'stopped'; reason: CheckStopReason }
+
 export type CheckAnswer =
     | { card: Pick<GetStartedCardData, 'project_id' | 'has_events'> | null; isError?: boolean }
     | { error: unknown }
+    | { unsupported: true }
 
 const FIRST_EVENT_CHECK_INTERVAL_MS = 60_000
 export const FIRST_EVENT_CHECK_LIMIT_MS = 30 * 60_000
@@ -54,20 +59,14 @@ export function firstEventCheckCall(conversationId: string | null): {
     return { name: GET_STARTED_TOOL_NAME, arguments: conversationId ? { conversation_id: conversationId } : {} }
 }
 
-// A host without a `tools/call` handler for apps answers MethodNotFound. Any other failure, such as a timeout, can
-// pass on its own.
-function hostCannotCallTools(error: unknown): boolean {
-    return typeof error === 'object' && error !== null && 'code' in error && error.code === ErrorCode.MethodNotFound
-}
-
 export function checkStep(
     answer: CheckAnswer,
     { failures, projectId }: { failures: number; projectId: number }
 ): CheckStep {
-    if ('error' in answer && hostCannotCallTools(answer.error)) {
+    if ('unsupported' in answer || ('error' in answer && hostCannotCallTools(answer.error))) {
         return { state: 'stopped', reason: 'unsupported' }
     }
-    if (!('error' in answer) && !answer.isError && typeof answer.card?.has_events === 'boolean') {
+    if ('card' in answer && !answer.isError && typeof answer.card?.has_events === 'boolean') {
         if (answer.card.project_id !== projectId) {
             return { state: 'stopped', reason: 'other_project' }
         }

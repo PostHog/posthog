@@ -1,8 +1,7 @@
-import { ExternalLink } from 'lucide-react'
-
-import { Button, Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@posthog/quill'
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@posthog/quill'
 
 import { PostHogLogo } from '../PostHogLogo'
+import { OpenLinkButton } from './OpenLinkButton'
 
 const POSTHOG_APP_URL = 'https://app.posthog.com'
 
@@ -18,18 +17,9 @@ export function HomeUnavailable({ openLink }: { openLink: (url: string) => void 
                     <EmptyDescription>Open PostHog to see your projects and charts.</EmptyDescription>
                 </EmptyHeader>
                 <EmptyContent>
-                    <Button
-                        variant="outline"
-                        size="sm"
-                        render={<a href={POSTHOG_APP_URL} target="_blank" rel="noreferrer" />}
-                        onClick={(event) => {
-                            event.preventDefault()
-                            openLink(POSTHOG_APP_URL)
-                        }}
-                    >
+                    <OpenLinkButton url={POSTHOG_APP_URL} onOpen={openLink}>
                         Open PostHog
-                        <ExternalLink />
-                    </Button>
+                    </OpenLinkButton>
                 </EmptyContent>
             </Empty>
         </div>

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 
 import type { Schemas } from '@/api/generated'
 import { PostHogApiError } from '@/lib/errors'
+import { isRecord } from '@/lib/plain-object'
 import { analyzeQuery } from '@/tools/shared'
 import type { Context } from '@/tools/types'
 import type {
@@ -629,10 +630,6 @@ function failedTileResult(error: unknown): HomeTileResult {
 
 function isTableResult(value: unknown): value is { columns: unknown[]; results: unknown[] } {
     return isRecord(value) && Array.isArray(value.columns) && Array.isArray(value.results)
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function jsonBytes(value: unknown): number {

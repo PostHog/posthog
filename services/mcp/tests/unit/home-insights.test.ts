@@ -1,8 +1,12 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { loadHomeInsights } from '@/hono/home-insights'
 import { summarizeInsightResult } from '@/hono/home-insights-summary'
+import { PostHogApiError } from '@/lib/errors'
 import type { Context } from '@/tools/types'
+
+const { captureException } = vi.hoisted(() => ({ captureException: vi.fn() }))
+vi.mock('@/lib/posthog', () => ({ getPostHogClient: () => ({ captureException }) }))
 
 const trendsQuery = (trendsFilter: Record<string, unknown> = {}): Record<string, unknown> => ({
     kind: 'InsightVizNode',
@@ -85,7 +89,7 @@ describe('home insights', () => {
                 expected: { kind: 'trend', label: 'Signups', values: [1], labels: ['2026-11-30'], total: 1 },
             },
             {
-                name: 'a breakdown series keeps the breakdown value in its label',
+                name: 'a renamed breakdown series shows its custom name and not its breakdown value',
                 query: trendsQuery(),
                 result: [
                     trendRow({
@@ -97,7 +101,21 @@ describe('home insights', () => {
                         count: 1,
                     }),
                 ],
-                expected: { kind: 'trend', label: 'Chrome', values: [1], labels: ['2026-11-30'], total: 1 },
+                expected: { kind: 'trend', label: 'Signups', values: [1], labels: ['2026-11-30'], total: 1 },
+            },
+            {
+                name: 'a breakdown series without a custom name has no label',
+                query: trendsQuery(),
+                result: [
+                    trendRow({
+                        label: 'signed_up - jane@example.com',
+                        breakdown_value: 'jane@example.com',
+                        data: [1],
+                        days: ['2026-11-30'],
+                        count: 1,
+                    }),
+                ],
+                expected: { kind: 'trend', label: '', values: [1], labels: ['2026-11-30'], total: 1 },
             },
             {
                 name: 'a comparison skips the previous period',
@@ -253,6 +271,11 @@ describe('home insights', () => {
     })
 
     describe('loadHomeInsights', () => {
+        afterEach(() => {
+            captureException.mockClear()
+            vi.useRealTimers()
+        })
+
         const savedInsight = (short_id: string, insight: Record<string, unknown> = {}): Record<string, unknown> => ({
             short_id,
             name: `Saved ${short_id}`,
@@ -277,7 +300,7 @@ describe('home insights', () => {
             savedInsight('saved005'),
         ]
 
-        function contextReturning(list: () => Promise<unknown>): {
+        function contextReturning(list: (call: { signal: AbortSignal }) => Promise<unknown>): {
             context: Context
             request: ReturnType<typeof vi.fn>
         } {
@@ -287,9 +310,19 @@ describe('home insights', () => {
                     request,
                     getProjectBaseUrl: (projectId: string) => `https://app.example.com/project/${projectId}`,
                 },
+                getDistinctId: async () => 'user-1',
+                stateManager: { getApiKey: async () => ({ suppress_analytics: false }) },
             } as unknown as Context
             return { context, request }
         }
+
+        const bug = new PostHogApiError({
+            status: 500,
+            statusText: 'Error',
+            body: '{}',
+            url: 'https://api.example.com/',
+            method: 'GET',
+        })
 
         it('shows the recently updated saved insights with their cached results', async () => {
             const { context } = contextReturning(async () => ({
@@ -299,7 +332,7 @@ describe('home insights', () => {
                 results: recentlyUpdated,
             }))
 
-            expect((await loadHomeInsights(context, '42')).insights).toEqual([
+            expect((await loadHomeInsights(context, '42', 'home')).insights).toEqual([
                 {
                     short_id: 'shared01',
                     name: 'Pageview count',
@@ -338,7 +371,7 @@ describe('home insights', () => {
                 results: [],
             }))
 
-            await loadHomeInsights(context, '42')
+            await loadHomeInsights(context, '42', 'home')
 
             expect(request).toHaveBeenCalledTimes(1)
             expect(request).toHaveBeenCalledWith({
@@ -355,16 +388,34 @@ describe('home insights', () => {
                 reads: 'the project has no insights',
                 list: async (): Promise<unknown> => ({ count: 0, next: null, previous: null, results: [] }),
                 failed: false,
+                captured: [],
             },
             {
-                reads: 'the list fails',
-                list: (): Promise<never> => Promise.reject(new Error('No response within 3 seconds')),
+                reads: 'the list fails because of a bug',
+                list: (): Promise<never> => Promise.reject(bug),
                 failed: true,
+                captured: ['home:home'],
             },
-        ])('shows no insights and reports failed=$failed when $reads', async ({ list, failed }) => {
+            {
+                reads: 'the list takes longer than its budget',
+                list: ({ signal }: { signal: AbortSignal }): Promise<never> =>
+                    new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason))),
+                failed: true,
+                captured: [],
+            },
+        ])('shows no insights and reports failed=$failed when $reads', async ({ list, failed, captured }) => {
+            vi.useFakeTimers()
             const { context } = contextReturning(list)
+            const loaded = vi.fn()
 
-            expect(await loadHomeInsights(context, '42')).toEqual({ insights: [], failed })
+            void loadHomeInsights(context, '42', 'home').then(loaded)
+            await vi.advanceTimersByTimeAsync(3000)
+
+            expect(loaded).toHaveBeenCalledWith({ insights: [], failed })
+            await vi.runAllTimersAsync()
+            expect(captureException.mock.calls.map(([, { properties }]) => properties.$exception_fingerprint)).toEqual(
+                captured
+            )
         })
     })
 })

@@ -220,7 +220,7 @@ import { MCP_GET_STARTED_FLAG } from '@/hono/get-started'
 import { GUIDANCE_RULE_FLAGS } from '@/hono/guidance/rules'
 import { MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG } from '@/hono/guidance/rules'
 import { reserveSelfDrivingCapDelivery, selfDrivingCapKeys } from '@/hono/guidance/self-driving-cap'
-import { MCP_HOME_FLAG } from '@/hono/home'
+import { MCP_HOME_FLAG, servesHomePage } from '@/hono/home'
 import { InstructionsBuilder } from '@/hono/instructions'
 import { MCP_INTENT_PROMPT_FLAG } from '@/hono/intent-prompt'
 import { MCP_INTERVIEW_RECRUITMENT_FLAG } from '@/hono/interview-recruitment'
@@ -549,6 +549,7 @@ describe('RequestStateResolver MCP client contexts', () => {
             home: 'test',
             props: { mcpVendorClient: 'ClaudeCode' },
             listed: [],
+            served: true,
             exposures: [],
         },
         {
@@ -559,6 +560,13 @@ describe('RequestStateResolver MCP client contexts', () => {
             exposures: [[MCP_HOME_FLAG, 'test']],
         },
         { caller: 'a Claude connector with the flag off', home: false, listed: [], exposures: [] },
+        {
+            caller: 'a Claude connector whose flag is missing from the flags response',
+            home: undefined,
+            listed: [],
+            served: false,
+            exposures: [],
+        },
         {
             caller: 'a Claude connector in the get-started text arm too',
             home: 'test',
@@ -578,6 +586,14 @@ describe('RequestStateResolver MCP client contexts', () => {
             exposures: [],
         },
         { caller: 'the ChatGPT app with the flag off', home: false, chatGptApp: true, listed: [], exposures: [] },
+        {
+            caller: 'the ChatGPT app whose flag is missing from the flags response',
+            home: undefined,
+            chatGptApp: true,
+            listed: [],
+            served: false,
+            exposures: [],
+        },
         {
             caller: 'a private ChatGPT plugin on a development server',
             home: 'test',
@@ -603,6 +619,33 @@ describe('RequestStateResolver MCP client contexts', () => {
             oauthClientId: 'https://chatgpt.com/oauth/codex/SyntheticDesktop1/client.json',
             devEnv: { NODE_ENV: 'development' },
             listed: ['home'],
+            exposures: [],
+        },
+        {
+            caller: 'Codex through the ChatGPT app without MCP Apps support',
+            home: 'test',
+            chatGptApp: true,
+            props: { clientUserAgent: 'codex-mcp-client/0.165.0', mcpClientName: 'codex-mcp-client' },
+            listed: [],
+            exposures: [],
+        },
+        {
+            caller: 'Codex through the ChatGPT app with MCP Apps support',
+            home: 'test',
+            chatGptApp: true,
+            props: {
+                clientUserAgent: 'codex-mcp-client/0.165.0',
+                mcpClientName: 'codex-mcp-client',
+                mcpUiSupported: true,
+            },
+            listed: ['home'],
+            exposures: [],
+        },
+        {
+            caller: 'a Claude connector that declares no MCP Apps support in the test arm',
+            home: 'test',
+            props: { mcpUiSupported: false },
+            listed: [],
             exposures: [],
         },
         {
@@ -634,8 +677,22 @@ describe('RequestStateResolver MCP client contexts', () => {
             listed: [],
             exposures: [],
         },
+        {
+            caller: 'a Claude connector that leaves out home-data in the test arm',
+            home: 'test',
+            props: { excludeTools: ['home-data'] },
+            listed: [],
+            exposures: [],
+        },
+        {
+            caller: 'a Claude connector whose key holds only other tools in the test arm',
+            home: 'test',
+            heldTools: ['dashboard-get'],
+            listed: [],
+            exposures: [],
+        },
     ])(
-        'lists home to Claude callers in the test arm and to the ChatGPT app, and reports exposure only for Claude organizations awaiting their first event: $caller',
+        'lists and serves home to Claude callers in the test arm and to the ChatGPT app, and reports exposure only for Claude organizations awaiting their first event: $caller',
         async ({
             caller,
             home,
@@ -644,13 +701,16 @@ describe('RequestStateResolver MCP client contexts', () => {
             oauthClientId,
             devEnv,
             impersonated,
+            heldTools,
             ingestedEvent,
             props,
             listed,
+            served = (listed as string[]).includes('home'),
             exposures,
         }) => {
             mockDistinctId.current = `home distinct-id for ${caller}`
             mockApiKey.is_impersonated = impersonated
+            mockApiKey.mcp_allowed_tools = heldTools
             mockProject.current = { ingested_event: ingestedEvent ?? false }
             mockOrgDataFreshness.current = [{ team_id: 1, freshness: 'never' }]
             if (chatGptApp) {
@@ -697,6 +757,7 @@ describe('RequestStateResolver MCP client contexts', () => {
                 homeRequiredInputs: homeEntry?.inputSchema.required ?? [],
                 homeDataMeta: homeDataEntry?._meta,
                 homeDataAsksForContext: JSON.stringify(homeDataEntry?.inputSchema ?? {}).includes('"context"'),
+                served: servesHomePage(state),
                 exposures: flagsBoundary.events
                     .filter((event) => event.event === '$feature_flag_called')
                     .map((event) => [event.properties.$feature_flag, event.properties.$feature_flag_response]),
@@ -714,6 +775,7 @@ describe('RequestStateResolver MCP client contexts', () => {
                     ? { ui: { visibility: ['app'] }, 'openai/widgetAccessible': true, 'openai/visibility': 'private' }
                     : undefined,
                 homeDataAsksForContext: false,
+                served,
                 exposures,
             })
         }

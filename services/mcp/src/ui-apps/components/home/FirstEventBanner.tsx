@@ -12,16 +12,17 @@ import {
     CalloutTitle,
 } from '@posthog/quill'
 
-import { firstEventMessage, homeSendMode, sendToChat } from './home-view'
+import { type ChatDelivery, firstEventMessage, homeSendMode, sendToChat } from './home-view'
 import { type HomeTrack, trackAction } from './track'
 
-type Delivery = 'ready' | 'sending' | 'sent' | 'failed'
+type Delivery = 'ready' | 'sending' | ChatDelivery
 
 const DELIVERY_NOTES: Record<Delivery, string | null> = {
     ready: null,
     sending: null,
     sent: 'Sent. Check the chat.',
-    failed: "Couldn't send the message to the chat. Try again.",
+    refused: "Couldn't send the message to the chat. Try again.",
+    unconfirmed: "Check the chat. If the message isn't there, send it again.",
 }
 
 export function FirstEventBanner({
@@ -41,9 +42,9 @@ export function FirstEventBanner({
 
     const continueInChat = async (): Promise<void> => {
         setDelivery('sending')
-        const sent = await sendToChat(app, firstEventMessage(projectId))
-        setDelivery(sent ? 'sent' : 'failed')
-        trackAction(track, 'continue_in_chat', { sent })
+        const delivery = await sendToChat(app, firstEventMessage(projectId))
+        setDelivery(delivery)
+        trackAction(track, 'continue_in_chat', { sent: delivery === 'sent' })
     }
 
     return (

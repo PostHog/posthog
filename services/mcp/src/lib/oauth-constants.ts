@@ -54,6 +54,18 @@ export function isChatGptAppConnection(oauthClientId: string | undefined): boole
     return oauthClientId === CHATGPT_APP_OAUTH_CLIENT_ID
 }
 
+const CHATGPT_OAUTH_CLIENT_ID = /^https:\/\/chatgpt\.com\/oauth\/(?:codex\/)?[^/]+\/client\.json$/
+
+// A private ChatGPT plugin, or a server added in the ChatGPT desktop app's settings, signs in with its own OAuth
+// client. The desktop app registers that client under `codex/`, and its ID can change at each sign-in. Development
+// accepts every such client so that a local server can be tested. Production accepts only the published app.
+export function isChatGptConnection(oauthClientId: string | undefined): boolean {
+    if (isChatGptAppConnection(oauthClientId)) {
+        return true
+    }
+    return env.NODE_ENV === 'development' && oauthClientId !== undefined && CHATGPT_OAUTH_CLIENT_ID.test(oauthClientId)
+}
+
 export const POSTHOG_US_BASE_URL = 'https://us.posthog.com'
 export const POSTHOG_EU_BASE_URL = 'https://eu.posthog.com'
 

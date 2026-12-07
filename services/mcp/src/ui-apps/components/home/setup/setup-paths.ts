@@ -1,4 +1,6 @@
+import type { CheckAnswer } from '../../../apps/get-started-card'
 import type { HomeSetup } from '../../../apps/home-data'
+import type { HomeLoad } from '../home-data-client'
 
 export type SetupPath = 'github' | 'coding_agent' | 'site_builder' | 'data_source' | 'by_hand'
 
@@ -15,4 +17,18 @@ export function setupPaths(setup: Pick<HomeSetup, 'shell_access' | 'github'>): S
 
 export function sendsPromptHere(shellAccess: HomeSetup['shell_access']): boolean {
     return shellAccess !== 'no'
+}
+
+export function firstEventAnswer(outcome: HomeLoad): CheckAnswer {
+    switch (outcome.state) {
+        case 'loaded': {
+            const { project_id, has_events } = outcome.data
+            return { card: has_events === null ? null : { project_id, has_events } }
+        }
+        case 'unavailable':
+        case 'unsupported':
+            return { unsupported: true }
+        case 'failed':
+            return { card: null }
+    }
 }

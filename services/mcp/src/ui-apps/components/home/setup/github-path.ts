@@ -1,8 +1,8 @@
-import type { App } from '@modelcontextprotocol/ext-apps'
-
-import { homeCall, type HomeProjectRef, type HomeResult } from '../../../apps/home-data'
-import { parseToolResultContent } from '../../../hooks/useToolResult'
-import { hostCannotCallTools, type PostHogToolCaller, toolErrorDetail, toolJson } from './posthog-tools'
+import { isRecord } from '../../../../lib/plain-object'
+import type { HomeProjectRef } from '../../../apps/home-data'
+import { hostCannotCallTools } from '../../../lib/tool-call-errors'
+import { type HomeDataCaller, loadHome } from '../home-data-client'
+import { type PostHogToolCaller, toolErrorDetail, toolJson } from './posthog-tools'
 
 export const REPOSITORY_PAGE_SIZE = 500
 export const SETUP_AGENT_FIRST_POLL_MS = 5_000
@@ -81,10 +81,6 @@ const STAGES: ReadonlySet<string> = new Set<SetupAgentStage>([
     'executing_wizard',
     'creating_artifacts',
 ])
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
 
 function stringOrNull(value: unknown): string | null {
     return typeof value === 'string' && value ? value : null
@@ -183,24 +179,19 @@ export async function searchRepositories(
 }
 
 // The setup agent runs in the chat's active project and installs its token, so a page that shows another project would
-// get a pull request for the wrong one. Without a project ID, `home` answers for that active project.
+// get a pull request for the wrong one. Without a project ID, the `home` part answers for that active project.
 export async function checkChatProject(
-    app: Pick<App, 'callServerTool'>,
+    app: HomeDataCaller,
     projectId: number,
     conversationId: string | null
 ): Promise<ChatProjectCheck> {
-    try {
-        const result = await app.callServerTool(homeCall(null, conversationId), { timeout: CHAT_PROJECT_TIMEOUT_MS })
-        const home = result.isError ? null : parseToolResultContent<HomeResult>(result.structuredContent, result._meta)
-        if (home?.state !== 'ready') {
-            return { state: 'unknown' }
-        }
-        return home.project_id === projectId
-            ? { state: 'same' }
-            : { state: 'other', project: { id: home.project_id, name: home.project_name } }
-    } catch {
+    const home = await loadHome(app, null, conversationId, CHAT_PROJECT_TIMEOUT_MS)
+    if (home.state !== 'loaded') {
         return { state: 'unknown' }
     }
+    return home.data.project_id === projectId
+        ? { state: 'same' }
+        : { state: 'other', project: { id: home.data.project_id, name: home.data.project_name } }
 }
 
 export async function startSetupAgent(

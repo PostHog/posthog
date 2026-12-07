@@ -151,7 +151,6 @@ export const ANTHROPIC_MAYBE_SHELL_VENDOR_FRAGMENTS = ['cowork'] as const
 // product tells it apart from ChatGPT.
 const SHELL_USER_AGENT_PRODUCTS = ['codex-mcp-client'] as const
 
-const CLAUDE_CODE_VENDOR_FRAGMENTS = ['claudecode'] as const
 const CLAUDE_CODE_USER_AGENT_PRODUCTS = ['claude-code'] as const
 
 // Anthropic surfaces that render MCP UI apps on the `exec` response itself, so they
@@ -338,7 +337,7 @@ export class MCPClientProfile {
 
     isClaudeCode(): boolean {
         return (
-            matchesAnyFragment(this.vendorClient, CLAUDE_CODE_VENDOR_FRAGMENTS) ||
+            matchesAnyFragment(this.vendorClient, ANTHROPIC_SHELL_VENDOR_FRAGMENTS) ||
             matchesProductName(this.userAgent, CLAUDE_CODE_USER_AGENT_PRODUCTS)
         )
     }

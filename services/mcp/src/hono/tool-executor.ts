@@ -103,7 +103,6 @@ import {
     createHomeTool,
     dispatchesHome,
     HOME_TOOL_DESCRIPTION,
-    homeCallSource,
     listsHome,
     MCP_HOME_FLAG,
     reportsHomeExposure,
@@ -133,7 +132,6 @@ interface ResolvedTool {
     schema: ZodObjectAny
     handler: (ctx: Context, args: unknown) => Promise<unknown>
     _meta?: { ui?: { resourceUri?: string }; [key: string]: unknown } | undefined
-    analyticsProperties?: Record<string, unknown>
 }
 
 interface ExecMetricState {
@@ -176,8 +174,8 @@ interface ExecMetricState {
  * tool that has a UI resource, without widening what the model reads.
  *
  * The home experiment also lists `home`, and its page loads each section through `home-data`.
- * Both keep `structuredContent` on every host, because Claude Desktop does not pass a tool
- * result's `_meta` to the app, and the page has no other copy of its data.
+ * The page reads each section from `structuredContent` when a host does not forward a tool
+ * result's `_meta`, so both tools keep `structuredContent` on every host.
  */
 function shouldSuppressStructuredContent(args: {
     toolName: string
@@ -535,15 +533,11 @@ export class ToolExecutor {
         }
 
         if (toolName === HOME_TOOL_NAME && dispatchesHome(state)) {
-            const source = homeCallSource(
-                callParams.arguments as Record<string, unknown> | undefined,
-                analyticsMeta.intent
-            )
-            return this.callTool(createHomeTool(state, source), callParams, state, analyticsMeta)
+            return this.callTool(createHomeTool(state), callParams, state, analyticsMeta)
         }
 
         if (toolName === HOME_DATA_TOOL_NAME && dispatchesHome(state)) {
-            return this.callTool(createHomeDataTool(), callParams, state, analyticsMeta)
+            return this.callTool(createHomeDataTool(state), callParams, state, analyticsMeta)
         }
 
         if (!state.allTools.some((t) => t.name === toolName)) {
@@ -683,7 +677,6 @@ export class ToolExecutor {
                 {
                     ...inputShape,
                     ...errorAnalyticsProperties(classifyToolError(rejection, tool.name), rejection),
-                    ...tool.analyticsProperties,
                 },
                 analyticsMeta,
                 this.servedToolDescription(tool.name, state)
@@ -778,7 +771,6 @@ export class ToolExecutor {
                         estimateResponseTokens(response) + (guidance?.text ? estimateTokens(guidance.text) : 0),
                     ...toolResultAnalyticsProperties(response),
                     ...guidanceAnalyticsProperties(guidance),
-                    ...tool.analyticsProperties,
                 },
                 { ...analyticsMeta, parameters: validation.data, response: handlerResult },
                 this.servedToolDescription(tool.name, state)
@@ -836,7 +828,6 @@ export class ToolExecutor {
                     ...errorAnalyticsProperties(classification, error),
                     ...(lookupMiss ? skillLookupMissProperties(lookupMiss.kind) : {}),
                     ...guidanceAnalyticsProperties(guidance),
-                    ...tool.analyticsProperties,
                 },
                 { ...analyticsMeta, parameters: validation.data },
                 this.servedToolDescription(tool.name, state)

@@ -2,6 +2,7 @@ import type { Schemas } from '@/api/generated'
 import type { Context } from '@/tools/types'
 import type { HomeInsight } from '@/ui-apps/apps/home-data'
 
+import { captureHomeError, type HomeToolName, startDeadline } from './home-data-api'
 import { summarizeInsightResult } from './home-insights-summary'
 
 const GALLERY_SIZE = 6
@@ -12,8 +13,9 @@ export interface HomeGallery {
     failed: boolean
 }
 
-export async function loadHomeInsights(context: Context, projectId: string): Promise<HomeGallery> {
+export async function loadHomeInsights(context: Context, projectId: string, tool: HomeToolName): Promise<HomeGallery> {
     let saved: Schemas.Insight[]
+    const deadline = startDeadline(LOAD_TIMEOUT_MS)
     try {
         const page = await context.api.request<Schemas.PaginatedInsightList>({
             method: 'GET',
@@ -22,11 +24,14 @@ export async function loadHomeInsights(context: Context, projectId: string): Pro
             // uses it by default too, but the API can change that default, so the request sets it.
             query: { saved: true, order: '-last_modified_at', refresh: 'force_cache', limit: GALLERY_SIZE },
             timeoutMs: LOAD_TIMEOUT_MS,
-            signal: AbortSignal.timeout(LOAD_TIMEOUT_MS),
+            signal: deadline.signal,
         })
         saved = Array.isArray(page.results) ? page.results : []
-    } catch {
+    } catch (error) {
+        captureHomeError(context, 'home', error, tool)
         return { insights: [], failed: true }
+    } finally {
+        deadline.clear()
     }
     const baseUrl = context.api.getProjectBaseUrl(projectId)
     const insights = saved.map((insight) => ({

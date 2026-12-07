@@ -1,6 +1,6 @@
 import type { App } from '@modelcontextprotocol/ext-apps'
-import { Check, Copy, ExternalLink, MessageSquare, RefreshCw } from 'lucide-react'
-import { Component, type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
+import { Check, Copy, ExternalLink, MessageSquare } from 'lucide-react'
+import { Component, type ReactNode, useCallback, useEffect, useId, useMemo, useState } from 'react'
 
 import {
     Button,
@@ -11,7 +11,6 @@ import {
     CardTitle,
     Field,
     FieldLabel,
-    Spinner,
     Text,
     Textarea,
 } from '@posthog/quill'
@@ -23,16 +22,16 @@ import {
     type CheckAnswer,
     checksFirstEvent,
     type CheckStopReason,
+    type FirstEventCheck,
     firstEventCheckCall,
-    FirstEventWatch,
     type GetStartedCardData,
 } from '../apps/get-started-card'
+import { useFirstEventWatch } from '../hooks/useFirstEventWatch'
 import { parseToolResultContent } from '../hooks/useToolResult'
 import { AppErrorState } from './AppErrorState'
+import { FirstEventStatus } from './FirstEventStatus'
 
 const CHECK_TIMEOUT_MS = 15_000
-
-type CheckState = { state: 'checking' } | { state: 'received' } | { state: 'stopped'; reason: CheckStopReason }
 
 export type Track = (event: string, properties?: Record<string, unknown>) => void
 
@@ -60,7 +59,7 @@ export class CardErrorBoundary extends Component<{ track: Track; children: React
     }
 }
 
-function initialCheckState(card: GetStartedCardData, app: App | null): CheckState {
+function initialCheckState(card: GetStartedCardData, app: App | null): FirstEventCheck {
     if (card.has_events) {
         return { state: 'received' }
     }
@@ -87,6 +86,8 @@ export function GetStartedCard({
     const [copied, setCopied] = useState<CardAction | null>(null)
     const [manualCopy, setManualCopy] = useState<string | null>(null)
     const manualCopyId = useId()
+    const conversationId = initial.conversation_id
+    const checkCard = useMemo(() => (app ? () => checkFirstEvent(app, conversationId) : null), [app, conversationId])
 
     useEffect(() => {
         track('mcp_ui_app_get_started_viewed', {
@@ -124,9 +125,8 @@ export function GetStartedCard({
     )
 
     const restartChecks = useFirstEventWatch({
-        app,
+        check: checkCard,
         projectId: initial.project_id,
-        conversationId: initial.conversation_id,
         issuedAt: Date.parse(initial.issued_at),
         initialCheck,
         onFirstEvent,
@@ -218,7 +218,11 @@ export function GetStartedCard({
                     <CardDescription>Project {initial.project_name}</CardDescription>
                 </CardHeader>
                 <CardContent className="flex flex-col gap-3">
-                    <FirstEventStatus check={check} onCheckAgain={checkAgain} />
+                    <FirstEventStatus
+                        check={check}
+                        askToCheck="Ask Claude to check whether the first event arrived."
+                        onCheckAgain={checkAgain}
+                    />
                     {detected && app?.getHostCapabilities()?.message ? (
                         <Button
                             variant="primary"
@@ -261,93 +265,6 @@ export function GetStartedCard({
             </Card>
         </div>
     )
-}
-
-function FirstEventStatus({ check, onCheckAgain }: { check: CheckState; onCheckAgain: () => void }): JSX.Element {
-    if (check.state === 'received') {
-        return (
-            <div role="status" className="flex items-center gap-2 text-sm text-success-foreground">
-                <Check className="h-4 w-4" />
-                <span>PostHog received the first event.</span>
-            </div>
-        )
-    }
-    if (check.state === 'checking') {
-        return (
-            <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
-                <Spinner />
-                <span>Waiting for the first event</span>
-            </div>
-        )
-    }
-    if (check.reason === 'unsupported' || check.reason === 'other_project') {
-        return (
-            <Text size="sm" variant="muted" role="status">
-                Ask Claude to check whether the first event arrived.
-            </Text>
-        )
-    }
-    return (
-        <div className="flex flex-col gap-2">
-            <Text size="sm" variant="muted" role="status">
-                Stopped checking for the first event.
-            </Text>
-            <Button variant="outline" size="sm" className="self-start" onClick={onCheckAgain}>
-                <RefreshCw className="h-3.5 w-3.5" />
-                Check again
-            </Button>
-        </div>
-    )
-}
-
-function useFirstEventWatch({
-    app,
-    projectId,
-    conversationId,
-    issuedAt,
-    initialCheck,
-    onFirstEvent,
-    onStop,
-}: {
-    app: App | null
-    projectId: number
-    conversationId: string | null
-    issuedAt: number
-    initialCheck: CheckState
-    onFirstEvent: (afterWaiting: boolean) => void
-    onStop: (reason: CheckStopReason) => void
-}): () => void {
-    const watchRef = useRef<FirstEventWatch | null>(null)
-
-    useEffect(() => {
-        if (!app) {
-            return
-        }
-        const watch = new FirstEventWatch(
-            {
-                check: () => checkFirstEvent(app, conversationId),
-                isHidden: () => document.visibilityState === 'hidden',
-                onFirstEvent,
-                onStop,
-            },
-            projectId
-        )
-        watchRef.current = watch
-        if (initialCheck.state === 'checking') {
-            watch.start(issuedAt)
-        } else if (initialCheck.state === 'stopped' && initialCheck.reason === 'time_limit') {
-            watch.startAfterWindow()
-        }
-        const onVisibilityChange = (): void => watch.visibilityChanged()
-        document.addEventListener('visibilitychange', onVisibilityChange)
-        return () => {
-            document.removeEventListener('visibilitychange', onVisibilityChange)
-            watch.dispose()
-            watchRef.current = null
-        }
-    }, [app, projectId, conversationId, issuedAt, initialCheck, onFirstEvent, onStop])
-
-    return useCallback(() => watchRef.current?.checkAgain(), [])
 }
 
 async function checkFirstEvent(app: App, conversationId: string | null): Promise<CheckAnswer> {

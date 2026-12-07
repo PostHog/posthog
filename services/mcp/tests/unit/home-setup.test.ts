@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest'
 
 import type { Schemas } from '@/api/generated'
 import { handleToolError, PostHogApiError } from '@/lib/errors'
+import { type CheckStep, checkStep } from '@/ui-apps/apps/get-started-card'
 import type { HomeData, HomeGitHub, HomeResult } from '@/ui-apps/apps/home-data'
+import type { HomeLoad } from '@/ui-apps/components/home/home-data-client'
 import {
     type ChatProjectCheck,
     checkChatProject,
@@ -21,7 +23,7 @@ import {
 } from '@/ui-apps/components/home/setup/github-path'
 import { hostLinkOpener } from '@/ui-apps/components/home/setup/open-link'
 import { type PostHogToolCaller, postHogToolCaller, toolJson } from '@/ui-apps/components/home/setup/posthog-tools'
-import { sendsPromptHere, setupPaths } from '@/ui-apps/components/home/setup/setup-paths'
+import { firstEventAnswer, sendsPromptHere, setupPaths } from '@/ui-apps/components/home/setup/setup-paths'
 
 type Answer = CallToolResult | Error
 type Call = [toolName: string, input: Record<string, unknown>, access: string]
@@ -95,7 +97,7 @@ function installStatus(
 }
 
 function homeResult(home: HomeResult): CallToolResult {
-    return { content: [], structuredContent: { ...home } }
+    return { content: [], structuredContent: { part: 'home', state: 'ready', home } }
 }
 
 function fakeCaller(answers: Record<string, Answer | ((input: Record<string, unknown>) => Answer)>): {
@@ -115,34 +117,13 @@ function fakeCaller(answers: Record<string, Answer | ((input: Record<string, unk
     return { caller, calls }
 }
 
-function hostRouting(refusals: {
-    server?: readonly string[]
-    host?: readonly string[]
-    timeout?: readonly string[]
-    internal?: readonly string[]
-}): {
-    app: Parameters<typeof postHogToolCaller>[0]
-    routes: string[]
-    args: unknown[]
-} {
+function recordingHost(): { app: Parameters<typeof postHogToolCaller>[0]; routes: string[]; args: unknown[] } {
     const routes: string[] = []
     const args: unknown[] = []
     const app = {
         callServerTool: async ({ name, arguments: input }: { name: string; arguments?: Record<string, unknown> }) => {
             routes.push(name)
             args.push(input)
-            if (refusals.timeout?.includes(name)) {
-                throw new McpError(ErrorCode.RequestTimeout, 'Request timed out')
-            }
-            if (refusals.internal?.includes(name)) {
-                throw new McpError(ErrorCode.InternalError, 'Request failed')
-            }
-            if (refusals.host?.includes(name)) {
-                throw new McpError(ErrorCode.InvalidParams, `Unknown tool: ${name}`)
-            }
-            if (refusals.server?.includes(name)) {
-                return errorResult(`Tool ${name} not found`)
-            }
             return json({ run_id: 'run-1' })
         },
     }
@@ -183,6 +164,31 @@ describe('home setup paths', () => {
             expect(sendsPromptHere(shellAccess)).toBe(sendsHere)
         }
     )
+
+    it.each<{ answer: string; home: HomeLoad; expected: CheckStep }>([
+        {
+            answer: 'a project with its first event',
+            home: { state: 'loaded', data: { ...HOME, has_events: true } },
+            expected: { state: 'received' },
+        },
+        {
+            answer: 'a third load whose event check failed',
+            home: { state: 'loaded', data: { ...HOME, has_events: null } },
+            expected: { state: 'stopped', reason: 'errors' },
+        },
+        {
+            answer: 'a host that cannot call app tools',
+            home: { state: 'unsupported' },
+            expected: { state: 'stopped', reason: 'unsupported' },
+        },
+        {
+            answer: 'a connection that no longer serves the page',
+            home: { state: 'unavailable' },
+            expected: { state: 'stopped', reason: 'unsupported' },
+        },
+    ])('steps the first-event check on $answer', ({ home, expected }) => {
+        expect(checkStep(firstEventAnswer(home), { failures: 2, projectId: HOME.project_id })).toEqual(expected)
+    })
 })
 
 describe('home setup links', () => {
@@ -451,7 +457,9 @@ describe('home setup agent', () => {
             },
         }
         expect(await checkChatProject(app, 7, 'conversation-1')).toEqual(expected)
-        expect(calls).toEqual([{ name: 'home', arguments: { conversation_id: 'conversation-1' } }])
+        expect(calls).toEqual([
+            { name: 'home-data', arguments: { part: 'home', project_id: null, conversation_id: 'conversation-1' } },
+        ])
     })
 
     it.each([
@@ -506,45 +514,25 @@ describe('home setup agent', () => {
 describe('home setup tool calls', () => {
     it.each([
         {
-            connection: 'a connection that refuses exec-write',
-            access: 'write',
-            refusals: { server: ['exec-write'] },
-            expected: ['exec-write', 'exec', 'exec'],
+            connection: 'a split connection',
+            execTools: { read: 'exec-read', write: 'exec-write' },
+            expected: ['exec-read', 'exec-write'],
         },
         {
-            connection: 'a host that refuses the unlisted exec-write',
-            access: 'write',
-            refusals: { host: ['exec-write'] },
-            expected: ['exec-write', 'exec', 'exec'],
+            connection: 'a single-exec connection',
+            execTools: { read: 'exec', write: 'exec' },
+            expected: ['exec', 'exec'],
         },
-        {
-            connection: 'a host that refuses the unlisted exec-read',
-            access: 'read',
-            refusals: { host: ['exec-read'] },
-            expected: ['exec-read', 'exec', 'exec'],
-        },
-        { connection: 'a split connection', access: 'write', refusals: {}, expected: ['exec-write', 'exec-write'] },
-    ] as const)('routes two $access calls on $connection', async ({ access, refusals, expected }) => {
-        const { app, routes, args } = hostRouting(refusals)
-        const caller = postHogToolCaller(app, 'conversation-1')
-        await caller('wizard-install-status', { run_id: 'run-1' }, access)
-        await caller('wizard-install-status', { run_id: 'run-1' }, access)
+    ])('sends reads and writes to the dispatchers $connection lists', async ({ execTools, expected }) => {
+        const { app, routes, args } = recordingHost()
+        const caller = postHogToolCaller(app, execTools, 'conversation-1')
+        await caller('integrations-list', { kind: 'github' }, 'read')
+        await caller('wizard-install-start', { repository: WEB_APP }, 'write')
         expect(routes).toEqual(expected)
         expect(args.at(-1)).toEqual({
-            command: 'call --json wizard-install-status {"run_id":"run-1"}',
+            command: 'call --json wizard-install-start {"repository":"example-org/web-app"}',
             conversation_id: 'conversation-1',
         })
-    })
-
-    it.each([
-        { failure: 'a timeout', refusals: { timeout: ['exec-write'] }, code: ErrorCode.RequestTimeout },
-        { failure: 'an internal error', refusals: { internal: ['exec-write'] }, code: ErrorCode.InternalError },
-    ] as const)('never sends a write to another dispatcher after $failure', async ({ refusals, code }) => {
-        const { app, routes } = hostRouting(refusals)
-        await expect(
-            postHogToolCaller(app, null)('wizard-install-start', { repository: WEB_APP }, 'write')
-        ).rejects.toMatchObject({ code })
-        expect(routes).toEqual(['exec-write'])
     })
 
     it('reads the JSON when a guidance notice follows it', () => {

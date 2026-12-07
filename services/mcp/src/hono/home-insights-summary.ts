@@ -1,6 +1,8 @@
 import { isRecord } from '@/lib/plain-object'
 import type { HomeInsightSummary } from '@/ui-apps/apps/home-data'
 
+import { textOrNull } from './home-data-api'
+
 const TREND_POINT_LIMIT = 30
 
 type ResultRow = Record<string, unknown>
@@ -85,23 +87,20 @@ function isCurrentFunnelStep(step: unknown): step is FunnelStep {
     return isRecord(step) && isFiniteNumber(step.count) && isCurrentPeriod(step)
 }
 
-// A breakdown row's runner label carries the breakdown value, which the series' custom name would hide.
+// The runner labels a breakdown row with its breakdown value. That value comes from anyone who visits the user's site,
+// and the model reads these summaries, so a summary leaves it out.
 function seriesLabel(series: ResultRow): string {
-    const customName = series.breakdown_value === undefined ? nonEmptyString(series.custom_name) : undefined
-    return customName ?? nonEmptyString(series.label) ?? ''
+    const runnerLabel = series.breakdown_value === undefined ? textOrNull(series.label) : null
+    return textOrNull(series.custom_name) ?? runnerLabel ?? ''
 }
 
 // The funnel runner names a step after its event, and a step that matches all events has no event.
 function stepName(step: ResultRow): string {
-    return nonEmptyString(step.custom_name) ?? nonEmptyString(step.name) ?? 'All events'
+    return textOrNull(step.custom_name) ?? textOrNull(step.name) ?? 'All events'
 }
 
 function isoDate(day: unknown): string {
     return typeof day === 'string' ? day.replace(' ', 'T') : ''
-}
-
-function nonEmptyString(value: unknown): string | undefined {
-    return typeof value === 'string' && value !== '' ? value : undefined
 }
 
 function isFiniteNumber(value: unknown): value is number {

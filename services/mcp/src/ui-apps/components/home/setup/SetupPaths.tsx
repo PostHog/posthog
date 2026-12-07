@@ -1,23 +1,31 @@
 import type { App } from '@modelcontextprotocol/ext-apps'
-import { useCallback, useId, useMemo, useState } from 'react'
+import { useCallback, useId, useMemo, useRef, useState } from 'react'
 
 import { Heading, Text } from '@posthog/quill'
 
 import { installPrompt } from '../../../../lib/setup-prompt'
-import { checksFirstEvent, type CheckStopReason } from '../../../apps/get-started-card'
+import {
+    type CheckAnswer,
+    checksFirstEvent,
+    type CheckStopReason,
+    type FirstEventCheck,
+} from '../../../apps/get-started-card'
 import type { HomeData, HomeSetup } from '../../../apps/home-data'
+import { useFirstEventWatch } from '../../../hooks/useFirstEventWatch'
+import { FirstEventStatus } from '../../FirstEventStatus'
+import { loadHome } from '../home-data-client'
 import { type HomeTrack, homeTracker, trackAction } from '../track'
 import { ByHandPath } from './ByHandPath'
 import { CodingAgentPath } from './CodingAgentPath'
 import { DataSourcePath } from './DataSourcePath'
-import { type FirstEventCheck, FirstEventStatus } from './FirstEventStatus'
 import { type ChatProjectCheck, checkChatProject } from './github-path'
 import { GitHubPath } from './GitHubPath'
 import { hostLinkOpener, type OpenLink } from './open-link'
-import { type PostHogToolCaller, postHogToolCaller } from './posthog-tools'
-import { type SetupPath, setupPaths } from './setup-paths'
+import { postHogToolCaller } from './posthog-tools'
+import { firstEventAnswer, type SetupPath, setupPaths } from './setup-paths'
 import { SiteBuildersPath } from './SiteBuildersPath'
-import { useFirstEventCheck } from './useFirstEventCheck'
+
+const FIRST_EVENT_CHECK_TIMEOUT_MS = 15_000
 
 export interface SetupPathsProps {
     data: HomeData
@@ -41,12 +49,9 @@ export function SetupPaths({ data, app, openLink, onFirstEvent }: SetupPathsProp
     const [startingCheck] = useState(() => initialCheck(data, app))
     const [check, setCheck] = useState(startingCheck)
     const [issuedAt] = useState(() => Date.parse(data.issued_at))
+    const latestHome = useRef<HomeData | null>(null)
     const projectId = data.project_id
     const conversationId = data.conversation_id
-    const caller = useMemo(
-        () => (app?.getHostCapabilities()?.serverTools ? postHogToolCaller(app, conversationId) : null),
-        [app, conversationId]
-    )
     const openPage = useMemo(() => hostLinkOpener(app, openLink), [app, openLink])
     const checkProject = useCallback(
         async (): Promise<ChatProjectCheck> =>
@@ -54,23 +59,25 @@ export function SetupPaths({ data, app, openLink, onFirstEvent }: SetupPathsProp
         [app, projectId, conversationId]
     )
 
+    const checkForFirstEvent = useMemo(
+        () =>
+            app
+                ? async (): Promise<CheckAnswer> => {
+                      const home = await loadHome(app, projectId, conversationId, FIRST_EVENT_CHECK_TIMEOUT_MS)
+                      latestHome.current = home.state === 'loaded' ? home.data : null
+                      return firstEventAnswer(home)
+                  }
+                : null,
+        [app, projectId, conversationId]
+    )
+
     const handleFirstEvent = useCallback(
-        (afterWaiting: boolean, home: HomeData | null) => {
+        (afterWaiting: boolean) => {
             setCheck({ state: 'received' })
             track('mcp_ui_app_home_first_event_detected', { after_waiting: afterWaiting })
-            if (app?.getHostCapabilities()?.updateModelContext) {
-                app.updateModelContext({
-                    content: [
-                        {
-                            type: 'text',
-                            text: `PostHog project ${projectId} received its first event, so event queries can return rows.`,
-                        },
-                    ],
-                }).catch(() => {})
-            }
-            onFirstEvent(home)
+            onFirstEvent(latestHome.current)
         },
-        [app, track, projectId, onFirstEvent]
+        [track, onFirstEvent]
     )
 
     const handleStop = useCallback(
@@ -81,10 +88,9 @@ export function SetupPaths({ data, app, openLink, onFirstEvent }: SetupPathsProp
         [track]
     )
 
-    const restartChecks = useFirstEventCheck({
-        app,
+    const restartChecks = useFirstEventWatch({
+        check: checkForFirstEvent,
         projectId,
-        conversationId,
         issuedAt,
         initialCheck: startingCheck,
         onFirstEvent: handleFirstEvent,
@@ -105,14 +111,18 @@ export function SetupPaths({ data, app, openLink, onFirstEvent }: SetupPathsProp
                     No events have reached this project yet. Choose a way to send the first one.
                 </Text>
             </div>
-            <FirstEventStatus check={check} onCheckAgain={checkAgain} />
+            <FirstEventStatus
+                check={check}
+                askToCheck="Ask in the chat whether PostHog received the first event."
+                onCheckAgain={checkAgain}
+            />
             {check.state === 'received' ? null : data.setup ? (
                 <SetupOptions
                     setup={data.setup}
                     projectName={data.project_name}
                     integrationsUrl={`${data._posthogUrl}/settings/environment-integrations`}
                     app={app}
-                    caller={caller}
+                    conversationId={conversationId}
                     checkProject={checkProject}
                     openLink={openPage}
                     track={track}
@@ -131,7 +141,7 @@ function SetupOptions({
     projectName,
     integrationsUrl,
     app,
-    caller,
+    conversationId,
     checkProject,
     openLink,
     track,
@@ -140,11 +150,17 @@ function SetupOptions({
     projectName: string
     integrationsUrl: string
     app: App | null
-    caller: PostHogToolCaller | null
+    conversationId: string | null
     checkProject: () => Promise<ChatProjectCheck>
     openLink: OpenLink
     track: HomeTrack
 }): JSX.Element {
+    const { read, write } = setup.exec_tools
+    const caller = useMemo(
+        () =>
+            app?.getHostCapabilities()?.serverTools ? postHogToolCaller(app, { read, write }, conversationId) : null,
+        [app, read, write, conversationId]
+    )
     const card = (path: Exclude<SetupPath, 'by_hand'>): JSX.Element => {
         switch (path) {
             case 'github':

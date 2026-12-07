@@ -1,15 +1,6 @@
 import type { App, McpUiHostCapabilities } from '@modelcontextprotocol/ext-apps'
-import { ErrorCode } from '@modelcontextprotocol/sdk/types.js'
 
-import type {
-    HomeBriefingDays,
-    HomeData,
-    HomeHighlight,
-    HomeInsight,
-    HomeInsightSummary,
-    HomeMetric,
-    HomeResult,
-} from '../../apps/home-data'
+import type { HomeBriefingDays, HomeHighlight, HomeInsight, HomeInsightSummary, HomeMetric } from '../../apps/home-data'
 import { formatNumber, formatPercent } from '../utils'
 
 export const GALLERY_LIMIT = 6
@@ -20,9 +11,20 @@ export function homeSendMode(capabilities: McpUiHostCapabilities | undefined): H
     return capabilities?.message ? 'message' : 'copy'
 }
 
-export async function sendToChat(app: Pick<App, 'sendMessage'> | null, text: string): Promise<boolean> {
-    const result = await app?.sendMessage({ role: 'user', content: [{ type: 'text', text }] }).catch(() => undefined)
-    return result !== undefined && !result.isError
+export type ChatDelivery = 'sent' | 'refused' | 'unconfirmed'
+
+export async function sendToChat(app: Pick<App, 'sendMessage'> | null, text: string): Promise<ChatDelivery> {
+    if (!app) {
+        return 'refused'
+    }
+    try {
+        const result = await app.sendMessage({ role: 'user', content: [{ type: 'text', text }] })
+        return result.isError ? 'refused' : 'sent'
+    } catch {
+        // The request can fail after the host already took the message, for example when the SDK stops waiting for
+        // its answer. Only an error result means the host refused it.
+        return 'unconfirmed'
+    }
 }
 
 export interface InsightHeadline {
@@ -88,15 +90,20 @@ export interface HomeStatus {
     failed: boolean
 }
 
-export function askStatus(mode: HomeSendMode, sent: boolean): HomeStatus {
-    if (mode === 'message') {
-        return sent
-            ? { text: 'Sent. Check the chat.', failed: false }
-            : { text: "Couldn't send that to the chat. Try again.", failed: true }
+export function askStatus(mode: HomeSendMode, delivery: ChatDelivery): HomeStatus {
+    if (mode === 'copy') {
+        return delivery === 'sent'
+            ? { text: 'Copied. Paste it in the chat.', failed: false }
+            : { text: "Couldn't copy that. The browser blocked it.", failed: true }
     }
-    return sent
-        ? { text: 'Copied. Paste it in the chat.', failed: false }
-        : { text: "Couldn't copy that. The browser blocked it.", failed: true }
+    switch (delivery) {
+        case 'sent':
+            return { text: 'Sent. Check the chat.', failed: false }
+        case 'refused':
+            return { text: "Couldn't send that to the chat. Try again.", failed: true }
+        case 'unconfirmed':
+            return { text: "Check the chat. If the message isn't there, ask again.", failed: false }
+    }
 }
 
 export function firstEventMessage(projectId: number): string {
@@ -130,34 +137,4 @@ export function refreshedAgo(lastRefresh: string | null, now: number): string | 
         }
     }
     return 'Refreshed just now'
-}
-
-export type HomeAnswer = { data: HomeResult | null; isError?: boolean | undefined } | { error: unknown }
-
-export type HomeRefresh =
-    | { state: 'loaded'; data: HomeData }
-    | { state: 'unavailable' }
-    | { state: 'failed' }
-    | { state: 'unsupported' }
-
-// A host without a `tools/call` handler for apps answers MethodNotFound, so asking again can never succeed.
-function hostCannotCallTools(error: unknown): boolean {
-    return typeof error === 'object' && error !== null && 'code' in error && error.code === ErrorCode.MethodNotFound
-}
-
-export function readHomeAnswer(answer: HomeAnswer): HomeRefresh {
-    if ('error' in answer) {
-        return hostCannotCallTools(answer.error) ? { state: 'unsupported' } : { state: 'failed' }
-    }
-    if (answer.isError || !answer.data) {
-        return { state: 'failed' }
-    }
-    switch (answer.data.state) {
-        case 'ready':
-            return { state: 'loaded', data: answer.data }
-        case 'unavailable':
-            return { state: 'unavailable' }
-        default:
-            return { state: 'failed' }
-    }
 }

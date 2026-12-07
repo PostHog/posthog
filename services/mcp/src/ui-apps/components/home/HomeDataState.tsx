@@ -61,13 +61,7 @@ export function HomeDataState({
         }
         const target = insightTarget(insight)
         const state =
-            chat.pending === target
-                ? 'sending'
-                : chat.outcome?.target === target
-                  ? chat.outcome.sent
-                      ? 'sent'
-                      : 'failed'
-                  : 'ready'
+            chat.pending === target ? 'sending' : chat.outcome?.target === target ? chat.outcome.delivery : 'ready'
         return { state, busy: chat.pending !== null }
     }
 

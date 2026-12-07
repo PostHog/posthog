@@ -495,7 +495,7 @@ export class RequestStateResolver {
                     ? timed('inbox_waiting_count', () => this.resolveInboxWaitingCount(context))
                     : undefined,
                 resolveGetStartedExperiment(context, mergedFlags[MCP_GET_STARTED_FLAG], caller),
-                resolveHomeAccess(context, mergedFlags[MCP_HOME_FLAG], caller),
+                resolveHomeAccess(context, mergedFlags[MCP_HOME_FLAG], { ...caller, heldTools }),
             ])
         // Both arms of an experiment report where the line could show, so they cover the same people. An inbox known to
         // hold no reports shows no line, so it reports nothing.

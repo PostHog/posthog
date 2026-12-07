@@ -5,11 +5,25 @@ import { type ChartTheme, Sparkline } from '@posthog/quill-charts'
 
 import type { HomeInsight } from '../../apps/home-data'
 import { colorAt } from '../charts/theme'
-import { insightHeadline, insightTitle, refreshedAgo } from './home-view'
+import { type ChatDelivery, insightHeadline, insightTitle, refreshedAgo } from './home-view'
 
 export interface InsightAsk {
-    state: 'ready' | 'sending' | 'sent' | 'failed'
+    state: 'ready' | 'sending' | ChatDelivery
     busy: boolean
+}
+
+const ASK_TOOLTIPS: Partial<Record<InsightAsk['state'], string>> = {
+    sent: 'Check the chat',
+    refused: "Couldn't send this to the chat",
+    unconfirmed: "Check the chat. If the message isn't there, ask again.",
+}
+
+const ASK_LABELS: Record<InsightAsk['state'], string> = {
+    ready: 'Ask about this',
+    sending: 'Ask about this',
+    sent: 'Sent',
+    refused: 'Try again',
+    unconfirmed: 'Ask again',
 }
 
 export function InsightCard({
@@ -72,20 +86,14 @@ export function InsightCard({
                             size="xs"
                             className="relative z-10"
                             loading={ask.state === 'sending'}
-                            tooltip={
-                                ask.state === 'failed'
-                                    ? "Couldn't send this to the chat"
-                                    : ask.state === 'sent'
-                                      ? 'Check the chat'
-                                      : undefined
-                            }
+                            tooltip={ASK_TOOLTIPS[ask.state]}
                             disabledReason={
                                 ask.busy && ask.state !== 'sending' ? 'Wait for the last message to send' : undefined
                             }
                             onClick={onAsk}
                         >
                             {ask.state === 'sent' ? <Check /> : <MessageSquare />}
-                            {ask.state === 'sent' ? 'Sent' : ask.state === 'failed' ? 'Try again' : 'Ask about this'}
+                            {ASK_LABELS[ask.state]}
                         </Button>
                     ) : null}
                 </CardFooter>

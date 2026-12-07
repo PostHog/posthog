@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { buildHomeDataToolEntry, HOME_DATA_SCHEMA, type HomeDataArgs, runHomeData } from '@/hono/home-data'
+import { buildHomeDataToolEntry, HOME_DATA_SCHEMA, type HomeSectionArgs, runHomeData } from '@/hono/home-data'
 import { PostHogApiError } from '@/lib/errors'
 import type { Context } from '@/tools/types'
 import type { HomeBriefing, HomePartResult } from '@/ui-apps/apps/home-data'
@@ -45,7 +45,7 @@ function fakeApi(routes: Record<string, Route>): {
     return { context, calls: () => request.mock.calls.map(([call]) => call) }
 }
 
-function load(args: HomeDataArgs, routes: Record<string, Route>): Promise<HomePartResult> {
+function load(args: HomeSectionArgs, routes: Record<string, Route>): Promise<HomePartResult> {
     return runHomeData(fakeApi(routes).context, args)
 }
 
@@ -86,7 +86,7 @@ function dashboardWith(tiles: unknown[]): Record<string, Route> {
     return { '/api/projects/7/dashboards/41/': () => ({ id: 41, name: 'Growth', description: '', tiles }) }
 }
 
-const dashboardArgs: HomeDataArgs = { part: 'dashboard', project_id: 7, dashboard_id: 41 }
+const dashboardArgs: HomeSectionArgs = { part: 'dashboard', project_id: 7, dashboard_id: 41 }
 
 describe('home data', () => {
     beforeEach(() => {
@@ -97,17 +97,22 @@ describe('home data', () => {
         vi.useRealTimers()
     })
 
-    it('lists every part in the input schema it advertises', () => {
-        expect(buildHomeDataToolEntry().inputSchema.properties?.part).toMatchObject({
-            enum: ['briefing', 'events', 'dashboards', 'dashboard', 'tile'],
+    it('advertises every part, and a project_id that the home part can leave null', () => {
+        expect(buildHomeDataToolEntry().inputSchema.properties).toMatchObject({
+            part: { enum: ['home', 'briefing', 'events', 'dashboards', 'dashboard', 'tile'] },
+            project_id: { anyOf: expect.arrayContaining([{ type: 'null' }]) },
         })
     })
 
-    const pollArgs = { part: 'tile', project_id: 7, dashboard_id: 41, insight_id: 301, mode: 'poll' }
-
-    it('reads a missing query_id and refreshed_after as null, so a page built before them still polls', () => {
-        expect(HOME_DATA_SCHEMA.parse(pollArgs)).toMatchObject({ query_id: null, refreshed_after: null })
-    })
+    const pollArgs = {
+        part: 'tile',
+        project_id: 7,
+        dashboard_id: 41,
+        insight_id: 301,
+        mode: 'poll',
+        query_id: null,
+        refreshed_after: null,
+    }
 
     it.each(['../insights', 'run/1'])('refuses %s as a query_id', (queryId) => {
         expect(HOME_DATA_SCHEMA.safeParse({ ...pollArgs, query_id: queryId }).success).toBe(false)
@@ -323,7 +328,7 @@ describe('home data', () => {
             mode: 'fill' | 'poll' | 'force',
             queryId: string | null = null,
             refreshedAfter: string | null = null
-        ): HomeDataArgs => ({
+        ): HomeSectionArgs => ({
             part: 'tile',
             project_id: 7,
             dashboard_id: 41,
@@ -783,7 +788,7 @@ describe('home data', () => {
     })
 
     describe('error tracking', () => {
-        const eventsArgs: HomeDataArgs = { part: 'events', project_id: 7, after: null }
+        const eventsArgs: HomeSectionArgs = { part: 'events', project_id: 7, after: null }
 
         it('reports a section that failed because of a bug', async () => {
             const failure = apiError(500)

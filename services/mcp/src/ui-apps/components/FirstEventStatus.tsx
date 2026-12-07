@@ -2,18 +2,15 @@ import { Check, RefreshCw } from 'lucide-react'
 
 import { Button, Spinner, Text } from '@posthog/quill'
 
-import type { CheckStopReason } from '../../../apps/get-started-card'
-
-export type FirstEventCheck =
-    | { state: 'checking' }
-    | { state: 'received' }
-    | { state: 'stopped'; reason: CheckStopReason }
+import type { FirstEventCheck } from '../apps/get-started-card'
 
 export function FirstEventStatus({
     check,
+    askToCheck,
     onCheckAgain,
 }: {
     check: FirstEventCheck
+    askToCheck: string
     onCheckAgain: () => void
 }): JSX.Element {
     if (check.state === 'received') {
@@ -35,19 +32,19 @@ export function FirstEventStatus({
     if (check.reason === 'unsupported' || check.reason === 'other_project') {
         return (
             <Text size="sm" variant="muted" role="status">
-                Ask in the chat whether PostHog received the first event.
+                {askToCheck}
             </Text>
         )
     }
     return (
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-col gap-2">
             <Text size="sm" variant="muted" role="status">
                 {check.reason === 'errors'
                     ? "Couldn't check for the first event."
                     : 'Stopped waiting for the first event. Check again after you send one.'}
             </Text>
-            <Button variant="outline" onClick={onCheckAgain}>
-                <RefreshCw />
+            <Button variant="outline" size="sm" className="self-start" onClick={onCheckAgain}>
+                <RefreshCw className="size-3.5" />
                 Check again
             </Button>
         </div>

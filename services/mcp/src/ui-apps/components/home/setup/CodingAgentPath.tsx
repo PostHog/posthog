@@ -5,12 +5,18 @@ import { useState } from 'react'
 import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Text } from '@posthog/quill'
 
 import type { HomeSetup } from '../../../apps/home-data'
-import { homeSendMode, sendToChat } from '../home-view'
+import { type ChatDelivery, homeSendMode, sendToChat } from '../home-view'
 import { type HomeTrack, trackAction } from '../track'
 import { CopyableText } from './CopyableText'
 import { sendsPromptHere } from './setup-paths'
 
-type SendState = 'idle' | 'sending' | 'sent' | 'unconfirmed'
+type SendState = 'idle' | 'sending' | ChatDelivery
+
+const SEND_NOTES: Partial<Record<SendState, string>> = {
+    sent: 'Check the chat to follow the setup.',
+    refused: "Couldn't send the prompt to the chat. Copy it and send it yourself.",
+    unconfirmed: "Check the chat. If the prompt isn't there, copy it and send it yourself.",
+}
 
 export function CodingAgentPath({
     prompt,
@@ -28,9 +34,9 @@ export function CodingAgentPath({
 
     const setUpHere = async (): Promise<void> => {
         setSend('sending')
-        const sent = await sendToChat(app, prompt)
-        setSend(sent ? 'sent' : 'unconfirmed')
-        trackAction(track, 'set_up_here', { sent })
+        const delivery = await sendToChat(app, prompt)
+        setSend(delivery)
+        trackAction(track, 'set_up_here', { sent: delivery === 'sent' })
     }
 
     return (
@@ -61,11 +67,9 @@ export function CodingAgentPath({
                         ) : null
                     }
                 />
-                {send === 'sent' || send === 'unconfirmed' ? (
-                    <Text size="sm" variant="muted" role="status">
-                        {send === 'sent'
-                            ? 'Check the chat to follow the setup.'
-                            : "Check the chat. If the prompt isn't there, copy it and send it yourself."}
+                {SEND_NOTES[send] ? (
+                    <Text size="sm" variant={send === 'refused' ? 'destructive' : 'muted'} role="status">
+                        {SEND_NOTES[send]}
                     </Text>
                 ) : null}
             </CardContent>

@@ -1,3 +1,5 @@
+import type { ValueDomain } from '@posthog/quill-charts'
+
 import type { HomeBriefing, HomeMetric, HomeMetricFormat } from '../../../apps/home-data'
 import { formatDuration } from '../../utils'
 
@@ -80,43 +82,20 @@ export function kpiMetrics(briefing: HomeBriefing): HomeMetric[] {
     return briefing.metrics.slice(0, KPI_TILE_COUNT[briefing.kind])
 }
 
-export interface SparklineGeometry {
-    line: string
-    area: string
-    end: { x: number; y: number }
-}
-
 // Near-flat series keep at least this share of their peak as vertical range, so a small wobble doesn't read as a spike.
 const MIN_RELATIVE_SPAN = 0.1
 
-export function sparklineGeometry(
-    series: number[],
-    width: number,
-    height: number,
-    inset = 3
-): SparklineGeometry | null {
+export function sparklineDomain(series: number[]): ValueDomain | undefined {
     const values = series.filter((value) => Number.isFinite(value))
-    if (values.length < 2 || width <= inset * 2 || height <= inset * 2) {
-        return null
+    if (values.length === 0) {
+        return undefined
     }
-    let low = Math.min(...values)
-    let high = Math.max(...values)
+    const low = Math.min(...values)
+    const high = Math.max(...values)
     const minSpan = Math.abs(high) * MIN_RELATIVE_SPAN || 1
-    if (high - low < minSpan) {
-        const middle = (high + low) / 2
-        low = middle - minSpan / 2
-        high = middle + minSpan / 2
+    if (high - low >= minSpan) {
+        return { min: low, max: high }
     }
-    const step = (width - inset * 2) / (values.length - 1)
-    const points = values.map((value, index) => ({
-        x: inset + index * step,
-        y: inset + (1 - (value - low) / (high - low)) * (height - inset * 2),
-    }))
-    const line = points
-        .map((point, index) => `${index ? 'L' : 'M'}${point.x.toFixed(1)},${point.y.toFixed(1)}`)
-        .join('')
-    const first = points[0]!
-    const end = points[points.length - 1]!
-    const area = `${line}L${end.x.toFixed(1)},${height}L${first.x.toFixed(1)},${height}Z`
-    return { line, area, end }
+    const middle = (high + low) / 2
+    return { min: middle - minSpan / 2, max: middle + minSpan / 2 }
 }

@@ -5,15 +5,15 @@ import { z } from 'zod'
 import type { Result } from '@/api/client'
 import type { Schemas } from '@/api/generated'
 import { vendorShellAccess } from '@/lib/client-detection'
-import { env } from '@/lib/env'
 import { MCPToolResultError, PostHogApiError, PostHogPermissionError } from '@/lib/errors'
 import { buildJsSnippet } from '@/lib/js-snippet'
-import { isChatGptAppConnection } from '@/lib/oauth-constants'
+import { isChatGptConnection } from '@/lib/oauth-constants'
 import { buildMCPAnalyticsGroups } from '@/lib/posthog/analytics'
 import type { FlagValue } from '@/lib/posthog/flags'
 import { withUiApp } from '@/resources/ui-apps'
 import { HOME_RESOURCE_URI } from '@/resources/ui-apps.generated'
 import TOOL_DESCRIPTION from '@/templates/home/tool-description.md'
+import { EXEC_READ_TOOL_NAME, EXEC_TOOL_NAME, EXEC_WRITE_TOOL_NAME } from '@/tools/exec-names'
 import {
     type CachedProject,
     type Context,
@@ -21,8 +21,10 @@ import {
     type ZodObjectAny,
 } from '@/tools/types'
 import {
+    HOME_DATA_TOOL_NAME,
     HOME_TOOL_NAME,
     type HomeData,
+    type HomeExecTools,
     type HomeProjectRef,
     type HomeResult,
     type HomeSetup,
@@ -40,6 +42,7 @@ import {
     setupAgentGitHub,
     setupCloud,
 } from './get-started'
+import { captureHomeError, type HomeToolName, startDeadline } from './home-data-api'
 import { loadHomeInsights } from './home-insights'
 import { getEffectiveMCPClientIdentity } from './mcp-context'
 import type { ResolvedState } from './request-state-resolver'
@@ -67,14 +70,11 @@ const HOME_SCHEMA = z.object({
 
 const OTHER_PROJECT_TIMEOUT_MS = 3 * 1000
 
-const CHATGPT_OAUTH_CLIENT_ID = /^https:\/\/chatgpt\.com\/oauth\/(?:codex\/)?[^/]+\/client\.json$/
-
 const UNAVAILABLE_TEXT =
     "PostHog home isn't available on this connection. Use the other PostHog tools to answer questions about PostHog data."
 
 export type HomeVariant = 'control' | 'test'
 export type HomeHost = 'claude' | 'claude_code' | 'chatgpt'
-export type HomeCallSource = 'app' | 'model' | 'launcher'
 
 export interface HomeAccess {
     host: HomeHost
@@ -83,25 +83,19 @@ export interface HomeAccess {
     awaitingFirstEvent: boolean
 }
 
-type HomeArgs = z.infer<typeof HOME_SCHEMA>
+type HomeCaller = ExperimentCaller & Pick<ResolvedState, 'heldTools'>
 
 function isHomeVariant(flag: FlagValue): flag is HomeVariant {
     return flag === 'control' || flag === 'test'
 }
 
-// A private ChatGPT plugin, or a server added in the ChatGPT desktop app's settings, signs in with its own OAuth
-// client. The desktop app registers that client under `codex/`, and its ID can change at each sign-in. Development
-// serves the page to every such client so that a local server can be tested. Production serves only the published app.
-function isChatGptConnection(oauthClientId: string | undefined): boolean {
-    if (isChatGptAppConnection(oauthClientId)) {
-        return true
-    }
-    return env.NODE_ENV === 'development' && oauthClientId !== undefined && CHATGPT_OAUTH_CLIENT_ID.test(oauthClientId)
-}
-
+// Codex signs in with the ChatGPT app's OAuth client, so a ChatGPT connection also needs a host that renders apps.
 function homeHost({ oauthClientId, clientProfile }: ExperimentCaller): HomeHost | undefined {
+    if (clientProfile.uiSupported === false) {
+        return undefined
+    }
     if (isChatGptConnection(oauthClientId)) {
-        return 'chatgpt'
+        return clientProfile.isRenderUiHost() ? 'chatgpt' : undefined
     }
     if (!isClaudeConnector(clientProfile)) {
         return undefined
@@ -109,16 +103,23 @@ function homeHost({ oauthClientId, clientProfile }: ExperimentCaller): HomeHost 
     return clientProfile.isClaudeCode() ? 'claude_code' : 'claude'
 }
 
+// The page loads its sections through `home-data`, so a connection that narrows away either tool gets neither.
+function isHomeAudience(caller: HomeCaller): boolean {
+    return [HOME_TOOL_NAME, HOME_DATA_TOOL_NAME].every(
+        (toolName) => isExperimentAudience(caller, toolName) && (caller.heldTools?.has(toolName) ?? true)
+    )
+}
+
 export async function resolveHomeAccess(
     context: Context,
     flag: FlagValue,
-    caller: ExperimentCaller
+    caller: HomeCaller
 ): Promise<HomeAccess | undefined> {
     const host = homeHost(caller)
     if (!host) {
         return undefined
     }
-    const audience = isExperimentAudience(caller, HOME_TOOL_NAME)
+    const audience = isHomeAudience(caller)
     const awaitingFirstEvent =
         audience && host === 'claude' && isHomeVariant(flag) && !(await organizationHasData(context))
     return { host, flag, audience, awaitingFirstEvent }
@@ -145,23 +146,12 @@ export function dispatchesHome({ home }: Pick<ResolvedState, 'home'>): boolean {
 }
 
 // The connector names Claude Code only on calls, so a Claude Code session can list the page, and the test arm serves it
-// there too. A flag that could not be evaluated serves the page instead of breaking a page that is already open.
-function servesHomePage(home: HomeAccess | undefined): boolean {
+// there too.
+export function servesHomePage({ home }: Pick<ResolvedState, 'home'>): boolean {
     if (!home?.audience) {
         return false
     }
-    if (home.flag === undefined) {
-        return true
-    }
     return home.host === 'chatgpt' ? isHomeVariant(home.flag) : home.flag === 'test'
-}
-
-// The page sends `project_id` and never the analytics `context` argument, which a model fills in.
-export function homeCallSource(args: Record<string, unknown> | undefined, intent: string | undefined): HomeCallSource {
-    if (intent) {
-        return 'model'
-    }
-    return args?.project_id !== undefined ? 'app' : 'launcher'
 }
 
 export function buildHomeToolEntry(): McpTool {
@@ -197,59 +187,67 @@ interface HomeToolDefinition {
     name: string
     schema: ZodObjectAny
     handler: (context: Context, args: unknown) => Promise<HomeToolResult>
-    analyticsProperties: Record<string, unknown>
     _meta?: { ui: { resourceUri: string } }
 }
 
-export function createHomeTool(state: ResolvedState, source: HomeCallSource): HomeToolDefinition {
+export class CannotOpenProjectError extends MCPToolResultError {
+    constructor(projectId: number) {
+        super(
+            `PostHog can't open project ${projectId}. It doesn't exist, or the user has no access to it. Leave out project_id to open the active project.`,
+            'permission'
+        )
+    }
+}
+
+export function createHomeTool(state: ResolvedState): HomeToolDefinition {
     return withUiApp<HomeToolDefinition>('home', {
         name: HOME_TOOL_NAME,
         schema: HOME_SCHEMA,
-        handler: (context, args) => loadHome(context, state, HOME_SCHEMA.parse(args)),
-        analyticsProperties: { home_call_source: source },
+        handler: async (context, args) => {
+            if (!servesHomePage(state)) {
+                return { state: 'unavailable', [POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY]: UNAVAILABLE_TEXT }
+            }
+            const home = await loadHome(context, state, HOME_SCHEMA.parse(args).project_id ?? null, HOME_TOOL_NAME)
+            return { ...home, [POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY]: homeText(home) }
+        },
     })
 }
 
-async function loadHome(context: Context, state: ResolvedState, { project_id }: HomeArgs): Promise<HomeToolResult> {
-    if (!servesHomePage(state.home)) {
-        return { state: 'unavailable', [POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY]: UNAVAILABLE_TEXT }
-    }
+export async function loadHome(
+    context: Context,
+    state: ResolvedState,
+    projectId: number | null,
+    tool: HomeToolName
+): Promise<HomeData> {
     const { project, receivedData } =
-        project_id === undefined ? await readProject(context) : await readProjectById(context, project_id)
-    const projectId = String(project.id)
+        projectId === null ? await readProject(context) : await readProjectById(context, projectId)
     const hasEvents = receivedData ?? null
     const [setup, otherProject, gallery] = await Promise.all([
         hasEvents === false ? loadSetup(context, state, project) : null,
-        hasEvents === false ? loadOtherProject(context, project) : null,
-        hasEvents === false ? { insights: [], failed: false } : loadHomeInsights(context, projectId),
+        hasEvents === false ? loadOtherProject(context, project, tool) : null,
+        hasEvents === false ? { insights: [], failed: false } : loadHomeInsights(context, String(project.id), tool),
     ])
-    const home: HomeData = {
+    return {
         state: 'ready',
         project_id: project.id,
         project_name: project.name ?? '',
         has_events: hasEvents,
         issued_at: new Date().toISOString(),
         conversation_id: cardConversationId(state.requestContext),
-        _posthogUrl: context.api.getProjectBaseUrl(projectId),
+        _posthogUrl: context.api.getProjectBaseUrl(String(project.id)),
         analytics_groups: buildMCPAnalyticsGroups({ organizationId: project.organization, projectUuid: project.uuid }),
         other_project: otherProject,
         setup,
         insights: gallery.insights,
         insights_failed: gallery.failed,
     }
-    return { ...home, [POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY]: homeText(home) }
 }
 
 // The API read checks that the user can access the project, and it leaves the session's active project unchanged.
 async function readProjectById(context: Context, projectId: number): Promise<ProjectRead> {
     const result: Result<CachedProject> = await context.api.projects().get({ projectId: String(projectId) })
     if (!result.success) {
-        throw cannotOpen(result.error)
-            ? new MCPToolResultError(
-                  `PostHog can't open project ${projectId}. It doesn't exist, or the user has no access to it. Leave out project_id to open the active project.`,
-                  'permission'
-              )
-            : result.error
+        throw cannotOpen(result.error) ? new CannotOpenProjectError(projectId) : result.error
     }
     return { project: result.data, receivedData: await projectHasData(context, result.data) }
 }
@@ -268,6 +266,7 @@ async function loadSetup(context: Context, state: ResolvedState, project: Cached
     const github = await setupAgentGitHub(context, state, projectId)
     return {
         shell_access: vendorShellAccess(mcpVendorClient, state.requestContext.clientUserAgent),
+        exec_tools: execTools(state),
         cloud: setupCloud(project),
         snippet: buildJsSnippet({ projectToken: project.api_token, apiHost: project.api_host }),
         github:
@@ -276,16 +275,27 @@ async function loadSetup(context: Context, state: ResolvedState, project: Cached
     }
 }
 
+function execTools({ splitWrites }: Pick<ResolvedState, 'splitWrites'>): HomeExecTools {
+    return splitWrites
+        ? { read: EXEC_READ_TOOL_NAME, write: EXEC_WRITE_TOOL_NAME }
+        : { read: EXEC_TOOL_NAME, write: EXEC_TOOL_NAME }
+}
+
 // The organization read names the projects, and the data freshness lookup that decided this project has no events
 // is cached, so it ranks them without another request.
-async function loadOtherProject(context: Context, project: CachedProject): Promise<HomeProjectRef | null> {
+async function loadOtherProject(
+    context: Context,
+    project: CachedProject,
+    tool: HomeToolName
+): Promise<HomeProjectRef | null> {
+    const deadline = startDeadline(OTHER_PROJECT_TIMEOUT_MS)
     try {
         const [organization, freshness] = await Promise.all([
             context.api.request<Schemas.Organization>({
                 method: 'GET',
                 path: `/api/organizations/${encodeURIComponent(project.organization)}/`,
                 timeoutMs: OTHER_PROJECT_TIMEOUT_MS,
-                signal: AbortSignal.timeout(OTHER_PROJECT_TIMEOUT_MS),
+                signal: deadline.signal,
             }),
             context.stateManager.getOrFetchOrgDataFreshness().catch(() => undefined),
         ])
@@ -296,8 +306,11 @@ async function loadOtherProject(context: Context, project: CachedProject): Promi
         })
         const [mostActive] = candidates.sort((a, b) => a.rank - b.rank)
         return mostActive ? { id: mostActive.team.project_id, name: mostActive.team.name } : null
-    } catch {
+    } catch (error) {
+        captureHomeError(context, 'home', error, tool)
         return null
+    } finally {
+        deadline.clear()
     }
 }
 

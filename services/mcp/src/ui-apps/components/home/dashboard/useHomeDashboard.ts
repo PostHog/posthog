@@ -27,7 +27,7 @@ export interface HomeDashboardState {
     refreshTile: (insightId: number) => void
 }
 
-type DashboardLoad = { state: 'loading' } | { state: 'error' | 'unsupported' } | { state: 'ready'; data: HomeDashboard }
+type DashboardLoad = { state: 'loading' } | { state: 'error' } | { state: 'ready'; data: HomeDashboard }
 
 const NO_LOADS: ReadonlyMap<number, TileLoad> = new Map()
 
@@ -37,26 +37,32 @@ export function useHomeDashboard(app: HomeDataCaller | null, projectId: number):
     const [load, setLoad] = useState<DashboardLoad>({ state: 'loading' })
     const [tileLoads, setTileLoads] = useState<ReadonlyMap<number, TileLoad>>(NO_LOADS)
     const [attempt, setAttempt] = useState(0)
+    const [unsupported, setUnsupported] = useState(false)
     const loaderRef = useRef<TileLoader | null>(null)
 
     const dashboardId = picked?.projectId === projectId ? picked.dashboardId : null
 
     useEffect(() => {
-        if (!app) {
+        if (!app || unsupported) {
             return
         }
         const controller = new AbortController()
         setDashboards([])
         void callHomeData(app, { part: 'dashboards', project_id: projectId }, controller.signal).then((answer) => {
-            if (!controller.signal.aborted && answer.state === 'ready') {
+            if (controller.signal.aborted) {
+                return
+            }
+            if (answer.state === 'ready') {
                 setDashboards(answer.dashboards)
+            } else if (answer.unsupported) {
+                setUnsupported(true)
             }
         })
         return () => controller.abort()
-    }, [app, projectId])
+    }, [app, projectId, unsupported])
 
     useEffect(() => {
-        if (!app) {
+        if (!app || unsupported) {
             return
         }
         const controller = new AbortController()
@@ -72,7 +78,11 @@ export function useHomeDashboard(app: HomeDataCaller | null, projectId: number):
                 return
             }
             if (answer.state === 'error') {
-                setLoad({ state: answer.unsupported ? 'unsupported' : 'error' })
+                if (answer.unsupported) {
+                    setUnsupported(true)
+                } else {
+                    setLoad({ state: 'error' })
+                }
                 return
             }
             setLoad({ state: 'ready', data: answer })
@@ -96,7 +106,13 @@ export function useHomeDashboard(app: HomeDataCaller | null, projectId: number):
                         },
                         signal
                     )
-                    return tile.state === 'error' ? { status: 'failed', message: tile.message } : tile.result
+                    if (tile.state !== 'error') {
+                        return tile.result
+                    }
+                    if (tile.unsupported) {
+                        setUnsupported(true)
+                    }
+                    return { status: 'failed', message: tile.message }
                 },
                 onChange: setTileLoads,
             })
@@ -108,7 +124,7 @@ export function useHomeDashboard(app: HomeDataCaller | null, projectId: number):
             loader?.dispose()
             loaderRef.current = null
         }
-    }, [app, projectId, dashboardId, attempt])
+    }, [app, projectId, dashboardId, attempt, unsupported])
 
     const switchDashboard = useCallback((nextId: number) => setPicked({ projectId, dashboardId: nextId }), [projectId])
     const retry = useCallback(() => setAttempt((value) => value + 1), [])
@@ -122,7 +138,7 @@ export function useHomeDashboard(app: HomeDataCaller | null, projectId: number):
     }))
 
     return {
-        state: load.state,
+        state: unsupported ? 'unsupported' : load.state,
         dashboard: data?.dashboard ?? null,
         switchingTo:
             load.state === 'loading' && dashboardId !== null

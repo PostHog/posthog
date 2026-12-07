@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
+
+import { useAnimatedNumber } from '@posthog/quill-charts'
 
 const COUNT_UP_MS = 700
 
@@ -7,32 +9,11 @@ function prefersReducedMotion(): boolean {
 }
 
 export function useCountUp(target: number | null): number | null {
-    const [shown, setShown] = useState<number | null>(() => (target === null || prefersReducedMotion() ? target : 0))
-    const shownRef = useRef(shown ?? 0)
-
-    useEffect(() => {
-        if (target === null || prefersReducedMotion()) {
-            shownRef.current = target ?? 0
-            setShown(target)
-            return
-        }
-        const from = shownRef.current
-        const start = performance.now()
-        const whole = Number.isInteger(target)
-        let frame = 0
-        const tick = (time: number): void => {
-            const progress = Math.min(1, (time - start) / COUNT_UP_MS)
-            const eased = 1 - (1 - progress) ** 3
-            const value = from + (target - from) * eased
-            shownRef.current = value
-            setShown(progress < 1 ? (whole ? Math.round(value) : value) : target)
-            if (progress < 1) {
-                frame = requestAnimationFrame(tick)
-            }
-        }
-        frame = requestAnimationFrame(tick)
-        return () => cancelAnimationFrame(frame)
-    }, [target])
-
-    return shown
+    const [started, setStarted] = useState(prefersReducedMotion)
+    useEffect(() => setStarted(true), [])
+    const shown = useAnimatedNumber(started ? (target ?? 0) : 0, COUNT_UP_MS)
+    if (target === null) {
+        return null
+    }
+    return Number.isInteger(target) ? Math.round(shown) : shown
 }

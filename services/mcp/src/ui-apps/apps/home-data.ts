@@ -32,10 +32,17 @@ export interface HomeProjectRef {
 
 export interface HomeSetup {
     shell_access: ShellAccess
+    exec_tools: HomeExecTools
     cloud: SetupCloud | null
     snippet: string
     github: HomeGitHub
     data_source_url: string
+}
+
+// The dispatchers this connection lists, so the page calls only tools the host can reach.
+export interface HomeExecTools {
+    read: string
+    write: string
 }
 
 export type HomeGitHub =
@@ -86,26 +93,13 @@ export type HomeAction =
     | 'check_again'
     | 'continue_in_chat'
 
-export function homeCall(
-    projectId: number | null,
-    conversationId: string | null
-): { name: string; arguments: Record<string, string | number> } {
-    const args: Record<string, string | number> = {}
-    if (projectId !== null) {
-        args.project_id = projectId
-    }
-    if (conversationId) {
-        args.conversation_id = conversationId
-    }
-    return { name: HOME_TOOL_NAME, arguments: args }
-}
-
 export const HOME_DATA_TOOL_NAME = 'home-data'
 
 export type HomeBriefingDays = 7 | 30
 export type HomeTileMode = 'fill' | 'poll' | 'force'
 
 export type HomePartRequest =
+    | { part: 'home'; project_id: number | null }
     | { part: 'briefing'; project_id: number; days: HomeBriefingDays }
     | { part: 'events'; project_id: number; after: string | null }
     | { part: 'dashboards'; project_id: number }
@@ -123,12 +117,27 @@ export type HomePartRequest =
       }
 
 export type HomePartResult =
+    | HomeProjectLoad
     | HomeBriefing
     | HomeEvents
     | HomeDashboardList
     | HomeDashboard
     | HomeTileLoad
     | HomePartError
+    | HomePartUnavailable
+
+// The page's own reads of `home`, so that the `home` tool answers only a launcher or a model.
+export interface HomeProjectLoad {
+    part: 'home'
+    state: 'ready'
+    home: HomeResult
+}
+
+// The connection no longer serves the page, so asking again cannot succeed.
+export interface HomePartUnavailable {
+    part: HomePartRequest['part']
+    state: 'unavailable'
+}
 
 export interface HomePartError {
     part: HomePartRequest['part']
@@ -276,6 +285,13 @@ export interface HomeTileLoad {
     result: HomeTileResult
 }
 
-export function homeDataCall(request: HomePartRequest): { name: string; arguments: Record<string, unknown> } {
-    return { name: HOME_DATA_TOOL_NAME, arguments: { ...request } }
+export function homeDataCall(
+    request: HomePartRequest,
+    conversationId: string | null = null
+): { name: string; arguments: Record<string, unknown> } {
+    const args: Record<string, unknown> = { ...request }
+    if (conversationId) {
+        args.conversation_id = conversationId
+    }
+    return { name: HOME_DATA_TOOL_NAME, arguments: args }
 }

@@ -1,14 +1,13 @@
-import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js'
+import { type CallToolResult, ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js'
 import { describe, expect, it } from 'vitest'
 
 import type { HomeBriefing, HomeData, HomeHighlight, HomeInsightSummary } from '@/ui-apps/apps/home-data'
+import { callHomeData, type HomeDataCaller, type HomeLoad, loadHome } from '@/ui-apps/components/home/home-data-client'
 import {
     askAboutHighlightMessage,
     askAboutInsightMessage,
-    type HomeAnswer,
-    type HomeRefresh,
+    askStatus,
     insightHeadline,
-    readHomeAnswer,
     refreshedAgo,
     sendToChat,
 } from '@/ui-apps/components/home/home-view'
@@ -42,19 +41,45 @@ const HOME = {
     insights_failed: false,
 } satisfies HomeData
 
+function homeDataHost(answer: CallToolResult | Error): { app: HomeDataCaller; calls: unknown[] } {
+    const calls: unknown[] = []
+    const app: HomeDataCaller = {
+        callServerTool: async (call) => {
+            calls.push(call)
+            if (answer instanceof Error) {
+                throw answer
+            }
+            return answer
+        },
+    }
+    return { app, calls }
+}
+
+function homePart(structuredContent: Record<string, unknown>): CallToolResult {
+    return { content: [], structuredContent }
+}
+
 describe('home view', () => {
     it.each([
-        { host: 'accepts the message', sendMessage: async () => ({}), expected: true },
-        { host: 'answers with an error', sendMessage: async () => ({ isError: true }), expected: false },
+        { host: 'accepts the message', sendMessage: async () => ({}), delivery: 'sent', failed: false },
         {
-            host: 'rejects the request',
-            sendMessage: async () => {
-                throw new McpError(ErrorCode.InternalError, 'Message rejected')
-            },
-            expected: false,
+            host: 'answers with an error',
+            sendMessage: async () => ({ isError: true }),
+            delivery: 'refused',
+            failed: true,
         },
-    ])('reports whether the message reached the chat when the host $host', async ({ sendMessage, expected }) => {
-        await expect(sendToChat({ sendMessage }, 'Which pages get the most views?')).resolves.toBe(expected)
+        {
+            host: 'stops answering before the request times out',
+            sendMessage: async () => {
+                throw new McpError(ErrorCode.RequestTimeout, 'Request timed out')
+            },
+            delivery: 'unconfirmed',
+            failed: false,
+        },
+    ])('reports $delivery when the host $host', async ({ sendMessage, delivery, failed }) => {
+        const sent = await sendToChat({ sendMessage }, 'Which pages get the most views?')
+        expect(sent).toBe(delivery)
+        expect(askStatus('message', sent).failed).toBe(failed)
     })
 
     it.each<{ chart: string; summary: HomeInsightSummary; expected: ReturnType<typeof insightHeadline> }>([
@@ -129,6 +154,7 @@ describe('home view', () => {
         const context = homeModelContext({
             projectId: 7,
             projectName: 'Example project',
+            firstEvent: false,
             briefing,
             dashboard: { id: 3, name: 'Growth' },
         })
@@ -136,6 +162,18 @@ describe('home view', () => {
         expect(context).toContain('- Visitors: 1,200 (up 20%)')
         expect(context).toContain('The page shows the dashboard "Growth" (dashboard ID 3).')
         expect(context).not.toContain(INJECTED)
+    })
+
+    it('keeps the first event in the model context after the briefing loads', () => {
+        const context = homeModelContext({
+            projectId: 7,
+            projectName: 'Example project',
+            firstEvent: true,
+            briefing: null,
+            dashboard: { id: 3, name: 'Growth' },
+        })
+
+        expect(context).toContain('PostHog project 7 received its first event, so event queries can return rows.')
     })
 
     it.each([
@@ -154,30 +192,50 @@ describe('home view', () => {
         expect(refreshedAgo(lastRefresh, NOW)).toBe(expected)
     })
 
-    it.each<{ answer: string; input: HomeAnswer; expected: HomeRefresh }>([
+    it.each<{ answer: string; result: CallToolResult | Error; expected: HomeLoad }>([
         {
             answer: 'a host without a tools/call handler for apps',
-            input: { error: new McpError(ErrorCode.MethodNotFound, 'Method not found') },
+            result: new McpError(ErrorCode.MethodNotFound, 'Method not found'),
             expected: { state: 'unsupported' },
         },
         {
             answer: 'a call that times out',
-            input: { error: new McpError(ErrorCode.RequestTimeout, 'Request timed out', { timeout: 15_000 }) },
+            result: new McpError(ErrorCode.RequestTimeout, 'Request timed out', { timeout: 60_000 }),
             expected: { state: 'failed' },
         },
-        { answer: 'a result without home data', input: { data: null }, expected: { state: 'failed' } },
-        { answer: 'fresh home data', input: { data: HOME }, expected: { state: 'loaded', data: HOME } },
+        {
+            answer: 'fresh home data',
+            result: homePart({ part: 'home', state: 'ready', home: HOME }),
+            expected: { state: 'loaded', data: HOME },
+        },
         {
             answer: 'home data whose event check failed',
-            input: { data: { ...HOME, has_events: null } },
+            result: homePart({ part: 'home', state: 'ready', home: { ...HOME, has_events: null } }),
             expected: { state: 'loaded', data: { ...HOME, has_events: null } },
         },
         {
-            answer: 'a caller the server no longer serves home to',
-            input: { data: { state: 'unavailable' } },
+            answer: 'a connection that no longer serves the page',
+            result: homePart({ part: 'home', state: 'unavailable' }),
             expected: { state: 'unavailable' },
         },
-    ])('reads $answer as $expected.state', ({ input, expected }) => {
-        expect(readHomeAnswer(input)).toEqual(expected)
+        {
+            answer: 'a caller the server no longer serves home to',
+            result: homePart({ part: 'home', state: 'ready', home: { state: 'unavailable' } }),
+            expected: { state: 'unavailable' },
+        },
+    ])('loads home from $answer as $expected.state', async ({ result, expected }) => {
+        const { app, calls } = homeDataHost(result)
+        expect(await loadHome(app, 7, 'conversation-1', 60_000)).toEqual(expected)
+        expect(calls).toEqual([
+            { name: 'home-data', arguments: { part: 'home', project_id: 7, conversation_id: 'conversation-1' } },
+        ])
+    })
+
+    it('stops asking for a section the connection no longer serves', async () => {
+        const { app } = homeDataHost(homePart({ part: 'events', state: 'unavailable' }))
+        expect(await callHomeData(app, { part: 'events', project_id: 7, after: null })).toMatchObject({
+            state: 'error',
+            unsupported: true,
+        })
     })
 })

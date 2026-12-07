@@ -1,23 +1,10 @@
 import type { App } from '@modelcontextprotocol/ext-apps'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import {
-    type HomeBriefingDays,
-    type HomeData,
-    type HomeProjectRef,
-    type HomeResult,
-    homeCall,
-} from '../../apps/home-data'
-import { parseToolResultContent } from '../../hooks/useToolResult'
+import type { HomeBriefingDays, HomeData, HomeProjectRef } from '../../apps/home-data'
 import { FirstEventBanner } from './FirstEventBanner'
-import {
-    askStatus,
-    briefMeMessage,
-    type HomeAnswer,
-    type HomeRefresh,
-    type HomeRetry,
-    readHomeAnswer,
-} from './home-view'
+import { type HomeLoad, loadHome } from './home-data-client'
+import { askStatus, briefMeMessage, type HomeRetry } from './home-view'
 import { type HomeAsk, HomeDataState } from './HomeDataState'
 import { HomeHeader, type HomeRefreshState } from './HomeHeader'
 import { HomeUnavailable } from './HomeUnavailable'
@@ -28,19 +15,9 @@ import { homeTracker, trackAction } from './track'
 import { useAskInChat } from './useAskInChat'
 import { useHomeSections } from './useHomeSections'
 
-async function askHome(app: App, projectId: number, conversationId: string | null): Promise<HomeAnswer> {
-    try {
-        const result = await app.callServerTool(homeCall(projectId, conversationId))
-        return {
-            data: parseToolResultContent<HomeResult>(result.structuredContent, result._meta),
-            isError: result.isError,
-        }
-    } catch (error) {
-        return { error }
-    }
-}
+const HOME_REFRESH_TIMEOUT_MS = 60_000
 
-function refreshAfter(outcome: HomeRefresh): HomeRefreshState {
+function refreshAfter(outcome: HomeLoad): HomeRefreshState {
     return outcome.state === 'failed' || outcome.state === 'unsupported' ? outcome.state : 'idle'
 }
 
@@ -58,7 +35,7 @@ export function HomeView({
     const [unavailable, setUnavailable] = useState(false)
     const [refresh, setRefresh] = useState<HomeRefreshState>(canCallTools ? 'idle' : 'unsupported')
     const [otherProjectLoad, setOtherProjectLoad] = useState<OtherProjectLoad>('idle')
-    const [firstEvent, setFirstEvent] = useState(false)
+    const [firstEvent, setFirstEvent] = useState<'none' | 'shown' | 'dismissed'>('none')
     const [days, setDays] = useState<HomeBriefingDays>(7)
     const track = useMemo(() => homeTracker(data), [data])
     const chat = useAskInChat(app)
@@ -74,6 +51,7 @@ export function HomeView({
         homeModelContext({
             projectId,
             projectName: data.project_name,
+            firstEvent: firstEvent !== 'none',
             briefing: settingUp ? null : sections.briefing.briefing,
             dashboard: settingUp ? null : sections.dashboard.dashboard,
         })
@@ -96,13 +74,13 @@ export function HomeView({
     }, [track, data])
 
     const load = useCallback(
-        async (target: number): Promise<HomeRefresh | null> => {
+        async (target: number): Promise<HomeLoad | null> => {
             if (!app) {
                 return null
             }
             const request = ++latestRequest.current
             setRefresh('refreshing')
-            const outcome = readHomeAnswer(await askHome(app, target, conversationId))
+            const outcome = await loadHome(app, target, conversationId, HOME_REFRESH_TIMEOUT_MS)
             if (request !== latestRequest.current) {
                 return null
             }
@@ -138,7 +116,7 @@ export function HomeView({
 
     const onFirstEvent = useCallback(
         (next: HomeData | null): void => {
-            setFirstEvent(true)
+            setFirstEvent('shown')
             if (!next) {
                 void refetch()
                 return
@@ -159,7 +137,11 @@ export function HomeView({
     const otherProject = data.other_project
 
     const ask: HomeAsk = (target, text, action, properties = {}) => {
-        void chat.ask(target, text).then((sent) => trackAction(track, action, { ...properties, via: chat.mode, sent }))
+        void chat
+            .ask(target, text)
+            .then((delivery) =>
+                trackAction(track, action, { ...properties, via: chat.mode, sent: delivery === 'sent' })
+            )
     }
 
     const refreshAll = (): void => {
@@ -196,17 +178,17 @@ export function HomeView({
                               onClick: () => ask('brief_me', briefMeMessage(projectId, days), 'brief_me', { days }),
                           }
                 }
-                status={chat.outcome ? askStatus(chat.mode, chat.outcome.sent) : null}
+                status={chat.outcome ? askStatus(chat.mode, chat.outcome.delivery) : null}
                 refresh={refresh}
                 onRefresh={refreshAll}
                 openLink={openLink}
             />
-            {firstEvent ? (
+            {firstEvent === 'shown' ? (
                 <FirstEventBanner
                     projectId={projectId}
                     app={app}
                     track={track}
-                    onDismiss={() => setFirstEvent(false)}
+                    onDismiss={() => setFirstEvent('dismissed')}
                 />
             ) : null}
             {data.has_events === false ? (

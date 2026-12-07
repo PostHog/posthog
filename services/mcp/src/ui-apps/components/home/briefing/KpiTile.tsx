@@ -1,11 +1,13 @@
 import { MessageSquare } from 'lucide-react'
+import { useMemo } from 'react'
 
 import { cn, Text } from '@posthog/quill'
+import { Sparkline } from '@posthog/quill-charts'
 
 import type { HomeBriefingDays, HomeMetric } from '../../../apps/home-data'
-import { deltaDescription, formatMetricValue, metricDelta } from './briefing-format'
+import { useMcpChartTheme } from '../../charts/theme'
+import { deltaDescription, formatMetricValue, metricDelta, sparklineDomain } from './briefing-format'
 import { DeltaBadge } from './DeltaBadge'
-import { Sparkline } from './Sparkline'
 import { useCountUp } from './useCountUp'
 
 export function KpiTile({
@@ -20,6 +22,8 @@ export function KpiTile({
     onAsk: () => void
 }): JSX.Element {
     const counted = useCountUp(metric.value)
+    const theme = useMcpChartTheme()
+    const domain = useMemo(() => sparklineDomain(metric.series), [metric.series])
     const value = formatMetricValue(metric.value, metric.format)
     const delta = metricDelta(metric.change, metric.higher_is_better)
     const previous = metric.previous === null ? null : formatMetricValue(metric.previous, metric.format)
@@ -57,7 +61,13 @@ export function KpiTile({
                 {delta ? <DeltaBadge delta={delta} /> : null}
             </span>
             {metric.series.length > 1 ? (
-                <Sparkline series={metric.series} />
+                <Sparkline
+                    data={metric.series}
+                    height={32}
+                    theme={theme}
+                    valueDomain={domain}
+                    className="pointer-events-none"
+                />
             ) : (
                 <span className="flex h-8 min-w-0 items-end">
                     {previous === null ? null : (
