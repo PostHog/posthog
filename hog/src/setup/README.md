@@ -80,7 +80,7 @@ sequenceDiagram
 
 ## You with a coding agent
 
-The agent runs every command. It works out what PostHog is for from your conversation and code, and picks session replay only when you asked for it or say yes when it asks. With telemetry on, it tells you the reason it passes and that hog sends it to PostHog. You approve the login, and it tells you what else PostHog can do at the end of its turn.
+The agent runs every command. It works out what PostHog is for from your conversation and code, and picks session replay only when you ask for it. With telemetry on, it tells you the reason it passed, that hog sent it to PostHog, and how to turn telemetry off. You approve the login, and it tells you what else PostHog can do at the end of its turn.
 
 ```mermaid
 sequenceDiagram
@@ -93,19 +93,15 @@ sequenceDiagram
     Agent->>hog: hog setup
     hog-->>Agent: run, with the product list
     Agent->>Agent: Work out what PostHog is for from the conversation and the code
-    opt The code or the conversation points to session replay, and you didn't ask for it
-        Agent->>You: Do you want session replay? It records what people do in the app
-        You->>Agent: Your answer
-    end
-    opt Telemetry is on
-        Agent->>You: The reason it passes, which hog sends to PostHog
-    end
     Agent->>hog: hog setup --reason "..." --products a,b
 
     Note over You,PH: 2. login
     hog->>PH: Start a device login
     hog-->>Agent: wait, with the link, the code and next.message
     Agent->>You: next.message: open the link, check the code, approve. This is US Cloud, tell me instead if you want the EU
+    opt Telemetry is on
+        Agent->>You: The reason it passed, that hog sent it to PostHog, and how to turn telemetry off
+    end
     opt You want the other region
         You->>Agent: Use the EU
         Agent->>hog: hog setup --region eu

@@ -195,11 +195,11 @@ export default defineCommand({
         '`hog setup status` shows the current step and changes nothing.',
         "In a folder that is already set up, `--products` adds those products: hog logs in to the project in posthog.json if it needs to, turns them on, and gives their skills. It doesn't install PostHog again.",
         'The setup belongs to the folder of the closest posthog.json, or to this folder when there is none, so each app in a monorepo has its own.',
-        'An agent works out the answers from the conversation and the code, and passes them as options. It runs `hog setup` again only when a step stops.',
+        'An agent works out the answers from the conversation and the code, and passes them as options. It passes `session-replay` only when the user asked for session replay. It runs `hog setup` again only when a step stops.',
     ].join('\n'),
     examples: [
         'hog setup',
-        'hog setup --reason "See where users drop off" --products product-analytics,session-replay',
+        'hog setup --reason "See where users drop off" --products product-analytics',
         'hog setup --reason "Track errors in our EU app" --products error-tracking --region eu',
         'hog setup --products error-tracking',
         'hog setup --reviewed',

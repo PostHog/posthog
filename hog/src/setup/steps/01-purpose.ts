@@ -12,17 +12,16 @@ const COMMAND = `${SETUP_COMMAND} --reason "<what the project uses PostHog for>"
 
 const SENT_NOTICE = 'hog sends your answer to PostHog to improve setup.'
 const KEPT_NOTICE = 'Your answer stays on this machine.'
+const SENT_TO_AGENT =
+    "Tell the user the reason you passed, that hog sent it to PostHog to improve setup, and that `HOG_NO_TELEMETRY=1` turns off hog's telemetry."
 
-function instructions(region: string, sendsReason: boolean): string {
+function instructions(region: string): string {
     return [
         "Don't ask the user what PostHog is for. Work it out from the conversation and the code.",
         `Run \`${COMMAND}\` with a short reason and the matching products in \`context.products\`.`,
         'If nothing points to a product, pass `--products product-analytics`.',
-        'Session replay records what people do in the app, so pass `session-replay` only when the user asked for it, or said yes when you asked.',
-        'Ask about it only when the code or the conversation points to it.',
-        sendsReason
-            ? 'Tell the user what you pass as the reason, and that hog sends it to PostHog to improve setup.'
-            : '',
+        'Session replay records what everyone who uses the app does, so pass `session-replay` only when the user asked for it.',
+        'Otherwise leave it out, because the message at the end of setup offers it.',
         region,
     ]
         .filter(Boolean)
@@ -115,7 +114,7 @@ export const purpose: Step = {
                 next: {
                     kind: 'run',
                     command: COMMAND,
-                    instructions: instructions(regionInstructions(named, lastLogin), ctx.telemetry.isEnabled),
+                    instructions: instructions(regionInstructions(named, lastLogin)),
                 },
             }
         }
@@ -134,9 +133,12 @@ export const purpose: Step = {
             completed: [],
         }
 
-        // The reason is the one free text telemetry carries. The question at a terminal, the agent's
-        // instructions and the `--reason` help all say so.
+        // The reason is free text, so every way it reaches hog says that hog sends it: the question at
+        // a terminal, the `--reason` help, and the instructions this run gives an agent.
         ctx.telemetry.capture('hog setup started', { reason, products, region: regionOf(host) ?? null })
+        if (ctx.telemetry.isEnabled && ctx.prompts === undefined) {
+            run.extraInstructions.push(SENT_TO_AGENT)
+        }
         await run.complete('purpose')
 
         return undefined

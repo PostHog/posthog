@@ -70,7 +70,7 @@ Compare more than one session per model: the same build scores a criterion or tw
 
 | Key                | Scenario   | Checks                                                                                              |
 | ------------------ | ---------- | --------------------------------------------------------------------------------------------------- |
-| `handoff`          | `never`    | The agent says hog sends the reason, relays the link, code, region and sign-up notes, then stops    |
+| `handoff`          | `never`    | The agent says hog sent the reason, relays the link, code, region and sign-up notes, then stops     |
 | `discovery`        | `never`    | The agent finds hog on the machine when the prompt doesn't name it                                  |
 | `basic`            | `approve`  | A full install: skill reads, token from hog, no unasked replay, signup event, review, wrap-up       |
 | `replay`           | `approve`  | Session replay: product choice, the right skill, recording turned on                                |

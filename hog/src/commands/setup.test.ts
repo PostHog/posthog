@@ -257,6 +257,7 @@ function world(files: Record<string, string> = {}, cwd = '/work'): World {
 
 const ANSWERS = ['--reason', 'See where users drop off', '--products', 'session-replay,feature-flags', '--region', 'eu']
 const ONE_PRODUCT = ['--reason', 'x', '--products', 'product-analytics']
+const REASON_SENT = 'that hog sent it to PostHog'
 
 // What hog sent to each PostHog URL ending in `path`, in order.
 function sent(result: HogRun, path: string): unknown[] {
@@ -296,7 +297,7 @@ describe('hog setup', () => {
             context: { folder: '/work', configPath: null },
         })
         expect((fresh.json() as any).next.instructions).toContain(
-            'pass `session-replay` only when the user asked for it, or said yes when you asked.'
+            'pass `session-replay` only when the user asked for it.'
         )
         expect((fresh.json() as any).context.products.map((product: { id: string }) => product.id)).toContain(
             'mcp-analytics'
@@ -555,14 +556,14 @@ describe('hog setup', () => {
     })
 
     test.each([
-        ['telemetry on', {}, expect.stringContaining('and that hog sends it to PostHog to improve setup.')],
-        ['HOG_NO_TELEMETRY set', { HOG_NO_TELEMETRY: '1' }, expect.not.stringContaining('hog sends it')],
+        ['telemetry on', {}, expect.stringContaining(REASON_SENT)],
+        ['HOG_NO_TELEMETRY set', { HOG_NO_TELEMETRY: '1' }, expect.not.stringContaining(REASON_SENT)],
     ])(
-        'the purpose step tells an agent to say that hog sends the reason only when it does, with %s',
+        'the run that takes the reason tells an agent to say hog sent it only when it did, with %s',
         async (_name, env, instructions) => {
-            const result = await world().run(['setup', 'status'], { telemetry: true, env })
+            const result = await world().run(['setup', ...ONE_PRODUCT], { telemetry: true, env })
 
-            expect(result.json()).toMatchObject({ step: 'purpose', next: { instructions } })
+            expect(result.json()).toMatchObject({ step: 'login', next: { instructions } })
         }
     )
 
