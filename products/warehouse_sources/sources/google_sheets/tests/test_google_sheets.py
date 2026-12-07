@@ -410,10 +410,6 @@ def test_retry_on_transient_api_error_retries_transient_token_refresh_error(erro
             id="refresh_error_invalid_grant",
         ),
         pytest.param(
-            google_auth_exceptions.TransportError("Read timed out."),
-            id="transport_error_without_network_cause",
-        ),
-        pytest.param(
             _chained(
                 google_auth_exceptions.RefreshError("invalid_grant: Invalid JWT Signature."),
                 ValueError("bad key"),
@@ -430,8 +426,8 @@ def test_retry_on_transient_api_error_retries_transient_token_refresh_error(erro
     ],
 )
 def test_retry_on_transient_api_error_does_not_retry_non_transient_token_refresh_error(error):
-    """An auth failure that is not a network blip or a Google frontend outage (e.g. a rotated or
-    invalid service-account key) can't recover, so it must fail on the first attempt."""
+    """A `RefreshError` that is neither a Google frontend outage nor wrapping a network blip (e.g. a
+    rotated or invalid service-account key) can't recover, so it must fail on the first attempt."""
     with mock.patch("products.warehouse_sources.sources.google_sheets.google_sheets.time"):
         fn = mock.MagicMock(side_effect=error)
 
