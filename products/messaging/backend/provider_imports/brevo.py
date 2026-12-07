@@ -143,6 +143,9 @@ _SUPPRESSIONS: dict[str, tuple[SuppressionSource, str]] = {
     "contactFlaggedAsSpam": (SuppressionSource.COMPLAINT, "Imported from Brevo (spam complaint)"),
     "adminBlocked": (SuppressionSource.MANUAL, "Imported from Brevo (blocked by your team)"),
 }
+# Brevo lists a contact who unsubscribed from its transactional email here, and stops that email to them. An opt-out
+# only stops marketing email in PostHog, so the address is suppressed too.
+_UNSUBSCRIBED_SUPPRESSION = (SuppressionSource.MANUAL, "Imported from Brevo (unsubscribed from transactional email)")
 # Every reason here blocks all email, so the strongest one names the row. A complaint wins because removing it asks for
 # confirmation, and a hard bounce wins over a block by the team because the address can't receive mail at all.
 _SUPPRESSION_RANK = {SuppressionSource.COMPLAINT: 3, SuppressionSource.BOUNCE: 2, SuppressionSource.MANUAL: 1}
@@ -217,11 +220,8 @@ class BrevoImportProvider(ImportProvider):
             count_labels=(
                 ("bounced", "Hard bounces, which block all email"),
                 ("complained", "Spam complaints, which block all email"),
-                ("manual", "Blocked by your team, which block all email"),
-                (
-                    "unsubscribed",
-                    "Unsubscribed, now opted out of all marketing email. PostHog still sends them transactional email.",
-                ),
+                ("manual", "Blocked by your team or unsubscribed from transactional email, which block all email"),
+                ("unsubscribed", "Unsubscribed, now also opted out of all marketing email"),
                 ("already_present", "Already in PostHog, left as they are"),
                 ("invalid", "Skipped because the address or reason isn't valid"),
             ),
@@ -429,6 +429,8 @@ def _to_category(group: Mapping[str, Any]) -> ImportedCategory | None:
         key=_category_key(group_id),
         name=(_text(group.get("name")) or str(group_id))[:128],
         description=_text(group.get("description")),
+        # Brevo's description is for the account's team, so recipients don't see it until someone writes one for them.
+        public_description="",
     )
 
 
@@ -510,8 +512,7 @@ def _read_blocked_contacts(client: BrevoClient) -> _BlockedList:
             if code in _UNSUBSCRIBED_REASONS:
                 if exact := exact_email(entry.get("email")):
                     blocked.unsubscribed.add(exact)
-                continue
-            source, text = _SUPPRESSIONS[code]
+            source, text = _UNSUBSCRIBED_SUPPRESSION if code in _UNSUBSCRIBED_REASONS else _SUPPRESSIONS[code]
             # A hard bounce means the address takes no mail at all, whichever sender Brevo names on it.
             blocked.blocked_for_all_senders = (
                 blocked.blocked_for_all_senders or code == "hardBounce" or not _text(entry.get("senderEmail"))
@@ -559,9 +560,8 @@ def _save_blocked_contacts(context: ImportContext, entries: list[_BlockedAddress
     opted_out = import_opt_outs(
         context.team_id, {email: [ALL_MESSAGE_PREFERENCE_CATEGORY_ID] for email in unsubscribed}, context.created_by_id
     )
-    # PostHog can't block an address for one sender, or block transactional email by opting out, so these are named.
+    # PostHog can't block an address for one sender, so these are named.
     widened = sum(1 for entry in entries if entry.suppression is not None and not entry.blocked_for_all_senders)
-    still_sent = sum(1 for entry in entries if entry.unsubscribed and entry.suppression is None)
     items: list[ImportItem] = []
     if widened:
         items.append(
@@ -571,19 +571,6 @@ def _save_blocked_contacts(context: ImportContext, entries: list[_BlockedAddress
                 notes=(
                     f"Brevo blocks {widened} of these addresses for some senders only. PostHog can't block an address "
                     "for one sender, so it blocks them for every sender.",
-                ),
-            )
-        )
-    if still_sent:
-        items.append(
-            ImportItem(
-                label="Unsubscribed from transactional email in Brevo",
-                status="skipped",
-                notes=(
-                    f"{'1 address' if still_sent == 1 else f'{still_sent} addresses'} unsubscribed from transactional "
-                    "email in Brevo. PostHog opts them out of "
-                    "marketing email but still sends them transactional email. Add them to your suppression list if "
-                    "they shouldn't get any.",
                 ),
             )
         )

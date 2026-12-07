@@ -82,11 +82,13 @@ class TestBrevoImport(BaseTest):
             "bounced@example.com": (SuppressionSource.BOUNCE, True),
             "spam@example.com": (SuppressionSource.COMPLAINT, True),
             "manual@example.com": (SuppressionSource.MANUAL, True),
+            "left@example.com": (SuppressionSource.MANUAL, True),
         }
         categories = dict(
             MessageCategory.objects.filter(team_id=self.team.id, deleted=False).values_list("key", "name")
         )
         assert categories == {"brevo_consent_11": "Product updates", "brevo_consent_12": "Events"}
+        assert not MessageCategory.objects.filter(team_id=self.team.id).exclude(public_description="").exists()
         product_updates = str(MessageCategory.objects.get(team_id=self.team.id, key="brevo_consent_11").id)
         events = str(MessageCategory.objects.get(team_id=self.team.id, key="brevo_consent_12").id)
         # Brevo sends a consent group's campaigns only to contacts who joined it, and only Zoe joined Events.
@@ -118,14 +120,12 @@ class TestBrevoImport(BaseTest):
         assert run.progress["blocked_contacts"]["counts"] == {
             "bounced": 1,
             "complained": 1,
-            "manual": 1,
+            "manual": 2,
             "unsubscribed": 1,
             "already_present": 0,
             "invalid": 1,
         }
-        assert [item["label"] for item in run.progress["blocked_contacts"]["items"]] == [
-            "Unsubscribed from transactional email in Brevo"
-        ]
+        assert not run.progress["blocked_contacts"].get("items")
         assert run.progress["campaigns"]["counts"]["not_selected"] == 1
         assert run.progress["domains"]["counts"] == {"needs_setup": 2}
         assert run.progress["domains"]["processed"] == 2
