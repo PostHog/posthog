@@ -1457,7 +1457,7 @@ class TestUserGitHubIntegration(APIBaseTest):
         expected_rotated: bool,
         mock_post,
     ):
-        mock_response = MagicMock()
+        mock_response = MagicMock(status_code=200)
         mock_response.json.return_value = {
             "access_token": "gho_new",
             **refresh_token_field,
@@ -1483,7 +1483,7 @@ class TestUserGitHubIntegration(APIBaseTest):
     def test_refresh_clears_expiry_metadata_when_github_omits_expiry_fields(self, mock_post):
         """Non-expiring tokens omit expires_in / refresh_token_expires_in; stale DB expiries must be cleared."""
         # https://app.graphite.com/github/pr/PostHog/posthog/55303#comment-PRRC_kwDODg-Tdc67nmop
-        mock_response = MagicMock()
+        mock_response = MagicMock(status_code=200)
         mock_response.json.return_value = {
             "access_token": "gho_non_expiring",
             "refresh_token": "ghr_rotated",
@@ -1510,7 +1510,7 @@ class TestUserGitHubIntegration(APIBaseTest):
     @override_settings(GITHUB_APP_CLIENT_ID="client_id", GITHUB_APP_CLIENT_SECRET="client_secret")
     @patch("posthog.models.user_integration.requests.post")
     def test_refresh_keeps_the_row_and_flags_it_on_unrecoverable_error(self, mock_post):
-        mock_response = MagicMock()
+        mock_response = MagicMock(status_code=200)
         mock_response.json.return_value = {"error": "bad_refresh_token"}
         mock_post.return_value = mock_response
 
@@ -1529,6 +1529,12 @@ class TestUserGitHubIntegration(APIBaseTest):
     @parameterized.expand(
         [
             ("github_server_error", 500, ValueError("not json"), (GitHubIntegrationError, 500)),
+            (
+                "github_server_error_with_oauth_error",
+                503,
+                {"error": "bad_refresh_token"},
+                (GitHubIntegrationError, 503),
+            ),
             ("unexpected_client_error", 400, {"error": "unexpected_error"}, (Exception, None)),
         ]
     )
@@ -1566,7 +1572,7 @@ class TestUserGitHubIntegration(APIBaseTest):
     @override_settings(GITHUB_APP_CLIENT_ID="client_id", GITHUB_APP_CLIENT_SECRET="client_secret")
     @patch("posthog.models.user_integration.requests.post")
     def test_get_usable_user_access_token_refreshes_when_expired(self, mock_post):
-        mock_response = MagicMock()
+        mock_response = MagicMock(status_code=200)
         mock_response.json.return_value = {
             "access_token": "gho_refreshed",
             "refresh_token": "ghr_new",
