@@ -64,7 +64,10 @@ from posthog.models.activity_logging.activity_log import Change, Detail, Trigger
 from posthog.models.comment import Comment
 from posthog.models.person.person import Person
 from posthog.models.person.util import get_person_by_distinct_id, get_persons_by_distinct_ids
-from posthog.models.uploaded_media import MEDIA_PURPOSE_CONVERSATIONS_PRIVATE_ATTACHMENT, is_inline_safe_content_type
+from posthog.models.uploaded_media import (
+    MEDIA_PURPOSE_CONVERSATIONS_UNSENT_PRIVATE_ATTACHMENT,
+    is_inline_safe_content_type,
+)
 from posthog.permissions import (
     APIScopePermission,
     filter_visible_project_objects,
@@ -167,11 +170,9 @@ from products.conversations.backend.services.setup_test_ticket import (
 )
 from products.conversations.backend.services.team_attachments import (
     TEAM_DOWNLOAD_URL_SECONDS,
-    claim_team_attachments,
     download_url,
     get_ticket_team_attachment,
     team_attachment_url,
-    team_attachments_context,
 )
 from products.conversations.backend.tasks.email import cancel_pending_email_replies_for_ticket
 
@@ -2223,13 +2224,7 @@ class TicketViewSet(
         if is_scout_sandbox_request(request) and not is_private:
             raise PermissionDenied("Scouts can only add private notes. Set is_private to true.")
 
-        item_context = {
-            "author_type": "support",
-            "is_private": is_private,
-            **team_attachments_context(
-                claim_team_attachments(self.team, str(ticket.id), rich_content, uploader_id=request.user.id)
-            ),
-        }
+        item_context = {"author_type": "support", "is_private": is_private}
 
         def create_comment() -> Comment:
             # ATOMIC_REQUESTS is off, so wrap the comment insert with the email-outbox write.
@@ -2336,10 +2331,10 @@ class TicketViewSet(
             content_type,
             content,
             validate_images=False,
-            purpose=MEDIA_PURPOSE_CONVERSATIONS_PRIVATE_ATTACHMENT
+            purpose=MEDIA_PURPOSE_CONVERSATIONS_UNSENT_PRIVATE_ATTACHMENT
             if is_private
             else CONVERSATIONS_ATTACHMENT_MEDIA_PURPOSE,
-            # A reply may link a private document only when its author uploaded it.
+            # A ticket serves a private document only from a message that its uploader wrote.
             created_by_id=request.user.id if is_private else None,
         )
         if uploaded_media is None:
@@ -2384,7 +2379,8 @@ class TicketViewSet(
     def attachment_download(self, request: Request, *args: Any, **kwargs: Any) -> HttpResponseRedirect:
         """Download a private document from this ticket.
 
-        Only a document that a message on this ticket links to is served.
+        A document is served only while a message on this ticket links it, and only when the
+        author of that message uploaded it.
         """
         ticket = self.get_object()
         media = get_ticket_team_attachment(self.team_id, str(ticket.id), kwargs["media_id"])

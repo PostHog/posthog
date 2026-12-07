@@ -22,7 +22,7 @@ from posthog.models.data_deletion_request import (
 )
 from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.team.extensions import get_or_create_team_extension
-from posthog.models.uploaded_media import MEDIA_PURPOSE_CONVERSATIONS_PRIVATE_ATTACHMENT, UploadedMedia
+from posthog.models.uploaded_media import UploadedMedia
 from posthog.storage import object_storage
 
 from products.business_knowledge.backend.facade.api import purge_ticket_derived_rows
@@ -36,6 +36,7 @@ from products.conversations.backend.models import (
 from products.conversations.backend.models.constants import Status
 from products.conversations.backend.models.ticket import TICKET_HARD_DELETE_AFTER, Ticket
 from products.conversations.backend.services.attachments import CONVERSATIONS_ATTACHMENT_MEDIA_PURPOSE
+from products.conversations.backend.services.team_attachments import TEAM_DOCUMENT_PURPOSES, sweep_unsent_team_documents
 from products.conversations.backend.services.widget_attachments import sweep_abandoned_widget_uploads
 
 logger = structlog.get_logger(__name__)
@@ -160,7 +161,7 @@ def _ticket_owned_media(*, team_id: int, ticket_id: str, media_ids: set[str]) ->
         UploadedMedia.objects.filter(
             team_id=team_id,
             id__in=media_ids,
-            purpose__in=(CONVERSATIONS_ATTACHMENT_MEDIA_PURPOSE, MEDIA_PURPOSE_CONVERSATIONS_PRIVATE_ATTACHMENT),
+            purpose__in=(CONVERSATIONS_ATTACHMENT_MEDIA_PURPOSE, *TEAM_DOCUMENT_PURPOSES),
         )
     )
     if not candidates:
@@ -364,3 +365,4 @@ def purge_deleted_tickets() -> None:
 )
 def sweep_abandoned_widget_uploads_task() -> None:
     sweep_abandoned_widget_uploads()
+    sweep_unsent_team_documents()

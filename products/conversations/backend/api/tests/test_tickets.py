@@ -41,7 +41,11 @@ from posthog.api.tagged_item import TAG_NAME_MAX_LENGTH
 from posthog.models import ActivityLog, Comment, Organization, Tag, TaggedItem, Team, User
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.personal_api_key import PersonalAPIKey
-from posthog.models.uploaded_media import MEDIA_PURPOSE_CONVERSATIONS_PRIVATE_ATTACHMENT, UploadedMedia
+from posthog.models.uploaded_media import (
+    MEDIA_PURPOSE_CONVERSATIONS_PRIVATE_ATTACHMENT,
+    MEDIA_PURPOSE_CONVERSATIONS_UNSENT_PRIVATE_ATTACHMENT,
+    UploadedMedia,
+)
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.rate_limit import TicketTagsBurstThrottle
 from posthog.redis import get_client
@@ -79,6 +83,10 @@ from products.conversations.backend.reply_dedupe import (
 )
 from products.conversations.backend.services.attachments import CONVERSATIONS_ATTACHMENT_MEDIA_PURPOSE
 from products.conversations.backend.services.identity import compute_identity_hash
+from products.conversations.backend.services.team_attachments import (
+    UNSENT_DOCUMENT_MAX_AGE,
+    sweep_unsent_team_documents,
+)
 from products.dashboards.backend.facade.testing import create_dashboard
 
 from ee.clickhouse.materialized_columns.columns import get_bloom_filter_lower_index_name
@@ -3889,27 +3897,38 @@ class TestTicketAttachmentsAPI(APIBaseTest):
             status=Status.OPEN,
         )
 
-    def _reply_with_link(self, ticket: Ticket, url: str):
+    def _send_with_link(
+        self, ticket: Ticket, url: str | None, *, via_ticket_api: bool = False, edit: str | None = None
+    ):
+        text = {"type": "text", "text": "report.csv"}
+        if url is not None:
+            text["marks"] = [{"type": "link", "attrs": {"href": url}}]  # type: ignore[assignment]
+        message = f"Here it is [report.csv]({url})" if url is not None else "Here it is"
+        rich_content = {
+            "type": "doc",
+            "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Here it is "}, text]}],
+        }
+        if edit is not None:
+            return self.client.patch(
+                f"/api/projects/{self.team.id}/comments/{edit}/",
+                {"content": message, "rich_content": rich_content},
+                format="json",
+            )
+        if via_ticket_api:
+            return self.client.post(
+                f"/api/projects/{self.team.id}/conversations/tickets/{ticket.id}/reply/",
+                {"message": message, "rich_content": rich_content},
+                format="json",
+            )
+        # The Support UI sends a reply through the comments API.
         return self.client.post(
-            f"/api/projects/{self.team.id}/conversations/tickets/{ticket.id}/reply/",
+            f"/api/projects/{self.team.id}/comments/",
             {
-                "message": f"Here it is [report.csv]({url})",
-                "rich_content": {
-                    "type": "doc",
-                    "content": [
-                        {
-                            "type": "paragraph",
-                            "content": [
-                                {"type": "text", "text": "Here it is "},
-                                {
-                                    "type": "text",
-                                    "text": "report.csv",
-                                    "marks": [{"type": "link", "attrs": {"href": url}}],
-                                },
-                            ],
-                        }
-                    ],
-                },
+                "content": message,
+                "rich_content": rich_content,
+                "scope": "conversations_ticket",
+                "item_id": str(ticket.id),
+                "item_context": {"author_type": "support", "is_private": False},
             },
             format="json",
         )
@@ -3927,12 +3946,18 @@ class TestTicketAttachmentsAPI(APIBaseTest):
         assert media.purpose == CONVERSATIONS_ATTACHMENT_MEDIA_PURPOSE
         assert response.json()["url"] == media.get_absolute_url()
 
-    @parameterized.expand([("verified_viewer", True), ("session_viewer", False)])
+    @parameterized.expand(
+        [
+            ("verified_viewer_comments_api", True, False),
+            ("session_viewer_comments_api", False, False),
+            ("verified_viewer_ticket_api", True, True),
+        ]
+    )
     @patch(
         "products.conversations.backend.services.team_attachments.object_storage.get_presigned_url",
         return_value="https://storage.example.com/signed-download",
     )
-    def test_widget_ticket_document_is_private(self, _name, viewer_verified, _mock_presign, _mock_save):
+    def test_widget_ticket_document_is_private(self, _name, viewer_verified, via_ticket_api, _mock_presign, _mock_save):
         secret = "test_secret_key_for_hmac"
         widget_token = "test_widget_token_team_attachments"
         self.team.conversations_settings = {"widget_public_token": widget_token}
@@ -3948,41 +3973,51 @@ class TestTicketAttachmentsAPI(APIBaseTest):
         assert upload.status_code == status.HTTP_201_CREATED, upload.json()
         media = UploadedMedia.objects.get(team=self.team, file_name="report.csv")
         url = upload.json()["url"]
-        assert media.purpose == MEDIA_PURPOSE_CONVERSATIONS_PRIVATE_ATTACHMENT
+        assert media.purpose == MEDIA_PURPOSE_CONVERSATIONS_UNSENT_PRIVATE_ATTACHMENT
         assert url.endswith(f"/conversations/tickets/{ticket.id}/attachments/{media.id}/")
         media.media_location = "private/report.csv"
         media.save()
         assert self.client.get(f"/uploaded_media/{media.id}").status_code == status.HTTP_404_NOT_FOUND
-        # No message lists the document yet, so the ticket does not serve it.
+        # No message links the document yet, so the ticket does not serve it.
         assert self.client.get(url).status_code == status.HTTP_404_NOT_FOUND
-
-        # Neither this ticket's link nor another team member's link gives another ticket the document.
-        assert self._reply_with_link(other_ticket, url).status_code == status.HTTP_201_CREATED
-        other_url = f"{tickets_url}/{other_ticket.id}/attachments/{media.id}/"
-        self.client.force_login(User.objects.create_and_join(self.organization, "second@posthog.com", "password"))
-        assert self._reply_with_link(other_ticket, other_url).status_code == status.HTTP_201_CREATED
-        assert self.client.get(other_url).status_code == status.HTTP_404_NOT_FOUND
-        self.client.force_login(self.user)
-
-        assert self._reply_with_link(ticket, url).status_code == status.HTTP_201_CREATED
-        download = self.client.get(url)
-        assert download.status_code == status.HTTP_302_FOUND
-        assert download["Location"] == "https://storage.example.com/signed-download"
 
         viewer = (
             {"identity_distinct_id": "user_123", "identity_hash": compute_identity_hash("user_123", secret)}
             if viewer_verified
             else {"widget_session_id": ticket.widget_session_id}
         )
-        cache.clear()
-        messages = APIClient().get(
-            f"/api/conversations/v1/widget/messages/{ticket.id}",
-            viewer,
-            headers={"x-conversations-token": widget_token},
-        )
-        assert messages.status_code == status.HTTP_200_OK, messages.json()
-        message = messages.json()["messages"][-1]
-        widget_view = json.dumps(messages.json())
+
+        def widget_messages() -> dict:
+            cache.clear()
+            response = APIClient().get(
+                f"/api/conversations/v1/widget/messages/{ticket.id}",
+                viewer,
+                headers={"x-conversations-token": widget_token},
+            )
+            assert response.status_code == status.HTTP_200_OK, response.json()
+            return response.json()
+
+        # Neither this ticket's link nor another team member's link gives another ticket the document.
+        assert self._send_with_link(other_ticket, url).status_code == status.HTTP_201_CREATED
+        other_url = f"{tickets_url}/{other_ticket.id}/attachments/{media.id}/"
+        self.client.force_login(User.objects.create_and_join(self.organization, "second@posthog.com", "password"))
+        assert self._send_with_link(other_ticket, other_url).status_code == status.HTTP_201_CREATED
+        assert self.client.get(other_url).status_code == status.HTTP_404_NOT_FOUND
+        # A link from a team member who did not upload the document serves it to nobody.
+        assert self._send_with_link(ticket, url).status_code == status.HTTP_201_CREATED
+        assert self.client.get(url).status_code == status.HTTP_404_NOT_FOUND
+        assert "signed-download" not in json.dumps(widget_messages())
+        self.client.force_login(self.user)
+
+        sent = self._send_with_link(ticket, url, via_ticket_api=via_ticket_api)
+        assert sent.status_code == status.HTTP_201_CREATED, sent.json()
+        download = self.client.get(url)
+        assert download.status_code == status.HTTP_302_FOUND
+        assert download["Location"] == "https://storage.example.com/signed-download"
+
+        messages = widget_messages()
+        message = messages["messages"][-1]
+        widget_view = json.dumps(messages)
         assert str(media.id) not in widget_view
         assert "report.csv" in message["content"]
         assert [attachment["name"] for attachment in message["attachments"]] == ["report.csv"]
@@ -3990,6 +4025,41 @@ class TestTicketAttachmentsAPI(APIBaseTest):
         assert message["attachments"][0].get("url") == (
             "https://storage.example.com/signed-download" if viewer_verified else None
         )
+
+        # Removing the link from the message stops both downloads.
+        assert self._send_with_link(ticket, None, edit=sent.json()["id"]).status_code == status.HTTP_200_OK
+        assert self.client.get(url).status_code == status.HTTP_404_NOT_FOUND
+        assert "signed-download" not in json.dumps(widget_messages())
+
+    @patch("products.conversations.backend.services.team_attachments.object_storage.delete")
+    def test_sweep_deletes_only_old_documents_that_no_message_links(self, mock_delete, _mock_save):
+        ticket = self._widget_ticket()
+        old = timezone.now() - UNSENT_DOCUMENT_MAX_AGE - timedelta(hours=1)
+
+        def document(name: str, *, created_at=None) -> UploadedMedia:
+            media = UploadedMedia.objects.create(
+                team=self.team,
+                created_by=self.user,
+                file_name=name,
+                media_location=f"private/{name}",
+                purpose=MEDIA_PURPOSE_CONVERSATIONS_UNSENT_PRIVATE_ATTACHMENT,
+            )
+            if created_at is not None:
+                UploadedMedia.objects.filter(id=media.id).update(created_at=created_at)
+            return media
+
+        abandoned = document("abandoned.csv", created_at=old)
+        sent = document("sent.csv", created_at=old)
+        draft = document("draft.csv")
+        sent_url = f"/api/projects/{self.team.id}/conversations/tickets/{ticket.id}/attachments/{sent.id}/"
+        assert self._send_with_link(ticket, sent_url).status_code == status.HTTP_201_CREATED
+
+        assert sweep_unsent_team_documents() == 1
+
+        mock_delete.assert_called_once_with("private/abandoned.csv")
+        assert not UploadedMedia.objects.filter(id=abandoned.id).exists()
+        assert UploadedMedia.objects.get(id=sent.id).purpose == MEDIA_PURPOSE_CONVERSATIONS_PRIVATE_ATTACHMENT
+        assert UploadedMedia.objects.get(id=draft.id).purpose == MEDIA_PURPOSE_CONVERSATIONS_UNSENT_PRIVATE_ATTACHMENT
 
     def test_upload_rejects_disguised_image(self, _mock_save):
         response = self._upload(SimpleUploadedFile("shot.png", b"<script>alert(1)</script>", "image/png"))

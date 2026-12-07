@@ -799,9 +799,9 @@ class WidgetMessagesView(APIView):
             body = widget_team_message_body(
                 m.content,
                 m.rich_content,
-                m.item_context,
                 team_id=team.id,
                 ticket_id=str(ticket.id),
+                author_id=m.created_by_id,
                 show_attachment_urls=viewer_verified,
             ) or widget_message_body(
                 m.content,

@@ -784,7 +784,8 @@ export const getConversationsTicketsAttachmentsRetrieveUrl = (projectId: string,
 /**
  * Download a private document from this ticket.
  *
- * Only a document that a message on this ticket links to is served.
+ * A document is served only while a message on this ticket links it, and only when the
+ * author of that message uploaded it.
  */
 export const conversationsTicketsAttachmentsRetrieve = async (
     projectId: string,
