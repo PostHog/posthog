@@ -1,6 +1,6 @@
 """Catalog setup evals: the agent finds catalog metrics in the work that the team already looks at.
 
-The seeded project has two dashboards that the whole team opened yesterday, one that the same people last opened
+The seeded project has two dashboards that the whole team opens every week, one that the same people last opened
 months ago, a notebook whose measure spans two SQL cells, and one approved metric that repeats a tile under a different
 name.
 

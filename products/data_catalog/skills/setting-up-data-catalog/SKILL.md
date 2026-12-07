@@ -61,7 +61,7 @@ Write the fields for a reader who does not know the query:
 
 ## Quick start
 
-The goal is a shortlist of the measures and definitions that the team already relies on, in about 6 source reads.
+The goal is a shortlist of the measures and definitions that the team already relies on, in about 8 PostHog reads.
 Show the shortlist and ask before you create anything. A request to set up the catalog is not a yes to create metrics.
 Skip the question only when the request itself tells you to create the metrics without asking.
 Do not scan the query log or sample joins here. Those steps are slow, and the team gets no value from them until
@@ -69,95 +69,67 @@ metrics exist.
 
 ### 1. Find the sources
 
-When the user names a dashboard, canvas, notebook or insight, start from it. A named source needs no usage evidence,
-so read it even when nobody opens it. Still read the catalog (read 1).
+Users rarely know which sources to name, so find the work that people come back to. Run these reads together:
 
-Otherwise, the reads below find the work that the team uses. Run the independent ones together.
-
-1. The catalog. Keep the list, because you skip each measure that an approved or a proposed metric already covers.
-   This read is smaller than `posthog:metric-list`, which also returns each full definition:
+1. The catalog, with the start of each definition. You compare it with what each source computes in step 3:
 
    ```sql
-   SELECT name, status, substringUTF8(description, 1, 200) AS description
+   SELECT name, status, substringUTF8(description, 1, 200) AS description,
+       substringUTF8(definition, 1, 400) AS definition_head
    FROM system.information_schema.metrics
    ORDER BY name
    LIMIT 500
    ```
 
-2. `posthog:insights-trending-retrieve` with `days: 30` and `limit: 20`. `view_count` is the number of people who opened
-   the insight in that window, on its own or on a dashboard. This is your main ranking. If the call times out, retry it
-   once.
-   A dashboard view counts as a view of each tile, so the tiles of a busy dashboard all get the same count and fill
-   the list. When all rows come from one or two dashboards, read one more page with `offset: 20`.
-   On a tie, the tool lists the insight that someone edited most recently first. Keep that order.
-3. The query kind of every insight on the pages you read, an active alert, and the start of each query.
-   Pass `truncate: false`:
+2. `posthog:file-system-most-viewed-list` three times, with `type` set to `dashboard`, `notebook` and `canvas`, and
+   `limit: 5`. It ranks items by `repeat_viewers`, the people who opened the item on 2 or more days in the last 30
+   days. If the tool is not available, find the sources as
+   [references/sources-without-view-counts.md](references/sources-without-view-counts.md) says, then go to step 2.
 
-   ```sql
-   SELECT short_id, name,
-       coalesce(nullIf(JSONExtractString(query, 'source', 'kind'), ''), JSONExtractString(query, 'kind')) AS query_kind,
-       id IN (SELECT insight_id FROM system.alerts WHERE enabled) AS has_alert,
-       substringUTF8(coalesce(nullIf(JSONExtractString(query, 'source', 'query'), ''),
-           nullIf(JSONExtractRaw(query, 'source', 'series'), ''), query), 1, 400) AS query_head
-   FROM system.insights
-   WHERE short_id IN ('<short_id>', '<short_id>')
-   ```
+Choose up to 3 dashboards, 3 notebooks and 2 canvases, with the most repeat viewers first. An item with no repeat
+viewers is weak evidence, so take it only when nothing else ranks. A dashboard that a product made from a template,
+such as a default analytics dashboard, shows the product's own charts. Read it last.
 
-4. The dashboards that hold them:
+When the user names a source, read it too, even when nobody opens it.
 
-   ```sql
-   SELECT i.short_id AS short_id, groupUniqArray(d.name) AS dashboards
-   FROM system.dashboard_tiles AS t
-   JOIN system.insights AS i ON i.id = t.insight_id
-   JOIN system.dashboards AS d ON d.id = t.dashboard_id
-   WHERE i.short_id IN ('<short_id>', '<short_id>') AND NOT t.deleted AND d.deleted = 0
-   GROUP BY short_id
-   ```
+Then read the sources. `posthog:notebooks-get` and `posthog:canvas-source-retrieve` return the whole document, often
+more than 50 KB. Do not call `posthog:notebooks-get` to scan a notebook; use the SQL read below.
 
-5. The SQL cells of the notebooks that changed in the last 30 days. The query drops the cells that run on a direct
-   connection, because a metric runs in PostHog. The ones with the most days between creation and the last edit come
-   first. Pass `truncate: false`:
-
-   ```sql
-   SELECT short_id, title, dateDiff('day', created_at, last_modified_at) AS days_from_create_to_edit,
-       arraySlice(arrayMap(cell -> substringUTF8(cell[2], 1, 600),
-           arrayFilter(cell -> NOT (cell[1] LIKE '%connectionId=%' OR cell[3] LIKE '%connectionId=%'),
-               extractAllGroupsVertical(markdown, '<SQLV2([^>]*?) code="((?:[^"\\\\]|\\\\.)*)"([^>]*)'))), 1, 5) AS sql_cells
-   FROM system.notebooks
-   WHERE deleted = 0 AND visibility = 'default' AND markdown LIKE '%<SQLV2 %'
-       AND last_modified_at > now() - INTERVAL 30 DAY
-   ORDER BY days_from_create_to_edit DESC, last_modified_at DESC
-   LIMIT 5
-   ```
-
-6. The pinned canvases that changed in the last 30 days, only when `posthog:canvas-source-retrieve` is available.
-   A canvas source is large, so read at most 2:
-
-   ```sql
-   SELECT id, name, updated_at FROM system.canvases
-   WHERE pinned_at IS NOT NULL AND updated_at > now() - INTERVAL 30 DAY
-   ORDER BY updated_at DESC
-   LIMIT 2
-   ```
-
-To read a named source, or one of the sources above in full:
-
-- **A dashboard.** Run read 3 with this `WHERE` clause:
+- **Dashboards.** One read for all of them. Pass `truncate: false`:
 
   ```sql
-  WHERE id IN (SELECT insight_id FROM system.dashboard_tiles WHERE dashboard_id = <id> AND NOT deleted)
+  SELECT d.name AS dashboard, i.short_id AS short_id, i.name AS name,
+      coalesce(nullIf(JSONExtractString(i.query, 'source', 'kind'), ''), JSONExtractString(i.query, 'kind')) AS query_kind,
+      i.id IN (SELECT insight_id FROM system.alerts WHERE enabled) AS has_alert,
+      substringUTF8(coalesce(nullIf(JSONExtractString(i.query, 'source', 'query'), ''),
+          nullIf(JSONExtractRaw(i.query, 'source', 'series'), ''), i.query), 1, 600) AS query_head
+  FROM system.dashboard_tiles AS t
+  JOIN system.insights AS i ON i.id = t.insight_id
+  JOIN system.dashboards AS d ON d.id = t.dashboard_id
+  WHERE t.dashboard_id IN (<id>, <id>) AND NOT t.deleted
   ```
 
-- **A notebook.** Call `posthog:notebooks-get`. It returns the full code of each cell and the cells that each one reads.
-- **A canvas.** Call `posthog:canvas-source-retrieve`. Its queries are SQL strings in the source, often passed to
-  `ph.query`. A query built from what the viewer selects is a template: take the measure, not one selection.
+- **Notebooks.** One read for all of them. It drops the cells that run on a direct connection, because a metric runs
+  in PostHog. Pass `truncate: false`:
+
+  ```sql
+  SELECT short_id, title,
+      arrayMap(cell -> substringUTF8(cell[2], 1, 1500),
+          arrayFilter(cell -> NOT (cell[1] LIKE '%connectionId=%' OR cell[3] LIKE '%connectionId=%'),
+              extractAllGroupsVertical(markdown, '<SQLV2([^>]*?) code="((?:[^"\\\\]|\\\\.)*)"([^>]*)'))) AS sql_cells
+  FROM system.notebooks
+  WHERE short_id IN ('<short_id>', '<short_id>')
+  ```
+
+- **Canvases.** Call `posthog:canvas-source-retrieve` for each one. Its queries are SQL strings in the source, often
+  passed to `ph.query`. A query built from what the viewer selects is a template: take the measure, not one selection.
 
 ### 2. Find what each source defines
 
 Read each source as a whole, as an analyst would. Do not copy its queries one by one. Write down:
 
-- **Measures.** A split of a measure by breakdown, chart type or date range is the same measure. Keep one metric for each
-  measure.
+- **Measures.** A split of a measure by breakdown, chart type or date range is the same measure. Count measures, not
+  tiles: ten tiles of revenue by product are one measure.
 - **Shared filters.** A filter that many queries repeat, such as the exclusion of internal users, is part of the
   definition. Keep it in each metric that needs it, and name it in the shortlist.
 - **Shared views.** A saved view that several queries read holds a definition that the team reuses. Offer it as a
@@ -167,45 +139,52 @@ When a measure needs more than one query, write one query that holds all of it:
 
 1. A notebook cell reads an earlier cell as `{name}`. Put the code of the earlier cell in a `WITH name AS (...)` clause.
 2. A canvas or a notebook can combine two results in code. Do the same arithmetic in SQL.
-3. Run the merged query once with `posthog:execute-sql` to check it. A merged query that fails is not a candidate.
+3. A query that reads a period variable, such as `{variables.quarter}`, defines a series. Rewrite it to group by that
+   period.
+4. Run the merged query once with `posthog:execute-sql` to check it. A merged query that fails is not a candidate.
 
-A metric runs in PostHog. Read 5 leaves out the notebook cells that run on a direct connection. When a named source has
-such a cell, rewrite it against the tables synced into PostHog, or skip it and say so.
+A metric runs in PostHog. When a source has a cell that runs on a direct connection, rewrite it against the tables
+synced into PostHog, or skip it and say so.
 
-### 3. Choose up to 10 measures
+### 3. Decide what is worth a metric
 
-Measures from a named source come first. Rank the others by viewers, then by the number of dashboards, then by an active
-alert. First drop the measures below. Then take at most 5 of the remaining measures from one dashboard, so that the
-shortlist covers more than the busiest dashboard. The cap does not apply to a named source.
-Drop:
+Judge the measure, not the source it sits in. Give each measure one of these outcomes:
 
-- **What the catalog covers.** Compare what the metrics compute, not their names. Read `query_head` against the
-  metric descriptions. A metric "Completed orders" can be the same measure as a tile "Checkouts per day".
-- **Splits of a measure you already have.** A tile that only adds a breakdown, another chart type or another date range
-  is the same measure. Keep one metric for each measure.
-- **Work nobody opens.** An insight that is absent from the 30-day list is not evidence, however good its name is,
-  unless the user named its source.
-- **Kinds the catalog does not accept.** `TrendsQuery`, `FunnelsQuery` and `HogQLQuery` insights work. Retention,
-  lifecycle, stickiness and paths insights do not, so leave them out of the first batch and say so in the report.
+- **New.** An aggregate with a clear grain, such as a total, a count, a rate or an average over a period, that the
+  team comes back to. A tile that shows only the latest period passes when its query can take a time grain.
+- **Covered.** An approved or a proposed metric computes the same thing. Compare `definition_head` and the description
+  with what the source computes, not the names. A metric "Completed orders" can be a tile "Checkouts per day". Skip it.
+- **Differs from the catalog.** A metric for the same measure computes it another way, such as with another event,
+  filter or discount. Do not create a second metric. Show both definitions, so the user can decide which is right.
+- **Needs a definition.** A source names a measure in text or in a title, but no query computes it. Show it, and
+  create nothing.
+- **Skip.** Splits of a measure you already have; queries fixed to one customer, one account or one person; row
+  lists; exploration queries; and kinds the catalog does not accept. `TrendsQuery`, `FunnelsQuery` and `HogQLQuery`
+  insights work. Retention, lifecycle, stickiness and paths insights do not, so say so in the report.
 
-From a notebook or a canvas, take a measure only when it is an aggregate with a clear grain, such as a rate or a total
-over a period. Skip exploration queries, row lists, and queries fixed to one date or one customer. Skip a notebook that
-reads as a one-off report or investigation. For a notebook, the evidence is its title
-and the days from its creation to its last edit, because notebooks have no view count.
+An operational measure, such as an error rate or a latency, is worth a metric when an active alert watches it.
 
-When the team has few viewed insights, propose fewer metrics. Do not fill the list to 10.
+Choose up to 10 **New** measures. Measures from a named source come first. Rank the others by the repeat viewers of
+their source, then by the number of sources that compute them, then by an active alert. Take at most 5 from one
+source, so that the shortlist covers more than the busiest dashboard. The cap does not apply to a named source.
+When the team has few sources that people come back to, propose fewer metrics. Do not fill the list to 10.
 
 ### 4. Show the shortlist and ask
 
-Show one table that the user can decide from without other context:
+Show one table of the **New** measures that the user can decide from without other context:
 
-| Measure               | Source                     | Evidence                               |
-| --------------------- | -------------------------- | -------------------------------------- |
-| `checkout_conversion` | Insight "Cart to purchase" | 12 viewers in 30 days, on 3 dashboards |
+| Measure               | Source                         | Evidence                                       |
+| --------------------- | ------------------------------ | ---------------------------------------------- |
+| `checkout_conversion` | Dashboard "Sales", tile "Cart" | 9 of 14 viewers came back in 30 days, alert on |
 
-Link each source. When all tiles of one dashboard share a count, the count measures views of that dashboard, so say
-that once below the table. List the shared views to certify, each with the sources that read it. Below it, name what you skipped and why, and each catalog metric that is close to a measure
-on the shortlist. Then ask which measures to save as proposed metrics, and which views to propose for certification.
+Link each source. Below the table, list:
+
+- each measure that **differs from the catalog**, with both definitions;
+- each measure that **needs a definition**, with its source;
+- the shared views to certify, each with the sources that read it;
+- what you skipped, and why.
+
+Then ask which measures to save as proposed metrics, and which views to propose for certification.
 Stop there. Create nothing, and propose no certification or join, until the user answers.
 
 ### 5. Create what the user chose
@@ -213,8 +192,8 @@ Stop there. Create nothing, and propose no certification or join, until the user
 Follow the field rules in [Save one metric](#save-one-metric).
 Use `source_insight_short_id` for a measure that one insight computes.
 Use a `HogQLQuery` definition for a notebook cell, a canvas query or a merged query.
-Read 5 cuts each cell at 600 characters. Before you save a notebook cell, read its full `code` with
-`posthog:notebooks-get`.
+The notebook read cuts each cell at 1,500 characters. Before you save a cell that reaches the cut, read its full
+`code` with `posthog:notebooks-get`.
 When the full code computes something other than what the shortlist showed, show the change and ask again.
 For each view the user chose, call `posthog:data-catalog-certification-propose`.
 If a create fails, report it and continue with the next measure.

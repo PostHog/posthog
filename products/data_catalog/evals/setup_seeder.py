@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from django.utils import timezone
 
+from posthog.models.file_system.file_system_view_log import FileSystemViewLog
 from posthog.models.team import Team
 from posthog.models.user import User
 
@@ -53,6 +54,28 @@ def _record_views(team: Team, viewers: Iterable[User], insights: Iterable[Insigh
     last_viewed_at = {insight.pk: viewed_at for insight in insights}
     for viewer in viewers:
         record_insight_views(team_id=team.pk, user_id=viewer.pk, last_viewed_at_by_insight_id=last_viewed_at)
+
+
+def _record_weekly_opens(
+    team: Team, viewers: Iterable[User], file_type: str, refs: Iterable[str], now: datetime
+) -> None:
+    # Each teammate opens the item on 3 days, so the most-viewed tool counts them all as repeat viewers.
+    days = [(now - timedelta(days=days_ago)).date() for days_ago in (1, 8, 15)]
+    FileSystemViewLog.objects.bulk_create(
+        FileSystemViewLog(
+            team=team, user=viewer, type=file_type, ref=ref, viewed_at=now - timedelta(days=1), view_days=days
+        )
+        for viewer in viewers
+        for ref in refs
+    )
+
+
+def _dashboard_ids(insights: Iterable[Insight]) -> set[str]:
+    return {
+        str(dashboard_id)
+        for insight in insights
+        for dashboard_id in insight.dashboard_tiles.values_list("dashboard_id", flat=True)
+    }
 
 
 def _hedgebox_insights(team: Team, names: Iterable[str]) -> list[Insight]:
@@ -129,7 +152,7 @@ def seed_catalog_setup_project(context: CustomPromptSandboxContext) -> dict[str,
     )
     approve_metric(metric, user)
 
-    create_notebook(
+    notebook = create_notebook(
         team.pk,
         title=NOTEBOOK_TITLE,
         content=build_markdown_notebook_content(NOTEBOOK_MARKDOWN),
@@ -137,6 +160,9 @@ def seed_catalog_setup_project(context: CustomPromptSandboxContext) -> dict[str,
         created_by_id=user.pk,
         last_modified_by_id=user.pk,
     )
+
+    _record_weekly_opens(team, teammates, "dashboard", _dashboard_ids([*main, *covered]), now)
+    _record_weekly_opens(team, teammates, "notebook", [notebook.short_id], now)
 
     return {
         "setup": {
