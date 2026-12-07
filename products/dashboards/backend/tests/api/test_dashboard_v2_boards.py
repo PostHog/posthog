@@ -263,7 +263,10 @@ class TestDashboardV2Boards(APIBaseTest):
 
     @patch(
         "products.dashboards.backend.v2.panel_access.PANEL_ACCESS_RULES",
-        (PanelAccessRule(resource="logs", panel_types=frozenset({"gated"}), query_kinds=frozenset({"GatedQuery"})),),
+        (
+            PanelAccessRule(resource="logs", panel_types=frozenset({"gated"}), query_kinds=frozenset({"GatedQuery"})),
+            PanelAccessRule(resource="error_tracking", panel_types=frozenset({"allowed"}), query_kinds=frozenset()),
+        ),
     )
     def test_saving_a_gated_panel_needs_product_access(self) -> None:
         gated = {"type": "gated", "config": {"query": {"kind": "GatedQuery"}}}
@@ -309,6 +312,9 @@ class TestDashboardV2Boards(APIBaseTest):
         renamed_type = self._create(
             _board(tabs=[{"id": "main", "title": "Main", "tiles": [{**tile, "panel": {**gated, "type": "query"}}]}])
         )
+        two_products = self._create(
+            _board(tabs=[{"id": "main", "title": "Main", "tiles": [{**tile, "panel": {**gated, "type": "allowed"}}]}])
+        )
         odd_type = self._create(
             _board(tabs=[{"id": "main", "title": "Main", "tiles": [{**tile, "panel": {"type": []}}]}])
         )
@@ -321,6 +327,7 @@ class TestDashboardV2Boards(APIBaseTest):
         assert masked_ref.status_code == status.HTTP_403_FORBIDDEN
         assert odd_ref.status_code == status.HTTP_201_CREATED
         assert renamed_type.status_code == status.HTTP_403_FORBIDDEN
+        assert two_products.status_code == status.HTTP_403_FORBIDDEN
         assert odd_type.status_code == status.HTTP_201_CREATED
 
     def test_endpoints_are_not_found_without_the_flag(self) -> None:

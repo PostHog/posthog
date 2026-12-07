@@ -61,11 +61,10 @@ def _gated_panels(spec: Any) -> Counter[_GatedTile]:
     found: Counter[_GatedTile] = Counter()
     # Shared panels are checked on their own too, so a tile can't hide one behind its own `type` or a chain of refs.
     for key, content in shared.items():
-        product = _panel_product(content) if isinstance(content, dict) else None
-        if product:
-            found[
-                _GatedTile(product=product, key=json.dumps(["panels", key, content], sort_keys=True, default=str))
-            ] += 1
+        products = _panel_products(content) if isinstance(content, dict) else set()
+        if products:
+            panel_key = json.dumps(["panels", key, content], sort_keys=True, default=str)
+            found.update(_GatedTile(product=product, key=panel_key) for product in products)
     # Tiles nest inside sections, so the whole document is walked.
     stack: list[Any] = [spec]
     while stack:
@@ -83,18 +82,19 @@ def _gated_panels(spec: Any) -> Counter[_GatedTile]:
         ref = panel.get("ref")
         if isinstance(ref, str) and isinstance(shared.get(ref), dict):
             panel = {**shared[ref], **panel}
-        product = _panel_product(panel)
-        if product:
-            found[
-                _GatedTile(product=product, key=json.dumps([node.get("id"), panel], sort_keys=True, default=str))
-            ] += 1
+        products = _panel_products(panel)
+        if products:
+            tile_key = json.dumps([node.get("id"), panel], sort_keys=True, default=str)
+            found.update(_GatedTile(product=product, key=tile_key) for product in products)
     return found
 
 
-def _panel_product(panel: dict[str, Any]) -> str | None:
+def _panel_products(panel: dict[str, Any]) -> set[str]:
+    # Every product the panel reads, so a chart with targets from two products needs access to both.
+    products: set[str] = set()
     resource = resource_for_panel_type(panel.get("type"))
     if resource:
-        return resource
+        products.add(resource)
     stack: list[Any] = [panel]
     while stack:
         node = stack.pop()
@@ -103,13 +103,15 @@ def _panel_product(panel: dict[str, Any]) -> str | None:
         elif isinstance(node, dict):
             resource = resource_for_query_kind(node.get("kind"))
             if resource:
-                return resource
+                products.add(resource)
             stack.extend(node.values())
-    return None
+    return products
 
 
 def check_panel_access(old_spec: Any, new_spec: Any, can_access: CanAccess) -> None:
     """Refuse a save that adds or changes a gated tile the user can't access. Tiles they leave alone keep saving."""
+    if not PANEL_ACCESS_RULES:
+        return
     # Rows saved before a schema upgrade are compared upgraded, or every untouched gated tile would read as changed.
     try:
         old = _gated_panels(upgrade(old_spec)) if old_spec is not None else Counter()
