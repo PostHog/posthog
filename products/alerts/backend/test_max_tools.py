@@ -122,6 +122,32 @@ class TestUpsertAlertTool(BaseTest):
 
     @pytest.mark.django_db
     @pytest.mark.asyncio
+    async def test_an_impersonated_create_logs_the_subscription_as_impersonated(self):
+        insight = await self._create_insight()
+        config: RunnableConfig = {"configurable": {**self._config["configurable"], "is_impersonated": True}}
+        tool = UpsertAlertTool(team=self.team, user=self.user, config=config)
+
+        _, artifact = await tool._arun_impl(
+            action=CreateAlertAction(
+                name="Signups below 100",
+                condition_type=AlertConditionType.ABSOLUTE_VALUE,
+                insight_id=insight.id,
+                lower_threshold=100.0,
+            )
+        )
+
+        logged = [
+            row
+            async for row in ActivityLog.objects.filter(
+                team_id=self.team.id,
+                item_id=artifact["alert_id"],
+                detail__type="alert_subscription_change",
+            ).values_list("activity", "was_impersonated")
+        ]
+        assert logged == [("created", True)]
+
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
     async def test_a_created_alert_is_only_on_the_platform_and_updates_there(self):
         insight = await self._create_insight()
         tool = self._setup_tool()

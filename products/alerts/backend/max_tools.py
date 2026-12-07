@@ -259,7 +259,7 @@ def _native_alert(*, team_id: int, alert_id: str) -> AlertConfiguration | None:
 
 
 def _persist_native_alert(
-    *, team_id: int, insight: Insight, creator: User, fields: dict[str, Any]
+    *, team_id: int, insight: Insight, creator: User, fields: dict[str, Any], was_impersonated: bool
 ) -> AlertConfiguration:
     """Creates an alert with no insight row, with its creator subscribed."""
     from products.alerts.backend.platform_ownership import create_native_alert  # noqa: PLC0415
@@ -270,7 +270,11 @@ def _persist_native_alert(
     except PlatformAlertCreateRefused as error:
         raise AlertLimitReached(str(error)) from error
     set_native_subscribers(
-        team_id=team_id, alert_id=view.id, user_ids=[creator.id], actor_id=creator.id, was_impersonated=False
+        team_id=team_id,
+        alert_id=view.id,
+        user_ids=[creator.id],
+        actor_id=creator.id,
+        was_impersonated=was_impersonated,
     )
     created = AlertConfiguration.from_platform_view(view, team_id=team_id)
     assert created is not None
@@ -415,6 +419,7 @@ class UpsertAlertTool(MaxTool):
                 calculation_interval=action.calculation_interval,
                 enabled=action.enabled,
                 skip_weekend=action.skip_weekend,
+                was_impersonated=bool(self._config.get("configurable", {}).get("is_impersonated")),
             )
             await sync_to_async(alert.report_created)(user, {"source": EventSource.POSTHOG_AI})
 
@@ -900,6 +905,7 @@ class UpsertAlertTool(MaxTool):
         calculation_interval: AlertCalculationInterval,
         enabled: bool,
         skip_weekend: bool,
+        was_impersonated: bool,
     ) -> AlertConfiguration:
         # Again under the lock, because the checks before this transaction can race another create.
         if limit_error := AlertConfiguration.create_limit_error(
@@ -919,4 +925,5 @@ class UpsertAlertTool(MaxTool):
                 "enabled": enabled,
                 "skip_weekend": skip_weekend,
             },
+            was_impersonated=was_impersonated,
         )
