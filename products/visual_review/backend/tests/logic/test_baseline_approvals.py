@@ -465,6 +465,28 @@ class TestStaleApprovals:
         assert [approval.id for approval in baseline_approvals.stale_approvals(run)] == ([made.id] if stale else [])
 
     @pytest.mark.parametrize(
+        ("result", "rendered", "landed", "replaces"),
+        [
+            pytest.param("changed", "c1", "c1", True, id="another_pr_landed_the_runs_picture"),
+            pytest.param("changed", "c1", "b9", False, id="another_picture_landed"),
+            pytest.param("unchanged", "b1", "b9", False, id="no_change_on_the_run"),
+        ],
+    )
+    def test_finalize_replaces_a_stale_overlay_only_with_the_ledgers_picture(
+        self, repo, result, rendered, landed, replaces
+    ) -> None:
+        made = approve(repo, 8, "Button", "b1")
+        overlay = {"Button": OverlayEntry(content_hash="b1", approval_id=made.id, pr_number=8, ledger_hash="b0")}
+        record = make_record(overlay=overlay, candidate_approval_ids=(made.id,))
+        run = _run(
+            repo, "p8b", {"Button": (result, rendered, "b1")}, record=record, purpose=RunPurpose.REVIEW, pr_number=8
+        )
+        move_ledger(repo, "Button", landed)
+
+        assert [approval.id for approval in baseline_approvals.stale_approvals(run)] == [made.id]
+        assert baseline_approvals.finalize_replaces(run, ["Button"]) is replaces
+
+    @pytest.mark.parametrize(
         ("middle_state", "stale"),
         [
             pytest.param(BaselineApprovalState.OPEN, False, id="middle_layer_open"),

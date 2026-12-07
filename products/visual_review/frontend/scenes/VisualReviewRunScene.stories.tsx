@@ -63,6 +63,7 @@ const run: RunApi = {
     search_match_type: null,
     stale_approval_count: 0,
     stale_approval_identifiers: [],
+    stale_approvals_block_finalize: false,
 }
 
 const snapshot = (overrides: Partial<SnapshotApi>): SnapshotApi => ({
@@ -372,6 +373,7 @@ export const LedgerHeadRunWithStaleApprovals: StoryObj = {
                         tolerated: 0,
                     },
                     stale_approval_count: 2,
+                    stale_approvals_block_finalize: true,
                     stale_approval_identifiers: [
                         'Components/Search--searching--dark',
                         'Components/Search--searching--light',

@@ -36,6 +36,7 @@ from ..diff_metadata import (
 from ..logic import (
     approvals,
     artifact_store,
+    baseline_approvals,
     baseline_overview,
     baseline_record,
     baselines,
@@ -400,6 +401,7 @@ def _to_run(
     user_basic_infos: dict[int, contracts.UserBasicInfo] | None = None,
     unresolved: int | None = None,
     stale_approval_identifiers: list[str] | None = None,
+    stale_approvals_block_finalize: bool = False,
     progress: review_decisions.RunProgress | None = None,
     head: Run | None = None,
     can_finalize: bool = False,
@@ -437,6 +439,7 @@ def _to_run(
         gate=RunGate(run.gate),
         stale_approval_count=len(stale_approval_identifiers or []),
         stale_approval_identifiers=stale_approval_identifiers or [],
+        stale_approvals_block_finalize=stale_approvals_block_finalize,
         progress=_to_progress(progress) if progress is not None else None,
         head_run=_to_head_run(head) if head is not None else None,
         can_finalize=can_finalize,
@@ -836,6 +839,7 @@ def get_run(run_id: UUID, team_id: int | None = None) -> contracts.Run:
     user_basic_infos = _fetch_user_basic_infos(user_ids)
     review = review_decisions.review_run(run)
     head = review_decisions.head_run(run)
+    stale = commit_status.stale_approval_identifiers(run)
     return _to_run(
         run,
         user_basic_infos,
@@ -844,7 +848,8 @@ def get_run(run_id: UUID, team_id: int | None = None) -> contracts.Run:
             if review_decisions.decides_by_pull_request(run)
             else gating.count_unresolved(run)
         ),
-        stale_approval_identifiers=commit_status.stale_approval_identifiers(run),
+        stale_approval_identifiers=stale,
+        stale_approvals_block_finalize=bool(stale) and not baseline_approvals.finalize_replaces(run, stale),
         progress=review.progress(),
         head=head,
         can_finalize=_can_finalize(run, head, review),

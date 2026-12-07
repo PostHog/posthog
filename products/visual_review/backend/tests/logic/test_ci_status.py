@@ -1366,7 +1366,11 @@ class TestStatusByCommit:
 
         assert _posted(sender) == [(self.GATING, expected.state, expected.description)]
         read = api.get_run(run.id)
-        assert (read.stale_approval_count, read.stale_approval_identifiers) == (len(stale), stale)
+        assert (read.stale_approval_count, read.stale_approval_identifiers, read.stale_approvals_block_finalize) == (
+            len(stale),
+            stale,
+            bool(stale),
+        )
 
     def test_the_recheck_posts_what_its_dry_run_shows_for_a_stale_approval_in_shadow_mode(
         self, repo, sender, mocker

@@ -354,8 +354,16 @@ class RunSerializer(DataclassSerializer):
         child=serializers.CharField(),
         read_only=True,
         help_text=(
-            "The identifiers of the snapshots counted in `stale_approval_count`, sorted. Finalizing this run cannot "
-            "clear them: they need a new run after the branch is updated. Empty wherever `stale_approval_count` is 0."
+            "The identifiers of the snapshots counted in `stale_approval_count`, sorted. Empty wherever "
+            "`stale_approval_count` is 0."
+        ),
+    )
+    stale_approvals_block_finalize = serializers.BooleanField(
+        read_only=True,
+        help_text=(
+            "Whether a finalize leaves the run red because of stale approvals. False when finalizing replaces each "
+            "of them, which happens when another merge landed the same picture this run shows for the snapshot. "
+            "When true, update the branch and review the new run instead."
         ),
     )
 

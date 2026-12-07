@@ -925,6 +925,34 @@ def stale_approvals(run: Run) -> list[BaselineApproval]:
     return [approval for approval in stale if approval.identifier not in quarantined]
 
 
+def finalize_replaces(run: Run, identifiers: list[str]) -> bool:
+    """Whether finalizing the run replaces the stale approvals of `identifiers` with fresh ones.
+
+    Finalize records the run's own picture for each change it accepts. That approval is fresh only
+    when the ledger already holds the same picture, because another pull request landed it first.
+    A story the run shows no change for gets no new approval, so its stale one stays.
+    """
+    head = ledger.cursor(run.repo_id)
+    if head is None:
+        return False
+    current = ledger.hashes_at(run.repo_id, run.run_type, set(identifiers), head.position)
+    changes = (
+        run.snapshots.using(WRITER_DB)
+        .filter(
+            identifier__in=identifiers,
+            result__in=(SnapshotResult.NEW, SnapshotResult.CHANGED, SnapshotResult.REMOVED),
+        )
+        .values_list("identifier", "result", "current_hash")
+    )
+    pictures = {
+        identifier: "" if result == SnapshotResult.REMOVED else current_hash
+        for identifier, result, current_hash in changes
+    }
+    return all(
+        identifier in pictures and pictures[identifier] == current.get(identifier, "") for identifier in identifiers
+    )
+
+
 def _is_evidence_candidate(run: Run) -> bool:
     return run.status != RunStatus.FAILED and not run.is_partial and run.purpose == RunPurpose.OBSERVE
 
