@@ -98,6 +98,11 @@ const PANE_SIDEBARS: Record<TodayRailPane, { Sidebar: ComponentType; previews?: 
     products: { Sidebar: TodayProductsPane },
 }
 
+function builtinPlacePane(builtin: string | undefined): TodayRailPane | null {
+    const pane = builtin === CHATS_PLACE ? 'spaces' : builtin
+    return pane && Object.hasOwn(PANE_SIDEBARS, pane) ? (pane as TodayRailPane) : null
+}
+
 const NewSpaceDialog = lazyWithRetry(() =>
     import('products/today/frontend/spaces/NewSpaceDialog').then((m) => ({ default: m.NewSpaceDialog }))
 )
@@ -166,9 +171,9 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
         }
     }, [mobileLayout, sidebarVisible])
 
-    const chatsPlace = placeMode && activePlace?.builtin === CHATS_PLACE
-    const paneSidebar = chatsPlace
-        ? PANE_SIDEBARS.spaces
+    const builtinPane = placeMode ? builtinPlacePane(activePlace?.builtin) : null
+    const paneSidebar = builtinPane
+        ? PANE_SIDEBARS[builtinPane]
         : placeMode
           ? { Sidebar: TodayPlaceSidebar, previews: true }
           : paneHasSidebar
@@ -191,7 +196,7 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
         placeMode && activePlace
             ? {
                   title: activePlace.name,
-                  action: chatsPlace ? TODAY_PANES.spaces.action : TodayPlaceHeaderActionsSlot,
+                  action: builtinPane ? TODAY_PANES[builtinPane].action : TodayPlaceHeaderActionsSlot,
               }
             : TODAY_PANES[shownPane]
     const pane = (
@@ -238,7 +243,7 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
                 </Suspense>
             )}
             {/* Mounted here so the sidebar and the spaces page open the same dialog. */}
-            {(activePane === 'spaces' || chatsPlace) && (
+            {(activePane === 'spaces' || builtinPane === 'spaces') && (
                 <Suspense fallback={null}>
                     <NewSpaceDialog />
                 </Suspense>

@@ -832,7 +832,6 @@ const TRIPWIRE_RULES = [
     ['bin/rust-jumphost', DEV_ENV],
     ['bin/send-dev-metrics.sh', DEV_ENV],
     ['bin/setup-gateway-e2e', DEV_ENV],
-    ['bin/sync-storage', DEV_ENV],
     ['bin/warm-flags-cache', DEV_ENV],
     // Run by the worktree hooks of local agent apps, never by CI.
     ['bin/devbox-worktree-hook', DEV_ENV],

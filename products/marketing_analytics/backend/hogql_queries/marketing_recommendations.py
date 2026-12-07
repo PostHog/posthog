@@ -172,7 +172,6 @@ GOOGLE_ADS_ACCOUNT_LABEL = "Google Ads account"
 # Below this share of a Search campaign's spend, the search partners or Display share costs too little to switch off.
 MIN_NETWORK_SPEND_SHARE = 0.05
 NETWORK_CPA_MULTIPLE = 1.5
-PRESENCE_OR_INTEREST = "PRESENCE_OR_INTEREST"
 AD_STRENGTH_ORDER = {"POOR": 0, "AVERAGE": 1, "GOOD": 2, "EXCELLENT": 3}
 RESPONSIVE_SEARCH_ADS_TO_TEST = 2
 MIN_AD_TEST_MONTHLY_IMPRESSIONS = 1000
@@ -256,7 +255,6 @@ class CampaignStats:
     google_conversions: float | None = None
     targets_search_partners: bool | None = None
     targets_display: bool | None = None
-    positive_geo_target_type: str | None = None
     google_search_spend: NetworkSpend | None = None
     search_partners_spend: NetworkSpend | None = None
     display_spend: NetworkSpend | None = None
@@ -956,14 +954,13 @@ class _Recommender:
             # Ad strength does not predict results, so an ad group that already has a Good ad keeps its ads as they are.
             if not strong and best is not None:
                 actions.append("improve ad strength")
-                findings.append(f"Its best ad strength is {best.capitalize()}.")
+                findings.append(
+                    f"Its best ad strength is {best.capitalize()}. Google recommends at least one responsive search "
+                    "ad rated Good or Excellent in each ad group."
+                )
                 steps.append(
                     Step(text="Open each ad rated Poor or Average, follow its ad strength suggestions, and save.")
                 )
-        if actions:
-            findings.append(
-                "Google recommends at least two responsive search ads rated Good or Excellent in each ad group."
-            )
         if ctr_keywords := ad_group.below_average_ctr_keywords:
             keywords = _keywords_phrase(ctr_keywords)
             actions.append("write headlines for its low-CTR keywords")
@@ -1333,10 +1330,11 @@ class _Recommender:
             if spend.cost < NETWORK_CPA_MULTIPLE * search_cpa * max(spend.conversions, 1):
                 continue
             actions.append(f"turn off {label}")
+            conversions = f"{spend.conversions:,.2f}".rstrip("0").rstrip(".")
             findings.append(
                 f"Its ads on {label} cost {self._money(spend.cost / spend.conversions)} per conversion "
-                f"({self._money(spend.cost)} for {spend.conversions:,.1f}".removesuffix(".0")
-                + f"), against {self._money(search_cpa)} on Google Search."
+                f"({self._money(spend.cost)} for {conversions} conversion{'' if conversions == '1' else 's'}), "
+                f"against {self._money(search_cpa)} on Google Search."
                 if spend.conversions
                 else f"Its ads on {label} cost {self._money(spend.cost)} with no conversions, against "
                 f"{self._money(search_cpa)} per conversion on Google Search."
@@ -1344,37 +1342,22 @@ class _Recommender:
             checkboxes.append(checkbox)
             savings += spend.cost - spend.conversions * search_cpa
             estimated = estimated or spend.conversions > 0
-        presence_or_interest = campaign.positive_geo_target_type == PRESENCE_OR_INTEREST and (
-            bool(findings) or campaign.cost >= MINOR_IMPACT_SHARE * self.search_cost
-        )
-        if presence_or_interest:
-            actions.append("show ads only to people in your locations")
-            findings.append(
-                f"It can {'also ' if findings else ''}show ads to people outside its locations who search for "
-                "them or show interest in them."
-            )
         if not findings:
             return None
         action = " and ".join(actions)
-        steps = [self._open_campaign(campaign.name)]
-        if checkboxes:
-            steps.append(Step(text=f"Open its settings, expand Networks, clear {' and '.join(checkboxes)}, and save."))
-        if presence_or_interest:
-            steps.append(
-                Step(
-                    text="Open its settings, expand Locations, open Location options, under Include choose "
-                    "Presence: People in or regularly in your included locations, and save."
-                )
-            )
+        steps = (
+            self._open_campaign(campaign.name),
+            Step(text=f"Open its settings, expand Networks, clear {' and '.join(checkboxes)}, and save."),
+        )
         return self._campaign_recommendation(
             MarketingAnalyticsRecommendationRule.SEARCH_SETTINGS,
             campaign,
             action[0].upper() + action[1:],
             " ".join(findings),
-            savings * self.per_month if savings else None,
+            savings * self.per_month,
             "save",
             "estimated" if estimated else "measured",
-            steps=tuple(steps),
+            steps=steps,
         )
 
     def _budget_constrained(
