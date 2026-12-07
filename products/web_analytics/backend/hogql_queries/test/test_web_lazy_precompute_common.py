@@ -1641,3 +1641,17 @@ class TestPrecomputeShapeCapWiring(BaseTest):
                     shape_key_extra=rules_key,
                 )
         assert [call.kwargs["run_inserts"] for call in mock_ensure.call_args_list] == [True, True, False]
+
+    @override_settings(WEB_ANALYTICS_PRECOMPUTE_MAX_SHAPES_PER_TEAM=1)
+    @mock.patch(f"{_COMMON}.enqueue_stale_revalidation")
+    @mock.patch(f"{_COMMON}.ensure_precomputed")
+    def test_a_v3_sessions_table_consumes_a_distinct_shape(self, mock_ensure, _enqueue):
+        mock_ensure.return_value = LazyComputationResult(ready=False, job_ids=[], memory_exceeded=False)
+        with tags_context(trigger="webAnalyticsQueryWarming"):
+            for version in (SessionTableVersion.AUTO, SessionTableVersion.V2, SessionTableVersion.V3):
+                runner = self._runner()
+                runner.modifiers = HogQLQueryModifiers(sessionTableVersion=version)
+                web_ensure_precomputed(
+                    team=self.team, runner=runner, family="web_overview", ttl_seconds={"default": 3600}, table=None
+                )
+        assert [call.kwargs["run_inserts"] for call in mock_ensure.call_args_list] == [True, True, False]

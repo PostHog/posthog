@@ -683,6 +683,9 @@ def web_ensure_precomputed(
         shape_hash = compute_shape_cap_key(runner.query, team.timezone, getattr(runner, "_test_account_filters", None))
         if shape_key_extra is not None:
             shape_hash = hashlib.sha256(f"{shape_hash}:{shape_key_extra}".encode()).hexdigest()
+        # Buckets on another sessions table are another namespace, so they take their own slot.
+        if sessions_table := (kwargs.get("cache_key_context") or {}).get("sessions_table"):
+            shape_hash = hashlib.sha256(f"{shape_hash}:sessions_table={sessions_table}".encode()).hexdigest()
         if not try_reserve_precompute_shape(team.id, shape_hash):
             kwargs["run_inserts"] = False
             WEB_ANALYTICS_LAZY_PRECOMPUTE_SHAPE_CAPPED.labels(family=family or "unknown").inc()
