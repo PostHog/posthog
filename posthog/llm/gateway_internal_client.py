@@ -233,9 +233,7 @@ def get_org_spend(org_id: str, start: date, end: date) -> OrgSpend:
 class OrgLedgerRow:
     when: str
     kind: str
-    # None on an organization credit.
     team_id: int | None
-    # Never negative. `kind` gives the direction.
     amount_usd: str
     list_cost_usd: str | None
     charge_kind: str
@@ -246,7 +244,6 @@ class OrgLedgerRow:
 @dataclasses.dataclass(frozen=True)
 class OrgLedgerPage:
     rows: list[OrgLedgerRow]
-    # None on the last page.
     next_cursor: str | None
 
 

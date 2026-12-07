@@ -285,7 +285,6 @@ class TestAIGatewayConsole(BaseTest):
             second = self.client.get(older_url.group(1).replace("&amp;", "&")).content.decode()
 
         for text in [
-            # The team's debit.
             "2026-11-02 10:00:00 UTC",
             "Debit, tokens",
             f'href="/admin/console/projects/{self.team.pk}/"',
@@ -293,7 +292,6 @@ class TestAIGatewayConsole(BaseTest):
             "$0.004828",
             "$0.30",
             "42:req-1",
-            # The organization's top-up, which names no team.
             "Top-up",
             "Organization",
             "$1,250.00",
@@ -305,7 +303,6 @@ class TestAIGatewayConsole(BaseTest):
         assert "refund:older" in second
         assert "42:req-1" not in second and "$1,250.00" not in second
         assert "Older entries" not in second
-        # The way back keeps the period.
         assert f"{self._organization_wallet_url()}?period=this-month" in second
         assert "Newest entries" in second
 

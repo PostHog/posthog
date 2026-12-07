@@ -191,7 +191,6 @@ class OrganizationWallet:
 @dataclass(frozen=True)
 class OrganizationLedgerEntry:
     when: datetime
-    # The gateway's transaction type.
     kind: str
     # None on an organization credit.
     team_id: int | None
@@ -208,7 +207,7 @@ class OrganizationLedgerEntry:
 class OrganizationLedgerPage:
     # Newest first.
     entries: list[OrganizationLedgerEntry]
-    # Reads the next older page. None on the last page.
+    # None on the last page.
     next_cursor: str | None
 
 
