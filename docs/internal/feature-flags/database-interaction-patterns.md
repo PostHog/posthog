@@ -450,9 +450,9 @@ Queries exceeding 500ms are logged at WARN level with timing information.
 | `BATCH_FLAG_EVAL_SCAN_STATEMENT_TIMEOUT_MS` | 10000    | Statement timeout for the batch evaluation person scan           |
 | `PERSONS_DB_DEADLINE_MS`                    | 2500     | Deadline shared by all persons DB calls in one evaluation        |
 | `PERSONS_DB_DEADLINE_RESERVE_MS`            | 500      | Time left for the rest of the request after that deadline        |
-| `PERSONHOG_ADDR`                            | empty    | Personhog router host:port, needed by the latency probe          |
+| `PERSONHOG_ADDR`                            | empty    | Router host:port, no scheme. The probe fails startup if invalid  |
 | `PERSONHOG_TIMEOUT_MS`                      | 1000     | Upper bound on one personhog call                                |
-| `PERSONHOG_PROBE_PERCENTAGE`                | 0        | Share of property fetches that also call personhog, 0 to 100     |
+| `PERSONHOG_PROBE_PERCENTAGE`                | 0        | Percent of `/flags` property fetches that also call personhog    |
 
 ### Tuning guidance
 

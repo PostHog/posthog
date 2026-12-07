@@ -94,7 +94,7 @@ impl Method {
     }
 }
 
-/// Keeps personhog's wire types inside this module.
+/// Takes the matcher's own id types, so a caller never builds a `GetFlagContextRequest`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FlagContextQuery {
     pub team_id: TeamId,
@@ -330,14 +330,14 @@ fn is_connection_failure(failure: &Status) -> bool {
 mod tests {
     use std::sync::Arc;
 
-    use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+    use metrics_util::debugging::DebuggingRecorder;
     use rstest::rstest;
 
     use personhog_common::client::ROUTER_CLIENT_CALLS_TOTAL;
 
     use super::*;
     use crate::persons::personhog_test_support::{FakeRouter, Reply};
-    use crate::utils::test_utils::counter_total;
+    use crate::utils::test_utils::{counter_total, histogram_samples};
 
     const TEAM_ID: TeamId = 7;
     const VISITOR: &str = "visitor";
@@ -459,6 +459,25 @@ mod tests {
         assert_eq!(budget.retries(&failure(code, origin), failed_at), retried);
     }
 
+    #[tokio::test]
+    async fn a_retry_after_a_connection_failure_returns_its_answer() {
+        let client = PersonhogClient::new(&"127.0.0.1:1".parse().unwrap(), Duration::from_secs(5))
+            .expect("a valid router address");
+        let mut answers = [
+            Err(failure(Code::Unavailable, Origin::Connection)),
+            Ok(PERSON_ID),
+        ]
+        .into_iter();
+
+        let result = client
+            .call(Method::ResolvePersonIds, None, |_| {
+                std::future::ready(answers.next().expect("at most one retry"))
+            })
+            .await;
+
+        assert_eq!(result, Ok(PERSON_ID));
+    }
+
     #[rstest]
     #[case::timeout(
         Duration::from_millis(50),
@@ -565,30 +584,16 @@ mod tests {
 
         assert_eq!(timed_out, Err(PersonhogError::Timeout));
         assert!(answered.is_ok());
-        let mut samples: Vec<_> = snapshotter
-            .snapshot()
-            .into_vec()
-            .into_iter()
-            .filter(|(key, ..)| key.key().name() == FLAG_PERSONHOG_CALL_DURATION_MS)
-            .map(|(key, _, _, value)| {
-                let labels: Vec<_> = key
-                    .key()
-                    .labels()
-                    .map(|label| format!("{}={}", label.key(), label.value()))
-                    .collect();
-                let DebugValue::Histogram(durations) = value else {
-                    panic!("{FLAG_PERSONHOG_CALL_DURATION_MS} must be a histogram, got {value:?}");
-                };
-                let durations: Vec<f64> = durations.into_iter().map(|d| d.into_inner()).collect();
-                (labels, durations)
-            })
-            .collect();
+        let mut samples = histogram_samples(
+            &snapshotter,
+            FLAG_PERSONHOG_CALL_DURATION_MS,
+            ["method", "outcome"],
+        );
         samples.sort_by(|a, b| a.0.cmp(&b.0));
 
         assert_eq!(samples.len(), 2);
-        assert_eq!(samples[0].0, ["method=GetFlagContext", "outcome=ok"]);
-        assert_eq!(samples[1].0, ["method=ResolvePersonIds", "outcome=timeout"]);
-        assert_eq!(samples[1].1.len(), 1);
-        assert!(samples[1].1[0] >= 50.0, "{:?}", samples[1].1);
+        assert_eq!(samples[0].0, ["GetFlagContext", "ok"]);
+        assert_eq!(samples[1].0, ["ResolvePersonIds", "timeout"]);
+        assert!(samples[1].1 >= 50.0, "{samples:?}");
     }
 }
