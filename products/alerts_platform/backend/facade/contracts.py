@@ -2154,6 +2154,7 @@ class SlackMessageContent:
     text: str
     blocks: list[dict[str, Any]]
     attachments: list[dict[str, Any]] = field(default_factory=list)
+    parse: Literal["none"] | None = None
 
 
 class SourceSlackRenderer(Protocol):

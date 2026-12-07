@@ -2015,6 +2015,11 @@ export interface ScoutSuggestionItemApi {
     title: string
     /** Project-specific evidence for this suggestion, in prose. */
     why_here: string
+    /**
+     * One plain sentence saying what the scout would do. Blank on batches stored before the field existed, so a client falls back to `description`, then to the first sentence of `why_here`.
+     * @maxLength 200
+     */
+    goal?: string
     /** Custom only: the one-line description the scout would be created with. */
     description: string
     /** Custom only: the complete skill body the scout would be created with. */
@@ -3134,6 +3139,65 @@ export interface ReportPlanApi {
 }
 
 /**
+ * * `metric_threshold` - Metric Threshold
+ * * `agent` - Agent
+ */
+export type SignalReportCheckKindEnumApi =
+    (typeof SignalReportCheckKindEnumApi)[keyof typeof SignalReportCheckKindEnumApi]
+
+export const SignalReportCheckKindEnumApi = {
+    MetricThreshold: 'metric_threshold',
+    Agent: 'agent',
+} as const
+
+/**
+ * * `pending` - Pending
+ * * `active` - Active
+ * * `passed` - Passed
+ * * `failed` - Failed
+ * * `errored` - Errored
+ * * `inconclusive` - Inconclusive
+ * * `expired` - Expired
+ * * `cancelled` - Cancelled
+ */
+export type SignalReportCheckStatusEnumApi =
+    (typeof SignalReportCheckStatusEnumApi)[keyof typeof SignalReportCheckStatusEnumApi]
+
+export const SignalReportCheckStatusEnumApi = {
+    Pending: 'pending',
+    Active: 'active',
+    Passed: 'passed',
+    Failed: 'failed',
+    Errored: 'errored',
+    Inconclusive: 'inconclusive',
+    Expired: 'expired',
+    Cancelled: 'cancelled',
+} as const
+
+export interface ReportOpenCheckApi {
+    /** The follow-up check's ID. */
+    id: string
+    /** Short label for what the check expects after the fix ships. */
+    title: string
+    /** `metric_threshold` compares one query result with a target. `agent` has a scout judge the claim.
+     *
+     * * `metric_threshold` - Metric Threshold
+     * * `agent` - Agent */
+    kind: SignalReportCheckKindEnumApi
+    /** `pending` waits for the fix to ship: for Monitoring to start where the organization has it on, otherwise for the report to resolve. `active` is scheduled to run.
+     *
+     * * `pending` - Pending
+     * * `active` - Active
+     * * `passed` - Passed
+     * * `failed` - Failed
+     * * `errored` - Errored
+     * * `inconclusive` - Inconclusive
+     * * `expired` - Expired
+     * * `cancelled` - Cancelled */
+    status: SignalReportCheckStatusEnumApi
+}
+
+/**
  * * `not_on_track` - Not on track
  * * `on_track` - On track
  * * `awaiting_reading` - Awaiting first reading
@@ -3287,18 +3351,6 @@ export interface MonitoringLeadCheckApi {
     /** Interim readings in this Monitoring period, oldest first. */
     readings: MonitoringReadingApi[]
 }
-
-/**
- * * `metric_threshold` - Metric Threshold
- * * `agent` - Agent
- */
-export type SignalReportCheckKindEnumApi =
-    (typeof SignalReportCheckKindEnumApi)[keyof typeof SignalReportCheckKindEnumApi]
-
-export const SignalReportCheckKindEnumApi = {
-    MetricThreshold: 'metric_threshold',
-    Agent: 'agent',
-} as const
 
 /**
  * * `passed` - Passed
@@ -3721,6 +3773,11 @@ export interface SignalReportListApi {
     readonly ranking: ReportRankingApi
     /** The plan this report leads or is a step of, with every step in it. A report that other reports link to with `part_of` is a plan. Null when the report is in no plan, and always null in list responses, because finding a plan's steps costs several queries per report. */
     readonly plan: ReportPlanApi | null
+    /**
+     * Follow-up checks that will test whether this report's fix worked, and have no verdict yet, newest first. Empty when there are none. Always null in list responses.
+     * @nullable
+     */
+    readonly open_checks: readonly ReportOpenCheckApi[] | null
     /**
      * Sort key from the ranker named by the list response's ranker field, for sort=recommended and sort=personal only. Lower keys rank first, so rows from several requests merge in the order of one request. The priority ranker uses the priority rank only, from 0 (P0) to 5 (no priority). For the personal ranker, a report in the stored personal ranking gets its position in that ranking from 0, and every other report gets the number of those positions plus its priority rank. Null for every other sort.
      * @nullable
@@ -4363,6 +4420,11 @@ export interface SignalReportApi {
     readonly ranking: ReportRankingApi
     /** The plan this report leads or is a step of, with every step in it. A report that other reports link to with `part_of` is a plan. Null when the report is in no plan, and always null in list responses, because finding a plan's steps costs several queries per report. */
     readonly plan: ReportPlanApi | null
+    /**
+     * Follow-up checks that will test whether this report's fix worked, and have no verdict yet, newest first. Empty when there are none. Always null in list responses.
+     * @nullable
+     */
+    readonly open_checks: readonly ReportOpenCheckApi[] | null
 }
 
 /**
@@ -7871,30 +7933,6 @@ export interface CommitDiffResponseApi {
     /** True when the diff was too large to return in full and has been truncated. */
     readonly truncated: boolean
 }
-
-/**
- * * `pending` - Pending
- * * `active` - Active
- * * `passed` - Passed
- * * `failed` - Failed
- * * `errored` - Errored
- * * `inconclusive` - Inconclusive
- * * `expired` - Expired
- * * `cancelled` - Cancelled
- */
-export type SignalReportCheckStatusEnumApi =
-    (typeof SignalReportCheckStatusEnumApi)[keyof typeof SignalReportCheckStatusEnumApi]
-
-export const SignalReportCheckStatusEnumApi = {
-    Pending: 'pending',
-    Active: 'active',
-    Passed: 'passed',
-    Failed: 'failed',
-    Errored: 'errored',
-    Inconclusive: 'inconclusive',
-    Expired: 'expired',
-    Cancelled: 'cancelled',
-} as const
 
 /**
  * How to draw this measurement; copied from a referenced metric.

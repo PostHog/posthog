@@ -252,16 +252,16 @@ describe('RecipientPreferencesService', () => {
                 expect(mockRecipientsManagerGetPreference).not.toHaveBeenCalled()
             })
 
-            it('should handle errors gracefully and return false', async () => {
+            it('fails the step instead of sending when the preferences cannot be read', async () => {
                 const action = createEmailAction('test@example.com', '123e4567-e89b-12d3-a456-426614174000')
                 const invocation = createFunctionStepInvocation(action)
                 const loggerSpy = jest.spyOn(logger, 'error').mockImplementation()
 
                 mockRecipientsManagerGet.mockRejectedValue(new Error('Database error'))
 
-                const result = await service.shouldSkipAction(invocation, action)
-
-                expect(result).toBeNull()
+                await expect(service.shouldSkipAction(invocation, action)).rejects.toThrow(
+                    'Could not read the recipient opt-out preferences'
+                )
                 expect(loggerSpy).toHaveBeenCalledWith(
                     'Failed to fetch recipient preferences for test@example.com:',
                     expect.any(Error)

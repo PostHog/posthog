@@ -95,6 +95,12 @@ class AdjustResumeConfig:
     # ISO date (YYYY-MM-DD) of the next date window to request. Lets a multi-window backfill pick up
     # where it stopped after a heartbeat timeout instead of re-walking the whole history.
     next_start_date: str | None = None
+    # Progress of the sublinks walk. A large link tree takes thousands of requests and Adjust
+    # throttles them, so a retry must continue the walk rather than start it again.
+    sublinks_done_apps: list[str] | None = None
+    sublinks_app_token: str | None = None
+    # Links still to walk, as [parent token, depth, next page URL or None, pages already read].
+    sublinks_pending: list[list[Any]] | None = None
 
 
 def _today() -> date:
@@ -470,18 +476,32 @@ def get_filters_data(
             resumable_source_manager.safe_point()
 
 
+def _campaign_api_page(
+    session: requests.Session, url: str, logger: FilteringBoundLogger
+) -> tuple[list[dict[str, Any]] | None, str | None]:
+    """One Campaign API page as (items, next page URL). Items are None when the body has no data."""
+    # A resumed walk reads its page URLs back from saved state, so pin them like a live `paging.next`.
+    pinned_url = _pinned_url(url, CAMPAIGN_API_HOST)
+    if pinned_url is None:
+        raise ValueError("Adjust Campaign API URL is not on the Campaign API host")
+    body = _request(session, pinned_url, logger)
+    data = body.get("data")
+    if not isinstance(data, dict):
+        return None, None
+    items = data.get("items")
+    rows = [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+    return rows, campaign_api_next_url(data)
+
+
 def _iter_campaign_api_pages(
     session: requests.Session, url: str, logger: FilteringBoundLogger
 ) -> Iterator[list[dict[str, Any]]]:
     for _page in range(MAX_CAMPAIGN_API_PAGES):
-        body = _request(session, url, logger)
-        data = body.get("data")
-        if not isinstance(data, dict):
+        rows, next_url = _campaign_api_page(session, url, logger)
+        if rows is None:
             return
-        items = data.get("items")
-        yield [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+        yield rows
 
-        next_url = campaign_api_next_url(data)
         if next_url is None:
             return
         url = next_url
@@ -553,28 +573,109 @@ def get_sublinks(
     logger: FilteringBoundLogger,
     resumable_source_manager: ResumableSourceManager[AdjustResumeConfig],
 ) -> Iterator[list[dict[str, Any]]]:
-    """Walk every link with sublinks down to the deepest level (campaign, ad group, creative)."""
+    """Walk every link with sublinks down to the deepest level (campaign, ad group, creative).
+
+    The walk stages its progress with each page. A large tree takes thousands of requests and Adjust
+    throttles them, so a retry that started from the top would hit the same limit at the same place.
+    """
+    resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
+    done_apps = list(resume.sublinks_done_apps or []) if resume is not None else []
+
     session = _get_session(api_token, SYNC_RETRY)
-    for app_token in _campaign_api_app_tokens(session, app_tokens, logger):
+    apps = [app for app in _campaign_api_app_tokens(session, app_tokens, logger) if app not in done_apps]
+    # The app the last attempt stopped in goes first, so a new app earlier in the list cannot stage
+    # over its cursor before it finishes.
+    if resume is not None and resume.sublinks_app_token in apps:
+        apps.remove(resume.sublinks_app_token)
+        apps.insert(0, resume.sublinks_app_token)
+
+    for index, app_token in enumerate(apps):
+        is_last_app = index == len(apps) - 1
+
         # Adjust links go 4 levels deep (network, campaign, ad group, creative). The depth limit and
         # the visited set stop a malformed tree from walking forever.
-        pending: list[tuple[str, int]] = []
-        visited: set[str] = set()
-        for rows in _iter_campaign_api_pages(session, _trackers_url(app_token), logger):
-            pending.extend((token, 1) for token in _parent_tokens(rows))
+        pending: list[tuple[str, int, str | None, int]]
+        if resume is not None and resume.sublinks_app_token == app_token and resume.sublinks_pending is not None:
+            pending = [
+                (str(token), int(depth), url, int(pages)) for token, depth, url, pages in resume.sublinks_pending
+            ]
+        else:
+            pending = []
+            for rows in _iter_campaign_api_pages(session, _trackers_url(app_token), logger):
+                pending.extend((token, 1, None, 0) for token in _parent_tokens(rows))
+                resumable_source_manager.safe_point()
+            _stage_sublinks_progress(resumable_source_manager, done_apps, app_token, pending, is_last_app)
             resumable_source_manager.safe_point()
 
+        visited: set[str] = set()
         while pending:
-            parent_token, depth = pending.pop()
-            if parent_token in visited or depth >= MAX_LINK_DEPTH:
-                continue
-            visited.add(parent_token)
-            for rows in _iter_campaign_api_pages(session, _trackers_url(app_token, parent_token), logger):
-                pending.extend((token, depth + 1) for token in _parent_tokens(rows))
-                if rows:
-                    yield [{**row, "app_token": app_token, "parent_token": parent_token} for row in rows]
-                else:
-                    resumable_source_manager.safe_point()
+            parent_token, depth, url, pages = pending.pop()
+            if url is None:
+                if _skips_link((parent_token, depth, url, pages), visited):
+                    continue
+                visited.add(parent_token)
+                url = _trackers_url(app_token, parent_token)
+
+            page, next_url = _campaign_api_page(session, url, logger)
+            children = page or []
+            pending.extend((token, depth + 1, None, 0) for token in _parent_tokens(children))
+            if next_url is not None:
+                if pages + 1 >= MAX_CAMPAIGN_API_PAGES:
+                    # A full refresh replaces the table, so a truncated scan must fail rather than drop the tail.
+                    raise AdjustPageCapError(
+                        f"Adjust Campaign API returned more than {MAX_CAMPAIGN_API_PAGES} pages for {url}"
+                    )
+                # On top of the stack, so this link's pages finish before its sublinks are walked.
+                pending.append((parent_token, depth, next_url, pages + 1))
+
+            # Drop the links the walk would skip, so an empty stack means this app is finished and the
+            # state staged below can say so before the last yield.
+            while pending and pending[-1][2] is None and _skips_link(pending[-1], visited):
+                pending.pop()
+            # Staged before the yield it covers: the pipeline commits it once this page is written.
+            _stage_sublinks_progress(resumable_source_manager, done_apps, app_token, pending, is_last_app)
+            if children:
+                yield [{**row, "app_token": app_token, "parent_token": parent_token} for row in children]
+            else:
+                resumable_source_manager.safe_point()
+
+        done_apps.append(app_token)
+
+
+def _stage_sublinks_progress(
+    resumable_source_manager: ResumableSourceManager[AdjustResumeConfig],
+    done_apps: list[str],
+    app_token: str,
+    pending: list[tuple[str, int, str | None, int]],
+    is_last_app: bool,
+) -> None:
+    if pending:
+        _save_sublinks_progress(resumable_source_manager, done_apps, app_token, pending)
+    elif not is_last_app:
+        _save_sublinks_progress(resumable_source_manager, [*done_apps, app_token], None, None)
+    # Nothing is staged once the whole walk is finished. A retry after a failed final publish would
+    # then read no rows, and a run with no batches does not finalize the earlier attempt's load.
+    # The cursor before it makes the retry read the last page again instead.
+
+
+def _skips_link(entry: tuple[str, int, str | None, int], visited: set[str]) -> bool:
+    token, depth, _url, _pages = entry
+    return token in visited or depth >= MAX_LINK_DEPTH
+
+
+def _save_sublinks_progress(
+    resumable_source_manager: ResumableSourceManager[AdjustResumeConfig],
+    done_apps: list[str],
+    app_token: str | None,
+    pending: list[tuple[str, int, str | None, int]] | None,
+) -> None:
+    resumable_source_manager.save_state(
+        AdjustResumeConfig(
+            sublinks_done_apps=list(done_apps),
+            sublinks_app_token=app_token,
+            sublinks_pending=[list(entry) for entry in pending] if pending is not None else None,
+        )
+    )
 
 
 def get_rows(
@@ -670,8 +771,9 @@ def adjust_source(
             name=report,
             items=catalogs[report],
             primary_keys=CATALOG_PRIMARY_KEYS[report],
-            # The lookup tables save no checkpoint, so an interrupted run starts again from the top.
-            supports_resume=False,
+            # Only the sublinks walk saves a checkpoint. The other lookup tables take few requests,
+            # so an interrupted run starts them again from the top.
+            supports_resume=report == SUBLINKS,
         )
 
     config = ADJUST_REPORTS[report]

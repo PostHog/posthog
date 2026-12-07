@@ -153,6 +153,7 @@ export function DefinitionView({
         }
     }, [definition, isDataWarehouse]) // eslint-disable-line react-hooks/exhaustive-deps
 
+    // oxlint-disable-next-line react-doctor/rerender-memo-before-early-return
     const hasSentAsLabel = useMemo(() => {
         const _definition = definition as PropertyDefinition
 
