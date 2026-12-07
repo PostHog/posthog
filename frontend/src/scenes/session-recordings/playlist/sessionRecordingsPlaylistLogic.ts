@@ -1249,6 +1249,11 @@ export const sessionRecordingsPlaylistLogic = kea<sessionRecordingsPlaylistLogic
             },
             {
                 loadSessionRecordings: async ({ direction, userModifiedFilters, forceRefetch }, breakpoint) => {
+                    // A pinned-only list shows its pinned recordings alone. Rows read here would
+                    // still reach the list through `otherRecordings`, so this list reads none.
+                    if (props.onlyPinned) {
+                        return values.sessionRecordingsResponse
+                    }
                     // kea-loaders builds the failure action from the error alone, so the failure
                     // listener cannot see which load it belongs to. Recorded here, where the load
                     // that is about to run still carries it.
