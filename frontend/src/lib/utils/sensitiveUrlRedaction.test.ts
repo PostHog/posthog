@@ -115,6 +115,21 @@ describe('redactSensitiveUrl', () => {
             '/project/2/%256dessaging?:query',
         ],
         ['a messaging hub fragment', '/project/2/messaging#secret=1', '/project/2/messaging#:fragment'],
+        [
+            'a messaging hub search after repeated trailing slashes',
+            '/project/2/messaging/activity///?aq=person@example.com',
+            '/project/2/messaging/activity///?:query',
+        ],
+        [
+            'a messaging hub search after more trailing slashes than the path window',
+            `/project/2/messaging${'/'.repeat(300)}?mq=secret`,
+            `/project/2/messaging${'/'.repeat(300)}?:query`,
+        ],
+        [
+            'a messaging hub search after encoded trailing slashes',
+            `/project/2/messaging${'%2F%252f'.repeat(100)}#secret`,
+            `/project/2/messaging${'%2F%252f'.repeat(100)}#:fragment`,
+        ],
     ])('replaces the secret in %s', (_name, text, expected) => {
         expect(redactSensitiveUrl(text)).toBe(expected)
     })
@@ -133,13 +148,16 @@ describe('redactSensitiveUrl', () => {
         '/project/2/workflows?tab=all',
         '/project/2/messaging_preferences?limit=10',
         '/project/1/messaging',
+        '/project/1/insights///?q=1',
+        '/project/2/messaging-docs///?q=1',
     ])('keeps %s', (text) => {
         expect(redactSensitiveUrl(text)).toBe(text)
     })
 
-    it('scans a long text without a token in linear time', () => {
-        const text = `/reset/${USER}/?next=`.repeat(20_000)
-
+    it.each([
+        ['reset links', `/reset/${USER}/?next=`.repeat(20_000)],
+        ['separators after runs of slashes', `/insights${'/%2F%252F'.repeat(100)}?`.repeat(2_000)],
+    ])('scans a long text of %s without a token in linear time', (_, text) => {
         const start = performance.now()
         expect(redactSensitiveUrl(text)).toBe(text)
         expect(performance.now() - start).toBeLessThan(1000)

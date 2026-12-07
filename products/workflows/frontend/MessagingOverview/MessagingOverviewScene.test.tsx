@@ -6,13 +6,18 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import userEvent from '@testing-library/user-event'
 import { Provider, useActions, useValues } from 'kea'
 import { router } from 'kea-router'
-import { expectLogic } from 'kea-test-utils'
+import { expectLogic, testUtilsPlugin } from 'kea-test-utils'
 
 import { FEATURE_FLAGS } from 'lib/constants'
+import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { preflightLogic } from 'lib/logic/preflightLogic'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
+import { organizationLogic } from 'scenes/organizationLogic'
+import { projectLogic } from 'scenes/projectLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
+import { initKea } from '~/initKea'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { AccessControlLevel, AccessControlResourceType, AppContext } from '~/types'
@@ -25,9 +30,11 @@ import type {
 } from 'products/workflows/frontend/generated/api.schemas'
 
 import { codeEmailLogic } from '../Transactional/code/codeEmailLogic'
+import { workflowsReputationLogic } from '../Workflows/Reputation/workflowsReputationLogic'
 import type { WorkflowTab } from '../Workflows/workflowSceneLogic'
 import { workflowSceneLogic } from '../Workflows/workflowSceneLogic'
 import { MAX_OFFSET } from './hubUrl'
+import { messagingChannelsLogic } from './messagingChannelsLogic'
 import { messagingOverviewLogic } from './messagingOverviewLogic'
 import { MessagingOverviewScene } from './MessagingOverviewScene'
 
@@ -247,6 +254,42 @@ describe('MessagingOverviewScene', () => {
         return removeProjectIdIfPresent(router.values.location.pathname)
     }
 
+    /** Routes through the window's own history, so Back is the browser's Back and the router hears its popstate. */
+    function withBrowserHistory(): void {
+        initKea({ beforePlugins: [testUtilsPlugin], routerHistory: window.history, routerLocation: window.location })
+        preflightLogic.mount()
+        teamLogic.mount()
+        projectLogic.mount()
+        organizationLogic.mount()
+    }
+
+    async function saveViewAs(name: string): Promise<void> {
+        fireEvent.click(element('messaging-hub-messages-view-save'))
+        fireEvent.change(await screen.findByPlaceholderText('Name this view'), { target: { value: name } })
+        fireEvent.click(screen.getByText('Submit'))
+        fireEvent.click(await screen.findByText(name))
+        await waitFor(() =>
+            expect(
+                document.querySelector('[aria-selected="true"] [data-attr="messaging-hub-messages-view-saved"]')
+            ).toHaveTextContent(name)
+        )
+    }
+
+    function healthFinding(findingType: string, impact: string): Reply {
+        return [
+            200,
+            {
+                workflows: [],
+                isps: [],
+                aws: {
+                    health: 'warning',
+                    sending_status: 'ENABLED',
+                    findings: [{ finding_type: findingType, impact, description: '', last_updated_at: null }],
+                },
+            },
+        ]
+    }
+
     beforeEach(() => {
         overviewRequests = []
         overviewReply = () => [
@@ -383,19 +426,28 @@ describe('MessagingOverviewScene', () => {
                 ],
                 '/api/projects/:team_id/integrations/:id/email/status/': ({ params }) => {
                     domainChecks.push(String(params.id))
-                    return [200, { status: 'verified', verified: true, checked_at: null, steps: [], records: [] }]
+                    return [200, { status: 'pending', verified: false, checked_at: null, steps: [], records: [] }]
                 },
             },
         })
         open('/messaging')
         await waitFor(() => element('messaging-hub-view-channels'))
-        await expectLogic(messagingOverviewLogic).toFinishAllListeners()
-        const checksBeforeChannels = [...domainChecks]
+        // Any check that the loaded senders started early has answered by now, and a pending one would show in the rail.
+        await expectLogic(integrationsLogic).toFinishAllListeners()
+        await expectLogic(messagingChannelsLogic).toFinishAllListeners()
+        const beforeChannels = [[...domainChecks], screen.queryAllByText(/isn't verified$/).length]
 
         fireEvent.click(element('messaging-hub-view-channels'))
+        const sendersShownAtOnce = ['mail0.example.com', 'mail1.example.com'].map(
+            (domain) => within(element('messaging-hub-channels')).queryByText(domain) !== null
+        )
 
-        await waitFor(() => expect(domainChecks).toHaveLength(2))
-        expect([checksBeforeChannels, [...domainChecks].sort()]).toEqual([[], ['1', '2']])
+        await waitFor(() => expect(screen.queryAllByText(/isn't verified$/)).toHaveLength(2))
+        expect([beforeChannels, sendersShownAtOnce, [...domainChecks].sort()]).toEqual([
+            [[], 0],
+            [true, true],
+            ['1', '2'],
+        ])
     })
 
     it('shows an error, not the last overview, when a refresh for new filters fails', async () => {
@@ -810,34 +862,137 @@ describe('MessagingOverviewScene', () => {
         tagSaves[1].release()
     })
 
-    it('puts back the filters of the saved view that Back returns to', async () => {
+    it('keeps the original tag when a removal fails while an addition waits behind it', async () => {
+        serverTags = { [WORKFLOW_ID]: ['alpha', 'beta'] }
+        grantWorkflowEditing()
+        open('/messaging?section=messages')
+        await waitFor(() => element('messaging-hub-messages-table'))
+        fireEvent.click(within(messageRow('Welcome series')).getByLabelText('Edit tags'))
+        const input = await waitFor(() => element('workflow-list-tags-input'))
+        await userEvent.type(input, '{Backspace}')
+        await waitFor(() => expect(tagSaves).toHaveLength(1))
+        await userEvent.type(element('workflow-list-tags-input'), 'gamma{Enter}')
+        tagSaveFails = true
+
+        tagSaves[0].release()
+
+        await screen.findByText("Couldn't save the tags: Server error")
+        await waitFor(() => expect(tagSaves).toHaveLength(2))
+        tagSaveFails = false
+        tagSaves[1].release()
+        await waitFor(() => expect(serverTags[WORKFLOW_ID]).toEqual(['alpha', 'beta', 'gamma']))
+        await waitFor(() => expect(overviewRequests).toHaveLength(2))
+        await expectLogic(messagingOverviewLogic).toFinishAllListeners()
+        expect([
+            tagSaves.map(({ tags }) => tags),
+            ['alpha', 'beta', 'gamma'].map((tag) => within(messageRow('Welcome series')).queryByText(tag) !== null),
+        ]).toEqual([
+            [['alpha'], ['alpha', 'beta', 'gamma']],
+            [true, true, true],
+        ])
+    })
+
+    it("keeps a workflow's saved tags through an older refresh and a failed one, and the next pick saves on top of them", async () => {
+        grantWorkflowEditing()
+        open('/messaging?section=messages')
+        await waitFor(() => element('messaging-hub-messages-table'))
+        fireEvent.click(within(messageRow('Welcome series')).getByLabelText('Add tags'))
+        const input = await screen.findByPlaceholderText('try "growth"')
+        await userEvent.type(input, 'alpha{Enter}')
+        await userEvent.type(input, 'beta{Enter}')
+        await waitFor(() => expect(tagSaves).toHaveLength(1))
+        await userEvent.click(document.body)
+        fireEvent.click(within(messageRow('Password reset')).getByLabelText('Add tags'))
+        await userEvent.type(await screen.findByPlaceholderText('try "growth"'), 'gamma{Enter}')
+        await waitFor(() => expect(tagSaves).toHaveLength(2))
+        await userEvent.click(document.body)
+        const served = overviewReply
+        let answerOlderRefresh = (): void => {}
+        overviewReply = () => {
+            const [status, body] = served() as Reply
+            const older = body as MessagingOverviewApi
+            const renamed = older.messages.map((row) =>
+                row.workflow_id === CODE_WORKFLOW_ID ? { ...row, name: 'Password reset email' } : row
+            )
+            return new Promise<Reply>((resolve) => {
+                answerOlderRefresh = () => resolve([status, { ...older, messages: renamed }])
+            })
+        }
+
+        // The other workflow's refresh asks before the first tag of this one is saved, so it answers without it.
+        tagSaves[1].release()
+        await waitFor(() => expect(overviewRequests).toHaveLength(2))
+        tagSaves[0].release()
+        await waitFor(() => expect(tagSaves).toHaveLength(3))
+        answerOlderRefresh()
+        await screen.findByText('Password reset email')
+        const shownAfterOlderRefresh = ['alpha', 'beta'].map(
+            (tag) => within(messageRow('Welcome series')).queryByText(tag) !== null
+        )
+        overviewReply = () => [500, { detail: 'Server error' }]
+        tagSaves[2].release()
+        await waitFor(() => expect(overviewRequests).toHaveLength(3))
+        await expectLogic(messagingOverviewLogic).toFinishAllListeners()
+        const shownAfterFailedRefresh = ['alpha', 'beta'].map(
+            (tag) => within(messageRow('Welcome series')).queryByText(tag) !== null
+        )
+        fireEvent.click(within(messageRow('Welcome series')).getByLabelText('Edit tags'))
+        await userEvent.type(await waitFor(() => element('workflow-list-tags-input')), 'delta{Enter}')
+
+        await waitFor(() => expect(tagSaves).toHaveLength(4))
+        expect([
+            shownAfterOlderRefresh,
+            shownAfterFailedRefresh,
+            tagSaves.map(({ id, tags }) => ({ id, tags })),
+        ]).toEqual([
+            [true, true],
+            [true, true],
+            [
+                { id: WORKFLOW_ID, tags: ['alpha'] },
+                { id: CODE_WORKFLOW_ID, tags: ['gamma'] },
+                { id: WORKFLOW_ID, tags: ['alpha', 'beta'] },
+                { id: WORKFLOW_ID, tags: ['alpha', 'beta', 'delta'] },
+            ],
+        ])
+        tagSaves[3].release()
+    })
+
+    it.each<[string, 'another view' | 'All, then a cleared search']>([
+        ['another saved view', 'another view'],
+        ['All with its search cleared', 'All, then a cleared search'],
+    ])('puts back the filters of the saved view that browser Back returns to from %s', async (_, leave) => {
+        withBrowserHistory()
         open('/messaging?section=messages')
         await waitFor(() => element('messaging-hub-messages-table'))
         const search = element('messaging-hub-messages-search-input')
-        const saveAndOpen = async (name: string): Promise<void> => {
-            fireEvent.click(element('messaging-hub-messages-view-save'))
-            fireEvent.change(await screen.findByPlaceholderText('Name this view'), { target: { value: name } })
-            fireEvent.click(screen.getByText('Submit'))
-            fireEvent.click(await screen.findByText(name))
-        }
         fireEvent.change(search, { target: { value: 'tag:alpha ' } })
         await waitFor(() => expect(overviewRequests.at(-1)?.getAll('filter')).toEqual(['tag:alpha']))
-        await saveAndOpen('Alpha')
-        await waitFor(() => expect(router.values.searchParams.mview).toBeTruthy())
-        const alphaView = router.values.searchParams.mview
-        const alphaUrl = `${router.values.location.pathname}${router.values.location.search}`
-        fireEvent.keyDown(search, { key: 'Backspace' })
-        fireEvent.change(search, { target: { value: 'tag:beta ' } })
-        await waitFor(() => expect(overviewRequests.at(-1)?.getAll('filter')).toEqual(['tag:beta']))
-        await saveAndOpen('Beta')
-        await waitFor(() => expect(router.values.searchParams.mview).not.toEqual(alphaView))
+        await saveViewAs('Alpha')
+        const alphaSearch = window.location.search
+        if (leave === 'another view') {
+            fireEvent.keyDown(search, { key: 'Backspace' })
+            fireEvent.change(search, { target: { value: 'tag:beta ' } })
+            await waitFor(() => expect(overviewRequests.at(-1)?.getAll('filter')).toEqual(['tag:beta']))
+            await saveViewAs('Beta')
+        } else {
+            const all = [...document.querySelectorAll('[data-attr="messaging-hub-messages-view-built-in"]')].find(
+                (tab) => tab.textContent?.startsWith('All')
+            )
+            fireEvent.click(all?.closest('[role="tab"]') as HTMLElement)
+            await waitFor(() => expect(window.location.search).not.toEqual(alphaSearch))
+            fireEvent.keyDown(search, { key: 'Backspace' })
+            await waitFor(() => expect(overviewRequests.at(-1)?.getAll('filter')).toEqual([]))
+        }
+        const requestsBeforeBack = overviewRequests.length
 
-        // The test router keeps its history in memory and fires no popstate, so Back is the push of the earlier URL.
-        router.actions.push(alphaUrl)
+        window.history.back()
 
-        await waitFor(() => expect(router.values.searchParams.mview).toEqual(alphaView))
-        await waitFor(() => expect(overviewRequests.at(-1)?.getAll('filter')).toEqual(['tag:alpha']))
-        expect(element('messaging-hub-messages-search-chip')).toHaveTextContent('alpha')
+        await waitFor(() => expect(element('messaging-hub-messages-search-chip')).toHaveTextContent('alpha'))
+        await waitFor(() => expect(overviewRequests).toHaveLength(requestsBeforeBack + 1))
+        expect([window.location.search, overviewRequests.at(-1)?.getAll('filter')]).toEqual([
+            alphaSearch,
+            ['tag:alpha'],
+        ])
     })
 
     it('puts back the filters of a saved view that the link cannot carry when the page loads again', async () => {
@@ -900,6 +1055,63 @@ describe('MessagingOverviewScene', () => {
             expect(await screen.findByText(text)).toBeInTheDocument()
         }
     })
+
+    it('says a Health search stops at its riskiest 50 matches, but not while it loads or after it fails', async () => {
+        const fifty = Array.from({ length: 50 }, (_, index) =>
+            healthWorkflow(`wf-${index}`, `Workflow ${index}`, false)
+        )
+        let answerSearch = (): void => {}
+        let searchFails = false
+        reputationReply = async (search) => {
+            if (search) {
+                await new Promise<void>((resolve) => {
+                    answerSearch = resolve
+                })
+                if (searchFails) {
+                    return [500, { detail: 'Server error' }]
+                }
+            }
+            return [200, { workflows: fifty, isps: [] }]
+        }
+        const cap = (): string | null =>
+            document.querySelector('[data-attr="messaging-hub-health-workflow-cap"]')?.textContent ?? null
+        open('/messaging?section=health')
+        await screen.findByText('Showing the top 50 workflows by risk. Use search to find others.')
+        const searchBox = element('messaging-hub-health-workflow-search')
+
+        fireEvent.change(searchBox, { target: { value: 'workflow' } })
+        await waitFor(() => expect(reputationSearches.at(-1)).toBe('workflow'))
+        const whileSearching = cap()
+        answerSearch()
+        await screen.findByText('Showing the top 50 matching workflows by risk. Narrow your search to find others.')
+        searchFails = true
+        fireEvent.change(searchBox, { target: { value: 'workflow 1' } })
+        await waitFor(() => expect(reputationSearches.at(-1)).toBe('workflow 1'))
+        answerSearch()
+        await screen.findByText("Couldn't search the workflows.")
+
+        expect([whileSearching, cap()]).toEqual([null, null])
+    })
+
+    it.each<[string, string, string, Record<string, string>, string]>([
+        ['DKIM', 'LOW', 'Check DNS records', { section: 'channels' }, 'messaging-hub-channels-section'],
+        ['BOUNCE', 'HIGH', 'View suppression list', { section: 'audience', sub: 'suppression' }, 'suppression-scene'],
+        ['COMPLAINT', 'HIGH', 'Review topics', { section: 'audience', sub: 'topics' }, 'opt-out-scene'],
+    ])(
+        'opens the place that fixes a %s finding from its Health row',
+        async (findingType, impact, label, search, panel) => {
+            reputationReply = () => healthFinding(findingType, impact)
+            open('/messaging?section=health')
+
+            fireEvent.click(await screen.findByText(label))
+
+            await waitFor(() => element(panel))
+            expect([router.values.searchParams, document.querySelector('[data-attr="messaging-hub-health"]')]).toEqual([
+                search,
+                null,
+            ])
+        }
+    )
 
     it('searches the Health workflows on the server and keeps the project status while the table is filtered', async () => {
         const welcome = healthWorkflow('wf-welcome', 'Welcome series', false)
@@ -1012,8 +1224,8 @@ describe('MessagingOverviewScene', () => {
 
         releaseFirst()
 
-        await expectLogic(messagingOverviewLogic).toFinishAllListeners()
-        await new Promise((resolve) => setTimeout(resolve, 0))
+        // The late answer's load is still a running listener, so this returns once that answer has been handled.
+        await expectLogic(workflowsReputationLogic).toFinishAllListeners()
         expect([element('messaging-hub-reputation-status').textContent, unfiltered]).toEqual([
             expect.stringContaining('Healthy'),
             2,

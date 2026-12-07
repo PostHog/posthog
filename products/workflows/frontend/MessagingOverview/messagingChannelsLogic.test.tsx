@@ -126,9 +126,16 @@ describe('messagingChannelsLogic', () => {
             .map((item) => item.querySelector('.ph-no-capture')?.textContent ?? '')
     }
 
-    async function settled(): Promise<void> {
-        await waitFor(() => expect(messagingChannelsLogic.values.domainsChecking).toEqual({}))
-        await expectLogic(messagingChannelsLogic).toFinishAllListeners()
+    /** Waits until no domain row shows a running first check and no Retry is waiting on its check. */
+    async function checksShown(): Promise<void> {
+        await waitFor(() => {
+            const card = document.querySelector('[data-attr="messaging-hub-domain-checks"]')
+            expect(card?.querySelector('ul')).toBeTruthy()
+            expect(card?.querySelector('.LemonSkeleton')).toBeNull()
+            expect(
+                card?.querySelector('[data-attr="messaging-hub-domain-check-retry"][aria-disabled="true"]')
+            ).toBeNull()
+        })
     }
 
     function held(): { promise: Promise<void>; release: () => void } {
@@ -154,7 +161,7 @@ describe('messagingChannelsLogic', () => {
         renderCard()
 
         await waitFor(() => expect(checks).toHaveLength(SENDERS.length))
-        await settled()
+        await checksShown()
         expect([mostAtOnce, row('mail2.example.com'), row('mail0.example.com')]).toEqual([
             4,
             `mail2.example.com${FAILED}Retry`,
@@ -168,13 +175,14 @@ describe('messagingChannelsLogic', () => {
         logic.mount()
         const unmount = renderCard()
         await waitFor(() => expect(checks).toHaveLength(SENDERS.length))
-        await settled()
+        await checksShown()
         unmount()
         const firstRound = checks.length
+        reply = (id) => (id === 3 ? [500, { detail: 'Server error' }] : [200, domainStatus(true)])
 
         renderCard()
-        await waitFor(() => expect(checks).toHaveLength(firstRound + 1))
-        await settled()
+        await waitFor(() => expect(row('mail1.example.com')).toContain('DKIM verified'))
+        await checksShown()
         reply = () => [200, domainStatus(true)]
         fireEvent.click(within(screen.getByText('mail2.example.com').closest('li') as HTMLElement).getByText('Retry'))
 
@@ -186,7 +194,7 @@ describe('messagingChannelsLogic', () => {
     it('checks only new and changed senders after the integrations refresh, and drops a removed domain', async () => {
         renderCard()
         await waitFor(() => expect(checks).toHaveLength(SENDERS.length))
-        await settled()
+        await checksShown()
         const firstRound = checks.length
 
         senders = [
@@ -196,8 +204,8 @@ describe('messagingChannelsLogic', () => {
         ]
         integrationsLogic.actions.loadIntegrations()
 
-        await waitFor(() => expect(row('added.example.com')).toContain('DKIM verified'))
-        await settled()
+        await waitFor(() => expect(screen.queryAllByText('DKIM verified')).toHaveLength(senders.length))
+        await checksShown()
         expect([
             checks
                 .slice(firstRound)
@@ -232,14 +240,14 @@ describe('messagingChannelsLogic', () => {
             await expectLogic(messagingChannelsLogic).toDispatchActions(['loadIntegrationsSuccess'])
             gate.release()
             await waitFor(() => expect(checks).toHaveLength(2))
-            await settled()
+            await waitFor(() => expect(row('mail0.example.com')).toContain('DKIM verified'))
             const afterInFlightChange = row('mail0.example.com')
 
             senders = [{ ...changed, mail_from_subdomain: 'mail' }]
             integrationsLogic.actions.loadIntegrations()
 
             await waitFor(() => expect(checks).toHaveLength(3))
-            await settled()
+            await waitFor(() => expect(row('mail0.example.com')).toContain('DKIM verified'))
             expect([afterInFlightChange, row('mail0.example.com'), checks.map(({ refresh }) => refresh)]).toEqual([
                 expect.stringContaining('DKIM verified'),
                 expect.stringContaining('DKIM verified'),
@@ -262,12 +270,12 @@ describe('messagingChannelsLogic', () => {
         integrationsLogic.actions.loadIntegrations()
         await expectLogic(messagingChannelsLogic).toDispatchActions(['loadIntegrationsSuccess'])
         gate.release()
-        await settled()
+        await waitFor(() => expect(screen.queryAllByText('DKIM verified')).toHaveLength(3))
+        await checksShown()
 
-        expect([checks.map(({ id }) => id), await shownDomains(), screen.queryAllByText('DKIM verified')]).toEqual([
+        expect([checks.map(({ id }) => id), await shownDomains()]).toEqual([
             [1, 2, 3, 4],
             SENDERS.slice(0, 3).map(({ domain }) => domain),
-            [expect.anything(), expect.anything(), expect.anything()],
         ])
     })
 
@@ -305,9 +313,40 @@ describe('messagingChannelsLogic', () => {
 
         unmount()
         gate.release()
-        await new Promise((resolve) => setTimeout(resolve, 0))
+        // A fresh card checks every domain again. Its answers come after the released ones, so by the time it shows
+        // them, the old checks have answered and any check they started has been asked for.
+        renderCard()
 
-        expect(checks).toHaveLength(4)
+        await waitFor(() => expect(screen.queryAllByText('DKIM verified')).toHaveLength(SENDERS.length))
+        expect(checks).toHaveLength(4 + SENDERS.length)
+    })
+
+    it('hides the old result of a domain whose bounce subdomain changes until its new check answers', async () => {
+        senders = [{ domain: 'mail0.example.com', verified: true }]
+        renderCard()
+        await waitFor(() => expect(row('mail0.example.com')).toContain('DKIM verified'))
+        const gate = held()
+        reply = async () => {
+            await gate.promise
+            return [200, domainStatus(false)]
+        }
+
+        senders = [{ domain: 'mail0.example.com', verified: true, mail_from_subdomain: 'bounce' }]
+        integrationsLogic.actions.loadIntegrations()
+
+        await waitFor(() => expect(checks).toHaveLength(2))
+        const card = document.querySelector('[data-attr="messaging-hub-domain-checks"]') as HTMLElement
+        const whileChecking = [
+            row('mail0.example.com'),
+            card.querySelector('.LemonSkeleton') !== null,
+            card.querySelector('.text-success') !== null,
+        ]
+        gate.release()
+        await waitFor(() => expect(row('mail0.example.com')).toContain('DKIM pending'))
+        expect([whileChecking, checks.map(({ refresh }) => refresh)]).toEqual([
+            ['mail0.example.comLoading…', true, false],
+            [false, true],
+        ])
     })
 
     it('skips the status cache on Retry, but not on the first check', async () => {

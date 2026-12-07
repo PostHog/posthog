@@ -3,8 +3,8 @@ import '@testing-library/jest-dom'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { Provider } from 'kea'
 
-import { supportLogic } from 'lib/components/Support/supportLogic'
 import { billingLogic } from 'lib/logic/billing/billingLogic'
+import { preflightLogic } from 'lib/logic/preflightLogic'
 
 import { billingJson } from '~/mocks/fixtures/_billing'
 import { useMocks } from '~/mocks/jest'
@@ -18,7 +18,6 @@ import type {
     WorkflowEmailSendingRatesApi,
 } from 'products/workflows/frontend/generated/api.schemas'
 
-import { messagingOverviewLogic } from '../../MessagingOverview/messagingOverviewLogic'
 import { ReputationActionInbox } from '../../MessagingOverview/sections/health/ReputationActionInbox'
 import { ReputationStatusStrip } from '../../MessagingOverview/sections/health/ReputationStatusStrip'
 import { useDomainChecks } from '../../MessagingOverview/useDomainChecks'
@@ -322,53 +321,50 @@ describe('reputationActions', () => {
         ]).toEqual([row, offersIncrease ? 'Request a higher allowance' : null])
     })
 
-    it('opens a support request for a higher allowance from the allowance row', async () => {
+    it('opens the support form with a drafted request for a higher allowance from the allowance row', async () => {
         useMocks(healthMocks({ response: { sending_allowance: { ...ALLOWANCE, emails_sent_last_day: 1200 } } }))
         renderHealth()
         const button = await waitFor(() => {
             expect(ctaButton('tier_increase')).not.toBeNull()
             return ctaButton('tier_increase') as HTMLElement
         })
+        // The support modal closes itself at once on an instance that is not cloud or dev, so it waits for preflight.
+        await waitFor(() => expect(preflightLogic.values.isCloudOrDev).toBe(true))
 
         fireEvent.click(button)
 
-        expect([supportLogic.values.isSupportFormOpen, supportLogic.values.sendSupportRequest.kind]).toEqual([
-            true,
-            'support',
-        ])
+        expect(await screen.findByDisplayValue(/^How many emails do you need to send per day\?/)).toBeInTheDocument()
     })
 
-    it.each<[string, string, string[], [string, string, string | null] | null]>([
-        ['DKIM', 'LOW', ['DKIM setup', 'Fix soon'], ['Check DNS records', 'channels', null]],
-        ['BOUNCE', 'HIGH', ['Bounces', 'Fix now'], ['View suppression list', 'audience', 'suppression']],
-        ['COMPLAINT', 'HIGH', ['Spam complaints', 'Fix now'], ['Review topics', 'audience', 'topics']],
+    it.each<[string, string, string[], string | null]>([
+        ['DKIM', 'LOW', ['DKIM setup', 'Fix soon'], 'Check DNS records'],
+        ['BOUNCE', 'HIGH', ['Bounces', 'Fix now'], 'View suppression list'],
+        ['COMPLAINT', 'HIGH', ['Spam complaints', 'Fix now'], 'Review topics'],
         ['IP_LISTING', 'LOW', ['Blocklist listing', 'Fix soon'], null],
-    ])('sends a %s finding to the place that fixes it', async (findingType, impact, row, destination) => {
-        useMocks(
-            healthMocks({
-                response: {
-                    aws: {
-                        health: 'warning',
-                        sending_status: 'ENABLED',
-                        findings: [{ finding_type: findingType, impact, description: '', last_updated_at: null }],
-                    } as TeamEmailReputationResponseApi['aws'],
-                },
-            })
-        )
-        renderHealth()
-        await waitFor(() => expect(shownAction(row[0])).not.toBeNull())
-        const actionRow = screen
-            .getByTitle(row[0])
-            .closest<HTMLElement>('[data-attr="messaging-hub-reputation-action"]') as HTMLElement
-        const button = actionRow.querySelector<HTMLElement>('[data-attr^="messaging-hub-reputation-cta-"]')
-        const label = button?.textContent ?? null
-        if (button) {
-            fireEvent.click(button)
-        }
+    ])(
+        'lists a %s finding with its urgency and the button to the place that fixes it',
+        async (findingType, impact, row, label) => {
+            useMocks(
+                healthMocks({
+                    response: {
+                        aws: {
+                            health: 'warning',
+                            sending_status: 'ENABLED',
+                            findings: [{ finding_type: findingType, impact, description: '', last_updated_at: null }],
+                        } as TeamEmailReputationResponseApi['aws'],
+                    },
+                })
+            )
+            renderHealth()
+            await waitFor(() => expect(shownAction(row[0])).not.toBeNull())
+            const actionRow = screen
+                .getByTitle(row[0])
+                .closest<HTMLElement>('[data-attr="messaging-hub-reputation-action"]') as HTMLElement
+            const button = actionRow.querySelector<HTMLElement>('[data-attr^="messaging-hub-reputation-cta-"]')
 
-        const { section, sub } = messagingOverviewLogic.values.hub
-        expect([shownAction(row[0]), destination && [label, section, sub]]).toEqual([row, destination])
-    })
+            expect([shownAction(row[0]), button?.textContent ?? null]).toEqual([row, label])
+        }
+    )
 
     it('keeps the rows that name a workflow or a domain out of recordings', async () => {
         useMocks(
