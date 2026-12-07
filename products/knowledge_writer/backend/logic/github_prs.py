@@ -486,6 +486,8 @@ def changed_files_for(change: WriterChange, tree: BaseTree) -> list[dict] | None
         if base_entry is None and path in change.deleted:
             return None
         base_text = tree.texts.get(path) if base_entry is not None else ""
+        if base_text is None and is_page_source_or_companion(path):
+            return None
         head_text = head_by_path.get(path) if path in change.written else ""
         status = changed_file_status(is_in_base=base_entry is not None, is_deleted=path in change.deleted)
         try:

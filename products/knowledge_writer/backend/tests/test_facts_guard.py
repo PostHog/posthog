@@ -39,6 +39,7 @@ from products.knowledge_writer.backend.logic.facts_guard import (
 )
 from products.knowledge_writer.backend.logic.github_prs import (
     COMPANION_PR_START,
+    changed_files_for,
     exceptions_sections,
     merge_companion_block,
     skipped_operations_sections,
@@ -823,6 +824,30 @@ def test_facts_github_cross_product_links_batching_and_workspace_cap() -> None:
     gh.api_request.return_value = MagicMock(status_code=404)
     delete_stale_facts_branch(gh, "acme/register", "knowledge-writer/facts-stale-1")
     assert gh.api_request.call_args.kwargs.get("timeout") == COMMIT_TIMEOUT_SECONDS
+
+
+@pytest.mark.parametrize(("ref_read_status", "is_withdrawn"), [(404, True), (200, False)])
+def test_delete_stale_facts_branch_counts_a_422_as_deleted_only_when_the_ref_is_gone(
+    ref_read_status: int, is_withdrawn: bool
+) -> None:
+    gh = MagicMock(spec=GitHubIntegration)
+    gh.api_request.side_effect = [MagicMock(status_code=422), MagicMock(status_code=ref_read_status)]
+
+    assert delete_stale_facts_branch(gh, "acme/register", "knowledge-writer/facts-stale-1") is is_withdrawn
+
+
+def test_changed_files_for_refuses_a_docs_page_whose_base_text_is_over_the_blob_bound() -> None:
+    change = WriterChange(written={"contents/docs/page.md": b"new page\n"}, deleted=frozenset(), patches={})
+    tree = BaseTree(
+        entries={
+            "contents": BaseEntry(mode=DIRECTORY_MODE, oid="d1"),
+            "contents/docs": BaseEntry(mode=DIRECTORY_MODE, oid="d2"),
+            "contents/docs/page.md": BaseEntry(mode=REGULAR_FILE_MODE, oid="oversized"),
+        },
+        texts={"contents/docs/page.md": None},
+    )
+
+    assert changed_files_for(change, tree) is None
 
 
 def test_read_diff_by_path_respects_max_diff_bytes_and_cli_at_spill(tmp_path: Path) -> None:
