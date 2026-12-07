@@ -15269,10 +15269,10 @@ Diffed against: <https://raw.githubusercontent.com/tremendous-rewards/tremendous
 - [x] `topups` — funding top-up transactions that explain balance movements (medium)
 - [x] `fields` — custom field definitions that decode the custom_fields carried on orders and rewards (medium)
 - [x] `organizations` — org roster for multi-org accounts; resolves the organization id on orders, members and invoices (medium)
-- [ ] `connected_organizations` — platform-partner child orgs, needed to attribute spend for resellers (medium)
-- [ ] `connected_organization_members` — member roster per connected org (low)
-- [ ] `fraud_reviews` — orders held for fraud review and their disposition (low)
-- [ ] `reports` — generated report inventory (low)
+- [x] `connected_organizations` — platform-partner child orgs, needed to attribute spend for resellers (medium)
+- [x] `connected_organization_members` — member roster per connected org (low)
+- [x] `fraud_reviews` — orders held for fraud review and their disposition (low)
+- [ ] `reports` — generated report inventory (low) Skipped: no list endpoint; reports are async export jobs created by POST and read by id.
 - [ ] `forex` — exchange rates used to convert multi-currency reward amounts (low)
 
 Note: developers.tremendous.com is a JS-rendered ReadMe site and the documented reference slugs now 404; the endpoint list was taken from Tremendous's own generated Python SDK (tremendous-rewards/tremendous-python), which enumerates every API path. Webhooks and organizations/create_api_key were excluded as plumbing.
