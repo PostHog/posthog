@@ -268,6 +268,21 @@ describe('savedViewsLogic', () => {
         ]).toEqual([['Launch'], [{ name: 'Launch', query: saved }], false])
     })
 
+    it('says it could not store a view when the browser refuses the write, and shows no view it did not keep', async () => {
+        renderTabs('messages', 'status:paused')
+        const setItem = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+            throw new DOMException('The quota has been exceeded.', 'QuotaExceededError')
+        })
+
+        await saveViewNamed('Paused')
+
+        const notice = await screen.findByText(
+            "Couldn't store your saved views. Check that your browser allows site storage and has space left, then try again."
+        )
+        setItem.mockRestore()
+        expect([notice, savedTabNames()]).toEqual([expect.anything(), []])
+    })
+
     it('keeps the views of two tabs that save the same table at once', async () => {
         const locks = webLocks()
         renderTabs('messages', 'status:paused')

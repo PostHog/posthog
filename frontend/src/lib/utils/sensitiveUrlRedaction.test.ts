@@ -157,6 +157,17 @@ describe('redactSensitiveUrl', () => {
             '/messaging%25%32%46%25%32%46#frag',
             '/messaging%25%32%46%25%32%46#:fragment',
         ],
+        [
+            'a messaging hub fragment that starts with an apostrophe',
+            "/project/2/messaging#'alice@example.com",
+            '/project/2/messaging#:fragment',
+        ],
+        ['a messaging hub search with an apostrophe', "/project/2/messaging?mq=O'Brien", '/project/2/messaging?:query'],
+        [
+            'a single-quoted messaging hub link',
+            "<a href='/project/2/messaging?mq=alice@example.com'>",
+            "<a href='/project/2/messaging?:query'>",
+        ],
     ])('replaces the secret in %s', (_name, text, expected) => {
         expect(redactSensitiveUrl(text)).toBe(expected)
     })
@@ -186,15 +197,21 @@ describe('redactSensitiveUrl', () => {
     // The scan decodes a bounded window before each separator. A window that grows with the text decodes a number of
     // characters that grows with the square of its length, so a budget on the decoded characters catches it without a
     // clock. The budget throws as soon as it runs out, so a regression fails at once instead of running for minutes.
-    it.each([
+    it.each<[string, string, string?]>([
         ['reset links', `/reset/${USER}/?next=`.repeat(20_000)],
         ['separators after runs of slashes', `/insights${'/%2F%252F'.repeat(100)}?`.repeat(2_000)],
-        ...['/', '%2F', '%252F'].flatMap((slash) => [
+        ['encoded separators with nothing between them', '%3f'.repeat(50_000)],
+        [
+            'nested redirects to a messaging hub search',
+            `/login?next=${'%2Fmessaging%3Fnext%3D'.repeat(10_000)}secret`,
+            '/login?next=%2Fmessaging?:query',
+        ],
+        ...['/', '%2F', '%252F'].flatMap((slash): [string, string][] => [
             [`${slash} before a kept search`, `/project/1/insights${slash.repeat(50_000)}?q=1`],
             [`${slash} before a messaging hub search`, `/project/1/messaging${slash.repeat(50_000)}?mq=secret`],
         ]),
-    ])('redacts a long text of %s and decodes each part of it a bounded number of times', (_, text) => {
-        const expected = text.replace('?mq=secret', '?:query')
+    ])('redacts a long text of %s and decodes each part of it a bounded number of times', (...[, text, redacted]) => {
+        const expected = redacted ?? text.replace('?mq=secret', '?:query')
 
         expect(redactWithinDecodeBudget(text, 20 * text.length)).toBe(expected)
     })

@@ -7,6 +7,7 @@ import userEvent from '@testing-library/user-event'
 import { Provider, useActions, useValues } from 'kea'
 import { router } from 'kea-router'
 import { expectLogic, testUtilsPlugin } from 'kea-test-utils'
+import posthog from 'posthog-js'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
@@ -22,6 +23,7 @@ import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { AccessControlLevel, AccessControlResourceType, AppContext } from '~/types'
 
+import type { CodeEmailApi } from 'products/messaging/frontend/generated/api.schemas'
 import type {
     MessagingAttentionReasonEnumApi,
     MessagingCountsApi,
@@ -30,13 +32,16 @@ import type {
 } from 'products/workflows/frontend/generated/api.schemas'
 
 import { codeEmailLogic } from '../Transactional/code/codeEmailLogic'
+import type { HogFlow } from '../Workflows/hogflows/types'
 import { workflowsReputationLogic } from '../Workflows/Reputation/workflowsReputationLogic'
+import { workflowLogic } from '../Workflows/workflowLogic'
 import type { WorkflowTab } from '../Workflows/workflowSceneLogic'
 import { workflowSceneLogic } from '../Workflows/workflowSceneLogic'
 import { MAX_OFFSET } from './hubUrl'
 import { messagingChannelsLogic } from './messagingChannelsLogic'
 import { messagingOverviewLogic } from './messagingOverviewLogic'
 import { MessagingOverviewScene } from './MessagingOverviewScene'
+import { engagementLogic } from './sections/audience/engagementLogic'
 
 jest.mock('posthog-js')
 
@@ -54,11 +59,15 @@ jest.mock('../Workflows/WorkflowScene', () => ({
         onTabChange?: (tab: WorkflowTab) => void
     }) => {
         const { currentTab } = useValues(workflowSceneLogic({ id, tab }))
+        const { setWorkflowValue } = useActions(workflowLogic({ id }))
         return (
             <>
                 <p>{`Workflow tab: ${currentTab}`}</p>
                 <button type="button" onClick={() => onTabChange?.('metrics')}>
                     Workflow metrics tab
+                </button>
+                <button type="button" onClick={() => setWorkflowValue('name', 'Welcome series v2')}>
+                    Rename workflow
                 </button>
             </>
         )
@@ -67,12 +76,18 @@ jest.mock('../Workflows/WorkflowScene', () => ({
 jest.mock('../Transactional/code/CodeEmailScene', () => ({
     CodeEmailScene: () => {
         const { tab } = useValues(codeEmailLogic)
-        const { setTab } = useActions(codeEmailLogic)
+        const { setTab, updateCodeEmail } = useActions(codeEmailLogic)
         return (
             <>
                 <p>{`Code email tab: ${tab}`}</p>
                 <button type="button" onClick={() => setTab('sends')}>
                     Code email sends tab
+                </button>
+                <button
+                    type="button"
+                    onClick={() => updateCodeEmail({ description: 'Sent when someone resets a password' })}
+                >
+                    Rename code email
                 </button>
             </>
         )
@@ -127,6 +142,35 @@ function message(overrides: Partial<MessagingMessageApi>): MessagingMessageApi {
         click_series: null,
         ...overrides,
     }
+}
+
+const WORKFLOW = {
+    id: WORKFLOW_ID,
+    name: 'Welcome series',
+    actions: [],
+    edges: [],
+    conversion: { filters: [] },
+    exit_condition: 'exit_only_at_end',
+    version: 1,
+    status: 'active',
+    team_id: MOCK_TEAM_ID,
+    trigger: { type: 'event', filters: {} },
+    created_at: '2026-11-01T00:00:00Z',
+    updated_at: '2026-12-01T09:00:00Z',
+    user_access_level: AccessControlLevel.Editor,
+} as unknown as HogFlow
+
+const CODE_EMAIL: CodeEmailApi = {
+    id: CODE_EMAIL_ID,
+    key: 'password-reset',
+    hog_flow_id: CODE_WORKFLOW_ID,
+    description: '',
+    tags: [],
+    sensitive: false,
+    source_url: null,
+    source_origin: null,
+    created_at: '2026-11-01T00:00:00Z',
+    user_access_level: 'editor',
 }
 
 const MESSAGES = [
@@ -333,8 +377,14 @@ describe('MessagingOverviewScene', () => {
                     return reputationReply(new URL(request.url).searchParams.get('search') ?? '')
                 },
                 '/api/projects/:team_id/transactional_email_log/stats/': () => statsReply,
+                '/api/environments/:team_id/hog_flows/:id/': () => [200, WORKFLOW],
+                '/api/projects/:team_id/transactional_code_emails/:id/': () => [200, CODE_EMAIL],
             },
             patch: {
+                '/api/projects/:team_id/transactional_code_emails/:id/': async ({ request }) => [
+                    200,
+                    { ...CODE_EMAIL, ...((await request.json()) as Partial<CodeEmailApi>) },
+                ],
                 '/api/projects/:team_id/hog_flows/:id/': async ({ request, params }) => {
                     const id = String(params.id)
                     const { tags } = (await request.json()) as { tags: string[] }
@@ -683,6 +733,65 @@ describe('MessagingOverviewScene', () => {
         }
     )
 
+    it.each<[string, () => void, Record<string, string>]>([
+        [
+            'the close button',
+            () => fireEvent.click(element('messaging-hub-drawer-close')),
+            { section: 'messages', range: '30d' },
+        ],
+        [
+            'Escape',
+            () =>
+                fireEvent.keyDown(element('messaging-hub-drawer').closest('[role="dialog"]') as HTMLElement, {
+                    key: 'Escape',
+                    keyCode: 27,
+                }),
+            { section: 'messages', range: '30d' },
+        ],
+        [
+            'another message',
+            () => fireEvent.click(screen.getByText('Password reset')),
+            { section: 'messages', range: '30d', peek: `code:${CODE_EMAIL_ID}` },
+        ],
+    ])(
+        'asks before %s leaves a workflow with unsaved changes, and keeps it open on Keep editing',
+        async (_, leave, afterDiscard) => {
+            open('/messaging?section=messages&range=30d')
+            fireEvent.click(await screen.findByText('Welcome series'))
+            await waitFor(() =>
+                expect(workflowLogic({ id: WORKFLOW_ID }).values.originalWorkflow?.name).toEqual('Welcome series')
+            )
+            fireEvent.click(screen.getByText('Rename workflow'))
+
+            leave()
+            const title = (await screen.findByText('Discard unsaved changes?')).textContent
+            fireEvent.click(screen.getByText('Keep editing'))
+            await waitFor(() => expect(screen.queryByText('Discard unsaved changes?')).not.toBeInTheDocument())
+            const afterKeep = { ...router.values.searchParams }
+            leave()
+            fireEvent.click(await screen.findByText('Discard'))
+
+            await waitFor(() => expect(router.values.searchParams).toEqual(afterDiscard))
+            expect([title, afterKeep]).toEqual([
+                'Discard unsaved changes?',
+                { section: 'messages', range: '30d', peek: `workflow:${WORKFLOW_ID}` },
+            ])
+        }
+    )
+
+    it('asks the overview again after a save in the drawer, and not for opening a message', async () => {
+        open('/messaging?section=messages')
+        fireEvent.click(await screen.findByText('Password reset'))
+        await screen.findByText('Code email tab: metrics')
+        await expectLogic(messagingOverviewLogic).toFinishAllListeners()
+        const beforeSave = overviewRequests.length
+
+        fireEvent.click(screen.getByText('Rename code email'))
+
+        await waitFor(() => expect(overviewRequests).toHaveLength(2))
+        expect(beforeSave).toEqual(1)
+    })
+
     it('opens an email sent from code in the drawer on the tab its link names', async () => {
         open(`/messaging?section=messages&peek=code:${CODE_EMAIL_ID}&tab=sends`)
 
@@ -727,6 +836,27 @@ describe('MessagingOverviewScene', () => {
         await waitFor(() =>
             expect(router.values.searchParams).toEqual({ section: 'messages', mview: 'needs_attention' })
         )
+    })
+
+    it('drops words still being typed when the person picks a saved view, so the view keeps only its own search', async () => {
+        open('/messaging?section=messages')
+        await waitFor(() => element('messaging-hub-messages-table'))
+        const search = element('messaging-hub-messages-search-input')
+        fireEvent.change(search, { target: { value: 'status:paused ' } })
+        await waitFor(() => expect(router.values.searchParams.mq).toEqual('status:paused'))
+        await saveViewAs('Only paused')
+        const all = [...document.querySelectorAll('[data-attr="messaging-hub-messages-view-built-in"]')].find((tab) =>
+            tab.textContent?.startsWith('All')
+        )
+        fireEvent.click(all?.closest('[role="tab"]') as HTMLElement)
+        fireEvent.keyDown(search, { key: 'Backspace' })
+        await waitFor(() => expect(router.values.searchParams.mq).toBeUndefined())
+
+        fireEvent.change(search, { target: { value: 'welcome' } })
+        fireEvent.click(element('messaging-hub-messages-view-saved').closest('[role="tab"]') as HTMLElement)
+
+        await waitFor(() => expect(router.values.searchParams.mq).toEqual('status:paused'))
+        expect(search).toHaveValue('')
     })
 
     it('adds every filter in a pasted search at once', async () => {
@@ -1408,4 +1538,24 @@ describe('MessagingOverviewScene', () => {
         await waitFor(() => expect(screen.queryByText(caption)).not.toBeInTheDocument())
         expect(shownFor90Days).toBe(true)
     })
+
+    it.each<[number, number[]]>([
+        [500, [500]],
+        [403, []],
+        [404, []],
+    ])(
+        'reports an Engagement stats failure with status %s to error tracking only when unexpected',
+        async (status, reported) => {
+            const captured: number[] = []
+            const capture = jest
+                .spyOn(posthog, 'captureException')
+                .mockImplementation((error) => void captured.push((error as { status: number }).status))
+            statsReply = [status, { detail: 'Request failed' }]
+            open('/messaging?section=audience&sub=engagement')
+
+            await waitFor(() => expect(engagementLogic.findMounted()?.values.templateStats).toBeTruthy())
+            capture.mockRestore()
+            expect(captured).toEqual(reported)
+        }
+    )
 })
