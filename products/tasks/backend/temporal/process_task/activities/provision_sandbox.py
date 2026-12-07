@@ -985,9 +985,12 @@ def _persist_sandbox_agent_version(
 def _discard_sandboxes_from_earlier_attempts(ctx: TaskProcessingContext) -> None:
     if not activity.in_activity() or activity.info().attempt == 1:
         return
-    first_attempt_scheduled_at = activity.info().scheduled_time
+    info = activity.info()
     abandoned = SandboxSession.objects.for_team(ctx.team_id).filter(
-        task_run_id=UUID(ctx.run_id), ended_at__isnull=True, created_at__gte=first_attempt_scheduled_at
+        task_run_id=UUID(ctx.run_id),
+        ended_at__isnull=True,
+        created_at__gte=info.scheduled_time,
+        created_at__lt=info.started_time,
     )
     for sandbox_id in abandoned.values_list("sandbox_id", flat=True):
         logger.info(
@@ -1235,8 +1238,9 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
                 activity.logger.warning(
                     "Failed to destroy sandbox after provisioning failure", extra={"sandbox_id": sandbox.id}
                 )
-            finally:
+            else:
                 close_sandbox_session(sandbox.id, reason=SandboxSession.EndedReason.CLEANUP)
+            finally:
                 TaskRun.clear_sandbox_connection_state_atomic(ctx.run_id, sandbox.id)
             raise
 

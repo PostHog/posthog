@@ -95,7 +95,7 @@ def _run_create_attempt(
         ),
     )
     activity_environment.info = dataclasses.replace(
-        activity_environment.info, start_to_close_timeout=timedelta(minutes=5), **info
+        activity_environment.info, **{"start_to_close_timeout": timedelta(minutes=5), **info}
     )
     prepared = PrepareSandboxForRepositoryOutput(
         sandbox_name="task-sandbox",
@@ -121,9 +121,11 @@ def test_a_retried_create_destroys_the_sandbox_an_earlier_attempt_left_open(
     mocker: MockerFixture, activity_environment, task_context: TaskProcessingContext, test_task_run: TaskRun
 ) -> None:
     now = timezone.now()
-    first_scheduled = now - timedelta(minutes=6)
+    first_scheduled = now - timedelta(minutes=12)
+    started = now - timedelta(minutes=6)
     live = _open_session(test_task_run, "sb-live-before-rotation", first_scheduled - timedelta(minutes=30))
     abandoned = _open_session(test_task_run, "sb-abandoned-attempt", first_scheduled + timedelta(minutes=5))
+    newer = _open_session(test_task_run, "sb-newer-attempt", started + timedelta(minutes=5))
     abandoned_sandbox = _provider_sandbox(mocker, abandoned.sandbox_id)
     retried_sandbox = _provider_sandbox(mocker, "sb-retried-attempt")
 
@@ -135,12 +137,13 @@ def test_a_retried_create_destroys_the_sandbox_an_earlier_attempt_left_open(
         existing=(abandoned_sandbox,),
         attempt=2,
         scheduled_time=first_scheduled,
-        started_time=now,
+        started_time=started,
+        start_to_close_timeout=timedelta(minutes=10),
     )
 
     abandoned.refresh_from_db()
     assert result.sandbox_id == retried_sandbox.id
-    assert _open_sandbox_ids(test_task_run) == {live.sandbox_id, retried_sandbox.id}
+    assert _open_sandbox_ids(test_task_run) == {live.sandbox_id, newer.sandbox_id, retried_sandbox.id}
     assert abandoned.ended_reason == SandboxSession.EndedReason.CLEANUP
     abandoned_sandbox.destroy.assert_called_once_with()
     retried_sandbox.destroy.assert_not_called()
@@ -148,12 +151,13 @@ def test_a_retried_create_destroys_the_sandbox_an_earlier_attempt_left_open(
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    "slow_step,retry_persisted_first",
+    "slow_step,retry_persisted_first,destroy_fails",
     [
-        ("create", True),
-        ("run_post_create_housekeeping", True),
-        ("launch_dev_stack_bootstrap", True),
-        ("read_cpu_usage_usec", False),
+        ("create", True, False),
+        ("run_post_create_housekeeping", True, False),
+        ("launch_dev_stack_bootstrap", True, False),
+        ("read_cpu_usage_usec", False, False),
+        ("read_cpu_usage_usec", False, True),
     ],
 )
 def test_a_create_attempt_that_outlives_its_timeout_destroys_its_sandbox(
@@ -163,8 +167,11 @@ def test_a_create_attempt_that_outlives_its_timeout_destroys_its_sandbox(
     test_task_run: TaskRun,
     slow_step: str,
     retry_persisted_first: bool,
+    destroy_fails: bool,
 ) -> None:
     late_sandbox = _provider_sandbox(mocker, "sb-late-attempt")
+    if destroy_fails:
+        late_sandbox.destroy.side_effect = RuntimeError("provider refused termination")
     late_sandbox.run_post_create_housekeeping.return_value = dataclasses.replace(
         late_sandbox.run_post_create_housekeeping.return_value, cpu_usage_usec=None
     )
@@ -194,6 +201,6 @@ def test_a_create_attempt_that_outlives_its_timeout_destroys_its_sandbox(
 
     test_task_run.refresh_from_db()
     routing = {key: test_task_run.state.get(key) for key in retry_routing}
-    assert _open_sandbox_ids(test_task_run) == set()
+    assert _open_sandbox_ids(test_task_run) == ({late_sandbox.id} if destroy_fails else set())
     assert routing == (retry_routing if retry_persisted_first else dict.fromkeys(retry_routing))
     late_sandbox.destroy.assert_called_once_with()
