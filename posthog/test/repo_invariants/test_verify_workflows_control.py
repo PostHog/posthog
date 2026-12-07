@@ -262,11 +262,16 @@ def test_cleanup_reports_a_maildev_container_it_could_not_remove(
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     docker = bin_dir / "docker"
-    docker.write_text(f"#!/bin/sh\necho '{stderr}' >&2\nexit 1\n")
+    docker.write_text(
+        f"#!/bin/sh\necho \"$DOCKER_CONTEXT|$DOCKER_HOST\" > {tmp_path / 'docker-env'}\necho '{stderr}' >&2\nexit 1\n"
+    )
     docker.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+    monkeypatch.setenv("DOCKER_HOST", "tcp://shared-docker.example.com:2376")
+    monkeypatch.setenv("DOCKER_CONTEXT", "shared-docker")
 
     assert control.cmd_cleanup(argparse.Namespace()) == code
+    assert (tmp_path / "docker-env").read_text() == "default|\n"
 
 
 def test_cleanup_stops_only_this_runs_phrocs(
@@ -303,6 +308,8 @@ def test_launch_takes_no_infrastructure_setting_from_the_shell() -> None:
         "OBJECT_STORAGE_ENDPOINT": "https://shared-storage.example.com",
         "SHARED_QUEUE_URL": "https://shared-queue.example.com",
         "SES_RATE_LIMITER_VALKEY_HOST": "shared-valkey.example.com",
+        "DOCKER_HOST": "tcp://shared-docker.example.com:2376",
+        "DOCKER_CONTEXT": "shared-docker",
     }
     committed = {"DATABASE_URL": "postgres://localhost/posthog", "KAFKA_HOSTS": "localhost:9092"}
 
@@ -316,6 +323,8 @@ def test_launch_takes_no_infrastructure_setting_from_the_shell() -> None:
         "OBJECT_STORAGE_ENDPOINT": None,
         "SHARED_QUEUE_URL": None,
         "SES_RATE_LIMITER_VALKEY_HOST": None,
+        "DOCKER_HOST": None,
+        "DOCKER_CONTEXT": "default",
     }
     assert env["_POSTHOG_OP_RESOLVED"] == "1"
 

@@ -122,6 +122,7 @@ PROCESS_PREFIXES = (
 )
 WILDCARD_HOSTS = {"*", "0.0.0.0", "[::]"}
 COMMITTED_ENV_FILES = (".env.services", ".env.development")
+LOCAL_DOCKER = {"DOCKER_CONTEXT": "default"}
 INVOCATION_TIMEOUT_S = 120
 HEALTH = {
     "django": f"{DJANGO}/_health",
@@ -372,7 +373,11 @@ def launch_env(shell: dict[str, str], committed: dict[str, str]) -> dict[str, st
     process = {
         name: value for name, value in shell.items() if name in PROCESS_SETTINGS or name.startswith(PROCESS_PREFIXES)
     }
-    return {**process, **committed, **SANDBOX_ENV, "_POSTHOG_OP_RESOLVED": "1"}
+    return {**process, **committed, **SANDBOX_ENV, **LOCAL_DOCKER, "_POSTHOG_OP_RESOLVED": "1"}
+
+
+def local_docker_env() -> dict[str, str]:
+    return {**{name: value for name, value in os.environ.items() if not name.startswith("DOCKER_")}, **LOCAL_DOCKER}
 
 
 def refuse_changed_env_files() -> None:
@@ -1105,7 +1110,9 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
         print("phrocs is not running this run's config: left alone")
     if not keep_running:
         container = maildev_container(directory.name)
-        removed = subprocess.run(["docker", "rm", "-f", container], capture_output=True, text=True, check=False)
+        removed = subprocess.run(
+            ["docker", "rm", "-f", container], env=local_docker_env(), capture_output=True, text=True, check=False
+        )
         if removed.returncode != 0 and "No such container" not in removed.stderr:
             failures.append(f"`docker rm -f {container}` exited {removed.returncode}: {removed.stderr.strip()[-300:]}")
     if not failures:
