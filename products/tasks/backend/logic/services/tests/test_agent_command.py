@@ -11,6 +11,7 @@ from products.tasks.backend.logic.services.agent_command import (
     CONTENT_BLOCK_USER_ERROR,
     REFRESH_SESSION_METHOD,
     REFRESH_TIMEOUT_SECONDS,
+    TEMPORARY_DNS_FAILURE_ERROR,
     CommandResult,
     _build_request_args,
     sandbox_transport_token,
@@ -24,16 +25,6 @@ from products.tasks.backend.logic.services.agent_command import (
 
 
 class TestValidateSandboxUrl:
-    @pytest.mark.parametrize("errno, temporary", [(socket.EAI_AGAIN, True), (socket.EAI_NONAME, False)])
-    @patch("products.tasks.backend.logic.services.agent_command.socket.getaddrinfo")
-    def test_unresolved_host_names_a_temporary_resolver_failure(self, mock_getaddrinfo, errno, temporary):
-        mock_getaddrinfo.side_effect = socket.gaierror(errno, "resolver error")
-
-        error = validate_sandbox_url("https://sandbox.modal.run/rpc")
-
-        assert error is not None
-        assert error.startswith("Temporary failure resolving hostname") is temporary
-
     @pytest.mark.parametrize("cloud", [True, False])
     @patch("products.tasks.backend.logic.services.agent_command.socket.getaddrinfo")
     def test_a_listed_out_of_band_host_is_refused_on_cloud_only(self, mock_getaddrinfo, cloud):
@@ -485,6 +476,19 @@ class TestSendCancel:
 
 
 class TestSendRefreshSession:
+    @pytest.mark.parametrize(
+        "errno, temporary", [(socket.EAI_AGAIN, True), (socket.EAI_MEMORY, True), (socket.EAI_NONAME, False)]
+    )
+    @patch("products.tasks.backend.logic.services.agent_command.socket.getaddrinfo")
+    def test_unresolved_host_names_a_temporary_resolver_failure(self, mock_getaddrinfo, errno, temporary):
+        mock_getaddrinfo.side_effect = socket.gaierror(errno, "resolver error")
+        task_run = MagicMock(id="test-run-id", state={"sandbox_url": "https://sandbox.modal.run"})
+
+        result = send_refresh_session(task_run, [])
+
+        assert not result.success
+        assert (TEMPORARY_DNS_FAILURE_ERROR in (result.error or "")) is temporary
+
     @patch("products.tasks.backend.logic.services.agent_command.send_agent_command")
     def test_sends_refresh_session_method(self, mock_send):
         mock_send.return_value = CommandResult(success=True, status_code=200, data={"result": {"refreshed": True}})

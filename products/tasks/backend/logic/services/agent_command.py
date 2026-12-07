@@ -13,6 +13,7 @@ import requests
 import structlog
 
 from posthog.cloud_utils import is_cloud
+from posthog.psycopg_helpers import is_temporary_resolution_failure
 from posthog.security.oob_domains import matched_oob_domain
 from posthog.security.outbound_proxy import internal_requests_session
 
@@ -122,7 +123,7 @@ def validate_sandbox_url(url: str) -> str | None:
     try:
         resolved = socket.getaddrinfo(hostname, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
     except socket.gaierror as e:
-        if e.errno == socket.EAI_AGAIN:
+        if is_temporary_resolution_failure(e):
             return f"{TEMPORARY_DNS_FAILURE_ERROR} {hostname!r}"
         return f"Cannot resolve hostname {hostname!r}"
 
