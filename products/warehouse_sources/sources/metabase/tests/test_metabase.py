@@ -7,6 +7,7 @@ import pytest
 import time_machine
 from unittest import mock
 
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import error_message_matches
 from products.warehouse_sources.sources.metabase import metabase as metabase_module
 from products.warehouse_sources.sources.metabase._config import MetabaseAuthMethodConfig, MetabaseSourceConfig
 from products.warehouse_sources.sources.metabase.metabase import (
@@ -264,7 +265,7 @@ class TestGetRows:
         )
         assert result.paths == ["/api/card"]
         assert isinstance(result.raised, ValueError)
-        assert "redirect" in str(result.raised).lower()
+        assert error_message_matches(str(result.raised), MetabaseSource().get_non_retryable_errors())
 
     def test_blocks_unsafe_host_at_runtime(self):
         with mock.patch.object(metabase_module, "_is_host_safe", return_value=(False, "internal address")):
