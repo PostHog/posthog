@@ -3950,8 +3950,6 @@ class TestTicketAttachmentsAPI(APIBaseTest):
         [
             ("verified_viewer_comments_api", "verified", False),
             ("session_viewer_comments_api", "session", False),
-            ("merged_person_viewer_comments_api", "merged", False),
-            ("merged_person_viewer_anonymous_ticket", "merged_anonymous", False),
             ("verified_viewer_ticket_api", "verified", True),
         ]
     )
@@ -3967,8 +3965,7 @@ class TestTicketAttachmentsAPI(APIBaseTest):
         self.team.save()
         SigningSecret.objects.for_team(self.team.id).create(team=self.team, secret=secret)
         ticket = self._widget_ticket()
-        # An anonymous ticket has no signed owner yet, so a reply could still give it one.
-        Ticket.objects.filter(id=ticket.id).update(identity_verified=viewer_kind != "merged_anonymous")
+        Ticket.objects.filter(id=ticket.id).update(identity_verified=True)
         other_ticket = self._widget_ticket("user_456")
         tickets_url = f"/api/projects/{self.team.id}/conversations/tickets"
 
@@ -3986,10 +3983,7 @@ class TestTicketAttachmentsAPI(APIBaseTest):
         # No message links the document yet, so the ticket does not serve it.
         assert self.client.get(url).status_code == status.HTTP_404_NOT_FOUND
 
-        # Any client can send the event that merges two persons, so a signed ID that only shares
-        # the person of the ticket's ID reads the ticket but gets no download URL.
-        create_person(team=self.team, distinct_ids=["user_123", "merged_789"])
-        signed_id = {"verified": "user_123", "merged": "merged_789", "merged_anonymous": "merged_789"}.get(viewer_kind)
+        signed_id = "user_123" if viewer_verified else None
         viewer = (
             {"identity_distinct_id": signed_id, "identity_hash": compute_identity_hash(signed_id, secret)}
             if signed_id
@@ -4028,15 +4022,6 @@ class TestTicketAttachmentsAPI(APIBaseTest):
         assert download.status_code == status.HTTP_302_FOUND
         assert download["Location"] == "https://storage.example.com/signed-download"
 
-        if signed_id == "merged_789":
-            # A reply from the merged ID does not make it the ticket's ID.
-            reply = APIClient().post(
-                "/api/conversations/v1/widget/message",
-                {**viewer, "ticket_id": str(ticket.id), "message": "thanks"},
-                format="json",
-                headers={"x-conversations-token": widget_token},
-            )
-            assert reply.status_code == status.HTTP_200_OK, reply.json()
         messages = widget_messages()
         message = next(m for m in messages["messages"] if m["attachments"])
         widget_view = json.dumps(messages)

@@ -21,6 +21,7 @@ import { logger } from '~/common/utils/logger'
 import type { ValueMatcher } from '~/types'
 
 import { TRANSACTIONAL_EMAIL_EVENT, isClickTrackingEnabled, isSensitiveMessage } from '../hogflows/hogflow-sensitivity'
+import type { SesBucket } from '../job-queue/job-queue-rate-limited-postgres-v2'
 import { IntegrationManagerService } from '../managers/integration-manager.service'
 import { RecipientManagerRecipient, RecipientsManagerService } from '../managers/recipients-manager.service'
 import { TeamWorkflowsConfigService } from '../managers/team-workflows-config.service'
@@ -50,6 +51,7 @@ import {
 } from './email-tracking.service'
 import { UtmTagging, htmlForSes, tagEmailLinks, utmTagsFor } from './helpers/email-html'
 import { plainTextFromHtml } from './helpers/email-text'
+import { makeUnlayerColumnsFluid } from './helpers/fluid-columns'
 import { mailDevTransport, mailDevWebUrl } from './helpers/maildev'
 import { SES_EMAIL_STATUS_TAG, SES_MESSAGE_ID_TAG, SES_SENSITIVE_TAG } from './helpers/ses'
 import {
@@ -384,6 +386,14 @@ const workflowEmailPausedTotal = new Counter({
     help: 'Email sends skipped because the workflow they belong to had its email paused for complaints or hard bounces.',
 })
 
+const sesCopyTokensTotal = new Counter({
+    name: 'cdp_email_ses_copy_tokens_total',
+    help: 'Global SES bucket tokens owed by the cc and bcc copies of real sends that SES accepted or may have sent, on top of the one token the dequeue took for each email. outcome is charged when the bucket took them as debt, which slows the next dequeues, shadow when charging is off, and error when the charge failed or lost its Valkey reply, so the copies may or may not have been charged.',
+    labelNames: ['outcome'],
+})
+
+const SES_MAX_RECIPIENTS_PER_SEND = 50
+
 function pickTokenBucketRetryDelayMs(refillPerSecond: number): number {
     // Wake around when the next token accrues. The 1x-2x jitter spreads a queued backlog's
     // retries so they don't all re-dequeue (and re-claim against one token) at the same instant.
@@ -565,6 +575,7 @@ export interface EmailServiceConfig {
     workflowRunLinkTagTeams?: string
     templateTagsTeams?: string
     textPartTeams?: string
+    fluidColumnsTeams?: string
     sesOneAttemptTeams?: string
     attachmentSendDeadlineMs?: number
 }
@@ -771,6 +782,7 @@ export class EmailService {
     private workflowRunLinkTagTeams: ValueMatcher<number>
     private templateTagsTeams: ValueMatcher<number>
     private textPartTeams: ValueMatcher<number>
+    private fluidColumnsTeams: ValueMatcher<number>
     private sesOneAttemptTeams: ValueMatcher<number>
 
     constructor(
@@ -789,7 +801,8 @@ export class EmailService {
         private messageAssetsService?: MessageAssetsService,
         private workflowEmailRateLimiter: RateLimiterService | null = null,
         private teamEmailRateLimiter: RateLimiterService | null = null,
-        private attachmentStore: AttachmentStore | null = null
+        private attachmentStore: AttachmentStore | null = null,
+        private sesCopyBucket: SesBucket | null = null
     ) {
         this.sesTransport = this.sesConfig.sesRegion
             ? new SesTransport({
@@ -801,6 +814,7 @@ export class EmailService {
         this.workflowRunLinkTagTeams = buildIntegerMatcher(this.sesConfig.workflowRunLinkTagTeams, true)
         this.templateTagsTeams = buildIntegerMatcher(this.sesConfig.templateTagsTeams, true)
         this.textPartTeams = buildIntegerMatcher(this.sesConfig.textPartTeams, true)
+        this.fluidColumnsTeams = buildIntegerMatcher(this.sesConfig.fluidColumnsTeams, true)
         this.sesOneAttemptTeams = buildIntegerMatcher(this.sesConfig.sesOneAttemptTeams, true)
     }
 
@@ -1043,6 +1057,19 @@ export class EmailService {
         return true
     }
 
+    private async chargeSesCopies(copies: number): Promise<void> {
+        if (copies <= 0 || copies >= SES_MAX_RECIPIENTS_PER_SEND) {
+            return
+        }
+        if (!this.sesCopyBucket) {
+            sesCopyTokensTotal.inc({ outcome: 'shadow' }, copies)
+            return
+        }
+        const { limiter, key, capacity, refillPerSecond } = this.sesCopyBucket
+        const charged = await limiter.chargeWithDebt({ key, requested: copies, capacity, refillPerSecond })
+        sesCopyTokensTotal.inc({ outcome: charged ? 'charged' : 'error' }, copies)
+    }
+
     private parkOnTeamSendingLimit(
         result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>,
         invocation: CyclotronJobInvocationHogFunction,
@@ -1093,7 +1120,9 @@ export class EmailService {
             ? {
                   ...paramsWithReplyTo,
                   html: tagEmailLinks(
-                      paramsWithReplyTo.html,
+                      this.fluidColumnsTeams(invocation.teamId)
+                          ? makeUnlayerColumnsFluid(paramsWithReplyTo.html)
+                          : paramsWithReplyTo.html,
                       this.utmTaggingFor(invocation, addLog),
                       await this.workflowRunTagFor(invocation, trackingEnabled, isTest, from.email)
                   ),
@@ -1906,6 +1935,10 @@ export class EmailService {
                   mode: this.sesOneAttemptTeams(result.invocation.teamId) ? 'one_attempt' : 'pooled',
               }
         const outcome = await this.sesTransport.send(send)
+        if (!isTest && (outcome.kind === 'accepted' || outcome.kind === 'unknown')) {
+            const { CcAddresses = [], BccAddresses = [] } = sendEmailParams.Destination ?? {}
+            void this.chargeSesCopies(CcAddresses.length + BccAddresses.length)
+        }
         const messageId = messageIdOrSendError(outcome, from.email)
         if (queueWait) {
             emailAcceptToSesMs

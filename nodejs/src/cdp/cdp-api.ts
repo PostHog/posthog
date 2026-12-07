@@ -133,6 +133,7 @@ import {
     isConvertibleClickHouseEvent,
     isNativeHogFunction,
     isSegmentPluginHogFunction,
+    redactSensitiveValues,
     sanitizeLogMessage,
 } from './utils'
 import { recordRequestOrigins } from './utils/cdp-fetch'
@@ -1103,6 +1104,7 @@ export class CdpApi {
 
     private postHogflowInvocation = async (req: ModifiedRequest, res: express.Response): Promise<any> => {
         const requestOrigins = new Set<string>()
+        let sensitiveValues: string[] = []
         try {
             const { id, team_id } = req.params
             const { clickhouse_event, configuration, invocation_id, current_action_id, mock_async_functions } = req.body
@@ -1232,7 +1234,7 @@ export class CdpApi {
 
             // Redact the flow's decrypted secret inputs from the mocked async-function logs, so a test
             // run can't echo a stored credential (e.g. an Authorization header) back to the caller.
-            const sensitiveValues = await this.hogFlowExecutor.getSensitiveValues(compoundConfiguration)
+            sensitiveValues = await this.hogFlowExecutor.getSensitiveValues(compoundConfiguration)
             const options: HogExecutorExecuteAsyncOptions = buildHogExecutorAsyncOptions(
                 mock_async_functions,
                 logs,
@@ -1260,7 +1262,11 @@ export class CdpApi {
                 error: e.name,
                 stack: stackFramesWithoutMessage(e),
             })
-            res.status(500).json({ error: [e.message], request_origins: [...requestOrigins].sort() })
+            // The workflow editor shows this message, and a crashed step can put a decrypted secret input in it.
+            res.status(500).json({
+                error: [redactSensitiveValues(e.message, sensitiveValues)],
+                request_origins: [...requestOrigins].sort(),
+            })
         }
     }
 

@@ -36,6 +36,7 @@ from products.warehouse_sources.sources.meteostat.settings import (
     STATIONS_ENDPOINT,
 )
 from products.warehouse_sources.sources.meteostat.source import MeteostatSource
+from products.warehouse_sources.sources.sdk import RetryableHTTPError
 from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always, scripted_network
 
 
@@ -258,12 +259,44 @@ class TestGetRows:
         if expect_param:
             assert result.requests[0].param("units") == units
 
+    @parameterized.expand(
+        [
+            ("daily_rate_limited", DAILY_ENDPOINT, 429, "/stations/daily"),
+            ("daily_server_error", DAILY_ENDPOINT, 503, "/stations/daily"),
+            ("normals_rate_limited", NORMALS_ENDPOINT, 429, "/stations/normals"),
+        ]
+    )
     @time_machine.travel("2026-07-21", tick=False)
-    def test_non_ok_status_raises(self):
-        result = _driver(start_date="2026-07-20").run(DAILY_ENDPOINT, always(ScriptedResponse(status=500)))
+    def test_retryable_status_exhausts_retries_as_a_retryable_error(self, _name, endpoint_name, status, path):
+        result = _driver(start_date="2026-07-20").run(endpoint_name, always(ScriptedResponse(status=status)))
+
+        assert isinstance(result.raised, RetryableHTTPError)
+        assert len(result.requests) == 5
+        assert set(result.paths) == {path}
+        assert any(key in str(result.raised) for key in MeteostatSource().get_retryable_errors())
+        assert "?" not in str(result.raised)
+
+    @parameterized.expand([("unauthorized", 401), ("forbidden", 403), ("not_found", 404)])
+    @time_machine.travel("2026-07-21", tick=False)
+    def test_client_error_raises_http_error_without_retrying(self, _name, status):
+        result = _driver(start_date="2026-07-20").run(DAILY_ENDPOINT, always(ScriptedResponse(status=status)))
 
         assert isinstance(result.raised, requests.HTTPError)
-        assert set(result.paths) == {"/stations/daily"}
+        assert result.paths == ["/stations/daily"]
+
+    @time_machine.travel("2026-07-21", tick=False)
+    def test_rate_limit_that_clears_is_retried_and_the_sync_continues(self):
+        result = _driver(start_date="2026-07-20").run(
+            DAILY_ENDPOINT,
+            [
+                ScriptedResponse(status=429, headers={"Retry-After": "2"}),
+                ScriptedResponse(json={"data": [{"date": "2026-07-20", "tavg": 5.0}]}),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/stations/daily", "/stations/daily"]
+        assert result.rows == [{"date": datetime(2026, 7, 20), "tavg": 5.0, "station_id": "10637"}]
 
 
 class TestSnapshotRows:

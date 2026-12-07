@@ -4,7 +4,7 @@ import { ChartDisplayType } from '~/types'
 
 import { getBIDrillSelection } from './biDrilldown'
 import { buildBIQuery, getBIResultDimensions, DEFAULT_BI_CONFIG } from './biEditorTypes'
-import { biPivotCellKey, buildBIPivotModel, visibleBIPivotMembers } from './biPivot'
+import { biPivotKey, buildBIPivotModel, visibleBIPivotMembers } from './biPivot'
 import { isBIPivotTable } from './biTableLayout'
 
 const field = (name: string): BIField => ({
@@ -47,14 +47,14 @@ it.each([ChartDisplayType.TwoDimensionalHeatmap, ChartDisplayType.ActionsTable])
             '2026',
             'Total',
         ])
-        const record = model.cells.get(biPivotCellKey(['Europe'], ['2026']))!
+        const record = model.cells.get(biPivotKey(['Europe']))!.get(biPivotKey(['2026']))!
         expect(record.average_amount).toBe(17.5)
         expect(record.count_distinct_user_2).toBe(3)
         expect(getBIDrillSelection(config, record).filters.map(({ field, value }) => [field.name, value])).toEqual([
             ['region', 'Europe'],
             ['year', '2026'],
         ])
-        const empty = model.cells.get(biPivotCellKey(['Total (category)', null], ['2026', 'Q1']))!
+        const empty = model.cells.get(biPivotKey(['Total (category)', null]))!.get(biPivotKey(['2026', 'Q1']))!
         expect(getBIDrillSelection(config, empty).filters.map(({ operator, value }) => [operator, value])).toEqual([
             ['equals', 'Total'],
             ['is_not_set', ''],
@@ -88,8 +88,11 @@ it('pivots table members by shelf and restores flat results when dimensions retu
     expect(isBIPivotTable(config)).toBe(true)
     expect(model.rows.map(({ label }) => label)).toEqual(['north', 'south'])
     expect(model.columns.map(({ label }) => label)).toEqual(['direct', 'partner'])
-    expect(model.cells.get(biPivotCellKey(['north'], ['partner']))).toMatchObject({ sum_amount: 8, count_orders_2: 2 })
-    expect(model.cells.has(biPivotCellKey(['south'], ['partner']))).toBe(false)
+    expect(model.cells.get(biPivotKey(['north']))!.get(biPivotKey(['partner']))).toMatchObject({
+        sum_amount: 8,
+        count_orders_2: 2,
+    })
+    expect(model.cells.get(biPivotKey(['south']))!.has(biPivotKey(['partner']))).toBe(false)
     const swapped = { ...config, rows: [channel], columns: [region] }
     const transposed = buildBIPivotModel(
         swapped,
@@ -98,7 +101,7 @@ it('pivots table members by shelf and restores flat results when dimensions retu
     )
     expect(transposed.rows.map(({ label }) => label)).toEqual(['direct', 'partner'])
     expect(transposed.columns.map(({ label }) => label)).toEqual(['north', 'south'])
-    expect(transposed.cells.get(biPivotCellKey(['partner'], ['north']))).toMatchObject({
+    expect(transposed.cells.get(biPivotKey(['partner']))!.get(biPivotKey(['north']))).toMatchObject({
         sum_amount: 8,
         count_orders_2: 2,
     })
@@ -120,7 +123,7 @@ it('pivots table members by shelf and restores flat results when dimensions retu
     expect(isBIPivotTable(columnsOnly)).toBe(true)
     expect(horizontal.rows.map(({ path, label }) => ({ path, label }))).toEqual([{ path: [], label: '' }])
     expect(horizontal.columns.map(({ label }) => label)).toEqual(['north', 'south'])
-    const north = horizontal.cells.get(biPivotCellKey([], ['north']))!
+    const north = horizontal.cells.get(biPivotKey([]))!.get(biPivotKey(['north']))!
     expect(north).toMatchObject({ sum_amount: 20, count_orders_2: 5 })
     expect(getBIDrillSelection(columnsOnly, north).filters.map(({ field, value }) => [field.name, value])).toEqual([
         ['region', 'north'],

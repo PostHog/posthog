@@ -22,7 +22,7 @@ from products.replay_vision.backend.embeddings import (
     EMBEDDING_PRODUCT,
     OBSERVATION_EMBEDDING_MODEL,
 )
-from products.replay_vision.backend.highlight_rank import RankRequest
+from products.replay_vision.backend.highlight_rank.rank_store import RankRequest
 from products.replay_vision.backend.highlight_rank_consumer import HighlightRankConsumer, parse_rank_request
 from products.replay_vision.backend.models.replay_observation import ObservationTrigger, ReplayObservation
 from products.replay_vision.backend.models.replay_observation_rank import RankCategory, ReplayObservationRank
@@ -128,7 +128,10 @@ class TestHighlightRankConsumer(BaseTest):
             observation.delete()
 
         with (
-            patch(f"{_HIGHLIGHT_RANK}.anchor_vectors", AsyncMock(side_effect=anchor_error, return_value=self._ANCHORS)),
+            patch(
+                f"{_HIGHLIGHT_RANK}.classification.anchor_vectors",
+                AsyncMock(side_effect=anchor_error, return_value=self._ANCHORS),
+            ),
             patch(f"{_CONSUMER}._RETRY_WINDOW_S", 0),
             patch(f"{_CONSUMER}._ERROR_RETRY_WINDOW_S", 0),
             # It would close the connection that holds the test transaction.

@@ -4925,6 +4925,7 @@ export namespace Schemas {
         independentAxes?: (boolean | null) | undefined;
         referenceLines?: (ReferenceLines | null) | undefined;
     };
+    export type PivotInitialState = "expanded" | "collapsed";
     export type Operator2 =
         | "equals"
         | "not_equals"
@@ -5019,6 +5020,7 @@ export namespace Schemas {
         memberAliases?: (Array<MemberAliase> | null) | undefined;
         missingDates?: (MissingDates | null) | undefined;
         panes?: (BIPaneSettings | null) | undefined;
+        pivotInitialState?: (PivotInitialState | null) | undefined;
         querySnapshot?: (HogQLQuery | null) | undefined;
         resultFilterGroup?: (BIConditionGroup | null) | undefined;
         resultFilters?: (Array<BIResultFilter> | null) | undefined;
@@ -5117,6 +5119,7 @@ export namespace Schemas {
         scatter: ScatterChartSettings | null;
         seriesBreakdownColumn: string | null;
         showAnnotations: boolean | null;
+        showLastPointAsIncomplete: boolean | null;
         showLegend: boolean | null;
         showMovingAverage: boolean | null;
         showNullsAsZero: boolean | null;

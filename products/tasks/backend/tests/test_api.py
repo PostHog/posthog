@@ -13301,20 +13301,25 @@ class TestTaskRunCancelAPI(BaseTaskAPITest):
         mock_signal.assert_called_once()
         assert mock_signal.call_args.args[0].status == TaskRun.Status.QUEUED
 
+    @parameterized.expand([("cancel", False), ("warm_release", True)])
     @patch("products.tasks.backend.models.posthoganalytics.capture")
     @patch("products.tasks.backend.facade.api.create_sandbox_connection_token", return_value="token")
     @patch("products.tasks.backend.facade.api.send_cancel")
     @patch("products.tasks.backend.facade.cancellation._signal_complete_task", return_value="signaled")
     def test_cancel_interrupts_turn_then_signals_workflow(
-        self, mock_signal, mock_send_cancel, _mock_token, mock_capture
+        self, _name, warm_release, mock_signal, mock_send_cancel, _mock_token, mock_capture
     ):
         task = self.create_task()
-        run = self._create_run(task)
+        run = self._create_run(task, state={"await_user_message": warm_release})
         order = MagicMock()
         order.attach_mock(mock_send_cancel, "send_cancel")
         order.attach_mock(mock_signal, "signal")
 
-        response = self.client.post(self._cancel_url(task, run), {"reason": "changed my mind"}, format="json")
+        response = self.client.post(
+            self._cancel_url(task, run),
+            {"reason": "changed my mind", "only_if_awaiting_first_message": warm_release},
+            format="json",
+        )
 
         self.assertEqual(response.status_code, status.HTTP_202_ACCEPTED)
         direct_calls = [name for name, _args, _kwargs in order.mock_calls if name in ("send_cancel", "signal")]
@@ -13331,6 +13336,7 @@ class TestTaskRunCancelAPI(BaseTaskAPITest):
         cancel_events = [c for c in mock_capture.call_args_list if c.kwargs.get("event") == "task_run_cancel_requested"]
         self.assertEqual(len(cancel_events), 1)
         self.assertEqual(cancel_events[0].kwargs["properties"]["cancel_source"], "api")
+        self.assertIs(cancel_events[0].kwargs["properties"]["warm_release"], warm_release)
 
     @patch("products.tasks.backend.facade.api.create_sandbox_connection_token", return_value="token")
     @patch("products.tasks.backend.facade.api.send_cancel")

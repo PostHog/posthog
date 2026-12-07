@@ -689,7 +689,9 @@ function GraphTab({
             }
 
             for (const l of ls) {
+                // oxlint-disable-next-line react-doctor/js-index-maps
                 const a = ns.find((n) => n.id === l.a)!,
+                    // oxlint-disable-next-line react-doctor/js-index-maps
                     b = ns.find((n) => n.id === l.b)!
                 const dx = b.x - a.x,
                     dy = b.y - a.y

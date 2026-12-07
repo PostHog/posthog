@@ -4,19 +4,20 @@ import { PubSub } from '~/common/utils/pubsub'
 import { TeamManager } from '~/common/utils/team-manager'
 import { PluginsServerConfig } from '~/types'
 
+import { SesBucket } from '../../job-queue/job-queue-rate-limited-postgres-v2'
 import { RateLimiterService } from '../../rate-limiter/rate-limiter.service'
 import { createSandboxSesSender } from '../ses-transport'
 import { CAPS_VALKEY_TIMEOUT_MS } from './sandbox-deadlines'
 import { SandboxEmailEvents } from './sandbox-email-events'
 import { SandboxEmailService, createSandboxEmailService } from './sandbox-email.service'
 import { sandboxRecipientReads } from './sandbox-recipient-checks'
-import { SandboxSesBucket, sandboxWorkerSesBucket } from './sandbox-ses-bucket'
+import { sandboxWorkerSesBucket } from './sandbox-ses-bucket'
 import { SandboxSesClient } from './sandbox-ses-client'
 
 export type SandboxEmailRuntime = {
     service: SandboxEmailService
     events: SandboxEmailEvents
-    sesBucket: SandboxSesBucket
+    sesBucket: SesBucket
 }
 
 type SandboxRuntimeConfig = Pick<
