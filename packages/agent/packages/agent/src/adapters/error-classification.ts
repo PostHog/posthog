@@ -54,6 +54,8 @@ const SUBSCRIPTION_USAGE_LIMIT_PATTERN = /usage limit/i;
 const LEADING_STATUS_PATTERN = /\b(?:API Error:|unexpected status)\s*(\d+)/i;
 const PROVIDER_SAFETY_REFUSAL_PATTERN =
   /flagged for potentially high-risk cyber activity/i;
+const PROVIDER_SAFETY_REFUSAL_CAUSE =
+  "Request flagged for potentially high-risk cyber activity";
 // Only a status that opens the error is the transport's own; later ones can be echoed prompt text.
 const LEADING_RETRYABLE_STATUS_PATTERN =
   /^(?:API Error:|unexpected status|exceeded retry limit, last status:)\s*(?:429|5\d\d)\b/i;
@@ -159,6 +161,9 @@ export function sanitizeAgentErrorCause(
     return classification;
   }
   if (classification === "upstream_request_rejected") {
+    if (PROVIDER_SAFETY_REFUSAL_PATTERN.test(text)) {
+      return PROVIDER_SAFETY_REFUSAL_CAUSE;
+    }
     if (!text.startsWith("{")) {
       return text.slice(0, 200);
     }
