@@ -366,6 +366,11 @@ class UserGitHubIntegration(GitHubIntegrationBase):
             if error in _GITHUB_UNRECOVERABLE_REFRESH_ERRORS:
                 self._mark_needs_reauthorization(f"refresh rejected by GitHub: {error}")
                 raise ReauthorizationRequired(f"GitHub refused the stored refresh token ({error}).")
+            if response.status_code >= 500:
+                raise GitHubIntegrationError(
+                    f"GitHub failed to refresh the user token: {error or 'HTTP'} {response.status_code}",
+                    status_code=response.status_code,
+                )
             raise Exception(f"Unexpected refresh failure from GitHub: {error or response.status_code}")
 
         self._apply_user_token_payload(payload)
