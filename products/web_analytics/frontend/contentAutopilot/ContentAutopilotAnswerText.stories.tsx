@@ -31,6 +31,6 @@ const SENTENCES = [sentence(POSITIVE, 'positive'), sentence(NEUTRAL, 'neutral'),
 
 export const OwnBrandAndCompetitor: StoryFn<typeof ContentAutopilotAnswerText> = () => (
     <div className="w-160 p-4" data-quill>
-        <ContentAutopilotAnswerText text={TEXT} mentions={MENTIONS} sentences={SENTENCES} />
+        <ContentAutopilotAnswerText engine="claude-web-search" text={TEXT} mentions={MENTIONS} sentences={SENTENCES} />
     </div>
 )
