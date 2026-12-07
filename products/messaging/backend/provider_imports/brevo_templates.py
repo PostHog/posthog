@@ -174,16 +174,17 @@ class _Converter:
                 self._fed = match.end()
                 if condition.liquid is None:
                     continue
-                liquid: str | None = condition.liquid
+                liquid = condition.liquid
             else:
-                liquid = self._output(match.group(1)) if match.group(1) is not None else None
-                if liquid is None:
+                output = self._output(match.group(1)) if match.group(1) is not None else None
+                if output is None:
                     self.unsupported.append(match.group(0))
                     self._feed(match.end())
                     continue
                 if self.html is not None:
                     self.html.feed("x")
                 self._fed = match.end()
+                liquid = output
             _append(out, _literal(self.text[cursor : match.start()]))
             _append(out, liquid)
             cursor = match.end()
@@ -319,8 +320,8 @@ class _Converter:
             return
         self.hidden_conditions.append(block.unconvertible)
         for position, keyword, _ in block.tags:
-            liquid = {"if": "{% if false %}", "endif": "{% endif %}"}.get(keyword)
-            tags[position] = _ConditionTag(liquid=liquid, branch=keyword)
+            hidden = {"if": "{% if false %}", "endif": "{% endif %}"}.get(keyword)
+            tags[position] = _ConditionTag(liquid=hidden, branch=keyword)
 
     def _test(self, argument: str, recorded: list[_Value]) -> str | None:
         negate = argument.startswith("not ")
