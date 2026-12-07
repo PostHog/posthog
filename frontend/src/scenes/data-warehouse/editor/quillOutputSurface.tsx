@@ -11,6 +11,8 @@ import {
     Spinner,
 } from '@posthog/quill'
 
+import { getInsightValidationDetail } from 'scenes/insights/EmptyStates'
+
 import type { OutputStateViews, OutputSurface } from './outputSurface'
 import { QuillOutputEmptyState } from './QuillOutputEmptyState'
 import { QuillOutputErrorState } from './QuillOutputErrorState'
@@ -40,7 +42,7 @@ const QUILL_OUTPUT_STATE_VIEWS: OutputStateViews = {
     Error: function QuillError({ error, validationError, cancelled, showQueryScan }) {
         return (
             <QuillOutputErrorState
-                error={validationError || error}
+                error={validationError ? getInsightValidationDetail(validationError) : error}
                 cancelled={cancelled}
                 showQueryScan={showQueryScan}
             />

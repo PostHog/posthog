@@ -24,8 +24,9 @@ export function QuillOutputErrorState({
                     <CalloutTitle>{cancelled ? 'The query was cancelled' : 'The query failed'}</CalloutTitle>
                     {!cancelled && error ? (
                         <CalloutDescription>
+                            {/* Query errors can echo SQL fragments and table data, so session replay skips them. */}
                             <pre
-                                className="m-0 max-h-60 overflow-auto font-mono text-xs whitespace-pre-wrap break-words"
+                                className="ph-no-capture m-0 max-h-60 overflow-auto font-mono text-xs whitespace-pre-wrap break-words"
                                 translate="no"
                             >
                                 {error}
