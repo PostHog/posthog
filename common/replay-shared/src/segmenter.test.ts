@@ -139,7 +139,6 @@ describe('createSegments', () => {
             (timestamp: number) =>
                 mutation(timestamp, { src: 'data:image/webp;base64,frame', 'data-posthog-screenshot': 'true' }),
         ],
-        // voice apps report activity through posthog.markUserActivity() instead of DOM input
         ['$user_activity markers', userActivityMarker],
     ])('keeps a recording active through its %s', (_, frame) => {
         const snapshots = recordingWith(frame)

@@ -21,8 +21,6 @@ const activeSources = [
 
 const ACTIVITY_THRESHOLD_MS = 5000
 
-// posthog-js adds this marker when an app calls posthog.markUserActivity() for activity without DOM input,
-// such as a voice turn. Keep in sync with common/replay-shared/src/segmenter.ts
 const USER_ACTIVITY_TAG = '$user_activity'
 
 export interface RRWebPartialData {

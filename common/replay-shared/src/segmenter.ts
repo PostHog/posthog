@@ -21,8 +21,6 @@ const activeSources = [
 
 const ACTIVITY_THRESHOLD_MS = 5000
 
-// posthog-js adds this marker when an app calls posthog.markUserActivity() for activity without DOM input,
-// such as a voice turn. Keep in sync with nodejs/src/ingestion/pipelines/sessionreplay/segmentation.ts
 const USER_ACTIVITY_TAG = '$user_activity'
 
 // processSnapshot turns a mobile screenshot frame into an attribute mutation of the previous frame's img.

@@ -106,32 +106,32 @@ describe('segmentation', () => {
     })
 
     describe('toSegmentationEvent', () => {
-        it.each<[string, RRWebEvent, boolean]>([
+        it.each<[string, boolean, RRWebEvent]>([
             [
                 'a mouse move',
+                true,
                 {
                     type: RRWebEventType.IncrementalSnapshot,
                     timestamp: 1000,
                     data: { source: RRWebEventSource.MouseMove },
                 },
-                true,
             ],
             [
                 'a $user_activity marker',
-                { type: RRWebEventType.Custom, timestamp: 1000, data: { tag: '$user_activity', payload: {} } },
                 true,
+                { type: RRWebEventType.Custom, timestamp: 1000, data: { tag: '$user_activity', payload: {} } },
             ],
             [
                 'another custom event',
-                { type: RRWebEventType.Custom, timestamp: 1000, data: { tag: 'window hidden', payload: {} } },
                 false,
+                { type: RRWebEventType.Custom, timestamp: 1000, data: { tag: 'window hidden', payload: {} } },
             ],
             [
                 'a meta event',
-                { type: RRWebEventType.Meta, timestamp: 1000, data: { href: 'https://example.com' } },
                 false,
+                { type: RRWebEventType.Meta, timestamp: 1000, data: { href: 'https://example.com' } },
             ],
-        ])('marks %s as active: %s', (_, event, isActive) => {
+        ])('%s is active: %s', (_, isActive, event) => {
             expect(toSegmentationEvent(event)).toEqual({ timestamp: 1000, isActive })
         })
     })
