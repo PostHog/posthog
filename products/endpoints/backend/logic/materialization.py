@@ -18,7 +18,7 @@ from rest_framework.request import Request
 
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
-from posthog.hogql.errors import ExposedHogQLError
+from posthog.hogql.errors import ExposedHogQLError, TableAccessDeniedError
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer import to_printed_hogql
 from posthog.hogql.printer.utils import print_prepared_ast
@@ -398,12 +398,15 @@ class EndpointMaterializationService:
         bucket_overrides: dict[str, str] | None,
     ) -> None:
         """Point the saved query at the version's materializable HogQL."""
-        saved_query.query = build_endpoint_hogql(
-            version.query,
-            self.team,
-            bucket_overrides=bucket_overrides,
-            user=self.user,
-        )
+        try:
+            saved_query.query = build_endpoint_hogql(
+                version.query,
+                self.team,
+                bucket_overrides=bucket_overrides,
+                user=self.user,
+            )
+        except TableAccessDeniedError as e:
+            raise PermissionDenied(str(e)) from e
         assert_user_can_read_saved_query(saved_query, self.user)
         saved_query.external_tables = saved_query.s3_tables
         saved_query.is_materialized = True

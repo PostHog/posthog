@@ -2858,8 +2858,27 @@ class TestEndpointMaterialization(ClickhouseTestMixin, APIBaseTest):
         version = endpoint.get_version()
         self.assertIsNone(version.saved_query_id)
 
-    @parameterized.expand([("current_version", {}), ("explicit_version", {"version": 1})])
-    def test_enable_materialization_refuses_a_source_the_user_cannot_read(self, _name, version_target):
+    @parameterized.expand(
+        [
+            ("current_version", {"query": "SELECT id FROM denied_source"}, {}),
+            ("explicit_version", {"query": "SELECT id FROM denied_source"}, {"version": 1}),
+            (
+                "variable_query",
+                {
+                    "query": "SELECT id FROM denied_source WHERE id = {variables.source_id}",
+                    "variables": {
+                        "source-id-variable": {
+                            "variableId": "source-id-variable",
+                            "code_name": "source_id",
+                            "value": "abc",
+                        }
+                    },
+                },
+                {},
+            ),
+        ]
+    )
+    def test_enable_materialization_refuses_a_source_the_user_cannot_read(self, _name, query, version_target):
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
         ]
@@ -2883,7 +2902,7 @@ class TestEndpointMaterialization(ClickhouseTestMixin, APIBaseTest):
         endpoint = create_endpoint_with_version(
             name="denied-source-endpoint",
             team=self.team,
-            query={"kind": "HogQLQuery", "query": "SELECT id FROM denied_source"},
+            query={"kind": "HogQLQuery", **query},
             created_by=self.user,
             is_active=True,
         )
