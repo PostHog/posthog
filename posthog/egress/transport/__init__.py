@@ -7,8 +7,8 @@ from posthog.egress.transport.patient import (
     ResponseTooLarge,
     TransientRetries,
     read_capped_body,
-    retry_after_seconds,
 )
+from posthog.egress.transport.retry_after import read_retry_after
 
 __all__ = [
     "BudgetWaits",
@@ -19,5 +19,5 @@ __all__ = [
     "ResponseTooLarge",
     "TransientRetries",
     "read_capped_body",
-    "retry_after_seconds",
+    "read_retry_after",
 ]

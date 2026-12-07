@@ -19,27 +19,17 @@ only the error type and the HTTP status, because the original error can hold the
 the body.
 """
 
+import time
 from collections.abc import Callable
 from typing import cast
 
 import requests
 
 from posthog.dataclasses import frozen
+from posthog.egress.transport.retry_after import read_retry_after
 from posthog.egress.transport.transport import EgressBudgetExhausted
 
 SERVER_ERROR_STATUSES = frozenset(range(500, 600))
-
-
-def retry_after_seconds(response: requests.Response) -> float | None:
-    """The wait from a ``Retry-After`` header in whole seconds. The HTTP-date form gives None."""
-    value = response.headers.get("Retry-After")
-    if value is None:
-        return None
-    value = value.strip()
-    # str.isdigit also accepts characters such as "²" that int() refuses.
-    if not (value.isascii() and value.isdigit()):
-        return None
-    return float(value)
 
 
 def _no_wait() -> float:
@@ -63,12 +53,13 @@ class TransientRetries:
 
 @frozen
 class RateLimitWaits:
-    """Waits for a 429. ``read_wait_seconds`` reads the wait the vendor asks for, and a domain with
-    its own reset header passes its own reader. A wait over ``max_wait_seconds`` is cut to it."""
+    """Waits for a 429. The wait is the one the vendor asks for, read by
+    :func:`~posthog.egress.transport.retry_after.read_retry_after` unless the domain passes its own
+    ``read_wait_seconds``. A wait over ``max_wait_seconds`` is cut to it."""
 
     max_waits: int = 3
     max_wait_seconds: float = 60.0
-    read_wait_seconds: Callable[[requests.Response], float | None] = retry_after_seconds
+    read_wait_seconds: Callable[[requests.Response], float | None] | None = None
 
 
 @frozen
@@ -126,7 +117,8 @@ class PatientCaller:
 
     ``sleep`` has no default, so every wait is one the caller chose. A caller with a deadline
     passes a ``sleep`` that raises when the wait would pass it. ``before_send`` runs before each
-    send, for pacing that the caller owns.
+    send, for pacing that the caller owns. ``clock`` gives the UNIX time that a reset header is
+    measured against.
     """
 
     def __init__(
@@ -135,10 +127,12 @@ class PatientCaller:
         *,
         sleep: Callable[[float], None],
         before_send: Callable[[], None] | None = None,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         self._policy = policy
         self._sleep = sleep
         self._before_send = before_send
+        self._clock = clock
 
     def _wait(self, seconds: float) -> None:
         if seconds > 0:
@@ -176,9 +170,15 @@ class PatientCaller:
         transient = self._policy.transient
         return min(transient.backoff_base_seconds * 2.0 ** (retry - 1), transient.backoff_cap_seconds)
 
+    def _requested_wait_seconds(self, response: requests.Response) -> float | None:
+        rate_limit = self._policy.rate_limit
+        if rate_limit.read_wait_seconds is not None:
+            return rate_limit.read_wait_seconds(response)
+        return read_retry_after(response, now=self._clock(), replenish_cap_seconds=rate_limit.max_wait_seconds)
+
     def _vendor_wait_seconds(self, response: requests.Response, *, fallback: float) -> float:
         rate_limit = self._policy.rate_limit
-        asked = rate_limit.read_wait_seconds(response)
+        asked = self._requested_wait_seconds(response)
         if asked is None:
             return fallback
         return min(asked, rate_limit.max_wait_seconds)

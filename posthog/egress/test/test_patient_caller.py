@@ -20,6 +20,8 @@ from posthog.egress.transport.transport import EgressBudgetExhausted, EgressRedi
 
 _SECRET = "sk_live_secret_value"
 _URL = f"https://api.example.com/v1/items?token={_SECRET}"
+# 2026-03-06T12:00:00Z
+_NOW = 1_772_798_400.0
 
 
 def _get() -> requests.Response:
@@ -36,7 +38,7 @@ class TestPatientCaller(SimpleTestCase):
         self.sleeps: list[float] = []
 
     def _caller(self, policy: PatiencePolicy) -> PatientCaller:
-        return PatientCaller(policy, sleep=self.sleeps.append)
+        return PatientCaller(policy, sleep=self.sleeps.append, clock=lambda: _NOW)
 
     @parameterized.expand(
         [
@@ -92,6 +94,14 @@ class TestPatientCaller(SimpleTestCase):
                 RateLimitWaits(read_wait_seconds=_reset_header_seconds),
                 {"x-ratelimit-reset": "12"},
                 12.0,
+            ),
+            ("retry_after_http_date", RateLimitWaits(), {"Retry-After": "Fri, 06 Mar 2026 12:00:20 GMT"}, 20.0),
+            ("epoch_reset_header", RateLimitWaits(), {"X-RateLimit-Reset": "1772798415"}, 15.0),
+            (
+                "anthropic_replenish_is_capped_at_the_longest_wait",
+                RateLimitWaits(max_wait_seconds=45.0),
+                {"anthropic-ratelimit-requests-reset": "2026-03-06T13:00:00Z"},
+                45.0,
             ),
             ("wait_over_the_cap", RateLimitWaits(max_wait_seconds=60.0), {"Retry-After": "9999"}, 60.0),
             ("no_header_backs_off", RateLimitWaits(), {}, 1.0),
