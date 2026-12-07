@@ -121,7 +121,7 @@ class TestRollPersonalAPIKeys(BaseTest):
     @parameterized.expand(
         [
             ("prefixed_value", None, "Key id number 2 looks like a key value"),
-            ("legacy_value_starting_with_a_dash", "-", "unrecognized arguments"),
+            ("legacy_value_starting_with_a_dash", "-K", "unrecognized arguments"),
             ("legacy_value_starting_like_an_option", "-v", "argument -v/--verbosity"),
         ]
     )
