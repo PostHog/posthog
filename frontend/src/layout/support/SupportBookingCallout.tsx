@@ -1,12 +1,18 @@
+import { useValues } from 'kea'
 import { useId } from 'react'
 
 import { IconExternal, IconX } from '@posthog/icons'
 import { Button, Card, Heading, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@posthog/quill'
 
-import { SUPPORT_BOOKING_TITLE, SupportBookingCard } from './SupportBookingCard'
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic, getFeatureFlagPayload } from 'lib/logic/featureFlagLogic'
+
+import { getBookingTitle, SupportBookingCard } from './SupportBookingCard'
 
 export function SupportBookingCallout({ onClose }: { onClose: () => void }): JSX.Element {
     const titleId = useId()
+    useValues(featureFlagLogic)
+    const title = getBookingTitle(getFeatureFlagPayload(FEATURE_FLAGS.ONBOARDING_BOOKING_CALL_POPUP_ENABLED))
 
     return (
         <Card
@@ -18,7 +24,7 @@ export function SupportBookingCallout({ onClose }: { onClose: () => void }): JSX
         >
             <div className="flex items-center justify-between gap-2">
                 <Heading size="sm" id={titleId} render={<h2 className="m-0" />}>
-                    {SUPPORT_BOOKING_TITLE}
+                    {title}
                 </Heading>
                 <Button
                     size="icon-xs"

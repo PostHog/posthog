@@ -82,21 +82,35 @@ describe('support ticket fetching', () => {
             FEATURE_FLAGS.ONBOARDING_BOOKING_CALL_POPUP_ENABLED,
             () => <SupportBookingCallout onClose={() => {}} />,
         ],
-    ])('uses the %s flag payload for its booking link, with a safe fallback', (_placement, flag, Surface) => {
+    ])('uses the %s flag payload for booking content, with safe fallbacks', (_placement, flag, Surface) => {
         featureFlagLogic.actions.setFeatureFlags([], {
             [FEATURE_FLAGS.ONBOARDING_BOOKING_CALL_SUPPORT_SIDEBAR_ENABLED]: 'test',
         })
         const payload = jest
             .spyOn(featureFlags, 'getFeatureFlagPayload')
-            .mockImplementation((key) => (key === flag ? { url: 'https://example.com/book' } : undefined))
-        const { getByLabelText, rerender } = render(<Surface />)
+            .mockImplementation((key) =>
+                key === flag
+                    ? { url: 'https://example.com/book', title: 'Custom title', subtitle: 'Custom subtitle' }
+                    : undefined
+            )
+        const { getByLabelText, getByText, rerender } = render(<Surface />)
         const href = (): string | null => getByLabelText('Book a call (opens in a new tab)').getAttribute('href')
         expect(href()).toBe('https://example.com/book')
+        expect(getByText('Custom title')).toBeTruthy()
+        expect(getByText('Custom subtitle')).toBeTruthy()
 
-        for (const invalid of [undefined, { url: '' }, { url: 'javascript:alert(1)' }]) {
+        for (const invalid of [
+            undefined,
+            { url: '', title: '', subtitle: ' ' },
+            { url: 'javascript:alert(1)', title: 1, subtitle: null },
+        ]) {
             payload.mockReturnValue(invalid)
             rerender(<Surface />)
             expect(href()).toBe('https://calendly.com/posthog-onboarding-team')
+            expect(getByText('Talk to the PostHog team')).toBeTruthy()
+            expect(
+                getByText('Get advice on what to track and how to get more out of the data you already collect.')
+            ).toBeTruthy()
         }
         payload.mockRestore()
     })

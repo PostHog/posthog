@@ -49,6 +49,12 @@ const defaultBookingUrl = 'https://calendly.com/posthog-onboarding-team'
 
 type BookingPlacement = 'support_panel' | 'popup'
 
+export function getBookingTitle(payload: unknown): string {
+    return typeof payload === 'object' && payload !== null && 'title' in payload && typeof payload.title === 'string'
+        ? payload.title.trim() || SUPPORT_BOOKING_TITLE
+        : SUPPORT_BOOKING_TITLE
+}
+
 export function QuillSupportBookingCard({ className }: { className?: string }): JSX.Element {
     return (
         <TooltipProvider>
@@ -98,6 +104,10 @@ export function SupportBookingCard({
             : FEATURE_FLAGS.ONBOARDING_BOOKING_CALL_SUPPORT_SIDEBAR_ENABLED
     )
     const url = typeof payload === 'object' && payload !== null && 'url' in payload ? payload.url : undefined
+    const subtitle =
+        typeof payload === 'object' && payload !== null && 'subtitle' in payload && typeof payload.subtitle === 'string'
+            ? payload.subtitle.trim() || bookingDescription
+            : bookingDescription
     let bookingUrl = defaultBookingUrl
     if (typeof url === 'string') {
         try {
@@ -163,12 +173,12 @@ export function SupportBookingCard({
             </ul>
             {isPopup ? (
                 <Text size="xs" variant="muted">
-                    {bookingDescription}
+                    {subtitle}
                 </Text>
             ) : (
                 <div>
-                    <h3 className="m-0 text-sm font-semibold">{SUPPORT_BOOKING_TITLE}</h3>
-                    <p className="m-0 mt-1 text-xs text-secondary">{bookingDescription}</p>
+                    <h3 className="m-0 text-sm font-semibold">{getBookingTitle(payload)}</h3>
+                    <p className="m-0 mt-1 text-xs text-secondary">{subtitle}</p>
                 </div>
             )}
             {renderAction(bookingUrl, () =>
