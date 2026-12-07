@@ -4945,11 +4945,11 @@ Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/dodopayments/d
 
 - [x] `Invoices (GET /billing/invoices)` — invoice-level status, amounts and due dates for billing-invoice subscriptions; filterable by created_at, customer and subscription (high)
 - [x] `Invoice events (GET /billing/invoices/{invoice_id}/events)` — invoice lifecycle history (sent, paid, voided, retried) for collections analysis (medium)
-- [ ] `Customer credit entitlements (GET /customers/{customer_id}/credit-entitlements)` — credit entitlements attached to each customer on the customers table (low)
+- [ ] `Customer credit entitlements (GET /customers/{customer_id}/credit-entitlements)` — credit entitlements attached to each customer on the customers table (low) Skipped: same customer balance and overage as credit_entitlement_balances, plus name and unit from credit_entitlements, at one request per customer.
 - [x] `Subscription credit usage (GET /subscriptions/{subscription_id}/credit-usage)` — credit consumption per subscription (low)
 - [x] `Blocklisted customers (GET /blocklist/customers)` — fraud blocklist entries to flag customers (low)
-- [ ] `Product short links (GET /products/short_links)` — checkout short links per product (low)
-- [ ] `Product localized prices (GET /products/{product_id}/localized-prices)` — per-currency prices for products we sync (low)
+- [x] `Product short links (GET /products/short_links)` — checkout short links per product (low)
+- [x] `Product localized prices (GET /products/{product_id}/localized-prices)` — per-currency prices for products we sync (low)
 
 Note (2026-11-19): Source is the official Python SDK api.md plus the resource modules, which carry the real paths and list params. Invoices list takes page_number and page_size. Customer entitlement-grants is the same data as entitlement_grants, and payment-methods, invoice PDFs and webhooks were excluded. Invoices appear to be a newer billing feature, so check account availability.
 
@@ -7010,7 +7010,7 @@ Note: Used the current documentation index and parsed version 2026-06-15 OpenAPI
 
 ## Harness — **thin**
 
-Today (11): `approval_instances`, `environments`, `execution_annotations`, `execution_notes`, `executions`, `infrastructures`, `organizations`, `pipelines`, `projects`, `services`, `user_groups`
+Today (12): `approval_instances`, `environments`, `execution_annotations`, `execution_notes`, `executions`, `infrastructures`, `license_usage`, `organizations`, `pipelines`, `projects`, `services`, `user_groups`
 
 Diffed against: <https://apidocs.harness.io/_bundle/index.yaml>
 
@@ -7021,7 +7021,7 @@ Diffed against: <https://apidocs.harness.io/_bundle/index.yaml>
 - [x] `Pipeline execution notes (GET /pipeline/api/pipelines/execution/{planExecutionId}/notes)` — connect execution outcomes with operator comments and explanations (medium) Shipped as `execution_notes`, fanned out over `executions`.
 - [x] `Pipeline execution annotations (GET /pipeline/api/pipelines/execution/{planExecutionId}/annotations)` — join execution outcomes with structured annotations and deployment context (medium) Shipped as `execution_annotations`, fanned out over `executions`.
 - [x] `User groups (GET /ng/api/user-groups)` — analyze project team membership and connect approval responsibilities with named groups (medium) Shipped as `user_groups`.
-- [ ] `Module license usage (GET /ng/api/usage/{module})` — compare module consumption across reporting periods and monitor license usage (medium)
+- [x] `Module license usage (GET /ng/api/usage/{module})` — monitor current license usage (medium) Shipped as `license_usage`: a snapshot of the current CD usage, one row for each `CDLicenseType`, off by default. ng-manager serves this route for CD only; CCM, CV and SRM have their own usage routes. Not verified on a live account, and a Harness user reported HTTP 500 from this route.
 
 Note: Downloaded the official bundled OpenAPI specification and enumerated GET collections and execution sub-resources across its 2,147 paths. The source currently exposes four static tables from one configured project, including POST-based pipeline and execution lists. Approval instances, notes, and annotations need execution fan-out; organization, project, and usage reads require wider scope. Excluded secrets, connectors, input configuration, health checks, and artifact downloads.
 
@@ -8896,7 +8896,7 @@ Re-audited 2026-11-19 against <https://docs.public-api.leexi.ai/llms.txt>: no ne
 
 ## Lemlist — gaps
 
-Today (9): `activities`, `campaign_leads`, `campaign_reports`, `campaign_sequences`, `campaigns`, `contacts`, `team`, `team_senders`, `unsubscribes`
+Today (12): `activities`, `campaign_leads`, `campaign_reports`, `campaign_sequences`, `campaigns`, `companies`, `contacts`, `inbox_conversations`, `tasks`, `team`, `team_senders`, `unsubscribes`
 
 Diffed against: <https://developer.lemlist.com/api-reference/openapi/v2.json>
 
@@ -8904,10 +8904,10 @@ Diffed against: <https://developer.lemlist.com/api-reference/openapi/v2.json>
 - [x] `GET /contacts` — unified contact records with custom variables; the identity table for joining activities to people (high)
 - [x] `GET /campaigns/reports and GET /v2/campaigns/{campaignId}/stats` — headline campaign performance metrics (sends, opens, replies, interested) without re-aggregating raw activities (high)
 - [x] `GET /campaigns/{campaignId}/sequences` — lookup resolving the sequence and step ids carried on every activity row (high)
-- [ ] `GET /campaigns/{campaignId}/statutes` — per-lead campaign state (paused, finished, interested) - the transition status behind funnel reporting (medium)
-- [ ] `GET /companies (and GET /companies/{companyId}/notes)` — company records for account-level outreach reporting (medium)
-- [ ] `GET /inbox and GET /inbox/{contactId}` — conversations and messages, the reply side of outreach that activities only summarize (medium)
-- [ ] `GET /tasks` — manual task queue tied to leads and campaigns (medium)
+- [ ] `GET /campaigns/{campaignId}/statutes` — per-lead campaign state (paused, finished, interested) - the transition status behind funnel reporting (medium) Skipped: returns live launch-validation warnings for one campaign, not per-lead state, and has no row id.
+- [x] `GET /companies (and GET /companies/{companyId}/notes)` — company records for account-level outreach reporting (medium) Company notes not built: one request per company.
+- [x] `GET /inbox and GET /inbox/{contactId}` — conversations and messages, the reply side of outreach that activities only summarize (medium) Per-contact messages not built: one request per conversation, and activities already hold the sent and replied messages.
+- [x] `GET /tasks` — manual task queue tied to leads and campaigns (medium) Built on `GET /v2/tasks`, which also returns done tasks.
 - [ ] `GET /contacts/lists` — lookup resolving the contact lists that contacts are grouped into (medium)
 - [ ] `GET /team/crmUsers` — lookup resolving the user ids stamped on campaigns, activities and senders (medium)
 - [ ] `GET /schedules (and /campaigns/{campaignId}/schedules/)` — sending schedules attached to campaigns, useful for timing analysis (low)

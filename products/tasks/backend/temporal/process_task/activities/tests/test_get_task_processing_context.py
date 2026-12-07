@@ -34,6 +34,7 @@ from products.tasks.backend.constants import (
     DEV_STACK_PREVIEW_FEATURE_FLAG,
     HOGLAND_SANDBOX_FEATURE_FLAG,
     MODAL_VM_SANDBOX_FEATURE_FLAG,
+    PR_LOOP_ENABLED_STATE_KEY,
     RTK_DISABLED_FEATURE_FLAG,
     STORE_SKILLS_BRIDGE_STATE_KEY,
     STORE_SKILLS_STATE_KEY,
@@ -57,7 +58,7 @@ from products.tasks.backend.logic.services.agent_egress_enrollment import (
 from products.tasks.backend.logic.services.agent_egress_probe import AgentEgressProbeConfig
 from products.tasks.backend.logic.services.agent_instructions import AgentInstructionsStore
 from products.tasks.backend.logic.services.agentsh import INFRASTRUCTURE_DOMAINS, RUN_INFRASTRUCTURE_DOMAINS
-from products.tasks.backend.models import SandboxCustomImage, SandboxEnvironment, Task, TaskRun
+from products.tasks.backend.models import SandboxCustomImage, SandboxEnvironment, Task, TaskRun, TaskSession
 from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY
 from products.tasks.backend.temporal.process_task.activities import provision_sandbox
 from products.tasks.backend.temporal.process_task.activities.get_task_processing_context import (
@@ -806,6 +807,52 @@ def test_dev_stack_preview_needs_the_flag_and_the_right_shape_of_run(flag_value,
 
 class TestGetTaskProcessingContextActivity:
     @pytest.mark.django_db(transaction=True)
+    @pytest.mark.parametrize("prewarmed", [False, True])
+    @pytest.mark.parametrize("rejected_successors", [0, 2])
+    @pytest.mark.parametrize("runtime", [Task.Runtime.ACP, Task.Runtime.PI])
+    def test_scoped_api_predecessor_cannot_resume_with_legacy_credentials(
+        self,
+        activity_environment: ActivityEnvironment,
+        test_task: Task,
+        prewarmed: bool,
+        rejected_successors: int,
+        runtime: Task.Runtime,
+    ) -> None:
+        test_task.runtime = runtime
+        test_task.save(update_fields=["runtime"])
+        session = TaskSession.create_for_task(test_task) if runtime == "pi" else None
+        previous = test_task.create_run()
+        TaskRun.objects.filter(id=previous.id).update(
+            github_api_read_access={"repositories": []},
+            status=TaskRun.Status.COMPLETED,
+            active_task_session=session,
+        )
+        for _ in range(rejected_successors):
+            previous = TaskRun.objects.create(
+                task=test_task,
+                team_id=test_task.team_id,
+                status=TaskRun.Status.FAILED,
+                state={**previous.state, "resume_from_run_id": str(previous.id)} if runtime == "acp" else {},
+                active_task_session=session,
+            )
+        count = test_task.runs.count()
+        state = {"resume_from_run_id": str(previous.id), "prewarmed": prewarmed, "github_read_access": True}
+        with pytest.raises(ValueError, match="cannot be resumed"):
+            test_task.create_run(extra_state=state)
+        assert test_task.runs.count() == count
+        if runtime == "pi":
+            state.pop("resume_from_run_id")
+        successor = TaskRun.objects.create(
+            task=test_task,
+            team_id=test_task.team_id,
+            status=TaskRun.Status.QUEUED,
+            state=state,
+            active_task_session=session,
+        )
+        with pytest.raises(TaskInvalidStateError, match="cannot be resumed"):
+            async_to_sync(_run_context)(activity_environment, GetTaskProcessingContextInput(run_id=str(successor.id)))
+
+    @pytest.mark.django_db(transaction=True)
     def test_internal_research_gets_project_and_role_instructions_at_start(
         self, activity_environment: ActivityEnvironment, test_task: Task
     ) -> None:
@@ -1469,6 +1516,9 @@ class TestGetTaskProcessingContextActivity:
             Path(path).unlink()
         elif configuration == "malformed":
             Path(path).write_text('{"unexpected":"' + marker + '",')
+        TaskRun.objects.filter(id=task_run.id).update(
+            github_api_read_access={"repositories": []} if configuration == "enrollment_git" else None
+        )
         input_data = GetTaskProcessingContextInput(
             run_id=str(task_run.id),
             launches_agent=True,
@@ -1516,6 +1566,7 @@ class TestGetTaskProcessingContextActivity:
         assert result.agent_egress_enrollment_enabled is enrollment
         assert result.agent_egress_maintain_for_run is (enrollment and configuration != "enrollment")
         assert result.agent_egress_git_reads is (configuration == "enrollment_git")
+        assert result.github_api_read_access_requested is (configuration == "enrollment_git")
         if configuration == "enrollment_git":
             task_run.refresh_from_db()
             assert task_run.state["agent_egress_git_reads"] is True
@@ -1661,22 +1712,13 @@ class TestGetTaskProcessingContextActivity:
             async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
 
     @pytest.mark.django_db(transaction=True)
-    @pytest.mark.parametrize(
-        "flag_value, expected",
-        [
-            (True, True),
-            (False, False),
-            (None, False),  # the activity coalesces None to False
-        ],
-    )
-    def test_pr_loop_enabled_reflects_feature_flag(self, activity_environment, test_task, flag_value, expected):
+    def test_run_flags_are_evaluated_for_the_task_creator_and_organization(self, activity_environment, test_task):
         task_run = test_task.create_run()
         input_data = GetTaskProcessingContextInput(run_id=str(task_run.id))
 
-        with patch(ALL_FLAGS_TARGET, return_value=_flags({"tasks-pr-loop": flag_value})) as all_flags_mock:
-            result = async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
+        with patch(ALL_FLAGS_TARGET, return_value=_flags()) as all_flags_mock:
+            async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
 
-        assert result.pr_loop_enabled is expected
         args, kwargs = all_flags_mock.call_args
         assert args[0] == get_actor_distinct_id(test_task.created_by)
         org_id = str(test_task.team.organization_id)
@@ -1827,30 +1869,28 @@ class TestGetTaskProcessingContextActivity:
             assert stored == expected_state
 
     @pytest.mark.django_db(transaction=True)
-    def test_pr_loop_enabled_for_signal_report_origin_ignores_flag(self, activity_environment, test_task):
-        # Signals implementation PRs are bot-authored and always opt into the PR
-        # follow-up loop ("babysitting"), independent of the org-level `tasks-pr-loop`
-        # rollout that gates other origins.
-        test_task.origin_product = Task.OriginProduct.SIGNAL_REPORT
-        test_task.save(update_fields=["origin_product"])
+    @pytest.mark.parametrize(
+        "origin_product, repository_integration_id, expected",
+        [
+            (Task.OriginProduct.SIGNAL_REPORT, None, True),
+            (Task.OriginProduct.SIGNAL_REPORT, 1, False),
+            (Task.OriginProduct.USER_CREATED, None, False),
+        ],
+    )
+    def test_pr_loop_runs_only_for_github_signal_report_runs(
+        self, activity_environment, test_task, origin_product, repository_integration_id, expected
+    ):
+        test_task.origin_product = origin_product
+        test_task.repository_integration_id = repository_integration_id
+        test_task.save(update_fields=["origin_product", "repository_integration_id"])
         task_run = test_task.create_run()
         input_data = GetTaskProcessingContextInput(run_id=str(task_run.id))
 
-        with patch(ALL_FLAGS_TARGET, return_value=_flags({"tasks-pr-loop": False})):
-            result = async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
+        result = async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
 
-        assert result.pr_loop_enabled is True
-
-    @pytest.mark.django_db(transaction=True)
-    @pytest.mark.parametrize("pr_loop_flag", [False, True])
-    def test_pr_babysit_enabled_follows_the_pr_loop(self, activity_environment, test_task, pr_loop_flag):
-        task_run = test_task.create_run()
-        input_data = GetTaskProcessingContextInput(run_id=str(task_run.id))
-
-        with patch(ALL_FLAGS_TARGET, return_value=_flags({"tasks-pr-loop": pr_loop_flag})):
-            result = async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
-
-        assert result.pr_babysit_enabled is pr_loop_flag
+        assert result.pr_loop_enabled is expected
+        assert result.pr_babysit_enabled is expected
+        assert TaskRun.objects.get(id=task_run.id).state[PR_LOOP_ENABLED_STATE_KEY] is expected
 
     @pytest.mark.parametrize(
         "state, expected",
