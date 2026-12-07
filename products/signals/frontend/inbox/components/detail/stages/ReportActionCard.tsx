@@ -29,8 +29,8 @@ type BadgeVariant = 'default' | 'info' | 'success' | 'completed' | 'destructive'
 
 function parseCardPullRequestUrl(url: string): ParsedPrUrlParts | null {
     // The attachment's status describes the PR in the stored path, before the browser normalizes it.
-    const path = /^https?:\/\/(?:www\.)?github\.com(\/[\w-]+\/[\w.-]+\/pull\/\d+)(?:[/?#]|$)/i.exec(url)?.[1]
-    return path ? parsePrUrlParts(`https://github.com${path}`) : null
+    const match = /^https?:\/\/(?:www\.)?github\.com(\/[\w-]+\/[\w.-]+\/pull\/\d+)(?:[/?#]|$)/i.exec(url.trimStart())
+    return match ? parsePrUrlParts(`https://github.com${match[1]}`) : null
 }
 
 function workState(
@@ -75,9 +75,11 @@ function pullRequestCommits(
     }
     const taskId = linked.attached_by?.task_id
     const repository = parseCardPullRequestUrl(pullRequest.url)?.repoSlug.toLowerCase()
+    // An unrecognized sibling URL may point to the same repository, making commit attribution ambiguous.
     const sameTaskAndRepository = report.pull_requests?.filter(
         (pr) =>
-            pr.attached_by?.task_id === taskId && parseCardPullRequestUrl(pr.url)?.repoSlug.toLowerCase() === repository
+            pr.attached_by?.task_id === taskId &&
+            (parseCardPullRequestUrl(pr.url)?.repoSlug.toLowerCase() ?? repository) === repository
     )
     if (taskId == null || !repository || sameTaskAndRepository?.length !== 1) {
         return null
@@ -107,7 +109,7 @@ export function ReportActionCard({
 }): JSX.Element {
     const [detailsOpen, setDetailsOpen] = useState(false)
     const pullRequest = reportPullRequests(report).length > 0 ? selectedPullRequest : null
-    const pullRequestParts = pullRequest ? parseCardPullRequestUrl(pullRequest.url) : null
+    const pullRequestParts = parseCardPullRequestUrl(pullRequest?.url ?? '')
     const pullRequestUrl =
         pullRequestParts && `https://github.com/${pullRequestParts.repoSlug}/pull/${pullRequestParts.number}`
     const commits = pullRequestCommits(report, artefacts, pullRequest) ?? []
@@ -128,13 +130,8 @@ export function ReportActionCard({
         return {
             to: pullRequestUrl ?? undefined,
             target: '_blank',
-            className: 'ph-no-capture',
             onClickCapture: trackOpenPullRequest,
-            onAuxClick: (event) => {
-                if (event.button === 1) {
-                    trackOpenPullRequest()
-                }
-            },
+            onAuxClick: (event) => (event.button === 1 ? trackOpenPullRequest() : undefined),
         }
     }
 
@@ -205,7 +202,7 @@ export function ReportActionCard({
                 <ItemActions className="relative z-10 self-start">
                     <Button
                         variant="outline"
-                        render={<LinkPrimitive {...pullRequestLinkProps('button')} />}
+                        render={<LinkPrimitive {...pullRequestLinkProps('button')} className="ph-no-capture" />}
                         data-attr="inbox-report-action-open-pr"
                     >
                         Open pull request

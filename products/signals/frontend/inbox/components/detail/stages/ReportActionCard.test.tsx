@@ -27,7 +27,7 @@ describe('ReportActionCard', () => {
             (link: HTMLElement) => fireEvent(link, new MouseEvent('auxclick', { bubbles: true, button: 1 })),
         ],
     ])('tracks %s separately for the title and button links', (_activation, activate) => {
-        const report = makeReport({ title, implementation_pr_url: 'http://www.github.com/example/shop/pull/42/files' })
+        const report = makeReport({ title, implementation_pr_url: ' http://www.github.com/example/shop/pull/42/files' })
         const capture = jest.spyOn(posthog, 'capture')
         render(
             <ReportActionCard report={report} selectedPullRequest={primaryReportPullRequest(report)} artefacts={[]} />
@@ -83,6 +83,30 @@ describe('ReportActionCard', () => {
         expect(screen.getByText('Hide details')).toHaveAttribute('aria-expanded', 'true')
         expect(capture).not.toHaveBeenCalled()
     })
+
+    it.each([' https://github.com/example/shop/pull/43', 'https://github.com/example//shop/pull/43'])(
+        'hides commit details when a sibling attachment may be for the same repository (%s)',
+        (siblingUrl) => {
+            const report = makeReport({ title, implementation_pr_url: pullRequestUrl })
+            const [selectedPullRequest] = report.pull_requests ?? []
+            report.pull_requests = [selectedPullRequest, { ...selectedPullRequest, id: 'sibling', url: siblingUrl }]
+            const commit = {
+                id: 'commit-1',
+                type: 'commit',
+                task_id: `${report.id}-task-impl`,
+                created_at: '2026-06-11T10:00:00Z',
+                content: {
+                    repository: 'example/shop',
+                    commit_sha: 'abc1234',
+                    message: 'fix(checkout): Update receipt',
+                },
+            }
+            render(<ReportActionCard report={report} selectedPullRequest={selectedPullRequest} artefacts={[commit]} />)
+
+            expect(screen.getByText(title, { selector: 'a' })).toHaveAttribute('href', pullRequestUrl)
+            expect(screen.queryByTestId('inbox-report-action-details')).not.toBeInTheDocument()
+        }
+    )
 
     it.each([
         ['no pull request is attached', null],
