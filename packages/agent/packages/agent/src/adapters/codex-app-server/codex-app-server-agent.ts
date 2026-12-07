@@ -1596,6 +1596,8 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       ) {
         this.turns.markInterrupted(startedId);
         await this.interruptTurn(startedId, "late turn/interrupt failed");
+      } else if (!this.turns.activeTurnId) {
+        this.turns.onStarted(startedId);
       }
       return await completion;
     } finally {
