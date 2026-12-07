@@ -34,7 +34,13 @@ from products.cdp.backend.internal_events import (
 from products.cdp.backend.workflow_step_resume import RESULT_BYTE_CAP, cap_value, emit_workflow_step_resume
 from products.replay_vision.backend.core.constants import APPLY_SCANNER_EXECUTION_TIMEOUT
 from products.replay_vision.backend.distinct_ids import replay_vision_distinct_id
-from products.replay_vision.backend.error_kinds import ErrorKind, FailureKind, IneligibleSessionKind, parse_error_reason
+from products.replay_vision.backend.error_kinds import (
+    ConsentKind,
+    ErrorKind,
+    FailureKind,
+    IneligibleSessionKind,
+    parse_error_reason,
+)
 from products.replay_vision.backend.models.replay_observation import (
     TERMINAL_STATUSES,
     ObservationStatus,
@@ -695,6 +701,9 @@ _INELIGIBLE_REASONS: dict[ErrorKind, str] = {
     IneligibleSessionKind.TOO_LONG: "The session was too long to analyze.",
     IneligibleSessionKind.TOO_LARGE: "This recording is too large to render as a video, so there was nothing to watch.",
     IneligibleSessionKind.NO_EVENTS: "The session had no events to analyze.",
+    IneligibleSessionKind.NOT_EXPOSED: "The experiment's exposure data doesn't place this session in a watched variant.",
+    IneligibleSessionKind.EXPERIMENT_UNRESOLVED: "The scanner's experiment couldn't be found, so the session wasn't scanned.",
+    ConsentKind.NO_AI_CONSENT: "AI analysis of recordings is turned off for this organization, so the session wasn't scanned.",
 }
 
 # These kinds store a measured value worth passing on ("Only 3.2s long; min is 5s"); the others store raw error text.
