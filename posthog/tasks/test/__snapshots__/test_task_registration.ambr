@@ -167,6 +167,7 @@
     'posthog.tasks.tasks.redis_heartbeat',
     'posthog.tasks.tasks.redispatch_orphaned_queued_task_runs',
     'posthog.tasks.tasks.refresh_activity_log_fields_cache',
+    'posthog.tasks.tasks.refresh_workload_custom_issuers',
     'posthog.tasks.tasks.report_events_retention_shortened',
     'posthog.tasks.tasks.report_upcoming_events_deletions',
     'posthog.tasks.tasks.send_delayed_org_usage_reports',
