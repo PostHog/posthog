@@ -696,6 +696,7 @@ async def _synthesis_memory_notes(
             user=user,
             team=team,
             billable=True,
+            inject_context=False,
             posthog_properties=posthog_properties,
         ).with_structured_output(_SynthesisMemoryNotes, method="json_schema", strict=True)
         response = await database_sync_to_async(chat.invoke, thread_sensitive=False)(
@@ -705,9 +706,9 @@ async def _synthesis_memory_notes(
         notes = _cap_lines(
             sanitize_core_memory_text(_SynthesisMemoryNotes.model_validate(response).notes), SYNTHESIS_MEMORY_CHAR_LIMIT
         )
-    except Exception:
+    except Exception as exc:
         # The report stays correct without memory; it only loses background for explaining changes.
-        logger.warning("ai_report.synthesis_memory_filter_failed", team_id=team.pk, exc_info=True)
+        logger.warning("ai_report.synthesis_memory_filter_failed", team_id=team.pk, error_type=type(exc).__name__)
         return ""
     with contextlib.suppress(Exception):
         await asyncio.to_thread(cache.set, cache_key, notes, _SYNTHESIS_MEMORY_CACHE_TTL_SECONDS)
