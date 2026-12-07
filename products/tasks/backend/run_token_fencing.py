@@ -96,8 +96,12 @@ def ended_runs_with_tokens(run_id: UUID | None = None) -> list[EndedRunTokens]:
     if run_id is not None:
         return _cloud_runs_with_tokens(runs.filter(id=run_id))
     now = timezone.now()
+    # Recording a token writes the row and none outlives this window. task_run_terminal_updated_idx serves the bound.
+    written_recently = runs.filter(updated_at__gte=now - REVOKE_RETRY_WINDOW)
     return _cloud_runs_with_tokens(
-        runs.annotate(ended_at=Coalesce(F("completed_at"), F("updated_at"), output_field=DateTimeField())).filter(
+        written_recently.annotate(
+            ended_at=Coalesce(F("completed_at"), F("updated_at"), output_field=DateTimeField())
+        ).filter(
             Q(ended_at__gte=now - ENDED_WITHIN)
             | Q(ended_at__gte=now - REVOKE_RETRY_WINDOW, state__has_key=REVOKE_PENDING_STATE_KEY)
         )
