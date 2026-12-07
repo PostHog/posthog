@@ -1,9 +1,9 @@
 from collections.abc import Iterable
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import UUID
 
-from django.db.models import Case, When
+from django.db.models import Case, Count, When
 from django.utils import timezone
 
 from posthog.models.organization import OrganizationMembership
@@ -11,6 +11,16 @@ from posthog.models.team.team import Team as TeamModel
 from posthog.models.user import User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.replay_vision.backend import billing, quota
+from products.replay_vision.backend.facade.contracts import (
+    MAX_SESSION_ID_LENGTH,
+    NoteWriteRejection,
+    ObservationRequestRejected,
+    StartedObservationRequest,
+    TeamTotal,
+    UnreportedSpend,
+    WorkflowInlineScan,
+)
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
 from products.replay_vision.backend.models.replay_observation_request import (
     ObservationRequestSource,
@@ -36,26 +46,11 @@ from products.replay_vision.backend.scanner_access import (
     recording_viewer_access,
 )
 from products.replay_vision.backend.scanner_config import scanner_config_error
-from products.replay_vision.backend.session_limits import MAX_SESSION_ID_LENGTH
 
 from ee.hogai.utils.untrusted import as_untrusted_data
 
 if TYPE_CHECKING:
     from posthog.models.team.team import Team
-
-RejectionKind = Literal["not_found", "consent", "invalid", "forbidden", "rate_limited"]
-
-
-@dataclass(frozen=True, kw_only=True)
-class StartedObservationRequest:
-    request_id: UUID
-    # "completed" when the session already settled, for example because it was scanned before.
-    status: Literal["running", "completed"]
-    # False when the idempotency key matched an earlier request and nothing new started.
-    created: bool
-    # The step's answer, set only when the session was already scanned, so the caller has nothing to wait for.
-    result: dict[str, Any] | None = None
-
 
 # An experiment scan needs a saved scanner, so a workflow step can't run one inline.
 INLINE_SCAN_TYPES = (ScannerType.MONITOR, ScannerType.CLASSIFIER, ScannerType.SCORER, ScannerType.SUMMARIZER)
@@ -63,20 +58,6 @@ INLINE_SCAN_TYPES = (ScannerType.MONITOR, ScannerType.CLASSIFIER, ScannerType.SC
 WORKFLOW_EXPERIMENT_SCANNER_ERROR = (
     "Experiment scanners can't run from a workflow. Choose another scanner or set up the scan in the step."
 )
-
-
-@dataclass(frozen=True, kw_only=True)
-class WorkflowInlineScan:
-    scanner_type: str
-    # The type's `scanner_config`, prompt included, as a saved scanner of that type carries it.
-    scanner_config: dict[str, Any]
-
-
-class ObservationRequestRejected(Exception):
-    def __init__(self, detail: str, kind: RejectionKind) -> None:
-        super().__init__(detail)
-        self.detail = detail
-        self.kind = kind
 
 
 def parse_workflow_scan_setup(setup: Any) -> tuple[UUID | None, WorkflowInlineScan | None]:
@@ -306,9 +287,6 @@ def can_view_observation(access: UserAccessControl, team_id: int, observation_id
     return observation is not None and _can_view_loaded_observation(access, team_id, observation)
 
 
-NoteWriteRejection = Literal["forbidden", "not_finished"]
-
-
 def observation_note_write_rejection(
     access: UserAccessControl, team_id: int, observation_id: str
 ) -> NoteWriteRejection | None:
@@ -427,3 +405,41 @@ def scanner_ids_created_by(*, team_id: int, user_id: int, scanner_ids: frozenset
     if scanner_ids is not None:
         scanners = scanners.filter(id__in=[scanner_id for scanner_id in scanner_ids if is_uuid(scanner_id)])
     return frozenset(str(scanner_id) for scanner_id in scanners.values_list("id", flat=True))
+
+
+def credits_used_by_team(begin: datetime, end: datetime) -> list[TeamTotal]:
+    """Billed credits per team, from the usage receipts written in [begin, end)."""
+    return [
+        TeamTotal(team_id=team_id, total=total)
+        for team_id, total in billing.get_replay_vision_credits_by_team(begin, end)
+    ]
+
+
+def observations_billed_by_team(begin: datetime, end: datetime) -> list[TeamTotal]:
+    """Billed observations per team, counted over the same receipts as `credits_used_by_team`."""
+    return [
+        TeamTotal(team_id=team_id, total=total)
+        for team_id, total in billing.get_replay_vision_observations_by_team(begin, end)
+    ]
+
+
+def unreported_spend_by_org(report_cutoff: datetime) -> dict[UUID, UnreportedSpend]:
+    return quota.unreported_spend_by_org(report_cutoff=report_cutoff)
+
+
+def scanner_count_by_team() -> list[dict[str, int]]:
+    """Rows of `{"team_id", "total"}` ordered by team, as the usage report reads them."""
+    return cast(
+        list[dict[str, int]],
+        list(ReplayScanner.objects.values("team_id").annotate(total=Count("id")).order_by("team_id")),
+    )
+
+
+def enabled_scanner_count_by_team() -> list[dict[str, int]]:
+    """Rows of `{"team_id", "total"}` ordered by team, counting only enabled scanners."""
+    return cast(
+        list[dict[str, int]],
+        list(
+            ReplayScanner.objects.filter(enabled=True).values("team_id").annotate(total=Count("id")).order_by("team_id")
+        ),
+    )

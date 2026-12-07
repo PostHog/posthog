@@ -10,7 +10,13 @@ import { createRecordingIngestionOutputs } from '~/tests/helpers/recording-inges
 import { EMAIL_STATUS_OUTPUT, EmailStatusOutput } from '../../outputs/outputs'
 import { CyclotronJobInvocation, CyclotronJobInvocationResult } from '../../types'
 import { TRANSACTIONAL_EMAIL_EVENT } from '../hogflows/hogflow-sensitivity'
-import { EmailStatus, EmailStatusService, EmailStatusUpdate, buildEmailStatusRow } from './email-status.service'
+import {
+    EmailStatus,
+    EmailStatusService,
+    EmailStatusUpdate,
+    RefusedSendReason,
+    buildEmailStatusRow,
+} from './email-status.service'
 
 const failedWrites = async (status: EmailStatus): Promise<number> =>
     (await register.getSingleMetric('cdp_email_status_write_failed')!.get()).values.find(
@@ -212,6 +218,148 @@ describe('EmailStatusService', () => {
 
         expect(kafka.produced(EMAIL_STATUS_OUTPUT)).toEqual([])
         expect(await failedWrites('delivered')).toBe(before + 1)
+    })
+
+    it('writes both rows of a refused send in one message at one moment', async () => {
+        const PinnedDate = Date
+        let clock = now
+        global.Date = class extends PinnedDate {
+            constructor(...args: ConstructorParameters<DateConstructor> | []) {
+                if (args.length === 0) {
+                    clock += 1
+                    super(clock)
+                } else {
+                    super(...(args as ConstructorParameters<DateConstructor>))
+                }
+            }
+        } as DateConstructor
+        const kafka = createRecordingIngestionOutputs([EMAIL_STATUS_OUTPUT])
+        const service = new EmailStatusService(kafka.outputs, { EMAIL_STATUS_ENABLED: true })
+
+        try {
+            service.queueRefusedSend({
+                teamId: 2,
+                messageId,
+                recipient: 'refused@example.com',
+                functionId: 'flow-1',
+                reason: 'transactional_email_paused',
+                messageCreatedAt: undefined,
+                capped: true,
+            })
+        } finally {
+            global.Date = PinnedDate
+        }
+        await service.flush()
+
+        expect(kafka.messages(EMAIL_STATUS_OUTPUT)).toHaveLength(1)
+        expect(kafka.produced(EMAIL_STATUS_OUTPUT).map((row) => [row.status, row.status_at])).toEqual([
+            ['failed', '2026-01-02 04:00:00.001000'],
+            ['queued', '2026-01-02 04:00:00.001000'],
+        ])
+    })
+
+    it.each([
+        ['Kafka acknowledges', true],
+        ['Kafka rejects', false],
+    ])(
+        'drops and counts a refused send while the refused sends in flight are at their cap, and takes refusals again once %s the held write',
+        async (_desc, acknowledged) => {
+            const recipientsProduced: string[] = []
+            const settleWrites: (() => void)[] = []
+            const produce = (_output: string, message: { value: Buffer }): Promise<void> => {
+                recipientsProduced.push(parseJSON(message.value.toString().split('\n')[0]).recipient)
+                return new Promise<void>((resolve, reject) =>
+                    settleWrites.push(acknowledged ? resolve : () => reject(new Error('broker down')))
+                )
+            }
+            const service = new EmailStatusService(
+                { produce } as unknown as IngestionOutputs<EmailStatusOutput>,
+                { EMAIL_STATUS_ENABLED: true },
+                0,
+                1
+            )
+            const refuse = (recipient: string): string =>
+                service.queueRefusedSend({
+                    teamId: 2,
+                    messageId: new UUIDT().toString(),
+                    recipient,
+                    functionId: 'flow-1',
+                    reason: 'transactional_email_paused',
+                    messageCreatedAt: undefined,
+                    capped: true,
+                })
+            const failedBefore = await failedWrites('failed')
+            const queuedBefore = await failedWrites('queued')
+
+            refuse('first@example.com')
+            refuse('second@example.com')
+            await service.flush()
+
+            expect(recipientsProduced).toEqual(['first@example.com'])
+
+            refuse('while-held@example.com')
+            await service.flush()
+
+            expect(recipientsProduced).toEqual(['first@example.com'])
+            expect([await failedWrites('failed'), await failedWrites('queued')]).toEqual([
+                failedBefore + 2,
+                queuedBefore + 2,
+            ])
+
+            settleWrites[0]()
+            await new Promise((resolve) => setImmediate(resolve))
+            refuse('third@example.com')
+            await service.flush()
+
+            expect(recipientsProduced).toEqual(['first@example.com', 'third@example.com'])
+        }
+    )
+
+    it("writes another project's refused send while two projects hold their share of the refused sends in flight, until projects fill the cap, and writes a refusal the log listed before the cap even then", async () => {
+        const recipientsProduced: string[] = []
+        const produce = (_output: string, message: { value: Buffer }): Promise<void> => {
+            recipientsProduced.push(parseJSON(message.value.toString().split('\n')[0]).recipient)
+            return new Promise<void>(() => {})
+        }
+        const service = new EmailStatusService(
+            { produce } as unknown as IngestionOutputs<EmailStatusOutput>,
+            { EMAIL_STATUS_ENABLED: true },
+            0,
+            20
+        )
+        const refuse = (teamId: number, n: number, reason: RefusedSendReason, capped: boolean): void => {
+            service.queueRefusedSend({
+                teamId,
+                messageId: new UUIDT().toString(),
+                recipient: `t${teamId}-${n}@example.com`,
+                functionId: 'flow-1',
+                reason,
+                messageCreatedAt: undefined,
+                capped,
+            })
+        }
+        const fill = (teamId: number, count: number): void => {
+            for (let n = 1; n <= count; n++) {
+                refuse(teamId, n, 'transactional_email_paused', true)
+            }
+        }
+
+        fill(2, 3)
+        fill(3, 3)
+        for (let teamId = 4; teamId <= 11; teamId++) {
+            fill(teamId, 2)
+        }
+        fill(12, 1)
+        refuse(12, 2, 'recipient_suppressed', false)
+        await service.flush()
+
+        expect(recipientsProduced).toEqual([
+            ...[2, 3, 4, 5, 6, 7, 8, 9, 10, 11].flatMap((teamId) => [
+                `t${teamId}-1@example.com`,
+                `t${teamId}-2@example.com`,
+            ]),
+            't12-2@example.com',
+        ])
     })
 
     it('writes a row of a keyed message whose carried time is inside the window with that exact created_at', async () => {

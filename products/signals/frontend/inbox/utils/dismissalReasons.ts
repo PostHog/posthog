@@ -94,6 +94,7 @@ export function suppressDismissalPayload(dismissal: DismissalFeedback): {
 // reason chip still renders a label instead of the raw code. `refunded` is written by the PR
 // refund action, which dismisses the report as part of the refund. `merged` is written by the
 // report merge action, which archives each duplicate it folds into the surviving report.
+// `inactive` is written by the sweep that closes reports with no activity for 14 days.
 // `wrong_assignee` is no longer offered: a report sent to the wrong person still holds work, so the
 // person removes themselves from its reviewers with a reason instead. Older dismissals and clients
 // still carry it.
@@ -102,6 +103,7 @@ const EXTRA_DISMISSAL_REASON_LABELS: Record<string, string> = {
     wrong_assignee: 'Wrong assignee',
     refunded: 'Refunded',
     merged: 'Merged into another report',
+    inactive: 'No activity for 14 days',
 }
 
 // Why a report nobody dismissed left the inbox, keyed by the backend's `suppression_source`.

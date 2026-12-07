@@ -18,6 +18,7 @@ function changeCell(firstSeen: CellLoads<FirstSeen>): string {
         <LemonTable<ErrorListItemApi>
             columns={errorsTableColumns({
                 maxOccurrences: 128,
+                lastBucketPartial: false,
                 order: 'occurrences',
                 onOrder: () => {},
                 onOpen: () => {},
@@ -62,6 +63,7 @@ describe('errorsTableColumns', () => {
             <LemonTable<ErrorListItemApi>
                 columns={errorsTableColumns({
                     maxOccurrences: 128,
+                    lastBucketPartial: false,
                     order: 'occurrences',
                     onOrder: () => {},
                     onOpen,

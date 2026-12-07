@@ -99,6 +99,26 @@ def test_flow_pages_and_resume(config: ArcadeSourceConfig, resume_page: int | No
                 "to": "2025-02-01T00:00:00+00:00",
             },
         ),
+        (
+            "team_play_time",
+            {"avgPlayTimeSeconds": 48.5},
+            [
+                {
+                    "avgPlayTimeSeconds": 48.5,
+                    "team_id": "team-example",
+                    "period_start": "2025-01-01T00:00:00+00:00",
+                    "period_end": "2025-02-01T00:00:00+00:00",
+                }
+            ],
+            "POST",
+            "insights",
+            {
+                "type": "playTimeByTeam",
+                "teamId": "team-example",
+                "from": "2025-01-01T00:00:00+00:00",
+                "to": "2025-02-01T00:00:00+00:00",
+            },
+        ),
     ],
 )
 def test_single_page_tables(
@@ -173,6 +193,22 @@ def test_single_page_tables(
             "playsByCustomLinkId",
             [[], [{"customLinkId": None, "plays": 5, "completions": 2}]],
             [{"customLinkId": None, "plays": 5, "completions": 2, "flowId": "flow-two"}],
+        ),
+        (
+            "custom_link_play_time",
+            "playTimeByCustomLinkId",
+            [
+                [{"customLinkId": "link-one", "avgPlayTimeSeconds": 52.3}],
+                [
+                    {"customLinkId": "link-one", "avgPlayTimeSeconds": 12},
+                    {"customLinkId": None, "avgPlayTimeSeconds": 0},
+                ],
+            ],
+            [
+                {"customLinkId": "link-one", "avgPlayTimeSeconds": 52.3, "flowId": "flow-one"},
+                {"customLinkId": "link-one", "avgPlayTimeSeconds": 12, "flowId": "flow-two"},
+                {"customLinkId": None, "avgPlayTimeSeconds": 0, "flowId": "flow-two"},
+            ],
         ),
     ],
 )

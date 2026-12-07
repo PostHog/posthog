@@ -41,7 +41,6 @@ from posthog.clickhouse.query_tagging import get_query_tag_value
 from posthog.errors import CHQueryErrorQueryWasCancelled
 from posthog.exceptions import ClickHouseAtCapacity, ClickHouseQueryTimeOut
 from posthog.models.utils import uuid7
-from posthog.models.web_preaggregated.sql import WEB_BOUNCES_INSERT_SQL, WEB_STATS_INSERT_SQL
 
 from products.cohorts.backend.models.cohort import Cohort
 from products.web_analytics.backend.hogql_queries.stats_table import WebStatsTableQueryRunner
@@ -74,7 +73,6 @@ DATE_TO = "2024-01-02"
 WINDOW_START = datetime(2024, 1, 1, tzinfo=UTC)
 WINDOW_END = datetime(2024, 1, 3, tzinfo=UTC)
 
-LEGACY = HogQLQueryModifiers(useWebAnalyticsPreAggregatedTables=True)
 OPT_IN = WebAnalyticsQueryModifiers(useDimensionalTables=True)
 TOP_K_PATHS = WebAnalyticsQueryModifiers(useDimensionalTables=True, useDimensionalTopKPaths=True)
 # The modifiers flag is on in these tests, which makes an unset request try the dimensional tables.
@@ -181,21 +179,7 @@ class TestWebDimensionalReadParity(WebAnalyticsPreAggregatedTestBase):
             )
             flush_persons_and_events()
 
-        # Populate v2 and dimensional over the same window. ensure_* runs at real
-        # time, so the jobs' expires_at is genuinely in the future and READY.
-        for table, insert_sql in (
-            ("web_pre_aggregated_stats", WEB_STATS_INSERT_SQL),
-            ("web_pre_aggregated_bounces", WEB_BOUNCES_INSERT_SQL),
-        ):
-            sync_execute(
-                insert_sql(
-                    date_start=DATE_FROM,
-                    date_end=DATE_TO,
-                    team_ids=[self.team.pk],
-                    table_name=table,
-                    granularity="hourly",
-                )
-            )
+        # ensure_* runs at real time, so the jobs' expires_at is genuinely in the future and READY.
         ensure_web_stats_dimensional_precomputed(self.team, WINDOW_START, WINDOW_END)
         ensure_web_bounces_dimensional_precomputed(self.team, WINDOW_START, WINDOW_END)
 
@@ -275,8 +259,7 @@ class TestWebDimensionalReadParity(WebAnalyticsPreAggregatedTestBase):
             ),
         ]
     )
-    @pytest.mark.skip(reason="legacy pre-aggregated reads are off; removed in #145737")
-    def test_dimensional_matches_v2(
+    def test_dimensional_matches_live(
         self,
         _name,
         properties,
@@ -285,21 +268,14 @@ class TestWebDimensionalReadParity(WebAnalyticsPreAggregatedTestBase):
         breakdown=WebStatsBreakdown.DEVICE_TYPE,
     ):
         include_bounce_rate = expected_bounce_rates is not None
-        v2_strategy, v2, v2_response = self._run(
-            breakdown, LEGACY, OPT_OUT, properties=properties, include_bounce_rate=include_bounce_rate
-        )
-        # Only the request opt-in: the legacy modifier must not be needed to reach this path.
         dimensional_strategy, dimensional, dimensional_response = self._run(
             breakdown, None, OPT_IN, properties=properties, include_bounce_rate=include_bounce_rate
         )
 
-        assert v2_strategy == "stats_table_preaggregated"
         assert dimensional_strategy == "stats_table_dimensional"
-        assert v2_response.preComputeStrategy == WebAnalyticsPreComputeStrategy.PRE_AGGREGATED
         assert dimensional_response.preComputeStrategy == WebAnalyticsPreComputeStrategy.PRE_AGGREGATED
         assert dimensional_response.preComputedAt is not None
         assert dimensional_response.preComputeStale is None
-        assert dimensional == v2, f"{_name} mismatch\nv2={v2}\ndimensional={dimensional}"
         assert self._counts(dimensional) == expected_counts
         live = self._run_live(breakdown, properties, include_bounce_rate=include_bounce_rate)
         assert self._counts(live) == expected_counts
@@ -336,7 +312,6 @@ class TestWebDimensionalReadParity(WebAnalyticsPreAggregatedTestBase):
                 limit=100,
                 webQueryModifiers=OPT_IN,
             ),
-            modifiers=LEGACY,
         )
 
         assert not StatsTablePreAggregatedQueryBuilder(runner).can_use_preaggregated_tables()
@@ -348,12 +323,11 @@ class TestWebDimensionalReadParity(WebAnalyticsPreAggregatedTestBase):
 
     @parameterized.expand(
         [
-            ("legacy_on_falls_back_to_live", LEGACY, "2024-01-01", "2024-01-03", False),
-            ("legacy_off_falls_back_to_live", None, "2024-01-01", "2024-01-03", False),
-            ("range_starts_before_the_oldest_job", None, "2023-12-31", "2024-01-02", False),
+            ("range_ends_after_the_newest_job", "2024-01-01", "2024-01-03"),
+            ("range_starts_before_the_oldest_job", "2023-12-31", "2024-01-02"),
         ]
     )
-    def test_partial_coverage_does_not_read_dimensional(self, _name, modifiers, date_from, date_to, expect_v2):
+    def test_partial_coverage_does_not_read_dimensional(self, _name, date_from, date_to):
         # Dimensional is precomputed for 2024-01-01 and 01-02 only (setUp). A window that
         # also spans a day before or after those is only partially covered, so the job_id filter
         # would silently drop the uncovered day. The runner must skip dimensional instead.
@@ -366,7 +340,6 @@ class TestWebDimensionalReadParity(WebAnalyticsPreAggregatedTestBase):
                 limit=100,
                 webQueryModifiers=OPT_IN,
             ),
-            modifiers=modifiers,
         )
         assert ready_dimensional_job_ids(runner, DIMENSIONAL_READ_TABLES) is None, (
             "partial coverage must not route to dimensional"
@@ -374,9 +347,7 @@ class TestWebDimensionalReadParity(WebAnalyticsPreAggregatedTestBase):
         assert get_query_tag_value(DIMENSIONAL_INELIGIBLE_REASON_TAG) == DimensionalIneligibleReason.NOT_READY
 
         runner.calculate()
-        assert runner.used_preaggregated_tables is expect_v2
-        if expect_v2:
-            assert runner.query_strategy() == "stats_table_preaggregated"
+        assert not runner.used_preaggregated_tables
 
     @parameterized.expand(
         [
@@ -567,38 +538,21 @@ class TestWebDimensionalReadParity(WebAnalyticsPreAggregatedTestBase):
 
     @parameterized.expand(
         [
-            ("stats_table_at_capacity", "DimensionalStatsTableQueryBuilder", ClickHouseAtCapacity(), LEGACY),
-            ("overview_at_capacity", "DimensionalWebOverviewQueryBuilder", ClickHouseAtCapacity(), LEGACY),
+            ("stats_table_at_capacity", "DimensionalStatsTableQueryBuilder", ClickHouseAtCapacity()),
+            ("overview_at_capacity", "DimensionalWebOverviewQueryBuilder", ClickHouseAtCapacity()),
             (
                 "overview_cancelled",
                 "DimensionalWebOverviewQueryBuilder",
                 CHQueryErrorQueryWasCancelled("cancelled", code=394, code_name="query_was_cancelled"),
-                LEGACY,
             ),
-            ("stats_table_timeout_without_v2", "DimensionalStatsTableQueryBuilder", ClickHouseQueryTimeOut(), None),
-            ("overview_timeout_without_v2", "DimensionalWebOverviewQueryBuilder", ClickHouseQueryTimeOut(), None),
+            ("stats_table_timeout", "DimensionalStatsTableQueryBuilder", ClickHouseQueryTimeOut()),
+            ("overview_timeout", "DimensionalWebOverviewQueryBuilder", ClickHouseQueryTimeOut()),
         ]
     )
-    def test_overload_and_cancel_errors_do_not_rerun_live(self, _name, builder_name, error, modifiers):
-        self._assert_dimensional_failure(builder_name, error, falls_back=False, modifiers=modifiers)
+    def test_overload_and_cancel_errors_do_not_rerun_live(self, _name, builder_name, error):
+        self._assert_dimensional_failure(builder_name, error, falls_back=False)
 
-    @parameterized.expand(
-        [
-            ("stats_table", "DimensionalStatsTableQueryBuilder"),
-            ("overview", "DimensionalWebOverviewQueryBuilder"),
-        ]
-    )
-    @pytest.mark.skip(reason="legacy pre-aggregated reads are off; removed in #145737")
-    def test_timeout_falls_back_to_v2(self, _name, builder_name):
-        self._assert_dimensional_failure(builder_name, ClickHouseQueryTimeOut(), falls_back=True, modifiers=LEGACY)
-
-    def _assert_dimensional_failure(
-        self,
-        builder_name: str,
-        error: Exception,
-        falls_back: bool,
-        modifiers: HogQLQueryModifiers | None = None,
-    ) -> None:
+    def _assert_dimensional_failure(self, builder_name: str, error: Exception, falls_back: bool) -> None:
         def run(web_query_modifiers):
             if builder_name == "DimensionalStatsTableQueryBuilder":
                 stats_runner = WebStatsTableQueryRunner(
@@ -610,7 +564,6 @@ class TestWebDimensionalReadParity(WebAnalyticsPreAggregatedTestBase):
                         limit=100,
                         webQueryModifiers=web_query_modifiers,
                     ),
-                    modifiers=modifiers,
                 )
                 return self._sort_results(stats_runner.calculate().results)
             overview_runner = WebOverviewQueryRunner(
@@ -620,7 +573,6 @@ class TestWebDimensionalReadParity(WebAnalyticsPreAggregatedTestBase):
                     properties=[],
                     webQueryModifiers=web_query_modifiers,
                 ),
-                modifiers=modifiers,
             )
             return [(item.key, item.value) for item in overview_runner.calculate().results]
 
@@ -642,9 +594,8 @@ class TestWebDimensionalReadParity(WebAnalyticsPreAggregatedTestBase):
             ("no_filter", [], [3, 4, 3]),
         ]
     )
-    @pytest.mark.skip(reason="legacy pre-aggregated reads are off; removed in #145737")
-    def test_overview_dimensional_matches_v2(self, _name, properties, expected_counts):
-        def run(modifiers, web_query_modifiers):
+    def test_overview_dimensional_matches_live(self, _name, properties, expected_counts):
+        def run(web_query_modifiers):
             runner = WebOverviewQueryRunner(
                 query=WebOverviewQuery(
                     dateRange=DateRange(date_from=DATE_FROM, date_to=DATE_TO),
@@ -652,7 +603,6 @@ class TestWebDimensionalReadParity(WebAnalyticsPreAggregatedTestBase):
                     webQueryModifiers=web_query_modifiers,
                 ),
                 team=self.team,
-                modifiers=modifiers,
             )
             with patch(
                 "products.web_analytics.backend.hogql_queries.web_overview.execute_hogql_query",
@@ -661,16 +611,15 @@ class TestWebDimensionalReadParity(WebAnalyticsPreAggregatedTestBase):
                 response = runner.calculate()
             return [call.kwargs["query_type"] for call in mock_execute.call_args_list], response
 
-        v2_query_types, v2 = run(LEGACY, OPT_OUT)
-        dimensional_query_types, dimensional = run(None, OPT_IN)
+        _live_query_types, live = run(OPT_OUT)
+        dimensional_query_types, dimensional = run(OPT_IN)
 
-        assert v2_query_types == ["web_overview_preaggregated_query"]
         assert dimensional_query_types == ["web_overview_dimensional_query"]
         assert dimensional.preComputeStrategy == WebAnalyticsPreComputeStrategy.PRE_AGGREGATED
         assert dimensional.preComputedAt is not None
         assert dimensional.preComputeStale is None
         assert [(item.key, item.value) for item in dimensional.results] == [
-            (item.key, item.value) for item in v2.results
+            (item.key, item.value) for item in live.results
         ]
         # visitors, views, sessions
         assert [item.value for item in dimensional.results[:3]] == expected_counts

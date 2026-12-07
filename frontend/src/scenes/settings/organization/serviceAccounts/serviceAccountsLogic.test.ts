@@ -1,5 +1,8 @@
+import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
+
+import { urls } from 'scenes/urls'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -34,7 +37,7 @@ describe('serviceAccountsLogic', () => {
         expect(logic.values.filteredAccounts.map((item) => item.id)).toEqual(['second'])
     })
 
-    it('keeps a failed form open and closes it after a successful retry', async () => {
+    it('keeps a failed form open and opens the created account after retry', async () => {
         let fail = true
         const bodies: unknown[] = []
         useMocks({
@@ -67,5 +70,6 @@ describe('serviceAccountsLogic', () => {
         await expectLogic(logic, () => logic.actions.submitNewAccount()).toDispatchActions(['submitNewAccountSuccess'])
         expect(bodies).toEqual([{ name: 'Build runner' }, { name: 'Build runner' }])
         expect(logic.values.creating).toBe(false)
+        expect(router.values.location.pathname).toEqual(expect.stringContaining(urls.serviceAccount(account.id)))
     })
 })

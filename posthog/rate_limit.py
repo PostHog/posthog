@@ -766,6 +766,17 @@ class CopyFlagsSustainedRateThrottle(PersonalApiKeyOrUserRateThrottle):
     rate = "300/hour"
 
 
+# One delete_in_projects call deletes a flag in up to 50 projects, so it gets its own budget.
+class DeleteFlagInProjectsBurstRateThrottle(PersonalApiKeyOrUserRateThrottle):
+    scope = "delete_flag_in_projects_burst"
+    rate = "60/minute"
+
+
+class DeleteFlagInProjectsSustainedRateThrottle(PersonalApiKeyOrUserRateThrottle):
+    scope = "delete_flag_in_projects_sustained"
+    rate = "300/hour"
+
+
 class _TeamBucketRateThrottle(PersonalApiKeyOrUserRateThrottle):
     """One bucket per project regardless of auth method, for endpoints whose cost has to be capped
     project-wide rather than per credential.
@@ -1370,6 +1381,17 @@ class AIObservabilityTranslationDailyThrottle(_TranslationMemberRateThrottle):
     rate = "500/day"
 
 
+class AIBlobBurstThrottle(_UserBucketRateThrottle):
+    # A trace page requests one blob per media item, so the budget is generous but also covers session users.
+    scope = "ai_blob_burst"
+    rate = "600/minute"
+
+
+class AIBlobSustainedThrottle(_UserBucketRateThrottle):
+    scope = "ai_blob_sustained"
+    rate = "20000/hour"
+
+
 class AIObservabilitySummarizationBurstThrottle(PersonalApiKeyOrUserRateThrottle):
     # Rate limit for LLM-powered summarization endpoint
     # Conservative limits to control OpenAI API costs
@@ -1917,6 +1939,33 @@ class WidgetTeamWriteThrottle(_WidgetTeamTokenThrottle):
     scope = "widget_team_write"
 
 
+class WidgetUploadIPThrottle(_CountedWidgetThrottle):
+    """Rate limit widget file uploads per client IP, separately for each widget token.
+
+    The key ignores widget_session_id, because a client chooses that value and can send a new one
+    with each upload. It holds the token, so uploads to one team's widget cannot use up the
+    bucket of another team's customers behind the same address.
+    """
+
+    scope = "widget_upload_ip"
+    rate = "20/minute"
+
+    @staticmethod
+    def client_address(request: "Request") -> str:
+        """The address to limit an upload by.
+
+        A client can send any X-Forwarded-For value, so the forwarded address counts only when the
+        trusted proxy chain vouches for it. Otherwise the limit applies to the connecting peer.
+        """
+        from posthog.utils import get_trusted_client_ip
+
+        return get_trusted_client_ip(request) or request.META.get("REMOTE_ADDR") or ""
+
+    def get_cache_key(self, request: "Request", view: "APIView") -> str:
+        token_digest = hashlib.sha256(request.headers.get("X-Conversations-Token", "").encode()).hexdigest()
+        return self.cache_format % {"scope": self.scope, "ident": f"{token_digest}:{self.client_address(request)}"}
+
+
 WIDGET_POLL_THROTTLES = (WidgetUserBurstThrottle, WidgetTeamPollThrottle)
 WIDGET_WRITE_THROTTLES = (WidgetUserBurstThrottle, WidgetTeamWriteThrottle)
 
@@ -2337,8 +2386,23 @@ class EmailSenderCreateThrottle(PersonalApiKeyOrUserRateThrottle):
     def get_cache_key(self, request, view):
         organization_id = self.safely_get_organization_id_from_view(view)
         if organization_id:
-            return self.cache_format % {"scope": self.scope, "ident": f"organization_{organization_id}"}
+            return self.organization_key(organization_id)
         return super().get_cache_key(request, view)
+
+    def allow_for_organization(self, organization_id: str) -> bool:
+        """Count a sender created outside a request, such as by an import, against the same budget."""
+        assert self.num_requests is not None and self.duration is not None
+        self.key = self.organization_key(organization_id)
+        self.history = self.cache.get(self.key, [])
+        self.now = self.timer()
+        while self.history and self.history[-1] <= self.now - self.duration:
+            self.history.pop()
+        if len(self.history) >= self.num_requests:
+            return False
+        return self.throttle_success()
+
+    def organization_key(self, organization_id: str) -> str:
+        return self.cache_format % {"scope": self.scope, "ident": f"organization_{organization_id}"}
 
 
 class PostHogConnectionForwardThrottle(PersonalApiKeyOrUserRateThrottle):
@@ -2430,6 +2494,21 @@ class TicketNoteBurstThrottle(UserRateThrottle):
 class TicketNoteSustainedThrottle(UserRateThrottle):
     scope = "ticket_note_sustained"
     rate = "60/hour"
+
+
+class TicketIssueTrackerBurstThrottle(UserRateThrottle):
+    """
+    Searching and creating tracker issues spend the integration's quota with the provider, which other
+    PostHog features share. The default throttles skip session users, so this bucket counts every caller.
+    """
+
+    scope = "ticket_issue_tracker_burst"
+    rate = "60/minute"
+
+
+class TicketIssueTrackerSustainedThrottle(UserRateThrottle):
+    scope = "ticket_issue_tracker_sustained"
+    rate = "600/hour"
 
 
 class TicketTagsBurstThrottle(UserRateThrottle):

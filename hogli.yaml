@@ -126,7 +126,7 @@ metadata:
         ingestion:
             name: Ingestion
             about: Event ingestion pipeline that processes incoming events and writes to
-                Kafka (then ClickHouse). Runs as IngestionGeneralServer.
+                Kafka (then ClickHouse). Rust consumers read Kafka and feed Node processors.
         django:
             name: Django
             about: Python web framework powering PostHog's backend API, admin interface,
@@ -475,7 +475,7 @@ start:
         hidden: true
     start:worker:
         bin_script: start-worker
-        description: Launch all background workers (Celery worker, beat scheduler, nodejs, ingestion)
+        description: Launch the background workers (Celery worker, beat scheduler, nodejs); event ingestion runs under hogli start
         # Workers run AI / billing / ingestion code paths that touch external
         # providers — they need the runtime keys resolved.
         needs_secrets: true

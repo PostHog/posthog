@@ -1,11 +1,11 @@
 import { useActions, useValues } from 'kea'
 
-import { DateFilter } from 'lib/components/DateFilter/DateFilter'
 import { TestAccountFilterSwitch } from 'lib/components/TestAccountFiltersSwitch'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { instrumentationChecklistLogic } from '../../instrumentationChecklist/instrumentationChecklistLogic'
 import { ListErrorState } from '../lists/components/ListErrorState'
+import { ShellDateRangeHost } from '../shell/ShellDateRangeHost'
 import { shellDocsUrl } from '../shell/shellNavigation'
 import { shellScopeLogic } from '../shell/shellScopeLogic'
 import { ExpensivePeopleSection } from './components/ExpensivePeopleSection'
@@ -15,7 +15,11 @@ import { InstrumentationRow } from './components/InstrumentationRow'
 import { KpiTileChartPanel } from './components/KpiTileChartPanel'
 import { KpiTileRow } from './components/KpiTileRow'
 import { OpenDashboardLink } from './components/OpenDashboardLink'
+import { ToReviewSection } from './components/ToReviewSection'
+import { EvalsToInspectHost } from './EvalsToInspectHost'
 import { homeLogic } from './homeLogic'
+import { homeToReviewLogic } from './homeToReviewLogic'
+import { TopTopicsHost } from './TopTopicsHost'
 
 const FALLBACK_PEOPLE_DOCS_URL = shellDocsUrl({ tab: 'people', scope: null })
 
@@ -39,12 +43,14 @@ export function HomeHost(): JSX.Element {
         expensivePeopleViewAllHref,
     } = useValues(logic)
     const { loadMetrics, loadExpensivePeoplePage, toggleChart, closeChart } = useActions(logic)
+    const toReview = useValues(homeToReviewLogic)
+    const { loadToReview } = useActions(homeToReviewLogic)
     const { timezone } = useValues(teamLogic)
     const { checklist, checklistBusy, checklistLoading, pendingCheckKey, refreshFailed } =
         useValues(instrumentationChecklistLogic)
     const { dismissCheck, restoreCheck, loadInstrumentationChecklist } = useActions(instrumentationChecklistLogic)
     const { dateFrom, dateTo, filterTestAccounts } = useValues(shellScopeLogic)
-    const { setDateRange, setFilterTestAccounts } = useActions(shellScopeLogic)
+    const { setFilterTestAccounts } = useActions(shellScopeLogic)
 
     const failed = metrics === null && !metricsLoading
     const tiles = !failed ? (
@@ -61,6 +67,7 @@ export function HomeHost(): JSX.Element {
                     tile={openChart}
                     bucketStarts={metrics.bucketStarts}
                     bucketSize={metrics.bucketSize}
+                    lastBucketPartial={metrics.lastBucketPartial}
                     dateFrom={dateFrom}
                     dateTo={dateTo}
                     timezone={timezone}
@@ -84,7 +91,7 @@ export function HomeHost(): JSX.Element {
         <HomeLayout
             filters={
                 <div className="flex flex-wrap items-center gap-2">
-                    <DateFilter dateFrom={dateFrom} dateTo={dateTo} onChange={setDateRange} size="small" />
+                    <ShellDateRangeHost />
                     <TestAccountFilterSwitch
                         checked={filterTestAccounts}
                         onChange={setFilterTestAccounts}
@@ -95,6 +102,7 @@ export function HomeHost(): JSX.Element {
             dashboardLink={<OpenDashboardLink dashboardId={dashboardId} />}
             tiles={tiles}
             showComparison={metrics !== null && !metricsLoading}
+            topics={<TopTopicsHost />}
             expensivePeople={
                 <ExpensivePeopleSection
                     people={expensivePeople}
@@ -107,6 +115,19 @@ export function HomeHost(): JSX.Element {
                     viewAllHref={expensivePeopleViewAllHref}
                 />
             }
+            toReview={
+                <ToReviewSection
+                    items={toReview.items}
+                    loading={toReview.itemsLoading}
+                    failure={toReview.failure}
+                    previews={toReview.previews}
+                    people={toReview.people}
+                    onRetry={loadToReview}
+                    traceHref={toReview.traceHref}
+                    viewAllHref={toReview.viewAllHref}
+                />
+            }
+            evals={<EvalsToInspectHost />}
             instrumentation={
                 <InstrumentationRow
                     checklist={checklist}
