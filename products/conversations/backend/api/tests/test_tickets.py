@@ -4004,6 +4004,8 @@ class TestTicketAttachmentsAPI(APIBaseTest):
                 headers={"x-conversations-token": widget_token},
             )
             assert response.status_code == status.HTTP_200_OK, response.json()
+            # A response with a download URL is the only one that a browser or proxy must not keep.
+            assert (response.get("Cache-Control") == "no-store") == ("signed-download" in response.text)
             return response.json()
 
         # Neither this ticket's link nor another team member's link gives another ticket the document.

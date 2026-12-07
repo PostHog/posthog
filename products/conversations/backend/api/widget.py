@@ -850,7 +850,11 @@ class WidgetMessagesView(APIView):
             )
 
         response_data = {**ticket_fields, **messages_page}
-        return Response(response_data)
+        response = Response(response_data)
+        if has_document_urls:
+            # A download URL works for anyone who holds it, so no browser or proxy may keep the response.
+            response["Cache-Control"] = "no-store"
+        return response
 
 
 class WidgetTicketsView(APIView):
