@@ -383,9 +383,7 @@ class TestFindScannerCandidatesActivity:
         ) as MockQuery:
             _wire_batch(MockQuery)
             MockQuery.return_value.run.return_value = []
-            result = find_scanner_candidates(
-                FindScannerCandidatesInputs(scanner_id=scanner.id, team_id=scanner.team_id)
-            )
+            find_scanner_candidates(FindScannerCandidatesInputs(scanner_id=scanner.id, team_id=scanner.team_id))
         MockQuery.return_value.run.assert_called_once()
 
     def test_runs_candidate_query_and_returns_results(self) -> None:

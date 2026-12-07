@@ -35,6 +35,7 @@ from products.replay_vision.backend.models.replay_observation import (
     ObservationTrigger,
     ReplayObservation,
 )
+from products.replay_vision.backend.models.replay_observation_label import ReplayObservationLabel
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
 from products.replay_vision.backend.models.replay_vision_admission_budget import ReplayVisionAdmissionBudget
 from products.replay_vision.backend.quota import QuotaSnapshot, compute_scanner_budget
@@ -60,6 +61,7 @@ from products.replay_vision.backend.tests.helpers import (
     _make_observation,
     make_scanner,
     seed_scanner_spend,
+    snapshot_for,
     unsynced_allowance,
 )
 
@@ -1013,6 +1015,48 @@ class TestCreateObservationActivity:
 
         assert sorted(created.values()) == [False, True]
         assert ReplayObservation.objects.filter(team=scanner_a.team, status=ObservationStatus.PENDING).count() == 1
+
+    @parameterized.expand(
+        [
+            ("failed", ObservationStatus.FAILED, True),
+            ("ineligible", ObservationStatus.INELIGIBLE, True),
+            ("succeeded", ObservationStatus.SUCCEEDED, False),
+        ]
+    )
+    def test_a_retry_retakes_a_finished_row_in_place(
+        self, _name: str, seeded_status: str, expect_retaken: bool
+    ) -> None:
+        scanner = make_scanner()
+        existing = ReplayObservation.objects.create(
+            scanner=scanner,
+            team=scanner.team,
+            session_id="sess-retake",
+            status=seeded_status,
+            workflow_id="wf-old",
+            scanner_snapshot=snapshot_for(scanner),
+            triggered_by=ObservationTrigger.SCHEDULE,
+            completed_at=timezone.now(),
+        )
+        ReplayObservationLabel.objects.create(observation=existing, team=scanner.team, is_correct=False)
+
+        with unsynced_allowance(credit_limit=1_000_000):
+            result = create_observation_activity(
+                CreateObservationInputs(
+                    scanner_id=scanner.id,
+                    team_id=scanner.team_id,
+                    session_id="sess-retake",
+                    triggered_by=ObservationTrigger.RETRY,
+                    triggered_by_user_id=None,
+                    workflow_id="wf-new",
+                )
+            )
+
+        assert result.was_created is expect_retaken
+        assert result.observation_id == existing.id
+        existing.refresh_from_db()
+        assert existing.status == (ObservationStatus.PENDING if expect_retaken else seeded_status)
+        # The failed attempt's rating would otherwise read as a verdict on the new result.
+        assert ReplayObservationLabel.objects.filter(observation_id=existing.id).exists() is not expect_retaken
 
     @parameterized.expand([("scanner_cap", True), ("org_limit", False)])
     def test_retry_near_the_cap_reclaims_its_own_pending_row(self, _name: str, scanner_capped: bool) -> None:

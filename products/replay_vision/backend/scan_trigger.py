@@ -167,8 +167,8 @@ def start_apply_scanner_workflow(
     # burn a run only to lose the INSERT in create_observation and hand back the row we can already
     # see. Checked here rather than in each caller so a new one gets it by default; batch callers pass
     # `finished_sessions` to answer it for the whole batch in one query, the same way they pass row
-    # counts. Skipped when the caller pre-claimed a slot: that is retry, which deleted the settled row
-    # to free this slot and means to scan again. Returning before the claim also keeps this exit from
+    # counts. Skipped when the caller pre-claimed a slot: that is retry, whose create step retakes the
+    # settled row in place to scan it again. Returning before the claim also keeps this exit from
     # having a claim to leak.
     if not slot_already_claimed and _is_already_scanned(scanner, session_id, finished_sessions):
         return build_apply_scanner_workflow_id(scanner.id, session_id), WorkflowStartOutcome.ALREADY_SCANNED
