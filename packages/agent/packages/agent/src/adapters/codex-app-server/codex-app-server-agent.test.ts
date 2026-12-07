@@ -2857,6 +2857,14 @@ describe("CodexAppServerAgent", () => {
       turnCompletes: ["cancelled"],
     },
     {
+      scenario: "restores the goal when a pause fails during its lookup",
+      fork: "goal pause fails",
+      continuationRejected: false,
+      outcome: "end_turn",
+      turnStarts: 2,
+      turnCompletes: ["end_turn"],
+    },
+    {
       scenario: "keeps an exhausted goal budget exhausted",
       fork: "goal exhausted",
       continuationRejected: false,
@@ -3020,6 +3028,7 @@ describe("CodexAppServerAgent", () => {
         tokensUsed: fork === "goal exhausted" ? 1000 : 400,
       };
       let forkPath = "";
+      let forkHasGoal = false;
       let agent: CodexAppServerAgent | undefined;
       let releaseRefresh = () => {};
       const refreshGate = new Promise<void>((resolve) => {
@@ -3036,9 +3045,26 @@ describe("CodexAppServerAgent", () => {
           if (fork === "goal lookup cancelled") {
             await agent?.cancel({ sessionId: threadId });
           }
+          if (fork === "goal pause fails" && params.threadId === threadId) {
+            await agent
+              ?.prompt({
+                sessionId: threadId,
+                prompt: [{ type: "text", text: "/goal pause" }],
+              } as unknown as PromptRequest)
+              .catch(() => undefined);
+          }
           return { goal: params.threadId === threadId ? parentGoal : null };
         },
-        "thread/goal/set": (params: { threadId: string }) => {
+        "thread/goal/set": (params: {
+          threadId: string;
+          objective?: string;
+        }) => {
+          if (params.threadId === forkId && params.objective) {
+            forkHasGoal = true;
+          }
+          if (params.threadId === forkId && !forkHasGoal) {
+            throw new Error("goal not found");
+          }
           if (params.threadId === threadId) {
             parentGoal = { ...parentGoal, ...params };
           }
@@ -3130,6 +3156,7 @@ describe("CodexAppServerAgent", () => {
           "goal cleared",
           "goal exhausted",
           "goal lookup hangs",
+          "goal pause fails",
         ].includes(fork)
       ) {
         await vi.waitFor(() => expect(turns).toBe(2));
@@ -3212,6 +3239,22 @@ describe("CodexAppServerAgent", () => {
           ]),
         );
       }
+      if (fork === "goal pause fails") {
+        await vi.waitFor(() =>
+          expect(
+            stub.requests.filter(
+              (r) =>
+                r.method === "thread/goal/set" &&
+                (r.params as { objective?: string }).objective ===
+                  "Ship the fix",
+            ),
+          ).toEqual([
+            expect.objectContaining({
+              params: expect.objectContaining({ threadId: forkId }),
+            }),
+          ]),
+        );
+      }
       if (fork === "goal exhausted") {
         expect(forkGoalSets).toEqual([
           expect.objectContaining({
@@ -3219,6 +3262,14 @@ describe("CodexAppServerAgent", () => {
             tokenBudget: 1000,
           }),
         ]);
+        await agent.prompt({
+          sessionId: threadId,
+          prompt: [{ type: "text", text: "/goal resume" }],
+        } as unknown as PromptRequest);
+        expect(
+          stub.requests.filter((r) => r.method === "thread/goal/set").at(-1)
+            ?.params,
+        ).toEqual({ threadId: forkId, status: "budgetLimited" });
       }
       if (fork === "succeeds" || fork === "fails") {
         expect(fs.existsSync(forkPath)).toBe(fork === "succeeds");
