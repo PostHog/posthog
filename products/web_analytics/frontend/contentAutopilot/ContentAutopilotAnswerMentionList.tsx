@@ -4,7 +4,7 @@ import { pluralize } from 'lib/utils/strings'
 
 import { AiVisibilityTag } from './AiVisibilityTag'
 import type { AnswerMention, MentionSourceState } from './answerMentions'
-import { ContentAutopilotSiteLabel } from './ContentAutopilotSiteLabel'
+import { ContentAutopilotRankedBrandList } from './ContentAutopilotRankedBrandList'
 
 /** The brands one answer names, in the order it names them, with whether it also linked to each brand's site.
  *  Competitors come from the brand catalog and a long answer loads on its own, so the list waits for both and
@@ -30,7 +30,7 @@ export const ContentAutopilotAnswerMentionList = ({
             <Text size="xs" variant="muted" className="m-0">
                 Couldn't load the whole answer, so its brands aren't listed.{' '}
                 <Button
-                    variant="link"
+                    variant="link-muted"
                     size="inline"
                     onClick={onRetryAnswer}
                     data-attr="content-autopilot-prompt-answer-text-retry"
@@ -42,7 +42,7 @@ export const ContentAutopilotAnswerMentionList = ({
             <Text size="xs" variant="muted" className="m-0">
                 Couldn't load your competitors, so only your brand is marked.{' '}
                 <Button
-                    variant="link"
+                    variant="link-muted"
                     size="inline"
                     onClick={onRetryCompetitors}
                     data-attr="content-autopilot-prompt-answer-competitors-retry"
@@ -57,31 +57,19 @@ export const ContentAutopilotAnswerMentionList = ({
                 <Skeleton className="h-4 w-32" />
             </div>
         ) : mentions.length ? (
-            <ol className="m-0 p-0 list-none flex flex-col gap-1.5 text-xs">
-                {mentions.map(({ brand, count, cited }, index) => (
-                    <li key={brand.key} className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="flex min-w-0 items-center gap-2">
-                            <span className="w-4 shrink-0 text-right text-xs text-muted-foreground tabular-nums">
-                                {index + 1}
-                            </span>
-                            {brand.domain ? (
-                                <ContentAutopilotSiteLabel domain={brand.domain} isTarget={false} isCompetitor>
-                                    {brand.name}
-                                </ContentAutopilotSiteLabel>
-                            ) : (
-                                <span className="flex items-center gap-1.5">
-                                    <span className="font-semibold">{brand.name}</span>
-                                    <AiVisibilityTag type="success">You</AiVisibilityTag>
-                                </span>
-                            )}
-                        </span>
-                        <span className="flex items-center gap-2 text-xs text-muted-foreground whitespace-nowrap">
+            <ContentAutopilotRankedBrandList
+                items={mentions.map(({ brand, count, cited }) => ({
+                    key: brand.key,
+                    name: brand.name,
+                    domain: brand.domain,
+                    detail: (
+                        <>
                             {pluralize(count, 'mention')}
                             {cited ? <AiVisibilityTag type="highlight">Cited</AiVisibilityTag> : null}
-                        </span>
-                    </li>
-                ))}
-            </ol>
+                        </>
+                    ),
+                }))}
+            />
         ) : (
             <Text size="xs" variant="muted" className="m-0">
                 This answer names neither your brand nor a confirmed competitor.

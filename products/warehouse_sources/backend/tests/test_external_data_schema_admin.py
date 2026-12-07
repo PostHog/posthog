@@ -154,6 +154,25 @@ class TestWarehouseSourcesConsoleTool(BaseTest):
         mock_start.assert_called_once()
         assert mock_start.call_args.args[2].billable is False
 
+    def test_repartition_of_a_paused_source_type_pauses_nothing_and_starts_nothing(self) -> None:
+        schema = self._schema(sync_type_config={"partition_mode": "md5", "partition_count": 30})
+
+        with (
+            patch(
+                "posthoganalytics.feature_enabled",
+                side_effect=lambda flag, *_, **__: flag == "warehouse-sources-paused",
+            ),
+            patch(f"{_ACTIONS_MODULE}.sync_connect"),
+            patch(f"{_ACTIONS_MODULE}.pause_external_data_schedule") as mock_pause,
+            patch(f"{_ACTIONS_MODULE}.start_external_data_workflow") as mock_start,
+        ):
+            self._run(schema, "repartition", {"partition_count": "40"})
+
+        schema.refresh_from_db()
+        assert "repartition_pending" not in schema.sync_type_config
+        mock_pause.assert_not_called()
+        mock_start.assert_not_called()
+
     @parameterized.expand(
         [
             (

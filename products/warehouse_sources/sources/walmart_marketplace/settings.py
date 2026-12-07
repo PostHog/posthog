@@ -69,6 +69,7 @@ WALMART_ENDPOINTS: dict[str, WalmartEndpointConfig] = {
         rows_path=("returnOrders",),
         cursor_path=("meta", "nextCursor"),
         modified_start_param="returnLastModifiedStartDate",
+        modified_end_param="returnLastModifiedEndDate",
         # Same approach as orders: the newest return date bounds the next run's modified filter.
         incremental_fields=(incremental_field("returnOrderDate"),),
         partition_key="returnOrderDate",

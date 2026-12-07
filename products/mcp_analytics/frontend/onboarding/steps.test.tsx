@@ -8,7 +8,7 @@ import api from 'lib/api'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
-import { onboardingLogic } from 'scenes/onboarding/onboardingLogic'
+import { onboardingLogic } from 'scenes/onboarding/flows/control/onboardingLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { initKeaTests } from '~/test/init'
@@ -19,7 +19,7 @@ import { mcpAnalyticsOnboarding } from './steps'
 
 jest.mock('lib/api')
 jest.mock('lib/utils/product-intents', () => ({ addProductIntent: jest.fn() }))
-jest.mock('scenes/onboarding/OnboardingStep', () => ({
+jest.mock('scenes/onboarding/flows/control/OnboardingStep', () => ({
     OnboardingStep: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }))
 // The animated sidebar is not what this test is about, and it needs layout APIs jsdom lacks.

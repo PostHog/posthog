@@ -1,6 +1,5 @@
-"""CDC row handling in the loader: enrichment against the table, position resolution and CDC load metrics."""
+"""CDC row handling in the loader: enrichment against the table and position resolution."""
 
-from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pyarrow as pa
@@ -8,13 +7,8 @@ import deltalake as deltalake
 import structlog
 import pyarrow.compute as pc
 
-from products.warehouse_sources.backend.models.external_data_schema import (
-    ExternalDataSchema,
-    sync_frequency_interval_to_sync_frequency,
-)
 from products.warehouse_sources.backend.temporal.data_imports.cdc.batcher import (
     CDC_OP_COLUMN,
-    CDC_TIMESTAMP_COLUMN,
     CURRENT_HISTORY_PARTITION,
     TOAST_OMITTED_COLUMN,
     enrich_delete_rows,
@@ -27,13 +21,8 @@ from products.warehouse_sources.backend.temporal.data_imports.cdc.load_resolutio
     verify_delete_enrichment,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.metrics import (
-    CDC_BATCH_ROWS,
     CDC_DELETE_ENRICHMENT_VIOLATIONS_TOTAL,
-    CDC_FRESHNESS_SECONDS,
-    CDC_MERGE_DURATION_SECONDS,
     CDC_SEQ_GUARD_ROWS_DROPPED_TOTAL,
-    CDC_TABLE_FILE_COUNT,
-    CDC_TABLE_MODES,
 )
 
 logger = structlog.get_logger(__name__)
@@ -199,51 +188,3 @@ def resolve_cdc_positions(
         CDC_SEQ_GUARD_ROWS_DROPPED_TOTAL.labels(reason="duplicate_key").inc(stats.duplicate_key)
 
     return pa_table
-
-
-def oldest_cdc_commit_time(pa_table: pa.Table) -> datetime | None:
-    """The source commit time of the batch's oldest change, or None when no row carries one."""
-    if CDC_TIMESTAMP_COLUMN not in pa_table.column_names:
-        return None
-    column = pa_table.column(CDC_TIMESTAMP_COLUMN)
-    if not pa.types.is_timestamp(column.type):
-        return None
-    oldest = pc.min(column).as_py()
-    if oldest is None:
-        return None
-    return oldest.replace(tzinfo=UTC) if oldest.tzinfo is None else oldest
-
-
-def _sync_frequency_label(interval: timedelta | None) -> str:
-    try:
-        return sync_frequency_interval_to_sync_frequency(interval) or "never"
-    except ValueError:
-        return "other"
-
-
-def record_cdc_load_metrics(
-    *,
-    schema: ExternalDataSchema,
-    cdc_write_mode: str | None,
-    rows: int,
-    write_seconds: float | None,
-    file_count: int | None,
-    oldest_commit_time: datetime | None,
-) -> None:
-    # The create payload can store any string as the table mode, so an unknown one must not add series.
-    table_mode = schema.cdc_table_mode if schema.cdc_table_mode in CDC_TABLE_MODES else "unknown"
-    # A streaming table loads on its own sync schedule, which sets most of its freshness.
-    labels = {
-        "table_mode": table_mode,
-        "write_mode": cdc_write_mode or "none",
-        "sync_frequency": _sync_frequency_label(schema.sync_frequency_interval),
-    }
-    CDC_BATCH_ROWS.labels(**labels).observe(rows)
-    if write_seconds is not None:
-        CDC_MERGE_DURATION_SECONDS.labels(**labels).observe(write_seconds)
-    if file_count is not None:
-        CDC_TABLE_FILE_COUNT.labels(**labels).observe(file_count)
-    if oldest_commit_time is not None:
-        CDC_FRESHNESS_SECONDS.labels(**labels).observe(
-            max(0.0, (datetime.now(UTC) - oldest_commit_time).total_seconds())
-        )

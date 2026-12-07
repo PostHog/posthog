@@ -4,11 +4,16 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
-from posthog.test.base import BaseTest, ClickhouseTestMixin, patch_clickhouse_client_execute
+from posthog.test.base import (
+    BaseTest,
+    ClickhouseTestMixin,
+    create_person_id_override_by_distinct_id,
+    patch_clickhouse_client_execute,
+)
 
 from parameterized import parameterized
 
-from posthog.schema import HogQLQuery
+from posthog.schema import HogQLQuery, PersonsOnEventsMode
 
 from posthog.errors import (
     ClickHouseClusterMemoryLimitExceeded,
@@ -157,9 +162,9 @@ class TestTraceMetricsQueries(ClickhouseTestMixin, BaseTest):
             users=2,
             traces_with_cost=2,
             traces_with_session=2,
-            session_declines=declines,
-            identified_generations=4,
-            non_otel_generations=5,
+            traces_declining_session=declines,
+            traces_with_identified_generation=4,
+            traces_with_non_otel_generation=5,
         )
 
     @parameterized.expand(
@@ -211,6 +216,41 @@ class TestTraceMetricsQueries(ClickhouseTestMixin, BaseTest):
         [users] = [tile for tile in tiles_of(current, None, {}, [], selection.window) if tile.key == MetricKey.USERS]
 
         assert (current.users, users.status) == (1, TileStatus.OK)
+
+    @parameterized.expand(
+        [
+            ("overrides on events", PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_ON_EVENTS, 1),
+            ("overrides with joined properties", PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_JOINED, 1),
+            ("no overrides", PersonsOnEventsMode.PERSON_ID_NO_OVERRIDE_PROPERTIES_ON_EVENTS, 2),
+        ]
+    )
+    def test_users_counts_a_merged_person_as_the_persons_mode_reads_them(
+        self, _name: str, mode: PersonsOnEventsMode, expected_users: int
+    ) -> None:
+        self.team.modifiers = {"personsOnEventsMode": mode}
+        self.team.save()
+        seed(
+            self.team,
+            [
+                {
+                    "event": "$ai_generation",
+                    "trace_id": "before-identify",
+                    "minutes": 10,
+                    "distinct_id": "anonymous-user",
+                    "person_id": PERSON_ANONYMOUS,
+                },
+                {
+                    "event": "$ai_generation",
+                    "trace_id": "after-identify",
+                    "minutes": 20,
+                    "distinct_id": "user-a",
+                    "person_id": PERSON_A,
+                },
+            ],
+        )
+        create_person_id_override_by_distinct_id("anonymous-user", "user-a", self.team.pk)
+
+        assert self._load().current.users == expected_users
 
     def test_metrics_p95_uses_trace_latency(self) -> None:
         seed(
@@ -376,8 +416,14 @@ class TestTraceMetricsQueries(ClickhouseTestMixin, BaseTest):
 
         assert (metrics.current, metrics.previous, metrics.buckets) == (NO_TRACES, NO_TRACES, {})
 
-    # A session-scoped list skips its counts, so those cases have no list count to match.
-    @parameterized.expand([(case["name"], case) for case in CASES if "session_id" not in case["selection"]])
+    # A session-scoped list skips its counts, so those cases have no list count to match, and Home has no search.
+    @parameterized.expand(
+        [
+            (case["name"], case)
+            for case in CASES
+            if "session_id" not in case["selection"] and "search" not in case["selection"]
+        ]
+    )
     def test_metrics_match_list_counts(self, _name: str, case: dict[str, Any]) -> None:
         if "team_test_account_filters" in case:
             self.team.test_account_filters = case["team_test_account_filters"]
