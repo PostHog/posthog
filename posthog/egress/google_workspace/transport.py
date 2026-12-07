@@ -1,3 +1,4 @@
+from enum import StrEnum
 from typing import Any
 
 import requests
@@ -5,10 +6,18 @@ import requests
 from posthog.egress.google_workspace.limiter import consume_google_workspace_sync
 from posthog.egress.google_workspace.observability import google_workspace_egress
 from posthog.egress.limiter.policies import Priority
-from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClient
+from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClient, api_url
 
-GMAIL_API_URL = "https://gmail.googleapis.com/gmail"
-GOOGLE_CALENDAR_API_URL = "https://www.googleapis.com/calendar"
+_GMAIL_API_URL = "https://gmail.googleapis.com/gmail"
+_CALENDAR_API_URL = "https://www.googleapis.com/calendar"
+
+
+class GoogleWorkspaceApi(StrEnum):
+    GMAIL = "gmail"
+    CALENDAR = "calendar"
+
+
+_API_URLS = {GoogleWorkspaceApi.GMAIL: _GMAIL_API_URL, GoogleWorkspaceApi.CALENDAR: _CALENDAR_API_URL}
 
 
 class GoogleWorkspaceEgressBudgetExhausted(EgressBudgetExhausted):
@@ -34,8 +43,9 @@ _google_workspace_client = GoogleWorkspaceClient()
 
 def google_workspace_request(
     method: str,
-    url: str,
+    path: str,
     *,
+    api: GoogleWorkspaceApi,
     access_token: str,
     account_id: str,
     source: str,
@@ -44,9 +54,10 @@ def google_workspace_request(
     timeout: float | tuple[float, float] | None = None,
     **kwargs: Any,
 ) -> requests.Response:
+    """Send one gated request to ``path`` on the Google Workspace ``api``, for example ``/v1/users/me/profile`` on Gmail."""
     return _google_workspace_client.request(
         method,
-        url,
+        api_url(_API_URLS[api], path),
         source=source,
         headers={"Authorization": f"Bearer {access_token}"},
         scope=account_id,

@@ -83,7 +83,7 @@ Copy their layout, not their `EgressMetrics(...)`.
 - **Keep the domain at the wire.** A domain holds admission, recording, the SDK hook if any, and typed calls for the endpoints its callers use. Credential storage and refresh, authorization checks, and turning a response into product data stay with their owner. For example, rendering a Notion page as Markdown stays in the product, and `LinearIntegration` keeps its workspace permission checks.
 - **The limiter never blocks.** The caller catches `<Domain>EgressBudgetExhausted` and backs off, defers, or degrades. A caller that folds exceptions into "not found" must catch it first.
 - **A caller that walks pages paces** with `pace_seconds` and `admission_interval_seconds` instead of getting denied.
-- **Add the host to `vendor-api-hosts-go-through-egress`.** Keep the host in a constant in the domain's `transport.py` or `client.py`, and add it to the rule's regex in `.semgrep/rules/devex/`. `test_domains.py` fails a host constant the rule does not match. Callers import the constant, because the rule fails the host written anywhere outside `posthog/egress/`.
+- **Add the host to `vendor-api-hosts-go-through-egress`.** Keep the host in a private constant in the domain's `transport.py`, let `<domain>_request` take a path and join the two with `api_url`, and add the host to the rule's regex in `.semgrep/rules/devex/`. `test_domains.py` fails a host constant the rule does not match. Never export the host: a caller that imports it can send a raw call that the rule cannot see.
 
 ## Change an existing domain
 

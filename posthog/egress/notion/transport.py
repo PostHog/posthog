@@ -14,7 +14,7 @@ from posthog.egress.notion.observability import notion_egress
 from posthog.egress.observability.observability import scope_fingerprint
 from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClient
 
-NOTION_API_URL = "https://api.notion.com"
+_API_URL = "https://api.notion.com"
 
 type NotionJSON = str | int | float | bool | None | list[NotionJSON] | dict[str, NotionJSON]
 
@@ -56,7 +56,7 @@ def notion_request(
     stream: bool = False,
     token_check: bool = False,
 ) -> requests.Response:
-    """Send one gated request to ``NOTION_API_URL + path``, for example ``/v1/search``.
+    """Send one gated request to ``https://api.notion.com`` + ``path``, for example ``/v1/search``.
 
     The caller picks ``notion_version`` because the version decides the response shape that the
     caller parses. Response handling, including a 429, stays with the caller. Raises
@@ -73,7 +73,7 @@ def notion_request(
         raise ValueError(f"Notion API path must start with /v1/, got {path!r}")
     return _notion_client.request(
         method,
-        f"{NOTION_API_URL}{path}",
+        f"{_API_URL}{path}",
         source=source,
         headers={"Authorization": f"Bearer {token}", "Notion-Version": notion_version},
         scope=None if token_check else scope_fingerprint(token),

@@ -13,7 +13,9 @@ import requests
 from posthog.egress.firecrawl.limiter import ACCOUNT_SCOPE_ID, consume_firecrawl_sync
 from posthog.egress.firecrawl.observability import firecrawl_egress
 from posthog.egress.limiter.policies import Priority
-from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClient
+from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClient, api_url
+
+_API_URL = "https://api.firecrawl.dev"
 
 
 class FirecrawlEgressBudgetExhausted(EgressBudgetExhausted):
@@ -44,7 +46,7 @@ _firecrawl_client = FirecrawlClient()
 
 def firecrawl_request(
     method: str,
-    url: str,
+    path: str,
     *,
     api_key: str,
     source: str,
@@ -62,7 +64,7 @@ def firecrawl_request(
     # The whole instance shares one Firecrawl account, so every call carries the same scope.
     return _firecrawl_client.request(
         method,
-        url,
+        api_url(_API_URL, path),
         source=source,
         headers={"Authorization": f"Bearer {api_key}"},
         scope=ACCOUNT_SCOPE_ID,

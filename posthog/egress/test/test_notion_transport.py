@@ -11,14 +11,10 @@ from prometheus_client import REGISTRY
 
 from posthog.egress.limiter.policies import Priority, resolve_policy
 from posthog.egress.notion.limiter import notion_connection_key
-from posthog.egress.notion.transport import (
-    NOTION_API_URL,
-    NotionEgressBudgetExhausted,
-    notion_request,
-    notion_retry_after_seconds,
-)
+from posthog.egress.notion.transport import NotionEgressBudgetExhausted, notion_request, notion_retry_after_seconds
 from posthog.egress.observability.observability import scope_fingerprint
 
+NOTION_API_URL = "https://api.notion.com"
 _TOKEN = "ntn_secret_token_value"
 _BLOCK_ID = "59833787-2cf9-4fdf-8782-e53db20768a5"
 

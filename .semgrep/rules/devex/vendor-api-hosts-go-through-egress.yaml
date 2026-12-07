@@ -5,9 +5,9 @@ rules:
           must go through the domain, so that every call draws from the shared budget and lands in
           the egress metrics.
 
-          Use the domain's `<domain>_request` helper or client, and its host constant, from
-          `posthog/egress/<domain>/`. The domain's `README.md` and `posthog/egress/README.md`
-          explain how.
+          Use the domain's `<domain>_request` helper or client from `posthog/egress/<domain>/`. The
+          helper takes a path, such as `/v1/search`, and adds the host itself. The domain's
+          `README.md` and `posthog/egress/README.md` explain how.
 
           Suppress a string that sends no request, or a call that cannot go through the domain, with
           `# nosemgrep: vendor-api-hosts-go-through-egress -- <reason>`.

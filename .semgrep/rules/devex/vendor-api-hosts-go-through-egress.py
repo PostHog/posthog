@@ -6,7 +6,7 @@ import httpx
 import requests
 
 from posthog.egress.notion.transport import notion_request
-from posthog.egress.vercel.transport import VERCEL_API_URL, vercel_request
+from posthog.egress.vercel.transport import vercel_request
 
 # ruleid: vendor-api-hosts-go-through-egress
 NOTION_PAGES_URL = "https://api.notion.com/v1/pages"
@@ -59,9 +59,9 @@ def ok_through_domain(page_id: str):
     return notion_request("GET", f"/v1/pages/{page_id}", source="test", token="token")
 
 
-def ok_domain_constant(installation_id: str):
+def ok_domain_path(installation_id: str):
     # ok: vendor-api-hosts-go-through-egress
-    return vercel_request("GET", f"{VERCEL_API_URL}/v1/installations/{installation_id}", source="test", installation_id=installation_id)
+    return vercel_request("GET", f"/v1/installations/{installation_id}", source="test", installation_id=installation_id)
 
 
 def ok_docs_subdomain():

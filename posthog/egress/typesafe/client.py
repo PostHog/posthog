@@ -25,7 +25,6 @@ from posthog.llm.system_one import (
     parse_system_one_response,
 )
 
-TYPESAFE_API_BASE = "https://api.typesafe.ai"
 SYSTEM_ONE_ENDPOINT = SYSTEM_ONE_PATH
 
 # The alias moves to each new release. A caller that tunes thresholds against one version pins that
@@ -66,7 +65,7 @@ def system_one(
 
     response = typesafe_request(
         "POST",
-        f"{TYPESAFE_API_BASE}{SYSTEM_ONE_ENDPOINT}",
+        SYSTEM_ONE_ENDPOINT,
         api_key=api_key,
         source=source,
         endpoint=SYSTEM_ONE_ENDPOINT,

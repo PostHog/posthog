@@ -11,8 +11,7 @@ import structlog
 
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.dataclasses import frozen
-from posthog.egress.google_workspace import google_workspace_request
-from posthog.egress.google_workspace.transport import GOOGLE_CALENDAR_API_URL
+from posthog.egress.google_workspace import GoogleWorkspaceApi, google_workspace_request
 from posthog.integrations import IntegrationManager, IntegrationRecord
 from posthog.models.integration import ERROR_TOKEN_REFRESH_FAILED, OauthIntegration
 from posthog.models.team import Team
@@ -22,7 +21,7 @@ from products.customer_analytics.backend.models import Account, Meeting, Meeting
 
 logger = structlog.get_logger(__name__)
 
-EVENTS_URL = f"{GOOGLE_CALENDAR_API_URL}/v3/calendars/primary/events"
+EVENTS_PATH = "/v3/calendars/primary/events"
 BACKFILL_DAYS = 365
 PAGE_SIZE = 250
 SYNC_TOKEN_CONFIG_KEY = "calendar_sync_token"
@@ -216,7 +215,8 @@ def _sync_events(
 def _get_events_page(access_token: str, google_account_id: str, params: dict[str, Any]) -> dict[str, Any]:
     response = google_workspace_request(
         "GET",
-        EVENTS_URL,
+        EVENTS_PATH,
+        api=GoogleWorkspaceApi.CALENDAR,
         access_token=access_token,
         account_id=google_account_id,
         source="customer_analytics_calendar_sync",

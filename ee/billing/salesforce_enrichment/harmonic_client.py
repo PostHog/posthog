@@ -14,7 +14,7 @@ from posthog.egress.harmonic.limiter import (
     pace_seconds_harmonic,
     record_admission_wait_harmonic,
 )
-from posthog.egress.harmonic.transport import HARMONIC_API_URL, HarmonicEgressBudgetExhausted, harmonic_request
+from posthog.egress.harmonic.transport import HarmonicEgressBudgetExhausted, harmonic_request
 from posthog.egress.limiter.policies import Priority
 from posthog.exceptions_capture import capture_exception
 
@@ -125,7 +125,7 @@ class AsyncHarmonicClient:
                 response = await harmonic_request(
                     self.session,
                     "POST",
-                    f"{HARMONIC_API_URL}/graphql",
+                    "/graphql",
                     source=self.source,
                     priority=self.priority,
                     endpoint="/graphql",
@@ -203,7 +203,7 @@ class AsyncHarmonicClient:
                 response = await harmonic_request(
                     self.session,
                     "POST",
-                    f"{HARMONIC_API_URL}/graphql",
+                    "/graphql",
                     source=self.source,
                     priority=self.priority,
                     endpoint="/graphql",
@@ -271,7 +271,7 @@ class AsyncHarmonicClient:
         response = await harmonic_request(
             self.session,
             "GET",
-            f"{HARMONIC_API_URL}/companies/{company_id}",
+            f"/companies/{company_id}",
             source=self.source,
             priority=self.priority,
             endpoint="/companies/{id}",
@@ -303,7 +303,7 @@ class AsyncHarmonicClient:
             response = await harmonic_request(
                 self.session,
                 "GET",
-                f"{HARMONIC_API_URL}/enrichment_status",
+                "/enrichment_status",
                 source=self.source,
                 priority=self.priority,
                 endpoint="/enrichment_status",

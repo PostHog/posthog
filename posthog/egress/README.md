@@ -169,7 +169,8 @@ Every client is token-agnostic: the caller passes its own credentials.
 Response handling, such as what to do on a 403 or 429, stays with the caller.
 
 The `vendor-api-hosts-go-through-egress` semgrep rule in `.semgrep/rules/devex/` fails CI on any string outside `posthog/egress/` that names the API host of a domain, whatever client would send it.
-So the host lives in a constant in the domain's `transport.py` or `client.py`, and callers import that constant.
+So the host lives only in a private constant in the domain's `transport.py`, such as `_API_URL`, and a `<domain>_request` helper takes a path, such as `/v1/search`.
+The helper joins the two with `api_url` from `transport/transport.py`, which refuses a path that does not start with `/` or that names a host.
 Tests and `products/warehouse_sources/**` are excluded, because warehouse sources keep their own clients.
 `test/test_domains.py` fails a domain whose host constant the rule does not match.
 GitHub has its own rule pair, `github-api-calls-go-through-egress`, until `github_request` takes a path.
@@ -214,6 +215,6 @@ The `/routing-outbound-api-calls` agent skill names the reference domain to copy
 5. **Add `transport.py`** with the client subclass and a `<domain>_request` helper whose `priority` defaults to a sheddable lane. `test/test_domains.py` checks every module of a domain package, so a client in `client.py` gets the same checks. A new package under `posthog/egress/` that is not a domain goes into `_SHARED_PACKAGES` there.
 6. **Add `README.md`** with the sections the other domains use: Identity, Budget, Lanes and callers, Rate-limit headers, Auth, Sources. Sources links the vendor page behind each limit, cost, and header claim. `test/test_domains.py` fails without the README or its Sources section.
 7. **Test the real policy** for any claim about which lane sheds first. A test that patches the gate cannot see a missing reserve.
-8. **Add the host to `vendor-api-hosts-go-through-egress`**, so a raw call to the vendor fails CI, and keep the host in a constant in `transport.py` or `client.py` (see [Transport](#transport)). A domain whose host the customer configures stays out of the rule and goes into the exemption set in `test/test_domains.py`.
+8. **Add the host to `vendor-api-hosts-go-through-egress`**, so a raw call to the vendor fails CI. Keep the host in a private constant in `transport.py`, and let the helper take a path (see [Transport](#transport)). A domain whose host the customer configures stays out of the rule and goes into the exemption set in `test/test_domains.py`.
 
 Keep the subpackage free of `posthog.models` imports, and remember the limiter is non-blocking: the caller owns the back-off.

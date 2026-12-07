@@ -12,8 +12,7 @@ from django.utils import timezone
 import requests
 
 from posthog.dataclasses import frozen
-from posthog.egress.google_workspace import google_workspace_request
-from posthog.egress.google_workspace.transport import GMAIL_API_URL
+from posthog.egress.google_workspace import GoogleWorkspaceApi, google_workspace_request
 from posthog.integrations import IntegrationManager, IntegrationNotFound, IntegrationRecord
 from posthog.models.integration import ERROR_TOKEN_REFRESH_FAILED, OauthIntegration
 from posthog.models.organization import OrganizationMembership
@@ -35,7 +34,7 @@ GMAIL_HISTORY_START_ID_CONFIG_KEY = "gmail_history_start_id"
 GMAIL_HISTORY_PAGE_TOKEN_CONFIG_KEY = "gmail_history_page_token"
 GMAIL_HISTORY_TARGET_ID_CONFIG_KEY = "gmail_history_target_id"
 GMAIL_PENDING_MESSAGE_IDS_CONFIG_KEY = "gmail_pending_message_ids"
-GMAIL_API_BASE_URL = f"{GMAIL_API_URL}/v1/users/me"
+GMAIL_USER_PATH = "/v1/users/me"
 INITIAL_IMPORT_QUERY = "{in:inbox in:sent} newer_than:30d"
 INITIAL_IMPORT_LIMIT = 100
 BACKFILL_PAGE_SIZE = 5
@@ -137,7 +136,7 @@ def sync_gmail_backfill_batch(
     payload = _get_json(
         integration=integration,
         access_token=access_token,
-        url=f"{GMAIL_API_BASE_URL}/messages",
+        path=f"{GMAIL_USER_PATH}/messages",
         endpoint="/gmail/v1/users/me/messages",
         params=params,
     )
@@ -217,7 +216,7 @@ def _initial_sync(
     profile = _get_json(
         integration=integration,
         access_token=access_token,
-        url=f"{GMAIL_API_BASE_URL}/profile",
+        path=f"{GMAIL_USER_PATH}/profile",
         endpoint="/gmail/v1/users/me/profile",
     )
     history_id = str(profile.get("historyId") or "")
@@ -227,7 +226,7 @@ def _initial_sync(
     payload = _get_json(
         integration=integration,
         access_token=access_token,
-        url=f"{GMAIL_API_BASE_URL}/messages",
+        path=f"{GMAIL_USER_PATH}/messages",
         endpoint="/gmail/v1/users/me/messages",
         params={"q": INITIAL_IMPORT_QUERY, "maxResults": INITIAL_IMPORT_LIMIT},
     )
@@ -289,7 +288,7 @@ def _sync_history(
         response = _request(
             integration=integration,
             access_token=access_token,
-            url=f"{GMAIL_API_BASE_URL}/history",
+            path=f"{GMAIL_USER_PATH}/history",
             endpoint="/gmail/v1/users/me/history",
             params=params,
         )
@@ -383,7 +382,7 @@ def _ingest_message_id(
     payload = _get_json_allowing_missing(
         integration=integration,
         access_token=access_token,
-        url=f"{GMAIL_API_BASE_URL}/messages/{gmail_message_id}",
+        path=f"{GMAIL_USER_PATH}/messages/{gmail_message_id}",
         endpoint="/gmail/v1/users/me/messages/{message_id}",
         params={"format": "full"},
     )
@@ -395,7 +394,7 @@ def _ingest_message_id(
         attachment = _get_json_allowing_missing(
             integration=integration,
             access_token=access_token,
-            url=f"{GMAIL_API_BASE_URL}/messages/{gmail_message_id}/attachments/{attachment_id}",
+            path=f"{GMAIL_USER_PATH}/messages/{gmail_message_id}/attachments/{attachment_id}",
             endpoint="/gmail/v1/users/me/messages/{message_id}/attachments/{attachment_id}",
         )
         return str(attachment.get("data") or "") if attachment else ""
@@ -569,13 +568,14 @@ def _request(
     *,
     integration: IntegrationRecord,
     access_token: str,
-    url: str,
+    path: str,
     endpoint: str,
     params: dict[str, Any] | None = None,
 ) -> requests.Response:
     return google_workspace_request(
         "GET",
-        url,
+        path,
+        api=GoogleWorkspaceApi.GMAIL,
         access_token=access_token,
         account_id=str(integration.integration_id),
         source="customer_analytics",
@@ -589,14 +589,14 @@ def _get_json(
     *,
     integration: IntegrationRecord,
     access_token: str,
-    url: str,
+    path: str,
     endpoint: str,
     params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     response = _request(
         integration=integration,
         access_token=access_token,
-        url=url,
+        path=path,
         endpoint=endpoint,
         params=params,
     )
@@ -607,14 +607,14 @@ def _get_json_allowing_missing(
     *,
     integration: IntegrationRecord,
     access_token: str,
-    url: str,
+    path: str,
     endpoint: str,
     params: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     response = _request(
         integration=integration,
         access_token=access_token,
-        url=url,
+        path=path,
         endpoint=endpoint,
         params=params,
     )
