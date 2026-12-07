@@ -2481,6 +2481,25 @@ class TestAccessControlMembersEndpoint(BaseAccessControlTest):
         assert data["can_edit"] is True
         assert self._find_member(data["results"], user3_membership.id) is None
 
+    @parameterized.expand([(UserType.HUMAN,), (UserType.SERVICE_ACCOUNT,)])
+    def test_hidden_member_detail_returns_404(self, user_type: UserType) -> None:
+        self.user2.type = user_type
+        self.user2.save(update_fields=["type"])
+        self._put_project_access_control({"access_level": "none"})
+        self._put_project_access_control(
+            {"organization_member": str(self.organization_membership.id), "access_level": "admin"}
+        )
+        self.organization.members_can_see_org_members = False
+        self.organization.save()
+        self._org_membership(OrganizationMembership.Level.MEMBER)
+
+        for filters in ({}, {"user_type": user_type}):
+            response = self.client.get(
+                "/api/projects/@current/access_control_members",
+                {"member_id": str(self.user2_membership.id), **filters},
+            )
+            assert response.status_code == status.HTTP_404_NOT_FOUND
+
     def test_only_returns_current_team_member_overrides(self):
         """Member overrides from other teams are not included."""
         from products.access_control.backend.models.access_control import AccessControl

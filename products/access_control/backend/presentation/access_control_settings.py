@@ -355,8 +355,6 @@ class AccessControlSettingsViewSetMixin(_GenericViewSet):
         # An optional member_id narrows the walk to one member, so the detail panel doesn't pay for the whole list
         if request.query_params.get("member_id"):
             memberships = memberships.filter(id=self._get_membership(request, team).id)
-            if not memberships:
-                raise exceptions.NotFound()
 
         can_edit = user_access_control.check_can_modify_access_levels_for_object(
             team
@@ -401,6 +399,9 @@ class AccessControlSettingsViewSetMixin(_GenericViewSet):
                     },
                 }
             )
+
+        if request.query_params.get("member_id") and not results:
+            raise exceptions.NotFound()
 
         payload = {
             "available_project_levels": list(ordered_access_levels("project")),
