@@ -120,6 +120,8 @@ export type KafkaConsumerConfig = {
     fetchBatchSize?: number
     /** Background tasks in flight before the consumer waits for the oldest one, overriding CONSUMER_MAX_BACKGROUND_TASKS. */
     maxBackgroundTasks?: number
+    /** Only the v2 consumer holds a batch on a dependency error; v1 stops as before. */
+    holdOnDependencyError?: boolean
 }
 
 export type RdKafkaConsumerConfig = Omit<
@@ -353,6 +355,10 @@ export class KafkaConsumer {
 
     public hasFailed(): boolean {
         return this.fatalError !== undefined
+    }
+
+    public holdsBatchOnDependencyError(): boolean {
+        return false
     }
 
     public offsetsStore(topicPartitionOffsets: TopicPartitionOffset[]): void {
