@@ -144,6 +144,10 @@ After a conflict, retrieve the skill again and require new consent before anothe
   file count, and per-file size to the same caps, so a publish that ingest would silently drop is
   refused before the pull request exists. The manifest is also checked for paths that differ only by
   case and for a name used as both a file and a folder, neither of which a git tree can hold.
+- A slug that is already listed in the catalog returns `400`.
+  The publish commit replaces `skills/<slug>/` and sync upserts the catalog row by slug, and the catalog does not record who published a slug, so there is no owner to compare against.
+  A slug whose catalog row is soft-deleted stays publishable.
+  Until the catalog records a publisher, a listed skill cannot be updated through this endpoint.
 - Bundled paths are canonicalized and allowed-tool names are held to ingest's no-whitespace rule,
   both through the shared validators in `skill_services.py`. `create_skill` (the path the Max tool
   takes) stores either field without the REST serializer's checks, so a skill can hold

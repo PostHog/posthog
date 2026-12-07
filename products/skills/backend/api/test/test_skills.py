@@ -53,6 +53,7 @@ from ...api.skill_services import (
     set_skill_owners,
 )
 from ...marketplace.packaging import SPEC_DESCRIPTION_MAX_LENGTH, parse_skill_md
+from ...models.community_skills import CommunitySkill
 from ...models.skills import SCOUT_SKILL_CATEGORY, LLMSkill, LLMSkillFile
 
 COMMUNITY_FLAG = "products.skills.backend.api.community_skills.posthoganalytics.feature_enabled"
@@ -2575,6 +2576,38 @@ class TestLLMSkillAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         mock_publish.assert_not_called()
+
+    @parameterized.expand(
+        [
+            ("listed", False, status.HTTP_400_BAD_REQUEST),
+            ("removed from the catalog", True, status.HTTP_201_CREATED),
+        ]
+    )
+    @patch(COMMUNITY_FLAG, return_value=True)
+    @patch("products.skills.backend.api.skill_view_community.publish_skill_to_community")
+    def test_publish_to_community_onto_an_existing_catalog_slug(
+        self, _label: str, deleted: bool, expected_status: int, mock_publish, _mock_flag
+    ):
+        mock_publish.return_value = {"pr_url": "https://github.com/x/y/pull/1", "pr_number": 1, "branch": "b"}
+        CommunitySkill.objects.create(
+            slug="make-pr", name="Make PR", description="Open a PR.", body="# Make PR", deleted=deleted
+        )
+        skill = self.create_skill(name="make-pr")
+
+        response = self.client.post(
+            self._url("name/make-pr/publish-community"),
+            data={"expected_skill_id": str(skill.id), "expected_version": 1},
+            format="json",
+        )
+
+        assert response.status_code == expected_status, response.json()
+        if deleted:
+            mock_publish.assert_called_once()
+        else:
+            assert response.json()["detail"] == (
+                "A community skill named 'make-pr' already exists. Rename your skill to publish it as a new one."
+            )
+            mock_publish.assert_not_called()
 
     @patch(COMMUNITY_FLAG, return_value=False)
     @patch("products.skills.backend.api.skill_view_community.publish_skill_to_community")

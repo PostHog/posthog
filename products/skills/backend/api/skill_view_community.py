@@ -23,6 +23,7 @@ from .community_publish_services import (
     publish_skill_to_community,
     publishable_tags,
 )
+from .community_skill_services import get_community_skill_by_slug
 from .skill_analytics import record_skill_event, skill_analytics_props
 from .skill_serializers import (
     CommunitySkillPublishResultSerializer,
@@ -76,6 +77,18 @@ class SkillCommunityPublishMixin(SkillAccessMixin):
                     "detail": "This skill changed after you reviewed it. Reopen the dialog and review the latest version."
                 },
                 status=status.HTTP_409_CONFLICT,
+            )
+
+        # The publish commit replaces skills/{slug} and sync upserts the catalog row by slug, so a
+        # merged publish onto a listed slug overwrites that entry. The catalog does not record who
+        # published a slug, so there is no owner to compare against and every listed slug is refused.
+        # A soft-deleted entry is not listed and stays publishable.
+        if get_community_skill_by_slug(skill.name) is not None:
+            return Response(
+                {
+                    "detail": f"A community skill named '{skill.name}' already exists. Rename your skill to publish it as a new one."
+                },
+                status=status.HTTP_400_BAD_REQUEST,
             )
 
         files = [{"path": f.path, "content": f.content, "content_type": f.content_type} for f in skill.files.all()]
