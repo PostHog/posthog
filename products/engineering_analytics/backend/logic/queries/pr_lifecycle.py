@@ -13,19 +13,17 @@ from products.engineering_analytics.backend.facade.contracts import (
     RepoRef,
 )
 from products.engineering_analytics.backend.logic.queries._curated import CuratedGitHubSource
-from products.engineering_analytics.backend.logic.queries._pr_header import pr_header_placeholders, pr_header_query
+from products.engineering_analytics.backend.logic.queries._pr_header import read_pr_header
 from products.engineering_analytics.backend.logic.queries._workflow_filters import UNPAGED_SCAN_LIMIT
 from products.engineering_analytics.backend.logic.queries.pr_runs import query_pr_runs
 from products.engineering_analytics.backend.logic.views import issue_events
 
-_HEADER = pr_header_query(
-    """
-        id, number, title, state, is_draft,
-        created_at, merged_at, closed_at,
-        author_handle, author_avatar_url, is_bot,
-        repo_owner, repo_name
-    """
-)
+_HEADER_COLUMNS = """
+    id, number, title, state, is_draft,
+    created_at, merged_at, closed_at,
+    author_handle, author_avatar_url, is_bot,
+    repo_owner, repo_name
+"""
 
 # pr_number alone is the key, because a resolved table set belongs to the one repo the PR header came from.
 _STATE_EVENTS = f"""
@@ -48,17 +46,7 @@ def query_pr_lifecycle(
     pr_number: int,
     repo_owner: str,
     repo_name: str,
-) -> PRLifecycle | None:
-    placeholders = pr_header_placeholders(pr_number=pr_number, repo_owner=repo_owner, repo_name=repo_name)
-    header_sql = _HEADER.replace("__PR_SOURCE__", curated.pr_source())
-    header = curated.run(
-        header_sql,
-        query_type="engineering_analytics.pr_lifecycle.header",
-        placeholders=placeholders,
-    )
-    if not header.results:
-        return None
-
+) -> PRLifecycle:
     (
         pr_id,
         number,
@@ -73,7 +61,14 @@ def query_pr_lifecycle(
         is_bot,
         owner,
         name,
-    ) = header.results[0]
+    ) = read_pr_header(
+        curated,
+        _HEADER_COLUMNS,
+        query_type="engineering_analytics.pr_lifecycle.header",
+        pr_number=pr_number,
+        repo_owner=repo_owner,
+        repo_name=repo_name,
+    )
 
     pull_request = PullRequest(
         id=pr_id,

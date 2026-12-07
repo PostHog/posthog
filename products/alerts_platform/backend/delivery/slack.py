@@ -35,6 +35,7 @@ from products.alerts_platform.backend.delivery.message import UNTRACKED_GROUPS_L
 from products.alerts_platform.backend.delivery.transport import (
     DeliveryAmbiguous,
     DeliveryError,
+    DestinationMisconfigured,
     DestinationRefused,
     MessageHandle,
 )
@@ -510,4 +511,4 @@ class SlackTransport:
         try:
             return IntegrationManager.slack.oauth.get(team_id, workspace_id)
         except IntegrationNotFound as error:
-            raise DeliveryError("The Slack workspace for this alert is not connected.") from error
+            raise DestinationMisconfigured("The Slack workspace for this alert is not connected.") from error

@@ -1,6 +1,8 @@
 import type { ComponentType } from 'react'
 import { z } from 'zod'
 
+import type { ChartDisplayIcon } from 'lib/components/ChartFilter/chartDisplayOptions'
+
 import type { DataFrame } from '../../query/queryTypes'
 import { type PanelSize } from '../core/panelSpec'
 import type { ChartClick } from './chartClick'
@@ -10,18 +12,28 @@ export const NO_OPTIONS = z.strictObject({})
 
 export type NoOptions = z.infer<typeof NO_OPTIONS>
 
+/** The headings of the "Chart type" menu, in menu order. */
+export const VIZ_SECTIONS = ['Time series', 'Total value', 'Flows'] as const
+
 /** One kind of chart, without its component, so code outside the browser can load it. */
 export type VizSpec<Options = unknown> = {
     /** Matches `config.viz.type` on the charts it draws. */
     type: string
     label: string
+    /** Left out, it sits after the headed sections. */
+    section?: (typeof VIZ_SECTIONS)[number]
+    icon?: ChartDisplayIcon
     size: PanelSize
     /** The shape of `config.viz.options`. Missing options are `{}`. */
     optionsSchema: z.ZodType<Options>
     /** Filter types this kind of chart never takes, such as a breakdown on a chart of one number. */
     ignoredFilterTypes?: string[]
+    /** Whether it draws a compared query's previous period. Other kinds of chart run their query without a compare. */
+    drawsPrevious?: boolean
     /** Whether it calls `onItemClick`, so its tile offers a choice of what a click does. */
     clickable?: boolean
+    /** Options the chart ignores while the others are as given, such as a legend on horizontal bars. Forms leave them out. */
+    unusedOptions?: (options: VizOptions) => string[]
 }
 
 /**
@@ -46,10 +58,30 @@ export type VizProps<Options> = {
     onItemClick?: (click: ChartClick) => void
 }
 
+/** A saved option value: what JSON can hold. */
+export type OptionValue = string | number | boolean | OptionValue[] | VizOptions
+
+export type VizOptions = { [name: string]: OptionValue | undefined }
+
+export type OptionEditorProps<Value> = {
+    value: Value | undefined
+    onChange: (value: Value | undefined) => void
+    disabledReason: string | null
+}
+
+/** Erased to a lookup by name once `defineViz` drops the options type. */
+type OptionEditors<Options> = unknown extends Options
+    ? Partial<Record<string, ComponentType<OptionEditorProps<OptionValue>>>>
+    : { [Key in keyof Options]?: ComponentType<OptionEditorProps<NonNullable<Options[Key]>>> }
+
 export type VizDefinition<Options = unknown> = VizSpec<Options> &
     ChartStates<Options> & {
         /** Draws a query result that has rows. Loading, errors and empty results come from `ChartStates`. */
         Component: ComponentType<VizProps<Options>>
+        /** The made-up frames sample data draws, for a kind that draws something other than a series over time. */
+        sampleFrames?: DataFrame[]
+        /** Forms for options no built-in control can set, by option. They show in the chart menu and the Edit panel. */
+        optionEditors?: OptionEditors<Options>
     }
 
 /** Puts a kind of chart with its own options type into a list. A chart is only drawn by the kind it names. */

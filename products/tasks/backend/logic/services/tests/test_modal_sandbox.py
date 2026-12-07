@@ -6,6 +6,7 @@ import base64
 import asyncio
 import builtins
 import subprocess
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ from modal import (
 from modal.exception import (
     ConnectionError as ModalConnectionError,
     InvalidError as ModalInvalidError,
+    NotFoundError as ModalNotFoundError,
     ResourceExhaustedError as ModalResourceExhaustedError,
     ServiceError as ModalServiceError,
     TimeoutError as ModalTimeoutError,
@@ -1381,7 +1383,7 @@ class TestModalSandboxAgentServer:
         mock_sandbox._sandbox.snapshot_directory.side_effect = error
         mock_sandbox._sandbox.snapshot_filesystem.side_effect = error
         if snapshot_method == "create_directory_snapshot":
-            mock_sandbox.create_directory_snapshot(DEFAULT_SANDBOX_WORKING_DIR)
+            mock_sandbox.create_directory_snapshot(DEFAULT_SANDBOX_WORKING_DIR, ttl_seconds=3600)
         else:
             mock_sandbox.create_snapshot()
 
@@ -3165,13 +3167,13 @@ class TestModalSandboxCreateSnapshot:
 
         capture_exception.assert_called_once()
 
-    def test_create_directory_snapshot_overrides_modal_default_timeout(self, mock_sandbox: Any):
+    def test_create_directory_snapshot_sets_timeout_and_expiry(self, mock_sandbox: Any):
         mock_sandbox._sandbox.snapshot_directory.return_value = MagicMock(object_id="im-dir-123")
 
-        assert mock_sandbox.create_directory_snapshot("/tmp/workspace") == "im-dir-123"
+        assert mock_sandbox.create_directory_snapshot("/tmp/workspace", ttl_seconds=3600) == "im-dir-123"
 
         mock_sandbox._sandbox.snapshot_directory.assert_called_once_with(
-            "/tmp/workspace", timeout=DIRECTORY_SNAPSHOT_TIMEOUT_SECONDS, ttl=None
+            "/tmp/workspace", timeout=DIRECTORY_SNAPSHOT_TIMEOUT_SECONDS, ttl=3600
         )
 
     def test_publish_filesystem_image_uses_published_image_snapshot_timeout(self, mock_sandbox: Any):
@@ -3186,6 +3188,26 @@ class TestModalSandboxCreateSnapshot:
             timeout=PUBLISHED_IMAGE_SNAPSHOT_TIMEOUT_SECONDS, ttl=None
         )
         image.publish.assert_called_once_with("posthog-dev-stack")
+
+    @pytest.mark.parametrize(
+        "error,raises",
+        [(None, False), (ModalNotFoundError("gone"), False), (ModalServiceError("unavailable"), True)],
+    )
+    def test_delete_snapshot_only_tolerates_a_missing_image(self, error: Exception | None, raises: bool) -> None:
+        deleted: list[str] = []
+
+        def image_delete(image_id: str) -> None:
+            deleted.append(image_id)
+            if error is not None:
+                raise error
+
+        with (
+            patch("products.tasks.backend.logic.services.modal_sandbox.modal_image_delete", image_delete),
+            pytest.raises(ModalServiceError) if raises else nullcontext(),
+        ):
+            ModalSandbox.delete_snapshot("im-123")
+
+        assert deleted == ["im-123"]
 
 
 class TestSessionInitProbeHosts:

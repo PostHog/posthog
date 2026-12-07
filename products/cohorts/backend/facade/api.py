@@ -7,8 +7,9 @@ returns contract DTOs or primitives, never ORM instances or QuerySets.
 
 from __future__ import annotations
 
+import copy
 import json
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Any, Literal
 
@@ -331,9 +332,9 @@ def create_cohort_from_filters(
     """Creates a dynamic cohort the way the cohort API does: checked filters, a queued calculation and an activity log entry.
 
     Turns realtime on for the cohort when its filters allow it. A refusal leaves the cohort saved with realtime off.
-    Raises `ValueError` when the filters are not valid cohort filters.
+    Raises `ValueError` when the filters are not valid cohort filters, or read a property the user cannot read.
     """
-    from posthog.api.cohort import validate_filters_and_compute_realtime_support
+    from posthog.api.cohort import unreadable_criteria_refusal, validate_filters_and_compute_realtime_support
     from posthog.event_usage import report_user_action
     from posthog.models import User
     from posthog.models.activity_logging.activity_log import Detail, log_activity
@@ -345,6 +346,8 @@ def create_cohort_from_filters(
     clean_filters, cohort_type, errors = validate_filters_and_compute_realtime_support(filters, team)
     if errors:
         raise ValueError("; ".join(errors))
+    if refusal := unreadable_criteria_refusal(clean_filters, stored_filters=None, team=team, user=user):
+        raise ValueError(refusal)
     cohort = Cohort.objects.create(
         team_id=team_id,
         name=name,
@@ -387,3 +390,45 @@ def create_cohort_from_filters(
         detail=Detail(name=cohort.name),
     )
     return CohortSummary(id=cohort.id, name=cohort.name or "", is_realtime=cohort.realtime_enabled)
+
+
+@frozen
+class CohortCriteria:
+    """The criteria a dynamic cohort runs, for checks that read them."""
+
+    id: int
+    name: str | None
+    team_id: int
+    created_by_id: int | None
+    # The stored filters as saved, which can hold criteria that `properties` drops while parsing.
+    filters: dict[str, Any] | None
+    properties: dict[str, Any]
+
+
+def get_dynamic_cohort_criteria(*, project_id: int, cohort_ids: Collection[int]) -> list[CohortCriteria]:
+    """The criteria of the project's dynamic cohorts with these ids. Deleted cohorts are included."""
+    return [
+        CohortCriteria(
+            id=cohort.id,
+            name=cohort.name,
+            team_id=cohort.team_id,
+            created_by_id=cohort.created_by_id,
+            filters=cohort.filters,
+            properties=cohort.properties.to_dict(),
+        )
+        for cohort in Cohort.objects.filter(team__project_id=project_id, pk__in=cohort_ids, is_static=False)
+    ]
+
+
+@frozen
+class LegacyGroupsCriteria:
+    properties: dict[str, Any]
+
+
+def legacy_groups_criteria(groups: list[dict[str, Any]]) -> LegacyGroupsCriteria:
+    """The property group that a cohort stored with these legacy groups runs.
+
+    It keeps the groups that parse, where legacy_groups_to_filters gives up on the whole list when one group is empty.
+    """
+    # Cohort.properties changes the groups it reads.
+    return LegacyGroupsCriteria(properties=Cohort(groups=copy.deepcopy(groups)).properties.to_dict())

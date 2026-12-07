@@ -2,7 +2,7 @@ import './Dashboard.scss'
 
 import { BindLogic, useActions, useMountedLogic, useValues } from 'kea'
 import posthog from 'posthog-js'
-import { Suspense } from 'react'
+import { Suspense, useMemo, useState } from 'react'
 
 import { AccessDenied } from 'lib/components/AccessDenied'
 import { dashboardTileScreenshotKey } from 'lib/components/Cards/InsightCard/insightCardImageCapture'
@@ -23,7 +23,7 @@ import { urls } from 'scenes/urls'
 
 import { isSharedView } from '~/exporter/exporterViewLogic'
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
-import { SceneStickyBar } from '~/layout/scenes/components/SceneStickyBar'
+import { SceneStickyBar, useSceneStickyBarBottom } from '~/layout/scenes/components/SceneStickyBar'
 import { ProductKey } from '~/queries/schema/schema-general'
 import { DashboardPlacement, DashboardType, DataColorThemeModel } from '~/types'
 
@@ -163,6 +163,10 @@ function DashboardScene({
     const { currentTeamId } = useValues(teamLogic)
     const { reportDashboardViewed, cancelDashboardRefresh, retryDashboardLoad } = useActions(dashboardLogic)
     const { addInsightToDashboardModalVisible } = useValues(addInsightToDashboardLogic)
+    // The filter bar mounts only once tiles load, so the hook needs a new ref object to measure it.
+    const [stickyBar, setStickyBar] = useState<HTMLDivElement | null>(null)
+    const stickyBarRef = useMemo(() => ({ current: stickyBar }), [stickyBar])
+    const stickyBarBottom = useSceneStickyBarBottom(stickyBarRef)
     const { hideAddInsightToDashboardModal } = useActions(addInsightToDashboardLogic)
     const closeAddInsightToDashboardModal = (): void => {
         // Mirror AddInsightToDashboardModal.handleClose, so a close during the chunk load still
@@ -294,6 +298,7 @@ function DashboardScene({
                             <DashboardWarehouseSyncBanner />
 
                             <SceneStickyBar
+                                ref={setStickyBar}
                                 showBorderBottom={false}
                                 className={cn('flex gap-2 space-y-0', compact && 'py-1')}
                             >
@@ -311,7 +316,10 @@ function DashboardScene({
                                 summary={querySharingDebugSummary}
                             />
                         )}
-                    <DashboardItems showCreateAnomalyAlertButton={showCreateAnomalyAlertButton} />
+                    <DashboardItems
+                        showCreateAnomalyAlertButton={showCreateAnomalyAlertButton}
+                        stickyTabsTop={isPreview ? undefined : stickyBarBottom}
+                    />
                 </div>
             )}
         </SceneContent>

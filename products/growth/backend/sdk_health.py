@@ -112,6 +112,7 @@ SDK_READABLE_NAME: dict[str, str] = {
 SDK_MIGRATION_GUIDE_URLS: dict[str, str] = {
     "posthog-ios": "https://github.com/PostHog/posthog-ios/blob/main/MIGRATION.md",
     "posthog-android": "https://github.com/PostHog/posthog-android/blob/main/MIGRATION.md",
+    "posthog-react-native": "https://github.com/PostHog/posthog-js/blob/main/packages/react-native/MIGRATION.md",
 }
 
 
@@ -427,7 +428,7 @@ def _released_ago(release_date_iso: Optional[str], now: Optional[datetime] = Non
 
 # --- UI-facing string/URL builders ---------
 #
-# The SDK Health UI (frontend/src/scenes/onboarding/sdks/) renders these strings/URLs verbatim
+# The SDK Health UI (frontend/src/scenes/sdk-health/) renders these strings/URLs verbatim
 # from the report endpoint, so this is the single place the copy and Activity/SQL links are built.
 
 

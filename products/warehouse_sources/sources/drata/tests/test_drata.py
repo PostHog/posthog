@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any, Literal
 
 import requests
@@ -101,6 +101,26 @@ class TestEventsIncremental:
         assert result.raised is None
         assert result.requests[0].param("createdAtStartDate") is None
 
+    @parameterized.expand(
+        [
+            ("updated_at", "updatedAt", "updatedAtFrom"),
+            ("created_at", "createdAt", "createdAtFrom"),
+        ]
+    )
+    def test_vendor_security_reviews_filter_on_the_watermark_date(
+        self, _name: str, incremental_field: str, param: str
+    ) -> None:
+        result = _driver().run(
+            "vendor_security_reviews",
+            self._pages,
+            db_incremental_field_last_value=datetime(2026, 1, 2, 23, 59, 30, tzinfo=UTC),
+            incremental_field=incremental_field,
+        )
+        assert result.raised is None
+        # These filters take an inclusive calendar date, so the watermark day is read again and
+        # the merge dedupes it.
+        assert result.requests[0].param(param) == "2026-01-02"
+
 
 class TestWorkspaceFanOut:
     @staticmethod
@@ -152,6 +172,8 @@ class TestWorkspaceFanOut:
         [
             ("risks", "risks", "/risk-registers", "/risk-registers/5/risks", "riskRegisterId"),
             ("assigned_policies", "user_assigned_policies", "/users", "/users/5/assigned-policies", "userId"),
+            ("role_users", "role_users", "/roles", "/roles/5/users", "roleId"),
+            ("policy_versions", "policy_versions", "/policies", "/policies/5/policy-versions", "policyId"),
         ]
     )
     def test_children_of_other_parents_inject_their_own_parent_column(
@@ -291,6 +313,6 @@ class TestDrataSourceResponse:
         # multi-match on merge and duplicate rows across workspaces.
         assert self._response(endpoint).primary_keys == ["workspaceId", "id"]
 
-    @parameterized.expand([(e,) for e in ENDPOINTS if e != "events"])
+    @parameterized.expand([(e,) for e in ENDPOINTS if not DRATA_ENDPOINTS[e].incremental_fields])
     def test_full_refresh_endpoints_declare_asc(self, endpoint: str) -> None:
         assert self._response(endpoint).sort_mode == "asc"

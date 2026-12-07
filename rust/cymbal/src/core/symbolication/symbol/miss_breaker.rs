@@ -170,8 +170,9 @@ struct TeamBreaker {
 // cache hits do not count, so repeated frames cannot dilute a flood, and frames cached
 // while the breaker was open cannot close it. While open in `enforce`, cache misses skip
 // the frame store. After the cooldown, at most `probe_lookups` misses reach Postgres. Their
-// results close the breaker or open it again, and a probe with no result by the next
-// cooldown counts as failed.
+// results close the breaker or open it again. A probe that is not full by the next cooldown
+// is decided on the results it has, because a team with few cache misses on this pod would
+// otherwise never close. A probe with no result counts as failed.
 // A stale row is a lookup but not a miss, unless its refresh fails. The in-memory frame
 // TTL equals the row freshness TTL, so every known frame that leaves a pod's cache finds
 // its own row stale.
@@ -210,10 +211,7 @@ impl FrameMissBreaker {
             }
             BreakerState::HalfOpen {
                 deadline, probe, ..
-            } if now >= deadline => {
-                self.open(team_id, &mut breaker, now, probe);
-                true
-            }
+            } if now >= deadline => self.settle_probe(team_id, &mut breaker, now, probe),
             BreakerState::HalfOpen {
                 ref mut admitted, ..
             } if *admitted < self.config.probe_lookups => {
@@ -256,22 +254,36 @@ impl FrameMissBreaker {
                         admitted,
                         probe,
                     };
-                } else if self.over_threshold(probe) {
-                    self.open(team_id, &mut breaker, now, probe);
                 } else {
-                    breaker.window.clear();
-                    breaker.state = BreakerState::Closed;
-                    info!(
-                        team_id,
-                        lookups = probe.lookups,
-                        misses = probe.misses,
-                        stale = probe.stale,
-                        mode = self.config.mode.as_str(),
-                        "frame miss breaker closed"
-                    );
+                    self.settle_probe(team_id, &mut breaker, now, probe);
                 }
             }
         }
+    }
+
+    fn settle_probe(
+        &self,
+        team_id: TeamId,
+        breaker: &mut TeamBreaker,
+        now: Instant,
+        probe: Tally,
+    ) -> bool {
+        let reopen = probe.lookups == 0 || self.over_threshold(probe);
+        if reopen {
+            self.open(team_id, breaker, now, probe);
+        } else {
+            breaker.window.clear();
+            breaker.state = BreakerState::Closed;
+            info!(
+                team_id,
+                lookups = probe.lookups,
+                misses = probe.misses,
+                stale = probe.stale,
+                mode = self.config.mode.as_str(),
+                "frame miss breaker closed"
+            );
+        }
+        reopen
     }
 
     fn team(&self, team_id: TeamId, now: Instant) -> Arc<Mutex<TeamBreaker>> {
@@ -349,6 +361,11 @@ mod test {
         }
     }
 
+    fn admits_past_a_probe(breaker: &FrameMissBreaker, team_id: i32, at: Instant) -> bool {
+        (0..=config(FrameMissBreakerMode::Enforce).probe_lookups)
+            .all(|_| breaker.admits(team_id, at))
+    }
+
     #[test]
     fn opens_at_the_threshold_once_the_window_holds_min_lookups() {
         let start = Instant::now();
@@ -402,10 +419,9 @@ mod test {
             );
             record_stale(&breaker, FLOOD_TEAM, probe_stale, probe_at);
 
-            let admits_past_the_probe = (0..=config(FrameMissBreakerMode::Enforce).probe_lookups)
-                .all(|_| breaker.admits(FLOOD_TEAM, probe_at));
             assert_eq!(
-                !admits_past_the_probe, expect_open_after_probe,
+                !admits_past_a_probe(&breaker, FLOOD_TEAM, probe_at),
+                expect_open_after_probe,
                 "{probe_misses} probe misses, {probe_stale} stale"
             );
         }
@@ -426,16 +442,30 @@ mod test {
     }
 
     #[test]
-    fn a_probe_without_results_by_the_next_cooldown_reopens() {
-        let breaker = breaker(FrameMissBreakerMode::Enforce);
+    fn a_partial_probe_closes_or_reopens_at_the_next_cooldown() {
         let start = Instant::now();
-        record(&breaker, FLOOD_TEAM, 10, 0, start);
+        for (probe_misses, probe_hits, expect_open_after_probe) in
+            [(0, 0, true), (0, 2, false), (3, 1, false), (2, 0, true)]
+        {
+            let breaker = breaker(FrameMissBreakerMode::Enforce);
+            record(&breaker, FLOOD_TEAM, 10, 0, start);
 
-        let probe_at = start + COOLDOWN;
-        breaker.admits(FLOOD_TEAM, probe_at);
-        record(&breaker, FLOOD_TEAM, 0, 2, probe_at);
+            let probe_at = start + COOLDOWN;
+            breaker.admits(FLOOD_TEAM, probe_at);
+            record(&breaker, FLOOD_TEAM, probe_misses, probe_hits, probe_at);
 
-        assert!(!breaker.admits(FLOOD_TEAM, probe_at + COOLDOWN));
+            let deadline = probe_at + COOLDOWN;
+            assert_eq!(
+                breaker.admits(FLOOD_TEAM, deadline),
+                !expect_open_after_probe,
+                "deadline call: {probe_misses} probe misses, {probe_hits} hits"
+            );
+            assert_eq!(
+                !admits_past_a_probe(&breaker, FLOOD_TEAM, deadline),
+                expect_open_after_probe,
+                "{probe_misses} probe misses, {probe_hits} hits"
+            );
+        }
     }
 
     #[test]

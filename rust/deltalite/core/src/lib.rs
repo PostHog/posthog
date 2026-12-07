@@ -33,13 +33,15 @@ pub mod compact;
 pub mod deadline;
 pub mod errors;
 pub mod handle;
-pub mod history;
 pub mod limits;
 mod logprobe;
+pub mod pkhash;
+pub mod pkindex;
 pub mod pkset;
 pub mod prefetch;
 pub mod probecache;
 mod readahead;
+pub mod scd2;
 pub mod schema;
 mod smallfile;
 mod stats;
@@ -51,13 +53,13 @@ mod writer;
 pub use compact::{compact, CompactOptions, CompactStats};
 pub use errors::{Error, Result};
 pub use handle::{LiveFile, TableHandle};
-pub use history::{
-    close_missing_keys, history_upsert, key_buckets, CloseMissingKeysStats, HistoryUpsertOptions,
-    HistoryUpsertStats, KeyBucket, KEY_BUCKET_SEED,
-};
 pub use limits::{Budget, BudgetSnapshot, LimitsSnapshot, ProcessLimits};
 pub use prefetch::CheckpointCache;
 pub use probecache::{ProbeCache, ProbeCacheStats};
+pub use scd2::{
+    key_buckets, scd2_close_missing_keys, scd2_upsert, KeyBucket, Scd2CloseMissingKeysStats,
+    Scd2UpsertOptions, Scd2UpsertStats, KEY_BUCKET_SEED,
+};
 pub use table::{
     open_table, open_table_multipart, open_table_prefetched, wrap_multipart, MultipartConfig,
 };

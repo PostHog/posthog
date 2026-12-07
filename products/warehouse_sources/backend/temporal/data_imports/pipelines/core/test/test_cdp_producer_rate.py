@@ -4,8 +4,8 @@ from collections.abc import Sequence
 import pytest
 from unittest.mock import AsyncMock, Mock, call, patch
 
-from posthog.egress.limiter.outbound import OutboundRateLimiter
-from posthog.egress.limiter.policies import resolve_policy
+from posthog.rate_budgets.limiter import RateBudgetLimiter
+from posthog.rate_budgets.policies import resolve_policy
 
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.cdp_producer import ProduceCheckpoint
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.cdp_producer_rate import (
@@ -45,7 +45,7 @@ def test_checkpoint_from_heartbeat_details(details: Sequence[object], expected: 
     [(2000, 401, 200, 0.1), (10_000, 1001, 500, 0.05), (1, 3, 1, 1.0), (0.5, 3, 1, 2.0)],
 )
 async def test_row_throttle_waits_and_reserves_blocks(rate: float, rows: int, block: int, delay: float) -> None:
-    limiter = Mock(spec=OutboundRateLimiter)
+    limiter = Mock(spec=RateBudgetLimiter)
     limiter.acquire = AsyncMock(side_effect=[False] + [True] * math.ceil(rows / block))
     sleep = AsyncMock()
     with patch(
@@ -57,10 +57,9 @@ async def test_row_throttle_waits_and_reserves_blocks(rate: float, rows: int, bl
             await throttle.acquire_row()
 
     sleep.assert_awaited_once_with(delay)
-    assert limiter.acquire.await_args_list == [
-        call("warehouse_cdp_producer:team:1", block, source="warehouse_cdp_producer")
-    ] * (math.ceil(rows / block) + 1)
+    assert limiter.acquire.await_args_list == [call("warehouse_cdp_producer:team:1", block)] * (
+        math.ceil(rows / block) + 1
+    )
     policy = resolve_policy("warehouse_cdp_producer:team:1")
     assert policy.limits == (rate_limits(ROWS_PER_SECOND),)
-    assert policy.reserve == {}
     assert policy.in_memory_divider == 1

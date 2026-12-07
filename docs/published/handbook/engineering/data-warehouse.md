@@ -10,6 +10,11 @@ Projects with a connected warehouse source or warehouse table use ordinary empty
 
 Onboarding only checks warehouse setup for non-demo projects without events. Source detection returns an existence flag without serializing schemas, and table detection omits columns. Navigation refreshes an empty result so returning after source creation opens the Sources list.
 
+Self-managed table URLs must not contain user information or ambiguous host syntax.
+Supply storage credentials in the separate credential fields.
+URL validation and ClickHouse query construction enforce this rule, including for stored URLs.
+Encoded characters in object paths remain supported.
+
 ## Warehouse CDP producer
 
 Each team is limited to `ROWS_PER_SECOND` (2,000 rows per second) in `cdp_producer_rate.py`.
@@ -195,6 +200,12 @@ Direct connections group tables by schema. Search matches table and folder names
 In a SQL line or area chart, enable **Show moving average** under **Display** to overlay a trailing average on each series.
 The window defaults to three chart points in result order. Each point averages the available numeric values in its window, including the current point.
 
+## Incomplete last points on SQL charts
+
+In a SQL line or area chart, enable **Show last point as incomplete** under **Display** > **Lines** to dash the line into its last point, the way trends insights mark a period still in progress.
+The setting doesn't read dates, so turn it on when the query's last row covers a period that hasn't ended, such as today.
+Trend lines and moving averages still include the last point.
+
 ## SQL heatmaps
 
 For a 2D heatmap, **X-axis order** in the Series settings sorts columns ascending or descending by their labels, with numeric labels in numeric order.
@@ -286,11 +297,6 @@ This read-only check does not start or wait for materialization jobs.
 
 ## Apple Ads in Marketing analytics
 
-Marketing analytics support is controlled by the boolean organization flag `marketing-analytics-apple-ads` and is off by default.
-Enable the flag for an organization to show the integration and include its data in live and precomputed marketing queries.
-Disable it to stop using the integration in Marketing analytics without deleting the connection or its imported data.
-Data warehouse syncs continue independently of this flag.
-
 Sync `campaigns` and `campaign_report` to include Apple Ads in Marketing analytics.
 Sync `ad_groups` and `ad_group_report` to enable the ad group breakdown.
 Apple Ads does not provide an ad-level report through this connector.
@@ -300,11 +306,6 @@ Spend uses the currency in Apple's `localSpend` object and the reporting date to
 Apple does not report conversion revenue through these reports, so reported conversion value is zero.
 
 ## OpenAI Ads in Marketing analytics
-
-Marketing analytics support is controlled by the boolean organization flag `marketing-analytics-openai-ads` and is off by default.
-Enable the flag for an organization to show the integration and include its data in live and precomputed marketing queries.
-Disable it to stop using the integration in Marketing analytics without deleting the connection or its imported data.
-Data warehouse syncs continue independently of this flag.
 
 Sync `campaigns` and `campaign_insights` to include OpenAI Ads campaign delivery in Marketing analytics.
 Spend is already in major currency units; the importer adds `currency_code` from the account metadata so reports can convert spend at each bucket date.
@@ -328,11 +329,6 @@ Query execution errors still appear on the affected dashboard tile or table.
 
 ## Amazon Ads in Marketing analytics
 
-Marketing analytics support is controlled by the boolean organization flag `marketing-analytics-amazon-ads` and is off by default.
-Enable the flag for an organization to show the integration and include its data in live and precomputed marketing queries.
-Disable it to stop using the integration in Marketing analytics without deleting the connection or its imported data.
-Data warehouse syncs continue independently of this flag.
-
 Sync `sp_campaigns` and `sp_campaign_reports` to include Sponsored Products campaigns in Marketing analytics.
 Spend uses `cost`, with currency conversion at each report date using `campaign_budget_currency_code`.
 Reported conversions and revenue use the 14-day purchase and sales metrics; the other attribution windows are not added to these totals.
@@ -341,11 +337,6 @@ Sponsored Brands, Sponsored Display, ad groups, and individual ads are not inclu
 Monetary tiles require the report date and currency columns; reports without currency can still supply impressions and clicks.
 
 ## Rokt Ads in Marketing analytics
-
-Marketing analytics support is controlled by the boolean organization flag `marketing-analytics-rokt-ads` and is off by default.
-Enable the flag for an organization to show the integration and include its data in live and precomputed marketing queries.
-Disable it to stop using the integration in Marketing analytics without deleting the connection or its imported data.
-Data warehouse syncs continue independently of this flag.
 
 Sync `CampaignPerformance` to include Rokt Ads in Marketing analytics.
 The report provides campaign identity and daily metrics in one table, so the integration aggregates it without joining the report to itself.
@@ -506,14 +497,6 @@ To verify everything is working as expected:
 3. Once the source is created, click on the "MySQL" item. In the schemas table, click on the triple dot menu and select the "Reload" option.
 
 After the job runs, clicking on the synced table name should take you to your data.
-
-## Working with a MS SQL source
-
-You'll need to install MS SQL drivers for the PostHog app to connect to a MS SQL database. Learn the entire process in [posthog/warehouse/README.md](https://github.com/PostHog/posthog/blob/master/posthog/warehouse/README.md). Without the drivers, you'll get the following error when connecting a SQL database to data warehouse:
-
-```text
-symbol not found in flat namespace '_bcp_batch'
-```
 
 Scatter area selection follows legend visibility. Changing axes resets zoom, and numeric detail dimensions are available in the axis pickers. Charts with more than 100 color series, or more than one million point/series combinations, show a message asking you to reduce color cardinality or narrow filters. Pending worksheet edits must be run before drilling, and newly added scatter axes take effect after Run. Closing source preview cancels its query.
 

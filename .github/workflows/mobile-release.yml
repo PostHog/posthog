@@ -23,13 +23,13 @@ jobs:
             present: ${{ steps.plan.outputs.present }}
             kind: ${{ steps.plan.outputs.kind }}
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ github.sha }}
                   persist-credentials: false
                   sparse-checkout: products/mobile
                   sparse-checkout-cone-mode: false
-            - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+            - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
               with:
                   node-version-file: products/mobile/.node-version
             - name: Fetch the exact push base
@@ -68,7 +68,7 @@ jobs:
             run:
                 working-directory: products/mobile
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ github.sha }}
                   persist-credentials: false
@@ -80,7 +80,7 @@ jobs:
               env:
                   RELEASE_BASE: ${{ github.event.before }}
               run: git fetch --no-tags --depth=1000 --filter=blob:none origin "$RELEASE_BASE"
-            - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
+            - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
               with:
                   package_json_file: products/mobile/package.json
               env:
@@ -88,45 +88,27 @@ jobs:
                   NPM_CONFIG_FETCH_RETRIES: 2
                   NPM_CONFIG_AUDIT: 'false'
                   NPM_CONFIG_FUND: 'false'
-            - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+            - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
               with:
                   node-version-file: products/mobile/.node-version
             - name: Install dependencies
               run: pnpm install --frozen-lockfile
-            - uses: expo/expo-github-action@eab7a230208c952974db8c3245cfd78402c7b385 # 9.0.0
+            - uses: expo/expo-github-action@5273c2136bd09c2a341fe3340d3e767ce5a13015 # 9.0.2
               with:
                   eas-version: 24.8.0
                   token: ${{ secrets.MOBILE_PRODUCTION_EXPO_TOKEN }}
-            - name: Get release tagging token
+            - name: Get release claim token
               id: release-token
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_RELEASER_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_RELEASER_PRIVATE_KEY }}
                   permission-contents: write
                   permission-workflows: write
-            - name: Pin the exact tested source
-              env:
-                  GH_TOKEN: ${{ steps.release-token.outputs.token }}
-                  RELEASE_SHA: ${{ github.sha }}
-              run: |
-                  # A ref lets GITHUB_TOKEN create the receipt even if master changes
-                  # workflow files. Native builds can outlive the App token's lifetime.
-                  tag="mobile-source/$RELEASE_SHA"
-                  existing_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" \
-                    --jq ".[] | select(.ref == \"refs/tags/$tag\") | .object.sha")
-                  if [[ -n "$existing_sha" ]]; then
-                    if [[ "$existing_sha" != "$RELEASE_SHA" ]]; then
-                      echo "::error::The mobile source tag does not match the tested commit"
-                      exit 1
-                    fi
-                  else
-                    gh api "repos/$GITHUB_REPOSITORY/git/refs" --method POST \
-                      -f "ref=refs/tags/$tag" -f "sha=$RELEASE_SHA" > /dev/null
-                  fi
             - name: Stage and publish the exact tested source
               env:
                   GH_TOKEN: ${{ github.token }}
+                  MOBILE_RELEASE_CLAIM_TOKEN: ${{ steps.release-token.outputs.token }}
                   MOBILE_RELEASE_RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
                   APP_VARIANT: production
                   EXPO_PUBLIC_SIGNUP_LINK: '0'
@@ -142,7 +124,20 @@ jobs:
                     trap 'rm -f "$MOBILE_OTA_SIGNING_KEY_PATH"' EXIT
                   fi
                   unset MOBILE_OTA_SIGNING_KEY
-                  node scripts/releases/release.mjs publish
+                  node scripts/releases/release.mjs publish --defer-finalization
+            - name: Get production pointer token
+              id: pointer-token
+              # Mint after staging and publication, which can outlive the first token.
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+              with:
+                  client-id: ${{ vars.GH_APP_POSTHOG_RELEASER_APP_ID }}
+                  private-key: ${{ secrets.GH_APP_POSTHOG_RELEASER_PRIVATE_KEY }}
+                  permission-contents: write
+                  permission-workflows: write
+            - name: Finalize the production pointer
+              env:
+                  GH_TOKEN: ${{ steps.pointer-token.outputs.token }}
+              run: node scripts/releases/release.mjs finalize
             - name: Preserve the release receipt
               if: always()
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
