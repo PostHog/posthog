@@ -15,3 +15,12 @@ def gateway_model_listing():
         return_value=models,
     ):
         yield
+
+
+@pytest.fixture(autouse=True)
+def hogs_release_flags():
+    with patch(
+        "posthog.permissions.posthog_feature_flag_enabled",
+        side_effect=lambda flag, *args, **kwargs: flag == "hogs",
+    ):
+        yield

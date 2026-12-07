@@ -2,7 +2,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta
 from json import JSONDecodeError, dumps, loads
 from os import environ
-from uuid import UUID, uuid4, uuid5
+from uuid import UUID, uuid5
 
 from django.db import transaction
 from django.utils import timezone
@@ -47,7 +47,7 @@ from products.hogs.backend.goal_queries import (
 from products.hogs.backend.goal_segments import PROPERTIES
 from products.hogs.backend.goal_status import measurement_summary
 from products.hogs.backend.locks import lock_owner
-from products.hogs.backend.models import CommandReceipt, Topic
+from products.hogs.backend.models import Topic
 from products.hogs.backend.scout_registry import SOURCE, register_scout
 from products.hogs.backend.scouts import enforce_scout_budget
 from products.hogs.backend.tasks import schedule_topic_reconciliation
@@ -153,8 +153,7 @@ def provision_goal_scout(topic: Topic, goal: dict, request: Request) -> str:
     found = signals.scouts_for_source(topic.team_id, SOURCE, str(topic.pk), tag=tag)
     if found:
         if register_scout(topic, found[0]):
-            topic.save(update_fields=["state"])
-            invalidate_spend(topic)
+            _save(topic)
         return found[0].skill_name
     created = signals.create_scout_for_source(
         team=topic.team,
@@ -187,8 +186,7 @@ def provision_goal_scout(topic: Topic, goal: dict, request: Request) -> str:
             created_at=created.config.created_at,
         ),
     )
-    topic.save(update_fields=["state"])
-    invalidate_spend(topic)
+    _save(topic)
     return created.config.skill_name
 
 
@@ -406,9 +404,7 @@ def _may_share_with_project(topic: Topic) -> bool:
 
 
 def _save(topic: Topic) -> None:
-    topic.revision += 1
-    topic.save(update_fields=["state", "revision"])
-    CommandReceipt.objects.create(topic=topic, command_id=uuid4(), revision=topic.revision)
+    topic.publish_update()
     invalidate_spend(topic)
 
 

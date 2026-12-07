@@ -873,7 +873,7 @@ def _close_turns(
                 reply, has_reply = "Sent the access request.", True
             elif not reply:
                 reply, has_reply = "The run finished without a reply. Send the message again.", False
-        if ChatTurn.objects.filter(pk=turn.pk, finished_at=None).update(reply=reply, finished_at=now):
+        if ChatTurn.objects.filter(pk=turn.pk, finished_at=None).update(finished_at=now):
             ChatTurn.objects.filter(pk__in=[earlier.pk for earlier in steered], finished_at=None).update(
                 finished_at=now
             )

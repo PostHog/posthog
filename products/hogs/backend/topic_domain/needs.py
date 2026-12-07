@@ -7,7 +7,7 @@ from uuid import UUID, uuid5
 from .commands import timestamp
 from .common import split_question
 from .context import build_repository_keys, github_repository_keys
-from .inbox import compact_chat_events, conversation_event
+from .inbox import conversation_event
 from .research import PROPOSAL_QUESTION, first_person_message_after, has_report_basis
 
 CLOSED = "This no longer needs a reply."
@@ -662,4 +662,3 @@ def sync_needs(state: dict[str, Any], now: datetime) -> None:
                 state, event_id, spec["question"], at, needs_you={"reason": spec["question"], "suggestions": []}
             )
         thread["need"] = {**spec, "id": event_id, "status": "open", "opened_at": at}
-    compact_chat_events(state)

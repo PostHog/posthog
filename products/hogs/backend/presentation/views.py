@@ -13,7 +13,7 @@ from rest_framework.response import Response
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.oauth_provenance import get_oauth_access_token, is_sandbox_oauth_request
-from posthog.permissions import scopes_caller_lacks
+from posthog.permissions import PostHogFeatureFlagPermission, scopes_caller_lacks
 
 from products.hogs.backend.facade import api
 from products.hogs.backend.facade.contracts import (
@@ -530,7 +530,8 @@ class HogsTopicDetailsSerializer(HogsTopicSerializer):
 
 class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     scope_object = "hogs"
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, PostHogFeatureFlagPermission]
+    posthog_feature_flag = "hogs"
     serializer_class = HogsTopicSerializer
     path_parameters = {"pk": UUID}
     records_have_object_access_rules = False

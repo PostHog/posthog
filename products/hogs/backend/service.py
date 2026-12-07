@@ -35,7 +35,6 @@ from products.hogs.backend.routines import sync_routine_status
 from products.hogs.backend.scout_registry import scout_team_id
 from products.hogs.backend.source_links import normalize_reply_links
 from products.hogs.backend.topic_domain import research
-from products.hogs.backend.topic_domain.commands import timestamp
 from products.hogs.backend.topic_domain.common import error_text
 from products.hogs.backend.topic_domain.inbox import notice_line
 from products.hogs.backend.topic_domain.needs import project_needs
@@ -226,25 +225,6 @@ def _is_reply(outcome: object) -> bool:
     return isinstance(outcome, dict) and isinstance((outcome.get("Reply") or {}).get("text"), str)
 
 
-def _replied_turns(topics: list[Topic]) -> dict[UUID, dict[str, list[tuple[str, str]]]]:
-    untimed = [
-        topic.pk
-        for topic in topics
-        if any(
-            _is_reply(outcome) and "at" not in outcome["Reply"]
-            for thread in (topic.state or {}).get("threads", [])
-            for outcome in thread.get("outcomes", [])
-        )
-    ]
-    replied: dict[UUID, dict[str, list[tuple[str, str]]]] = defaultdict(lambda: defaultdict(list))
-    turns = ChatTurn.objects.filter(topic_id__in=untimed, finished_at__isnull=False).exclude(reply="").order_by("id")
-    for topic_id, message_id, target_id, run_id, finished_at in turns.values_list(
-        "topic_id", "message_id", "target_message_id", "run_id", "finished_at"
-    ):
-        replied[topic_id][str(target_id or message_id)].append((timestamp(finished_at), str(run_id)))
-    return replied
-
-
 def _snapshots(
     topics: list[Topic], include_scouts: bool, live_scouts: dict[str, list[str]]
 ) -> list[dict[str, JsonValue]]:
@@ -252,28 +232,16 @@ def _snapshots(
     for topic in topics:
         if scout_run_ids := live_scouts.get(str(topic.pk)):
             live[topic.pk]["scouts"] = scout_run_ids
-    replied = _replied_turns(topics)
+    return [{**_snapshot(topic, include_scouts), "live": cast(JsonValue, live[topic.pk])} for topic in topics]
+
+
+def _plain_outcomes(outcomes: list[Any]) -> list[Any]:
     return [
-        {**_snapshot(topic, include_scouts, replied.get(topic.pk, {})), "live": cast(JsonValue, live[topic.pk])}
-        for topic in topics
+        {"Reply": {**outcome["Reply"], "text": normalize_reply_links(outcome["Reply"]["text"])}}
+        if _is_reply(outcome)
+        else outcome
+        for outcome in outcomes
     ]
-
-
-def _plain_outcomes(outcomes: list[Any], turns: list[tuple[str, str]]) -> list[Any]:
-    replies = sum(1 for outcome in outcomes if _is_reply(outcome))
-    known = iter(turns) if turns and len(turns) == replies else None
-    plain = []
-    for outcome in outcomes:
-        if not _is_reply(outcome):
-            plain.append(outcome)
-            continue
-        reply = {**outcome["Reply"], "text": normalize_reply_links(outcome["Reply"]["text"])}
-        if known is not None:
-            at, run = next(known)
-            reply.setdefault("at", at)
-            reply.setdefault("run", run)
-        plain.append({"Reply": reply})
-    return plain
 
 
 def _research_copy(state: dict, threads: list[dict]) -> dict:
@@ -360,10 +328,9 @@ def _research_copy(state: dict, threads: list[dict]) -> dict:
     return {"goal_findings": findings, "goal_proposals": proposals}
 
 
-def _plain_state(state: dict, replied: dict[str, list[tuple[str, str]]]) -> dict:
+def _plain_state(state: dict) -> dict:
     threads = [
-        {**thread, "outcomes": _plain_outcomes(thread.get("outcomes", []), replied.get(thread["id"], []))}
-        for thread in state.get("threads", [])
+        {**thread, "outcomes": _plain_outcomes(thread.get("outcomes", []))} for thread in state.get("threads", [])
     ]
     project_needs(state, threads, timezone.now())
     tasks = []
@@ -448,10 +415,10 @@ def _plain_state(state: dict, replied: dict[str, list[tuple[str, str]]]) -> dict
     }
 
 
-def _snapshot(topic: Topic, include_scouts: bool, replied: dict[str, list[tuple[str, str]]]) -> dict[str, JsonValue]:
+def _snapshot(topic: Topic, include_scouts: bool) -> dict[str, JsonValue]:
     snapshot = replication.snapshot(topic)
     state = snapshot["state"]
-    snapshot["state"] = _plain_state(state if include_scouts else _without_scout_reports(state), replied)
+    snapshot["state"] = _plain_state(state if include_scouts else _without_scout_reports(state))
     snapshot["first_unseen"] = first_unseen(
         snapshot["state"], state.get("last_visited_at", state["topic"]["created_at"])
     )

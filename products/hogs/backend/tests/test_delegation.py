@@ -168,20 +168,28 @@ class TestDelegation(APIBaseTest):
             second.run_id: SimpleNamespace(is_terminal=False),
         }
         new_run = uuid4()
+        changes_url = f"/api/projects/{self.team.pk}/hogs/v1/changes/"
         with (
             patch(
                 "products.hogs.backend.delegation.api.get_task_run", side_effect=lambda run_id, team_id: runs[run_id]
             ),
             patch("products.hogs.backend.delegation.api.run_task", return_value=SimpleNamespace(run_id=new_run)),
             patch("products.hogs.backend.chat.check_access"),
+            patch(
+                "products.hogs.backend.service.get_task_run_completed_at",
+                side_effect=lambda run_ids, team_id: dict.fromkeys(run_ids),
+            ),
         ):
+            cursor = self.client.get(changes_url).json()["cursor"]
             reconcile_wait(wait.pk)
+            [changed] = self.client.get(changes_url, {"cursor": cursor}).json()["topics"]
         wait.refresh_from_db()
         first.refresh_from_db()
         second.refresh_from_db()
         assert wait.status == "resumed"
         assert first.notified and not second.notified
         assert ChatTurn.objects.get(run_id=new_run).target_message_id == self.turn.message_id
+        assert changed["live"]["threads"] == [str(self.turn.message_id)]
 
     def test_child_stopped_by_the_person_does_not_resume_the_parent(self) -> None:
         item = uuid4()

@@ -63,6 +63,27 @@ class TestTopics(APIBaseTest):
             assert result["status"] == expected, response.content
         return result
 
+    @parameterized.expand(["hogs", "today-rail-nav"])
+    def test_hog_api_requires_only_the_hogs_flag(self, disabled_flag: str) -> None:
+        with patch(
+            "posthog.permissions.posthog_feature_flag_enabled",
+            side_effect=lambda flag, *args, **kwargs: flag != disabled_flag,
+        ):
+            for endpoint in ("v1/changes/", "topics/"):
+                response = self.client.get(f"/api/projects/{self.team.pk}/hogs/{endpoint}")
+                assert response.status_code == (403 if disabled_flag == "hogs" else 200)
+                if disabled_flag == "hogs":
+                    assert response.json()["code"] == "feature_flag_required"
+
+    def _chat_reply(self, url: str, run_id: UUID) -> str:
+        threads = self.client.get(url).json()["state"]["threads"]
+        return next(
+            reply["text"]
+            for thread in threads
+            for outcome in thread["outcomes"]
+            if (reply := outcome.get("Reply")) and reply.get("run") == str(run_id)
+        )
+
     def test_chat_reports_that_no_models_are_available(self) -> None:
         topic = uuid4()
         self._send(topic, {"kind": "CreateTopicWithoutSort", "name": "Sharing", "mission": ""})
@@ -902,7 +923,13 @@ class TestTopics(APIBaseTest):
             source_scouts.return_value = []
             goal = next(row for row in topic.state["topic"]["goals"] if row["id"] == str(primary))
             request = Request(self.client.get(url).wsgi_request)
+            changes_url = f"/api/projects/{self.team.pk}/hogs/v1/changes/"
+            cursor = self.client.get(changes_url).json()["cursor"]
             assert goal_scouts.provision_goal_scout(topic, goal, request) == skill_name
+            changed = self.client.get(changes_url, {"cursor": cursor}).json()["topics"]
+            assert [(row["state"]["topic"]["id"], row["revision"]) for row in changed] == [
+                (str(topic.pk), topic.revision)
+            ]
             config = create_scout.call_args.kwargs["config_options"]
             assert (
                 config["enabled"],
@@ -1290,7 +1317,7 @@ class TestTopics(APIBaseTest):
                     team_id=self.team.pk, run_id=chat_run, output={"reply": "", "goal_status": {"status_only": True}}
                 )
                 finish_turn(chat_run, self.team.pk)
-                status_reply = topic.turns.get(message_id=status_message).reply
+                status_reply = self._chat_reply(url, chat_run)
                 assert status_reply.endswith("One question is waiting for you above.")
                 assert card["question"] not in status_reply
                 person_message = str(uuid4())
@@ -1375,8 +1402,10 @@ class TestTopics(APIBaseTest):
                             ),
                             created=False,
                         )
-                    turn.refresh_from_db()
-                    assert turn.reply == "Choose a repository on the proposal to review the change."
+                    assert (
+                        self._chat_reply(url, turn.run_id)
+                        == "Choose a repository on the proposal to review the change."
+                    )
                     topic.refresh_from_db()
                     [proposal] = topic.state["goal_proposals"].values()
                     assert proposal["gap_label"].endswith("Based on the finished check.")
@@ -1512,7 +1541,7 @@ class TestTopics(APIBaseTest):
                     team_id=self.team.pk, run_id=chat_run, output={"reply": "", "goal_status": {"status_only": True}}
                 )
                 finish_turn(chat_run, self.team.pk)
-                status_reply = topic.turns.get(message_id=status_message).reply
+                status_reply = self._chat_reply(url, chat_run)
                 assert status_reply.endswith("One question is waiting for you above.")
                 assert "Should I start this task?" not in status_reply
                 with patch("products.hogs.backend.chat.check_access"):
@@ -1545,7 +1574,7 @@ class TestTopics(APIBaseTest):
                     team_id=self.team.pk, run_id=chat_run, output={"reply": "", "goal_status": {"status_only": True}}
                 )
                 finish_turn(chat_run, self.team.pk)
-                assert topic.turns.get(message_id=fact_message).reply == "Saved. I'll use this at the next check."
+                assert self._chat_reply(url, chat_run) == "Saved. I'll use this at the next check."
                 send({"kind": "ResolveNeed", "need_id": trigger_id, "option": "approve"})
                 assert create_task.call_args.kwargs["repositories"] == ["example/demo"]
                 assert create_task.call_args.kwargs["create_pr"] is True

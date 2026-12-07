@@ -529,11 +529,10 @@ class TestTopicScouts(APIBaseTest):
             ("sources/", {"connection": "notion", "kind": "page", "key": "a1b2", "label": "Upload runbook"}),
             ("files/write/", {"request_id": "qa-note", "path": "notes/qa.md", "text": "QA file test\n"}),
         ]
-        with patch("products.hogs.backend.topic_domain.inbox.MAX_CHAT_EVENT_THREADS", 2):
-            for path, body in bodies:
-                for _ in range(2):
-                    response = self.agent.post(self.url + path, body, format="json")
-                    assert response.status_code == 200, response.content
+        for path, body in bodies:
+            for _ in range(2):
+                response = self.agent.post(self.url + path, body, format="json")
+                assert response.status_code == 200, response.content
         read = self.agent.get(self.url + "files/", {"path": "notes/qa.md"}).json()
         assert (read["text"], read["revision"], read["next_offset"]) == ("QA file test\n", 1, None)
         assert self.agent.get(self.url).json()["context"]["files"] == ["notes/qa.md"]
@@ -550,11 +549,18 @@ class TestTopicScouts(APIBaseTest):
         assert [(w["connection"], w["kind"], w["key"], w["label"]) for w in topic["context_sources"]] == [
             ("notion", "page", "a1b2", "Upload runbook")
         ]
-        events = [thread for thread in self.topic.state["threads"] if thread["key"].startswith("chat-event:")]
-        assert [(thread["unseen"], thread["outcomes"][0]["Reply"]["text"]) for thread in events] == [
-            (False, "Added the rule “Ask before starting a follow-up”"),
-            (False, "Linked “Upload runbook”."),
-        ]
+        events = {thread["id"] for thread in self.topic.state["threads"] if thread["key"].startswith("chat-event:")}
+        for index in range(101):
+            response = self.agent.post(
+                self.url + "sources/",
+                {"connection": "notion", "kind": "page", "key": f"page-{index}", "label": f"Page {index}"},
+                format="json",
+            )
+            assert response.status_code == 200, response.content
+        snapshot_url = f"/api/projects/{self.team.pk}/hogs/v1/topics/{self.topic.pk}/"
+        threads = self.client.get(snapshot_url).json()["state"]["threads"]
+        visible_events = {thread["id"] for thread in threads if thread["key"].startswith("chat-event:")}
+        assert events < visible_events and len(visible_events) == len(events) + 101
 
     def test_topic_lists_and_reads_files_its_board_tasks_saved(self):
         item_id, run_id = uuid4(), uuid4()

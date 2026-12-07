@@ -96,6 +96,7 @@ async function loadSnapshotTools(): Promise<Tool<ZodObjectAny>[]> {
         'notebook-app-builder': true,
         'self-driving-usage-display': true,
         'today-rail-nav': true,
+        hogs: true,
         'error-tracking-issue-tags': true,
         tracing: true,
         tasks: true,

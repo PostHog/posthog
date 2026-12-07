@@ -382,7 +382,10 @@ def _complete(state: dict[str, Any], task: dict[str, Any], result: str, now: str
     _move_with_log(state, task, "Done", "Agent", _with_note("Completed the task.", result), now)
     if chat is not None:
         inbox.apply_inbox_decision(
-            state, chat, {"Handle": {"summary": result, "outcomes": [{"Reply": {"to": "User", "text": result}}]}}, now
+            state,
+            chat,
+            {"Handle": {"summary": result, "outcomes": [{"Reply": {"to": "User", "text": result, "at": now}}]}},
+            now,
         )
 
 

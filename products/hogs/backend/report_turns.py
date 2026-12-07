@@ -4,7 +4,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from importlib import import_module
 from json import dumps
-from uuid import UUID, uuid4, uuid5
+from uuid import UUID, uuid5
 
 from django.db import transaction
 from django.utils import timezone
@@ -20,7 +20,7 @@ from products.hogs.backend.facade.contracts import HogGoalProductEffect, HogRepo
 from products.hogs.backend.goal_findings import FindingRefused, validate_product_step
 from products.hogs.backend.locks import lock_owner
 from products.hogs.backend.model_selection import resolve_run_model
-from products.hogs.backend.models import ChatTurn, CommandReceipt, Topic
+from products.hogs.backend.models import ChatTurn, Topic
 from products.hogs.backend.task_profiles import HOGS_CHAT, HOGS_READ_SCOPES, rule_instructions
 from products.hogs.backend.topic_domain import research, tasks
 from products.hogs.backend.topic_domain.commands import timestamp
@@ -78,18 +78,12 @@ def can_read(topic: Topic) -> bool:
     )
 
 
-def _update(topic: Topic) -> None:
-    topic.revision += 1
-    topic.save(update_fields=["state", "revision"])
-    CommandReceipt.objects.create(topic=topic, command_id=uuid4(), revision=topic.revision)
-
-
 def admit(topic: Topic, rows: list[tuple[str, dict, str]]) -> None:
     now = timezone.now()
     since = topic.state.get("report_reactions_since")
     if since is None:
         topic.state["report_reactions_since"] = now.isoformat()
-        _update(topic)
+        topic.publish_update()
         return
     if not rows or not can_read(topic):
         return
@@ -106,7 +100,7 @@ def admit(topic: Topic, rows: list[tuple[str, dict, str]]) -> None:
             thread["report_reaction"] = {"status": "pending", "report": report_input(report, url)}
             changed = True
     if changed:
-        _update(topic)
+        topic.publish_update()
 
 
 def reaction_thread(topic: Topic, turn: ChatTurn) -> dict | None:
@@ -162,12 +156,12 @@ def drain(topic: Topic) -> None:
                 except (PermissionDenied, ValidationError, BudgetUsed):
                     reason = "I couldn’t start a review of this report."
                 else:
-                    _update(topic)
+                    topic.publish_update()
                     return
         reaction.pop("report")
         reaction["status"] = "skipped"
         _notice(thread, reason, at)
-    _update(topic)
+    topic.publish_update()
 
 
 def _start(topic: Topic, thread: dict) -> None:
@@ -393,8 +387,8 @@ def finish(topic: Topic, turn: ChatTurn, thread: dict, *, status: str, output: d
     now = datetime.fromisoformat(at)
     if published:
         _daily_reactions(topic, now)["count"] += 1
-    ChatTurn.objects.filter(pk=turn.pk).update(reply=reply, finished_at=now)
-    _update(topic)
+    ChatTurn.objects.filter(pk=turn.pk).update(finished_at=now)
+    topic.publish_update()
 
 
 @transaction.atomic

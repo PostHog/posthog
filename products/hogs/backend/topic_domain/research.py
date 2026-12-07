@@ -7,7 +7,7 @@ from rest_framework.exceptions import ValidationError
 
 from . import context, tasks
 from .common import lookup, record
-from .inbox import compact_chat_events, conversation_event
+from .inbox import conversation_event
 
 BLOCKED = "The follow-up rule blocks goal research."
 PROPOSAL_BUTTONS = "Use the Approve or Decline button on the proposal in chat."
@@ -238,7 +238,6 @@ def apply(state: dict, command: dict[str, Any], now: str) -> bool:
     else:
         proposal["status"] = "declined"
     thread.update(state="Handled", updated_at=now, review_version=thread["review_version"] + 1)
-    compact_chat_events(state)
     record(
         state,
         now,

@@ -17,7 +17,7 @@ from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.search import ENTITY_MAP, search_entities
 from posthog.oauth_provenance import is_sandbox_oauth_request
-from posthog.permissions import scopes_caller_lacks
+from posthog.permissions import PostHogFeatureFlagPermission, scopes_caller_lacks
 
 from products.hogs.backend.facade import api
 from products.hogs.backend.facade.contracts import CommandOutcome
@@ -71,7 +71,8 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     scope_object = "hogs"
     scope_object_read_actions = ["file_contents", "topic_models"]
     scope_object_write_actions = ["upload_file", "choose_model"]
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, PostHogFeatureFlagPermission]
+    posthog_feature_flag = "hogs"
     pagination_class = None
     path_parameters = {"topic_id": UUID, "item_id": UUID, "thread_id": UUID}
     records_have_object_access_rules = False

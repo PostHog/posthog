@@ -9577,7 +9577,8 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": false
-        }
+        },
+        "feature_flag": "hogs"
     },
     "hogs-proposal-respond": {
         "description": "Apply the person's clear approval or decline only on their first reply to the Hog's only open request. Pass the exact proposal ID. If this condition does not hold, ask them for an explicit decision on the proposal. Approval starts the proposed task under the Hog's rules and budget.",
@@ -9592,7 +9593,8 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": false
-        }
+        },
+        "feature_flag": "hogs"
     },
     "hogs-report-next-step": {
         "description": "During a report review, validate one draft product change, deeper check, or question. If refused, correct the draft and try again. Finish with the report reply.",
@@ -9607,7 +9609,8 @@
             "idempotentHint": false,
             "openWorldHint": true,
             "readOnlyHint": true
-        }
+        },
+        "feature_flag": "hogs"
     },
     "hogs-routine-bind": {
         "description": "Link a PostHog workflow you created for this Hog so it appears under the Hog's Routines. Call it once, after the workflow exists. It does not enable or run the workflow.",
@@ -9622,7 +9625,8 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": false
-        }
+        },
+        "feature_flag": "hogs"
     },
     "hogs-scout-create": {
         "description": "Set up a watch for a recurring investigation. Pass connector_server_ids only for the services the watch needs and that the connection status lists as usable by watches. If it checks a saved insight, pass that insight's short ID. Goals already check their own insights.",
@@ -9637,7 +9641,8 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": false
-        }
+        },
+        "feature_flag": "hogs"
     },
     "hogs-scout-set-enabled": {
         "description": "Set a linked native Scout's enabled state when the user asks to pause or resume monitoring.",
@@ -9652,7 +9657,8 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": false
-        }
+        },
+        "feature_flag": "hogs"
     },
     "hogs-stop-work": {
         "description": "Use only when the person asks to stop work in their current chat message. Pass a task ID only if they asked to stop that task. Omit it to stop work running in this Hog.",
@@ -9667,7 +9673,8 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": false
-        }
+        },
+        "feature_flag": "hogs"
     },
     "hogs-task-start": {
         "description": "Start an independent task from the active Hog conversation. Reuse the request ID when retrying. If the status is needs_approval, the task waits in Needs you until the person approves it. If the status is budget_used, the task waits in Needs you because the weekly budget is used. Tell the person and wait only for tasks that started. If the call returns an error, tell the person the reason it gives.",
@@ -9682,7 +9689,8 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": false
-        }
+        },
+        "feature_flag": "hogs"
     },
     "hogs-task-wait": {
         "description": "Wait for the selected tasks. The request ID can be any short text. Reuse it when retrying. If the status is needs_approval, the listed tasks wait for the person's approval and nothing was registered. Tell the person, and wait only for tasks that started.",
@@ -9697,7 +9705,8 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": false
-        }
+        },
+        "feature_flag": "hogs"
     },
     "hogs-topic-add-context": {
         "description": "Save a mission, goal, fact, or standing rule, or request access. For an external service, read context.mcp_servers first, then use kind connector, connector_server_id and connector_for. Save a mission as one sentence naming the area to own. Save standing limits separately. For one repository only, use kind rule, action github-other-repositories, effect deny, and text owner/repository. To leave merging to the person, use kind rule, action github-merge, and effect deny. Request repository access separately with kind repository_access and text owner/repository. For a goal, use the saved insight's short ID, role, direction, and requested period. Give the goal a short name without numbers. For a fact the person just stated, use origin owner_said and use fact_only only if they asked for nothing else. For data you checked, use origin data and give an evidence link or source name.",
@@ -9712,7 +9721,8 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": false
-        }
+        },
+        "feature_flag": "hogs"
     },
     "hogs-topic-add-source": {
         "description": "Link a dashboard, insight, channel, project, page or another resource to the Hog, so later work can read it. Find the resource first with the tools of its service and pass the ID that service uses. Use the MCP server name as the connection for a service outside PostHog. Linking the same resource twice changes nothing.",
@@ -9727,7 +9737,8 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": false
-        }
+        },
+        "feature_flag": "hogs"
     },
     "hogs-topic-edit": {
         "description": "Make a change the person requested in the active conversation. Use SetMission when the person gives the Hog an ongoing responsibility. Leave the mission alone for one-time questions and tasks. Use EditGoal to save the goal text, insight and direction together, optionally specifying a new period. Promote a different primary in the same RemoveGoal when other goals remain. Reuse the request ID for retries. Only the person can raise or remove a weekly limit in settings.",
@@ -9742,7 +9753,8 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": false
-        }
+        },
+        "feature_flag": "hogs"
     },
     "hogs-topic-file-read": {
         "description": "Read the text of one file saved in the Hog, such as a file the person attached or a note you saved. The Hog's context.files from hogs-topic-get lists the paths. A response holds up to 16,000 characters; pass next_offset as offset to read the next part.",
@@ -9757,7 +9769,8 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": true
-        }
+        },
+        "feature_flag": "hogs"
     },
     "hogs-topic-file-write": {
         "description": "Save a text file in the Hog's files, where the person can open it. Saving to a path that exists adds a new revision and keeps the earlier ones. Use a request ID for each write and reuse it when retrying; a retry with the same request ID and path saves nothing new.",
@@ -9772,7 +9785,8 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": false
-        }
+        },
+        "feature_flag": "hogs"
     },
     "hogs-topic-get": {
         "description": "Read one Hog with its mission, conversation task ID, goals, facts, rules and sources. Read context.mcp_servers for external-service connection status, allowed uses and direct links. Pass result_path to read one routine result.",
@@ -9787,7 +9801,8 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": true
-        }
+        },
+        "feature_flag": "hogs"
     },
     "hogs-topic-list": {
         "description": "List private Hogs for the signed-in member in this project.",
@@ -9802,7 +9817,8 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": true
-        }
+        },
+        "feature_flag": "hogs"
     },
     "identity-provider-configs-create-execute": {
         "description": "Step 2 of 2 for create identity provider configuration. Verifies the confirmation_hash from -prepare and the literal \"confirm\" string typed by the user, then performs the action. ONLY call this after the user has explicitly typed \"confirm\" in chat. Original action: Create an organization identity provider configuration for SAML, OIDC, SCIM, or XAA (ID-JAG). Set `config_scope` to `saml`, `oidc`, `scim`, or `xaa`. Use `domain_scope: selected` with `organization_domain_ids` to link specific organization domains, or `domain_scope: all` to cover all verified organization domains. SAML uses `saml_entity_id`, `saml_acs_url`, and `saml_x509_cert`; OIDC uses `oidc_issuer_url`, `oidc_client_id`, and `oidc_client_secret`; SCIM can be enabled with `scim_enabled`; XAA uses `id_jag_issuer_url` with optional JWKS and allowed-client settings. The create call requires explicit user confirmation before execution.",

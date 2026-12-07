@@ -7,20 +7,6 @@ from rest_framework.exceptions import ValidationError
 from . import context, tasks
 from .common import ALREADY_DONE, CHANGED, NOT_OFFERED, TASK_MOVED, lookup, record
 
-MAX_CHAT_EVENT_THREADS = 100
-
-
-def compact_chat_events(state: dict) -> None:
-    events = [thread for thread in state["threads"] if thread["key"].startswith("chat-event:")]
-    excess = len(events) - MAX_CHAT_EVENT_THREADS
-    if excess <= 0:
-        return
-    handled = [thread["id"] for thread in events if thread["state"] == "Handled"]
-    removed = set(handled[:excess])
-    if removed:
-        state["threads"] = [thread for thread in state["threads"] if thread["id"] not in removed]
-        state["archived_threads"] = [thread_id for thread_id in state["archived_threads"] if thread_id not in removed]
-
 
 def _choices(thread: dict[str, Any]) -> dict[str, Any] | None:
     state = thread["state"]
@@ -76,7 +62,6 @@ def conversation_event(
         "updated_at": now,
     }
     state.setdefault("threads", []).append(thread)
-    compact_chat_events(state)
     return thread
 
 
