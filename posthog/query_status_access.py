@@ -42,7 +42,8 @@ def unreadable_read_scopes(
     """
     if principal is None:
         return set(access_controlled_posthog_tables().values())
-    return request_credential_denied_scopes(request) | denied_posthog_table_scopes(team, principal)
+    credential_denied = request_credential_denied_scopes(request) if request is not None else set()
+    return credential_denied | denied_posthog_table_scopes(team, principal)
 
 
 def read_scopes_from_labels(labels: Optional[Iterable[str]]) -> set[str]:
