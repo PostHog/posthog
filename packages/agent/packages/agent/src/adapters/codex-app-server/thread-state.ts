@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import {
   type FileHandle,
+  lstat,
   mkdir,
   open,
   readdir,
@@ -57,6 +58,9 @@ export async function recordCodexSessionThread(
   }
   const dir = sessionThreadDir(home);
   await mkdir(dir, { recursive: true });
+  if (!(await isRealDirectory(dir))) {
+    throw new Error("Successor folder is not a directory");
+  }
   const staging = path.join(dir, `.${sessionId}.${randomUUID()}`);
   await writeFile(staging, threadId);
   await rename(staging, path.join(dir, sessionId));
@@ -66,6 +70,8 @@ export async function resolveCodexSessionThread(
   home: string | undefined,
   sessionId: string,
 ): Promise<string> {
+  const dir = sessionThreadDir(home);
+  if (!(await isRealDirectory(dir))) return sessionId;
   const seen = new Set<string>();
   let threadId = sessionId;
   while (
@@ -74,9 +80,7 @@ export async function resolveCodexSessionThread(
     seen.size < MAX_SUCCESSOR_HOPS
   ) {
     seen.add(threadId);
-    const next = await readThreadId(
-      path.join(sessionThreadDir(home), threadId),
-    );
+    const next = await readThreadId(path.join(dir, threadId));
     if (!THREAD_ID_PATTERN.test(next)) break;
     threadId = next;
   }
@@ -99,4 +103,11 @@ async function readThreadId(file: string): Promise<string> {
   } finally {
     await handle?.close();
   }
+}
+
+async function isRealDirectory(dir: string): Promise<boolean> {
+  return lstat(dir).then(
+    (stat) => stat.isDirectory(),
+    () => false,
+  );
 }

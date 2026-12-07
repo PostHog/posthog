@@ -1,5 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import {
+  access,
+  mkdir,
+  mkdtemp,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -99,6 +106,22 @@ describe("resolveCodexSessionThread", () => {
       join(codexHome, "sessions", "posthog-thread-successors", "b"),
     ]);
     await expect(resolveCodexSessionThread(codexHome, "a")).resolves.toBe("b");
+  });
+
+  it("ignores a successor folder that is a symlink", async () => {
+    const elsewhere = join(codexHome, "elsewhere");
+    await mkdir(elsewhere);
+    await writeFile(join(elsewhere, "a"), "b");
+    await mkdir(join(codexHome, "sessions"));
+    await symlink(
+      elsewhere,
+      join(codexHome, "sessions", "posthog-thread-successors"),
+    );
+    await expect(resolveCodexSessionThread(codexHome, "a")).resolves.toBe("a");
+    await expect(
+      recordCodexSessionThread(codexHome, "c", "d"),
+    ).rejects.toThrow();
+    await expect(access(join(elsewhere, "c"))).rejects.toThrow();
   });
 
   it("never touches a path outside its folder", async () => {
