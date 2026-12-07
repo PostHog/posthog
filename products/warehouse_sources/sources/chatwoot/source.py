@@ -16,6 +16,7 @@ from products.warehouse_sources.sources.chatwoot.chatwoot import (
     REPORTING_EVENTS_UNAVAILABLE_ERROR,
     RESPONSE_TOO_LARGE_ERROR,
     RESPONSE_TOO_SLOW_ERROR,
+    RETRYABLE_API_ERROR,
     ChatwootResumeConfig,
     chatwoot_source,
     create_webhook as create_chatwoot_webhook,
@@ -195,6 +196,11 @@ If automatic creation failed, note that only Chatwoot administrators can manage 
             RESPONSE_TOO_LARGE_ERROR: "Chatwoot returned a response that was too large to process. Please contact support if this persists.",
             RESPONSE_TOO_SLOW_ERROR: "Chatwoot took too long to send a response. Check that the instance URL points at a healthy Chatwoot server, then try again.",
         }
+
+    def get_retryable_errors(self) -> set[str]:
+        # 429 and 5xx responses that outlast the in-process retries. Temporal retries the activity,
+        # and the non-retryable map is checked first, so the 525/526 TLS entries still disable the sync.
+        return {RETRYABLE_API_ERROR}
 
     def get_schemas(
         self,

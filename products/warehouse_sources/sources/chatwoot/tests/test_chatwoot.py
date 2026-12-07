@@ -490,20 +490,27 @@ class TestRetryExhaustion:
                     "Cloudflare rejected the TLS certificate of your Chatwoot server (HTTP 526). Install a valid certificate on your Chatwoot server, then turn syncing back on."
                 ],
             ),
-            # An ordinary server error stays retryable on the next schedule.
+            # Rate limits and ordinary server errors stay retryable on the next schedule.
+            (429, []),
+            (500, []),
             (503, []),
         ],
     )
-    def test_origin_tls_failures_are_non_retryable_after_retries_run_out(self, status, expected_messages):
+    def test_error_classification_after_retries_run_out(self, status, expected_messages):
         result = _driver().run("teams", always(ScriptedResponse(status=status, body=b"<html>error</html>")))
 
         assert result.raised is not None
+        source = ChatwootSource()
         matches = [
             message
-            for pattern, message in ChatwootSource().get_non_retryable_errors().items()
+            for pattern, message in source.get_non_retryable_errors().items()
             if error_message_matches(str(result.raised), [pattern])
         ]
         assert matches == expected_messages
+        # The non-retryable map is checked first. An error that misses it must match a retryable
+        # pattern, or every upstream outage is reported to error tracking as a new exception.
+        if not expected_messages:
+            assert error_message_matches(str(result.raised), source.get_retryable_errors())
 
 
 class TestGetRowsAuditLogs:

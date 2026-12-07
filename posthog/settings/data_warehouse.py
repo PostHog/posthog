@@ -314,3 +314,9 @@ DATA_WAREHOUSE_DESTINATION_PAUSE_AFTER_CONFIGURATION_FAILURES = get_from_env(
 # PostHog's broker role for warehouse sources that connect with a customer's IAM role. PostHog assumes it,
 # then the customer's role with the external ID `posthog-<organization id>`. Empty turns role connections off.
 WAREHOUSE_SOURCES_AWS_ROLE_ARN: str = os.getenv("WAREHOUSE_SOURCES_AWS_ROLE_ARN", "")
+
+# Fleet-wide kill switch for the queue scheduler. Off means it never fires a schema, whatever the
+# per-schema flag says.
+WAREHOUSE_QUEUE_SCHEDULER_FIRING_ENABLED: bool = get_from_env(
+    "WAREHOUSE_QUEUE_SCHEDULER_FIRING_ENABLED", False, type_cast=str_to_bool
+)
