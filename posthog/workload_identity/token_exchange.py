@@ -57,6 +57,7 @@ from posthog.utils import get_trusted_client_ip
 from posthog.workload_identity.custom_issuer import (
     CustomIssuerError,
     custom_issuer_provider_for,
+    custom_issuer_rolled_out,
     custom_issuer_rollout_reaches,
 )
 from posthog.workload_identity.providers import (
@@ -189,12 +190,13 @@ class VerifiedWorkload:
         }
 
     def claims_sent(self, provider: WorkloadProvider) -> dict[str, Any]:
-        """The claims an error echoes back, so the caller can see why no policy matched."""
+        """The claims an error echoes back, so the caller can see why no policy matched. A custom issuer's token
+        may carry any claim, such as an email address, so its claims stay out of the error."""
         return {
             "provider": provider.key,
             "subject": self.subject,
             "subject_name": self.subject_name,
-            "conditions": self.condition_claims,
+            "conditions": {} if provider.free_condition_claims else self.condition_claims,
         }
 
 
@@ -544,13 +546,15 @@ def exchange_workload_token(*, subject_token: str, subject_token_type: str, reso
     # A project that doesn't exist, or an environment id, reads like a project without a matching policy,
     # so the exchange can't be used to find out which ids exist.
     policy = find_matching_policy(team.id, provider, workload) if team is not None else None
-    if (
-        team is not None
-        and policy is not None
-        and provider.key == WorkloadProviderKey.CUSTOM_OIDC
-        and not custom_issuer_rollout_reaches(team, policy)
-    ):
-        raise _issuer_not_allowed(provider.issuer)
+    if team is not None and provider.key == WorkloadProviderKey.CUSTOM_OIDC:
+        # With the rollout off, every custom issuer answers like an untrusted one, matching policy or not.
+        rolled_out = (
+            custom_issuer_rollout_reaches(team, policy)
+            if policy is not None
+            else custom_issuer_rolled_out(team, provider.issuer)
+        )
+        if not rolled_out:
+            raise _issuer_not_allowed(provider.issuer)
     if team is None or policy is None:
         claims_sent = workload.claims_sent(provider)
         pending = _pending_request_for(team.id, provider, workload) if team is not None else None

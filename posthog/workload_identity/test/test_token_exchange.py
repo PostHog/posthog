@@ -751,6 +751,12 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
             ("policy_in_another_project", {"team": "other"}, {}, "workload_issuer_not_allowed"),
             ("plan_without_custom_issuers", {"plan": []}, {}, "workload_issuer_not_allowed"),
             ("rollout_flag_off", {"flag": False}, {}, "workload_issuer_not_allowed"),
+            (
+                "rollout_flag_off_and_no_policy_matches",
+                {"flag": False},
+                {"sub": "app:other"},
+                "workload_issuer_not_allowed",
+            ),
             ("issuer_with_a_nul", {}, {"iss": f"{_CUSTOM_ISSUER}/\x00"}, "workload_issuer_not_allowed"),
             ("other_subject", {}, {"sub": "app:other"}, "workload_no_matching_policy"),
             ("condition_claim_differs", {}, {"https://acme.example.com/env": "staging"}, "workload_no_matching_policy"),
@@ -809,6 +815,12 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
                 (False, True),
             ),
             ("issuer_withdraws_every_key", _PROVIDER_KEY_ID, [], (True, False)),
+            (
+                "issuer_publishes_a_refused_key_set",
+                _PROVIDER_KEY_ID,
+                [{**_jwks()["keys"][0], "d": "AQAB"}],
+                (True, False),
+            ),
         ]
     )
     def test_key_changes_take_effect_at_the_next_refresh_and_not_before(
@@ -826,6 +838,12 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
             after.json(),
         )
         assert (after if verifies[0] else before).json()["error_code"] == "workload_issuer_not_allowed"
+
+    def test_a_token_that_matches_no_policy_gets_none_of_its_free_claims_echoed(self) -> None:
+        response = self._exchange(_custom_token(sub="app:other", email="person@example.com"))
+
+        assert response.json()["error_code"] == "workload_no_matching_policy", response.json()
+        assert response.json()["claims"]["conditions"] == {}
 
     def test_the_rollout_flag_is_checked_for_the_author_of_the_policy_that_matches(self) -> None:
         outsider = User.objects.create_and_join(self.organization, "outsider@example.com", None)

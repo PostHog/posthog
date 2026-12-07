@@ -160,6 +160,14 @@ describe('workload condition presets', () => {
     })
 })
 
+describe('conditionsFromRows with free claims', () => {
+    it.each(['constructor', 'toString'])('keeps a claim named %s, which plain objects inherit', (claim) => {
+        const rows: WorkloadConditionRow[] = [{ preset: CUSTOM_CONDITION, claim, value: 'production' }]
+
+        expect(conditionsFromRows(rows, null)).toEqual({ conditions: { [claim]: 'production' } })
+    })
+})
+
 describe('conditionLabel', () => {
     it.each([
         ['a labelled claim', { env: 'Environment' }, 'env', 'Environment'],

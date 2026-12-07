@@ -540,7 +540,8 @@ def custom_oidc_provider(issuer: str, jwks_url: str, jwks: dict[str, Any]) -> Wo
 
 # Can't be supported with this design:
 # - Bitbucket Pipelines fixes the token's audience per workspace, so a token can't name this PostHog instance.
-# - Self-managed GitLab makes each instance its own issuer. A custom OIDC issuer policy can trust one.
+# - Self-managed GitLab makes each instance its own issuer. A custom OIDC issuer policy can trust one, with a
+#   project_id condition, because its `sub` names the project by a path that can be reused.
 # - GitHub Enterprise Cloud with a customized issuer sends https://token.actions.githubusercontent.com/<enterprise>,
 #   an issuer per enterprise.
 SUPPORTED_WORKLOAD_PROVIDERS: tuple[WorkloadProvider, ...] = (GITHUB_ACTIONS, GITLAB, DEPOT_CI)

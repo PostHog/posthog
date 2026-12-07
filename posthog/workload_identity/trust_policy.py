@@ -29,7 +29,7 @@ from posthog.api.shared import UserBasicSerializer
 from posthog.api.utils import action
 from posthog.auth import OAuthAccessTokenAuthentication, SessionAuthentication, WorkloadAccessTokenAuthentication
 from posthog.helpers.impersonation import is_impersonated
-from posthog.models import OrganizationMembership, Team, User
+from posthog.models import Organization, OrganizationMembership, Team, User
 from posthog.models.oauth import OAuthApplication
 from posthog.models.workload_trust_policy import (
     CLAIM_NAME_MAX_LENGTH,
@@ -59,6 +59,7 @@ from posthog.tasks.email import WorkloadTrustPolicyChange, send_workload_trust_p
 from posthog.workload_identity.custom_issuer import (
     CustomIssuerError,
     check_custom_issuer,
+    check_issuer_quota,
     custom_issuer_url_error,
     custom_issuers_unavailable_reason,
 )
@@ -86,6 +87,12 @@ DUPLICATE_POLICY_MESSAGE = "A policy for this workload with the same conditions 
 UNSUPPORTED_ISSUER_MESSAGE = "This issuer isn't a supported workload provider."
 PROVIDER_MISMATCH_MESSAGE = "This issuer doesn't belong to the policy's workload provider."
 PROVIDER_CHANGE_MESSAGE = "A policy's provider can't change. Add a new policy instead."
+# GitLab's `sub` names the project by its path, which another account can claim after a rename or deletion.
+GITLAB_PATH_SUBJECT_PREFIX = "project_path:"
+GITLAB_PATH_SUBJECT_MESSAGE = (
+    "This subject names a GitLab project by its path, which someone else can take over after a rename. "
+    "Add a project_id condition with the project's ID."
+)
 FALLBACK_SUBJECT_LABEL = "Subject"
 FALLBACK_SUBJECT_NAME_LABEL = "Name"
 
@@ -407,11 +414,14 @@ class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serialize
             clash = clash.exclude(pk=self.instance.pk)
         if clash.exists():
             raise serializers.ValidationError(DUPLICATE_POLICY_MESSAGE)
-        # Last, because it fetches from the issuer. Enabling a policy fetches too, so keys the issuer removed while
-        # the policy was off stop verifying.
+        # Last, because it fetches from the issuer. Any edit to what the policy trusts or grants fetches too, and
+        # so does enabling it, so a key the issuer removed stops verifying once the save succeeds.
         reads_issuer = (
             self.instance is None
-            or identity["issuer"] != self.instance.issuer
+            or any(
+                attrs.get(field, getattr(self.instance, field)) != getattr(self.instance, field)
+                for field in ("issuer", "subject", "conditions", "scopes")
+            )
             or (attrs.get("enabled") is True and not self.instance.enabled)
         )
         if is_custom and reads_issuer:
@@ -441,17 +451,43 @@ class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serialize
         reason = custom_issuers_unavailable_reason(team, str(user.distinct_id))
         if reason:
             raise serializers.ValidationError({"provider": reason})
+        subject = str(attrs.get("subject", getattr(self.instance, "subject", "")) or "")
+        conditions = attrs.get("conditions", getattr(self.instance, "conditions", None)) or {}
+        if subject.startswith(GITLAB_PATH_SUBJECT_PREFIX) and "project_id" not in conditions:
+            raise serializers.ValidationError({"conditions": GITLAB_PATH_SUBJECT_MESSAGE})
+
+    def _hold_issuer_quota(self, validated_data: dict[str, Any]) -> None:
+        """Check the organization's issuer limit again with its row locked, so two saves can't both pass it."""
+        instance = self.instance
+        if validated_data.get("provider", getattr(instance, "provider", None)) != CUSTOM_OIDC.key:
+            return
+        if not validated_data.get("enabled", getattr(instance, "enabled", True)):
+            return
+        organization_id = cast(Team, validated_data["team"]).organization_id
+        Organization.objects.select_for_update().filter(pk=organization_id).first()
+        try:
+            check_issuer_quota(
+                cast(str, validated_data.get("issuer", getattr(instance, "issuer", None))),
+                organization_id=str(organization_id),
+                policy_id=str(instance.pk) if instance is not None else None,
+            )
+        except CustomIssuerError as e:
+            raise serializers.ValidationError({"issuer": str(e)})
 
     def create(self, validated_data: dict[str, Any]) -> WorkloadTrustPolicy:
         try:
-            return super().create(validated_data)
+            with transaction.atomic():
+                self._hold_issuer_quota(validated_data)
+                return super().create(validated_data)
         except IntegrityError:
             # Two writes with the same conditions can both pass the check in `validate`.
             raise serializers.ValidationError(DUPLICATE_POLICY_MESSAGE)
 
     def update(self, instance: WorkloadTrustPolicy, validated_data: dict[str, Any]) -> WorkloadTrustPolicy:
         try:
-            return super().update(instance, validated_data)
+            with transaction.atomic():
+                self._hold_issuer_quota(validated_data)
+                return super().update(instance, validated_data)
         except IntegrityError:
             raise serializers.ValidationError(DUPLICATE_POLICY_MESSAGE)
 

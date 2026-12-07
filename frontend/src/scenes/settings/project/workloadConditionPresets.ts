@@ -39,7 +39,7 @@ export function conditionsFromRows(
 ): WorkloadConditionsResult {
     const conditions: Record<string, string> = {}
     for (const [claim, value] of rows.flatMap((row) => rowConditions(row, provider))) {
-        if (claim in conditions && conditions[claim] !== value) {
+        if (Object.hasOwn(conditions, claim) && conditions[claim] !== value) {
             return {
                 conditions,
                 conflict: `Two conditions ask for different values of ${claimLabel(provider, claim)}.`,

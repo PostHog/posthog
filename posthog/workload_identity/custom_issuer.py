@@ -37,8 +37,9 @@ DISCOVERY_FETCH_TIMEOUT_SECONDS = 5
 # How often the refresh reads every trusted issuer, so a key the issuer adds starts verifying, and a key it
 # removes stops verifying, within this long.
 REFRESH_INTERVAL_SECONDS = 5 * 60
-# Long enough to ride out an issuer that's down for a while, short enough that its last keys don't verify forever.
-ISSUER_CACHE_TTL_SECONDS = 3600
+# Rides out one missed refresh. After that the exchange refuses the issuer's tokens until a read succeeds, so a
+# key the issuer withdrew can't keep verifying while the issuer is unreachable.
+ISSUER_CACHE_TTL_SECONDS = 2 * REFRESH_INTERVAL_SECONDS
 _ISSUER_CACHE_PREFIX = "workload_custom_issuer:"
 # Apart from the cache entries, so no issuer URL's entry can share a key with another issuer's lock.
 _READ_LOCK_PREFIX = "workload_custom_issuer_read_lock:"
@@ -53,7 +54,12 @@ logger = structlog.get_logger(__name__)
 
 
 class CustomIssuerError(Exception):
-    """The issuer can't be trusted as configured. The message is safe to show to the admin and the caller."""
+    """The issuer can't be trusted as configured. The message is safe to show to the admin and the caller.
+    `transient` marks a read that got no answer from the issuer, as opposed to an answer PostHog refused."""
+
+    def __init__(self, message: str, *, transient: bool = False) -> None:
+        super().__init__(message)
+        self.transient = transient
 
 
 def custom_issuer_url_error(issuer: str) -> str | None:
@@ -80,6 +86,13 @@ def custom_issuer_url_error(issuer: str) -> str | None:
         pass
     else:
         return "Issuer must name a host, not an IP address."
+    # Deferred because `posthog.api.oauth` imports its views, which import the token exchange, which imports this
+    # module.
+    from posthog.api.oauth.cimd import is_throwaway_host  # noqa: PLC0415
+
+    # Whoever can write to the host serves the discovery document, which picks the keys PostHog trusts.
+    if is_throwaway_host(issuer):
+        return "Issuer must be on a domain you control, not a tunnel, paste or public storage host."
     provider = get_workload_provider_by_issuer(issuer)
     if provider is not None:
         # The registry provider pins the claims that keep other accounts' workloads out.
@@ -112,7 +125,7 @@ def _fetch_jwks_uri(issuer: str) -> str:
             user_agent="PostHog-Workload-Identity/1.0",
         )
     except JSONDocumentError as e:
-        raise CustomIssuerError(f"{e}.") from e
+        raise CustomIssuerError(f"{e}.", transient=True) from e
 
     # OpenID Connect Discovery requires the document to name exactly the issuer it was fetched for, so a
     # document copied from another issuer can't lend that issuer's keys to this one.
@@ -129,13 +142,16 @@ def _fetch_jwks_uri(issuer: str) -> str:
 
 def _read_issuer(issuer: str) -> dict | None:
     """Read the issuer's discovery document and keys, cache both as one entry, and return it. Returns None without
-    reading when another read of the issuer is running. A failed read raises and leaves the cached entry alone,
-    because workloads may still use it. An empty key set is a successful read, so an issuer can withdraw every key."""
+    reading when another read of the issuer is running. An empty key set is a successful read, so an issuer can
+    withdraw every key. A read the issuer didn't answer raises and leaves the cached entry to expire on its own.
+    A read the issuer answered with a document PostHog refuses raises too, and replaces the cached keys with an
+    empty set, because PostHog no longer knows which keys the issuer stands behind."""
     # Deferred because `posthog.api.oauth` imports its views, which import the token exchange, which imports this
     # module.
     from posthog.api.oauth.client_assertion import (  # noqa: PLC0415
         JWKS_FETCH_TIMEOUT_SECONDS,
         ClientAssertionError,
+        JWKSUnavailableError,
         fetch_jwks,
     )
 
@@ -145,11 +161,21 @@ def _read_issuer(issuer: str) -> dict | None:
     if not cache.add(lock, True, timeout=(DISCOVERY_FETCH_TIMEOUT_SECONDS + JWKS_FETCH_TIMEOUT_SECONDS) * 3):
         return None
     try:
-        jwks_uri = _fetch_jwks_uri(issuer)
         try:
-            jwks = fetch_jwks(jwks_uri, max_keys=CUSTOM_OIDC.jwks_max_keys)
-        except ClientAssertionError as e:
-            raise CustomIssuerError(f"PostHog couldn't use the issuer's signing keys at {jwks_uri}: {e}.") from e
+            jwks_uri = _fetch_jwks_uri(issuer)
+            try:
+                jwks = fetch_jwks(jwks_uri, max_keys=CUSTOM_OIDC.jwks_max_keys)
+            except ClientAssertionError as e:
+                raise CustomIssuerError(
+                    f"PostHog couldn't use the issuer's signing keys at {jwks_uri}: {e}.",
+                    transient=isinstance(e, JWKSUnavailableError),
+                ) from e
+        except CustomIssuerError as e:
+            if not e.transient:
+                cache.set(
+                    _issuer_cache_key(issuer), {"jwks_uri": "", "jwks": {"keys": []}}, timeout=ISSUER_CACHE_TTL_SECONDS
+                )
+            raise
         entry = {"jwks_uri": jwks_uri, "jwks": jwks}
         cache.set(_issuer_cache_key(issuer), entry, timeout=ISSUER_CACHE_TTL_SECONDS)
     finally:
@@ -173,15 +199,23 @@ def _trusted_policies() -> QuerySet[WorkloadTrustPolicy]:
 
 
 def trusted_custom_issuers() -> list[str]:
-    """Every issuer an enabled policy trusts, which the refresh reads."""
-    return list(_trusted_policies().order_by().values_list("issuer", flat=True).distinct())
+    """Every issuer an enabled policy trusts whose organization still has the plan feature and the rollout,
+    which the refresh reads. An organization that lost either makes PostHog fetch nothing more."""
+    issuers: set[str] = set()
+    for policy in _trusted_policies().select_related("team__organization", "created_by").order_by():
+        if policy.issuer in issuers:
+            continue
+        team = policy.team
+        if team.organization.is_feature_available(
+            AvailableFeature.CUSTOM_OIDC_ISSUERS
+        ) and custom_issuer_rollout_reaches(team, policy):
+            issuers.add(policy.issuer)
+    return sorted(issuers)
 
 
-def check_custom_issuer(issuer: str, *, organization_id: str, policy_id: str | None = None) -> None:
-    """Read the issuer's discovery document and keys now, past the cache. An admin learns about a broken issuer
-    when they save the policy rather than when a workload first asks for a token, and a key the issuer removed
-    stops verifying once the policy is saved. `policy_id` names the policy being edited, whose old issuer
-    doesn't count against the organization's limit."""
+def check_issuer_quota(issuer: str, *, organization_id: str, policy_id: str | None = None) -> None:
+    """Refuse an issuer that would take the organization past its limit. `policy_id` names the policy being
+    edited, whose old issuer doesn't count."""
     organization_policies = _trusted_policies().filter(team__organization_id=organization_id)
     if policy_id is not None:
         organization_policies = organization_policies.exclude(pk=policy_id)
@@ -191,6 +225,13 @@ def check_custom_issuer(issuer: str, *, organization_id: str, policy_id: str | N
             f"Your organization already trusts {MAX_ISSUERS_PER_ORGANIZATION} issuers, the most it can. Turn off "
             "the policies for an issuer you no longer use, then save again."
         )
+
+
+def check_custom_issuer(issuer: str, *, organization_id: str, policy_id: str | None = None) -> None:
+    """Read the issuer's discovery document and keys now, past the cache. An admin learns about a broken issuer
+    when they save the policy rather than when a workload first asks for a token, and a key the issuer removed
+    stops verifying once the policy is saved."""
+    check_issuer_quota(issuer, organization_id=organization_id, policy_id=policy_id)
     if not _within_budget(f"{_SAVE_READS_PREFIX}{organization_id}", SAVE_READS_PER_ORGANIZATION_PER_MINUTE):
         raise CustomIssuerError(
             "Your organization checked too many issuers in the last minute. Wait a minute, then save again."
@@ -233,6 +274,16 @@ def custom_issuer_rollout_reaches(team: Team, policy: WorkloadTrustPolicy) -> bo
         person_properties={"email": author.email} if author else None,
         only_evaluate_locally=True,
     )
+
+
+def custom_issuer_rolled_out(team: Team, issuer: str) -> bool:
+    """Whether the rollout flag is on for the author of any enabled policy in the project that trusts `issuer`."""
+    policies = (
+        WorkloadTrustPolicy.objects.for_team(team.id)
+        .filter(provider=CUSTOM_OIDC.key, issuer=normalize_issuer(issuer), enabled=True)
+        .select_related("created_by")
+    )
+    return any(custom_issuer_rollout_reaches(team, policy) for policy in policies)
 
 
 def custom_issuer_provider_for(team: Team, issuer: str) -> WorkloadProvider | None:
