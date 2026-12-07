@@ -19,7 +19,7 @@ import { LinkPrimitive } from 'lib/lemon-ui/Link'
 
 import { captureInboxReportAction } from '../../../inboxAnalytics'
 import { SignalReport, SignalReportArtefact } from '../../../types'
-import { displayConventionalCommitTitle, parsePrUrlParts, safeHttpUrl } from '../../../utils/reportPresentation'
+import { displayConventionalCommitTitle, parsePrUrlParts } from '../../../utils/reportPresentation'
 import { ReportPullRequest, reportPullRequests } from '../../../utils/reportPullRequests'
 import { parseReportSummary } from '../../../utils/reportSummary'
 import { CommitContent } from '../artefactTypes'
@@ -100,8 +100,10 @@ export function ReportActionCard({
 }): JSX.Element {
     const [detailsOpen, setDetailsOpen] = useState(false)
     const pullRequest = reportPullRequests(report).length > 0 ? selectedPullRequest : null
-    const pullRequestUrl = safeHttpUrl(pullRequest?.url)
-    const pullRequestParts = pullRequestUrl ? parsePrUrlParts(pullRequestUrl) : null
+    const pullRequestParts = pullRequest ? parsePrUrlParts(pullRequest.url) : null
+    const pullRequestUrl = pullRequestParts
+        ? `https://github.com/${pullRequestParts.repoSlug}/pull/${pullRequestParts.number}`
+        : null
     const commits = pullRequestCommits(report, artefacts, pullRequest) ?? []
     const firstCommit = commits.length > 0 ? (commits[0].content as CommitContent) : null
     const solution =
@@ -138,7 +140,7 @@ export function ReportActionCard({
                         <LinkPrimitive
                             to={pullRequestUrl}
                             target="_blank"
-                            className="text-inherit after:absolute after:inset-0 after:rounded-sm after:content-[''] focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring"
+                            className="ph-no-capture text-inherit after:absolute after:inset-0 after:rounded-sm after:content-[''] focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring"
                             onClick={() => trackOpenPullRequest('card')}
                             data-attr="inbox-report-action-card-open-pr"
                         >

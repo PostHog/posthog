@@ -20,7 +20,7 @@ describe('ReportActionCard', () => {
     })
 
     it('opens the attached pull request from the title and tracks each link separately', () => {
-        const report = makeReport({ title, implementation_pr_url: pullRequestUrl })
+        const report = makeReport({ title, implementation_pr_url: `${pullRequestUrl}/files` })
         const capture = jest.spyOn(posthog, 'capture')
         render(
             <ReportActionCard report={report} selectedPullRequest={primaryReportPullRequest(report)} artefacts={[]} />
@@ -32,6 +32,7 @@ describe('ReportActionCard', () => {
 
         expect(titleLink).toHaveAttribute('href', pullRequestUrl)
         expect(titleLink).toHaveAttribute('target', '_blank')
+        expect(buttonLink).toHaveAttribute('href', pullRequestUrl)
         fireEvent.click(titleLink)
         fireEvent.click(buttonLink)
         expect(capture).toHaveBeenNthCalledWith(
@@ -73,8 +74,11 @@ describe('ReportActionCard', () => {
         expect(capture).not.toHaveBeenCalled()
     })
 
-    it('shows a plain title when no pull request is attached', () => {
-        const report = makeReport({ title })
+    it.each([
+        ['no pull request is attached', null],
+        ['the stored URL is not a pull request', 'https://github.com/example/shop/issues/42'],
+    ])('shows a plain title when %s', (_condition, url) => {
+        const report = makeReport({ title, implementation_pr_url: url })
         render(
             <ReportActionCard report={report} selectedPullRequest={primaryReportPullRequest(report)} artefacts={[]} />
         )
