@@ -312,6 +312,18 @@ export class RateLimiterService {
         return { granted: granted >= req.requested, retryAfterMs, reserved }
     }
 
+    /**
+     * Like claimAllOrNothing, but it tells a denial from a failed limiter without writing a reservation
+     * slot into the bucket, so a caller can claim from a bucket whose other callers never reserve.
+     */
+    public async claimAllOrNothingUnreserved(req: ClaimRequest): Promise<'granted' | 'denied' | 'unavailable'> {
+        const { granted, failed } = await this.evalClaim(req, 0, 'allOrNothing')
+        if (failed) {
+            return 'unavailable'
+        }
+        return granted >= req.requested ? 'granted' : 'denied'
+    }
+
     public async chargeWithDebt(req: ClaimRequest): Promise<boolean> {
         return (await this.evalClaim(req, 0, 'debt')).granted >= req.requested
     }
@@ -447,14 +459,15 @@ export class RateLimiterService {
         req: ClaimRequest,
         reserveOnDenyMs: number
     ): Promise<{ granted: number; retryAfterMs: number | null; reserved: boolean }> {
-        return await this.evalClaim(req, reserveOnDenyMs)
+        const { granted, retryAfterMs, reserved } = await this.evalClaim(req, reserveOnDenyMs)
+        return { granted, retryAfterMs, reserved }
     }
 
     private async evalClaim(
         req: ClaimRequest,
         reserveOnDenyMs: number,
         grantMode: 'upTo' | 'allOrNothing' | 'debt' = 'upTo'
-    ): Promise<{ granted: number; retryAfterMs: number | null; reserved: boolean }> {
+    ): Promise<{ granted: number; retryAfterMs: number | null; reserved: boolean; failed: boolean }> {
         const endTimer = claimLatency.startTimer({ limiter: this.config.name })
         const ttlSeconds = req.ttlSeconds ?? 3600
         try {
@@ -487,7 +500,7 @@ export class RateLimiterService {
                     raw: result,
                 })
                 claimCounter.inc({ limiter: this.config.name, result: 'valkey_error' })
-                return { granted: 0, retryAfterMs: null, reserved: false }
+                return { granted: 0, retryAfterMs: null, reserved: false, failed: true }
             }
 
             const outcome = granted === 0 ? 'denied' : granted < req.requested ? 'granted_partial' : 'granted_full'
@@ -496,6 +509,7 @@ export class RateLimiterService {
                 granted,
                 retryAfterMs: Number.isFinite(retryAfterMs) && retryAfterMs > 0 ? retryAfterMs : null,
                 reserved: reserved === 1,
+                failed: false,
             }
         } catch (err) {
             logger.warn('🪙', `RateLimiterService(${this.config.name}) claim threw`, {
@@ -503,7 +517,7 @@ export class RateLimiterService {
                 error: String(err),
             })
             claimCounter.inc({ limiter: this.config.name, result: 'valkey_error' })
-            return { granted: 0, retryAfterMs: null, reserved: false }
+            return { granted: 0, retryAfterMs: null, reserved: false, failed: true }
         } finally {
             endTimer()
         }

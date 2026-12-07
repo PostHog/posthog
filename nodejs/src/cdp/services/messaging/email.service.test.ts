@@ -260,6 +260,7 @@ describe('EmailService', () => {
             workflowEmailRateLimiter?: RateLimiterService
             teamEmailRateLimiter?: RateLimiterService
             sesCopyBucket?: SesBucket
+            sesTestSendBucket?: SesBucket
         } = {},
         collaborators: {
             attachmentStore?: AttachmentStore
@@ -291,7 +292,8 @@ describe('EmailService', () => {
             limiters.workflowEmailRateLimiter ?? null,
             limiters.teamEmailRateLimiter ?? null,
             collaborators.attachmentStore ?? null,
-            limiters.sesCopyBucket ?? null
+            limiters.sesCopyBucket ?? null,
+            limiters.sesTestSendBucket ?? null
         )
     // The limiter's script reads the time from Redis, which a test cannot freeze. This client answers
     // TIME from Date.now instead, so a test that freezes Date.now also stops the bucket's refill.
@@ -1925,6 +1927,90 @@ describe('EmailService', () => {
                 failValkey(new Error('connection lost'))
                 await new Promise((resolve) => setImmediate(resolve))
                 expect(await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'error' })).toBe(before + 1)
+            })
+
+            describe('live test sends', () => {
+                const testSendTokens = (outcome: string): Promise<number> =>
+                    metricValue('cdp_email_ses_test_send_tokens_total', { outcome })
+
+                beforeEach(async () => {
+                    await new EmailSuppressionService(hub.postgres, emailSuppressionConfigFromEnv()).recordHardBounces(
+                        team.id,
+                        ['bounced@example.com']
+                    )
+                    invocation.queueParameters = createEmailParams({
+                        from: { integrationId: 1 },
+                        cc: 'bounced@example.com, a@example.com',
+                        bcc: 'b@example.com',
+                    })
+                })
+
+                it.each([
+                    { name: 'charges each to, cc and bcc recipient SES gets', spent: 0, outcome: 'charged', left: 7 },
+                    {
+                        name: 'refuses the send and takes nothing when the bucket is short',
+                        spent: 8,
+                        outcome: 'rejected',
+                        left: 2,
+                    },
+                ])('$name', async ({ spent, outcome, left }) => {
+                    await bucket.limiter.claimUpTo({ ...bucket, requested: spent })
+                    const before = await testSendTokens(outcome)
+
+                    const result = await createService({}, { sesTestSendBucket: bucket }).executeSendEmail(
+                        invocation,
+                        true
+                    )
+
+                    expect(ses.sent).toHaveLength(outcome === 'charged' ? 1 : 0)
+                    expect(result.error).toBe(
+                        outcome === 'charged'
+                            ? undefined
+                            : 'The test email was not sent because email sending is at its rate limit. Try again in a few seconds.'
+                    )
+                    expect(await tokensLeft()).toBe(left)
+                    expect(await testSendTokens(outcome)).toBe(before + 3)
+                })
+
+                it('counts the recipients without touching the bucket when metering is off', async () => {
+                    const before = await testSendTokens('shadow')
+
+                    const result = await createService({}, { sesCopyBucket: bucket }).executeSendEmail(invocation, true)
+
+                    expect(result.error).toBeUndefined()
+                    expect(ses.sent).toHaveLength(1)
+                    expect(await tokensLeft()).toBe(10)
+                    expect(await testSendTokens('shadow')).toBe(before + 3)
+                })
+
+                it('sends and counts an error when Valkey fails', async () => {
+                    const before = await testSendTokens('error')
+                    const sender = createService({}, { sesTestSendBucket: bucketOn(unreachableValkey) })
+
+                    const result = await sender.executeSendEmail(invocation, true)
+
+                    expect(result.error).toBeUndefined()
+                    expect(ses.sent).toHaveLength(1)
+                    expect(await testSendTokens('error')).toBe(before + 3)
+                })
+
+                it('takes nothing for a production send', async () => {
+                    const before = await testSendTokens('charged')
+
+                    await createService({}, { sesTestSendBucket: bucket }).executeSendEmail(invocation, false)
+
+                    expect(ses.sent).toHaveLength(1)
+                    expect(await tokensLeft()).toBe(10)
+                    expect(await testSendTokens('charged')).toBe(before)
+                })
+
+                it('takes nothing for more recipients than SES takes in one send', async () => {
+                    invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc: copies(50) })
+
+                    await createService({}, { sesTestSendBucket: bucket }).executeSendEmail(invocation, true)
+
+                    expect(await tokensLeft()).toBe(10)
+                })
             })
         })
 
