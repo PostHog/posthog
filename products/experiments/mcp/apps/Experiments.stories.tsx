@@ -10,6 +10,7 @@ import {
     controlOnlyExperiment,
     draftExperiment,
     emptyList,
+    exposureFrozenExperiment,
     frequentistResults,
     inconclusiveExperiment,
     loadFakeExperimentDetail,
@@ -19,8 +20,10 @@ import {
     manyMetricsResults,
     minimalExperiment,
     missingStatsResults,
+    noStatusExperiment,
     noVariantsExperiment,
     nullishExperiment,
+    pausedExperiment,
     resultsGetResults,
     runningExperiment,
     sampleListData,
@@ -105,6 +108,21 @@ export const DetailCompleteNoConclusion: Story = {
 export const DetailArchived: Story = {
     render: () => <ExperimentView experiment={archivedExperiment} />,
     name: 'Detail: archived',
+}
+
+export const DetailPaused: Story = {
+    render: () => <ExperimentView experiment={pausedExperiment} />,
+    name: 'Detail: paused',
+}
+
+export const DetailExposureFrozen: Story = {
+    render: () => <ExperimentView experiment={exposureFrozenExperiment} />,
+    name: 'Detail: exposure frozen',
+}
+
+export const DetailNoStatus: Story = {
+    render: () => <ExperimentView experiment={noStatusExperiment} />,
+    name: 'Detail: no status field',
 }
 
 export const List: Story = {
