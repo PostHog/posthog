@@ -50,6 +50,7 @@ import {
 } from './email-tracking.service'
 import { UtmTagging, htmlForSes, tagEmailLinks, utmTagsFor } from './helpers/email-html'
 import { plainTextFromHtml } from './helpers/email-text'
+import { makeUnlayerColumnsFluid } from './helpers/fluid-columns'
 import { mailDevTransport, mailDevWebUrl } from './helpers/maildev'
 import { SES_EMAIL_STATUS_TAG, SES_MESSAGE_ID_TAG, SES_SENSITIVE_TAG } from './helpers/ses'
 import {
@@ -565,6 +566,7 @@ export interface EmailServiceConfig {
     workflowRunLinkTagTeams?: string
     templateTagsTeams?: string
     textPartTeams?: string
+    fluidColumnsTeams?: string
     sesOneAttemptTeams?: string
     attachmentSendDeadlineMs?: number
 }
@@ -771,6 +773,7 @@ export class EmailService {
     private workflowRunLinkTagTeams: ValueMatcher<number>
     private templateTagsTeams: ValueMatcher<number>
     private textPartTeams: ValueMatcher<number>
+    private fluidColumnsTeams: ValueMatcher<number>
     private sesOneAttemptTeams: ValueMatcher<number>
 
     constructor(
@@ -801,6 +804,7 @@ export class EmailService {
         this.workflowRunLinkTagTeams = buildIntegerMatcher(this.sesConfig.workflowRunLinkTagTeams, true)
         this.templateTagsTeams = buildIntegerMatcher(this.sesConfig.templateTagsTeams, true)
         this.textPartTeams = buildIntegerMatcher(this.sesConfig.textPartTeams, true)
+        this.fluidColumnsTeams = buildIntegerMatcher(this.sesConfig.fluidColumnsTeams, true)
         this.sesOneAttemptTeams = buildIntegerMatcher(this.sesConfig.sesOneAttemptTeams, true)
     }
 
@@ -1093,7 +1097,9 @@ export class EmailService {
             ? {
                   ...paramsWithReplyTo,
                   html: tagEmailLinks(
-                      paramsWithReplyTo.html,
+                      this.fluidColumnsTeams(invocation.teamId)
+                          ? makeUnlayerColumnsFluid(paramsWithReplyTo.html)
+                          : paramsWithReplyTo.html,
                       this.utmTaggingFor(invocation, addLog),
                       await this.workflowRunTagFor(invocation, trackingEnabled, isTest, from.email)
                   ),

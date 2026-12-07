@@ -4579,6 +4579,20 @@ describe('EmailService', () => {
             expect(sent).toMatchObject(expectedParts)
         })
 
+        it.each([
+            ['this team', () => String(team.id), 'width: 100%;max-width: 560px;'],
+            ['another team', () => String(team.id + 1), 'max-width: 320px;min-width: 560px;'],
+        ])('sends Unlayer columns that fit the screen only to listed teams: %s', async (_name, teams, columnStyle) => {
+            invocation.queueParameters = createEmailParams({
+                from: { integrationId: 1 },
+                html: '<div class="u-col u-col-100" style="max-width: 320px;min-width: 560px;display: table-cell;">Hi</div>',
+            })
+            const result = await createService({ fluidColumnsTeams: teams() }).executeSendEmail(invocation)
+            expect(result.error).toBeUndefined()
+            const [sent] = ses.sent
+            expect(sent.html).toContain(`style="${columnStyle}display: table-cell;"`)
+        })
+
         it('should not include preheader span if not in params', async () => {
             invocation.queueParameters = createEmailParams({
                 from: { integrationId: 1 },
