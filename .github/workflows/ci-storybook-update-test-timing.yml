@@ -39,14 +39,6 @@ jobs:
                       exit 1
                   fi
 
-            - name: Get app token
-              id: app-token
-              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/create-github-app-token@v3.4.0
-              with:
-                  client-id: ${{ secrets.GH_APP_POSTHOG_TESTS_APP_ID }}
-                  private-key: ${{ secrets.GH_APP_POSTHOG_TESTS_PRIVATE_KEY }}
-
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
             - uses: actions/checkout@v6.1.0
               with:
@@ -60,7 +52,7 @@ jobs:
             - name: Find Storybook CI runs to use
               id: find-run
               env:
-                  GH_TOKEN: ${{ steps.app-token.outputs.token }}
+                  GH_TOKEN: ${{ github.token }}
                   INPUT_RUN_ID: ${{ inputs.storybook_run_id }}
               run: |
                   # Master pushes run the chromium shards and the nightly scheduled run runs the
@@ -164,10 +156,12 @@ jobs:
               continue-on-error: true
               timeout-minutes: 2
               env:
-                  GH_TOKEN: ${{ steps.app-token.outputs.token }}
+                  GH_TOKEN: ${{ github.token }}
               run: |
-                  run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci-storybook-update-test-timing.yml \
-                      --branch master --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+                  # Only this repository's scheduled or dispatched runs publish the manifest. A fork pull
+                  # request can run an edited copy of this workflow from a branch named master.
+                  run_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci-storybook-update-test-timing.yml/runs?branch=master&status=success&per_page=20" \
+                      --jq "[.workflow_runs[] | select((.event == \"schedule\" or .event == \"workflow_dispatch\") and .head_repository.full_name == \"$GITHUB_REPOSITORY\")][0].id // empty")
                   if [ -z "$run_id" ]; then
                       echo "::warning::No published manifest to start from, so the committed manifest is the previous one"
                       exit 0
@@ -178,7 +172,7 @@ jobs:
 
             - name: Regenerate storybook-timings.json
               env:
-                  GH_TOKEN: ${{ steps.app-token.outputs.token }}
+                  GH_TOKEN: ${{ github.token }}
                   RUN_IDS: ${{ steps.find-run.outputs.run_ids }}
               # The script downloads the runs' junit-results-storybook-* artifacts and rewrites
               # common/storybook/storybook-timings.json in place (seconds per story file, per browser).
@@ -191,14 +185,14 @@ jobs:
               # Keep the two jq programs equal.
               run: |
                   manifest=common/storybook/storybook-timings.json
-                  if [ "$(stat -c %s "$manifest")" -gt 4194304 ] || ! jq -e '
+                  if [ "$(stat -c %s "$manifest")" -gt 4194304 ] || ! jq -e -s 'length == 1 and (.[0] |
                       type == "object" and length > 0 and length <= 20000 and all(to_entries[];
                           (.key | test("^[A-Za-z0-9._@-]+(/[A-Za-z0-9._@-]+)*\\.stories\\.tsx$"))
                           and (.key | split("/") | all(. != "." and . != ".."))
                           and (.value | type == "object" and length > 0 and all(to_entries[];
                               (.key | IN("chromium", "firefox", "webkit"))
                               and (.value | type == "number" and . > 0 and . <= 3600)))
-                      )' "$manifest" >/dev/null; then
+                      ))' "$manifest" >/dev/null; then
                       echo "::error::The refreshed manifest does not have the shape Storybook CI accepts, so nothing is published"
                       exit 1
                   fi

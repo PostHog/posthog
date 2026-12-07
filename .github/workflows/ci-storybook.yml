@@ -330,8 +330,10 @@ jobs:
               env:
                   GH_TOKEN: ${{ github.token }}
               run: |
-                  run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci-storybook-update-test-timing.yml \
-                      --branch master --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+                  # Only this repository's scheduled or dispatched runs publish the manifest. A fork pull
+                  # request can run an edited copy of that workflow from a branch named master.
+                  run_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci-storybook-update-test-timing.yml/runs?branch=master&status=success&per_page=20" \
+                      --jq "[.workflow_runs[] | select((.event == \"schedule\" or .event == \"workflow_dispatch\") and .head_repository.full_name == \"$GITHUB_REPOSITORY\")][0].id // empty")
                   if [ -z "$run_id" ]; then
                       echo "::warning::No published timing manifest"
                       exit 1
@@ -354,14 +356,14 @@ jobs:
                   mkdir -p "$plan"
                   # The same check as in ci-storybook-update-test-timing.yml. Keep the two jq programs equal.
                   valid() {
-                      [ -f "$1" ] && [ "$(stat -c %s "$1")" -le 4194304 ] && jq -e '
+                      [ -f "$1" ] && [ "$(stat -c %s "$1")" -le 4194304 ] && jq -e -s 'length == 1 and (.[0] |
                       type == "object" and length > 0 and length <= 20000 and all(to_entries[];
                           (.key | test("^[A-Za-z0-9._@-]+(/[A-Za-z0-9._@-]+)*\\.stories\\.tsx$"))
                           and (.key | split("/") | all(. != "." and . != ".."))
                           and (.value | type == "object" and length > 0 and all(to_entries[];
                               (.key | IN("chromium", "firefox", "webkit"))
                               and (.value | type == "number" and . > 0 and . <= 3600)))
-                      )' "$1" >/dev/null
+                      ))' "$1" >/dev/null
                   }
 
                   if [ "$PUBLISHED" != true ] || ! valid "$manifest"; then

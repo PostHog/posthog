@@ -110,7 +110,6 @@ workflows:
     '.github/workflows/ci-storybook-update-test-timing.yml':
         - 'actions/cache@v5.1.0'
         - 'actions/checkout@v6.1.0'
-        - 'actions/create-github-app-token@v3.4.0'
         - 'actions/upload-artifact@v6.0.0'
     '.github/workflows/depot-retry-on-comment.yml':
         - 'actions/checkout@v6.1.0'

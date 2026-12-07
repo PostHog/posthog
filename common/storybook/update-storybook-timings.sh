@@ -92,12 +92,18 @@ if not timings:
     print('Check that JEST_JUNIT_SUITE_NAME is set to "{filepath}"', file=sys.stderr)
     sys.exit(1)
 
-previous = json.loads(output.read_text()) if output.exists() else {}
+# A previous manifest that does not parse adds nothing, so the fresh timings still publish.
+try:
+    previous = json.loads(output.read_text()) if output.exists() else {}
+except ValueError:
+    previous = {}
+if not isinstance(previous, dict):
+    previous = {}
 for filepath, per_browser in previous.items():
-    if filepath not in timings:
+    if filepath not in timings or not isinstance(per_browser, dict):
         continue
     for browser, seconds in per_browser.items():
-        if browser not in samples:
+        if browser not in samples and isinstance(seconds, (int, float)):
             timings[filepath][browser] = seconds
 
 with open(output, 'w') as f:
