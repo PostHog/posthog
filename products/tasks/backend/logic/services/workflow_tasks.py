@@ -99,7 +99,7 @@ SHALLOW_CLONE_SENTENCE = (
     "without a depth can stall for minutes, and `gh pr checkout` fetches without one. To read one, use "
     "`gh pr diff` or `gh api`. When you need its files, run `git fetch --depth <n> origin <ref>`, then "
     "read them with `git show FETCH_HEAD:<path>`. Check out `FETCH_HEAD` only for a branch of this repository, "
-    "never for a pull request from a fork. To commit to it, run "
+    "never for a pull request from a fork. To commit to that branch, run "
     "`git checkout -B <the pull request's head branch> FETCH_HEAD`."
 )
 
