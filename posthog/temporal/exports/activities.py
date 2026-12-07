@@ -4,7 +4,6 @@ import threading
 import traceback
 import contextlib
 from collections.abc import AsyncIterator
-from typing import Optional
 
 from django.conf import settings
 
@@ -61,7 +60,7 @@ _subscription_export_slots = asyncio.Semaphore(settings.SUBSCRIPTION_EXPORT_MAX_
 
 
 @contextlib.asynccontextmanager
-async def _export_slot(source: Optional[str]) -> AsyncIterator[None]:
+async def _export_slot(source: str | None) -> AsyncIterator[None]:
     if source != EventSource.SUBSCRIPTION:
         yield
         return
