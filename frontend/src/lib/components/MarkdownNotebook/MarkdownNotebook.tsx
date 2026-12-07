@@ -267,7 +267,13 @@ import {
     NotebookTextBlockNode,
     NotebookTextSelectionRange,
 } from './types'
-import { cloneNotebookNode, getInlineText, getNodeFingerprint, normalizeInlineNodes } from './utils'
+import {
+    buildHeadingAnchorIds,
+    cloneNotebookNode,
+    getInlineText,
+    getNodeFingerprint,
+    normalizeInlineNodes,
+} from './utils'
 
 export type NotebookBtwContext = {
     markdown: string
@@ -318,6 +324,8 @@ export type MarkdownNotebookProps = {
     /** Public/shared read-only renders: hide per-block resource links whose relative URLs would
      * resolve against the viewer's project rather than the author's. */
     hideResourceLinks?: boolean
+    /** Absolute URL of this notebook. When set, each heading shows a button that copies a link to it. */
+    sectionLinkBaseUrl?: string
     placeholder?: string
     /** Content pinned above the canvas, laid out on the canvas's own column so it lines up with
      * the blocks below it at any width. For a caller whose panel belongs to the notebook rather
@@ -713,6 +721,7 @@ function MarkdownNotebookEditor({
     aiWritingNodeIndexes,
     allowViewModeFilters = false,
     hideResourceLinks = false,
+    sectionLinkBaseUrl,
     placeholder = 'Start writing...',
     canvasHeader,
     className,
@@ -3098,6 +3107,7 @@ function MarkdownNotebookEditor({
 
     const renderedNodes = getRenderedNodes()
     const aiWritingPlaceholderNodeIds = useMemo(() => getAIWritingPlaceholderNodeIds(document.nodes), [document.nodes])
+    const headingAnchorIds = useMemo(() => buildHeadingAnchorIds(document.nodes), [document.nodes])
     const focusAIPromptNodeId = useMemo(
         () => (focusAIPromptRequest === undefined ? null : getLatestEmptyAIPromptNodeId(document.nodes)),
         [document.nodes, focusAIPromptRequest]
@@ -7114,6 +7124,7 @@ function MarkdownNotebookEditor({
             getFilteredInsertCommands(insertCommands, insertMenu.query).length === 0
 
         const isDraggableRow = mode === 'edit' && !isTitleRow && !isDiscussionCommentNode(node) && !isAIWritingNode
+        const anchorId = headingAnchorIds.get(node.id)
 
         return (
             <div
@@ -7206,6 +7217,8 @@ function MarkdownNotebookEditor({
                     allowViewModeFilters,
                     hideResourceLinks,
                     isSelected: selectedComponentNodeIds.has(node.id),
+                    anchorId,
+                    sectionLinkUrl: sectionLinkBaseUrl && anchorId ? `${sectionLinkBaseUrl}#${anchorId}` : undefined,
                     toggleComponentPanel: (panel) => {
                         const nextPanels = {
                             ...nodeComponentPanels,
@@ -7352,6 +7365,8 @@ function MarkdownNotebookEditor({
             componentPanelCache[node.id],
             placeholderNodeId === node.id ? placeholder : null,
             hideResourceLinks,
+            headingAnchorIds.get(node.id),
+            sectionLinkBaseUrl,
             allowViewModeFilters,
             mergedRegistry,
             insertCommands,

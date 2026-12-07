@@ -38,6 +38,8 @@ export function renderNode({
     allowViewModeFilters,
     hideResourceLinks,
     isSelected,
+    anchorId,
+    sectionLinkUrl,
     toggleComponentPanel,
     setLocalComponentPanels,
     rememberComponentPanels,
@@ -91,6 +93,8 @@ export function renderNode({
     allowViewModeFilters?: boolean
     hideResourceLinks?: boolean
     isSelected: boolean
+    anchorId?: string
+    sectionLinkUrl?: string
     toggleComponentPanel: (panel: ComponentPanel) => void
     setLocalComponentPanels: (nodeId: string, panels: ComponentPanelVisibility) => void
     rememberComponentPanels: (nodeId: string, panels: ComponentPanelVisibility) => void
@@ -277,6 +281,8 @@ export function renderNode({
         <EditableTextBlock
             node={node}
             isTitleBlock={nodeIndex === 0}
+            anchorId={anchorId}
+            sectionLinkUrl={sectionLinkUrl}
             mode={mode}
             placeholder={placeholder}
             setBlockRef={setBlockRef}

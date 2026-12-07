@@ -364,6 +364,27 @@
     opacity: 1;
 }
 
+.MarkdownNotebook__section-link {
+    grid-row: 1;
+    grid-column: 2;
+    justify-self: end;
+    color: var(--color-text-secondary);
+    user-select: none;
+    opacity: 0;
+    transition: opacity 120ms ease;
+}
+
+.MarkdownNotebook__row:hover .MarkdownNotebook__section-link,
+.MarkdownNotebook__section-link:focus-within {
+    opacity: 1;
+}
+
+// Both sit in one grid cell: the heading keeps its full width and leaves room for the link at its end.
+.MarkdownNotebook__text-row:has(> .MarkdownNotebook__section-link) > .MarkdownNotebook__text-block {
+    grid-row: 1;
+    padding-right: 1.75rem;
+}
+
 .MarkdownNotebook__drag-handle {
     position: absolute;
     top: 0.25rem;
@@ -640,7 +661,8 @@
     width: calc(var(--markdown-notebook-content-offset) + 1rem + var(--markdown-notebook-quote-indent));
 }
 
-.MarkdownNotebook__text-group .MarkdownNotebook__text-block {
+.MarkdownNotebook__text-group .MarkdownNotebook__text-block,
+.MarkdownNotebook__text-group .MarkdownNotebook__section-link {
     grid-column: 1;
 }
 
@@ -648,11 +670,13 @@
     grid-column: 1;
 }
 
-.MarkdownNotebook__text-group .MarkdownNotebook__row:first-child .MarkdownNotebook__text-block--heading {
+.MarkdownNotebook__text-group .MarkdownNotebook__row:first-child .MarkdownNotebook__text-block--heading,
+.MarkdownNotebook__text-group .MarkdownNotebook__row:first-child .MarkdownNotebook__section-link {
     margin-top: 0;
 }
 
-.MarkdownNotebook__text-group .MarkdownNotebook__row:last-child .MarkdownNotebook__text-block--heading {
+.MarkdownNotebook__text-group .MarkdownNotebook__row:last-child .MarkdownNotebook__text-block--heading,
+.MarkdownNotebook__text-group .MarkdownNotebook__row:last-child .MarkdownNotebook__section-link {
     margin-bottom: 0;
 }
 
@@ -929,10 +953,16 @@
 .MarkdownNotebook__text-block--heading {
     font-weight: 700;
     line-height: 1.2;
+    scroll-margin-top: var(--breadcrumbs-height-full);
+}
+
+// The section link takes the margins of its heading, so the row centers both on one line.
+h1.MarkdownNotebook__text-block--heading,
+h1.MarkdownNotebook__text-block--heading + .MarkdownNotebook__section-link {
+    margin: 1rem 0 0.5rem;
 }
 
 h1.MarkdownNotebook__text-block--heading {
-    margin: 1rem 0 0.5rem;
     font-size: 2rem;
 }
 
@@ -940,13 +970,21 @@ h1.MarkdownNotebook__text-block.MarkdownNotebook__text-block--heading.MarkdownNo
     margin-top: 0;
 }
 
-h2.MarkdownNotebook__text-block--heading {
+h2.MarkdownNotebook__text-block--heading,
+h2.MarkdownNotebook__text-block--heading + .MarkdownNotebook__section-link {
     margin: 0.875rem 0 0.4375rem;
+}
+
+h2.MarkdownNotebook__text-block--heading {
     font-size: 1.5rem;
 }
 
-h3.MarkdownNotebook__text-block--heading {
+h3.MarkdownNotebook__text-block--heading,
+h3.MarkdownNotebook__text-block--heading + .MarkdownNotebook__section-link {
     margin: 0.75rem 0 0.375rem;
+}
+
+h3.MarkdownNotebook__text-block--heading {
     font-size: 1.25rem;
 }
 

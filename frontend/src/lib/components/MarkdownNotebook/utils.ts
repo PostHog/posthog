@@ -1,3 +1,5 @@
+import { slugify } from 'lib/utils/strings'
+
 import {
     NotebookBlockNode,
     NotebookComponentProps,
@@ -89,6 +91,24 @@ export function getNodeText(node: NotebookBlockNode): string {
         return `${node.tagName}:${JSON.stringify(node.props)}`
     }
     return ''
+}
+
+export function buildHeadingAnchorIds(nodes: NotebookBlockNode[]): Map<string, string> {
+    const anchorIds = new Map<string, string>()
+    const usedAnchorIds = new Set<string>()
+    for (const node of nodes) {
+        if (node.type !== 'heading') {
+            continue
+        }
+        const baseAnchorId = `section-${slugify(getNodeText(node)) || 'untitled'}`
+        let anchorId = baseAnchorId
+        for (let suffix = 1; usedAnchorIds.has(anchorId); suffix++) {
+            anchorId = `${baseAnchorId}-${suffix}`
+        }
+        usedAnchorIds.add(anchorId)
+        anchorIds.set(node.id, anchorId)
+    }
+    return anchorIds
 }
 
 export function getNodeSignature(node: NotebookBlockNode): string {

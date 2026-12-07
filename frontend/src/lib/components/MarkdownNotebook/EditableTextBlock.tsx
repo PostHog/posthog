@@ -1,4 +1,5 @@
 import clsx from 'clsx'
+import posthog from 'posthog-js'
 import {
     ClipboardEvent as ReactClipboardEvent,
     FormEvent,
@@ -12,6 +13,9 @@ import {
 
 import { IconX } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
+
+import { IconLink } from 'lib/lemon-ui/icons'
+import { copyToClipboard } from 'lib/utils/copyToClipboard'
 
 import {
     getSlashCommandQuery,
@@ -46,6 +50,8 @@ const AI_THINKING_LABEL = 'Thinking...'
 export function EditableTextBlock({
     node,
     isTitleBlock,
+    anchorId,
+    sectionLinkUrl,
     mode,
     placeholder,
     setBlockRef,
@@ -76,6 +82,8 @@ export function EditableTextBlock({
 }: {
     node: NotebookTextBlockNode
     isTitleBlock: boolean
+    anchorId?: string
+    sectionLinkUrl?: string
     mode: NotebookMode
     placeholder: string | undefined
     setBlockRef: (element: HTMLElement | null) => void
@@ -670,6 +678,7 @@ export function EditableTextBlock({
             ) : null}
             <TextTag
                 ref={setElementRef}
+                id={anchorId}
                 className={clsx(
                     'MarkdownNotebook__text-block',
                     `MarkdownNotebook__text-block--${node.type}`,
@@ -695,6 +704,22 @@ export function EditableTextBlock({
                 onMouseUp={handleSelectionChange}
                 onKeyUp={handleSelectionChange}
             />
+            {sectionLinkUrl && !isTitleBlock ? (
+                <span className="MarkdownNotebook__section-link" contentEditable={false}>
+                    <LemonButton
+                        size="xsmall"
+                        icon={<IconLink />}
+                        tooltip="Copy link to section"
+                        aria-label="Copy link to section"
+                        data-attr="markdown-notebook-section-link"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                            void copyToClipboard(sectionLinkUrl, 'link to section')
+                            posthog.capture('notebook section link copied', { heading_level: node.level ?? 1 })
+                        }}
+                    />
+                </span>
+            ) : null}
         </div>
     )
 }

@@ -1,4 +1,5 @@
 import { useActions, useMountedLogic, useValues } from 'kea'
+import { router } from 'kea-router'
 import posthog from 'posthog-js'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
@@ -27,8 +28,10 @@ import {
 import type { MarkdownNotebookCaretPosition, RemoteNotebookCaret } from 'lib/components/MarkdownNotebook/remoteCarets'
 import type { NotebookBlockNode, NotebookComponentProps } from 'lib/components/MarkdownNotebook/types'
 import { getInlineText } from 'lib/components/MarkdownNotebook/utils'
+import { useAnchor } from 'lib/hooks/useAnchor'
 import { uploadFile } from 'lib/hooks/useUploadFiles'
 import { uuid } from 'lib/utils/dom'
+import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
 import { aiConsentLogic } from '~/layout/ai/aiConsentLogic'
@@ -95,6 +98,7 @@ export function MarkdownNotebookV2({
     const mountedNotebookLogic = useMountedLogic(notebookLogic)
     const {
         isEditable,
+        isLocalOnly,
         isShared,
         notebook,
         shortId,
@@ -103,6 +107,14 @@ export function MarkdownNotebookV2({
         markdownRemoteCarets,
     } = useValues(notebookLogic)
     const { user } = useValues(userLogic)
+    const { location } = useValues(router)
+    useAnchor(location.hash)
+    // A local-only notebook (scratchpad, canvas, template) has no URL that opens the same content for another person.
+    const sectionLinkBaseUrl = isShared
+        ? window.location.href.split('#')[0]
+        : isLocalOnly
+          ? undefined
+          : urls.absolute(urls.currentProject(urls.notebook(shortId)))
     const { dataProcessingAccepted } = useValues(aiConsentLogic)
     const { session: btwSession } = useValues(notebookBtwLogic({ shortId }))
     const { openBtw, closeBtw } = useActions(notebookBtwLogic({ shortId }))
@@ -775,6 +787,7 @@ export function MarkdownNotebookV2({
                         remoteVersion={notebook?.version}
                         mode={isEditable ? 'edit' : 'view'}
                         hideResourceLinks={isShared}
+                        sectionLinkBaseUrl={sectionLinkBaseUrl}
                         registry={markdownRegistry}
                         extraInsertCommands={isEditable ? buildExtraInsertCommands : undefined}
                         hiddenInsertCommandKeys={hiddenInsertCommandKeys}
