@@ -1067,6 +1067,17 @@ FIRECRAWL_EGRESS_PER_MINUTE_BUDGET = get_from_env("FIRECRAWL_EGRESS_PER_MINUTE_B
 FIRECRAWL_EGRESS_HOURLY_BUDGET = get_from_env("FIRECRAWL_EGRESS_HOURLY_BUDGET", 1000, type_cast=int)
 
 ####
+# DataForSEO, on PostHog's own account (see posthog/egress/dataforseo/)
+DATAFORSEO_LOGIN = get_from_env("DATAFORSEO_LOGIN", "")
+DATAFORSEO_PASSWORD = get_from_env("DATAFORSEO_PASSWORD", "")
+# Sized to DataForSEO's limit of 30 simultaneous requests per account, which binds long before its per-minute one.
+DATAFORSEO_EGRESS_PER_MINUTE_BUDGET = get_from_env("DATAFORSEO_EGRESS_PER_MINUTE_BUDGET", 60, type_cast=int)
+DATAFORSEO_EGRESS_HOURLY_BUDGET = get_from_env("DATAFORSEO_EGRESS_HOURLY_BUDGET", 2000, type_cast=int)
+DATAFORSEO_EGRESS_DAILY_BUDGET = get_from_env("DATAFORSEO_EGRESS_DAILY_BUDGET", 10000, type_cast=int)
+# One project's daily share of the account: two full runs of a 100-prompt set on five engines. 0 sends none.
+DATAFORSEO_EGRESS_PROJECT_DAILY_BUDGET = get_from_env("DATAFORSEO_EGRESS_PROJECT_DAILY_BUDGET", 1000, type_cast=int)
+
+####
 # TypeSafe (System One judgments from the Jev model, see posthog/egress/typesafe/)
 TYPESAFE_API_KEY = get_from_env("TYPESAFE_API_KEY", "")
 # Half of TypeSafe's published per-minute request limit, which can change without notice.
