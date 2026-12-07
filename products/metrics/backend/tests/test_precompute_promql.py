@@ -30,6 +30,7 @@ from products.metrics.backend.precompute.promql_plan import (
     _is_delta_histogram,
     histogram_quantile,
     parse_promql,
+    step_skips_samples_hint,
 )
 from products.metrics.backend.promql import run_promql_range
 from products.metrics.backend.tests._fake_snuffle import FakeSnuffle, fake_snuffle
@@ -132,6 +133,41 @@ class TestParsePromQL(SimpleTestCase):
     def test_histogram_quantile_matches_prometheus(self, _name, quantile, buckets, expected):
         value = histogram_quantile(quantile, buckets)
         assert (math.isnan(value) and math.isnan(expected)) or value == pytest.approx(expected)
+
+    @parameterized.expand(
+        [
+            (
+                "range_smaller_than_auto_step",
+                "sum(increase(x[15m]))",
+                None,
+                "The step is 30m, wider than the [15m] range in the expression, so the samples between ranges are "
+                "skipped. Set interval to minute_15, or widen the range to [30m] or more.",
+            ),
+            (
+                "smallest_of_several_ranges",
+                "rate(a[1h]) / rate(b[5m])",
+                "minute_30",
+                "The step is 30m, wider than the [5m] range in the expression, so the samples between ranges are "
+                "skipped. Set interval to minute_5, or widen the range to [30m] or more.",
+            ),
+            (
+                "no_interval_fine_enough",
+                "rate(x[10s])",
+                None,
+                "The step is 30m, wider than the [10s] range in the expression, so the samples between ranges are "
+                "skipped. Widen the range to [30m] or more.",
+            ),
+            ("range_equal_to_step", "sum(increase(x[30m]))", None, None),
+            ("range_wider_than_step", "rate(x[1h])", None, None),
+            ("no_range", "sum(up)", None, None),
+            ("grafana_variable", "rate(x[$__rate_interval])", None, None),
+            ("unparseable_range", "rate(x[5])", None, None),
+            ("subquery", "max_over_time(rate(x[5m])[1h:])", None, None),
+        ]
+    )
+    def test_step_skips_samples_hint(self, _name, expr, interval, expected):
+        date_to = dt.datetime(2026, 11, 12, 12, tzinfo=dt.UTC)
+        assert step_skips_samples_hint(expr, date_to - dt.timedelta(hours=25), date_to, interval) == expected
 
 
 def _snuffle() -> FakeSnuffle:

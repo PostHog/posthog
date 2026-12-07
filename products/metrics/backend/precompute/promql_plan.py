@@ -39,6 +39,7 @@ from products.metrics.backend.dashboard_import.promql_text import Token, tokeniz
 from products.metrics.backend.facade.contracts import MAX_PROMQL_LENGTH
 from products.metrics.backend.facade.enums import AttributeScope, PrecomputedMetricKind
 from products.metrics.backend.metric_query_runner import (
+    _INTERVAL_LADDER,
     _QUERY_SETTINGS,
     _align_to_interval,
     _interval_step,
@@ -64,6 +65,7 @@ from products.metrics.backend.precompute.store import (
     read_entries,
 )
 from products.metrics.backend.promql import fill_range_variables
+from products.metrics.backend.query_interval import _DURATION_INTERVALS
 
 HOUR = dt.timedelta(hours=1)
 DELTA_HISTOGRAM_BUCKET = dt.timedelta(hours=6)
@@ -192,6 +194,36 @@ def parse_duration(text: str) -> dt.timedelta | None:
         int(amount) * (_DURATION_UNITS[unit] // _MILLISECOND) for amount, unit in _DURATION.findall(text)
     )
     return dt.timedelta(milliseconds=milliseconds) if milliseconds <= _MAX_WINDOW // _MILLISECOND else None
+
+
+def step_skips_samples_hint(
+    expr: str, date_from: dt.datetime, date_to: dt.datetime, interval: str | None
+) -> str | None:
+    """Explain the samples a range query skips when its step is wider than the smallest `[range]` in `expr`."""
+    tokens = [token for token in tokenize(expr) if token.kind != "space"]
+    ranges: list[tuple[dt.timedelta, str]] = []
+    for index, token in enumerate(tokens):
+        if token.kind == "punct" and token.text == "[":
+            closing = next((i for i in range(index + 1, len(tokens)) if tokens[i].text == "]"), len(tokens))
+            inner = "".join(t.text for t in tokens[index + 1 : closing])
+            # A subquery sets its own step, so the query step says nothing about the ranges inside it.
+            if ":" in inner:
+                return None
+            if (duration := parse_duration(inner)) is not None:
+                ranges.append((duration, inner))
+    resolved = _resolve_interval(date_from, date_to, interval)
+    step_text = next(text for text, name in _DURATION_INTERVALS.items() if name == resolved)
+    if not ranges or min(ranges)[0] >= _interval_step(resolved):
+        return None
+    smallest, range_text = min(ranges)
+    fitting = [name for name, width, _ in _INTERVAL_LADDER if width <= smallest]
+    # The window can be too wide for a finer interval, which then coarsens back to this step.
+    finer = fitting[-1] if fitting and _resolve_interval(date_from, date_to, fitting[-1]) == fitting[-1] else None
+    fix = f"Set interval to {finer}, or widen" if finer else "Widen"
+    return (
+        f"The step is {step_text}, wider than the [{range_text}] range in the expression, so the samples between "
+        f"ranges are skipped. {fix} the range to [{step_text}] or more."
+    )
 
 
 def _labels(parser: _Parser) -> tuple[str, ...]:

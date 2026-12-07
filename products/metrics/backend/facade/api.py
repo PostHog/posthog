@@ -127,6 +127,7 @@ from products.metrics.backend.precompute.promql_plan import (
     plan_promql,
     read_promql_entries,
     read_raw_tail_entries,
+    step_skips_samples_hint,
 )
 from products.metrics.backend.precompute.store import TooManySeriesError, TooManyStoredPointsError, merge_entries
 from products.metrics.backend.prometheus_usage import report_prometheus_api_usage as _report_prometheus_api_usage
@@ -773,6 +774,11 @@ def run_promql_query(
     return [
         replace(s, points=tuple(p for p in s.points if dt.datetime.fromisoformat(p.time) < date_to)) for s in series
     ]
+
+
+def promql_step_hint(*, expr: str, date_from: dt.datetime, date_to: dt.datetime, interval: str | None) -> str | None:
+    """Explain the samples a PromQL range query skips when its step is wider than a range in the expression."""
+    return step_skips_samples_hint(expr, date_from, date_to, interval)
 
 
 # An instant builder query reads 5-minute buckets unless told otherwise: every series scraped at least once

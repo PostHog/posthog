@@ -59,6 +59,7 @@ from products.metrics.backend.facade.api import (
     list_metric_query_counts,
     list_metric_variable_options,
     metric_instant_window,
+    promql_step_hint,
     run_metric_instant_query,
     run_metric_query,
     run_promql_instant_query,
@@ -584,7 +585,7 @@ class _MetricQueryResponseSerializer(serializers.Serializer):
     )
     hint = serializers.CharField(
         required=False,
-        help_text="Set when the query returned no points, with what to check before querying again, or when a histogram_quantile merged different bucket layouts, with how to read the result.",
+        help_text="Set when the query returned no points, with what to check before querying again, when a histogram_quantile merged different bucket layouts, with how to read the result, or when a PromQL step is wider than a range in the expression, so samples between steps are skipped.",
     )
     omitted_empty_series = serializers.IntegerField(
         required=False,
@@ -627,6 +628,7 @@ def _series_response(
     limit: int | None = None,
     shape: str = "points",
     url_params: str = "",
+    step_hint: str | None = None,
 ) -> Response:
     response_data: dict = {}
     layout_count = max((s.histogram_layout_count or 0 for s in series), default=0)
@@ -634,6 +636,8 @@ def _series_response(
         response_data["hint"] = _NO_SERIES_HINT
     elif layout_count > 1:
         response_data["hint"] = _mixed_layouts_hint(layout_count)
+    elif step_hint:
+        response_data["hint"] = step_hint
     if drop_empty_series:
         kept = [s for s in series if any(point.value for point in s.points)]
         if omitted := len(series) - len(kept):
@@ -1890,7 +1894,15 @@ class MetricsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             team=self.team,
             request=request,
         )
-        return _series_response(series, **_response_options(request, query_data, self.team))
+        step_hint = None
+        if not query_data.get("instant"):
+            step_hint = promql_step_hint(
+                expr=query_data["promql"],
+                date_from=query_data["dateFrom"],
+                date_to=date_to,
+                interval=query_data.get("interval"),
+            )
+        return _series_response(series, **_response_options(request, query_data, self.team), step_hint=step_hint)
 
     @extend_schema(request=_MetricSamplesRequestSerializer, responses={200: _MetricSamplesResponseSerializer})
     @action(detail=False, methods=["POST"], required_scopes=["metrics:read"])
