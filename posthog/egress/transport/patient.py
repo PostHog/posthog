@@ -1,0 +1,224 @@
+"""Bounded waits and retries around one egress call, for callers that may wait.
+
+The limiter never sleeps, because where a caller may wait depends on its runtime. A web request
+must not wait at all. A Celery task can retry later. An import step or a Temporal activity can
+wait in place. :class:`PatientCaller` is for the last kind: the caller opts in by building one and
+passing the ``sleep`` it may use.
+
+One :meth:`PatientCaller.send` wraps one ``<domain>_request`` call and does what each vendor
+client used to hand-roll:
+
+- it waits and sends again when the domain's budget sheds the call;
+- it retries a connection error, an allowed timeout, and a transient status (5xx by default) with
+  a capped exponential backoff;
+- it waits for the vendor's 429, for the time the vendor asks for, up to a cap.
+
+It never retries a refused redirect or any other 4xx, and it hands every other response back for
+the caller to handle. A request error that leaves it is a :class:`PatientCallFailed` that names
+only the error type and the HTTP status, because the original error can hold the URL, a header or
+the body.
+"""
+
+from collections.abc import Callable
+from typing import cast
+
+import requests
+
+from posthog.dataclasses import frozen
+from posthog.egress.transport.transport import EgressBudgetExhausted
+
+SERVER_ERROR_STATUSES = frozenset(range(500, 600))
+
+
+def retry_after_seconds(response: requests.Response) -> float | None:
+    """The wait from a ``Retry-After`` header in whole seconds. The HTTP-date form gives None."""
+    value = response.headers.get("Retry-After")
+    if value is None:
+        return None
+    value = value.strip()
+    # str.isdigit also accepts characters such as "²" that int() refuses.
+    if not (value.isascii() and value.isdigit()):
+        return None
+    return float(value)
+
+
+def _no_wait() -> float:
+    return 0.0
+
+
+@frozen
+class TransientRetries:
+    """Retries for a failure that a later attempt can fix.
+
+    ``retry_read_timeouts`` is False for a billed vendor: a read timeout can come after the vendor
+    ran the call. A connect timeout always counts as transient, because the request never left.
+    """
+
+    max_retries: int = 3
+    backoff_base_seconds: float = 1.0
+    backoff_cap_seconds: float = 30.0
+    statuses: frozenset[int] = SERVER_ERROR_STATUSES
+    retry_read_timeouts: bool = True
+
+
+@frozen
+class RateLimitWaits:
+    """Waits for a 429. ``read_wait_seconds`` reads the wait the vendor asks for, and a domain with
+    its own reset header passes its own reader. A wait over ``max_wait_seconds`` is cut to it."""
+
+    max_waits: int = 3
+    max_wait_seconds: float = 60.0
+    read_wait_seconds: Callable[[requests.Response], float | None] = retry_after_seconds
+
+
+@frozen
+class BudgetWaits:
+    """Waits when the domain's egress budget sheds the call. ``wait_seconds`` is the domain's pace
+    or admission helper, or a constant for a domain without one."""
+
+    max_waits: int
+    wait_seconds: Callable[[], float] = _no_wait
+
+
+@frozen
+class PatiencePolicy:
+    """How long one call may take. ``budget=None`` raises the first shed to the caller."""
+
+    transient: TransientRetries = TransientRetries()
+    rate_limit: RateLimitWaits = RateLimitWaits()
+    budget: BudgetWaits | None = None
+
+
+class PatientCallFailed(requests.RequestException):
+    """The call failed for good. ``error_type`` is the type of the last request error, and
+    ``status_code`` is the last HTTP status. The message names only these two."""
+
+    def __init__(self, *, error_type: type[Exception] | None = None, status_code: int | None = None) -> None:
+        if status_code is not None:
+            reason = f"HTTP {status_code}"
+        elif error_type is not None:
+            reason = error_type.__name__
+        else:
+            reason = "unknown error"
+        super().__init__(f"Egress call failed: {reason}")
+        self.error_type = error_type
+        self.status_code = status_code
+
+
+class ResponseTooLarge(Exception):
+    """The response body is larger than the caller allows."""
+
+
+def read_capped_body(response: requests.Response, *, max_bytes: int) -> bytes:
+    """Read a body sent with ``stream=True``, and raise :class:`ResponseTooLarge` past ``max_bytes``.
+
+    It reads one byte past the cap, so an oversized body never reaches memory in full. The caller
+    closes the response.
+    """
+    body = response.raw.read(max_bytes + 1, decode_content=True)
+    if len(body) > max_bytes:
+        raise ResponseTooLarge(f"Response body is larger than {max_bytes} bytes")
+    return body
+
+
+class PatientCaller:
+    """Sends one egress call with the waits and retries of a :class:`PatiencePolicy`.
+
+    ``sleep`` has no default, so every wait is one the caller chose. A caller with a deadline
+    passes a ``sleep`` that raises when the wait would pass it. ``before_send`` runs before each
+    send, for pacing that the caller owns.
+    """
+
+    def __init__(
+        self,
+        policy: PatiencePolicy,
+        *,
+        sleep: Callable[[float], None],
+        before_send: Callable[[], None] | None = None,
+    ) -> None:
+        self._policy = policy
+        self._sleep = sleep
+        self._before_send = before_send
+
+    def _wait(self, seconds: float) -> None:
+        if seconds > 0:
+            self._sleep(seconds)
+
+    # object, not a type variable: hoglint's orm-independent rule cannot judge a type variable or Any here.
+    def admit(self, call: Callable[[], object]) -> object:
+        """Run ``call``, and wait and run it again when the egress budget sheds it.
+
+        This is the budget part of :meth:`send` alone, for a caller that wraps a typed client
+        rather than one request. The last shed is raised unchanged: it holds no request details.
+        """
+        sheds = 0
+        while True:
+            if self._before_send is not None:
+                self._before_send()
+            try:
+                return call()
+            except EgressBudgetExhausted:
+                budget = self._policy.budget
+                if budget is None or sheds >= budget.max_waits:
+                    raise
+                sheds += 1
+                self._wait(budget.wait_seconds())
+
+    def _is_transient_error(self, error: requests.RequestException) -> bool:
+        # A connect timeout is also a ConnectionError, so test it before the read timeout rule.
+        if isinstance(error, requests.ConnectTimeout):
+            return True
+        if isinstance(error, requests.Timeout):
+            return self._policy.transient.retry_read_timeouts
+        return isinstance(error, requests.ConnectionError)
+
+    def _backoff_seconds(self, retry: int) -> float:
+        transient = self._policy.transient
+        return min(transient.backoff_base_seconds * 2.0 ** (retry - 1), transient.backoff_cap_seconds)
+
+    def _vendor_wait_seconds(self, response: requests.Response, *, fallback: float) -> float:
+        rate_limit = self._policy.rate_limit
+        asked = rate_limit.read_wait_seconds(response)
+        if asked is None:
+            return fallback
+        return min(asked, rate_limit.max_wait_seconds)
+
+    def send(self, request: Callable[[], requests.Response]) -> requests.Response:
+        """Send ``request`` until it gives a response the caller must handle, and return it.
+
+        Raises :class:`PatientCallFailed` when a request error is not transient or when the
+        retries or rate-limit waits run out, and the domain's ``EgressBudgetExhausted`` when the
+        budget waits run out.
+        """
+        transient = self._policy.transient
+        rate_limit = self._policy.rate_limit
+        retries = 0
+        rate_limit_waits = 0
+        while True:
+            try:
+                response = cast(requests.Response, self.admit(request))
+            except requests.RequestException as error:
+                if not self._is_transient_error(error) or retries >= transient.max_retries:
+                    status_code = error.response.status_code if error.response is not None else None
+                    raise PatientCallFailed(error_type=type(error), status_code=status_code) from None
+                retries += 1
+                self._wait(self._backoff_seconds(retries))
+                continue
+
+            if response.status_code == 429:
+                response.close()
+                if rate_limit_waits >= rate_limit.max_waits:
+                    raise PatientCallFailed(status_code=429)
+                rate_limit_waits += 1
+                self._wait(self._vendor_wait_seconds(response, fallback=self._backoff_seconds(rate_limit_waits)))
+                continue
+
+            if response.status_code in transient.statuses:
+                response.close()
+                if retries >= transient.max_retries:
+                    raise PatientCallFailed(status_code=response.status_code)
+                retries += 1
+                self._wait(self._vendor_wait_seconds(response, fallback=self._backoff_seconds(retries)))
+                continue
+
+            return response

@@ -1,0 +1,211 @@
+import traceback
+
+from django.test import SimpleTestCase
+
+import requests
+import responses
+from parameterized import parameterized
+
+from posthog.egress.transport.patient import (
+    BudgetWaits,
+    PatiencePolicy,
+    PatientCaller,
+    PatientCallFailed,
+    RateLimitWaits,
+    ResponseTooLarge,
+    TransientRetries,
+    read_capped_body,
+)
+from posthog.egress.transport.transport import EgressBudgetExhausted, EgressRedirectRefused
+
+_SECRET = "sk_live_secret_value"
+_URL = f"https://api.example.com/v1/items?token={_SECRET}"
+
+
+def _get() -> requests.Response:
+    return requests.get(_URL, headers={"Authorization": f"Bearer {_SECRET}"}, stream=True, timeout=5)
+
+
+def _reset_header_seconds(response: requests.Response) -> float | None:
+    value = response.headers.get("x-ratelimit-reset")
+    return float(value) if value is not None else None
+
+
+class TestPatientCaller(SimpleTestCase):
+    def setUp(self) -> None:
+        self.sleeps: list[float] = []
+
+    def _caller(self, policy: PatiencePolicy) -> PatientCaller:
+        return PatientCaller(policy, sleep=self.sleeps.append)
+
+    @parameterized.expand(
+        [
+            ("server_error", {"status": 503}),
+            ("connection_error", {"body": requests.ConnectionError(_URL)}),
+            ("connect_timeout_on_a_billed_vendor", {"body": requests.ConnectTimeout(_URL)}),
+        ]
+    )
+    @responses.activate
+    def test_transient_failure_is_retried_after_a_backoff(self, _name: str, failure: dict[str, object]) -> None:
+        responses.add(responses.GET, _URL, **failure)  # type: ignore[arg-type]
+        responses.add(responses.GET, _URL, json={"ok": True})
+        caller = self._caller(PatiencePolicy(transient=TransientRetries(retry_read_timeouts=False)))
+
+        response = caller.send(_get)
+
+        assert response.status_code == 200
+        assert self.sleeps == [1.0]
+
+    @parameterized.expand(
+        [
+            ("server_error", {"status": 502}, 502, None),
+            ("connection_error", {"body": requests.ConnectionError(f"failed for {_URL}")}, None, "ConnectionError"),
+        ]
+    )
+    @responses.activate
+    def test_retries_run_out_with_an_error_that_names_no_request_detail(
+        self, _name: str, failure: dict[str, object], status_code: int | None, error_name: str | None
+    ) -> None:
+        responses.add(responses.GET, _URL, **failure)  # type: ignore[arg-type]
+        caller = self._caller(
+            PatiencePolicy(transient=TransientRetries(max_retries=3, backoff_base_seconds=1.0, backoff_cap_seconds=3.0))
+        )
+
+        with self.assertRaises(PatientCallFailed) as raised:
+            caller.send(_get)
+
+        error = raised.exception
+        assert error.status_code == status_code
+        assert (error.error_type.__name__ if error.error_type else None) == error_name
+        logged = "".join(traceback.format_exception(error))
+        assert _SECRET not in logged
+        assert "example.com" not in logged
+        assert error.request is None and error.response is None
+        assert len(responses.calls) == 4
+        assert self.sleeps == [1.0, 2.0, 3.0]
+
+    @parameterized.expand(
+        [
+            ("retry_after", RateLimitWaits(), {"Retry-After": "7"}, 7.0),
+            (
+                "vendor_reset_header",
+                RateLimitWaits(read_wait_seconds=_reset_header_seconds),
+                {"x-ratelimit-reset": "12"},
+                12.0,
+            ),
+            ("wait_over_the_cap", RateLimitWaits(max_wait_seconds=60.0), {"Retry-After": "9999"}, 60.0),
+            ("no_header_backs_off", RateLimitWaits(), {}, 1.0),
+        ]
+    )
+    @responses.activate
+    def test_rate_limited_call_waits_as_the_vendor_asks(
+        self, _name: str, rate_limit: RateLimitWaits, headers: dict[str, str], expected_wait: float
+    ) -> None:
+        responses.add(responses.GET, _URL, status=429, headers=headers)
+        responses.add(responses.GET, _URL, json={"ok": True})
+
+        response = self._caller(PatiencePolicy(rate_limit=rate_limit)).send(_get)
+
+        assert response.status_code == 200
+        assert self.sleeps == [expected_wait]
+
+    @responses.activate
+    def test_rate_limit_waits_run_out(self) -> None:
+        responses.add(responses.GET, _URL, status=429, headers={"Retry-After": "1"})
+
+        with self.assertRaises(PatientCallFailed) as raised:
+            self._caller(PatiencePolicy(rate_limit=RateLimitWaits(max_waits=2))).send(_get)
+
+        assert raised.exception.status_code == 429
+        assert len(responses.calls) == 3
+
+    @parameterized.expand(
+        [
+            ("waits_then_sends", 2, None),
+            ("waits_run_out", 3, EgressBudgetExhausted),
+        ]
+    )
+    def test_shed_waits_for_the_time_the_domain_gives(
+        self, _name: str, sheds: int, expected_error: type[Exception] | None
+    ) -> None:
+        calls: list[int] = []
+
+        def shed_then_succeed() -> str:
+            calls.append(1)
+            if len(calls) <= sheds:
+                raise EgressBudgetExhausted("budget spent", scope="default")
+            return "sent"
+
+        caller = self._caller(PatiencePolicy(budget=BudgetWaits(max_waits=2, wait_seconds=lambda: 3.5)))
+
+        if expected_error is None:
+            assert caller.admit(shed_then_succeed) == "sent"
+        else:
+            with self.assertRaises(expected_error):
+                caller.admit(shed_then_succeed)
+        assert self.sleeps == [3.5, 3.5]
+
+    def test_shed_without_budget_waits_is_raised_at_once(self) -> None:
+        def shed() -> requests.Response:
+            raise EgressBudgetExhausted("budget spent")
+
+        with self.assertRaises(EgressBudgetExhausted):
+            self._caller(PatiencePolicy()).send(shed)
+        assert self.sleeps == []
+
+    def test_before_send_runs_before_every_attempt(self) -> None:
+        paced: list[int] = []
+        attempts: list[int] = []
+
+        def shed_once() -> str:
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise EgressBudgetExhausted("budget spent")
+            return "sent"
+
+        caller = PatientCaller(
+            PatiencePolicy(budget=BudgetWaits(max_waits=1)),
+            sleep=self.sleeps.append,
+            before_send=lambda: paced.append(1),
+        )
+
+        assert caller.admit(shed_once) == "sent"
+        assert len(paced) == 2
+
+    @parameterized.expand(
+        [
+            ("refused_redirect", {"body": EgressRedirectRefused("example answered with a redirect")}, None),
+            ("read_timeout_on_a_billed_vendor", {"body": requests.ReadTimeout(_URL)}, None),
+            ("not_found", {"status": 404}, 404),
+            ("bad_request", {"status": 400}, 400),
+        ]
+    )
+    @responses.activate
+    def test_is_sent_once(self, _name: str, answer: dict[str, object], returned_status: int | None) -> None:
+        responses.add(responses.GET, _URL, **answer)  # type: ignore[arg-type]
+        caller = self._caller(PatiencePolicy(transient=TransientRetries(retry_read_timeouts=False)))
+
+        if returned_status is None:
+            with self.assertRaises(PatientCallFailed):
+                caller.send(_get)
+        else:
+            assert caller.send(_get).status_code == returned_status
+        assert len(responses.calls) == 1
+        assert self.sleeps == []
+
+    @parameterized.expand(
+        [
+            ("at_the_cap", 8, None),
+            ("over_the_cap", 9, ResponseTooLarge),
+        ]
+    )
+    @responses.activate
+    def test_capped_body_read(self, _name: str, size: int, expected_error: type[Exception] | None) -> None:
+        responses.add(responses.GET, _URL, body=b"x" * size)
+        response = _get()
+
+        if expected_error is None:
+            assert read_capped_body(response, max_bytes=8) == b"x" * size
+        else:
+            with self.assertRaises(expected_error):
+                read_capped_body(response, max_bytes=8)
