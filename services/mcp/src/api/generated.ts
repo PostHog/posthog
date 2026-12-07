@@ -89056,48 +89056,6 @@ export namespace Schemas {
     }
 
     /**
-     * Read-only serializer for Integration info embedded in external references
-     */
-    export interface SessionRecordingExternalReferenceIntegration {
-      readonly id: number;
-      /** The provider of the integration, for example 'github'. */
-      readonly kind: string;
-      readonly display_name: string;
-    }
-
-    /**
-     * Get provider-specific metadata (e.g. repository for GitHub, project for Jira)
-     */
-    export type SessionRecordingExternalRefMetadata = {[key: string]: string};
-
-    /**
-     * Serializer for linking session recordings to external issue trackers.
-     * Reuses error tracking's integration infrastructure
-     */
-    export interface SessionRecordingExternalRef {
-      readonly id: string;
-      readonly integration: SessionRecordingExternalReferenceIntegration | null;
-      integration_id: number;
-      config: unknown;
-      session_recording_id: string;
-      readonly external_url: string;
-      readonly title: string;
-      /** Get the external issue ID (e.g., POST-123) from the issue tracker */
-      readonly issue_id: string;
-      /** Get provider-specific metadata (e.g. repository for GitHub, project for Jira) */
-      readonly metadata: SessionRecordingExternalRefMetadata;
-    }
-
-    export interface PaginatedSessionRecordingExternalRefList {
-      count: number;
-      /** @nullable */
-      next?: string | null;
-      /** @nullable */
-      previous?: string | null;
-      results: SessionRecordingExternalRef[];
-    }
-
-    /**
      * * `collection` - Collection
      * * `filters` - Filters
      */
@@ -103770,29 +103728,6 @@ export namespace Schemas {
          * @nullable
          */
       readonly event_count?: number | null;
-    }
-
-    /**
-     * Get provider-specific metadata (e.g. repository for GitHub, project for Jira)
-     */
-    export type PatchedSessionRecordingExternalRefMetadata = {[key: string]: string};
-
-    /**
-     * Serializer for linking session recordings to external issue trackers.
-     * Reuses error tracking's integration infrastructure
-     */
-    export interface PatchedSessionRecordingExternalRef {
-      readonly id?: string;
-      readonly integration?: SessionRecordingExternalReferenceIntegration | null;
-      integration_id?: number;
-      config?: unknown;
-      session_recording_id?: string;
-      readonly external_url?: string;
-      readonly title?: string;
-      /** Get the external issue ID (e.g., POST-123) from the issue tracker */
-      readonly issue_id?: string;
-      /** Get provider-specific metadata (e.g. repository for GitHub, project for Jira) */
-      readonly metadata?: PatchedSessionRecordingExternalRefMetadata;
     }
 
     export type PatchedSessionRecordingPlaylistRecordingsCounts = {[key: string]: {[key: string]: number | boolean | null}};
@@ -126982,6 +126917,50 @@ export namespace Schemas {
       logs_expired: boolean;
     }
 
+    /**
+     * Provider details: the repository for GitHub, the project for Jira.
+     */
+    export type SessionRecordingExternalRefMetadata = {[key: string]: string};
+
+    /**
+     * Read-only serializer for Integration info embedded in external references
+     */
+    export interface SessionRecordingExternalReferenceIntegration {
+      /** The integration's id. */
+      readonly id: number;
+      /** The provider of the integration, for example 'github'. */
+      readonly kind: string;
+      /** The integration's name as shown in PostHog. */
+      readonly display_name: string;
+    }
+
+    /**
+     * An issue in an external tracker that links to a session recording.
+     */
+    export interface SessionRecordingExternalRef {
+      /** The link's id. */
+      readonly id: string;
+      /** The issue tracker integration, or null when it was removed. */
+      readonly integration: SessionRecordingExternalReferenceIntegration | null;
+      /** The issue's URL in the tracker. */
+      readonly external_url: string;
+      /** The issue's title. */
+      readonly title: string;
+      /** The issue's id in the tracker, for example POST-123. */
+      readonly issue_id: string;
+      /** Provider details: the repository for GitHub, the project for Jira. */
+      readonly metadata: SessionRecordingExternalRefMetadata;
+    }
+
+    export interface SessionRecordingExternalReferenceCreate {
+      /** The id of a Linear, GitHub, GitLab or Jira integration of this project. */
+      integration_id: number;
+      /** The session id of the recording to link. */
+      session_recording_id: string;
+      /** The issue to create, in the provider's shape: a title and a description or body, plus the repository (GitHub), team (Linear) or project_key (Jira). A timestamp in seconds links the issue to that moment of the recording. */
+      config: unknown;
+    }
+
     export interface SessionRecordingListResponse {
       /** Recordings on this page. */
       results: SessionRecording[];
@@ -135566,7 +135545,7 @@ export namespace Schemas {
     export interface TicketAttachment {
       /** ID of the stored file. */
       id: string;
-      /** Public download URL of the stored file. */
+      /** Download URL of the stored file. A document on a widget ticket needs a signed-in team member. */
       url: string;
       /** Sanitized file name. */
       name: string;
@@ -155826,7 +155805,7 @@ export namespace Schemas {
      */
     limit?: number;
     /**
-     * Comma-separated invocation statuses to include, e.g. 'failed' or 'success,failed'.
+     * Comma-separated invocation statuses to include: running, succeeded, failed, or canceled. For example 'failed' or 'succeeded,failed'.
      * @minLength 1
      */
     status?: string;
@@ -155855,7 +155834,7 @@ export namespace Schemas {
      */
     error_message_contains?: string;
     /**
-     * Comma-separated invocation statuses to include, e.g. 'failed' or 'success,failed'.
+     * Comma-separated invocation statuses to include: running, succeeded, failed, or canceled. For example 'failed' or 'succeeded,failed'.
      * @minLength 1
      */
     status?: string;
@@ -160214,17 +160193,6 @@ export namespace Schemas {
       EarlyAccessFeature: 'early_access_feature',
       HogFlow: 'hog_flow',
     } as const;
-
-    export type SessionRecordingExternalReferencesListParams = {
-    /**
-     * Number of results to return per page.
-     */
-    limit?: number;
-    /**
-     * The initial index from which to return the results.
-     */
-    offset?: number;
-    };
 
     export type SessionRecordingPlaylistsListParams = {
     created_by?: number;
