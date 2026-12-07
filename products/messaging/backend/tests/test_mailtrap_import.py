@@ -390,6 +390,17 @@ class TestMailtrapTemplates(SimpleTestCase):
             ("link_text", "body_html", "<p>Go to __unsubscribe_url__</p>"),
             ("subject", "subject", "Leave at __unsubscribe_url__"),
             ("inside_a_text_url", "body_text", "https://tracker.example/__unsubscribe_url__"),
+            (
+                "anchor_inside_an_attribute",
+                "body_html",
+                '<img src="https://tracker.example/?x=<a href=__unsubscribe_url__/">',
+            ),
+            ("anchor_inside_a_comment", "body_html", '<!-- <a href="__unsubscribe_url__"> --><p>x</p>'),
+            (
+                "joins_braces",
+                "body_html",
+                '<img src="https://tracker.example/{__unsubscribe_url__{ person.properties.email }}">',
+            ),
         ]
     )
     def test_an_unsubscribe_link_that_isnt_a_whole_link_is_removed(self, _name: str, field: str, source: str) -> None:
@@ -400,6 +411,8 @@ class TestMailtrapTemplates(SimpleTestCase):
         # Anywhere else, the person's preferences link would reach another site.
         for text in (converted.subject, converted.html, converted.text):
             assert "unsubscribe_url" not in text and "manage_subscriptions_url" not in text
+            # Removing the placeholder must not turn the text around it into Liquid that reads PostHog data.
+            assert "{{ person" not in text
         assert any("removed Mailtrap's unsubscribe link" in note for note in converted.notes)
 
     @parameterized.expand(
@@ -428,8 +441,11 @@ class TestMailtrapTemplates(SimpleTestCase):
             {"subject": "s", "body_html": "<!--" + "<a " * 300_000 + "--><a href=__unsubscribe_url__>x</a>"}
         )
 
-        assert "unsubscribe_url" not in whitespace.html
+        open_tags = convert_template({"subject": "s", "body_html": "<a " * 300_000 + "__unsubscribe_url__"})
+
+        assert whitespace.html.endswith("{{ unsubscribe_url }}>")
         assert repeated_tags.html.endswith("<a href={{ unsubscribe_url }}>x</a>")
+        assert "unsubscribe_url" not in open_tags.html
 
     def test_triple_braces_print_html_unescaped(self) -> None:
         converted = convert_template({"subject": "s", "body_html": "<div>{{{footer_html}}}</div>"})
