@@ -80,7 +80,6 @@ class ShadowComparison:
     freshly_built: bool = False
     features: tuple[str, ...] = ()
     decision_changed: bool | None = None
-    live_breached: bool | None = None
     decision_unknown: str | None = None
     as_served_buckets: int | None = None
     as_served_split_bucket: bool | None = None
@@ -358,9 +357,7 @@ def _with_decision(
     except Exception as err:
         _capture(err, team.pk, request.alert_id)
         return replace(comparison, decision_unknown=type(err).__name__)
-    return replace(
-        comparison, decision_changed=decision_changed, live_breached=live.breached if decision_changed else None
-    )
+    return replace(comparison, decision_changed=decision_changed)
 
 
 def _split_without_stored_value(
@@ -517,7 +514,6 @@ def _record(
                 "not_served_reason": not_served_reason,
                 "partly_served": partly_served,
                 "decision_changed": comparison.decision_changed,
-                "live_breached": comparison.live_breached,
                 "decision_unknown": comparison.decision_unknown,
                 "as_served_buckets": comparison.as_served_buckets,
                 "as_served_split_bucket": comparison.as_served_split_bucket,
