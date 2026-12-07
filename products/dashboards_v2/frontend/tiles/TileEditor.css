@@ -1,0 +1,33 @@
+/* quill's side drawer is 24rem wide, too narrow for a row of previews. */
+.TileEditor {
+    max-width: 30rem;
+}
+
+.TileEditor__header {
+    position: relative;
+
+    /* Room for the close button. */
+    padding-inline-end: 3rem;
+}
+
+.TileEditor__tile-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.TileEditor__content {
+    padding-bottom: 1rem;
+}
+
+/* The crash message fills its container, and only a tile gives it a height. */
+.TileEditor__crashed {
+    display: flex;
+    min-height: 12rem;
+}
+
+.TileEditor__loading {
+    display: flex;
+    justify-content: center;
+    padding-block: 2rem;
+}

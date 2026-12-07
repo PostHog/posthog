@@ -29,10 +29,11 @@ from typing import Any
 import pytest
 
 import pytz
-import pymssql
+import pytds
 import structlog
 
 from products.warehouse_sources.backend.facade.models import ExternalDataSchema, ExternalDataSource
+from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.mssql import MSSQLSourceConfig
 from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql import MSSQLImplementation
 from products.warehouse_sources.backend.temporal.data_imports.tests.e2e.conftest import run_external_data_job_workflow
 
@@ -112,29 +113,25 @@ def mssql_config() -> dict[str, Any]:
 
 
 @pytest.fixture
-def mssql_connection(mssql_config: dict[str, Any]) -> Generator[pymssql.Connection]:
-    with pymssql.connect(
-        server=mssql_config["host"],
-        port=mssql_config["port"],
-        database=mssql_config["database"],
-        user=mssql_config["user"],
-        password=mssql_config["password"],
-        login_timeout=5,
+def mssql_connection(mssql_config: dict[str, Any]) -> Generator[pytds.Connection]:
+    # The source's own connection, so the fixture gets the same encryption, redirect handling and
+    # session options. One connection serves the setup, the test and the cleanup of a workflow run.
+    with MSSQLImplementation().connect(
+        MSSQLSourceConfig.from_dict(mssql_config), socket_timeout_seconds=3600
     ) as connection:
         yield connection
 
 
-def _insert_test_data(cursor: pymssql.Cursor, table_name: str, data: list[tuple[Any, ...]]) -> None:
+def _insert_test_data(cursor: pytds.Cursor, table_name: str, data: list[tuple[Any, ...]]) -> None:
     for row in data:
         cursor.execute(
-            f"INSERT INTO {table_name} (uid, name, email, created_at, big_int, json_data, active, decimal_data, price, float_data) VALUES (%d, %s, %s, %s, %d, %s, %d, %s, %s, %s)",
+            f"INSERT INTO {table_name} (uid, name, email, created_at, big_int, json_data, active, decimal_data, price, float_data) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
             row,
         )
-    cursor.connection.commit()
 
 
 @pytest.fixture
-def mssql_source_table(mssql_connection: pymssql.Connection, mssql_config: dict[str, Any]) -> Generator[pymssql.Cursor]:
+def mssql_source_table(mssql_connection: pytds.Connection, mssql_config: dict[str, Any]) -> Generator[pytds.Cursor]:
     """Create a MS SQL Server table with test data and clean it up after the test."""
     with mssql_connection.cursor() as cursor:
         full_table_name = f"[{mssql_config['schema']}].[{MSSQL_TABLE_NAME}]"
@@ -164,7 +161,6 @@ def mssql_source_table(mssql_connection: pymssql.Connection, mssql_config: dict[
                     )
                 END
             """)
-            mssql_connection.commit()
 
             _insert_test_data(cursor=cursor, table_name=full_table_name, data=TEST_DATA)
 
@@ -173,7 +169,6 @@ def mssql_source_table(mssql_connection: pymssql.Connection, mssql_config: dict[
         finally:
             # Cleanup
             cursor.execute(f"DROP TABLE IF EXISTS {full_table_name}")
-            mssql_connection.commit()
 
 
 @pytest.fixture
@@ -243,7 +238,7 @@ class TestEndToEndWorkflow:
     async def test_full_refresh(
         self,
         team,
-        mssql_source_table: pymssql.Cursor,
+        mssql_source_table: pytds.Cursor,
         external_data_source: ExternalDataSource,
         external_data_schema_full_refresh: ExternalDataSchema,
     ):
@@ -276,7 +271,7 @@ class TestEndToEndWorkflow:
     async def test_incremental(
         self,
         team,
-        mssql_source_table: pymssql.Cursor,
+        mssql_source_table: pytds.Cursor,
         external_data_source: ExternalDataSource,
         external_data_schema_incremental: ExternalDataSchema,
     ):
@@ -355,7 +350,7 @@ class TestEndToEndWorkflow:
     async def test_incremental_using_created_at_column(
         self,
         team,
-        mssql_source_table: pymssql.Cursor,
+        mssql_source_table: pytds.Cursor,
         external_data_source: ExternalDataSource,
         external_data_schema_incremental_using_created_at_column: ExternalDataSchema,
     ):
@@ -438,7 +433,7 @@ class TestEndToEndWorkflow:
 class TestGetTableAverageRowSize:
     async def test_get_table_average_row_size(
         self,
-        mssql_source_table: pymssql.Cursor,
+        mssql_source_table: pytds.Cursor,
         mssql_config: dict[str, Any],
     ):
         """Test that the average row size is calculated correctly.
@@ -465,7 +460,7 @@ class TestGetTableAverageRowSize:
 
     async def test_get_table_average_row_size_with_incremental_field(
         self,
-        mssql_source_table: pymssql.Cursor,
+        mssql_source_table: pytds.Cursor,
         mssql_config: dict[str, Any],
     ):
         """Test that the average row size is calculated correctly for an incremental sync.
@@ -493,9 +488,9 @@ class TestGetTableAverageRowSize:
     @pytest.fixture
     def mssql_source_table_known_row_size(
         self,
-        mssql_connection: pymssql.Connection,
+        mssql_connection: pytds.Connection,
         mssql_config: dict[str, Any],
-    ) -> Generator[pymssql.Cursor]:
+    ) -> Generator[pytds.Cursor]:
         """Create a MS SQL Server table with deterministic row size and clean it up after the test."""
         with mssql_connection.cursor() as cursor:
             full_table_name = f"[{mssql_config['schema']}].[{MSSQL_TABLE_NAME}]"
@@ -516,7 +511,6 @@ class TestGetTableAverageRowSize:
                         )
                     END
                 """)
-                mssql_connection.commit()
 
                 # Insert test data
                 data = [
@@ -529,18 +523,16 @@ class TestGetTableAverageRowSize:
                         f"INSERT INTO {full_table_name} (name) VALUES (%s)",
                         row,
                     )
-                cursor.connection.commit()
 
                 yield cursor
 
             finally:
                 # Cleanup
                 cursor.execute(f"DROP TABLE IF EXISTS {full_table_name}")
-                mssql_connection.commit()
 
     async def test_get_table_average_row_size_calculates_correct_average_row_size(
         self,
-        mssql_source_table_known_row_size: pymssql.Cursor,
+        mssql_source_table_known_row_size: pytds.Cursor,
         mssql_config: dict[str, Any],
     ):
         """Test that the average row size is calculated correctly.
@@ -567,9 +559,9 @@ class TestGetTableStats:
     @pytest.fixture
     def mssql_small_table(
         self,
-        mssql_connection: pymssql.Connection,
+        mssql_connection: pytds.Connection,
         mssql_config: dict[str, Any],
-    ) -> Generator[pymssql.Cursor]:
+    ) -> Generator[pytds.Cursor]:
         """Create a small test table with known size and row count."""
         with mssql_connection.cursor() as cursor:
             full_table_name = f"[{mssql_config['schema']}].[test_small]"
@@ -591,7 +583,6 @@ class TestGetTableStats:
                         )
                     END
                 """)
-                mssql_connection.commit()
 
                 # Insert exactly 1000 rows with small integers
                 cursor.execute(f"""
@@ -606,21 +597,19 @@ class TestGetTableStats:
                     SELECT n FROM numbers
                     OPTION (MAXRECURSION 1000)
                 """)
-                mssql_connection.commit()
 
                 yield cursor
 
             finally:
                 # Cleanup
                 cursor.execute(f"DROP TABLE IF EXISTS {full_table_name}")
-                mssql_connection.commit()
 
     @pytest.fixture
     def mssql_empty_table(
         self,
-        mssql_connection: pymssql.Connection,
+        mssql_connection: pytds.Connection,
         mssql_config: dict[str, Any],
-    ) -> Generator[pymssql.Cursor]:
+    ) -> Generator[pytds.Cursor]:
         """Create an empty test table."""
         with mssql_connection.cursor() as cursor:
             full_table_name = f"[{mssql_config['schema']}].[test_empty]"
@@ -642,18 +631,16 @@ class TestGetTableStats:
                         )
                     END
                 """)
-                mssql_connection.commit()
 
                 yield cursor
 
             finally:
                 # Cleanup
                 cursor.execute(f"DROP TABLE IF EXISTS {full_table_name}")
-                mssql_connection.commit()
 
     async def test_get_table_stats(
         self,
-        mssql_small_table: pymssql.Cursor,
+        mssql_small_table: pytds.Cursor,
         mssql_config: dict[str, Any],
     ):
         """Test that table stats are calculated correctly.
@@ -676,7 +663,7 @@ class TestGetTableStats:
 
     async def test_get_table_stats_empty_table(
         self,
-        mssql_empty_table: pymssql.Cursor,
+        mssql_empty_table: pytds.Cursor,
         mssql_config: dict[str, Any],
     ):
         """Test that table stats work correctly with an empty table.

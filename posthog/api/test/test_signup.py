@@ -3868,6 +3868,39 @@ class TestInviteSignupAPI(APIBaseTest):
         self.assertEqual(me_response.status_code, status.HTTP_200_OK)
         self.assertFalse(me_response.json()["requires_credential_review"])
 
+    def test_signed_in_user_accepting_invite_does_not_get_the_staged_passkey(self):
+        from webauthn.helpers import bytes_to_base64url
+
+        from posthog.api.webauthn import (
+            WEBAUTHN_SIGNUP_CREDENTIAL_KEY,
+            WEBAUTHN_SIGNUP_EMAIL_KEY,
+            WEBAUTHN_SIGNUP_USER_UUID_KEY,
+        )
+
+        user = self._create_user("signed_in_invitee@posthog.com", VALID_TEST_PASSWORD)
+        invite: OrganizationInvite = OrganizationInvite.objects.create(
+            target_email="signed_in_invitee@posthog.com", organization=Organization.objects.create(name="Other")
+        )
+        self.client.force_login(user)
+        session = self.client.session
+        session[WEBAUTHN_SIGNUP_EMAIL_KEY] = "someone_else@posthog.com"
+        session[WEBAUTHN_SIGNUP_USER_UUID_KEY] = str(uuid.uuid4())
+        session[WEBAUTHN_SIGNUP_CREDENTIAL_KEY] = {
+            "credential_id": bytes_to_base64url(b"staged-credential-id"),
+            "public_key": bytes_to_base64url(b"staged-public-key"),
+            "algorithm": -7,
+            "sign_count": 0,
+            "transports": ["internal"],
+        }
+        session.save()
+
+        response = self.client.post(f"/api/signup/{invite.id}/")
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(user.organization_memberships.filter(organization=invite.organization).exists())
+        self.assertFalse(WebauthnCredential.objects.filter(user=user).exists())
+        self.assertIsNone(self.client.session.get(WEBAUTHN_SIGNUP_CREDENTIAL_KEY))
+
 
 class TestSignupPrecheckPendingInvite(APIBaseTest):
     def setUp(self):

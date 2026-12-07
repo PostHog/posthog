@@ -360,7 +360,6 @@ export enum AccessControlResourceType {
     Endpoint = 'endpoint',
     Workflow = 'hog_flow',
     EarlyAccessFeature = 'early_access_feature',
-    ProductTour = 'product_tour',
     Experiment = 'experiment',
     ExperimentHoldout = 'experiment_holdout',
     ExperimentSavedMetric = 'experiment_saved_metric',
@@ -531,6 +530,7 @@ export interface NotificationSettings {
     organization_member_join_email_disabled?: Record<string, boolean>
     realtime_notifications_disabled?: Record<string, Record<string, boolean>>
     pipeline_notifications_disabled?: Record<string, boolean>
+    messaging_failures_disabled?: Record<string, boolean>
     task_comments_slack_dm?: boolean
 }
 
@@ -792,7 +792,7 @@ export interface TeamSurveyConfigType {
 
 export type SessionRecordingMaskingLevel = 'normal' | 'total-privacy' | 'free-love'
 
-export type SessionRecordingRetentionPeriod = 'legacy' | '30d' | '90d' | '1y' | '5y'
+export type SessionRecordingRetentionPeriod = 'legacy' | '30d' | '90d' | '6m' | '1y' | '5y'
 
 export interface SessionRecordingMaskingConfig {
     maskAllInputs?: boolean
@@ -6022,6 +6022,7 @@ export enum ActivityScope {
     RECOMMENDATION_RESOLUTION = 'RecommendationResolution',
     SANDBOX_ENVIRONMENT = 'SandboxEnvironment',
     SANDBOX_CUSTOM_IMAGE = 'SandboxCustomImage',
+    AUTORESEARCH_PROJECT_SETTINGS = 'AutoresearchProjectSettings',
 }
 
 export type CommentType = {
@@ -6438,6 +6439,10 @@ export type SchemaIncrementalFieldsResponse = {
     xmin_available?: boolean
     /** Whether the organization can keep a history table for an incremental table. */
     incremental_history_available?: boolean
+    /** Why this table's destinations can't take a history table, or null when they can. */
+    incremental_history_unavailable_reason?: string | null
+    /** Why this table's destinations can't take a history table on its own, or null when they can. */
+    history_only_unavailable_reason?: string | null
 }
 
 // numeric is snowflake specific and objectid is mongodb specific
@@ -6474,6 +6479,8 @@ export interface ExternalDataSourceSyncSchema {
     cdc_available?: boolean | null
     xmin_available?: boolean
     incremental_history_available?: boolean
+    incremental_history_unavailable_reason?: string | null
+    history_only_unavailable_reason?: string | null
     cdc_table_mode?: 'consolidated' | 'cdc_only' | 'both'
     supports_webhooks: boolean
     /** True when the resource has no API list endpoint and can only be populated via webhooks

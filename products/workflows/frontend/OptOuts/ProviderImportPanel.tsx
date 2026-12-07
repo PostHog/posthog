@@ -17,11 +17,15 @@ import {
 } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
+import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { LemonField } from 'lib/lemon-ui/LemonField'
 
 import type { ImportProviderOptionApi, ProviderImportRunApi } from 'products/messaging/frontend/generated/api.schemas'
 
-import { ImportedDomainsDnsTable } from './ImportedDomainsDnsTable'
+import { ImportedDomainDnsRecords } from './ImportedDomainDnsRecords'
+import { DOMAIN_SETUP_STEP } from './importedDomainRecords'
+import { ImportedDomainsDnsActions } from './ImportedDomainsDnsActions'
+import { ImportNextActions, ImportSetupNextStep } from './ImportNextActions'
 import { joinWithAnd, providerImportLogic } from './providerImportLogic'
 import { ProviderImportRunProgress } from './ProviderImportRunProgress'
 
@@ -37,6 +41,11 @@ function splitDescription(description: string): { summary: string; detail: strin
 function ImportStepPicker({ provider }: { provider: ImportProviderOptionApi }): JSX.Element {
     const { selectedImportSteps, unmetStepNeeds } = useValues(providerImportLogic)
     const { toggleImportStep } = useActions(providerImportLogic)
+    const { integrations } = useValues(integrationsLogic)
+    // Unknown until the integrations load, so the warning doesn't flash for a project that has a sender.
+    const hasVerifiedSender =
+        integrations === null ||
+        integrations.some((integration) => integration.kind === 'email' && integration.config?.verified === true)
 
     return (
         <div className="space-y-2">
@@ -84,6 +93,15 @@ function ImportStepPicker({ provider }: { provider: ImportProviderOptionApi }): 
                                 data-attr={`${provider.key}-import-step-${step.key}-needs`}
                             >
                                 Also select {joinWithAnd(unmet)}, or this step can't run.
+                            </div>
+                        )}
+                        {step.key === 'transactional' && !hasVerifiedSender && (
+                            <div
+                                className="text-xs text-warning ml-6"
+                                data-attr={`${provider.key}-import-step-${step.key}-no-sender`}
+                            >
+                                PostHog has no verified email sender, so transactional messages won't be imported. Add
+                                and verify a sending domain first.
                             </div>
                         )}
                     </div>
@@ -172,11 +190,14 @@ function ImportSettingsPicker({ provider }: { provider: ImportProviderOptionApi 
 function ImportRunResult({
     run,
     provider,
+    setupNextStep,
 }: {
     run: ProviderImportRunApi
     provider: ImportProviderOptionApi
+    setupNextStep?: ImportSetupNextStep
 }): JSX.Element {
     const { closeImportModal } = useActions(providerImportLogic)
+    const { importedDomainSenders } = useValues(providerImportLogic)
 
     return (
         <div className="space-y-3">
@@ -189,13 +210,24 @@ function ImportRunResult({
                     Some steps failed. Run the import again to retry them. Data that already imported isn't duplicated.
                 </LemonBanner>
             )}
+            <ImportNextActions provider={provider} setupNextStep={setupNextStep} />
             {!provider.retains_credentials && (
                 <div className="text-sm text-secondary" data-attr={`${provider.key}-import-key-deleted`}>
                     PostHog deleted your {keyNoun(provider)} when the import ended.
                 </div>
             )}
-            <ProviderImportRunProgress run={run} onOpenLink={closeImportModal} />
-            <ImportedDomainsDnsTable />
+            <ProviderImportRunProgress
+                run={run}
+                onOpenLink={closeImportModal}
+                renderStepExtra={(step) => (step.key === DOMAIN_SETUP_STEP ? <ImportedDomainsDnsActions /> : null)}
+                renderItemExtra={(step, item) => {
+                    const sender =
+                        step.key === DOMAIN_SETUP_STEP
+                            ? importedDomainSenders.find(({ domain }) => domain === item.label)
+                            : undefined
+                    return sender ? <ImportedDomainDnsRecords integrationId={sender.integrationId} /> : null
+                }}
+            />
             {run.finished_at && (
                 <div className="flex items-center justify-between text-sm">
                     <span>Finished</span>
@@ -204,7 +236,7 @@ function ImportRunResult({
             )}
             {provider.next_steps.length > 0 && (
                 <div className="space-y-2 pt-2" data-attr={`${provider.key}-import-next-steps`}>
-                    <label className="LemonLabel">What to do next</label>
+                    <label className="LemonLabel">Before you switch over</label>
                     <ol className="m-0 pl-5 flex flex-col gap-1.5 text-sm list-decimal">
                         {provider.next_steps.map((step) => (
                             <li key={step}>{step}</li>
@@ -312,12 +344,14 @@ function ImportForm({
     beforeForm,
     apiKeyPlaceholder,
     pinActions,
+    setupNextStep,
 }: {
     provider: ImportProviderOptionApi
     storedKeyField?: ReactNode
     beforeForm?: ReactNode
     apiKeyPlaceholder?: string
     pinActions: boolean
+    setupNextStep?: ImportSetupNextStep
 }): JSX.Element {
     const { importError, latestImportRun, showImportAgainForm } = useValues(providerImportLogic)
     const { setShowImportAgainForm } = useActions(providerImportLogic)
@@ -325,7 +359,7 @@ function ImportForm({
     return (
         <div className="space-y-4">
             {latestImportRun && provider.retains_credentials ? (
-                <ImportRunResult run={latestImportRun} provider={provider} />
+                <ImportRunResult run={latestImportRun} provider={provider} setupNextStep={setupNextStep} />
             ) : (
                 beforeForm
             )}
@@ -386,6 +420,7 @@ export function ProviderImportPanel({
     beforeForm,
     apiKeyPlaceholder,
     pinActions = false,
+    setupNextStep,
 }: {
     provider: ImportProviderOptionApi
     /** Shown instead of the key field when the provider already has a stored key. */
@@ -394,6 +429,7 @@ export function ProviderImportPanel({
     apiKeyPlaceholder?: string
     /** Keeps the key field and Start button in view while the window scrolls. Only for a panel that fills the window. */
     pinActions?: boolean
+    setupNextStep?: ImportSetupNextStep
 }): JSX.Element {
     const { importRuns, importRunsLoading, latestImportRun, isImportRunActive, showImportAgainForm } =
         useValues(providerImportLogic)
@@ -431,7 +467,7 @@ export function ProviderImportPanel({
     if (latestImportRun && !provider.retains_credentials && !showImportAgainForm) {
         return (
             <div className="space-y-4">
-                <ImportRunResult run={latestImportRun} provider={provider} />
+                <ImportRunResult run={latestImportRun} provider={provider} setupNextStep={setupNextStep} />
                 <div className={clsx('flex justify-end', pinActions && PINNED_BAR_CLASSES)}>
                     <LemonButton
                         type="secondary"
@@ -452,6 +488,7 @@ export function ProviderImportPanel({
             beforeForm={beforeForm}
             apiKeyPlaceholder={apiKeyPlaceholder}
             pinActions={pinActions}
+            setupNextStep={setupNextStep}
         />
     )
 }

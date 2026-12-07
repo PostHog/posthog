@@ -1993,6 +1993,14 @@ export const AnnotationScopeApi = {
     Organization: 'organization',
 } as const
 
+export type AnnotationsStyleApi = (typeof AnnotationsStyleApi)[keyof typeof AnnotationsStyleApi]
+
+export const AnnotationsStyleApi = {
+    Markers: 'markers',
+    Lines: 'lines',
+    Hover: 'hover',
+} as const
+
 export type CurveApi = (typeof CurveApi)[keyof typeof CurveApi]
 
 export const CurveApi = {
@@ -2191,6 +2199,8 @@ export interface TrendsFilterApi {
     aggregationAxisPrefix?: string | null
     /** Render only annotations with this scope. Unset renders every scope. */
     annotationsScope?: AnnotationScopeApi | null
+    /** How annotations are drawn: badges on the x-axis only, badges with a dashed line through the plot, or a line only for the badge being hovered. */
+    annotationsStyle?: AnnotationsStyleApi | null
     breakdown_histogram_bin_count?: number | null
     /** Chart rendering style overrides (line shape). */
     chartStyle?: ChartStyleApi | null
@@ -4109,7 +4119,7 @@ export interface PersonBulkDeleteResponseApi {
     events_queued_for_deletion: boolean
     /** Whether recording deletion was requested for the matched persons. If a deletion was already queued for a person, it will not be duplicated. */
     recordings_queued_for_deletion: boolean
-    /** Persons whose deletion did not fully complete in this request. Each entry contains 'person_uuid' and 'step', the deletion step that failed for that person. Failures are reported here rather than as an error status, so a 202 with entries means those persons were not deleted and the request should be retried for them. Two steps are exceptions, and retrying won't find these persons. For 'log_activity', the person was deleted, but the activity log entry was not written. For 'publish_clickhouse_tombstone', the person was deleted, but it can still show in analytics until a weekly cleanup job removes it. Always empty when the deletion was queued (see persons_queued_for_deletion). Contact support if this persists. */
+    /** Persons whose deletion did not fully complete in this request. Each entry contains 'person_uuid' and 'step', the deletion step that failed for that person. Failures are reported here rather than as an error status, so a 202 with entries means those persons were not deleted and the request should be retried for them. The exception is 'log_activity': the person was deleted, but the activity log entry was not written, and retrying won't find the person. Always empty when the deletion was queued (see persons_queued_for_deletion). Contact support if this persists. */
     deletion_errors?: PersonBulkDeleteResponseApiDeletionErrorsItem[]
 }
 

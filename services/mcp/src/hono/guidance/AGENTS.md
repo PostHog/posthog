@@ -47,9 +47,11 @@ So a cross-sell rule must clear a higher bar than other rules:
 ## How a rule runs
 
 - Rules run in the order of `rules/index.ts`, and the first rule that matches takes the call.
-- The feature flag in `flag` decides only whether the text is sent.
-  A matching call is stamped either way, with `mcp_guidance_rule` and `mcp_guidance_outcome` (`shown`, `flag_off`, `holdout`, `suppressed`, or `no_consent`) on the `$mcp_tool_call` event.
+- The feature flag in `flag` decides only whether the text is sent. A rule without `flag` always sends it.
+  A matching call is stamped either way, with `mcp_guidance_rule` and `mcp_guidance_outcome` (`shown`, `flag_off`, `holdout`, `suppressed`, `no_consent`, or `already_shown`) on the `$mcp_tool_call` event.
   `flag_off` calls are the control group, and `holdout` calls are the control of an experiment rule.
+- A rule with `oncePerUserDays` shows its notice once per user, across sessions, for that many days.
+  A later call that would show it is stamped `already_shown` and gets no text.
 - `condition` runs for every outcome, so it must not depend on the flag.
 - All lookups of one evaluation in `product-state.ts` share one time budget, because the tool result waits for them.
   A lookup returns `undefined` when the answer is unknown, and a rule must stay silent then.
@@ -75,6 +77,9 @@ This process is young. Change this section when the practice changes.
    A rule for an empty result uses `emptyResultRule`, which sets the shared flag `mcp-guidance-empty-states`.
    A rule with `experiment` is one arm of a placement experiment, and the schema makes it use its placement's area flag.
    Any other rule gets its own flag, so that it can roll out and be measured alone.
+   Every rule starts behind a flag, so the `flag_off` callers give it a control group.
+   `flag` is optional only so that a rule can become permanent: remove the flag after the rule's rollout has shown a clear result over time and the flag is at 100%.
+   A rule without a flag is shown to every eligible caller and has no control group.
 5. **Add a project-state lookup to `product-state.ts`** when the rule needs one, such as whether the project has sent any logs.
 6. **Test each call shape** with a row in `tests/hono/guidance-<product>.test.ts`, including the shapes that must get no notice.
 7. **Add the rule to the "MCP guidance rules" dashboard** in PostHog's own project, in a section for the product: calls stamped per day, calls by rule, one outcome that the notice can change, and one guardrail.

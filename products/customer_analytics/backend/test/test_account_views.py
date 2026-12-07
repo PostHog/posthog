@@ -74,7 +74,7 @@ class TestAccountViewContentValidation(SimpleTestCase):
                 validate_account_view_content(content)
             assert error.exception.errors == ["Account views support up to 50 components."]
 
-    @parameterized.expand([(10, True), (11, False)])
+    @parameterized.expand([(50, True), (51, False)])
     def test_sql_component_count_limit(self, count: int, valid: bool) -> None:
         config = json.dumps({"query": "SELECT name FROM system.accounts WHERE external_id = {account_external_id}"})
         content = account_view_content(
@@ -85,7 +85,7 @@ class TestAccountViewContentValidation(SimpleTestCase):
         else:
             with self.assertRaises(InvalidAccountViewContent) as error:
                 validate_account_view_content(content)
-            assert error.exception.errors == ["Account views support up to 10 SQL query components."]
+            assert error.exception.errors == ["Account views support up to 50 components."]
 
     @parameterized.expand(
         [

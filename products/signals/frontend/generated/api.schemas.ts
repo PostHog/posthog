@@ -2015,6 +2015,11 @@ export interface ScoutSuggestionItemApi {
     title: string
     /** Project-specific evidence for this suggestion, in prose. */
     why_here: string
+    /**
+     * One plain sentence saying what the scout would do. Blank on batches stored before the field existed, so a client falls back to `description`, then to the first sentence of `why_here`.
+     * @maxLength 200
+     */
+    goal?: string
     /** Custom only: the one-line description the scout would be created with. */
     description: string
     /** Custom only: the complete skill body the scout would be created with. */
@@ -3134,6 +3139,65 @@ export interface ReportPlanApi {
 }
 
 /**
+ * * `metric_threshold` - Metric Threshold
+ * * `agent` - Agent
+ */
+export type SignalReportCheckKindEnumApi =
+    (typeof SignalReportCheckKindEnumApi)[keyof typeof SignalReportCheckKindEnumApi]
+
+export const SignalReportCheckKindEnumApi = {
+    MetricThreshold: 'metric_threshold',
+    Agent: 'agent',
+} as const
+
+/**
+ * * `pending` - Pending
+ * * `active` - Active
+ * * `passed` - Passed
+ * * `failed` - Failed
+ * * `errored` - Errored
+ * * `inconclusive` - Inconclusive
+ * * `expired` - Expired
+ * * `cancelled` - Cancelled
+ */
+export type SignalReportCheckStatusEnumApi =
+    (typeof SignalReportCheckStatusEnumApi)[keyof typeof SignalReportCheckStatusEnumApi]
+
+export const SignalReportCheckStatusEnumApi = {
+    Pending: 'pending',
+    Active: 'active',
+    Passed: 'passed',
+    Failed: 'failed',
+    Errored: 'errored',
+    Inconclusive: 'inconclusive',
+    Expired: 'expired',
+    Cancelled: 'cancelled',
+} as const
+
+export interface ReportOpenCheckApi {
+    /** The follow-up check's ID. */
+    id: string
+    /** Short label for what the check expects after the fix ships. */
+    title: string
+    /** `metric_threshold` compares one query result with a target. `agent` has a scout judge the claim.
+     *
+     * * `metric_threshold` - Metric Threshold
+     * * `agent` - Agent */
+    kind: SignalReportCheckKindEnumApi
+    /** `pending` waits for the fix to ship: for Monitoring to start where the organization has it on, otherwise for the report to resolve. `active` is scheduled to run.
+     *
+     * * `pending` - Pending
+     * * `active` - Active
+     * * `passed` - Passed
+     * * `failed` - Failed
+     * * `errored` - Errored
+     * * `inconclusive` - Inconclusive
+     * * `expired` - Expired
+     * * `cancelled` - Cancelled */
+    status: SignalReportCheckStatusEnumApi
+}
+
+/**
  * * `not_on_track` - Not on track
  * * `on_track` - On track
  * * `awaiting_reading` - Awaiting first reading
@@ -3287,18 +3351,6 @@ export interface MonitoringLeadCheckApi {
     /** Interim readings in this Monitoring period, oldest first. */
     readings: MonitoringReadingApi[]
 }
-
-/**
- * * `metric_threshold` - Metric Threshold
- * * `agent` - Agent
- */
-export type SignalReportCheckKindEnumApi =
-    (typeof SignalReportCheckKindEnumApi)[keyof typeof SignalReportCheckKindEnumApi]
-
-export const SignalReportCheckKindEnumApi = {
-    MetricThreshold: 'metric_threshold',
-    Agent: 'agent',
-} as const
 
 /**
  * * `passed` - Passed
@@ -3722,6 +3774,11 @@ export interface SignalReportListApi {
     /** The plan this report leads or is a step of, with every step in it. A report that other reports link to with `part_of` is a plan. Null when the report is in no plan, and always null in list responses, because finding a plan's steps costs several queries per report. */
     readonly plan: ReportPlanApi | null
     /**
+     * Follow-up checks that will test whether this report's fix worked, and have no verdict yet, newest first. Empty when there are none. Always null in list responses.
+     * @nullable
+     */
+    readonly open_checks: readonly ReportOpenCheckApi[] | null
+    /**
      * Sort key from the ranker named by the list response's ranker field, for sort=recommended and sort=personal only. Lower keys rank first, so rows from several requests merge in the order of one request. The priority ranker uses the priority rank only, from 0 (P0) to 5 (no priority). For the personal ranker, a report in the stored personal ranking gets its position in that ranking from 0, and every other report gets the number of those positions plus its priority rank. Null for every other sort.
      * @nullable
      */
@@ -3736,6 +3793,8 @@ export interface SignalReportListApi {
      * @nullable
      */
     readonly personal_reason: string | null
+    /** How many reviewers the report's newest reviewer suggestion names. */
+    readonly suggested_reviewer_count: number
     /** Progress of the current Monitoring period, for the inbox row. Null unless the report is in Monitoring with follow-up checks, or, with `view=monitoring_recent`, left Monitoring in the last 14 days. */
     readonly monitoring_summary: ReportMonitoringSummaryApi | null
     /** How Monitoring ended, for a resolved or closed report that went through it. Null otherwise, and when Monitoring is disabled. */
@@ -4361,6 +4420,11 @@ export interface SignalReportApi {
     readonly ranking: ReportRankingApi
     /** The plan this report leads or is a step of, with every step in it. A report that other reports link to with `part_of` is a plan. Null when the report is in no plan, and always null in list responses, because finding a plan's steps costs several queries per report. */
     readonly plan: ReportPlanApi | null
+    /**
+     * Follow-up checks that will test whether this report's fix worked, and have no verdict yet, newest first. Empty when there are none. Always null in list responses.
+     * @nullable
+     */
+    readonly open_checks: readonly ReportOpenCheckApi[] | null
 }
 
 /**
@@ -7871,30 +7935,6 @@ export interface CommitDiffResponseApi {
 }
 
 /**
- * * `pending` - Pending
- * * `active` - Active
- * * `passed` - Passed
- * * `failed` - Failed
- * * `errored` - Errored
- * * `inconclusive` - Inconclusive
- * * `expired` - Expired
- * * `cancelled` - Cancelled
- */
-export type SignalReportCheckStatusEnumApi =
-    (typeof SignalReportCheckStatusEnumApi)[keyof typeof SignalReportCheckStatusEnumApi]
-
-export const SignalReportCheckStatusEnumApi = {
-    Pending: 'pending',
-    Active: 'active',
-    Passed: 'passed',
-    Failed: 'failed',
-    Errored: 'errored',
-    Inconclusive: 'inconclusive',
-    Expired: 'expired',
-    Cancelled: 'cancelled',
-} as const
-
-/**
  * How to draw this measurement; copied from a referenced metric.
  */
 export type MetricThresholdConfigApiMetricKind =
@@ -9080,6 +9120,11 @@ export interface SignalScoutConfigOptionsApi {
      * @nullable
      */
     max_messages_per_day?: number | null
+    /**
+     * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+     * @nullable
+     */
+    combine_messages?: boolean | null
     /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
     lifecycle_locked?: boolean
     /**
@@ -9549,6 +9594,11 @@ export interface SignalScoutConfigApi {
      * @nullable
      */
     readonly max_messages_per_day: number | null
+    /**
+     * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+     * @nullable
+     */
+    readonly combine_messages: boolean | null
     /** The message limit this scout's runs apply in any 24 hours: `max_messages_per_day`, or the project default when it is null, capped at the project's ceiling. */
     readonly message_cap: number
     /** The project default message limit, which applies while `max_messages_per_day` is null. */
@@ -9556,7 +9606,7 @@ export interface SignalScoutConfigApi {
     /** The highest `max_messages_per_day` this project allows. */
     readonly message_cap_ceiling: number
     /**
-     * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.
+     * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts and never during a run, so the scout can go over it by the cost of one run. Set it together with `spend_limit_window`, or set both to null.
      * @minimum 0.01
      * @exclusiveMaximum 100000000
      * @nullable
@@ -9575,6 +9625,11 @@ export interface SignalScoutConfigApi {
     readonly spend_in_window_usd: number | null
     /** Whether this scout is at or over its spend limit. While it is, no new run starts, whether scheduled, from Run now, or from a workflow. The scout stays enabled and runs again when earlier spend leaves the window, or when the limit is raised or removed. */
     readonly spend_limit_reached: boolean
+    /**
+     * The earliest time this scout's spend in its window drops below its limit if it spends nothing more, so runs can start again. An estimate, because a run in progress can still add cost. Null when the scout is under its limit, has none, or spend limits are not available on this project.
+     * @nullable
+     */
+    readonly spend_limit_resumes_at: string | null
     /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
     readonly lifecycle_locked: boolean
     /**
@@ -9793,6 +9848,11 @@ export interface SignalScoutConfigCreateApi {
      * @nullable
      */
     max_messages_per_day?: number | null
+    /**
+     * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+     * @nullable
+     */
+    combine_messages?: boolean | null
     /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
     lifecycle_locked?: boolean
     /**
@@ -9987,7 +10047,12 @@ export interface PatchedSignalScoutConfigUpdateApi {
      */
     max_messages_per_day?: number | null
     /**
-     * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.
+     * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+     * @nullable
+     */
+    combine_messages?: boolean | null
+    /**
+     * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts and never during a run, so the scout can go over it by the cost of one run. Set it together with `spend_limit_window`, or set both to null.
      * @minimum 0.01
      * @exclusiveMaximum 100000000
      * @nullable
@@ -14755,6 +14820,10 @@ export type SignalsReportsListParams = {
      */
     exclude?: string[]
     /**
+     * Put the reports `view=for_you` returns before every other report, each part in the requested order. Lets a client that shows a For you group page through it before the rest. Defaults to false.
+     */
+    for_you_first?: boolean
+    /**
      * Filter reports by whether an implementation pull request is attached. 'true' keeps only reports with a PR; 'false' keeps only those without. Pair with count_only=true to return only the filtered total.
      */
     has_implementation_pr?: boolean
@@ -15030,7 +15099,7 @@ export type SignalsReportsPrCiStatusesParams = {
 
 export type SignalsReportsSearchParams = {
     /**
-     * ISO 8601 datetime. Keeps reports created at or after this time.
+     * ISO 8601 datetime. Keeps reports created at or after this time. Defaults to 30 days ago. Pass an earlier time to search older reports.
      */
     created_after?: string
     /**

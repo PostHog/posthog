@@ -262,10 +262,12 @@ export function buildTrack(
             },
             href: urls.featureFlag(flag.id),
             flag,
+            // oxlint-disable-next-line react-doctor/js-index-maps
             audience: row.audiences.find((audience) => audience.flag.id === flag.id),
         })
     }
     for (const experiment of row.experiments) {
+        // oxlint-disable-next-line react-doctor/js-index-maps
         const span = row.spans.find((item) => item.href === urls.experiment(experiment.id)) ?? null
         lanes.push({
             key: `experiment-${experiment.id}`,
@@ -284,6 +286,7 @@ export function buildTrack(
             title: item.name,
             status: item.stage,
             live: ['alpha', 'beta', 'general-availability'].includes(item.stage),
+            // oxlint-disable-next-line react-doctor/js-index-maps
             span: row.spans.find((span) => span.key === `ea-${item.id}`) ?? null,
             href: urls.earlyAccessFeature(item.id),
         })

@@ -35,7 +35,8 @@ class DeepsourceEndpointConfig:
     connection_field: str | None = None
     # GraphQL connection field on the root query, walked once for the whole account.
     root_connection_field: str | None = None
-    # GraphQL connection field on the configured Account, walked once per sync.
+    # GraphQL connection field on the configured Account, walked once per sync. A dotted
+    # path reaches a connection nested in objects (e.g. "reports.codeCoverage.repositories").
     account_connection_field: str | None = None
     # metrics/reports: fetched as one non-paginated query per repository.
     per_repository_object: bool = False
@@ -136,6 +137,14 @@ DEEPSOURCE_ENDPOINTS: dict[str, DeepsourceEndpointConfig] = {
         partition_mode="datetime",
         partition_format="month",
         partition_keys=["joinedAt"],
+    ),
+    "code_coverage": DeepsourceEndpointConfig(
+        primary_keys=["id"],
+        account_connection_field="reports.codeCoverage.repositories",
+    ),
+    "code_formatters": DeepsourceEndpointConfig(
+        primary_keys=["id"],
+        root_connection_field="codeFormatters",
     ),
 }
 

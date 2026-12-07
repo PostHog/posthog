@@ -8,16 +8,18 @@ import { slugify } from 'lib/utils/strings'
 
 import type { MenuAction } from '../../menu/menuAction'
 import type { RunQuery } from '../../query/queryTypes'
-import { type PanelType, type PanelMenuContext, definePanel } from '../core/panelDefinition'
+import { type PanelEditorProps, type PanelType, type PanelMenuContext, definePanel } from '../core/panelDefinition'
 import { type ContentPanel } from '../core/panelSchema'
 import { PanelLoading } from '../core/PanelView'
 import { type ChartClickAction, DEFAULT_CHART_CLICK_ACTIONS } from './chartClick'
 import { chartMenuActions } from './chartMenuActions'
-import { type ChartBackgroundColor, ChartPanel, hasNoTimes, hasNoValues, shownFramesOf } from './ChartPanel'
+import { type ChartBackgroundColor, ChartPanel, hasNoTimes, hasNoValues } from './ChartPanel'
 import { ChartSampleData } from './ChartSampleData'
 import { type ChartConfig, chartSpec } from './chartSpec'
-import { categoriesFromFrames, hasSlopeEnds } from './data/frameShapes'
+import { categoriesFromFrames, hasNoScatterAxis, hasSlopeEnds } from './data/frameShapes'
 import { framesToCsv } from './data/framesToCsv'
+import { RETENTION_SAMPLE_FRAMES } from './data/sampleFrames'
+import { shownFramesOf } from './shownFrames'
 import { AreaLoading } from './viz/area/AreaLoading'
 import { areaSpec } from './viz/area/areaSpec'
 import { BarLoading } from './viz/bar/BarLoading'
@@ -41,10 +43,14 @@ import { LineLoading } from './viz/line/LineLoading'
 import { lineSpec } from './viz/line/lineSpec'
 import { MetricLoading } from './viz/metric/MetricLoading'
 import { metricSpec } from './viz/metric/metricSpec'
+import { ThresholdsEditor } from './viz/metric/ThresholdsEditor'
 import { PieLoading } from './viz/pie/PieLoading'
 import { pieSpec } from './viz/pie/pieSpec'
 import { ProportionLoading } from './viz/proportion/ProportionLoading'
 import { proportionSpec } from './viz/proportion/proportionSpec'
+import { hasNoCohorts } from './viz/retention/retentionGrid'
+import { RetentionLoading } from './viz/retention/RetentionLoading'
+import { retentionSpec } from './viz/retention/retentionSpec'
 import { SankeyLoading } from './viz/sankey/SankeyLoading'
 import { sankeySpec } from './viz/sankey/sankeySpec'
 import { ScatterLoading } from './viz/scatter/ScatterLoading'
@@ -90,14 +96,30 @@ const SlopeViz = lazyWithRetry(() => import('./viz/slope/SlopeViz').then((module
 const SankeyViz = lazyWithRetry(() =>
     import('./viz/sankey/SankeyViz').then((module) => ({ default: module.SankeyViz }))
 )
+const RetentionViz = lazyWithRetry(() =>
+    import('./viz/retention/RetentionViz').then((module) => ({ default: module.RetentionViz }))
+)
 const FlameGraphViz = lazyWithRetry(() =>
     import('./viz/flameGraph/FlameGraphViz').then((module) => ({ default: module.FlameGraphViz }))
+)
+const ChartEditor = lazyWithRetry(() =>
+    import('./editor/ChartEditor').then((module) => ({ default: module.ChartEditor }))
 )
 
 /** The kinds of chart that ship with dashboards v2, in add menu order. Every chart panel can draw them. */
 export const DEFAULT_VIZ_TYPES: VizDefinition[] = [
-    defineViz({ ...metricSpec, Component: MetricViz, Loading: MetricLoading }),
-    defineViz({ ...bigNumberSpec, Component: BigNumberViz, Loading: BigNumberLoading }),
+    defineViz({
+        ...metricSpec,
+        Component: MetricViz,
+        Loading: MetricLoading,
+        optionEditors: { thresholds: ThresholdsEditor },
+    }),
+    defineViz({
+        ...bigNumberSpec,
+        Component: BigNumberViz,
+        Loading: BigNumberLoading,
+        optionEditors: { thresholds: ThresholdsEditor },
+    }),
     defineViz({ ...lineSpec, Component: LineViz, Loading: LineLoading, isEmpty: hasNoTimes }),
     defineViz({
         ...barSpec,
@@ -115,12 +137,19 @@ export const DEFAULT_VIZ_TYPES: VizDefinition[] = [
     defineViz({ ...proportionSpec, Component: ProportionViz, Loading: ProportionLoading }),
     defineViz({ ...funnelSpec, Component: FunnelViz, Loading: FunnelLoading }),
     defineViz({ ...gaugeSpec, Component: GaugeViz, Loading: GaugeLoading }),
-    defineViz({ ...heatmapSpec, Component: HeatmapViz, Loading: HeatmapLoading }),
-    defineViz({ ...scatterSpec, Component: ScatterViz, Loading: ScatterLoading }),
+    defineViz({ ...heatmapSpec, Component: HeatmapViz, Loading: HeatmapLoading, isEmpty: hasNoTimes }),
+    defineViz({ ...scatterSpec, Component: ScatterViz, Loading: ScatterLoading, isEmpty: hasNoScatterAxis }),
     defineViz({ ...boxPlotSpec, Component: BoxPlotViz, Loading: BoxPlotLoading }),
     defineViz({ ...slopeSpec, Component: SlopeViz, Loading: SlopeLoading, isEmpty: (frames) => !hasSlopeEnds(frames) }),
     defineViz({ ...sankeySpec, Component: SankeyViz, Loading: SankeyLoading }),
     defineViz({ ...flameGraphSpec, Component: FlameGraphViz, Loading: FlameGraphLoading }),
+    defineViz({
+        ...retentionSpec,
+        Component: RetentionViz,
+        Loading: RetentionLoading,
+        isEmpty: hasNoCohorts,
+        sampleFrames: RETENTION_SAMPLE_FRAMES,
+    }),
 ]
 
 // The data the chart drew, so it matches the chart whatever runner, time range and filters gave it.
@@ -179,6 +208,8 @@ function withExtraVizTypes(extra: VizDefinition[], states: ChartStates | undefin
  *   over the color a person picked.
  * - `menuActions` gets every chart's menu, with the chart's own entries added, so the host can add entries such as
  *   "Open in traces" or remove ones it does not want.
+ * - `editor` gives every chart tile an Edit button. It opens a panel beside the dashboard where a person changes the
+ *   kind of chart and its options.
  */
 export function createChartPanel({
     extraVizTypes = [],
@@ -187,6 +218,7 @@ export function createChartPanel({
     sampleData = false,
     backgroundColor,
     menuActions,
+    editor = false,
     clickActions = DEFAULT_CHART_CLICK_ACTIONS,
     defaultClick,
 }: {
@@ -196,6 +228,7 @@ export function createChartPanel({
     sampleData?: boolean
     backgroundColor?: ChartBackgroundColor
     menuActions?: (actions: MenuAction[], context: PanelMenuContext<ChartConfig>) => MenuAction[]
+    editor?: boolean
     /** What a click on a chart's item can do. Each tile picks one, all of them as a menu, or none. */
     clickActions?: ChartClickAction[]
     /** What a click does on a chart that doesn't set its own `click`: `menu` or an action's key. Left out, nothing. */
@@ -238,6 +271,9 @@ export function createChartPanel({
             />
         )
     }
+    function Editor({ panel, setConfig }: PanelEditorProps<ChartConfig>): JSX.Element {
+        return <ChartEditor panel={panel} setConfig={setConfig} vizTypes={vizTypes} />
+    }
     const firstType = vizTypes.find((viz) => viz.type === 'line')?.type ?? vizTypes[0]?.type ?? 'line'
     return definePanel<ChartConfig, 'chart'>({
         ...chartSpec(vizTypes),
@@ -258,6 +294,7 @@ export function createChartPanel({
         ],
         Component: Chart,
         Loading: ChartLoading,
+        Editor: editor ? Editor : undefined,
         menuActions: (actions, context) => {
             // Without a runner the chart draws no data, or made-up data, so there is nothing to export.
             const offersCsv = !!runQuery && !sampleData

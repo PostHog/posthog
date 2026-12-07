@@ -1661,6 +1661,8 @@ export interface ChartSettings {
     colorBarsByCategory?: boolean
     showMovingAverage?: boolean
     movingAverageIntervals?: number
+    /** Dashes each line and area series into its last point, for a last row whose period is still in progress. */
+    showLastPointAsIncomplete?: boolean
     seriesBreakdownColumn?: string | null
     showXAxisTicks?: boolean
     showXAxisBorder?: boolean
@@ -1924,6 +1926,10 @@ export type TrendsFilter = {
     legendPosition?: 'top' | 'bottom' | 'left' | 'right'
     /** @default false */
     showAlertThresholdLines?: boolean
+    /** How annotations are drawn: badges on the x-axis only, badges with a dashed line through the plot,
+     * or a line only for the badge being hovered.
+     * @default markers */
+    annotationsStyle?: 'markers' | 'lines' | 'hover'
     breakdown_histogram_bin_count?: number // TODO: fully move into BreakdownFilter
     // The aggregation-axis description below is duplicated, intentionally and divergently, on
     // `AssistantTrendsFilter` in schema-assistant-queries.ts. The assistant copy is deliberately
@@ -5781,6 +5787,8 @@ export interface MetricsYAxisSettings {
     max?: number
 }
 
+export type MetricsStatGoodDirection = 'up' | 'down'
+
 /** Presentation only. The query engine never reads this, and it's stripped from the result cache
  * key, so changing any of it re-renders without re-running the query. */
 export interface MetricsDisplaySettings {
@@ -5795,6 +5803,9 @@ export interface MetricsDisplaySettings {
     /** `stat` display only: whether a graph of the series shows under the value.
      * @default true */
     statSparkline?: boolean
+    /** `stat` display only: which direction of change counts as good, which sets the change pill's color.
+     * @default up */
+    statGoodDirection?: MetricsStatGoodDirection
     /** How scalar panels and legend calcs collapse a series to one number.
      * @default last */
     reduce?: MetricsReducer
@@ -6278,6 +6289,7 @@ export type FileSystemIconType =
     | 'sql_editor'
     | 'business_intelligence'
     | 'web_analytics'
+    | 'ai_visibility'
     | 'error_tracking'
     | 'heatmap'
     | 'session_replay'
@@ -9349,6 +9361,8 @@ export interface MarketingAnalyticsRecommendationsSource {
     performanceMaxSearchTermTable?: string
     /** Google Ads ad table, used to read the ad copy and landing pages of each ad group. */
     adTable?: string
+    /** Google Ads ad group table, used to tell which ad groups are paused or removed. */
+    adGroupTable?: string
     /** Google Ads keyword table, used to tell which searches are already keywords. */
     keywordTable?: string
     /** Google Ads daily campaign conversions split by conversion action. */
@@ -9394,6 +9408,8 @@ export type MarketingAnalyticsRecommendationRule =
     | 'spend_without_conversions'
     | 'striking_distance'
     | 'keyword_tracking'
+    | 'conversion_mismatch'
+    | 'search_settings'
 
 export type MarketingAnalyticsRecommendationLevel = 'account' | 'campaign' | 'search_term'
 

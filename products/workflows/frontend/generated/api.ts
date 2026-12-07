@@ -722,7 +722,7 @@ export const getHogFlowsInvocationsCreateUrl = (projectId: string, id: string) =
 export const hogFlowsInvocationsCreate = async (
     projectId: string,
     id: string,
-    hogFlowInvocationApi?: NonReadonly<HogFlowInvocationApi>,
+    hogFlowInvocationApi: NonReadonly<HogFlowInvocationApi>,
     options?: RequestInit
 ): Promise<void> => {
     return apiMutator<void>(getHogFlowsInvocationsCreateUrl(projectId, id), {
