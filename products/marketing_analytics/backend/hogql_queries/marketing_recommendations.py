@@ -2072,10 +2072,13 @@ class _Recommender:
         converting_stems: set[str] = set().union(*variants_by_stems)
         keyword_variants = {_close_variant_key(keyword) for keyword in self.keywords}
         # Ad group negatives are skipped: landing campaigns carry no ad group id, and variants let the user pick one.
-        campaign_negatives: dict[str, list[tuple[tuple[str, ...], str]]] = defaultdict(list)
+        negatives_by_campaign: dict[str, list[tuple[tuple[str, ...], str]]] = defaultdict(list)
         for negative in self.inputs.negative_keywords:
             if negative.ad_group_id is None and (blocking := _match_words(negative.text)):
-                campaign_negatives[negative.campaign_id].append((blocking, negative.match_type))
+                negatives_by_campaign[negative.campaign_id].append((blocking, negative.match_type))
+        campaign_negatives = {
+            campaign_id: _CampaignNegatives(negatives) for campaign_id, negatives in negatives_by_campaign.items()
+        }
         recommendations = []
         for query in self.organic.values():
             if (
@@ -2117,10 +2120,12 @@ class _Recommender:
                     f'It is a variant of the search "{proof.term}", which converts at or below its CPA benchmark.'
                 )
                 ad_group = "an ad group of the campaign"
-            if campaign and (negatives := campaign_negatives.get(campaign.id)):
-                words = _match_words(query.query)
-                if any(_negative_blocks(blocking, match_type, words) for blocking, match_type in negatives):
-                    continue
+            if (
+                campaign
+                and (negatives := campaign_negatives.get(campaign.id))
+                and negatives.blocks(_match_words(query.query))
+            ):
+                continue
             if has_search:
                 steps: tuple[Step, ...] = (
                     self._open_campaign(
@@ -2811,6 +2816,41 @@ def _negative_blocks(blocking: tuple[str, ...], match_type: str, words: tuple[st
     if match_type == "PHRASE":
         return any(words[i : i + len(blocking)] == blocking for i in range(len(words) - len(blocking) + 1))
     return set(blocking) <= set(words)
+
+
+class _CampaignNegatives:
+    # Indexed so the cost per search does not grow with the number of negatives, which a synced table sets.
+    def __init__(self, negatives: Iterable[tuple[tuple[str, ...], str]]) -> None:
+        self.exact: set[tuple[str, ...]] = set()
+        self.phrase: set[tuple[str, ...]] = set()
+        self.phrase_lengths: set[int] = set()
+        broad: set[frozenset[str]] = set()
+        for blocking, match_type in negatives:
+            if match_type == "EXACT":
+                self.exact.add(blocking)
+            elif match_type == "PHRASE":
+                self.phrase.add(blocking)
+                self.phrase_lengths.add(len(blocking))
+            else:
+                broad.add(frozenset(blocking))
+        # A broad negative needs all its words in the search, so filing it under its rarest word keeps buckets small.
+        frequency = Counter(word for words in broad for word in words)
+        self.broad: dict[str, list[frozenset[str]]] = defaultdict(list)
+        for words in broad:
+            self.broad[min(words, key=lambda word: (frequency[word], word))].append(words)
+
+    def blocks(self, words: tuple[str, ...]) -> bool:
+        if words in self.exact:
+            return True
+        if any(
+            words[i : i + length] in self.phrase
+            for length in self.phrase_lengths
+            if length <= len(words)
+            for i in range(len(words) - length + 1)
+        ):
+            return True
+        distinct = set(words)
+        return any(negative <= distinct for word in distinct for negative in self.broad.get(word, ()))
 
 
 def _match_words(text: str) -> tuple[str, ...]:
