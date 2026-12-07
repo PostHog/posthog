@@ -629,6 +629,24 @@ class TestJoinProbe(ClickhouseTestMixin, BaseTest):
         access = UserAccessControl(user=self.user, team=self.team)
         assert list(relationships_visible_to_user(self.team, self.user, access)) == []
 
+    def test_a_proposal_that_a_person_wrote_on_a_deleted_table_stays_hidden(self) -> None:
+        propose_relationship(
+            team=self.team,
+            user=self.user,
+            source_table_name="stripe.customer",
+            source_table_key="id",
+            joining_table_name="postgres.users",
+            joining_table_key="stripe_customer_id",
+            field_name="app_user",
+        )
+        access = UserAccessControl(user=self.user, team=self.team)
+        assert len(relationships_visible_to_user(self.team, self.user, access)) == 1
+
+        DataWarehouseTable.objects.filter(external_data_source_id=self.customers.source_id).update(deleted=True)
+        cache.clear()
+
+        assert list(relationships_visible_to_user(self.team, self.user, access)) == []
+
     def test_match_counts_of_a_deleted_table_stay_hidden(self) -> None:
         self._send()
         self._probe()

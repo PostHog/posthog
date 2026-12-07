@@ -44,7 +44,7 @@ from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.data_tools.backend.facade.models import DataWarehouseJoin
-from products.warehouse_sources.backend.facade.api import all_queryable_table_keys
+from products.warehouse_sources.backend.facade.api import all_queryable_table_keys, unqueryable_table_names
 
 from ..facade.enums import RelationshipStatus
 from ..metrics import DatabaseBuildTrigger, record_relationship_probe, relationship_probe_outcome_for
@@ -374,12 +374,16 @@ def relationships_visible_to_user(
         .filter(proposal_id__isnull=False)
         .values_list("proposal_id", flat=True)
     }
-    # A deleted table leaves the names that the access rules know, so a measured proposal on it stays hidden.
+    # A deleted table leaves the names that the access rules know, so a proposal on it stays hidden. A measured
+    # proposal also has to name tables that exist now.
+    gone = unqueryable_table_names(team.id)
     known = _known_table_names(team) if measured else set()
     readable = [
         proposal_id
         for proposal_id, (table, target) in tables_by_id.items()
         if not references_denied_table([table, target], denied)
+        and table not in gone
+        and target not in gone
         and (proposal_id not in measured or (table in known and (target in known or target == PERSONS_TABLE)))
     ]
     # The returned query runs later. A proposal stored until then has no access decision, so it stays out.

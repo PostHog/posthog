@@ -580,6 +580,37 @@ def all_queryable_table_names(team_id: int) -> dict[UUID, str]:
     return dict(rows.values_list("id", "name"))
 
 
+def unqueryable_table_names(team_id: int) -> set[str]:
+    """The names of this team's deleted or orphaned warehouse tables that no queryable table answers to."""
+    from posthog.hogql.database.database import (  # noqa: PLC0415 -- keeps HogQL off this module's import path
+        get_data_warehouse_table_name,
+    )
+
+    queryable = _DataWarehouseTable.raw_objects.queryable().filter(team_id=team_id).values("id")
+    rows = (
+        _DataWarehouseTable.raw_objects.filter(team_id=team_id)
+        .exclude(id__in=queryable)
+        .select_related("external_data_source")
+        .only(
+            "id",
+            "name",
+            "external_data_source__id",
+            "external_data_source__access_method",
+            "external_data_source__source_type",
+            "external_data_source__prefix",
+        )
+    )
+    names = {
+        name
+        for table in rows
+        for name in (table.name, get_data_warehouse_table_name(table.external_data_source, table.name))
+    }
+    live = {
+        name for table in all_queryable_table_keys(team_id).values() for name in (table.row_name, table.queryable_key)
+    }
+    return names - live
+
+
 def all_queryable_table_keys(team_id: int) -> dict[UUID, contracts.TableNames]:
     """Every queryable table of this team, by id, under both the names it answers to. One query.
 
