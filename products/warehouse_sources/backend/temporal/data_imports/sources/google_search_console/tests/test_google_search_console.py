@@ -575,6 +575,13 @@ def _raising_session(error: Exception) -> mock.MagicMock:
     [
         (lambda: _raising_session(requests.ConnectionError("Connection aborted.")), requests.ConnectionError),
         (lambda: _raising_session(requests.ReadTimeout("Read timed out.")), requests.ReadTimeout),
+        # The real shape: no `stream=True` is passed, so `requests` reads the whole chunked body
+        # inside `session.post` itself, and a connection dropped mid-body raises here rather than
+        # from `response.json()` afterwards (which `_truncated_body_session` below exercises).
+        (
+            lambda: _raising_session(requests.exceptions.ChunkedEncodingError("Response ended prematurely")),
+            requests.exceptions.ChunkedEncodingError,
+        ),
         (_truncated_body_session, requests.exceptions.ChunkedEncodingError),
         (lambda: _raising_session(TransportError("Unable to connect to proxy")), TransportError),
         (lambda: _raising_session(RefreshError(_HTML_502_BODY)), RefreshError),
