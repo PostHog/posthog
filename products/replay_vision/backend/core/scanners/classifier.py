@@ -120,6 +120,7 @@ class ClassifierScanner(BaseScanner, frozen=True):
         # model to prefer the fixed tag, so offering them for freeform reuse would contradict that.
         known_freeform = [t for t in self.known_freeform_tags if t not in self._fixed_vocab_slugs]
         return {
+            **super().prompt_context(),
             "vocabulary": ", ".join(repr(t) for t in self.tags),
             "multi_label": self.multi_label,
             "allow_freeform_tags": self.allow_freeform_tags,

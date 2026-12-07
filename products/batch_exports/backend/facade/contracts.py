@@ -17,10 +17,7 @@ payload later. ``AWSCredentials`` is the exception and is documented at its defi
 """
 
 import datetime as dt
-from dataclasses import (
-    dataclass as stdlib_dataclass,
-    field,
-)
+from dataclasses import field
 from typing import Any
 from uuid import UUID
 
@@ -474,28 +471,3 @@ class BatchExportUpdate:
     hogql_modifiers: dict[str, Any] | None = None
     primary_key: tuple[str, ...] | None = None
     version_key: tuple[str, ...] | None = None
-
-
-@stdlib_dataclass(frozen=True)
-class AWSCredentials:
-    """An AWS key pair, optionally temporary.
-
-    A stdlib dataclass rather than a pydantic one: this crosses the Temporal payload
-    boundary on every S3 and Redshift export, and callers build it positionally, so it
-    stays as plain a dataclass as the rest of the Temporal inputs in ``service.py``.
-    The secret key and the session token stay out of ``repr``, so they cannot reach a
-    log line. The access key id identifies the credential rather than authenticating
-    it, so it stays visible for debugging.
-    """
-
-    aws_access_key_id: str
-    aws_secret_access_key: str = field(repr=False)
-    aws_session_token: str | None = field(default=None, repr=False)
-    expiration: dt.datetime | None = field(default=None)
-
-    @property
-    def expiry_time(self) -> str | None:
-        """ISO-8601 expiration time for temporary credentials, if available."""
-        if self.expiration is None:
-            return None
-        return self.expiration.isoformat()

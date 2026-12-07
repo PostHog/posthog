@@ -61,7 +61,7 @@ export function AgentSteeringSection(): JSX.Element {
     const role = roles[selectedRole]
 
     return (
-        <div className="max-w-4xl">
+        <div className="max-w-200">
             <LemonTabs
                 activeKey={selectedRole}
                 onChange={selectRole}

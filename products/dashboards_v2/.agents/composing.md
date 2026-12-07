@@ -6,12 +6,12 @@ Paths are relative to `products/dashboards_v2/frontend/`.
 
 ## The parts a host supplies
 
-| Part                | What it is                                                         | Where it comes from                                              |
-| ------------------- | ------------------------------------------------------------------ | ---------------------------------------------------------------- |
-| The document        | A `Dashboard` as JSON (`dashboard/document/dashboardSchema.ts`)    | Your own code, a fixture, a saved board or a URL                 |
-| The panel types     | `PanelType[]`, such as `createChartPanel(...)` and `markdownPanel` | Built in, or your own through `/adding-dashboard-v2-panel-types` |
-| The query runner    | A `RunQuery` (`query/queryTypes.ts`) that returns `DataFrame`s     | Your product, passed to `createChartPanel({ runQuery })`         |
-| State and callbacks | `onEdit`, `activeTabId`, `filters`, `history`                      | Leave out any of them that you do not need                       |
+| Part                | What it is                                                         | Where it comes from                                          |
+| ------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------ |
+| The document        | A `Dashboard` as JSON (`dashboard/document/dashboardSchema.ts`)    | Your own code, a fixture, a saved board or a URL             |
+| The panel types     | `PanelType[]`, such as `createChartPanel(...)` and `markdownPanel` | Built in, or your own through `/adding-dashboard-v2-content` |
+| The query runner    | A `RunQuery` (`query/queryTypes.ts`) that returns `DataFrame`s     | Your product, passed to `createChartPanel({ runQuery })`     |
+| State and callbacks | `onEdit`, `activeTabId`, `filters`, `history`                      | Leave out any of them that you do not need                   |
 
 Keep `dashboard`, `panels` and `filters` the same between renders, such as module constants or `useMemo` values.
 A new one re-renders every tile.
@@ -120,6 +120,9 @@ function MyEditableDashboard({ initial }: { initial: Dashboard }): JSX.Element {
 
 To save, write `dashboard` wherever your product keeps it. `dashboard/saved/savedDashboardLogic.ts` is one way to save it as a board, not a requirement.
 
+When your product's backend stores the document, check it first with `prepare` from `products.board_specs.backend.facade.api`. It runs the checks in the order that is safe and raises `BoardSpecInvalid` for a document a board would refuse.
+Import these from `board_specs`, never from `dashboards`. `board_specs` is a foundation product, so it imports no feature product and closes no package cycle.
+
 ## Filters and the time range
 
 `useFiltersController(kinds)` gives one controller for the filter bar and the time range picker.
@@ -140,7 +143,7 @@ Pass the project's `timezone` to `DashboardView` too, so chart axes read in it e
 filters: [{ id: 'time', type: 'time', config: { default: { from: 'now-24h', to: 'now' } } }]
 ```
 
-A chart can override the filters and time range around it. [filters.md](filters.md) covers how, in "Per-chart overrides".
+A chart can override the filters and time range around it. [filters.md](filters.md) covers how, in "Per-panel overrides".
 
 A chart's `config.click` sets what a click on a pie slice or bar list row does: `menu` lists every action from `createChartPanel({ clickActions })`, an action's key runs that one, `none` turns clicks off, and left out it follows `createChartPanel({ defaultClick })`. A Shift, ⌘ or Ctrl click always opens every action as a menu. A query whose rows don't name their property, such as SQL, sets `clickProperty` to the property each label is a value of.
 
@@ -166,7 +169,7 @@ const errorRate = {
 </FiltersContext.Provider>
 ```
 
-- Wrap it in `FiltersContext` only to give a time range or filters. Without it, the query runs on the panel's `timeOverride`.
+- Wrap it in `FiltersContext` only to give a time range or filters. Without it, the query runs on the panel's own `time` override.
 - Wrap it in `PanelHostContext` only to pass a refresh count down.
 - A tile menu takes `actions` for what the tile does to itself. A tile on its own leaves out `placementActions`, which move or remove it in a grid.
 
@@ -174,11 +177,11 @@ const errorRate = {
 
 A chart's query and its drawing are separate: `config.viz.type` picks a kind of chart, and every kind draws the same `DataFrame`s.
 Add a kind when your product needs a chart no built-in kind draws, such as a heatmap with its own latency buckets. `DEFAULT_VIZ_TYPES` in `panels/chart/createChartPanel.tsx` lists the built-in kinds.
-Add a panel type instead only when the content is not a query result, such as a list of traces with its own loading. Use `/adding-dashboard-v2-panel-types` for that.
+Add a panel type instead only when the content is not a query result, such as a list of traces with its own loading. Use `/adding-dashboard-v2-content` for that.
 
 ## Your own component in a tile
 
-Use `/adding-dashboard-v2-custom-content` to add one or to migrate an existing component.
+Use `/adding-dashboard-v2-content` to add one or to migrate an existing component.
 
 To show your product's own React components in tiles, put them in a content package in your product's own folder, pass `createCustomPanel({ packages })` in the panel list, and name a content in the tile's `config.content` as `<namespace>/<name>`:
 
@@ -232,9 +235,17 @@ const APM_PANELS = [
 ```
 
 - `Component` gets `{ frames, options }` and only runs when there are rows to draw. Loading, empty and error come from the chart states.
+- With `editor` on, the Edit panel also draws each kind as a small preview, from the frames of the chart being edited. So `Component` can get the result of a query written for another kind. Set `isEmpty` to say when the kind has nothing to draw from a result, and its preview then shows sample data.
 - Set `Loading`, `Empty`, `Error`, `SampleData` or `isEmpty` on the kind to replace one state for it only. Pass `states` to `createChartPanel` to replace them for every built-in kind.
 - An extra kind with the `type` of a built-in kind replaces it.
-- `.describe('Label')` on an option sets its label in the chart options menu. Without it, the menu shows the capitalized key.
+- An option gets a control in the tile's Edit panel from its type: a switch for a boolean, a dropdown for an enum, and a field for a number or a string. A boolean or enum option also gets an entry in the chart options menu. `.describe('Label')` sets its label in both. When the description is a sentence, give the label with `.meta({ title: 'Label', description })`. Without either, the label is the capitalized key.
+- An option of another type, such as a list of thresholds, needs its own form. Name the form in the kind's `optionEditors`, by option, and it shows in the menu and the Edit panel.
+- An object option holds options of its own, saved as `yAxis: { max: 10 }`. `.meta({ group: 'Y-axis' })` on an option, or on the object around several, puts them in a row of their own under Display options in the Edit panel.
+- The chart options menu lists only the options without a group, so it stays short. Grouped options are set in the Edit panel.
+- `.meta({ default })` says what the chart draws while the option is unset, so its control shows that and not "off". `.meta({ labels: { log: 'Logarithmic' } })` names an enum's choices.
+- `panels/chart/options/timeSeriesOptions.ts` has the options the built-in time series kinds share, in pieces such as `legendOptions` and `lineAxisOptions`. Spread the pieces your chart draws with into its schema, and `timeSeriesConfig` gives the matching quill-charts config. Their names follow quill-charts' own, so add an option there only when the chart component takes that setting.
+- Set `unusedOptions(options)` to name the options your chart does not draw with while the others are as given, such as a legend on horizontal bars. The menu and the Edit panel leave them out.
+- A switch of kind keeps the options the new kind also has, such as the legend's position, and drops the rest.
 - A document that names a kind the host did not pass still loads, and its tile says the kind is unknown.
 
 ### Color a tile from its data
@@ -263,6 +274,8 @@ createChartPanel({
   ],
 })
 ```
+
+Pass `editor: true` to give every chart tile an Edit button beside its menu button. It opens the panel beside the dashboard where a person changes the kind of chart and its options. It is not a menu entry, so `tileActions` cannot remove it, and removing `chart-type` from the menu does not stop a person switching the kind there. It is disabled when `disabledReasonFor('setPanelConfig')` gives a reason, and left out for a tile whose settings are not valid.
 
 Use `setConfig` from the second argument for an entry that changes the chart. It saves as one undo step. Pass the context's `disabledReason` on that entry, so it is disabled when the person cannot edit.
 

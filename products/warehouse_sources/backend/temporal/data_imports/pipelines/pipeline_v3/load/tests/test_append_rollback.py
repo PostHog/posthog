@@ -31,6 +31,10 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 from products.warehouse_sources_queue.backend.core.jobs_db import UnfinishedEarlierBatches
 
 _PROCESSOR = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor"
+_BATCH_SET = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.batch_set"
+_BATCH_WRITE = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.batch_write"
+_TRIGGERS = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.completion_triggers"
+_RUN_COMPLETION = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion"
 
 _SEED_IDS = [1, 2]
 _SEED_WATERMARK = 2
@@ -141,35 +145,37 @@ def _boundaries(settings: Any, queue_database: str) -> Iterator[None]:
     settings.DATA_WAREHOUSE_APPEND_ROLLBACK_ENABLED = True
     with ExitStack() as stack:
         for target in (
-            "close_old_connections",
-            "posthoganalytics",
-            "mark_batch_as_processed",
-            "release_v3_pipeline_lock",
-            "_trigger_ducklake_register_data_imports",
-            "_trigger_post_import_workflow",
+            f"{_PROCESSOR}.close_old_connections",
+            f"{_PROCESSOR}.posthoganalytics",
+            f"{_PROCESSOR}.mark_batch_as_processed",
+            f"{_RUN_COMPLETION}.close_old_connections",
+            f"{_RUN_COMPLETION}.posthoganalytics",
+            f"{_RUN_COMPLETION}.release_v3_pipeline_lock",
+            f"{_TRIGGERS}.trigger_ducklake_register_data_imports",
+            f"{_TRIGGERS}.trigger_post_import_workflow",
         ):
-            stack.enter_context(patch(f"{_PROCESSOR}.{target}"))
+            stack.enter_context(patch(target))
         stack.enter_context(patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=False))
         # The completion check reads the queue DB, whose tables only exist in suites that create
         # them, so leaving it live makes this one order-dependent on whichever shard it lands in.
         # Every run here hands over all of its batches, which is what count=0 stands for.
         stack.enter_context(
             patch(
-                f"{_PROCESSOR}.BatchQueue.get_unfinished_earlier_batches_sync",
+                f"{_RUN_COMPLETION}.BatchQueue.get_unfinished_earlier_batches_sync",
                 return_value=UnfinishedEarlierBatches(count=0, first_batch_index=None, states=()),
             )
         )
-        stack.enter_context(patch(f"{_PROCESSOR}.finish_row_tracking", new_callable=AsyncMock))
+        stack.enter_context(patch(f"{_RUN_COMPLETION}.finish_row_tracking", new_callable=AsyncMock))
         # The completion check reads the queue DB, which these tests do not have.
         stack.enter_context(
             patch(
-                f"{_PROCESSOR}.BatchQueue.get_unfinished_earlier_batches_sync",
+                f"{_RUN_COMPLETION}.BatchQueue.get_unfinished_earlier_batches_sync",
                 return_value=UnfinishedEarlierBatches(count=0, first_batch_index=None, states=()),
             )
         )
         stack.enter_context(
             patch(
-                f"{_PROCESSOR}.run_post_load_operations",
+                f"{_RUN_COMPLETION}.run_post_load_operations",
                 new_callable=AsyncMock,
                 return_value=PostLoadResult(queryable_folder=None),
             )
@@ -182,7 +188,7 @@ def loader(team: Team, tmp_path: Path) -> Iterator[_Loader]:
     instance = _Loader(team, str(tmp_path / "table"))
     with ExitStack() as stack:
         stack.enter_context(
-            patch(f"{_PROCESSOR}.read_parquet", side_effect=lambda path: instance._batches[path]),
+            patch(f"{_BATCH_SET}.read_parquet", side_effect=lambda path: instance._batches[path]),
         )
         stack.enter_context(
             patch(f"{_PROCESSOR}.DeltaTableRef", side_effect=lambda **kwargs: make_local_table_ref(instance.table_path))
@@ -376,7 +382,7 @@ class TestUnfinishedAppendRun:
         loader.seed()
         _failed_mid_run(loader)
 
-        with patch(f"{_PROCESSOR}.DeltaWriter.restore", new_callable=AsyncMock, side_effect=RuntimeError("gone")):
+        with patch(f"{_BATCH_WRITE}.DeltaWriter.restore", new_callable=AsyncMock, side_effect=RuntimeError("gone")):
             loader.load(loader.messages(loader.new_job(), _WINDOW, final=True))
 
         assert loader.ids().count(3) == 2
@@ -395,7 +401,7 @@ class TestUnfinishedAppendRun:
         marker = loader.config()[APPEND_RUN_MARKER_KEY]
 
         with (
-            patch(f"{_PROCESSOR}.DeltaWriter.restore", new_callable=AsyncMock, side_effect=error),
+            patch(f"{_BATCH_WRITE}.DeltaWriter.restore", new_callable=AsyncMock, side_effect=error),
             pytest.raises(type(error)),
         ):
             loader.load(loader.messages(loader.new_job(), _WINDOW, final=True))
@@ -432,7 +438,7 @@ class TestUnfinishedAppendRun:
 def test_an_incremental_run_after_a_failed_run_does_not_restore_the_table(team: Team, tmp_path: Path) -> None:
     loader = _Loader(team, str(tmp_path / "table"), sync_type="incremental")
     with (
-        patch(f"{_PROCESSOR}.read_parquet", side_effect=lambda path: loader._batches[path]),
+        patch(f"{_BATCH_SET}.read_parquet", side_effect=lambda path: loader._batches[path]),
         patch(f"{_PROCESSOR}.DeltaTableRef", side_effect=lambda **kwargs: make_local_table_ref(loader.table_path)),
     ):
         loader.seed()

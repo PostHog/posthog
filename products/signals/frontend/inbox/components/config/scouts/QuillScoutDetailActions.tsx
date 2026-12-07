@@ -23,6 +23,7 @@ export function QuillScoutDetailActions({ config }: { config: SignalScoutConfig 
         noteDisabledReason,
         runNoteDisabledReason,
         runNoteOpen,
+        spendLimitRunDisabledReason,
     } = useValues(logic)
     const { runNow, leaveNote, setEnabled, setRunNoteOpen, openDialog, confirmDelete } = useActions(logic)
     // The menu bar offers every other action, so the row keeps only the run and the switch beside it.
@@ -40,7 +41,7 @@ export function QuillScoutDetailActions({ config }: { config: SignalScoutConfig 
                 <Button
                     variant="outline"
                     loading={running}
-                    disabledReason={running ? 'Starting a run' : undefined}
+                    disabledReason={running ? 'Starting a run' : spendLimitRunDisabledReason}
                     tooltip={SCOUT_RUN_NOW_TOOLTIP}
                     onClick={runNow}
                 >
@@ -55,7 +56,7 @@ export function QuillScoutDetailActions({ config }: { config: SignalScoutConfig 
                                 size="icon"
                                 aria-label="Run with a note"
                                 tooltip="Run with a note"
-                                disabledReason={runNoteDisabledReason}
+                                disabledReason={spendLimitRunDisabledReason ?? runNoteDisabledReason}
                                 data-attr="scout-run-now-with-note"
                             />
                         }

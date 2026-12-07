@@ -578,6 +578,7 @@ AGENT_SERVER_CAPABILITY_TOKENS: dict[str, str] = {
     "launch_before_repo_ready": "launchBeforeRepoReady",
     "pi_runtime": "POSTHOG_AGENT_RUNTIME",
     "prewarmed_resume_message_driven": "prewarmedResumeMessageDriven",
+    "tool_only": "features.shell_tool=false",
 }
 
 

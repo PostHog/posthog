@@ -3,7 +3,7 @@ from typing import Any
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 
-from posthog.integrations.mirror.reconcile import DEFAULT_SETTLE_SECONDS, known_kinds, reconcile_integrations_kind
+from posthog.integrations.mirror.reconcile import DEFAULT_SETTLE_SECONDS, known_kinds, reconcile_integration_kinds
 
 
 class Command(BaseCommand):
@@ -38,14 +38,14 @@ class Command(BaseCommand):
             raise CommandError("--settle-seconds must not be negative")
         if not settings.CREDENTIALS_SERVICE_URL:
             raise CommandError("CREDENTIALS_SERVICE_URL is empty, so the task would do nothing")
-        result = reconcile_integrations_kind.delay(
-            kind=options["kind"],
+        result = reconcile_integration_kinds.delay(
+            kinds=[options["kind"]],
             repair=options["repair"],
             force=options["force"],
             settle_seconds=options["settle_seconds"],
         )
         self.stdout.write(
             f"Enqueued the reconcile of {options['kind']} as task {result.id}. "
-            "Its counts are in the integrations_reconcile_finished log line and the "
+            "Its counts are in the integrations_reconcile_finished log line. The hourly run alone sets the "
             "integrations_mirror_reconcile_rows metric."
         )

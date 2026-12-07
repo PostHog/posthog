@@ -709,6 +709,10 @@ Product teams own their definitions and control which operations are exposed as 
    The `render-ui` app renders the views it dispatches inside its own iframe, so its CSP also includes the `resource_domains` of every view it dispatches.
    Hosts apply these sources to scripts and styles as well as images, so scope each one to the path that holds the files, such as `https://us-media.posthog.com/uploaded_media/`.
 
+   A custom UI app can set `clipboard_write: true` to ask the host for clipboard write access, through `permissions.clipboardWrite` on its resource.
+   A host can still refuse it, so the app keeps a way to copy by hand when the write fails.
+   `render-ui` does not pass the permission on to the views it renders.
+
    #### Custom input schemas
 
    By default, tool input schemas are auto-derived from OpenAPI via Orval.

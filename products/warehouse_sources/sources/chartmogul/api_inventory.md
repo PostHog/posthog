@@ -27,6 +27,7 @@ only the activities endpoint documents a genuine server-side date filter on a fi
 | plan_group_plans       | `/v1/plan_groups/{plan_group_uuid}/plans`     | `plans`               | `plan_group_uuid` + `uuid` | —             | full refresh (no filter)     |
 | contacts               | `/v1/contacts`                                | `entries`             | `uuid`                     | —             | full refresh (no timestamp)  |
 | tasks                  | `/v1/tasks`                                   | `entries`             | `task_uuid`                | `created_at`  | full refresh (no range)      |
+| customer_notes         | `/v1/customer_notes`                          | `entries`             | `uuid`                     | `created_at`  | full refresh (no filter)     |
 | invoices               | `/v1/invoices`                                | `invoices`            | `uuid`                     | `date`        | full refresh                 |
 | activities             | `/v1/activities`                              | `entries`             | `uuid`                     | `date`        | `start-date` server filter   |
 | subscription_events    | `/v1/subscription_events`                     | `subscription_events` | `id`                       | `created_at`  | full refresh (no range)      |
@@ -54,6 +55,9 @@ Notes:
 - **Tasks** filter by date only on `due_date_on_or_after` / `_on_or_before`, and a due date can move in
   either direction, so it cannot serve as an incremental cursor. Its id is `task_uuid`, and
   `created_at` is the partition key.
+- **customer_notes** holds the notes and call logs of every customer in the account. The list
+  filters only by `customer_uuid`, `type` and `author_email`, with no date filter, so it is full
+  refresh. `created_at` is the partition key.
 - **Activities** is the only endpoint with a documented server-side `start-date` / `end-date` filter,
   and is documented to return rows in ascending chronological order, so it is synced incrementally on
   the `date` field with `sort_mode="asc"`.

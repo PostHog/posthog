@@ -70,8 +70,9 @@ AGENT_CPU_CORES = 2
 AGENT_MEMORY_GB = 4
 
 # The PostHog reads the PostHog context prompt names: the activity summary sits on the task scope and the flag reads on
-# the flag scope. A Slack message that steers the run cannot reach other project data through the token.
-POSTHOG_CONTEXT_MCP_SCOPES = ["task:read", "feature_flag:read"]
+# the flag scope. The sandbox also reaches the person's Slack MCP through the MCP store proxy with this token, and the
+# proxy needs `project:read`. A Slack message that steers the run cannot reach other project data through the token.
+POSTHOG_CONTEXT_MCP_SCOPES = ["project:read", "task:read", "feature_flag:read"]
 
 # Per section, so news from the person's channels always gets room next to what is for them.
 MAX_ITEMS_PER_SECTION = 3

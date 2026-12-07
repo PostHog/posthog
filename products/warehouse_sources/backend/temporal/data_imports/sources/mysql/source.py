@@ -46,9 +46,12 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.tls
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import SourceInputs, SourceResponse
 from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.mysql import MySQLSourceConfig
 from products.warehouse_sources.backend.temporal.data_imports.sources.mysql.mysql import (
+    _PROXY_BACKEND_CONNECTION_REFUSED_ERROR,
     _SSH_HANDSHAKE_EOF_ERROR,
     UNAVOIDABLE_FILESORT_LOST_CONNECTION_ERROR,
     MySQLImplementation,
+    _is_transient_connect_closed,
+    _is_transient_connect_error,
     get_connection_metadata as get_mysql_connection_metadata,
 )
 from products.warehouse_sources.backend.types import ExternalDataSourceType
@@ -95,6 +98,11 @@ _VALIDATE_CONNECTION_HINTS: list[tuple[str, str]] = [
 
 _CANT_CONNECT_ERROR = "Can't connect to MySQL server on"
 
+_CONNECTION_CLOSED_DURING_CONNECT_ERROR = (
+    "Your MySQL server closed the connection while PostHog was connecting. "
+    "Check that the server accepts connections from PostHog's IP addresses and is not overloaded, then try again."
+)
+
 # The OS details of a 2003 error that do not change between attempts: the server refused the port,
 # no route reaches it, or its name does not exist.
 _UNREACHABLE_HOST_CONNECT_DETAILS = (
@@ -110,6 +118,14 @@ _UNREACHABLE_HOST_ERROR = (
     "correct and that the database is reachable from the public internet, with PostHog's "
     "egress IP addresses allowed through your firewall. For a database that can't be "
     "exposed publicly, use the SSH tunnel option, then re-enable the sync."
+)
+
+_PROXY_BACKEND_CONNECTION_REFUSED_MESSAGE = (
+    "PostHog reached your MySQL/MariaDB endpoint, but it reported that it couldn't connect to its "
+    "own backend database (connection refused). This usually means a proxy, load balancer, or "
+    "gateway in front of your database is up, but the actual database server behind it is down or "
+    "misconfigured. Check that the backend database is running and that the host and port "
+    "configured in front of it are correct, then retry the sync."
 )
 
 _CANT_CONNECT_EXHAUSTED_MESSAGE = (
@@ -365,6 +381,14 @@ class MySQLSource(
             # `_CANT_CONNECT_ERROR` in `get_retryable_errors`. The create-time
             # `_VALIDATE_CONNECTION_HINTS` above stay more granular.
             **dict.fromkeys(_UNREACHABLE_HOST_CONNECT_DETAILS, _UNREACHABLE_HOST_ERROR),
+            # A proxy/gateway in front of the real database (e.g. ProxySQL) can accept our
+            # connection and then relay its own ECONNREFUSED reaching its backend as a genuine
+            # MySQL error packet, arriving as pymysql error 2013 rather than the 2003 "Can't
+            # connect" shape the other entries above match. Same root cause as "Connection
+            # refused" above — the backend behind the proxy is down or misconfigured — so it is
+            # just as deterministic and non-retryable. Excluded from `_is_transient_connect_drop`
+            # in mysql.py for the same reason.
+            _PROXY_BACKEND_CONNECTION_REFUSED_ERROR: _PROXY_BACKEND_CONNECTION_REFUSED_MESSAGE,
             "No primary key defined for table": (
                 "This table needs a primary key to sync incrementally, but none is set. Choose a primary "
                 "key for the table in its sync settings, or switch it to full table replication, then "
@@ -773,6 +797,15 @@ class MySQLSource(
                         friendly_error
                         or f"Could not connect to {self.get_source_config.name}. Please check all connection details are valid.",
                     )
+            # `get_retryable_errors` holds these patterns, not `get_non_retryable_errors`, because a
+            # sync retries them. They still are not PostHog defects, so they are not captured.
+            if _is_transient_connect_closed(e):
+                return False, _CONNECTION_CLOSED_DURING_CONNECT_ERROR
+            if _is_transient_connect_error(e):
+                return (
+                    False,
+                    f"Could not connect to {self.get_source_config.name}. Please check all connection details are valid.",
+                )
 
             capture_exception(e)
             return (

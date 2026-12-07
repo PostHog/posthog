@@ -4,7 +4,8 @@ import posthog from 'posthog-js'
 // oxlint-disable-next-line no-restricted-imports
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 
-import { imageActions } from '../../dashboard/actions/dashboardImage'
+import { exportActions } from '../../dashboard/actions/dashboardImage'
+import { jsonEntries, tileDocument } from '../../dashboard/actions/dashboardJson'
 import { useDashboard } from '../../dashboard/core/dashboardContext'
 import {
     type SectionPanel,
@@ -16,9 +17,10 @@ import {
 import { everyTile } from '../../dashboard/document/tileTree'
 import type { DashboardEdit } from '../../dashboard/edits/dashboardEdits'
 import type { MenuAction } from '../../menu/menuAction'
+import { useAppearance } from '../../panels/core/appearance'
 import { type SavedPanel } from '../../panels/core/panelSchema'
 import { findPanel } from '../../panels/core/panelSpec'
-import { backgroundColorAction, showAction } from './appearanceActions'
+import { backgroundColorAction, colorThemeAction, showAction } from './appearanceActions'
 
 /**
  * What a content tile does to itself: its image, parts, background and the panel type's own entries, such as a chart's
@@ -51,6 +53,10 @@ export function useContentTileActions(id: string, panel: SavedPanel): MenuAction
     )
     if (backgroundColor) {
         actions.push(backgroundColor)
+    }
+    const colorTheme = useTileColorThemeAction(id, panel)
+    if (colorTheme) {
+        actions.push(colorTheme)
     }
     let withPanel = actions
     // It runs while the tile renders, outside any error boundary, so a throw here would break the dashboard.
@@ -164,6 +170,22 @@ function leftOutMessage(leftOut: Tile[]): string {
 
 // pinned: `dashboard-v2-tile-parts` data-attrs shipped before border joined this menu.
 const TILE_SHOW = { key: 'parts', label: 'Show', dataAttr: 'dashboard-v2-tile-parts' }
+const TILE_COLOR_THEME = { key: 'color-theme', label: 'Color theme', dataAttr: 'dashboard-v2-tile-color-theme' }
+
+/** A tile or section's own theme, over the one it sits in. */
+function useTileColorThemeAction(id: string, panel: SavedPanel | SectionPanel): MenuAction | null {
+    const { disabledReasonFor, onEdit } = useDashboard()
+    const { themes } = useAppearance()
+    return colorThemeAction({
+        menu: TILE_COLOR_THEME,
+        themes,
+        current: panel.appearance?.colorTheme,
+        defaultLabel: 'Default',
+        disabledReason: disabledReasonFor('setTilesAppearance'),
+        onPick: (themeId) => onEdit({ edit: 'setTilesAppearance', ids: [id], appearance: { colorTheme: themeId } }),
+    })
+}
+
 const TILE_BACKGROUND_COLOR = {
     key: 'background-color',
     label: 'Background',
@@ -171,14 +193,19 @@ const TILE_BACKGROUND_COLOR = {
 }
 
 function useTileImageActions(id: string): MenuAction[] {
-    const { downloadImage, copyImage, downloadingImage } = useDashboard()
-    return imageActions({
+    const { dashboard, downloadImage, copyImage, downloadingImage } = useDashboard()
+    return exportActions({
         downloadLabel: 'Download as',
-        copyLabel: 'Copy as image',
+        copyLabel: 'Copy as',
         dataAttrPrefix: 'dashboard-v2-tile',
         making: downloadingImage,
         download: (format) => downloadImage(format, id),
         copy: () => copyImage(id),
+        data: jsonEntries({
+            dataAttrPrefix: 'dashboard-v2-tile',
+            section: 'Data',
+            document: () => tileDocument(dashboard, id),
+        }),
     })
 }
 
@@ -217,6 +244,7 @@ export function useSectionActions(id: string, panel: SectionPanel, onStartRename
         disabledReasonFor('setTilesAppearance'),
         onEdit
     )
+    const colorTheme = useTileColorThemeAction(id, panel)
     const actions: MenuAction[] = [
         {
             key: 'rename',
@@ -229,6 +257,7 @@ export function useSectionActions(id: string, panel: SectionPanel, onStartRename
         autoLayoutAction(id, disabledReasonFor('autoLayout'), onEdit),
         ...(show ? [show] : []),
         ...(backgroundColor ? [backgroundColor] : []),
+        ...(colorTheme ? [colorTheme] : []),
     ]
     return tileActions ? tileActions(actions, { id, panel }) : actions
 }

@@ -40,8 +40,8 @@ from posthog.models.user import User
 from posthog.permissions import is_scout_sandbox_request
 from posthog.rate_limit import ReplayVisionSearchBurstRateThrottle, ReplayVisionSearchSustainedRateThrottle
 from posthog.renderers import ServerSentEventRenderer
-from posthog.session_recordings.models.session_recording import SessionRecording
 
+from products.authorization.backend.facade.contracts import Subject
 from products.exports.backend.facade.api import get_export_asset_content_response
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.replay_vision.backend.api.access import require_recording_access
@@ -62,7 +62,8 @@ from products.replay_vision.backend.core.constants import VISION_SIGNALS_SOURCE_
 from products.replay_vision.backend.core.scanners.monitor import MonitorVerdict
 from products.replay_vision.backend.error_kinds import ERROR_REASON_HELP_TEXT
 from products.replay_vision.backend.experiment_variants import UNATTRIBUTED_VARIANT
-from products.replay_vision.backend.highlight_rank import ISSUE_CATEGORIES, current_ranks
+from products.replay_vision.backend.highlight_rank.rank_store import current_ranks
+from products.replay_vision.backend.highlight_rank.taxonomy import ISSUE_CATEGORIES
 from products.replay_vision.backend.highlight_themes import MAX_SUGGESTED_QUERIES, theme_suggestions
 from products.replay_vision.backend.models.replay_observation import (
     IN_FLIGHT_STATUSES,
@@ -112,6 +113,7 @@ from products.replay_vision.backend.search import (
 )
 from products.replay_vision.backend.semantic_clusters import ClusterKind, cluster_members
 from products.replay_vision.backend.temporal.types import ScannerResult, ScannerSnapshot
+from products.session_replay.backend.facade import api as session_replay_api
 from products.signals.backend.facade.api import get_reports_for_signal_source_slice
 from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.profiles import get_task_profile
@@ -652,8 +654,8 @@ class RetryResponseSerializer(serializers.Serializer):
 
     workflow_id = serializers.CharField(
         help_text=(
-            "Temporal workflow id for the re-run. The retried observation row is deleted; look up its "
-            "replacement via GET /vision/scanners/{id}/observations/?session_id=<session_id>."
+            "Temporal workflow id for the re-run. The observation keeps its id and returns to pending once the "
+            "re-run starts."
         ),
     )
 
@@ -705,6 +707,18 @@ class _ObservationOrderByFilter(OrderByFilter):
             _order_verdict=KeyTextTransform("verdict", KeyTextTransform("model_output", "scanner_result")),
         )
         return self._order_nulls_last(qs, "_order_verdict", descending)
+
+
+# Retired filter names, each mapped to the name that replaced it. A filterset ignores unknown params, so a
+# client still sending only the old name would get unfiltered results without this check. Frontend bundles
+# from the deploy that added the new names send both, so the old name is ignored when its replacement is present.
+_RETIRED_FILTER_NAMES = {"watch_group": "highlight_group", "watch_category": "highlight_category"}
+
+
+def _refuse_retired_filters(request: Request) -> None:
+    for retired, replacement in _RETIRED_FILTER_NAMES.items():
+        if retired in request.query_params and replacement not in request.query_params:
+            raise ValidationError({retired: f"`{retired}` is no longer supported. Use `{replacement}` instead."})
 
 
 class _TeamAwareFilterBackend(DjangoFilterBackend):
@@ -771,18 +785,18 @@ class ReplayObservationFilter(django_filters.FilterSet):
         lookup_expr="icontains",
         help_text="Filter to observations whose person email contains this value (case-insensitive).",
     )
-    watch_group = django_filters.UUIDFilter(
+    highlight_group = django_filters.UUIDFilter(
         method="_filter_highlight_group",
         help_text=(
             "Only observations the highlight feed groups with this observation as near duplicates, including itself. "
             "Pair it with the feed's `date_from` to list the sessions a feed card counts."
         ),
     )
-    watch_category = django_filters.CharFilter(
+    highlight_category = django_filters.CharFilter(
         method="_filter_highlight_category",
         help_text=(
-            "Only observations the watch feed ranks under any of these kinds (comma-separated: "
-            "failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`."
+            "Only observations the highlight feed ranks under any of these kinds (comma-separated: "
+            "failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`."
         ),
     )
     theme = django_filters.UUIDFilter(
@@ -964,7 +978,7 @@ class ReplayObservationFilter(django_filters.FilterSet):
     def _filter_highlight_category(
         self, queryset: QuerySet[ReplayObservation], _name: str, value: str
     ) -> QuerySet[ReplayObservation]:
-        categories = validate_csv_choices(value, frozenset(ISSUE_CATEGORIES), "watch_category")
+        categories = validate_csv_choices(value, frozenset(ISSUE_CATEGORIES), "highlight_category")
         if not categories:
             return queryset
         if self._team is None:
@@ -1092,6 +1106,8 @@ class ReplayObservationViewSet(
         super().initial(request, *args, **kwargs)
         if self.action in {"retry"}:
             refuse_scout_scanner_scan(is_scout_sandbox_request(request))
+        if self.action in {"list", "retrieve", "stats"}:
+            _refuse_retired_filters(request)
 
     def _scanner_for_url(self) -> ReplayScanner:
         # Per-request cache so `stats` doesn't re-run the RBAC + scanner-lookup roundtrip.
@@ -1391,12 +1407,14 @@ class ReplayObservationViewSet(
         # Object-level access to the recording itself, which the export content endpoint used to apply to
         # these bytes before they moved here. A missing row falls back to the resource-level check
         # `_scanner_for_url` already ran.
-        recording = SessionRecording.objects.filter(
-            team_id=observation.team_id, session_id=observation.session_id
-        ).first()
-        if recording is not None and not self.user_access_control.check_access_level_for_object(
-            recording, required_level="viewer"
-        ):
+        recording_access = session_replay_api.recording_viewer_access(
+            observation.team_id,
+            [observation.session_id],
+            Subject(user_id=self.user_access_control.user.pk)
+            if isinstance(self.user_access_control.user, User) and self.user_access_control.user.pk is not None
+            else None,
+        )
+        if recording_access.get(observation.session_id) is False:
             raise NotFound()
         # Served from here, not through the export content endpoint: that one authorizes a recording
         # export by the recording alone, which would let a reader denied this scanner fetch its frames.
@@ -1421,7 +1439,7 @@ class ReplayObservationViewSet(
     )
     @action(detail=True, methods=["post"], required_scopes=["replay_scanner:write", "session_recording:read"])
     def retry(self, request: Request, **kwargs: Any) -> Response:
-        """Delete a failed or ineligible observation and re-run its scanner on the same recording. Returns 202 with the workflow handle."""
+        """Re-run the scanner on a failed or ineligible observation's recording, in place. Returns 202 with the workflow handle."""
         observation = self.get_object()
         # The nested route already resolved the scanner for RBAC; the session route pays one FK fetch.
         scanner = getattr(self, "_scanner_for_url_cache", None) or observation.scanner
@@ -1431,14 +1449,10 @@ class ReplayObservationViewSet(
         # observation should hear that it isn't retryable rather than about consent.
         if observation.status not in (ObservationStatus.FAILED, ObservationStatus.INELIGIBLE):
             raise ValidationError("Only failed or ineligible observations can be retried.")
-        # Consent is gated before the row is touched: the replacement workflow fails closed at create
-        # time when consent is off, and the sweep never revisits past sessions, so a delete would leave
-        # nothing behind.
+        # Consent is gated here because the re-run fails closed at create time when consent is off, which
+        # would only burn the retry.
         require_ai_consent(self.team.id, "retry a Replay Vision scan")
         outcome, workflow_id = retry_observation(observation=observation, user=cast(User, request.user))
-        if outcome is RetryOutcome.NOT_RETRYABLE:
-            # Re-read under the row lock disagreed with the check above; a racing retry won.
-            raise ValidationError("Only failed or ineligible observations can be retried.")
         if outcome is RetryOutcome.CAPPED:
             raise Throttled(detail="This team is at its in-flight observation limit. Try again in a few minutes.")
         if outcome is RetryOutcome.ALREADY_RUNNING:

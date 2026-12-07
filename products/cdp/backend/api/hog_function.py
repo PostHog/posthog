@@ -46,8 +46,11 @@ from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
 from posthog.permissions import get_authenticator_scopes
 from posthog.plugins.plugin_server_api import create_hog_invocation_test, rerun_hog_invocations
-from posthog.scopes.catalog import APIScopeObject
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
 from products.batch_exports.backend.facade import api as batch_exports_api
 from products.batch_exports.backend.facade.contracts import InvalidBatchExportFilters
 from products.cdp.backend.api.hog_function_template import HogFunctionTemplateSerializer
@@ -589,13 +592,12 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
             )
 
     # NOTE: All pre-validation should be done here such as loading the template info etc.
-    def to_internal_value(self, data):
+    def to_internal_value(self, data: Any) -> dict[str, Any]:
         # Copy before filling in defaults below: `data` is `request.data` itself, and injecting
         # inputs/inputs_schema/filters into it made every metadata-only PATCH look to the viewset like
         # a config edit. It also means a form-encoded (immutable QueryDict) payload no longer 500s.
         data = {**data}
         self.initial_data = data
-        team = self.context["get_team"]()
         is_create = self.context.get("is_create") or (
             self.context.get("view") and self.context["view"].action == "create"
         )
@@ -646,13 +648,6 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
         if data["template_id"]:
             template = HogFunctionTemplate.get_template(data["template_id"])
             if not template:
-                properties = {"team_id": team.id, "template_id": data.get("template_id")}
-                if instance and instance.id:
-                    properties["hog_function_id"] = instance.id
-                capture_exception(
-                    Exception(f"No template found for id '{data['template_id']}'"), additional_properties=properties
-                )
-
                 raise serializers.ValidationError({"template_id": f"No template found for id '{data['template_id']}'"})
 
             # A test run of an unsaved function takes template_id from the caller, and the template decides
@@ -1358,16 +1353,18 @@ class HogFunctionViewSet(
 
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
         super().initial(request, *args, **kwargs)
-        for resource in sorted({scope for scopes in self._editable_alert_scopes() for scope in scopes}):
-            if not self.user_access_control.check_access_level_for_resource(
-                cast(APIScopeObject, resource), required_level="editor"
+        for alert_scope in sorted({scope for scopes in self._editable_alert_scopes() for scope in scopes}):
+            if not authorization.check(
+                resource=Resource(type=ResourceType(alert_scope), project_id=self.team_id),
+                action=Action.EDIT,
             ):
-                raise PermissionDenied(f"Editing this alert destination requires {resource} write access.")
+                raise PermissionDenied(f"Editing this alert destination requires {alert_scope} write access.")
         if refusal := self._alert_destination_edit_refusal(request):
             raise PermissionDenied(refusal)
         for read_scope in self._internal_event_read_scopes(request):
-            if not self.user_access_control.check_access_level_for_resource(
-                cast(APIScopeObject, read_scope), required_level="viewer"
+            if not authorization.check(
+                resource=Resource(type=ResourceType(read_scope), project_id=self.team_id),
+                action=Action.VIEW,
             ):
                 raise PermissionDenied(
                     f"This destination handles {read_scope} data, so it requires {read_scope} read access."
@@ -1557,8 +1554,8 @@ class HogFunctionViewSet(
         # permissions instead - a collection action like this one gets neither. Without this a
         # member restricted to some functions would learn which of the others hold a broken
         # credential, and under which input keys.
-        accessible = self.user_access_control.filter_queryset_by_access_level(
-            self.get_queryset(), resource="hog_function"
+        accessible = filter_queryset(
+            self.get_queryset(), resource=Resource(type=ResourceType.HOG_FUNCTION, project_id=self.team_id)
         )
         # Only the columns the scan reads: the rest include large text/JSON fields (hog, bytecode,
         # transpiled, draft, ...) that would be transferred and deserialized for every row for nothing.

@@ -10,7 +10,7 @@ import { humanFriendlyNumber } from 'lib/utils/numbers'
 
 import { ExperimentExposureQueryResponse } from '~/queries/schema/schema-general'
 import { experimentLogic } from '~/scenes/experiments/experimentLogic'
-import { MicroChart } from '~/scenes/experiments/ExperimentView/Exposures'
+import { MicroChart } from '~/scenes/experiments/ExperimentView/MicroChart'
 
 import { isLegacyExperiment, isSavedExperiment } from 'products/experiments/frontend/utils'
 

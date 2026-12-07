@@ -47,6 +47,7 @@ export function DestinationStep(): JSX.Element {
                         <div className="mt-3 space-y-2">
                             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                                 {extraDestinations.map((destination: WizardDestination) => (
+                                    // oxlint-disable-next-line react-doctor/no-transition-all
                                     <button
                                         key={destination.key}
                                         type="button"

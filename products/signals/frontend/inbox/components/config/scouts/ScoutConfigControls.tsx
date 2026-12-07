@@ -43,6 +43,7 @@ import { ScoutPrecheckSection } from './ScoutPrecheckSection'
 import { ScoutReportActionsSection } from './ScoutReportActionsSection'
 import { ScoutRepositoriesPicker } from './ScoutRepositoriesPicker'
 import { ScoutSlackDestination } from './ScoutSlackDestination'
+import { ScoutSpendLimitSection } from './ScoutSpendLimitSection'
 import { ScoutStructuredOutputSection } from './ScoutStructuredOutputSection'
 import { ScoutTagsEditor } from './ScoutTagsEditor'
 import { ScoutToolsSection } from './ScoutToolsSection'
@@ -314,6 +315,15 @@ export function ScoutConfigForm({
                         aria-label={`${scoutDisplayName(config)} model`}
                     />
                 </div>
+            ) : null}
+            {featureFlags[FEATURE_FLAGS.SCOUTS_SPEND_LIMIT] ? (
+                // Keyed by scout so a typed amount does not become the next scout's save.
+                <ScoutSpendLimitSection
+                    key={`spend-limit-${config.id}`}
+                    config={config}
+                    onUpdate={onUpdate}
+                    updating={updating}
+                />
             ) : null}
             <CustomImagePicker
                 origin={SandboxCustomImagesListOriginProduct.SignalsScout}

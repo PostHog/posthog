@@ -10,6 +10,7 @@ from typing import Any, TypeVar, cast
 
 from django.contrib.postgres.fields import ArrayField
 from django.contrib.postgres.indexes import GinIndex, OpClass
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import IntegrityError, connection, models, transaction
 from django.db.models.fields.json import KeyTextTransform
@@ -2421,7 +2422,7 @@ class SignalReportArtefact(UUIDModel):
         """Close the plan when a step joins it after the step itself closed.
 
         The roll-up otherwise runs from the step's status change, and a `part_of` row written on a
-        report that is already resolved or archived announces no change. Only a closed source is
+        report that is already resolved, closed or archived announces no change. Only a closed source is
         worth the walk, because an open step leaves its plan open anyway. Scheduled on commit so
         the new row is visible, best-effort so it never breaks the write, and imported lazily to
         avoid a models <-> plan_rollup import cycle.
@@ -2441,6 +2442,7 @@ class SignalReportArtefact(UUIDModel):
                 )
                 if report is None or report.effective_status not in (
                     SignalReport.Status.RESOLVED,
+                    SignalReport.Status.CLOSED,
                     SignalReport.Status.SUPPRESSED,
                 ):
                     return
@@ -2593,6 +2595,21 @@ class SignalReportSuggestedReviewer(TeamScopedRootMixin, UUIDModel):
         ]
         verbose_name = "Signal report suggested reviewer"
         verbose_name_plural = "Signal report suggested reviewers"
+
+    @classmethod
+    def counts_by_report(cls, report_ids: list[str], *, team_id: int) -> dict[str, int]:
+        """How many reviewers each report suggests, in one grouped query over the page.
+
+        Reports that suggest nobody are omitted.
+        """
+        if not report_ids:
+            return {}
+        rows = (
+            cls.all_teams.filter(team_id=team_id, report_id__in=report_ids)
+            .values("report_id")
+            .annotate(reviewer_count=models.Count("*"))
+        )
+        return {str(row["report_id"]): row["reviewer_count"] for row in rows}
 
 
 class SignalReportTask(UUIDModel):
@@ -3234,6 +3251,16 @@ class SignalScoutConfig(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
         # The query failed, so the scout ran as if it had no pre-check.
         ERROR = "error", "Error"
 
+    class SpendLimitWindow(models.TextChoices):
+        """The rolling window `spend_limit_usd` covers: the trailing 24 hours, 7 days, or 30 days.
+
+        Rolling rather than calendar windows, so a limit has no time zone or month boundary.
+        """
+
+        DAY = "day", "Day"
+        WEEK = "week", "Week"
+        MONTH = "month", "Month"
+
     # The `status` side of the `enabled` dual-write: a scout in one of these statuses is
     # scheduled by the coordinator. `pending_pause` still runs; the warning is not a pause.
     RUNNABLE_STATUSES = (Status.ACTIVE, Status.PENDING_PAUSE)
@@ -3488,6 +3515,15 @@ class SignalScoutConfig(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
     # ceiling by `message_routes.resolve_scout_message_cap`, so a stored value above it is clamped.
     # Gated in the config API like the routes, because it widens how often the scout interrupts people.
     max_messages_per_day = models.SmallIntegerField(null=True, blank=True)
+    # Whether a run's messages to the same Slack channel or member go out as one post. Null uses the
+    # default, which is on. The cap above still counts messages, not posts.
+    combine_messages = models.BooleanField(null=True, blank=True)
+    # Optional cap on what this scout spends in a rolling window, in USD. Soft: it is checked before a
+    # run starts and never during one, so a scout can go over by the cost of one run. Set together
+    # with `spend_limit_window` or not at all, which the config API enforces. Read through
+    # `scout_harness/spend_limits.py`, shared by the coordinator and the off-schedule run gates.
+    spend_limit_usd = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    spend_limit_window = models.CharField(max_length=10, choices=SpendLimitWindow.choices, null=True, blank=True)
     # Opt-in guard on the lifecycle fields (`enabled`, `emit`, deletion, and this flag). Off by
     # default, so the fleet keeps the plain `signal_scout:write` bar. On, only the scout's
     # resolved acting user or a project admin may pause, resume, switch to dry run, or delete it
@@ -3588,6 +3624,15 @@ class SignalScoutConfig(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
                 | models.Q(status__in=["active", "paused_by_user"], pause_reason__isnull=True),
             ),
         ]
+
+    def clean(self) -> None:
+        # Django admin saves through the model form and not the config API, so the pair rule the
+        # update serializer enforces is repeated here. Half a pair reads as "no limit" at run time.
+        super().clean()
+        if (self.spend_limit_usd is None) != (self.spend_limit_window is None):
+            raise DjangoValidationError("Set spend_limit_usd and spend_limit_window together, or clear both.")
+        if self.spend_limit_usd is not None and self.spend_limit_usd <= 0:
+            raise DjangoValidationError({"spend_limit_usd": "The spend limit must be more than zero."})
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         """Keep the `enabled` / `status` pair consistent for writers that only set one side.
@@ -4083,6 +4128,9 @@ class SignalScoutMessageDelivery(TeamScopedRootMixin, UUIDModel):
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
     slack_ts = models.CharField(max_length=64, null=True, blank=True)
     error_code = models.CharField(max_length=64, null=True, blank=True)
+    # Shared by the deliveries of one run that reach one recipient as one combined post, and null for
+    # a message posted alone. The delivery task posts the whole group, and a failure fails every row in it.
+    post_group = models.UUIDField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

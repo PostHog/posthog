@@ -81,13 +81,6 @@ class TestListTraces(ClickhouseTestMixin, BaseTest):
         assert item.default_node_id == trace.default_node_id
         assert (item.first_error, item.has_error) == ("Rate limit reached", True)
 
-    def test_a_row_says_whether_the_trace_is_slow(self) -> None:
-        self.events.add("slow-trace", properties={"$ai_latency": 10})
-        self.events.add("quick-trace", minutes=1, properties={"$ai_latency": 9.99})
-        self.events.seed()
-
-        assert {item.id: item.is_slow for item in self._list().items} == {"slow-trace": True, "quick-trace": False}
-
     def test_rows_keep_the_selections_order(self) -> None:
         self.events.seed_traces("oldest", "middle", "newest")
 
@@ -104,7 +97,7 @@ class TestListTraces(ClickhouseTestMixin, BaseTest):
         assert first.next_cursor is not None
         second = self._list(cursor=first.next_cursor, limit=2)
 
-        assert first.counts == contracts.TraceListCounts(total=3, errors=1, feedback=1, slow=0, needs_review=1)
+        assert first.counts == contracts.TraceListCounts(total=3, errors=1, feedback=1, needs_review=1)
         assert second.counts is None
 
     def test_a_trace_with_only_feedback_is_not_listed(self) -> None:
@@ -115,14 +108,13 @@ class TestListTraces(ClickhouseTestMixin, BaseTest):
         listed = self._list()
 
         assert [item.id for item in listed.items] == ["answered"]
-        assert listed.counts == contracts.TraceListCounts(total=1, errors=0, feedback=0, slow=0, needs_review=0)
+        assert listed.counts == contracts.TraceListCounts(total=1, errors=0, feedback=0, needs_review=0)
 
     def test_an_empty_selection_lists_nothing(self) -> None:
         assert self._list() == contracts.TraceList(
             items=[],
-            counts=contracts.TraceListCounts(total=0, errors=0, feedback=0, slow=0, needs_review=0),
+            counts=contracts.TraceListCounts(total=0, errors=0, feedback=0, needs_review=0),
             next_cursor=None,
-            slow_after_ms=10_000,
         )
 
     def test_next_cursor_walks_every_trace_once(self) -> None:

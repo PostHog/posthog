@@ -654,21 +654,12 @@ class DashboardCustomizationRejected(ValueError):
         self.field = field
 
 
-# A board document is stored as the client sends it. Only its size and schema version are checked, so a malformed
-# tile still saves and the scene shows it as an error tile.
-MAX_BOARD_SPEC_BYTES = 1_000_000
-
-
 class BoardNotFound(Exception):
     """No live board in this team has the uid."""
 
 
 class BoardUidTaken(Exception):
     """A live board already holds the uid of the deleted board being brought back."""
-
-
-class BoardSpecInvalid(Exception):
-    """The board document is not one this code can read, or is over the size cap. The message says why."""
 
 
 class BoardReadOnly(Exception):

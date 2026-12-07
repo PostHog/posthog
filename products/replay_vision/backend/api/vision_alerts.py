@@ -417,6 +417,12 @@ class VisionAlertConfigurationSerializer(serializers.ModelSerializer):
                 cursor.execute(
                     "SELECT pg_advisory_xact_lock(hashtext(%s))", [f"replay-vision-alert-cap:{effective_team_id}"]
                 )
+            # Waits out a concurrent scanner delete, whose destination cleanup only covers the alerts that exist when it runs.
+            locked_scanner = ReplayScanner.all_origins.select_for_update(no_key=True).filter(
+                pk=validated_data["scanner"].pk
+            )
+            if not list(locked_scanner.values_list("pk", flat=True)):
+                raise ValidationError({"scanner": "This scanner no longer exists."})
             if effective_team_id not in UNCAPPED_ALERT_TEAM_IDS:
                 count = VisionAlertConfiguration.objects.for_team(effective_team_id, canonical=True).count()
                 if count >= MAX_ALERTS_PER_TEAM:

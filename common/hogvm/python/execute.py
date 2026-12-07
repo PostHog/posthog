@@ -65,9 +65,9 @@ def execute_bytecode(
     input: list[Any] | dict,
     globals: Optional[dict[str, Any]] = None,
     functions: Optional[dict[str, Callable[..., Any]]] = None,
-    timeout=timedelta(seconds=5),
+    timeout: timedelta | int = timedelta(seconds=5),
     team: Optional["Team"] = None,
-    debug=False,
+    debug: bool = False,
     disallowed_functions: Optional[frozenset[str]] = None,
     memory_limit: int = MAX_MEMORY,
     stdout: Optional[list[str]] = None,
@@ -177,6 +177,12 @@ def execute_bytecode(
         mem_used -= mem_stack.pop()
         return stack.pop()
 
+    def pop_call_frame() -> CallFrame:
+        exited_frame = call_stack.pop()
+        while throw_stack and throw_stack[-1].call_stack_len > len(call_stack):
+            throw_stack.pop()
+        return exited_frame
+
     def push_stack(value):
         stack.append(value)
         mem_stack.append(calculate_cost(value))
@@ -233,7 +239,7 @@ def execute_bytecode(
     while True:
         # Return or jump back to the previous call frame if ran out of bytecode to execute in this one, and return null
         if frame.ip > last_op:
-            last_call_frame = call_stack.pop()
+            last_call_frame = pop_call_frame()
             if len(call_stack) == 0 or last_call_frame is None:
                 if len(stack) > 1:
                     raise HogVMException("Invalid bytecode. More than one value left on stack")
@@ -380,7 +386,7 @@ def execute_bytecode(
                 stack_keep_first_elements(len(stack) - 1)
             case Operation.RETURN:
                 response = pop_stack()
-                last_call_frame = call_stack.pop()
+                last_call_frame = pop_call_frame()
                 if len(call_stack) == 0 or last_call_frame is None:
                     check_timeout()
                     return BytecodeResult(

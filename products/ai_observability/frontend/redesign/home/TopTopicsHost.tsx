@@ -21,6 +21,7 @@ export function TopTopicsHost(): JSX.Element {
             }
             viewAllHref={urls.aiObservabilityClusters(runId)}
             setupHref={urls.aiObservabilityClusters()}
+            docsUrl="https://posthog.com/docs/ai-observability/clusters"
         />
     )
 }

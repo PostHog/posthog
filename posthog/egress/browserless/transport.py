@@ -26,9 +26,12 @@ def fleet_scope(url: str, token: str) -> str:
 
     Hashed rather than stored plainly because the token is a secret and the scope is a metric
     label: it reaches Prometheus, and from there dashboards and alerts.
+
+    A url with no host names no fleet and cannot be sent, so it gets no scope, and the gated client
+    refuses the call before it reaches the limiter.
     """
-    host = urlsplit(url).hostname or ""
-    if not host and not token:
+    host = urlsplit(url).hostname
+    if not host:
         return ""
     return scope_fingerprint(host, token)
 

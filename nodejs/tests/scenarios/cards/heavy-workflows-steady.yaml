@@ -1,0 +1,31 @@
+id: heavy-workflows-steady
+version: 1
+clock: real
+profile: synthetic-consumer-v2
+seed: 15
+setup:
+    teams: 1
+    hogflows:
+        count: 100
+        actionsBytes: 50000
+drive:
+    for: 6m
+    traffic:
+        - name: event_email
+        - name: event_webhook
+convergeWithin: 2m
+invariants:
+    - name: at_least_once
+    - name: duplicate_sends
+    - name: refused_at_intake
+gates:
+    duplicate_sends: 0
+    refused_at_intake: 0
+measure:
+    - name: pg_read_bytes
+    - name: role_restarts
+bars:
+    - name: pg_read_bytes_per_minute_under
+      params:
+          bytes: 2000000
+unpaired: it judges no no_loss, so --pair would end both runs unjudged

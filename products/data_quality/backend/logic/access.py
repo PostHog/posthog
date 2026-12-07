@@ -1,46 +1,68 @@
-"""Access checks for a caller that data quality holds as a `UserAccessControl`.
+"""Access checks for a data quality caller, made through the authorization SDK."""
 
-The caller keeps the `UserAccessControl` because the warehouse facades take it. The checks here go
-through the authorization SDK, for the user and the team of that instance.
-"""
-
+from collections.abc import Callable
 from typing import TYPE_CHECKING
+from uuid import UUID
 
-from posthog.models import User
+from posthog.constants import AvailableFeature
 
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
+from products.data_modeling.backend.facade import api as data_modeling_facade
+from products.warehouse_sources.backend.facade import api as warehouse_facade
+
+from ..facade.enums import SubjectType
 
 if TYPE_CHECKING:
     from posthog.models import Team
 
-    from products.access_control.backend.facade.user_access_control import UserAccessControl
 
-
-def can_access(access: "UserAccessControl", resource_type: ResourceType, action: Action) -> bool:
-    """Whether the user of `access` may take `action` on the `resource_type` resources of its team."""
-    with authorization.authorization_session():
-        # Outside a request, the check then reads the rules that `access` loaded instead of loading them again.
-        authorization.reuse_current_rules(access)
-        return authorization.check(
-            resource=Resource(type=resource_type, project_id=_team(access).pk), action=action, subject=_subject(access)
-        )
-
-
-def can_edit_organization(access: "UserAccessControl") -> bool:
+def can_access(team: "Team", subject: Subject | None, resource_type: ResourceType, action: Action) -> bool:
+    """Whether ``subject`` may take ``action`` on the ``resource_type`` resources of ``team``."""
     return authorization.check(
-        resource=Resource.organization(_team(access).organization_id), action=Action.EDIT, subject=_subject(access)
+        resource=Resource(type=resource_type, project_id=team.pk), action=action, subject=subject
     )
 
 
-def _team(access: "UserAccessControl") -> "Team":
-    if access.team is None:
-        raise ValueError("A data quality access check needs a UserAccessControl scoped to a team.")
-    return access.team
+def can_edit_organization(team: "Team", subject: Subject | None) -> bool:
+    return authorization.check(
+        resource=Resource.organization(team.organization_id), action=Action.EDIT, subject=subject
+    )
 
 
-def _subject(access: "UserAccessControl") -> Subject | None:
-    # A synthetic principal has no user id. Only a request builds one, and the SDK reads that request's principal.
-    user = access.user
-    return Subject(user_id=user.pk) if isinstance(user, User) and user.pk is not None else None
+def access_controls_supported(team: "Team") -> bool:
+    return team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL)
+
+
+_ALLOWED_IDS_ATTR = "_data_quality_allowed_subject_ids"
+
+
+def allowed_table_ids(team: "Team", subject: Subject | None, action: Action = Action.VIEW) -> frozenset[UUID]:
+    return _remembered_on_team(
+        team,
+        (SubjectType.TABLE, subject, action),
+        lambda: warehouse_facade.allowed_table_ids_for(team.id, subject, action=action),
+    )
+
+
+def allowed_view_ids(team: "Team", subject: Subject | None, action: Action = Action.VIEW) -> frozenset[UUID]:
+    return _remembered_on_team(
+        team,
+        (SubjectType.VIEW, subject, action),
+        lambda: data_modeling_facade.allowed_saved_query_ids_for(team.id, subject, action=action),
+    )
+
+
+def _remembered_on_team(
+    team: "Team", key: tuple[SubjectType, Subject | None, Action], compute: Callable[[], frozenset[UUID]]
+) -> frozenset[UUID]:
+    remembered: dict[tuple[SubjectType, Subject | None, Action], frozenset[UUID]] | None = getattr(
+        team, _ALLOWED_IDS_ATTR, None
+    )
+    if remembered is None:
+        remembered = {}
+        setattr(team, _ALLOWED_IDS_ATTR, remembered)
+    if key not in remembered:
+        remembered[key] = compute()
+    return remembered[key]

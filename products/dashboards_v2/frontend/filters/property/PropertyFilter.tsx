@@ -15,6 +15,7 @@ import { type FilterControlProps, INCOMPLETE_LABEL } from '../filterDefinition'
 import { ConditionEditor } from './ConditionEditor'
 import type { PropertyFilterConfig, PropertyFilterValue, PropertyValues } from './propertyFilterSpec'
 import {
+    COHORT_OPERATORS,
     type OperatorOption,
     type PropertyCondition,
     describeCondition,
@@ -53,9 +54,15 @@ export function PropertyFilter({
         () => (values ? (search: string, signal: AbortSignal) => values({ key, source }, search, signal) : undefined),
         [values, key, source]
     )
-    const options = operatorsFor(
-        describeProperty(key, source === 'person' ? PropertyDefinitionType.Person : PropertyDefinitionType.Event)
-    )
+    const options =
+        source === 'cohort'
+            ? COHORT_OPERATORS
+            : operatorsFor(
+                  describeProperty(
+                      key,
+                      source === 'person' ? PropertyDefinitionType.Person : PropertyDefinitionType.Event
+                  )
+              )
     const { drafts, editing, edit, editFirstIncomplete, change, add, remove } = useConditionDrafts(
         value,
         options[0].operator,

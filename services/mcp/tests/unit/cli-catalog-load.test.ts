@@ -7,8 +7,19 @@ import { createApiToolLibrary } from '@/cli/library'
 const TOOL = 'annotations-list'
 const HOOKED_TOOL = 'delete-feature-flag'
 
+const builtCatalogs = new Map<string | null, ReturnType<typeof buildCliCatalog>>()
+
+// Building the catalog walks every tool, so build it once per argument.
+// Each caller gets a copy, so the edits one test makes do not reach other tests.
+function cliCatalog(build: string | null): ReturnType<typeof buildCliCatalog> {
+    if (!builtCatalogs.has(build)) {
+        builtCatalogs.set(build, buildCliCatalog(build))
+    }
+    return structuredClone(builtCatalogs.get(build)!)
+}
+
 function catalogWith(change: (entry: Record<string, any>) => void, name = TOOL): Record<string, any> {
-    const catalog = structuredClone(buildCliCatalog('test-build')) as Record<string, any>
+    const catalog = cliCatalog('test-build') as Record<string, any>
     const entry = catalog.tools.find((tool: { name: string }) => tool.name === name)
     change(entry)
     return catalog
@@ -76,24 +87,24 @@ describe('CLI catalog loading', () => {
     })
 
     it('keeps an entry that needs the version of a hook this build has', () => {
-        const entry = buildCliCatalog(null).tools.find((tool) => tool.name === HOOKED_TOOL)!
+        const entry = cliCatalog(null).tools.find((tool) => tool.name === HOOKED_TOOL)!
 
         expect(entry.requires).toEqual(['hook:featureFlags/conditionIdHooks@1'])
         expect(loadCatalog(catalogWith(() => {}, HOOKED_TOOL))).toMatchObject({ ok: true, dropped: [] })
     })
 
     it('leaves staff-only tools out of the public catalog, so hog keeps them built in', async () => {
-        const names = buildCliCatalog(null).tools.map((tool) => tool.name)
+        const names = cliCatalog(null).tools.map((tool) => tool.name)
 
         expect(names).not.toContain('managed-migrations-support-list')
         expect(names).toContain(TOOL)
-        expect(
-            (await createApiToolLibrary({ catalog: buildCliCatalog(null) })).tools().map((tool) => tool.name)
-        ).toContain('managed-migrations-support-list')
+        expect((await createApiToolLibrary({ catalog: cliCatalog(null) })).tools().map((tool) => tool.name)).toContain(
+            'managed-migrations-support-list'
+        )
     })
 
     it('ignores a catalog in another format version', () => {
-        const loaded = loadCatalog({ ...buildCliCatalog(null), schemaVersion: 2 })
+        const loaded = loadCatalog({ ...cliCatalog(null), schemaVersion: 2 })
 
         expect(loaded).toEqual({ ok: false, reason: expect.stringContaining('format 2') })
     })
@@ -154,7 +165,7 @@ describe('CLI catalog loading', () => {
     })
 
     it('serves the compiled-in tools when the whole catalog is ignored', async () => {
-        const library = await createApiToolLibrary({ catalog: { ...buildCliCatalog(null), schemaVersion: 99 } })
+        const library = await createApiToolLibrary({ catalog: { ...cliCatalog(null), schemaVersion: 99 } })
 
         expect(library.catalog()).toMatchObject({ source: 'bundled', rejected: expect.stringContaining('format 99') })
         expect(library.tools().length).toBe((await createApiToolLibrary()).tools().length)

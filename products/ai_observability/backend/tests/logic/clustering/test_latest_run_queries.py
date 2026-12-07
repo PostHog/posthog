@@ -6,11 +6,12 @@ from unittest.mock import patch
 
 from posthog.models.event.util import bulk_create_events
 
+from products.ai_observability.backend.logic.clustering import latest_run_queries
 from products.ai_observability.backend.logic.clustering.eligibility_queries import (
     _skip_list_cache,
     eligible_clustering_team_ids,
 )
-from products.ai_observability.backend.logic.clustering.latest_run import DEFAULT_TRACES_JOB, newest_scheduled_run
+from products.ai_observability.backend.logic.clustering.latest_run import TOP_TOPICS_LEVEL, preferred_scheduled_run
 from products.ai_observability.backend.logic.clustering.latest_run_queries import (
     ClusteringJobRow,
     JobRunRow,
@@ -26,9 +27,11 @@ from ..traces.rows import make_cluster, make_cluster_run_event
 
 JOB = "0192f2a4-5c1e-7000-8000-0000000c7a01"
 OTHER_JOB = "0192f2a4-5c1e-7000-8000-0000000c7a02"
+THIRD_JOB = "0192f2a4-5c1e-7000-8000-0000000c7a03"
 SCHEDULED = "00000000-0000-0000-0000-0000000c7101"
 MANUAL = "00000000-0000-0000-0000-0000000c7102"
 OTHER_JOBS = "00000000-0000-0000-0000-0000000c7103"
+THIRD_JOBS = "00000000-0000-0000-0000-0000000c7104"
 
 
 class TestLoadClusteringSetup(BaseTest):
@@ -37,18 +40,26 @@ class TestLoadClusteringSetup(BaseTest):
         _skip_list_cache.clear()
         self.addCleanup(_skip_list_cache.clear)
 
-    def test_reads_whether_the_scheduler_runs_the_project_and_its_default_traces_job(self) -> None:
+    def test_reads_whether_the_scheduler_runs_the_project_and_every_job_at_the_level(self) -> None:
         ClusteringConfig.objects.create(team=self.team, enabled=True)
-        ClusteringJob.objects.create(team=self.team, name="Support traces", analysis_level="trace")
-        job = ClusteringJob.objects.create(
-            team=self.team, name=DEFAULT_TRACES_JOB.name, analysis_level="trace", enabled=False
+        support = ClusteringJob.objects.create(team=self.team, name="Support traces", analysis_level="trace")
+        disabled = ClusteringJob.objects.create(
+            team=self.team, name="Default - traces", analysis_level="trace", enabled=False
         )
+        ClusteringJob.objects.create(team=self.team, name="Default - generations", analysis_level="generation")
 
-        setup = load_clustering_setup(self.team, DEFAULT_TRACES_JOB)
+        setup = load_clustering_setup(self.team, TOP_TOPICS_LEVEL)
 
-        assert (setup.project_eligible, setup.job) == (
+        assert (setup.project_eligible, set(setup.jobs)) == (
             True,
-            ClusteringJobRow(id=str(job.id), name=DEFAULT_TRACES_JOB.name, enabled=False),
+            {
+                ClusteringJobRow(
+                    id=str(support.id), name="Support traces", enabled=True, created_at=support.created_at
+                ),
+                ClusteringJobRow(
+                    id=str(disabled.id), name="Default - traces", enabled=False, created_at=disabled.created_at
+                ),
+            },
         )
 
     def test_a_project_without_approved_ai_data_processing_is_not_eligible(self) -> None:
@@ -56,7 +67,7 @@ class TestLoadClusteringSetup(BaseTest):
         self.organization.save()
         ClusteringConfig.objects.create(team=self.team, enabled=True)
 
-        setup = load_clustering_setup(self.team, DEFAULT_TRACES_JOB)
+        setup = load_clustering_setup(self.team, TOP_TOPICS_LEVEL)
 
         assert setup.project_eligible is False
 
@@ -66,18 +77,11 @@ class TestLoadClusteringSetup(BaseTest):
         ClusteringConfig.objects.create(team=self.team, enabled=True)
 
         with patch("posthoganalytics.get_feature_flag_payload", return_value={"skip_team_ids": [self.team.pk]}) as flag:
-            setup = load_clustering_setup(self.team, DEFAULT_TRACES_JOB)
+            setup = load_clustering_setup(self.team, TOP_TOPICS_LEVEL)
             flag_reads_for_setup = flag.call_count
             scheduled = eligible_clustering_team_ids([self.team.pk])
 
         assert (setup.project_eligible, flag_reads_for_setup, scheduled) == (True, 0, set())
-
-    def test_the_default_name_at_another_level_is_not_the_default_traces_job(self) -> None:
-        ClusteringJob.objects.create(team=self.team, name=DEFAULT_TRACES_JOB.name, analysis_level="generation")
-
-        setup = load_clustering_setup(self.team, DEFAULT_TRACES_JOB)
-
-        assert (setup.project_eligible, setup.job) == (False, None)
 
 
 class TestLoadJobRuns(ClickhouseTestMixin, BaseTest):
@@ -96,18 +100,19 @@ class TestLoadJobRuns(ClickhouseTestMixin, BaseTest):
             job_name="Default - traces",
         )
 
-    def test_reads_the_newest_scheduled_run_of_the_job(self) -> None:
+    def test_reads_the_runs_of_the_given_jobs_only(self) -> None:
         bulk_create_events(
             [
                 self._run(SCHEDULED, 2, f"1_trace_20260902_030000_{JOB}"),
                 self._run(MANUAL, 1, f"1_trace_20260903_030000_{JOB}_adhoc"),
-                self._run(OTHER_JOBS, 0.5, f"1_trace_20260903_150000_{OTHER_JOB}", job_id=OTHER_JOB),
+                self._run(OTHER_JOBS, 3, f"1_trace_20260901_150000_{OTHER_JOB}", job_id=OTHER_JOB),
+                self._run(THIRD_JOBS, 0.5, f"1_trace_20260903_150000_{THIRD_JOB}", job_id=THIRD_JOB),
             ]
         )
 
-        rows = load_job_runs(self.team, None, JOB)
+        rows = load_job_runs(self.team, None, [JOB, OTHER_JOB])
 
-        assert sorted(row.uuid for row in rows) == [SCHEDULED, MANUAL]
+        assert sorted(row.uuid for row in rows) == [SCHEDULED, MANUAL, OTHER_JOBS]
         ran_at = self.now - timedelta(days=2)
         assert next(row for row in rows if row.uuid == SCHEDULED) == JobRunRow(
             uuid=SCHEDULED,
@@ -118,8 +123,35 @@ class TestLoadJobRuns(ClickhouseTestMixin, BaseTest):
             window_end=ran_at,
             items_analysed=2,
         )
-        newest = newest_scheduled_run(rows)
+        newest = preferred_scheduled_run(
+            rows, [ClusteringJobRow(id=JOB, name="Support traces", enabled=True, created_at=self.now)]
+        )
         assert newest is not None and newest.uuid == SCHEDULED
+
+    def test_another_jobs_newer_runs_do_not_push_a_jobs_run_out_of_the_read(self) -> None:
+        bulk_create_events(
+            [
+                self._run(SCHEDULED, 5, f"1_trace_20260829_030000_{JOB}"),
+                *(
+                    self._run(
+                        f"00000000-0000-0000-0000-0000000c730{day}",
+                        day,
+                        f"1_trace_2026090{day}_030000_{OTHER_JOB}",
+                        job_id=OTHER_JOB,
+                    )
+                    for day in range(1, 4)
+                ),
+            ]
+        )
+
+        with patch.object(latest_run_queries, "JOB_RUNS_PER_JOB_LIMIT", 2):
+            rows = load_job_runs(self.team, None, [JOB, OTHER_JOB])
+
+        assert sorted((row.job_id, row.uuid) for row in rows) == [
+            (JOB, SCHEDULED),
+            (OTHER_JOB, "00000000-0000-0000-0000-0000000c7301"),
+            (OTHER_JOB, "00000000-0000-0000-0000-0000000c7302"),
+        ]
 
     def test_lookback_is_ninety_days(self) -> None:
         inside = "00000000-0000-0000-0000-0000000c7201"
@@ -131,7 +163,7 @@ class TestLoadJobRuns(ClickhouseTestMixin, BaseTest):
             ]
         )
 
-        assert [row.uuid for row in load_job_runs(self.team, None, JOB)] == [inside]
+        assert [row.uuid for row in load_job_runs(self.team, None, [JOB])] == [inside]
 
 
 class TestLoadRunClusters(ClickhouseTestMixin, BaseTest):

@@ -7,6 +7,8 @@ const STATUS_STYLE: Record<string, { variant: BadgeVariant; label: string }> = {
     queued: { variant: 'warning', label: 'Queued' },
     finished: { variant: 'success', label: 'Finished' },
     failed: { variant: 'destructive', label: 'Failed' },
+    canceled: { variant: 'default', label: 'Canceled' },
+    canceling: { variant: 'default', label: 'Canceling' },
     disabled: { variant: 'default', label: 'Disabled' },
     active: { variant: 'success', label: 'Active' },
     // Run and health states of pipelines

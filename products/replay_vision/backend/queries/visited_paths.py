@@ -69,7 +69,7 @@ def fetch_visited_paths(
 
     The pathnames are visitor-controlled content — anyone can put any string in their own URL. Each is
     capped at a fixed length here, and the consumer must still fence the list as untrusted data, the
-    way `scanner_draft.py` fences its briefing.
+    way `scanner_draft/llm_prompt.py` fences its briefing.
 
     Reads `all_urls` because that is the column a `visited_page` recording filter compiles against, so
     every path here matches a non-zero number of sessions. Counts only sessions long and active enough

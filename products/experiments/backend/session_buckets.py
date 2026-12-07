@@ -60,8 +60,6 @@ from posthog.hogql.query import execute_hogql_query
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.models.team.team import Team
 from posthog.models.user import User
-from posthog.session_recordings.data_retention import retention_period_in_days
-from posthog.session_recordings.queries.session_replay_events import SessionReplayEvents
 from posthog.utils import get_safe_cache, safe_cache_set
 
 from products.access_control.backend.facade.property_access import sort_restricted_properties
@@ -99,6 +97,7 @@ from products.experiments.backend.session_exposure import (
     SessionExposure,
     resolve_session_exposure,
 )
+from products.session_replay.backend.facade import api as session_replay_api
 
 logger = logging.getLogger(__name__)
 
@@ -416,7 +415,9 @@ def _anchor_floor(team: Team, *, run_start: datetime, run_end: datetime) -> date
     its recording, so reading further only produces rows the recording lookup drops.
     `MAX_ANCHOR_LOOKBACK_DAYS` then caps the long retention tiers.
     """
-    lookback = min(retention_period_in_days(team.session_recording_retention_period), MAX_ANCHOR_LOOKBACK_DAYS)
+    lookback = min(
+        session_replay_api.retention_period_in_days(team.session_recording_retention_period), MAX_ANCHOR_LOOKBACK_DAYS
+    )
     return max(run_start, run_end - timedelta(days=lookback))
 
 
@@ -777,7 +778,7 @@ def _query_bucket_sessions(
     )
 
     candidate_ids = [str(row[0]) for row in response.results or []]
-    exists_by_id = SessionReplayEvents().batch_exists(candidate_ids, team)
+    exists_by_id = session_replay_api.batch_session_exists(team, candidate_ids)
     # Not cut to `limit` here: the caller drops the recordings this viewer can't open first, and
     # the cut has to come after that.
     recorded_ids = [session_id for session_id in candidate_ids if exists_by_id.get(session_id)]

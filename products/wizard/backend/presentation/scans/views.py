@@ -3,10 +3,12 @@ from typing import Any
 from drf_spectacular.utils import OpenApiResponse
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.permissions import get_authenticator_scopes
 
 from products.wizard.backend.facade import api as wizard_facade
 from products.wizard.backend.facade.contracts import RecordWizardScanInput, WizardScanSignal, WizardScanTool
@@ -18,12 +20,22 @@ from products.wizard.backend.presentation.scans.serializers import (
     WizardScanResultSerializer,
 )
 
+WAREHOUSE_SCAN_SCOPE = "external_data_source:write"
+
 
 class WizardScanViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     scope_object = "wizard_session"
     scope_object_read_actions = ["detected_sources"]
     scope_object_write_actions = ["create"]
     http_method_names = ["get", "post", "options"]
+
+    def dangerously_get_required_scopes(self, request: Request, view: Any) -> list[str] | None:
+        # `hog setup` records its scans with the token it connects warehouse sources with, and that
+        # token can't hold `wizard_session`, so a scan takes either scope.
+        if self.action != "create":
+            return None
+        held = get_authenticator_scopes(getattr(request, "successful_authenticator", None)) or []
+        return [WAREHOUSE_SCAN_SCOPE] if WAREHOUSE_SCAN_SCOPE in held else None
 
     @validated_request(
         request_serializer=RecordWizardScanRequestSerializer,

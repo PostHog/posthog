@@ -46,8 +46,6 @@ from posthog.personhog_client.proto import (
     AckedPersonTombstone,
     AckPersonTombstonesRequest,
     DeletePersonOutcome,
-    DeletePersonsMode,
-    DeletePersonsRequest,
     DistinctIdRow,
     EnsurePersonVersionFloorsRequest,
     GetDistinctIdRowsRequest,
@@ -65,7 +63,6 @@ from posthog.personhog_client.proto import (
     ListPersonTombstoneQueueRequest,
     PersonListEntry,
     PersonVersionFloor as PersonVersionFloorProto,
-    RaisePersonVersionFloorsRequest,
     RaisePersonVersionRequest,
     ReadOptions,
     SetPersonDistinctIdVersionFloorRequest,
@@ -727,7 +724,7 @@ def get_person_uuids_and_matched_distinct_ids(team_id: int, distinct_ids: list[s
 
 @frozen
 class PersonTombstone:
-    """The versions the replica wrote when it tombstoned one person."""
+    """The versions one person's Postgres tombstone holds."""
 
     uuid: UUID
     version: int
@@ -740,29 +737,6 @@ def _to_tombstone(t: person_pb2.TombstonedPerson) -> PersonTombstone:
         version=int(t.version),
         distinct_ids=[DistinctIdForPerson(id=d.distinct_id, version=int(d.version)) for d in t.distinct_ids],
     )
-
-
-def tombstone_persons_in_postgres(team_id: int, person_uuids: list[UUID]) -> list[PersonTombstone]:
-    """Tombstone Person rows via the personhog RPC and return the versions it wrote.
-
-    Batches of 1000, the RPC maximum. An already tombstoned person comes back with the
-    versions it holds; one that no longer exists comes back with nothing.
-    """
-
-    def personhog_fn() -> list[PersonTombstone]:
-        tombstones: list[PersonTombstone] = []
-        uuids = [str(u) for u in person_uuids]
-        for i in range(0, len(uuids), 1000):
-            batch = uuids[i : i + 1000]
-            response = _get_client().delete_persons(
-                DeletePersonsRequest(
-                    team_id=team_id, person_uuids=batch, mode=DeletePersonsMode.DELETE_PERSONS_MODE_TOMBSTONE
-                )
-            )
-            tombstones.extend(_to_tombstone(t) for t in response.tombstones)
-        return tombstones
-
-    return personhog_call("tombstone_persons", personhog_fn)
 
 
 # The identity server's cap on person ids per lifecycle DeletePersons request.
@@ -973,7 +947,6 @@ def publish_person_tombstone(
 
 TOMBSTONE_DELIVERY_TIMEOUT_SECONDS = 10
 
-# source: "delete" for the person delete paths, "orphan_repair" for the fix_orphaned_ch_persons command.
 PERSON_TOMBSTONE_DELIVERY_WAIT_SECONDS = Histogram(
     "posthog_person_tombstone_delivery_wait_seconds",
     "Time a caller waits for Kafka to deliver the ClickHouse tombstones it published, before acking the queue.",
@@ -1011,7 +984,7 @@ class PersonTombstonePublication:
     """
 
     team_id: int
-    source: str = "delete"
+    source: str
     failures: list[PersonTombstonePublishFailure] = field(default_factory=list)
     _pending: list[tuple[PersonTombstone, list[ProduceResult]]] = field(default_factory=list, init=False, repr=False)
 
@@ -1155,34 +1128,24 @@ class PersonRaiseRefused(Exception):
 
 
 def raise_person_version(team_id: int, person: Person, min_version: int) -> Person | None:
-    """Raise a live person's version to at least ``min_version`` on the active write path.
+    """Raise a live person's version to at least ``min_version`` through its leader.
 
-    Returns the person as written when the path reports it. Otherwise returns None, and the caller reads the person.
+    Returns the person as written, or None when the leader holds the person as deleted.
     """
-    if settings.PERSONHOG_WRITE_PATH == "leader":
-        return personhog_call(
-            "raise_person_version", partial(_raise_person_version_on_leader, team_id, person, min_version)
-        )
-    # Claims the person's lifecycle mark, so the raise waits out an in-flight merge or delete of the person.
-    request = RaisePersonVersionFloorsRequest(
-        team_id=team_id, floors=[PersonVersionFloorProto(person_uuid=str(person.uuid), min_version=min_version)]
-    )
-    personhog_call("raise_person_version_floors", lambda: _get_client().raise_person_version_floors(request))
-    return None
-
-
-def _raise_person_version_on_leader(team_id: int, person: Person, min_version: int) -> Person | None:
     request = RaisePersonVersionRequest(team_id=team_id, person_id=person.pk, min_version=min_version)
-    try:
-        response = _get_client().raise_person_version(request)
-    except grpc.RpcError as exc:
-        # The leader holds the person as deleted.
-        if callable(getattr(exc, "code", None)) and exc.code() == grpc.StatusCode.NOT_FOUND:
-            return None
-        if semantic_refusal_reason(exc) == "person-too-large":
-            raise PersonRaiseRefused(f"person {person.uuid} is too large to raise") from exc
-        raise
-    return proto_person_to_model(response.person)
+
+    def personhog_fn() -> Person | None:
+        try:
+            response = _get_client().raise_person_version(request)
+        except grpc.RpcError as exc:
+            if callable(getattr(exc, "code", None)) and exc.code() == grpc.StatusCode.NOT_FOUND:
+                return None
+            if semantic_refusal_reason(exc) == "person-too-large":
+                raise PersonRaiseRefused(f"person {person.uuid} is too large to raise") from exc
+            raise
+        return proto_person_to_model(response.person)
+
+    return personhog_call("raise_person_version", personhog_fn)
 
 
 def set_distinct_id_version_floor(team_id: int, distinct_id: str, min_version: int) -> None:

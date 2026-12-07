@@ -2,7 +2,7 @@ import { useActions, useValues } from 'kea'
 import { useState } from 'react'
 
 import { IconApps, IconChevronDown, IconPlus } from '@posthog/icons'
-import { LemonButton, LemonInput, LemonSelect, LemonSelectOptions, Link } from '@posthog/lemon-ui'
+import { LemonButton, LemonCheckbox, LemonInput, LemonSelect, LemonSelectOptions, Link } from '@posthog/lemon-ui'
 
 import { BulkUpdateTagsModal } from 'lib/components/BulkActions/BulkUpdateTagsModal'
 import { ObjectTags } from 'lib/components/ObjectTags/ObjectTags'
@@ -94,10 +94,10 @@ export function EventDefinitionsTable(): JSX.Element {
         ...(showQueryUsage
             ? [
                   {
-                      title: 'Queries · 30d',
+                      title: 'Queries (last 30 days)',
                       key: 'query_usage',
                       align: 'right',
-                      tooltip: 'How often queries used this event in the last 30 days, including today.',
+                      sorter: true,
                       render: function Render(_, definition: EventDefinition) {
                           return (
                               <DefinitionQueryUsageCell usage={definition.query_usage} loading={!queryUsageRequested} />
@@ -196,6 +196,15 @@ export function EventDefinitionsTable(): JSX.Element {
                     className="flex-1 min-w-60"
                 />
                 <div className="flex items-center gap-2 flex-shrink-0">
+                    {showQueryUsage && (
+                        <LemonCheckbox
+                            label="Not seen in last 30 days"
+                            checked={!!filters.only_stale}
+                            onChange={(checked) => setFilters({ only_stale: checked || undefined })}
+                            data-attr="event-not-seen-filter"
+                            size="small"
+                        />
+                    )}
                     <span>Tags:</span>
                     <TagSelect
                         defaultLabel="Any tags"
