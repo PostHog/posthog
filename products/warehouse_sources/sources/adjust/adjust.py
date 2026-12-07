@@ -582,9 +582,15 @@ def get_sublinks(
     done_apps = list(resume.sublinks_done_apps or []) if resume is not None else []
 
     session = _get_session(api_token, SYNC_RETRY)
-    for app_token in _campaign_api_app_tokens(session, app_tokens, logger):
-        if app_token in done_apps:
-            continue
+    apps = [app for app in _campaign_api_app_tokens(session, app_tokens, logger) if app not in done_apps]
+    # The app the last attempt stopped in goes first, so a new app earlier in the list cannot stage
+    # over its cursor before it finishes.
+    if resume is not None and resume.sublinks_app_token in apps:
+        apps.remove(resume.sublinks_app_token)
+        apps.insert(0, resume.sublinks_app_token)
+
+    for index, app_token in enumerate(apps):
+        is_last_app = index == len(apps) - 1
 
         # Adjust links go 4 levels deep (network, campaign, ad group, creative). The depth limit and
         # the visited set stop a malformed tree from walking forever.
@@ -598,10 +604,7 @@ def get_sublinks(
             for rows in _iter_campaign_api_pages(session, _trackers_url(app_token), logger):
                 pending.extend((token, 1, None, 0) for token in _parent_tokens(rows))
                 resumable_source_manager.safe_point()
-            if pending:
-                _save_sublinks_progress(resumable_source_manager, done_apps, app_token, pending)
-            else:
-                _save_sublinks_progress(resumable_source_manager, [*done_apps, app_token], None, None)
+            _stage_sublinks_progress(resumable_source_manager, done_apps, app_token, pending, is_last_app)
             resumable_source_manager.safe_point()
 
         visited: set[str] = set()
@@ -630,16 +633,29 @@ def get_sublinks(
             while pending and pending[-1][2] is None and _skips_link(pending[-1], visited):
                 pending.pop()
             # Staged before the yield it covers: the pipeline commits it once this page is written.
-            if pending:
-                _save_sublinks_progress(resumable_source_manager, done_apps, app_token, pending)
-            else:
-                _save_sublinks_progress(resumable_source_manager, [*done_apps, app_token], None, None)
+            _stage_sublinks_progress(resumable_source_manager, done_apps, app_token, pending, is_last_app)
             if children:
                 yield [{**row, "app_token": app_token, "parent_token": parent_token} for row in children]
             else:
                 resumable_source_manager.safe_point()
 
         done_apps.append(app_token)
+
+
+def _stage_sublinks_progress(
+    resumable_source_manager: ResumableSourceManager[AdjustResumeConfig],
+    done_apps: list[str],
+    app_token: str,
+    pending: list[tuple[str, int, str | None, int]],
+    is_last_app: bool,
+) -> None:
+    if pending:
+        _save_sublinks_progress(resumable_source_manager, done_apps, app_token, pending)
+    elif not is_last_app:
+        _save_sublinks_progress(resumable_source_manager, [*done_apps, app_token], None, None)
+    # Nothing is staged once the whole walk is finished. A retry after a failed final publish would
+    # then read no rows, and a run with no batches does not finalize the earlier attempt's load.
+    # The cursor before it makes the retry read the last page again instead.
 
 
 def _skips_link(entry: tuple[str, int, str | None, int], visited: set[str]) -> bool:

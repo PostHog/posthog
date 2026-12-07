@@ -748,6 +748,42 @@ class TestCampaignApi:
         ]
         assert [(row["token"], row["parent_token"]) for row in second.rows] == [("cmp2", "net1"), ("adg1", "cmp1")]
 
+    def test_sublinks_retry_after_a_finished_walk_reads_the_last_page_again(self) -> None:
+        app_path = "/apps/aaa111bbb222/trackers"
+        script = {
+            app_path: [_campaign_page([{"token": "net1", "has_subtrackers": True}])],
+            f"{app_path}/net1/children": [_campaign_page([{"token": "cmp1", "has_subtrackers": False}])],
+        }
+        first = _driver(app_tokens="aaa111bbb222").run("sublinks", route(script))
+
+        assert first.raised is None
+        # A retry after a failed final publish must yield rows, or the earlier attempt's load is never finalized.
+        retry = _driver(app_tokens="aaa111bbb222").run("sublinks", route(script), resume_state=first.final_state)
+
+        assert retry.raised is None
+        assert [row["token"] for row in retry.rows] == ["cmp1"]
+
+    def test_sublinks_resume_the_interrupted_app_before_an_app_listed_ahead_of_it(self) -> None:
+        apps = [{"id": "aaa111bbb222"}, {"id": "ccc333ddd444"}]
+        result = _driver().run(
+            "sublinks",
+            route(
+                {
+                    "/reports-service/filters_data": [ScriptedResponse(json={"apps": apps})],
+                    "/apps/ccc333ddd444/trackers/net2/children": [_campaign_page([{"token": "cmp2"}])],
+                    "/apps/aaa111bbb222/trackers": [_campaign_page([{"token": "net1", "has_subtrackers": True}])],
+                    "/apps/aaa111bbb222/trackers/net1/children": [_campaign_page([{"token": "cmp1"}])],
+                }
+            ),
+            resume_state=AdjustResumeConfig(sublinks_app_token="ccc333ddd444", sublinks_pending=[["net2", 1, None, 0]]),
+        )
+
+        assert result.raised is None
+        assert [(row["app_token"], row["token"]) for row in result.rows] == [
+            ("ccc333ddd444", "cmp2"),
+            ("aaa111bbb222", "cmp1"),
+        ]
+
     def test_page_cap_fails_the_sync_instead_of_truncating(self) -> None:
         looping = "https://api.adjust.com/public/v2/partners?cursor=again"
         with mock.patch.object(adjust, "MAX_CAMPAIGN_API_PAGES", 3):
