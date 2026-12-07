@@ -6398,7 +6398,8 @@ describe('CDP API', () => {
                     const pod = served[served.length - 1].cdpApi
                     const read = stallSuppressionReads()
                     const expiries: (() => void)[] = []
-                    pod['transactionalEmail']['refusalDeadline'] = () => new Promise<void>((done) => expiries.push(done))
+                    pod['transactionalEmail']['refusalDeadline'] = () =>
+                        new Promise<void>((done) => expiries.push(done))
                     const heldAt = (reached: Promise<void>, request: Promise<supertest.Response>) =>
                         Promise.race([
                             reached,
