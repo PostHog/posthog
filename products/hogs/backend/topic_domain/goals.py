@@ -5,6 +5,15 @@ from rest_framework.exceptions import ValidationError
 
 from .common import ALREADY_DONE, lookup, record
 
+RESET_GOAL_EPISODE = {
+    "flat_periods": 0,
+    "flat_counted_through": None,
+    "episode": None,
+    "episode_state": None,
+    "episode_candidate": None,
+    "opportunity_episode": None,
+}
+
 
 def validate_goal_text(text: str) -> None:
     text = text.strip()
@@ -61,14 +70,9 @@ def _revise(state: dict, goal: dict, *, reset_baseline: bool) -> None:
     goal.update(
         revision=goal["revision"] + 1,
         trend=None,
-        flat_periods=0,
-        episode=None,
-        episode_state=None,
-        episode_candidate=None,
-        opportunity_episode=None,
-        flat_counted_through=None,
         suggested_rhythm=None,
         volume_shift_periods=0,
+        **RESET_GOAL_EPISODE,
     )
     if reset_baseline:
         goal.update(baseline=None, baseline_requested=False, rhythm_dismissed_at_value=None)

@@ -310,19 +310,16 @@ class HogsTaskStartSerializer(serializers.Serializer):
     )
 
 
-class HogsTaskStartResultSerializer(serializers.Serializer):
-    item_id = serializers.UUIDField(help_text="The created board item ID.")
-    task_id = serializers.UUIDField(help_text="The child task ID.")
-    run_id = serializers.UUIDField(help_text="The child run ID.")
-
-
 class HogsTaskStartStatus(models.TextChoices):
     STARTED = "started", "started"
     NEEDS_APPROVAL = "needs_approval", "needs_approval"
     BUDGET_USED = "budget_used", "budget used"
 
 
-class HogsTaskStartOutcomeSerializer(HogsTaskStartResultSerializer):
+class HogsTaskStartOutcomeSerializer(serializers.Serializer):
+    item_id = serializers.UUIDField(help_text="The created board item ID.")
+    task_id = serializers.UUIDField(allow_null=True, help_text="The child task ID, or null while the task waits.")
+    run_id = serializers.UUIDField(allow_null=True, help_text="The child run ID, or null while the task waits.")
     status = serializers.ChoiceField(
         choices=HogsTaskStartStatus.choices,
         help_text=(
@@ -330,8 +327,6 @@ class HogsTaskStartOutcomeSerializer(HogsTaskStartResultSerializer):
             "waits in Needs you and has no run yet. budget_used: the task waits in Needs you because the weekly budget is used."
         ),
     )
-    task_id = serializers.UUIDField(allow_null=True, help_text="The child task ID, or null while the task waits.")
-    run_id = serializers.UUIDField(allow_null=True, help_text="The child run ID, or null while the task waits.")
     reason = serializers.CharField(required=False, help_text="Why the task could not start.")
 
 

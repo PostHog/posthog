@@ -1,21 +1,30 @@
 .HogsSend {
     display: flex;
     flex-direction: column;
+    padding-top: clamp(0px, 8vh, 72px);
     container-type: inline-size;
 }
 
 .HogsSend__hero {
-    display: grid;
-    grid-template-columns: 96px minmax(0, 1fr);
-    gap: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
     align-items: center;
-    margin-bottom: 20px;
+    margin-bottom: 24px;
+    text-align: center;
+}
+
+.HogsSend__hero p {
+    max-width: 52ch;
+    margin: 0;
+    text-wrap: balance;
 }
 
 .HogsSend__hog {
     position: relative;
-    width: 96px;
-    height: 96px;
+    width: 72px;
+    height: 72px;
+    margin-bottom: 6px;
 }
 
 .HogsSend__hog [data-hogs-portrait]:hover {
@@ -24,26 +33,47 @@
 
 .HogsSend__shuffle {
     position: absolute;
-    right: -6px;
-    bottom: -6px;
+    right: -8px;
+    bottom: -8px;
+    background: var(--background);
     border-radius: 50%;
 }
 
-.HogsSend__copy {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    align-items: flex-start;
-}
-
-.HogsSend__copy p {
-    max-width: 56ch;
-    margin: 0;
-}
-
 .HogsSend__name {
-    width: min(320px, 100%);
-    margin-top: 6px;
+    width: min(100%, 24ch);
+    min-width: 12ch;
+    padding: 1px 8px;
+    margin-bottom: 10px;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 20px;
+    color: var(--foreground);
+    text-align: center;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: var(--radius);
+    outline: none;
+    transition:
+        background-color 120ms,
+        border-color 120ms;
+}
+
+.HogsSend__name::placeholder {
+    color: var(--muted-foreground);
+    opacity: 1;
+}
+
+.HogsSend__name:hover:not(:disabled) {
+    background: color-mix(in oklab, var(--foreground) 5%, transparent);
+}
+
+.HogsSend__name:focus {
+    background: var(--card);
+    border-color: var(--border);
+}
+
+.HogsSend__title {
+    margin: 0;
 }
 
 .HogsSend textarea {
@@ -61,27 +91,71 @@
 .HogsSend__ideas {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    margin-top: 28px;
+    margin-top: 12px;
 }
 
-.HogsSend__ideas .quill-item {
+.HogsSend__idea {
+    position: relative;
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    width: 100%;
+    padding: 8px 10px;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--muted-foreground);
     text-align: left;
     cursor: pointer;
+    background: transparent;
+    border: 0;
+    border-radius: var(--radius);
+}
+
+.HogsSend__idea + .HogsSend__idea::before {
+    position: absolute;
+    top: 0;
+    right: 10px;
+    left: 40px;
+    height: 1px;
+    content: '';
+    background: color-mix(in oklab, var(--foreground) 7%, transparent);
+}
+
+.HogsSend__idea [data-hogs-portrait] {
+    flex: none;
+}
+
+.HogsSend__idea strong {
+    font-weight: 500;
+    color: var(--foreground);
+}
+
+.HogsSend__idea:hover,
+.HogsSend__idea:focus-visible,
+.HogsSend__idea[aria-pressed='true'] {
+    background: color-mix(in oklab, var(--foreground) 5%, transparent);
+}
+
+.HogsSend__idea:hover::before,
+.HogsSend__idea:focus-visible::before,
+.HogsSend__idea[aria-pressed='true']::before,
+.HogsSend__idea:hover + .HogsSend__idea::before,
+.HogsSend__idea:focus-visible + .HogsSend__idea::before,
+.HogsSend__idea[aria-pressed='true'] + .HogsSend__idea::before {
+    opacity: 0;
+}
+
+.HogsSend__idea:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
 }
 
 .HogsSend__connections {
-    margin: 20px 0 0;
+    margin: 32px 0 0;
+    text-align: center;
 }
 
 .HogsSend__connections a {
     color: inherit;
     text-decoration: underline;
-}
-
-@container (max-width: 560px) {
-    .HogsSend__hero {
-        grid-template-columns: 1fr;
-        gap: 12px;
-    }
 }

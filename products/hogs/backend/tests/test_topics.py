@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from json import dumps, loads
 from os import environ
 from types import SimpleNamespace
@@ -48,6 +49,20 @@ class TestTopics(APIBaseTest):
         assert run is not None
         return run
 
+    def _send(
+        self, topic: str | UUID, command: dict, expected: str | None = "applied", *, key: UUID | None = None
+    ) -> dict:
+        response = self.client.post(
+            f"/api/projects/{self.team.pk}/hogs/v1/commands/",
+            {"commands": [{"id": str(key or uuid4()), "topic": str(topic), "command": command}]},
+            format="json",
+        )
+        assert response.status_code == 200, response.content
+        result = response.json()["results"][0]
+        if expected is not None:
+            assert result["status"] == expected, response.content
+        return result
+
     def test_connections_require_a_person_and_are_snapshotted_only_for_person_started_work(self) -> None:
         topic_id, server, installation, other_server, other_installation = (str(uuid4()) for _ in range(5))
         root = f"/api/projects/{self.team.pk}/hogs/"
@@ -78,13 +93,7 @@ class TestTopics(APIBaseTest):
                 ),
             )
 
-        def send(command: dict, expected: str = "applied") -> None:
-            response = self.client.post(
-                root + "v1/commands/",
-                {"commands": [{"id": str(uuid4()), "topic": topic_id, "command": command}]},
-                format="json",
-            )
-            assert response.json()["results"][0]["status"] == expected, response.content
+        send = partial(self._send, topic_id)
 
         def ask(text: str) -> ChatTurn:
             message_id = str(uuid4())
@@ -155,13 +164,7 @@ class TestTopics(APIBaseTest):
         root = f"/api/projects/{team_id}/hogs/v1/"
         insight = Insight.objects.create(team=self.team, name="File shares in week 1", query=default_pageview_query())
 
-        def send(command: dict) -> None:
-            response = self.client.post(
-                root + "commands/",
-                {"commands": [{"id": str(uuid4()), "topic": str(topic_id), "command": command}]},
-                format="json",
-            )
-            assert response.json()["results"][0]["status"] == "applied", response.content
+        send = partial(self._send, topic_id)
 
         def ask(question: str) -> ChatTurn:
             message_id = uuid4()
@@ -216,13 +219,7 @@ class TestTopics(APIBaseTest):
         root = f"/api/projects/{team_id}/hogs/v1/"
         snapshot = root + f"topics/{topic_id}/"
 
-        def send(command: dict) -> None:
-            response = self.client.post(
-                root + "commands/",
-                {"commands": [{"id": str(uuid4()), "topic": str(topic_id), "command": command}]},
-                format="json",
-            )
-            assert response.json()["results"][0]["status"] == "applied", response.content
+        send = partial(self._send, topic_id)
 
         send({"kind": "CreateTopicWithoutSort", "name": "Sharing", "mission": ""})
         topic = Topic.objects.for_team(team_id).get(pk=topic_id)
@@ -545,13 +542,7 @@ class TestTopics(APIBaseTest):
         saved_query["source"]["interval"] = "day"
         insight = Insight.objects.create(team=self.team, name="Activations", query=saved_query)
 
-        def send(command: dict, status: str = "applied") -> str:
-            key = str(uuid4())
-            response = self.client.post(
-                web + "commands/", {"commands": [{"id": key, "topic": str(topic), "command": command}]}, format="json"
-            )
-            assert response.json()["results"][0]["status"] == status, response.content
-            return key
+        send = partial(self._send, topic)
 
         def query_results(team, query, **kwargs):
             query = query["source"]
@@ -578,9 +569,9 @@ class TestTopics(APIBaseTest):
             "better_when": "up",
         }
         send({**command, "role": "secondary"}, "rejected")
-        primary = send({**command, "role": "primary"})
+        primary = send({**command, "role": "primary"})["id"]
         send(command | {"role": "primary"}, "rejected")
-        secondary = send({**command, "role": "secondary", "text": "Protect activation"})
+        secondary = send({**command, "role": "secondary", "text": "Protect activation"})["id"]
         send({"kind": "SetGoalRole", "goal": secondary, "role": "primary"})
         send({"kind": "RemoveGoal", "goal": secondary}, "rejected")
         send({"kind": "RemoveGoal", "goal": secondary, "promote": primary})
@@ -697,15 +688,7 @@ class TestTopics(APIBaseTest):
             label = "Saved insight event series and series filters: "
             return loads(next(line.removeprefix(label) for line in brief.splitlines() if line.startswith(label)))
 
-        def send(command: dict, expected: str = "applied") -> UUID:
-            key = uuid4()
-            reply = self.client.post(
-                root + "commands/",
-                {"commands": [{"id": str(key), "topic": str(topic_id), "command": command}]},
-                format="json",
-            )
-            assert reply.json()["results"][0]["status"] == expected, reply.content
-            return key
+        send = partial(self._send, topic_id)
 
         def query_results(team, query, **kwargs):
             source = query["source"]
@@ -814,14 +797,16 @@ class TestTopics(APIBaseTest):
             "I'll keep an eye on it.",
             "I’m tracking “Improve activation”.\nPage views measures $pageview.\nI’ll check it daily for changes.",
         ]
-        secondary = send(
-            {
-                "kind": "AddGoal",
-                "text": "Protect retention",
-                "insight_short_id": insight.short_id,
-                "role": "secondary",
-                "better_when": "down",
-            }
+        secondary = UUID(
+            send(
+                {
+                    "kind": "AddGoal",
+                    "text": "Protect retention",
+                    "insight_short_id": insight.short_id,
+                    "role": "secondary",
+                    "better_when": "down",
+                }
+            )["id"]
         )
         with patch("products.hogs.backend.goal_queries.process_query_dict", side_effect=query_results):
             check_goals(self.team.pk, self.user.pk, topic_id, now=now)
@@ -2143,10 +2128,7 @@ class TestTopics(APIBaseTest):
         base = f"/api/projects/{self.team.pk}/hogs/v1/"
         snapshot_url = f"{base}topics/{topic_id}/"
 
-        def send(command: dict) -> None:
-            envelope = {"id": str(uuid4()), "topic": str(topic_id), "command": command}
-            response = self.client.post(base + "commands/", {"commands": [envelope]}, format="json")
-            assert response.json()["results"][0]["status"] == "applied", response.content
+        send = partial(self._send, topic_id)
 
         create = api.create_and_run_task
         preferred_model = "claude-haiku-5-5"
@@ -2520,13 +2502,7 @@ class TestTopics(APIBaseTest):
         url = f"/api/projects/{self.team.pk}/hogs/v1/"
         topic, item = str(uuid4()), str(uuid4())
 
-        def send(command: dict, expected: str = "applied") -> dict:
-            batch = {"commands": [{"id": str(uuid4()), "topic": topic, "command": command}]}
-            response = self.client.post(url + "commands/", batch, format="json")
-            assert response.status_code == 200, response.content
-            result = response.json()["results"][0]
-            assert result["status"] == expected, response.content
-            return result
+        send = partial(self._send, topic)
 
         send({"kind": "CreateTopicWithoutSort", "name": "Board", "mission": "Investigate trends"})
         send({"kind": "AddConfiguredTask", "id": item, "title": "Explain activation", "start": False})
@@ -2621,14 +2597,7 @@ class TestTopics(APIBaseTest):
         self.organization.is_ai_data_processing_approved = True
         self.organization.save(update_fields=["is_ai_data_processing_approved"])
 
-        def send(command: dict, key: UUID | None = None) -> dict:
-            response = self.client.post(
-                root + "commands/",
-                {"commands": [{"id": str(key or uuid4()), "topic": str(topic_id), "command": command}]},
-                format="json",
-            )
-            assert response.status_code == 200, response.content
-            return response.json()["results"][0]
+        send = partial(self._send, topic_id, expected=None)
 
         def state() -> dict:
             return self.client.get(root + f"topics/{topic_id}/").json()["state"]
@@ -2660,8 +2629,8 @@ class TestTopics(APIBaseTest):
             assert send({**message, "need_id": str(uuid4())})["status"] == "rejected"
             assert BoardRun.objects.filter(topic_id=topic_id, item_id=task_id).count() == 1
             key = uuid4()
-            assert send(message, key)["status"] == "applied"
-            assert send(message, key)["status"] == "applied"
+            assert send(message, key=key)["status"] == "applied"
+            assert send(message, key=key)["status"] == "applied"
             assert send({**message, "message_id": str(uuid4())})["status"] == "rejected"
             assert BoardRun.objects.filter(topic_id=topic_id, item_id=task_id).count() == 2
             assert not ChatTurn.objects.filter(topic_id=topic_id).exists()

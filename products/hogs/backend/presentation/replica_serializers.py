@@ -833,12 +833,9 @@ def _review(help_text: str = "Review version from the task. A stale version is r
     return serializers.IntegerField(min_value=0, required=False, allow_null=True, help_text=help_text)
 
 
-class HogSourceLinkSerializer(serializers.Serializer):
+class HogSourceLinkSerializer(HogContextSourceSerializer):
     id = _id("Source link ID. Generate a new one.")
-    connection = _text("Connection that owns the source, such as 'posthog' or 'github'.")
     kind = _text("Kind of source, such as 'dashboard' or 'repository'.")
-    key = _text("Identifier of the source in its connection.")
-    label = _text("Display name of the source.")
 
 
 class HogRoutineBindingSerializer(serializers.Serializer):

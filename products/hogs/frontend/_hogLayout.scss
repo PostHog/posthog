@@ -1,0 +1,15 @@
+@mixin column {
+    display: flex;
+    flex-direction: column;
+}
+
+@mixin truncate {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+@mixin flex-gap($gap) {
+    display: flex;
+    gap: $gap;
+}

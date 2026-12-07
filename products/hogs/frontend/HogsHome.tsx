@@ -16,7 +16,7 @@ import {
     IconStopFilled,
     IconWarning,
 } from '@posthog/icons'
-import { Button } from '@posthog/quill'
+import { Button, Kbd } from '@posthog/quill'
 
 import { Link, LinkPrimitive } from 'lib/lemon-ui/Link'
 import { stripMarkdown } from 'lib/utils/markdown'
@@ -85,6 +85,16 @@ export function HogsHome({ project, area }: { project: number; area?: string }):
                 </h1>
                 <span className="flex-1" />
                 <HogConnectionNotice project={project} />
+                {area === 'new' && (
+                    <Button
+                        size="sm"
+                        variant="outline"
+                        nativeButton={false}
+                        render={<LinkPrimitive to={urls.hogs()} />}
+                    >
+                        Cancel <Kbd>Esc</Kbd>
+                    </Button>
+                )}
                 {!creating && (
                     <Button
                         size="sm"

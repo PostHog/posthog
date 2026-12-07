@@ -31,6 +31,7 @@ from products.hogs.backend.goal_segments import PROPERTIES, Comparison, segment_
 from products.hogs.backend.locks import lock_owner
 from products.hogs.backend.models import Topic
 from products.hogs.backend.replication import apply_command
+from products.hogs.backend.topic_domain.goals import RESET_GOAL_EPISODE
 from products.product_analytics.backend.facade.api import viewable_saved_queries
 
 logger = structlog.get_logger(__name__)
@@ -338,12 +339,7 @@ def _check(goal: dict, query: GoalQuery | None, now: datetime, proposals: list[d
             before=goal,
             update={
                 "trend": trend,
-                "flat_periods": 0,
-                "flat_counted_through": None,
-                "episode": None,
-                "episode_state": None,
-                "episode_candidate": None,
-                "opportunity_episode": None,
+                **RESET_GOAL_EPISODE,
             },
             replace_trigger=True,
         )
@@ -358,12 +354,7 @@ def _check(goal: dict, query: GoalQuery | None, now: datetime, proposals: list[d
             "revision": goal["revision"] + 1,
             "baseline": None,
             "trend": None,
-            "flat_periods": 0,
-            "flat_counted_through": None,
-            "episode": None,
-            "episode_state": None,
-            "episode_candidate": None,
-            "opportunity_episode": None,
+            **RESET_GOAL_EPISODE,
             "suggested_rhythm": None,
             "rhythm_dismissed_at_value": None,
             "volume_shift_periods": 0,

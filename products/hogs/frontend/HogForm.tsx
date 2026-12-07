@@ -4,24 +4,8 @@ import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
 import { type KeyboardEvent, useEffect, useRef, useState } from 'react'
 
-import { IconChevronRight, IconShuffle } from '@posthog/icons'
-import {
-    Button,
-    Heading,
-    InputGroup,
-    InputGroupAddon,
-    InputGroupInput,
-    InputGroupText,
-    Item,
-    ItemActions,
-    ItemContent,
-    ItemDescription,
-    ItemGroup,
-    ItemMedia,
-    ItemTitle,
-    Kbd,
-    Text,
-} from '@posthog/quill'
+import { IconShuffle } from '@posthog/icons'
+import { Button, Heading, Text } from '@posthog/quill'
 
 import { Link } from 'lib/lemon-ui/Link'
 import { urls } from 'scenes/urls'
@@ -42,16 +26,19 @@ const missions = [
         look: 'astronaut',
         name: 'Onboarding',
         mission: 'Own onboarding. Watch where new users drop off and keep activation going up.',
+        summary: 'Watch where new users drop off and keep activation going up.',
     },
     {
         look: 'crown',
         name: 'Upgrades',
         mission: 'Own the path to paid. Watch pricing and checkout, and fix what stops people from upgrading.',
+        summary: 'Watch pricing and checkout, and fix what stops people from upgrading.',
     },
     {
         look: 'scientist',
         name: 'Retention',
         mission: 'Own retention. Notice when users stop coming back, find out why, and fix it.',
+        summary: 'Notice when users stop coming back, find out why, and fix it.',
     },
 ] as const
 
@@ -119,32 +106,33 @@ function closesForm(event: KeyboardEvent<HTMLDivElement>): boolean {
     return event.key === 'Escape' && insideForm && !opensPopup && !event.defaultPrevented
 }
 
-function MissionIdeas({ onPick }: { onPick: (idea: (typeof missions)[number]) => void }): JSX.Element {
+function MissionIdeas({
+    current,
+    onPick,
+}: {
+    current: string
+    onPick: (idea: (typeof missions)[number]) => void
+}): JSX.Element | null {
+    const typed = current.trim()
+    if (typed && !missions.some((idea) => idea.mission === typed)) {
+        return null
+    }
     return (
         <section className="HogsSend__ideas" aria-label="Mission ideas">
-            <Text size="sm" variant="muted" weight="medium">
-                Or pick a mission to start from
-            </Text>
-            <ItemGroup combined>
-                {missions.map((idea) => (
-                    <Item
-                        key={idea.name}
-                        variant="outline"
-                        render={<button type="button" onClick={() => onPick(idea)} />}
-                    >
-                        <ItemMedia variant="image">
-                            <HogPortrait topic={{ id: idea.look, icon: { hedgehog: idea.look } }} size={36} />
-                        </ItemMedia>
-                        <ItemContent>
-                            <ItemTitle>{idea.name}</ItemTitle>
-                            <ItemDescription>{idea.mission}</ItemDescription>
-                        </ItemContent>
-                        <ItemActions>
-                            <IconChevronRight className="text-muted-foreground size-4" />
-                        </ItemActions>
-                    </Item>
-                ))}
-            </ItemGroup>
+            {missions.map((idea) => (
+                <button
+                    key={idea.name}
+                    type="button"
+                    className="HogsSend__idea"
+                    aria-pressed={typed === idea.mission}
+                    onClick={() => onPick(idea)}
+                >
+                    <HogPortrait topic={{ id: idea.look, icon: { hedgehog: idea.look } }} size={20} />
+                    <span>
+                        <strong>{idea.name}</strong> {idea.summary}
+                    </span>
+                </button>
+            ))}
         </section>
     )
 }
@@ -274,7 +262,7 @@ export function HogForm({
         >
             <header className="HogsSend__hero">
                 <div className="HogsSend__hog">
-                    <HogPortrait topic={{ id: look, icon: { hedgehog: look } }} size={96} />
+                    <HogPortrait topic={{ id: look, icon: { hedgehog: look } }} size={72} />
                     <Button
                         className="HogsSend__shuffle"
                         variant="outline"
@@ -286,28 +274,22 @@ export function HogForm({
                         <IconShuffle />
                     </Button>
                 </div>
-                <div className="HogsSend__copy">
-                    <Heading size="xl">
-                        {welcome ? 'Send your first Hog on a mission' : 'Send a Hog on a mission'}
-                    </Heading>
-                    <Text size="sm" variant="muted">
-                        Tell it what you want to get done. It plans the first steps, works with your PostHog data and
-                        tools, and asks you when it needs a decision.
-                    </Text>
-                    <InputGroup className="HogsSend__name">
-                        <InputGroupAddon>
-                            <InputGroupText>Name</InputGroupText>
-                        </InputGroupAddon>
-                        <InputGroupInput
-                            aria-label="Hog name (optional)"
-                            placeholder={suggestedName || 'Optional'}
-                            maxLength={HOG_NAME_MAX_LENGTH}
-                            value={name}
-                            disabled={saving}
-                            onChange={(e) => updateDraft({ name: e.target.value })}
-                        />
-                    </InputGroup>
-                </div>
+                <input
+                    className="HogsSend__name field-sizing-content"
+                    aria-label="Hog name (optional)"
+                    placeholder={suggestedName || 'Name your Hog'}
+                    maxLength={HOG_NAME_MAX_LENGTH}
+                    value={name}
+                    disabled={saving}
+                    onChange={(e) => updateDraft({ name: e.target.value })}
+                />
+                <Heading size="lg" className="HogsSend__title">
+                    {welcome ? 'Send your first Hog on a mission' : 'Send a Hog on a mission'}
+                </Heading>
+                <Text size="sm" variant="muted">
+                    It plans the first steps, works with your PostHog data and tools, and asks you when it needs a
+                    decision.
+                </Text>
             </header>
             <HogComposerFrame
                 value={mission}
@@ -337,13 +319,6 @@ export function HogForm({
                         />
                     </>
                 }
-                actions={
-                    welcome ? undefined : (
-                        <Button size="sm" disabled={saving} onClick={onCancel}>
-                            <Kbd>Esc</Kbd> Cancel
-                        </Button>
-                    )
-                }
             />
             {error && (
                 <Text role="alert" size="sm" variant="destructive" className="HogsSend__error">
@@ -351,6 +326,7 @@ export function HogForm({
                 </Text>
             )}
             <MissionIdeas
+                current={mission}
                 onPick={(idea) => {
                     updateDraft({ name: idea.name, mission: idea.mission, look: idea.look })
                     missionField.current?.focus()
