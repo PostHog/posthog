@@ -73,9 +73,9 @@ class TestRecordScheduleOverrun:
                 _inputs(ateam, adag, [slow, quick], slow, run_started_at=started_at.isoformat()),
             )
 
-        states = await database_sync_to_async(node_states_by_saved_query)(
-            ateam.pk, [slow.saved_query_id, quick.saved_query_id]
-        )
+        saved_query_ids = [node.saved_query_id for node in (slow, quick) if node.saved_query_id]
+        states = await database_sync_to_async(node_states_by_saved_query)(ateam.pk, saved_query_ids)
+        assert len(states) == 2
         for state in states.values():
             assert state.schedule_overrun is not None
             assert (state.schedule_overrun.interval, state.schedule_overrun.duration) == (
