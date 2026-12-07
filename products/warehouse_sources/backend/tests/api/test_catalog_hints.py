@@ -67,6 +67,7 @@ FAKE_SECRETS = [
     '{"api_key": "' + "o" * 32 + '"}',
     "{'client_secret': '" + "p" * 32 + "'}",
     '{\\"api_key\\": \\"' + "q" * 32 + '\\"}',
+    'DB_PASSWORD = "' + "p@ss!w0rd" + '"',
 ]
 
 
@@ -86,6 +87,11 @@ FAKE_SECRETS = [
             for secret in FAKE_SECRETS
         ],
         pytest.param(_hint(description="token: refreshed hourly"), False, id="short value after a secret word"),
+        pytest.param(
+            _hint(description='Validation: password: "at least 8 characters"'),
+            False,
+            id="quoted phrase after a secret word",
+        ),
         pytest.param(_hint(description="See key_" + FAKE_SECRETS[0]), True, id="secret after an underscore"),
         pytest.param(
             _hint(table_name="public.events_raw", column_name=FAKE_SECRETS[0]), True, id="secret as a column name"
@@ -241,6 +247,19 @@ class TestCatalogHintsEndpoint(APIBaseTest):
             result = self._post([{"table_name": "public.orders", "description": "Orders."}])
 
         assert result["status"] == status.HTTP_200_OK
+        assert [hint["table_name"] for hint in self._stored()] == ["public.orders"]
+
+    def test_a_refused_batch_does_not_use_up_the_source_limit(self) -> None:
+        with patch.object(CatalogHintsSourceThrottle, "rate", "1/hour"):
+            refused = self._post([{"table_name": "public.invented", "description": "x"}])
+            stored = self._post([{"table_name": "public.orders", "description": "Orders."}])
+            limited = self._post([{"table_name": "public.orders", "description": "Orders."}])
+
+        assert [refused["status"], stored["status"], limited["status"]] == [
+            status.HTTP_400_BAD_REQUEST,
+            status.HTTP_200_OK,
+            status.HTTP_429_TOO_MANY_REQUESTS,
+        ]
 
     def test_the_endpoint_is_off_without_the_flag(self) -> None:
         with patch("posthoganalytics.feature_enabled", return_value=False):

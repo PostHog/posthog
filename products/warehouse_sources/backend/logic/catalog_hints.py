@@ -72,6 +72,9 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
 # `config: SECRET_KEY = ...`.
 # The quote after the name covers JSON and Python dictionary keys, and the backslash covers JSON inside a string.
 _ASSIGNMENT = re.compile(r"([\w-]{1,64})\\?['\"]?\s*[:=](?=\s*\\?['\"]?[A-Za-z0-9+/_\-]{12,})")
+# A quoted literal assigned to a secret-sounding name, whatever its characters, such as `DB_PASSWORD = "p@ss!w0rd"`.
+# A quoted phrase with a space, such as `password: "at least 8 characters"`, stays allowed.
+_QUOTED_ASSIGNMENT = re.compile(r"([\w-]{1,64})\\?['\"]?\s*[:=]\s*\\?['\"](?=[^'\"\s\\]{8,})")
 _SECRET_NAME = re.compile(r"(?i)password|passwd|secret|token|(?:api|access|private|signing|encryption|master)[_-]?key")
 
 
@@ -146,7 +149,8 @@ def refusals(hints: Sequence[DescriptionHint], tables: Mapping[str, SourceTable]
 def _looks_like_secret(text: str) -> bool:
     if any(pattern.search(text) for pattern in _SECRET_PATTERNS):
         return True
-    return any(_SECRET_NAME.search(match.group(1)) for match in _ASSIGNMENT.finditer(text))
+    assignments = (*_ASSIGNMENT.finditer(text), *_QUOTED_ASSIGNMENT.finditer(text))
+    return any(_SECRET_NAME.search(match.group(1)) for match in assignments)
 
 
 def save_description_hints(
@@ -182,6 +186,7 @@ def save_description_hints(
             .filter(id=source_id, team_id=team_id)
             .values_list("id", flat=True)
         )
+        _delete_hints_of_removed_tables(team_id, source_id)
         _refuse_over_cap(team_id, source_id, {(tables[hint.table_name].name, hint.column_name) for hint in hints})
         WarehouseCatalogHint.objects.for_team(team_id).bulk_create(
             rows,
@@ -193,11 +198,20 @@ def save_description_hints(
     return len(rows)
 
 
+def _delete_hints_of_removed_tables(team_id: int, source_id: UUID) -> None:
+    """Delete the hints of tables that the source no longer has, so that they stop filling the source's limit.
+
+    A refresh only marks a removed table's schema as deleted, and nothing else deletes its hints.
+    """
+    live_tables = ExternalDataSchema.objects.filter(team_id=team_id, source_id=source_id, deleted=False).values("name")
+    WarehouseCatalogHint.objects.for_team(team_id).filter(source_id=source_id).exclude(
+        table_name__in=live_tables
+    ).delete()
+
+
 def _refuse_over_cap(team_id: int, source_id: UUID, keys: set[tuple[str, str]]) -> None:
     # Each distinct column is a new row, and a source whose columns are not listed yet accepts any column name.
-    # Nothing deletes a hint, and a schema is only marked as deleted, so the hints of a removed table do not count.
-    live_tables = ExternalDataSchema.objects.filter(team_id=team_id, source_id=source_id, deleted=False).values("name")
-    stored = WarehouseCatalogHint.objects.for_team(team_id).filter(source_id=source_id, table_name__in=live_tables)
+    stored = WarehouseCatalogHint.objects.for_team(team_id).filter(source_id=source_id)
     existing = set(stored.filter(table_name__in={table for table, _ in keys}).values_list("table_name", "column_name"))
     if stored.count() + len(keys - existing) > MAX_HINTS_PER_SOURCE:
         raise TooManyHints(
