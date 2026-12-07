@@ -495,6 +495,24 @@ class TestOptOutSyncConfigAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK
         assert get_client().get(claim) == b"newer-import"
 
+    @patch.object(provider_key_budget, "PROJECT_BUDGET", Budget(burst=1, per_hour=1))
+    @patch("products.messaging.backend.services.customerio_config.CustomerIOImportService")
+    def test_import_from_customerio_spends_nothing_on_a_body_it_cannot_read(self, mock_service_class):
+        mock_service_class.return_value.import_api_data.return_value = {"status": "completed", "errors": []}
+        url = self._url("import_from_customerio")
+        Integration.objects.create(
+            team=self.team, kind="customerio-app", sensitive_config={"app_api_key": "stored_key"}, created_by=self.user
+        )
+
+        unreadable = [
+            self.client.post(url, "{", content_type="application/json").status_code,
+            self.client.post(url, {"app_api_key": ["not", "a", "key"]}, format="json").status_code,
+        ]
+        readable = self.client.post(url, {}, format="json")
+
+        assert unreadable == [400, 400]
+        assert readable.status_code == status.HTTP_200_OK, readable.json()
+
     def test_import_from_customerio_fails_without_key(self):
         response = self.client.post(
             self._url("import_from_customerio"),

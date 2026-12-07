@@ -199,6 +199,10 @@ class MessageCategoryViewSet(
         Persists the App API key in Integration(kind="customerio-app").
         If no app_api_key is provided, reuses the stored Integration key.
         """
+        # Read and check the body first, so a request that can't be read costs nothing and holds no claim.
+        app_api_key = request.data.get("app_api_key")
+        if app_api_key is not None and not isinstance(app_api_key, str):
+            return Response({"error": "app_api_key must be a string."}, status=status.HTTP_400_BAD_REQUEST)
         spend_person_key_check(request.user.id, self.team_id)
         try:
             with (
@@ -209,7 +213,7 @@ class MessageCategoryViewSet(
                     provider_not_reached=lambda e: isinstance(e, CustomerIOConfigIncomplete | CustomerIOConfigConflict),
                 ),
             ):
-                result = import_from_customerio(self.team_id, request.data.get("app_api_key"), request.user.id)
+                result = import_from_customerio(self.team_id, app_api_key, request.user.id)
         except CustomerIOConfigIncomplete as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         except CustomerIOConfigConflict as e:
