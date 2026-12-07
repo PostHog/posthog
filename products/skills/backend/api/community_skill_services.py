@@ -60,6 +60,15 @@ def get_community_skill_by_slug(slug: str) -> CommunitySkill | None:
     return CommunitySkill.objects.filter(slug=slug, deleted=False).first()
 
 
+def community_skill_slug_has_catalog_row(slug: str) -> bool:
+    """Whether the catalog has ever listed this slug, removed entries included.
+
+    Sync restores a removed entry's row when its slug is published again, and that row keeps its
+    install count and votes, so a removed slug is not free to reuse.
+    """
+    return CommunitySkill.objects.filter(slug=slug).exists()
+
+
 def _first_error_detail(err: DRFValidationError) -> str:
     detail = err.detail
     if isinstance(detail, list) and detail:

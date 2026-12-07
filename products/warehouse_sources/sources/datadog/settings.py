@@ -45,7 +45,9 @@ class DatadogEndpointConfig:
     page_size: int = 100
     # Pagination param names (only the ones relevant to ``pagination`` are set per endpoint).
     page_size_param: Optional[str] = None
-    page_index_param: Optional[str] = None  # zero-indexed page number
+    page_index_param: Optional[str] = None  # page number, starting at ``page_start``
+    # Most Datadog page-number lists start at 0, but Case Management starts at 1.
+    page_start: int = 0
     offset_param: Optional[str] = None  # row offset
     record_id_param: Optional[str] = None  # opaque next-record cursor echoed back as a param
     # Where the next-record cursor sits in the response body.
@@ -274,6 +276,25 @@ DATADOG_ENDPOINTS: dict[str, DatadogEndpointConfig] = {
         partition_key="start_timestamp",
         incremental_fields=_timestamp_incremental_fields("start_timestamp"),
         default_incremental_field="start_timestamp",
+        timestamp_filter_param="filter[from]",
+        sort_param="timestamp",
+        default_lookback_days=1,
+        max_pages_per_sync=100,
+        should_sync_default=False,
+    ),
+    # Every RUM event (sessions, views, actions, resources, errors). RUM volume is high and shares a
+    # low search rate limit, so it gets the same page cap and first-sync lookback as ``spans``.
+    "rum_events": DatadogEndpointConfig(
+        name="rum_events",
+        path="/api/v2/rum/events",
+        data_path="data",
+        pagination="cursor",
+        page_size=1000,
+        page_size_param="page[limit]",
+        flatten_attributes=True,
+        partition_key="timestamp",
+        incremental_fields=_timestamp_incremental_fields("timestamp"),
+        default_incremental_field="timestamp",
         timestamp_filter_param="filter[from]",
         sort_param="timestamp",
         default_lookback_days=1,
@@ -539,6 +560,80 @@ DATADOG_ENDPOINTS: dict[str, DatadogEndpointConfig] = {
         parent=DatadogFanOutConfig(parent_endpoint="teams", parent_id_field="id", child_id_field="team_id"),
         flatten_attributes=True,
     ),
+    "roles": DatadogEndpointConfig(
+        name="roles",
+        path="/api/v2/roles",
+        data_path="data",
+        pagination="page",
+        page_size=100,
+        page_size_param="page[size]",
+        page_index_param="page[number]",
+        sort_param="name",
+        flatten_attributes=True,
+        partition_key="created_at",
+    ),
+    "role_users": DatadogEndpointConfig(
+        name="role_users",
+        path="/api/v2/roles/{parent_id}/users",
+        data_path="data",
+        # A user can hold several roles, so the user id alone repeats across the table.
+        primary_keys=["role_id", "id"],
+        pagination="page",
+        page_size=100,
+        page_size_param="page[size]",
+        page_index_param="page[number]",
+        sort_param="email",
+        parent=DatadogFanOutConfig(parent_endpoint="roles", parent_id_field="id", child_id_field="role_id"),
+        flatten_attributes=True,
+    ),
+    # --- Opt-in lookups: each needs a scope or a product that many accounts do not have ---
+    "cases": DatadogEndpointConfig(
+        name="cases",
+        path="/api/v2/cases",
+        data_path="data",
+        pagination="page",
+        page_size=100,
+        page_size_param="page[size]",
+        page_index_param="page[number]",
+        page_start=1,
+        # ``filter`` is a free-text search, not a time filter, so cases are a full refresh. An
+        # ascending sort on ``created_at`` keeps the page walk stable while new cases arrive.
+        sort_param="created_at",
+        static_params={"sort[asc]": "true"},
+        flatten_attributes=True,
+        partition_key="created_at",
+        should_sync_default=False,
+    ),
+    "case_projects": DatadogEndpointConfig(
+        name="case_projects",
+        path="/api/v2/cases/projects",
+        data_path="data",
+        pagination="none",
+        flatten_attributes=True,
+        should_sync_default=False,
+    ),
+    "service_definitions": DatadogEndpointConfig(
+        name="service_definitions",
+        path="/api/v2/services/definitions",
+        data_path="data",
+        pagination="page",
+        page_size=100,
+        page_size_param="page[size]",
+        page_index_param="page[number]",
+        flatten_attributes=True,
+        should_sync_default=False,
+    ),
+    "catalog_entities": DatadogEndpointConfig(
+        name="catalog_entities",
+        path="/api/v2/catalog/entity",
+        data_path="data",
+        pagination="offset",
+        page_size=100,
+        page_size_param="page[limit]",
+        offset_param="page[offset]",
+        flatten_attributes=True,
+        should_sync_default=False,
+    ),
 }
 
 # Vendor API versions. Datadog serves each resource under a fixed API version, so this source
@@ -570,4 +665,5 @@ LIMITED_RETENTION_ENDPOINTS = {
     "ci_pipeline_events",
     "ci_test_events",
     "spans",
+    "rum_events",
 }
