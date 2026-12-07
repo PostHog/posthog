@@ -253,7 +253,7 @@ FRAME_PRINT_PASSES_COUNTER = Counter(
 )
 
 
-@dataclass
+@dataclass(frozen=False)
 class FrameMaterializeInputs:
     query_id: str
     team_id: int
