@@ -51,7 +51,8 @@ import {
 import { UtmTagging, htmlForSes, tagEmailLinks, utmTagsFor } from './helpers/email-html'
 import { plainTextFromHtml } from './helpers/email-text'
 import { mailDevTransport, mailDevWebUrl } from './helpers/maildev'
-import { SES_EMAIL_STATUS_TAG, SES_MESSAGE_ID_TAG, SES_SENSITIVE_TAG } from './helpers/ses'
+import { SES_EMAIL_STATUS_TAG, SES_SENSITIVE_TAG } from './helpers/ses'
+import { SES_MESSAGE_ID_TAG } from './helpers/ses-delivery-notice'
 import {
     parseAddressList as parseMailboxList,
     quoteMailbox,

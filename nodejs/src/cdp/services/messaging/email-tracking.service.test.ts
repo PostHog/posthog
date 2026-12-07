@@ -3,8 +3,11 @@ import { createMockJobQueue } from '~/tests/helpers/mocks/job-queue.mock'
 import { mockProducerObserver } from '~/tests/helpers/mocks/producer.mock'
 import { mockFetch, mockInternalFetch } from '~/tests/helpers/mocks/request.mock'
 
+import { readFileSync } from 'fs'
 import { Server } from 'http'
 import { Message } from 'node-rdkafka'
+import { join } from 'path'
+import { Pool } from 'pg'
 import { register } from 'prom-client'
 import supertest from 'supertest'
 import express from 'ultimate-express'
@@ -21,6 +24,7 @@ import {
 } from '~/cdp/_tests/fixtures'
 import { hideHogFlowsFromReplica, insertHogFlow } from '~/cdp/_tests/fixtures-hogflows'
 import { CdpApi } from '~/cdp/cdp-api'
+import { createCdpCoreServices } from '~/cdp/cdp-services'
 import { CdpSesWebhooksConsumer } from '~/cdp/consumers/cdp-ses-webhooks.consumer'
 import { CyclotronJobInvocationHogFunction, HogFunctionType } from '~/cdp/types'
 import { setupExpressApp } from '~/common/api/router'
@@ -48,6 +52,7 @@ import { TRANSACTIONAL_EMAIL_EVENT } from '../hogflows/hogflow-sensitivity'
 import { TeamWorkflowsConfigService } from '../managers/team-workflows-config.service'
 import { EmailSuppressionService } from './email-suppression.service'
 import {
+    EmailTrackingService,
     METRIC_NAME_TO_EVENT_NAME,
     PIXEL_GIF,
     UNSIGNED_REDIRECT_SUNSET,
@@ -56,11 +61,13 @@ import {
     resolveEmailEngagementDistinctId,
 } from './email-tracking.service'
 import { SES_EMAIL_STATUS_TAG, SesWebhookHandler } from './helpers/ses'
+import { SnsEnvelope } from './helpers/sns-envelope'
 import {
     EmailTrackingCodeSigner,
     MESSAGE_CREATED_HEADER_NAME,
     TRACKING_CODE_HEADER_NAME,
 } from './helpers/tracking-code'
+import { MessageDelivery } from './message-delivery'
 
 describe('EmailTrackingService', () => {
     let hub: Hub
@@ -2741,6 +2748,266 @@ describe('EmailTrackingService', () => {
                 )
             }
         )
+    })
+
+    describe('reconciling email deliveries from SES notices', () => {
+        const CYCLOTRON_URL = 'postgres://posthog:posthog@localhost:5432/test_cyclotron_node'
+        const SCHEMA = `email_tracking_reconcile_test_${new UUIDT().toString().replace(/-/g, '')}`
+        const TOPIC = 'arn:aws:sns:us-east-1:123456789012:ses-events'
+        const poolOn = (schema: string): Pool =>
+            new Pool({
+                connectionString: `${CYCLOTRON_URL}?options=${encodeURIComponent(`-c search_path=${schema}`)}`,
+                connectionTimeoutMillis: 1_000,
+            })
+        const allowedTopics = process.env.SES_ALLOWED_SNS_TOPIC_ARNS
+        let cyclotron: Pool
+        let pools: Pool[] = []
+
+        beforeAll(async () => {
+            cyclotron = poolOn(SCHEMA)
+            await cyclotron.query(`CREATE SCHEMA ${SCHEMA}`)
+            for (const table of ['cyclotron_jobs', 'cyclotron_idempotency_keys']) {
+                await cyclotron.query(`CREATE TABLE ${table} (LIKE public.${table} INCLUDING ALL)`)
+            }
+            await cyclotron.query(
+                readFileSync(
+                    join(
+                        __dirname,
+                        '../../../../../rust/cyclotron-node-migrations/20261204000001_add_email_deliveries.sql'
+                    ),
+                    'utf8'
+                )
+            )
+        })
+
+        afterEach(async () => {
+            await Promise.all(pools.map((pool) => pool.end()))
+            pools = []
+            if (allowedTopics === undefined) {
+                delete process.env.SES_ALLOWED_SNS_TOPIC_ARNS
+            } else {
+                process.env.SES_ALLOWED_SNS_TOPIC_ARNS = allowedTopics
+            }
+        })
+
+        afterAll(async () => {
+            await cyclotron.query(`DROP SCHEMA ${SCHEMA} CASCADE`)
+            await cyclotron.end()
+        })
+
+        const deliveryOn = (schema: string): MessageDelivery => {
+            const pool = poolOn(schema)
+            pools.push(pool)
+            return new MessageDelivery({ pool })
+        }
+
+        const trackingWith = (reconciler: MessageDelivery | null, topics = TOPIC): EmailTrackingService => {
+            process.env.SES_ALLOWED_SNS_TOPIC_ARNS = topics
+            const services = createCdpCoreServices(hub, createCdpConsumerDeps(hub))
+            return new EmailTrackingService(
+                services.hogFunctionManager,
+                services.hogFlowManager,
+                services.hogFunctionMonitoringService,
+                services.capturedEventsService,
+                services.teamWorkflowsConfigService,
+                signer,
+                services.emailSuppressionService,
+                services.emailStatusService,
+                services.redis,
+                services.outputs,
+                reconciler
+            )
+        }
+
+        const unknownDelivery = async (): Promise<{ messageId: string; attemptToken: string }> => {
+            const messageId = new UUIDT().toString()
+            await deliveryOn(SCHEMA).deliverOnce({ messageId, teamId: team.id, job: null }, () =>
+                Promise.resolve({ kind: 'unknown', message: 'SES did not answer' })
+            )
+            const { rows } = await cyclotron.query<{ attempt_token: string }>(
+                'SELECT attempt_token FROM cyclotron_email_deliveries WHERE message_id = $1',
+                [messageId]
+            )
+            return { messageId, attemptToken: rows[0].attempt_token }
+        }
+
+        const stateOf = async (messageId: string): Promise<string> =>
+            (
+                await cyclotron.query<{ state: string }>(
+                    'SELECT state FROM cyclotron_email_deliveries WHERE message_id = $1',
+                    [messageId]
+                )
+            ).rows[0].state
+
+        const noticesCounted = async (outcome?: string): Promise<number> =>
+            (await register.getSingleMetric('cdp_email_delivery_reconcile_total')!.get()).values
+                .filter(({ labels }) => outcome === undefined || labels.outcome === outcome)
+                .reduce((sum, { value }) => sum + value, 0)
+
+        const DETAILS: Record<string, Record<string, unknown>> = {
+            Send: {},
+            Delivery: { delivery: { timestamp: '2024-01-01T00:00:01.000Z', recipients: ['user@example.com'] } },
+            Bounce: {
+                bounce: {
+                    bounceType: 'Permanent',
+                    bouncedRecipients: [{ emailAddress: 'user@example.com' }],
+                    timestamp: '2024-01-01T00:00:01.000Z',
+                },
+            },
+            Open: { open: { timestamp: '2024-01-01T00:00:01.000Z' } },
+            Click: { click: { link: 'https://example.com', timestamp: '2024-01-01T00:00:01.000Z' } },
+            Complaint: {
+                complaint: {
+                    complainedRecipients: [{ emailAddress: 'user@example.com' }],
+                    timestamp: '2024-01-01T00:00:01.000Z',
+                },
+            },
+            Reject: { reject: { reason: 'Bad content' } },
+            RenderingFailure: { renderingFailure: { errorMessage: 'missing variable' } },
+            DeliveryDelay: {},
+        }
+
+        type Notification = {
+            eventType: string
+            tags: Record<string, string[]>
+            timestamp?: string
+            sesMessageId?: string
+            code?: 'signed' | 'unsigned'
+        }
+
+        const record = (
+            service: EmailTrackingService,
+            {
+                eventType,
+                tags,
+                timestamp = new Date().toISOString(),
+                sesMessageId = 'ses-message-1',
+                code = 'signed',
+            }: Notification
+        ): Promise<unknown> => {
+            const signedCode = signer.generate({
+                functionId: new UUIDT().toString(),
+                id: new UUIDT().toString(),
+                teamId: team.id,
+            })
+            return service.recordQueuedSesNotification({
+                Type: 'Notification',
+                MessageId: new UUIDT().toString(),
+                TopicArn: TOPIC,
+                Message: JSON.stringify({
+                    eventType,
+                    mail: {
+                        timestamp,
+                        source: 'sender@posthog.com',
+                        messageId: sesMessageId,
+                        destination: ['user@example.com'],
+                        headers: [
+                            {
+                                name: TRACKING_CODE_HEADER_NAME,
+                                value: code === 'signed' ? signedCode : signedCode.split('.')[0],
+                            },
+                        ],
+                        tags,
+                    },
+                    ...DETAILS[eventType],
+                }),
+                Timestamp: '2024-01-01T00:00:00.000Z',
+                SignatureVersion: '1',
+                Signature: 'stubbed',
+                SigningCertURL: 'https://sns.us-east-1.amazonaws.com/cert.pem',
+            } as SnsEnvelope)
+        }
+
+        type Ids = { messageId: string; attemptToken: string }
+        const tagged = ({ messageId, attemptToken }: Ids): Record<string, string[]> => ({
+            ph_msg: [messageId],
+            ph_tok: [attemptToken],
+        })
+
+        it.each(['Send', 'Delivery', 'Bounce'])('marks the attempt a trusted %s names as sent', async (eventType) => {
+            const { messageId, attemptToken } = await unknownDelivery()
+
+            await record(trackingWith(deliveryOn(SCHEMA)), { eventType, tags: tagged({ messageId, attemptToken }) })
+
+            expect(await stateOf(messageId)).toBe('sent')
+        })
+
+        it.each<[string, (ids: Ids) => Notification, string]>([
+            ...['Open', 'Click', 'Complaint', 'Reject', 'RenderingFailure', 'DeliveryDelay'].map(
+                (eventType): [string, (ids: Ids) => Notification, string] => [
+                    `a ${eventType}`,
+                    (ids) => ({ eventType, tags: tagged(ids) }),
+                    TOPIC,
+                ]
+            ),
+            [
+                'a Send without an attempt token',
+                ({ messageId }) => ({ eventType: 'Send', tags: { ph_msg: [messageId] } }),
+                TOPIC,
+            ],
+            [
+                'a Send with two attempt tokens',
+                (ids) => ({
+                    eventType: 'Send',
+                    tags: { ...tagged(ids), ph_tok: [ids.attemptToken, new UUIDT().toString()] },
+                }),
+                TOPIC,
+            ],
+            [
+                'a Send with an attempt token that is not a UUID',
+                (ids) => ({ eventType: 'Send', tags: { ...tagged(ids), ph_tok: ['not-a-uuid'] } }),
+                TOPIC,
+            ],
+            [
+                'a Send with a message id that is not a UUID',
+                (ids) => ({ eventType: 'Send', tags: { ...tagged(ids), ph_msg: ['not-a-uuid'] } }),
+                TOPIC,
+            ],
+            [
+                'a Send with a mail timestamp without a time',
+                (ids) => ({ eventType: 'Send', tags: tagged(ids), timestamp: '2024-01-01' }),
+                TOPIC,
+            ],
+            [
+                'a Send with a mail timestamp on a day that does not exist',
+                (ids) => ({ eventType: 'Send', tags: tagged(ids), timestamp: '2024-02-30T00:00:00.000Z' }),
+                TOPIC,
+            ],
+            [
+                'a Send with a blank provider message id',
+                (ids) => ({ eventType: 'Send', tags: tagged(ids), sesMessageId: '  ' }),
+                TOPIC,
+            ],
+            [
+                'a Send with an unsigned tracking code',
+                (ids) => ({ eventType: 'Send', tags: tagged(ids), code: 'unsigned' }),
+                TOPIC,
+            ],
+            ['a Send when no SNS topic is trusted', (ids) => ({ eventType: 'Send', tags: tagged(ids) }), ''],
+        ])('leaves the delivery alone and the database unasked for %s', async (_, notification, topics) => {
+            const ids = await unknownDelivery()
+            const counted = await noticesCounted()
+
+            await record(trackingWith(deliveryOn(SCHEMA), topics), notification(ids))
+
+            expect(await stateOf(ids.messageId)).toBe('unknown')
+            expect(await noticesCounted()).toBe(counted)
+        })
+
+        it('still records a hard bounce when the delivery database fails', async () => {
+            const service = trackingWith(deliveryOn(`missing_${SCHEMA}`))
+            const services = createCdpCoreServices(hub, createCdpConsumerDeps(hub))
+            const failures = await noticesCounted('error')
+
+            const recording = await record(service, {
+                eventType: 'Bounce',
+                tags: { ph_msg: [new UUIDT().toString()], ph_tok: [new UUIDT().toString()] },
+            })
+
+            expect(recording).toMatchObject({ outcome: 'recorded' })
+            expect(await noticesCounted('error')).toBe(failures + 1)
+            expect(await services.emailSuppressionService.isSuppressed(team.id, 'user@example.com')).toBe(true)
+        })
     })
 
     describe('resolveEmailEngagementDistinctId', () => {

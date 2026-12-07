@@ -1,10 +1,12 @@
 import { randomUUID } from 'crypto'
 import { Pool, PoolConfig, QueryResult, QueryResultRow } from 'pg'
+import { Counter } from 'prom-client'
 
 import { logger } from '~/common/utils/logger'
 
 import { deadlineAfter, deadlineRemainingMs } from '../../utils/deadline'
 import { Semaphore } from '../../utils/sempahore'
+import { SesDeliveryNotice } from './helpers/ses-delivery-notice'
 import { SesSendOutcome, refusalLabelOf } from './ses-transport'
 
 export type DeliveryCarry = { uncalledTokens: string[]; unsentTokens: string[] }
@@ -36,13 +38,18 @@ export type MessageDeliveryOptions = {
     maxCarriedTokens?: number
     statementSlots?: number
     settleSlots?: number
+    noticeClockSkewMs?: number
 }
 
 export type SweepCursor = { expiresAt: string; messageId: string }
 
 export type SweepResult = { purged: number; resolved: number; next: SweepCursor | null }
 
+export type NoticeOutcome = 'reconciled' | 'duplicate' | 'conflict' | 'unexpected_state' | 'ignored'
+
 type DeliveryState = 'attempt_started' | 'sent' | 'not_sent' | 'failed' | 'unknown'
+
+type NoticeRow = { state: DeliveryState; provider_message_id: string | null }
 
 type ReadRow = {
     held: boolean
@@ -174,6 +181,36 @@ SELECT (SELECT count(*) FROM purged)::int AS purged, (SELECT count(*) FROM resol
   LEFT JOIN (SELECT expires_at::text, message_id FROM batch ORDER BY batch.expires_at DESC, message_id DESC LIMIT 1) AS last
     ON TRUE`
 
+const NOTICE_MATCH = `message_id = $1 AND team_id = $2 AND attempt_token = $3
+   AND attempt_started_at <= $4::timestamptz + make_interval(secs => $5::float8 / 1000)`
+
+const RECONCILE_SQL = `
+UPDATE cyclotron_email_deliveries
+   SET state = 'sent', unknown_by = NULL, settled_at = COALESCE(settled_at, NOW()),
+       provider_message_id = $6
+ WHERE ${NOTICE_MATCH}
+   AND (state IN ('attempt_started', 'unknown') OR (state = 'sent' AND provider_message_id IS NULL))`
+
+const NOTICE_ROW_SQL = `SELECT state, provider_message_id FROM cyclotron_email_deliveries WHERE ${NOTICE_MATCH}`
+
+export const deliveryNoticesCounter = new Counter({
+    name: 'cdp_email_delivery_reconcile_total',
+    help: 'SES notices of provider acceptance checked against email delivery rows, by outcome and SES event type',
+    labelNames: ['outcome', 'event_type'],
+})
+
+const outcomeOfNoticeRow = (row: NoticeRow | undefined, providerMessageId: string): NoticeOutcome => {
+    switch (row?.state) {
+        case 'sent':
+            return row.provider_message_id === providerMessageId ? 'duplicate' : 'conflict'
+        case 'not_sent':
+        case 'failed':
+            return 'unexpected_state'
+        default:
+            return 'ignored'
+    }
+}
+
 const SETTLED_STATE = {
     accepted: 'sent',
     not_sent: 'not_sent',
@@ -232,6 +269,7 @@ export class MessageDelivery {
     private readonly connectTimeoutMs: number
     private readonly statementSlots: Semaphore
     private readonly settleSlots: Semaphore
+    private readonly noticeClockSkewMs: number
 
     constructor(options: MessageDeliveryOptions) {
         this.pool = options.pool
@@ -240,6 +278,7 @@ export class MessageDelivery {
         this.statementTimeoutMs = whole('statementTimeoutMs', options.statementTimeoutMs ?? 2_000)
         this.maxProviderAttempts = whole('maxProviderAttempts', options.maxProviderAttempts ?? 5, 32_767)
         this.maxCarriedTokens = whole('maxCarriedTokens', options.maxCarriedTokens ?? 5)
+        this.noticeClockSkewMs = whole('noticeClockSkewMs', options.noticeClockSkewMs ?? 60_000)
         const statementSlots = whole('statementSlots', options.statementSlots ?? 4)
         const settleSlots = whole('settleSlots', options.settleSlots ?? 2)
         this.statementSlots = new Semaphore(statementSlots)
@@ -315,6 +354,45 @@ export class MessageDelivery {
         const next =
             scanned < batchSize || !expires_at || !message_id ? null : { expiresAt: expires_at, messageId: message_id }
         return { purged, resolved, next }
+    }
+
+    async reconcileSesNotice(notice: SesDeliveryNotice): Promise<NoticeOutcome> {
+        let outcome: NoticeOutcome
+        try {
+            outcome = await this.reconcile(notice)
+        } catch (error) {
+            deliveryNoticesCounter.inc({ outcome: 'error', event_type: notice.eventType })
+            throw error
+        }
+        deliveryNoticesCounter.inc({ outcome, event_type: notice.eventType })
+        return outcome
+    }
+
+    private async reconcile(notice: SesDeliveryNotice): Promise<NoticeOutcome> {
+        const match = [
+            notice.messageId,
+            notice.teamId,
+            notice.attemptToken,
+            notice.mailTimestamp.toISOString(),
+            this.noticeClockSkewMs,
+        ]
+        const updated = await this.statement(this.statementSlots, RECONCILE_SQL, [...match, notice.providerMessageId])
+        if (updated.rowCount === 1) {
+            return 'reconciled'
+        }
+        const { rows } = await this.statement<NoticeRow>(this.statementSlots, NOTICE_ROW_SQL, match)
+        const outcome = outcomeOfNoticeRow(rows[0], notice.providerMessageId)
+        if (outcome === 'conflict' || outcome === 'unexpected_state') {
+            logger.error('An SES notice contradicts the recorded email delivery', {
+                messageId: notice.messageId,
+                teamId: notice.teamId,
+                eventType: notice.eventType,
+                state: rows[0].state,
+                existingProviderMessageId: rows[0].provider_message_id,
+                incomingProviderMessageId: notice.providerMessageId,
+            })
+        }
+        return outcome
     }
 
     private claimFailed(attempt: DeliveryAttempt, error: unknown, carry: DeliveryCarry): DeliveryResult {

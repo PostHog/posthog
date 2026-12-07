@@ -8,6 +8,12 @@ import { logger } from '~/common/utils/logger'
 import { type EmailStatus, type EmailStatusReason } from '../email-status.service'
 import { removeWorkflowRunTag } from './link-tags'
 import { carriesPreferencesToken } from './preferences-token-link'
+import {
+    SES_MESSAGE_ID_TAG,
+    SesDeliveryNotice,
+    isProviderAcceptance,
+    parseSesDeliveryNotice,
+} from './ses-delivery-notice'
 import { SesBounce, SesEventRecord, sanitizeSesField } from './ses-events'
 import { SnsEnvelope, SnsEnvelopeVerifier } from './sns-envelope'
 import { quoteMailbox, unquoteMailbox } from './suppressed-recipients'
@@ -106,7 +112,6 @@ export const SES_LINK_INDEX_TAG = 'phl'
 // reset token, so its events keep no subject and only each clicked link's origin. `$link_index` still
 // tells the links apart.
 export const SES_SENSITIVE_TAG = 'ph_sensitive'
-export const SES_MESSAGE_ID_TAG = 'ph_msg'
 
 // SES message tag set at send time on transactional emails, the only emails whose status is recorded,
 // and echoed back on every event for that message. SES allows only ASCII letters, digits, underscores
@@ -120,8 +125,6 @@ export type SesSentMessage = {
     messageTag: string
     sesMessageId: string
 }
-
-const SENT_MESSAGE_EVENT_TYPES = new Set<SesEventRecord['eventType']>(['Send', 'Delivery', 'Bounce'])
 
 const isTransactionalMail = (mail: { tags?: Record<string, string[]> }): boolean =>
     mail.tags?.[SES_EMAIL_STATUS_TAG]?.[0] === 'true'
@@ -588,6 +591,7 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
         // Status changes of transactional emails, for the email_status table.
         emailStatusUpdates?: SesEmailStatusUpdate[]
         sentMessages?: SesSentMessage[]
+        deliveryNotices?: SesDeliveryNotice[]
     }> {
         // Payloads carry recipients and clicked links, including reset links from sensitive emails,
         // so the logs keep identifiers only.
@@ -651,6 +655,7 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
         const fromTrustedTopic = verdict.fromEnvelope && this.allowedTopicArns.size > 0
         const emailStatusUpdates: SesEmailStatusUpdate[] = []
         const sentMessages: SesSentMessage[] = []
+        const deliveryNotices: SesDeliveryNotice[] = []
 
         for (const rec of records) {
             logger.info('[SesWebhookHandler] processing record', {
@@ -826,14 +831,13 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
             const suppressionAllowed = teamId && codeIsTrusted && !isTest
 
             const messageTag = rec.mail.tags?.[SES_MESSAGE_ID_TAG]?.[0]
-            if (
-                suppressionAllowed &&
-                fromTrustedTopic &&
-                messageTag &&
-                actionId &&
-                SENT_MESSAGE_EVENT_TYPES.has(rec.eventType)
-            ) {
+            if (suppressionAllowed && fromTrustedTopic && messageTag && actionId && isProviderAcceptance(rec)) {
                 sentMessages.push({ teamId, functionId, actionId, messageTag, sesMessageId: rec.mail.messageId })
+            }
+
+            const deliveryNotice = teamId && codeIsTrusted && fromTrustedTopic && parseSesDeliveryNotice(rec, teamId)
+            if (deliveryNotice) {
+                deliveryNotices.push(deliveryNotice)
             }
 
             // Record permanent bounces in the suppression list so future sends to the address are
@@ -941,6 +945,7 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
             deliveredRecipients,
             emailStatusUpdates,
             sentMessages,
+            deliveryNotices,
         }
     }
 }

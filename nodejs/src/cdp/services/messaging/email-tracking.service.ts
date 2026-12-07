@@ -32,8 +32,10 @@ import { replaceHrefAnchors } from './helpers/href-anchors'
 import { hasClickTrackingOptOut, hasSesNoTrack } from './helpers/link-tags'
 import { Attribute, readOpeningTagOrCut } from './helpers/opening-tag'
 import { SES_LINK_INDEX_TAG, SesWebhookHandler } from './helpers/ses'
+import { SesDeliveryNotice } from './helpers/ses-delivery-notice'
 import { SnsEnvelope } from './helpers/sns-envelope'
 import { EmailTrackingCodeSigner, trackingCodeFormatCounter } from './helpers/tracking-code'
+import { MessageDelivery } from './message-delivery'
 
 export const PIXEL_GIF = Buffer.from('R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==', 'base64')
 
@@ -355,7 +357,8 @@ export class EmailTrackingService {
         private emailSuppressionService: EmailSuppressionService,
         private emailStatusService: EmailStatusService | null,
         private engagementRedis: RedisV2 | null,
-        private sesWebhooksOutputs: IngestionOutputs<SesWebhooksOutput>
+        private sesWebhooksOutputs: IngestionOutputs<SesWebhooksOutput>,
+        private deliveryReconciler: Pick<MessageDelivery, 'reconcileSesNotice'> | null = null
     ) {
         const allowedTopicArns = (process.env.SES_ALLOWED_SNS_TOPIC_ARNS ?? '').split(',')
         this.sesWebhookHandler = new SesWebhookHandler(this.trackingCodeSigner, allowedTopicArns)
@@ -699,6 +702,7 @@ export class EmailTrackingService {
                 deliveredRecipients,
                 emailStatusUpdates,
                 sentMessages,
+                deliveryNotices,
             } = await this.sesWebhookHandler.handleWebhook({ body: envelope, verifySignature: false })
             if (status !== 200) {
                 return { outcome: 'rejected', status, body }
@@ -814,12 +818,32 @@ export class EmailTrackingService {
                 emailTrackingErrorsCounter.inc({ error_type: 'suppression_update_failed', source: 'ses' })
             }
 
+            await this.reconcileDeliveries(deliveryNotices ?? [])
+
             return { outcome: 'recorded', body }
         } catch (error) {
             countSesWebhookError(error)
             throw error
         } finally {
             await repeatSendsCounted
+        }
+    }
+
+    private async reconcileDeliveries(notices: SesDeliveryNotice[]): Promise<void> {
+        if (!this.deliveryReconciler) {
+            return
+        }
+        for (const notice of notices) {
+            try {
+                await this.deliveryReconciler.reconcileSesNotice(notice)
+            } catch (error) {
+                logger.warn('[EmailTrackingService] Could not reconcile an email delivery', {
+                    messageId: notice.messageId,
+                    teamId: notice.teamId,
+                    eventType: notice.eventType,
+                    error: String(error),
+                })
+            }
         }
     }
 
