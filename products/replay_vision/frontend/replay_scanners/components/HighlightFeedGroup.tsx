@@ -139,9 +139,9 @@ function HighlightFeedGroupList({
                     to={
                         combineUrl(urls.replayVision(logicProps.scannerId), {
                             tab: ReplayScannerTab.Observations,
-                            watch_group: logicProps.observationId,
+                            highlight_group: logicProps.observationId,
                             date_from: logicProps.dateFrom,
-                            watch_category: logicProps.categories,
+                            highlight_category: logicProps.categories,
                         }).url
                     }
                     className="self-start text-sm"

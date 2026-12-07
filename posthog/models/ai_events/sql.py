@@ -4,6 +4,8 @@ from posthog.clickhouse.kafka_engine import CONSUMER_GROUP_AI_EVENTS, CONSUMER_G
 from posthog.clickhouse.table_engines import Distributed, ReplacingMergeTree, ReplicationScheme
 from posthog.kafka_client.topics import KAFKA_CLICKHOUSE_AI_EVENTS_JSON
 
+from products.ai_observability.backend.facade.limits import get_ai_event_limits
+
 TABLE_BASE_NAME = "ai_events"
 DATA_TABLE_NAME = f"sharded_{TABLE_BASE_NAME}"
 KAFKA_TABLE_NAME = f"kafka_{TABLE_BASE_NAME}_json"
@@ -13,14 +15,7 @@ SHARDING_KEY = "rand()"
 
 # Heavy AI properties that are stored in dedicated columns and stripped from the properties JSON
 # in the materialized view to avoid duplicating large data.
-HEAVY_AI_PROPERTIES = [
-    "$ai_input",
-    "$ai_output",
-    "$ai_output_choices",
-    "$ai_input_state",
-    "$ai_output_state",
-    "$ai_tools",
-]
+HEAVY_AI_PROPERTIES = list(get_ai_event_limits().heavy_properties)
 
 
 # Clamped at both ends: a missing or malformed header can never make a row expire early, and no producer to the

@@ -1,3 +1,5 @@
+import time
+import asyncio
 from typing import Any
 from uuid import UUID
 
@@ -19,6 +21,9 @@ from products.signals.backend.facade.api import emit_signal
 
 logger = structlog.get_logger(__name__)
 
+# Under finalize's own time limit, so a stalled emission cannot use it up before the billed result is written.
+SIGNAL_EMISSION_TIMEOUT_SECONDS = 120.0
+
 # Findings accumulate into a report across sessions; promotion (total_weight >= 1.0) needs corroboration.
 SIGNAL_WEIGHT = 0.5
 
@@ -28,11 +33,19 @@ def _load_llm_inputs(observation_id: UUID) -> ScannerLlmInputs | None:
     return async_to_sync(load_scanner_llm_inputs)(str(observation_id))
 
 
-def emit_observation_signal_summaries(inputs: EmitObservationSignalInputs) -> list[EmittedSignal]:
+async def _emit_within(timeout_s: float, **signal: Any) -> None:
+    await asyncio.wait_for(emit_signal(**signal), timeout_s)
+
+
+def emit_observation_signal_summaries(
+    inputs: EmitObservationSignalInputs, timeout_s: float = SIGNAL_EMISSION_TIMEOUT_SECONDS
+) -> list[EmittedSignal]:
     """Emit the observation's side-mission findings as PostHog Signals; fails soft, returns each signal it
     actually emitted, in emission order. Findings below the confidence floor and findings whose emission
     fails are left out, so the caller's count and types stay in step. The highlight feed names the returned
     signals on the card and weighs them by confidence when it ranks."""
+    # The caller cannot stop this thread, so the deadline is enforced here and the signals already sent are returned.
+    deadline = time.monotonic() + timeout_s
     try:
         observation = (
             ReplayObservation.objects.filter(pk=inputs.observation_id, team_id=inputs.team_id)
@@ -77,18 +90,27 @@ def emit_observation_signal_summaries(inputs: EmitObservationSignalInputs) -> li
 
         emitted: list[EmittedSignal] = []
         any_failed = False
+        # Empty for callers that predate the field, which keeps their keys unchanged across the deploy.
+        attempt_key = f"{inputs.attempt_created_at.timestamp():.6f}:" if inputs.attempt_created_at else ""
         for index, signal in enumerate(inputs.signals):
             if signal.confidence < MIN_SIGNAL_CONFIDENCE:
                 continue
+            remaining_s = deadline - time.monotonic()
+            if remaining_s <= 0:
+                any_failed = True
+                logger.warning("replay_vision.signal_emission_timed_out", observation_id=str(inputs.observation_id))
+                break
             try:
-                async_to_sync(emit_signal)(
+                async_to_sync(_emit_within)(
+                    remaining_s,
                     team=observation.team,
                     source_product=VISION_SIGNALS_SOURCE_PRODUCT,
                     source_type=VISION_SIGNALS_SOURCE_TYPE,
                     # Unique per finding so several issues from one observation don't collide on dedup.
                     source_id=f"observation:{observation.id}:{index}",
-                    # Same key on a retry, so a re-run after a lost attempt re-emits nothing.
-                    idempotency_key=f"observation:{observation.id}:{index}",
+                    # Same key on an activity retry, so a re-run after a lost attempt re-emits nothing, but a new key
+                    # per scan attempt, so an abandoned attempt's findings cannot block a person's retry.
+                    idempotency_key=f"observation:{observation.id}:{attempt_key}{index}",
                     description=signal.description,
                     weight=SIGNAL_WEIGHT,
                     extra={

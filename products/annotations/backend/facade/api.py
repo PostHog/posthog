@@ -9,6 +9,7 @@ from uuid import UUID
 
 from django.utils import timezone
 
+from posthog.constants import UserType
 from posthog.models import Team, User
 from posthog.paging import Page, PageRequest
 
@@ -35,6 +36,7 @@ def _to_creator(user: User | None) -> contracts.AnnotationCreator | None:
     if user is None:
         return None
     return contracts.AnnotationCreator(
+        type=UserType(user.type),
         id=user.id,
         uuid=user.uuid,
         distinct_id=user.distinct_id,

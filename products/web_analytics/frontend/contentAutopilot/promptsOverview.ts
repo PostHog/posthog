@@ -2,9 +2,27 @@ import { humanFriendlyNumber } from 'lib/utils/numbers'
 
 import type { AEOPromptSetOverviewApi } from 'products/web_analytics/frontend/generated/api.schemas'
 
+import type { ContentAutopilotPromptsError } from './contentAutopilotPromptsLogic'
+import type { SetupWizardStep } from './contentAutopilotSetupLogic'
 import { positionLabel } from './promptReport'
 import { formatShare } from './shares'
 import { sortEngines } from './utils'
+
+export type OverviewScreen = 'disabled' | 'wizard' | 'error' | 'report'
+
+/** The wizard reads only the setup context, so an overview failure must not hide it mid-setup. */
+export const overviewScreen = (
+    overviewError: ContentAutopilotPromptsError | null,
+    wizardStep: SetupWizardStep | null
+): OverviewScreen => {
+    if (overviewError === 'forbidden') {
+        return 'disabled'
+    }
+    if (wizardStep) {
+        return 'wizard'
+    }
+    return overviewError === 'failed' ? 'error' : 'report'
+}
 
 /** Without a single check in either window, the overview has nothing to show. */
 export const promptsOverviewHasChecks = (overview: AEOPromptSetOverviewApi): boolean =>
@@ -65,7 +83,7 @@ export const engineTopicGrid = ({
     }
 }
 
-export type OverviewTileKey = 'prompts' | 'visibility' | 'cited' | 'position'
+export type OverviewTileKey = 'prompts' | 'visibility' | 'cited' | 'position' | 'mentionPlace'
 
 /** The overview's headline numbers. Each tile shows only its value: bases and changes stay in the tables below. */
 export const overviewTiles = (overview: AEOPromptSetOverviewApi): Record<OverviewTileKey, string> => {
@@ -77,5 +95,11 @@ export const overviewTiles = (overview: AEOPromptSetOverviewApi): Record<Overvie
         visibility: share(current.mentioned),
         cited: share(current.cited),
         position: current.avg_position === null ? 'Not cited' : positionLabel(current.avg_position),
+        mentionPlace:
+            overview.tracked_competitors === 0
+                ? '-'
+                : overview.avg_mention_place === null
+                  ? 'Not named'
+                  : positionLabel(overview.avg_mention_place),
     }
 }

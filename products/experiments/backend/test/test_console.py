@@ -56,7 +56,7 @@ class TestExperimentsConsole(BaseTest):
         saved_metric = ExperimentSavedMetric.objects.create(team=self.team, name="Signups", query=LEGACY_TRENDS_METRIC)
         self.experiment.saved_metrics.add(saved_metric)
 
-        team_page = self.client.get(f"/admin/console/teams/{self.team.pk}/").content.decode()
+        team_page = self.client.get(f"/admin/console/projects/{self.team.pk}/").content.decode()
         assert f"/admin/console/tools/experiments/?team={self.team.pk}" in team_page
 
         pages = {
@@ -67,7 +67,7 @@ class TestExperimentsConsole(BaseTest):
             f"/admin/console/tools/experiment-recalculations/?run={run.pk}": "timeout in ClickHouse",
             f"/admin/console/tools/experiment-recalculations/live/run-failures/?run={run.pk}": "timeout in ClickHouse",
         }
-        team_url = f"/admin/console/teams/{self.team.pk}/"
+        team_url = f"/admin/console/projects/{self.team.pk}/"
         for url, expected in pages.items():
             response = self.client.get(url)
             assert response.status_code == 200, url
@@ -154,7 +154,7 @@ class TestExperimentsConsole(BaseTest):
         )
 
         confirm_page = self.client.get(f"/admin/console/tools/experiment-recalculations/{operation_key}/?run={run.pk}")
-        assert f"recalculation {run.pk} of experiment {self.experiment.pk}, team {self.team.pk}" in (
+        assert f"recalculation {run.pk} of experiment {self.experiment.pk}, project {self.team.pk}" in (
             confirm_page.content.decode()
         )
 

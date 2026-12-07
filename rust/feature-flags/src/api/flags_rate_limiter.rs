@@ -372,14 +372,14 @@ where
                     let limiter = Arc::new(RateLimiter::dashmap_with_clock(quota, &clock));
                     custom_map.insert(token.clone(), limiter);
                     tracing::info!(
-                        token = %redact_token(token),
+                        token_hint = %redact_token(token),
                         rate = %rate_string,
                         "Configured custom flags rate limit for token"
                     );
                 }
                 Err(e) => {
                     tracing::warn!(
-                        token = %redact_token(token),
+                        token_hint = %redact_token(token),
                         rate = %rate_string,
                         error = %e,
                         "Invalid rate string for token, ignoring custom rate"

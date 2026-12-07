@@ -1930,18 +1930,19 @@ class TestHistogramQuantileRunner(ClickhouseTestMixin, APIBaseTest):
         rows = self._run(group_by=(MetricGroupBy(key="service_name"),))
         self.assertEqual(sorted(row["labels"]["service_name"] for row in rows), ["svc-a", "svc-b"])
 
-    def test_delta_histogram_p50(self):
+    @parameterized.expand([("apart", 30), ("same_timestamp", 0)])
+    def test_delta_histogram_combines_every_distribution(self, _name: str, second_offset_seconds: int) -> None:
         self._seed_histogram(
             [
-                (self.anchor + dt.timedelta(seconds=0), [10, 10, 10, 0]),
-                (self.anchor + dt.timedelta(seconds=30), [10, 10, 10, 0]),
+                (self.anchor, [10, 0, 0, 0]),
+                (self.anchor + dt.timedelta(seconds=second_offset_seconds), [0, 0, 10, 0]),
             ],
             temporality="delta",
         )
-        rows = self._run(0.5)
-        # The combined p50 is the second-bucket midpoint.
+        rows = self._run(0.25)
+        # Either distribution alone puts p25 at 0.025 or 0.625.
         self.assertEqual(len(rows), 1)
-        self.assertAlmostEqual(rows[0]["value"], 0.3)
+        self.assertAlmostEqual(rows[0]["value"], 0.05)
 
     def test_cumulative_histogram_diffs_per_series(self):
         # The first cumulative sample contributes nothing.
@@ -1956,6 +1957,37 @@ class TestHistogramQuantileRunner(ClickhouseTestMixin, APIBaseTest):
         # The window p50 is 0.3.
         self.assertEqual(len(rows), 1)
         self.assertAlmostEqual(rows[0]["value"], 0.3)
+
+    @parameterized.expand(
+        [
+            ("bucket_rows", {"0.1": 110, "0.5": 210, "1": 310, "+Inf": 310}, None, None),
+            ("partial_fold", {"0.1": 110, "0.5": 210}, [1.0], None),
+            ("partial_fold_histogram_type", {"0.1": 110, "0.5": 210}, [1.0], "histogram"),
+        ]
+    )
+    def test_reads_classic_bucket_rows_of_a_histogram_capture_could_not_fold(
+        self, _name: str, bucket_rows: dict[str, int], folded_bounds: list[float] | None, metric_type: str | None
+    ):
+        later = self.anchor + dt.timedelta(seconds=30)
+        self._seed_histogram([(self.anchor, [100, 100, 100, 0])], labels={"pod": "web-1"})
+        if folded_bounds is not None:
+            self._seed_histogram([(later, [310, 0])], bounds=folded_bounds, labels={"pod": "web-1"})
+        for le, cumulative in bucket_rows.items():
+            seed_metric(
+                team_id=self.team.id,
+                metric_name="latency_bucket",
+                metric_type="sum",
+                is_monotonic=True,
+                points=[(later, float(cumulative))],
+                labels={"pod": "web-1", "le": le},
+            )
+        self._seed_histogram([(self.anchor, [0, 0, 1000, 0]), (later, [0, 0, 1010, 0])], labels={"pod": "web-2"})
+
+        rows = self._run(0.25, metric_type=metric_type)
+
+        # web-1 adds [10, 0, 0, 0] and web-2 adds [0, 0, 10, 0], so p25 is halfway into the first bucket.
+        self.assertEqual(len(rows), 1)
+        self.assertAlmostEqual(rows[0]["value"], 0.05)
 
     @parameterized.expand(
         [

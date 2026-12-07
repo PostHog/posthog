@@ -112,6 +112,7 @@ export const INBOX_EVENTS = {
     SCOUT_SUGGESTION_DISMISSED: 'Scout suggestion dismissed',
     SCOUT_SUGGESTIONS_REFRESHED: 'Scout suggestions refreshed',
     SCOUT_SUGGESTIONS_CHAT_OPENED: 'Scout suggestions chat opened',
+    SCOUT_SUGGESTION_DISCLOSURE_OPENED: 'Scout suggestion disclosure opened',
     RUN_OPENED: 'Inbox run opened',
     RUN_SUMMARY_VIEWED: 'Inbox run summary viewed',
     ONBOARDING_DECIDED: 'Inbox onboarding decided',
@@ -261,6 +262,34 @@ export function discussQuestionProperties(params: {
     }
 }
 
+// How much of a suggestion a draft has to keep, at one end or the other, to still count as an edit
+// of it. Long enough that two suggestions opening on the same few words ("Which teams…", "Why did…")
+// don't read as one, short enough that a heavy rewrite around a kept phrase still does.
+const RECOGNIZABLE_RUN = 10
+
+function isEditOf(draft: string, suggestion: string): boolean {
+    if (draft.length < RECOGNIZABLE_RUN || suggestion.length < RECOGNIZABLE_RUN) {
+        return draft === suggestion
+    }
+    return (
+        draft.slice(0, RECOGNIZABLE_RUN) === suggestion.slice(0, RECOGNIZABLE_RUN) ||
+        draft.slice(-RECOGNIZABLE_RUN) === suggestion.slice(-RECOGNIZABLE_RUN)
+    )
+}
+
+/** Where a sent question came from, given the suggestion the box was last filled from, if any. */
+export function questionSource(trimmed: string, filledFrom: string | null): InboxQuestionSource {
+    if (filledFrom === null) {
+        return 'typed'
+    }
+    if (trimmed === filledFrom) {
+        return 'suggested'
+    }
+    // Selecting the filled box and typing over it leaves nothing of the suggestion, so the
+    // question is the reader's own. Counting it as an edit would read as adoption.
+    return isEditOf(trimmed, filledFrom) ? 'edited_suggestion' : 'typed'
+}
+
 /**
  * Whether a task-kickoff action (`discuss` / `create_pr`) actually produced a task. The press itself
  * is already an {@link captureInboxReportAction} event; without the outcome the two are
@@ -270,8 +299,8 @@ export function discussQuestionProperties(params: {
 export type InboxReportActionOutcome = 'success' | 'failure' | 'blocked' | 'limited'
 
 /**
- * `config` is the Settings tab; the value predates the rename and stays so the panel breakdown
- * reads continuously. The onboarding panel can appear alongside the report list.
+ * `config` is the Self-driving section of the settings page; the value predates the move and stays
+ * so the panel breakdown reads continuously. The onboarding panel can appear alongside the report list.
  */
 export type InboxPanelName =
     | 'runs'
@@ -304,7 +333,13 @@ export type InboxQueryChange =
     | 'created_window'
 
 /** Surface a scout-management event fired from. Matches the desktop values. */
-export type ScoutSurface = 'fleet_list' | 'scout_detail' | 'empty_state' | 'replay_vision_scanner' | 'report_detail'
+export type ScoutSurface =
+    | 'fleet_list'
+    | 'scout_detail'
+    | 'empty_state'
+    | 'replay_vision_scanner'
+    | 'report_detail'
+    | 'slack_channel_scouts'
 
 /** Which control a scout delete came from, where one surface offers more than one. */
 export type ScoutDeleteEntryPoint = 'header' | 'settings'
@@ -353,6 +388,8 @@ export type ScoutActionType =
     | 'ask_ai'
     | 'save_note_from_ai'
     | 'stop_run'
+    | 'open_instructions_file'
+    | 'switch_instructions_version'
 
 /** What a scout chat CTA was asking for. Matches the desktop values. */
 export type ScoutChatType = 'author_scout' | 'fleet_overview' | 'recent_signals'
@@ -1668,6 +1705,9 @@ export type ScoutSuggestionClickTarget = 'turn_on' | 'create' | 'refine_with_ai'
 /** What the person did with the strip itself. Desktop sends the same values as click targets. */
 export type ScoutSuggestionsStripClickTarget = 'expand' | 'collapse' | 'close'
 
+/** Text the strip keeps folded away: the scout explainer, or one row's evidence. */
+export type ScoutSuggestionDisclosure = 'whats_a_scout' | 'why_this'
+
 /** What the person pressed to reach that target: the action row's button, or the card body. */
 export type ScoutSuggestionClickVia = 'button' | 'card'
 
@@ -1788,4 +1828,19 @@ export function captureScoutSuggestionsRefreshed(params: {
 /** "Suggest a scout" opened the chat, having no picks to reopen. Separates cold start from refresh. */
 export function captureScoutSuggestionsChatOpened(params: { batchStatus: string }): void {
     captureInboxEvent(INBOX_EVENTS.SCOUT_SUGGESTIONS_CHAT_OPENED, { batch_status: params.batchStatus })
+}
+
+/** A folded explanation was opened. Only `why_this` names a suggestion. */
+export function captureScoutSuggestionDisclosureOpened(params: {
+    disclosure: ScoutSuggestionDisclosure
+    surface: ScoutSuggestionSurface
+    suggestion?: { id: string; kind: ScoutSuggestionKind; skillName: string }
+}): void {
+    captureInboxEvent(INBOX_EVENTS.SCOUT_SUGGESTION_DISCLOSURE_OPENED, {
+        disclosure: params.disclosure,
+        surface: params.surface,
+        suggestion_id: params.suggestion?.id,
+        suggestion_kind: params.suggestion?.kind,
+        skill_name: params.suggestion?.skillName,
+    })
 }

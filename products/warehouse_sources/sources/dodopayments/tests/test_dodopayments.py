@@ -126,6 +126,13 @@ class TestRequestParams:
                 {"page_size", "page_number"},
                 [{"product_id": "prod_1"}],
             ),
+            # Short links have no date filter either; `product_id` is an optional filter we never send.
+            (
+                "product_short_links",
+                {"items": [{"short_url": "https://example.com/s/spring", "product_id": "prod_1"}]},
+                {"page_size", "page_number"},
+                [{"short_url": "https://example.com/s/spring", "product_id": "prod_1"}],
+            ),
             # Moderation usage is one unpaginated object whose rows sit in `daily`, beside the totals.
             (
                 "moderation_usage",
@@ -301,6 +308,14 @@ class TestFanout:
                     "limit_reached": False,
                     "subscription_id": "sub_1",
                 },
+            ),
+            # One unpaginated list per product, read with the product id.
+            (
+                "product_localized_prices",
+                {"product_id": "prod_1", "name": "Pro plan"},
+                "/products/prod_1/localized-prices",
+                {"id": "lp_1", "product_id": "prod_1", "amount": 900, "currency": "EUR", "mode": "by_currency"},
+                {"id": "lp_1", "product_id": "prod_1", "amount": 900, "currency": "EUR", "mode": "by_currency"},
             ),
             # The parent field is the entitlement's own `id`, bound into a path placeholder also named `id`.
             (

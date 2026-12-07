@@ -35,6 +35,7 @@ If the reason is no longer correct, write this in the PR and try the idea again.
 ## Add an entry
 
 Add an entry when you close a PR and do not merge it. Add an entry when you revert a change.
+Add a `landed` entry when the change merges but an alternative you measured is still a trap. Add it in the same PR.
 Give the entry the title of the idea. Then give the verdict, the date, and the measurement.
 An entry of five lines has more value than a design document that nobody opens.
 
@@ -586,7 +587,7 @@ The parser npm workflow's WASM build needs only `common/hogql_parser/` and `.git
 The backend timing collector uses a full checkout because its optimizer uses product directory presence to retain timings for skipped products.
 Sparse checkout enables a blobless fetch by default, which adds on-demand fetching when the collector still needs the broad `products/` tree.
 The bot IP updater needs only `bin/update-bots-list` and `nodejs/assets/bot-ips.txt`; its sparse checkout retains the tracked output so Git can detect and commit updates.
-`ci-depot-action-mirrors.yml` checks out `.depot/`, `.github/actions/`, and `depot_mirrors.py`; its Git diff still covers all changed paths.
+`shellcheck.yml` checks out `.depot/`, `.github/actions/`, and `depot_mirrors.py` for its Depot mirror step, which is all that step compares against the deltas in `.depot/mirror-deltas/`.
 The Dagster path validator also uses a sparse checkout of every internal Python source file, its workflow, and the local uv action. Its import resolver needs the complete internal Python tree, including namespace packages.
 The sandbox base-image job keeps `.dockerignore` and the local `COPY` inputs of all three Dockerfiles; built skills arrive as an artifact.
 Update its sparse paths when a Dockerfile adds an input outside those directories.
@@ -600,6 +601,13 @@ Validate its frozen install, workspace build, and agent tests from the sparse tr
 
 Desktop Quality keeps `products/desktop/`, `packages/agent/`, and the root `.gitignore` for Biome's VCS ignore rules.
 Compare both Biome passes and the host-boundary check against a full checkout when changing these inputs.
+
+Desktop Build and the Electron test job keep `products/desktop/` and `packages/agent/`.
+Desktop Typecheck also keeps `products/canvas/packages/canvas_builder/`, because it compiles a test that imports the builder runtime.
+Desktop unit tests keep that tree plus `products/canvas/backend/sandbox/sandbox_document.html` and `products/tasks/backend/models.py`, which their contract tests read.
+A test that reads a path outside its set fails, or skips when it guards the read, so compare test counts against a full checkout when changing a set.
+Run that comparison with `CI=true` and `TURBO_FORCE=true`: Depot's remote turbo cache replays a test or build task whose package files did not change, so a plain CI run proves nothing about the sparse tree, and outside CI vitest writes a missing file snapshot instead of failing.
+The desktop live e2e job keeps a full checkout: `session-startup.e2e.test.ts` clones the runner's checkout over `file://`, and a sparse checkout's blobless clone cannot serve that.
 
 The HCL schema guard checks out `posthog/clickhouse/hcl/`, which contains its scripts, manifest, layers, golden dumps, and generated SQL.
 Keep the full directory so every environment and role remains available to validation and drift checks.
@@ -770,7 +778,7 @@ _Also asked as:_ auto-sync deps, keep the venv current automatically, uv sync in
 Python 3.12.12 needs uv 0.9.2 or later. Flox pinned uv 0.8.23, and that version can get Python 3.12.10 at the maximum.
 Thus a person without Python 3.12.12 on the local machine could not build the environment.
 
-Remember the constraint, not the versions. The repository now uses Python 3.14.7, and this pin is obsolete.
+Remember the constraint, not the versions. The repository now uses Python 3.14.10, and this pin is obsolete.
 Before you increase the Python version, examine which versions the pinned flox uv can get.
 
 _Also asked as:_ bump Python, upgrade the interpreter, why is Python pinned to an exact version

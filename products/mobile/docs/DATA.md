@@ -11,7 +11,7 @@ Each interface names the serializer it mirrors.
 
 | Use                     | Request                                                                                                         | Serializer                                                              | Scope                      |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | -------------------------- |
-| Inbox list              | `GET signals/reports/?view=for_you&sort=priority&limit=20&offset=<n>`                                           | Paginated `SignalReportListSerializer`                                  | `task:read`                |
+| Inbox list              | `GET signals/reports/?view=for_you&sort=recommended&limit=20&offset=<n>`                                        | Paginated `SignalReportListSerializer`                                  | `task:read`                |
 | Read states of the list | `POST signals/reports/read_state/` `{report_ids}` (one call per page)                                           | `ReportReadStateResponseSerializer`                                     | `task:read`                |
 | Report                  | `GET signals/reports/{id}/`                                                                                     | `SignalReportSerializer`                                                | `task:read`                |
 | Work log                | `GET signals/reports/{id}/artefacts/?limit=100` (newest first)                                                  | `SignalReportArtefactSerializer`                                        | `task:read`                |
@@ -45,9 +45,11 @@ Expo Network requires new iOS and Android binaries. Do not deploy this dependenc
 
 ## The inbox list
 
-`useInboxItems()` reads `signals/reports/?view=for_you&sort=priority` one page of 20 reports at a time, with `useInfiniteQuery`.
+`useInboxItems()` reads `signals/reports/?view=for_you&sort=recommended` one page of 20 reports at a time, with `useInfiniteQuery`.
 The `for_you` view holds only the open, actionable reports that wait for the user's input, that the user claimed, or that name the user as a reviewer. It excludes unowned P0 reports.
-The priority sort matches the Today briefing: priority first, then status, then most recently updated.
+The recommended sort matches the web and desktop inbox: the user's stored personal ranking first, then every other report in priority order (priority, then status, then most recently updated).
+With no stored personal ranking, it is the priority order. The app only reads the ranking. The web and desktop inbox build it.
+Later pages send the first page's `ranking_id`, so a ranking rebuilt between pages does not reorder the list.
 
 The list asks for the next page when the user scrolls within half a screen of its end, and while the response has a `next` link.
 Each page orders the reports again, so a report that moved can come back on a later page; `reportsFromPages()` keeps its first place.
@@ -84,6 +86,7 @@ A change made on the report screen (resolve, dismiss, reviewers, priority, hand-
 
 `inboxFromReports(reports)`:
 
+- `description` uses the list response's plain-text `summary_lead`. Settings → Inbox view → Detailed shows up to three lines when available. Compact is the default. The offline cache does not store descriptions;
 - `needsInput` is `status === 'pending_input'`; `agent` is the PostHog badge when `assignee.kind` is `task` or `agent`;
 - `state` is `done` for resolved, `dismissed` for suppressed or deleted, else `open`;
 - `sourceProduct` is the first source that is not `signals_scout` or `signals_check`, else the first;

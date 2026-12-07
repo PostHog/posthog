@@ -73,6 +73,16 @@ class SkillSearchSustainedThrottle(_SkillUserThrottle):
     rate = "600/hour"
 
 
+class SkillNamedLookupBurstThrottle(_SkillUserThrottle):
+    scope = "skills_by_names_burst"
+    rate = "60/minute"
+
+
+class SkillNamedLookupSustainedThrottle(_SkillUserThrottle):
+    scope = "skills_by_names_sustained"
+    rate = "600/hour"
+
+
 class SkillListBurstThrottle(_SkillUserThrottle):
     scope = "skills_list_burst"
     rate = BurstRateThrottle.rate

@@ -1,6 +1,7 @@
 // `/v1/integrations/*`. Each route names its operation, so the token must hold it and the
-// deployment's policy must allow it. The owner always comes from the token: no route reads an
-// owner or a team from the path, the query or the body.
+// deployment's policy must allow it. The owner always comes from the token: no route takes an
+// owner from the path or the body. `DELETE /` reads `owner` from the query only to check it
+// against the token's owner, and answers 403 `forbidden_op` when they differ.
 
 import { type Context, Hono, type Next } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
@@ -15,6 +16,7 @@ import type { Caller, IntegrationsService } from '../integrations/service'
 import {
     crossTeamBody,
     mirrorBody,
+    mirrorDigestsBody,
     mirrorPurgeBody,
     newIntegrationBody,
     parse,
@@ -42,7 +44,14 @@ export interface IntegrationRoutesOptions {
     mirror: MirrorService
 }
 
+/** What the mounting app passes as the `env` of `fetch`. */
+export interface IntegrationBindings {
+    /** Gets the route pattern that answered, so the request metrics can tell the routes apart. */
+    recordRoute?: (routePath: string) => void
+}
+
 type Env = {
+    Bindings: IntegrationBindings
     Variables: IntegrationAuthEnv['Variables'] & {
         requestId: string
         body: unknown
@@ -96,6 +105,18 @@ export function createIntegrationRoutes(opts: IntegrationRoutesOptions): Hono<En
     const requireIntegrationAuth = createIntegrationAuth(opts.verifier)
     const service = opts.service
     const app = new Hono<Env>()
+
+    // After `next`, the route index points at the handler that answered. An unmatched path stays on
+    // this middleware's `*`, so a URL cannot become a label value.
+    app.use('*', async (c, next) => {
+        try {
+            await next()
+        } finally {
+            // `env` is undefined when the routes are fetched without the mounting app, as in tests.
+            const bindings: IntegrationBindings | undefined = c.env
+            bindings?.recordRoute?.(c.req.routePath)
+        }
+    })
 
     app.onError((err, c) => {
         if (err instanceof IntegrationApiError) {
@@ -200,6 +221,17 @@ export function createIntegrationRoutes(opts: IntegrationRoutesOptions): Hono<En
         const input = parse(mirrorBody, body(c))
         return c.json(await opts.mirror.mirror(caller(c), input))
     })
+
+    // Cross-team and plaintext-free: a salted digest per row, for the Django reconcile job.
+    app.post(
+        '/mirror/digests',
+        readBody,
+        requireIntegrationAuth('reconcile', { kind: (c) => bodyField(c, 'kind') }),
+        async (c) => {
+            const input = parse(mirrorDigestsBody, body(c))
+            return c.json(await opts.mirror.digests(caller(c), input))
+        }
+    )
 
     // The rollback of the mirror. The token's kinds claim must hold the kind of the request.
     app.post(

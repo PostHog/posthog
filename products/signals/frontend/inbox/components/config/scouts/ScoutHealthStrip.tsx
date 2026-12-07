@@ -18,7 +18,7 @@ import {
     SCOUT_RUNS_PER_SCOUT_LABEL,
 } from '../../../utils/scoutRunsWindow'
 import { ScoutSpendLabel } from '../../spend/ScoutSpendLabel'
-import { ScoutStatusTag } from './ScoutBadges'
+import { ScoutSpendLimitBadge, ScoutStatusTag } from './ScoutBadges'
 import { ScoutCadenceLabel } from './ScoutCadenceLabel'
 import { ScoutNextRunLabel } from './ScoutNextRunLabel'
 import { ScoutRosterRunBoxes } from './ScoutRosterRunBoxes'
@@ -92,6 +92,7 @@ export function ScoutHealthStrip({
                     </>
                 )}
                 <ScoutStatusTag config={config} />
+                <ScoutSpendLimitBadge config={config} />
                 <ScoutCadenceLabel config={config} />
                 {hasNextRun && (
                     <span className="tabular-nums">

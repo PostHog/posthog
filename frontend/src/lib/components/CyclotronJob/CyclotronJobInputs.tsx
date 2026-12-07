@@ -546,6 +546,7 @@ function SecretDictionaryField({
     onChange?: (value: CyclotronJobInputType) => void
 }): JSX.Element {
     const [rows, setRows] = useState<SecretDictionaryRow[]>(() => secretRowsFromInput(input))
+    // oxlint-disable-next-line react-doctor/rerender-lazy-ref-init
     const lastValue = useRef<unknown>(secretRowsToValue(rows))
 
     // A save response or a row made secret in the plain field replaces the stored entries.
@@ -934,6 +935,7 @@ function CyclotronJobInputRenderer({
                             value={input.value}
                             onChange={onValueChange}
                             sampleGlobalsWithInputs={sampleGlobalsWithInputs}
+                            templateId={configuration.template_id}
                         />
                     </Suspense>
                 )

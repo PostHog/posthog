@@ -178,6 +178,8 @@ class ReviewTrigger(LabeledStrEnum):
     MANUAL = "manual", "Manual"
     # A clean PostHog Review run started this review. It is silent: only an approval reaches the PR.
     REVIEWHOG_CLEAN = "reviewhog_clean", "Clean PostHog Review"
+    # A push to a PR whose earlier review someone asked for. The request lasts across pushes, see logic/follow_up.py.
+    FOLLOW_UP = "follow_up", "Follow-up"
     # The repo is in LABEL mode, so the trigger label opted this PR in.
     LABEL = "label", "Label"
     # The repo reviews every relevant PR event.
@@ -196,11 +198,11 @@ class ReviewRequestRefusal(StrEnum):
 class BroadcastRequestStatus(LabeledStrEnum):
     """Where a request for a person to review one pull request stands."""
 
-    PENDING = "pending", "Waiting for Stamphog"
+    PENDING = "pending", "Waiting for auto-approval"
     OPEN = "open", "Waiting for a person"
     # A person approved the current head. A push that makes the approval stale sets OPEN again.
     APPROVED = "approved", "Approved by a person"
-    STAMPHOG_APPROVED = "stamphog_approved", "Approved by Stamphog"
+    STAMPHOG_APPROVED = "stamphog_approved", "Auto-approved"
     MERGED = "merged", "Merged"
     CLOSED = "closed", "Closed"
 

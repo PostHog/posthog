@@ -23,7 +23,9 @@ export function QuillActionSection({
                     </Text>
                 </div>
             </CollapsibleHeader>
-            <CollapsibleContent className="flex flex-col gap-2 pt-4">{children}</CollapsibleContent>
+            {/* Quill underlines every link in collapsible content, a style meant for prose. These sections hold
+                tables and forms, so their links and link buttons keep their own styles. */}
+            <CollapsibleContent className="flex flex-col gap-2 pt-4 [&_a]:no-underline">{children}</CollapsibleContent>
         </Collapsible>
     )
 }

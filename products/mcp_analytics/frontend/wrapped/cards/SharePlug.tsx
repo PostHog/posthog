@@ -17,8 +17,8 @@ export function SharePlug(): JSX.Element {
                 <IconLogomark className="size-5" />
             </span>
             <span className="text-xs leading-tight">
-                <span className="block font-bold">How do AI agents use your MCP server?</span>
-                <span className="opacity-75">Find out at posthog.com/mcp-analytics</span>
+                <span className="block font-semibold">How do AI agents use your MCP server?</span>
+                <span>Find out at posthog.com/mcp-analytics</span>
             </span>
         </LinkPrimitive>
     )

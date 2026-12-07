@@ -5,17 +5,24 @@ import { Button } from '@posthog/quill-primitives'
 
 import { EmailPreviewThumbnail } from 'lib/components/EmailPreviewThumbnail/EmailPreviewThumbnail'
 
+import type { ContextChip } from '~/layout/ai/chatContextChips'
+
 import { chatContextLogic } from '../../logics/chatContextLogic'
 import { QuillAttachedContextChip } from './QuillAttachedContextChip'
 
 export interface QuillAttachedContextChipsProps {
     taskId?: string
+    seedChips?: ContextChip[]
 }
 
-export function QuillAttachedContextChips({ taskId }: QuillAttachedContextChipsProps): JSX.Element | null {
+export function QuillAttachedContextChips({
+    taskId,
+    seedChips = [],
+}: QuillAttachedContextChipsProps): JSX.Element | null {
     const logic = chatContextLogic({ taskId })
-    const { chips, attachments } = useValues(logic)
+    const { chips: chatChips, attachments } = useValues(logic)
     const { removeChip } = useActions(logic)
+    const chips = [...chatChips, ...seedChips]
 
     if (chips.length === 0 && attachments.length === 0) {
         return null

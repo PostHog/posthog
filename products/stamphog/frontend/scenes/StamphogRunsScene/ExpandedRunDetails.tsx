@@ -74,10 +74,7 @@ export function ExpandedRunDetails({ run }: { run: ReviewRunApi }): JSX.Element 
                     <Field label="Head commit">{run.head_sha || null}</Field>
                 </Section>
 
-                <Section
-                    title="Run"
-                    note={<Link to={llmTracesUrl(run)}>See stamphog's LLM traces from this window</Link>}
-                >
+                <Section title="Run" note={<Link to={llmTracesUrl(run)}>See the LLM traces from this window</Link>}>
                     <Field label="Run ID">
                         {/* A full UUID doesn't fit the column and wraps to three lines. The prefix is enough
                             to eyeball one row against another, and copy still yields the whole id — which is

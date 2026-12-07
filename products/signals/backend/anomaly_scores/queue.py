@@ -31,7 +31,7 @@ from enum import StrEnum
 from typing import Any, cast
 
 from django.core.cache import cache
-from django.db.models import Count, Exists, F, Min, OuterRef, Q, Window
+from django.db.models import Count, F, Min, Q, Window
 from django.db.models.functions import RowNumber
 
 import structlog
@@ -278,10 +278,10 @@ class Selection:
     # the score pass had no slot or budget for them.
     stale_candidates: int = 0
     # Due train candidates that the train pass did not pick: soft ones still score with a stale model, hard ones do not.
-    train_backlog_soft: int = 0
-    train_backlog_hard: int = 0
-    # Active insights whose stored model was fit with older detector settings, and still scores with them.
-    older_version_models: int = 0
+    # They count only the due rows that the plan read, so they stop near the read cap. The due list refresh counts the
+    # train backlog of the whole list.
+    unpicked_train_soft: int = 0
+    unpicked_train_hard: int = 0
     # Active insights of the eligible teams, and how many of them have each reason. One insight can have several.
     active: int = 0
     active_reasons: dict[str, int] = dataclasses.field(default_factory=dict)
@@ -577,12 +577,13 @@ def load_due_list(
         .filter(team_rank__lte=_MAX_NEVER_SCORED_DUE_ROWS_PER_TEAM)
         .order_by("team_rank", "next_due_at", "insight_id")[:_MAX_NEVER_SCORED_DUE_ROWS]
     )
-    scored_due = due.exclude(series_scored_through={}).alias(
-        score_ready=Exists(score_ready_rows(max_model_age, now).filter(insight_id=OuterRef("insight_id")))
-    )
+    scored_due = due.exclude(series_scored_through={})
+    # Keep this subquery uncorrelated, so Postgres reads the state rows once. A subquery correlated on `insight_id`
+    # scans the state table once for each due row, because the only index of that table starts with the team.
+    ready = Q(insight_id__in=score_ready_rows(max_model_age, now).values("insight_id"))
     scored_slots = _MAX_DUE_ROWS - len(never_scored)
     score_ready = list(
-        scored_due.filter(score_ready=True)
+        scored_due.filter(ready)
         .alias(team_rank=_overdue_rank())
         .filter(team_rank__lte=_MAX_SCORE_READY_DUE_ROWS_PER_TEAM)
         .order_by("next_due_at", "insight_id")[: scored_slots // _SCORE_READY_SHARE]
@@ -590,10 +591,10 @@ def load_due_list(
     others = scored_due.exclude(insight_id__in=[row.insight_id for row in score_ready])
     scored = [*score_ready, *others[: scored_slots - len(score_ready)]]
     backlog = scored_due.order_by().aggregate(
-        ready_rows=Count("id", filter=Q(score_ready=True)),
-        ready_oldest=Min("next_due_at", filter=Q(score_ready=True)),
-        train_rows=Count("id", filter=Q(score_ready=False)),
-        train_oldest=Min("next_due_at", filter=Q(score_ready=False)),
+        ready_rows=Count("id", filter=ready),
+        ready_oldest=Min("next_due_at", filter=ready),
+        train_rows=Count("id", filter=~ready),
+        train_oldest=Min("next_due_at", filter=~ready),
     )
     trained_daily_teams = (
         scope.filter(interval=IntervalType.DAY.value).exclude(series_scored_through={}).values("team_id")
@@ -1180,9 +1181,8 @@ def select_insights(
         picked_train=len(train_picked),
         scored_stale_model=len(stale_picked),
         stale_candidates=len(stale_candidates),
-        train_backlog_soft=sum(insight_id in stale_ready for insight_id in backlog),
-        train_backlog_hard=sum(insight_id not in stale_ready for insight_id in backlog),
-        older_version_models=len(older_version),
+        unpicked_train_soft=sum(insight_id in stale_ready for insight_id in backlog),
+        unpicked_train_hard=sum(insight_id not in stale_ready for insight_id in backlog),
         active=active,
         active_reasons=active_reasons,
         census=census,

@@ -11,6 +11,7 @@ import { apiMutator } from '../../../../frontend/src/lib/api-orval-mutator'
 import type {
     AEOBrandApi,
     AEOBrandCreateRequestApi,
+    AEOBrandDetailApi,
     AEOCompetitorCandidateApi,
     AEOEngineSettingApi,
     AEOKeywordApi,
@@ -20,14 +21,18 @@ import type {
     AEOKeywordReportApi,
     AEOKeywordSuggestRequestApi,
     AEOKeywordSuggestionJobApi,
+    AEOLastRunApi,
     AEOPromptApi,
     AEOPromptBulkImportRequestApi,
     AEOPromptBulkSetTopicRequestApi,
+    AEOPromptCheckApi,
     AEOPromptImportResultApi,
+    AEOPromptSetHeadToHeadPromptsApi,
     AEOPromptSetMoversApi,
     AEOPromptSetOverviewApi,
     AEOPromptSetRankingsApi,
     AEOPromptSetSearchDetailApi,
+    AEOPromptSetTopicBrandPromptsApi,
     AEOPromptStatsApi,
     AEOPromptSuggestRequestApi,
     AEOPromptSuggestionJobApi,
@@ -45,16 +50,19 @@ import type {
     AcknowledgeCelebrationRequestApi,
     AcknowledgeCelebrationResponseApi,
     AeoBrandsCompetitorCandidatesParams,
+    AeoBrandsDetailParams,
     AeoBrandsListParams,
     AeoKeywordsModifiersParams,
     AeoKeywordsReportParams,
     AeoPromptsChecksParams,
     AeoPromptsCitationsParams,
+    AeoPromptsHeadToHeadPromptsParams,
     AeoPromptsListParams,
     AeoPromptsMoversParams,
     AeoPromptsOverviewParams,
     AeoPromptsRankingsParams,
     AeoPromptsSearchDetailParams,
+    AeoPromptsTopicBrandPromptsParams,
     ApplyPathCleaningSuggestionResponseApi,
     ContentAutopilotExportResponseApi,
     ContentAutopilotOpportunityApi,
@@ -105,6 +113,7 @@ import type {
     PreviewPathCleaningSuggestionResponseApi,
     RecordInteractionRequestApi,
     RecordInteractionResponseApi,
+    RecordVisitRequestApi,
     RecordVisitResponseApi,
     SavedHeatmapCaptureRequestApi,
     SavedHeatmapListResponseApi,
@@ -231,6 +240,38 @@ export const aeoBrandsPartialUpdate = async (
     })
 }
 
+export const getAeoBrandsDetailUrl = (projectId: string, id: string, params?: AeoBrandsDetailParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/aeo_brands/${id}/detail/?${stringifiedParams}`
+        : `/api/projects/${projectId}/aeo_brands/${id}/detail/`
+}
+
+/**
+ * Gets one catalog brand as AI answers treated it from 'date_from' to 'date_to' (default the last 30 days) in the project's timezone, against the window of the same length before: its visibility, citation rate, average citation position and positive share, the prompts whose answers name or cite it, the sites and pages those answers cite, how they speak about it with example sentences, and the web searches they ran. An own brand counts with every own brand, as on the rankings. Pass the 'branded', 'engine' and 'topic' values of the rankings so the counts match them. Returns 404 for a brand outside the project's catalog.
+ * @summary Get what AI answers say about an AEO brand
+ */
+export const aeoBrandsDetail = async (
+    projectId: string,
+    id: string,
+    params?: AeoBrandsDetailParams,
+    options?: RequestInit
+): Promise<AEOBrandDetailApi> => {
+    return apiMutator<AEOBrandDetailApi>(getAeoBrandsDetailUrl(projectId, id, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
 export const getAeoBrandsCompetitorCandidatesUrl = (
     projectId: string,
     params?: AeoBrandsCompetitorCandidatesParams
@@ -299,6 +340,21 @@ export const aeoEnginesPartialUpdate = async (
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(patchedAEOEngineSettingUpdateRequestApi),
+    })
+}
+
+export const getAeoEnginesLastRunUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/aeo_engines/last_run/`
+}
+
+/**
+ * Gets when the project's latest run finished, so a report can say how fresh its counts are. Read with the engine list, which says how often each engine runs.
+ * @summary Get when the AEO engines last ran
+ */
+export const aeoEnginesLastRun = async (projectId: string, options?: RequestInit): Promise<AEOLastRunApi> => {
+    return apiMutator<AEOLastRunApi>(getAeoEnginesLastRunUrl(projectId), {
+        ...options,
+        method: 'GET',
     })
 }
 
@@ -578,7 +634,7 @@ export const getAeoPromptsChecksUrl = (projectId: string, id: string, params?: A
 }
 
 /**
- * Lists every check of one prompt, newest first, one page at a time. Filter by engine, by prompt version, or with since to see only checks from a point in time on. Each check has the engine's answer, the URLs it cited, the searches it ran and the prompt version it ran. Set include_answer_text=false to leave the answers out and page through history with smaller responses.
+ * Lists every check of one prompt, newest first, one page at a time. Filter by engine, by prompt version, or with since to see only checks from a point in time on. Each check has the start of the engine's answer, the URLs it cited, the searches it ran and the prompt version it ran. Get one check to read its whole answer.
  * @summary List an AEO prompt's checks
  */
 export const aeoPromptsChecks = async (
@@ -588,6 +644,26 @@ export const aeoPromptsChecks = async (
     options?: RequestInit
 ): Promise<PaginatedAEOPromptCheckListApi> => {
     return apiMutator<PaginatedAEOPromptCheckListApi>(getAeoPromptsChecksUrl(projectId, id, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getAeoPromptsCheckRetrieveUrl = (projectId: string, id: string, checkId: string) => {
+    return `/api/projects/${projectId}/aeo_prompts/${id}/checks/${checkId}/`
+}
+
+/**
+ * Gets one check of a prompt with the engine's whole answer in answer_text, the URLs it cited and the searches it ran.
+ * @summary Get one check of an AEO prompt
+ */
+export const aeoPromptsCheckRetrieve = async (
+    projectId: string,
+    id: string,
+    checkId: string,
+    options?: RequestInit
+): Promise<AEOPromptCheckApi> => {
+    return apiMutator<AEOPromptCheckApi>(getAeoPromptsCheckRetrieveUrl(projectId, id, checkId), {
         ...options,
         method: 'GET',
     })
@@ -719,6 +795,37 @@ export const aeoPromptsCreateDashboard = async (
     return apiMutator<AEOVisibilityDashboardApi>(getAeoPromptsCreateDashboardUrl(projectId), {
         ...options,
         method: 'POST',
+    })
+}
+
+export const getAeoPromptsHeadToHeadPromptsUrl = (projectId: string, params: AeoPromptsHeadToHeadPromptsParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/aeo_prompts/head_to_head_prompts/?${stringifiedParams}`
+        : `/api/projects/${projectId}/aeo_prompts/head_to_head_prompts/`
+}
+
+/**
+ * Lists the prompts of one topic from 'date_from' to 'date_to' (default the last 30 days) in the project's timezone whose answers name both the project's brand and one competitor, each with how many of those shared answers name the project first. It is the detail behind one topic of a competitor's 'head_to_head' in the rankings: pass that ranking's 'date_from', 'date_to', 'branded', 'engine' and 'current_prompts' values, the topic in 'topic' and the competitor's domain in 'brand'.
+ * @summary Compare the project with one competitor across a topic's prompts
+ */
+export const aeoPromptsHeadToHeadPrompts = async (
+    projectId: string,
+    params: AeoPromptsHeadToHeadPromptsParams,
+    options?: RequestInit
+): Promise<AEOPromptSetHeadToHeadPromptsApi> => {
+    return apiMutator<AEOPromptSetHeadToHeadPromptsApi>(getAeoPromptsHeadToHeadPromptsUrl(projectId, params), {
+        ...options,
+        method: 'GET',
     })
 }
 
@@ -881,6 +988,37 @@ export const aeoPromptsSuggestionRetrieve = async (
     options?: RequestInit
 ): Promise<AEOPromptSuggestionJobApi> => {
     return apiMutator<AEOPromptSuggestionJobApi>(getAeoPromptsSuggestionRetrieveUrl(projectId, jobId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getAeoPromptsTopicBrandPromptsUrl = (projectId: string, params: AeoPromptsTopicBrandPromptsParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/aeo_prompts/topic_brand_prompts/?${stringifiedParams}`
+        : `/api/projects/${projectId}/aeo_prompts/topic_brand_prompts/`
+}
+
+/**
+ * Lists the prompts of one topic from 'date_from' to 'date_to' (default the last 30 days) in the project's timezone, each with the share of its answers that named the project and the share that named one ranked brand, and the average mention order of each. It is the detail behind one cell of the rankings' 'topic_brands'. Pass the 'date_from', 'date_to', 'branded', 'engine', 'topic' and 'current_prompts' values of those rankings, so the same brands rank, with the cell's topic in 'brand_topic' and its brand in 'brand'.
+ * @summary Compare the project with one brand across a topic's prompts
+ */
+export const aeoPromptsTopicBrandPrompts = async (
+    projectId: string,
+    params: AeoPromptsTopicBrandPromptsParams,
+    options?: RequestInit
+): Promise<AEOPromptSetTopicBrandPromptsApi> => {
+    return apiMutator<AEOPromptSetTopicBrandPromptsApi>(getAeoPromptsTopicBrandPromptsUrl(projectId, params), {
         ...options,
         method: 'GET',
     })
@@ -1728,16 +1866,19 @@ export const getWebAnalyticsAchievementsRecordVisitUrl = (projectId: string) => 
 }
 
 /**
- * Idempotently records that the requesting user opened Web analytics today (team-local date) and refreshes the user's per-user achievement tracks. Intended to be called once per session.
+ * Idempotently records that the requesting user opened Web analytics today (team-local date) and, unless recompute_achievements is false, refreshes the user's per-user achievement tracks. Intended to be called once per session.
  * @summary Record a Web analytics visit
  */
 export const webAnalyticsAchievementsRecordVisit = async (
     projectId: string,
+    recordVisitRequestApi?: RecordVisitRequestApi,
     options?: RequestInit
 ): Promise<RecordVisitResponseApi> => {
     return apiMutator<RecordVisitResponseApi>(getWebAnalyticsAchievementsRecordVisitUrl(projectId), {
         ...options,
         method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(recordVisitRequestApi),
     })
 }
 

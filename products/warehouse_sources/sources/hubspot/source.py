@@ -25,6 +25,7 @@ from products.warehouse_sources.sources.hubspot.settings import (
     HUBSPOT_API_VERSION_V3,
     HUBSPOT_ENDPOINTS as HUBSPOT_ENDPOINT_CONFIGS,
     HUBSPOT_METADATA_ENDPOINTS as HUBSPOT_METADATA_ENDPOINT_CONFIGS,
+    datetime_incremental_field,
 )
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
@@ -315,13 +316,16 @@ class HubspotSource(ResumableSource[HubspotSourceConfig | HubspotSourceOldConfig
         for endpoint in HUBSPOT_ENDPOINTS:
             metadata_config = HUBSPOT_METADATA_ENDPOINT_CONFIGS.get(endpoint)
             if metadata_config is not None:
-                # Lookup tables have no server-side timestamp filter, so they are full refresh only.
+                # Most of these tables have no server-side timestamp filter, so they are full refresh.
+                # Those that do are offered merge only: the filter bound is not documented as
+                # exclusive, so append could repeat the boundary row.
+                incremental_field = metadata_config.incremental_field
                 schemas.append(
                     SourceSchema(
                         name=endpoint,
-                        supports_incremental=False,
+                        supports_incremental=incremental_field is not None,
                         supports_append=False,
-                        incremental_fields=[],
+                        incremental_fields=[datetime_incremental_field(incremental_field)] if incremental_field else [],
                         should_sync_default=metadata_config.should_sync_default,
                     )
                 )
@@ -329,11 +333,15 @@ class HubspotSource(ResumableSource[HubspotSourceConfig | HubspotSourceOldConfig
 
             endpoint_config = HUBSPOT_ENDPOINT_CONFIGS[endpoint]
             supports_incremental = bool(endpoint_config.cursor_filter_property_field)
+            # Without search, every run goes through the GET path, which returns the whole table
+            # regardless of the watermark. Merge mode dedupes that on id; append mode would add a
+            # full copy of the table on every sync, so it is not offered.
+            supports_append = supports_incremental and endpoint_config.supports_search
             schemas.append(
                 SourceSchema(
                     name=endpoint,
                     supports_incremental=supports_incremental,
-                    supports_append=supports_incremental,
+                    supports_append=supports_append,
                     incremental_fields=endpoint_config.incremental_fields,
                     should_sync_default=endpoint_config.should_sync_default,
                 )
@@ -449,6 +457,7 @@ class HubspotSource(ResumableSource[HubspotSourceConfig | HubspotSourceOldConfig
             source_id=inputs.source_id,
             db_incremental_field_last_value=inputs.db_incremental_field_last_value,
             use_search_path=use_search_path,
+            should_use_incremental_field=inputs.should_use_incremental_field,
             api_version=self.resolve_api_version(inputs.api_version),
         )
 
@@ -456,6 +465,8 @@ class HubspotSource(ResumableSource[HubspotSourceConfig | HubspotSourceOldConfig
         """Route to the search-based incremental path only when:
         - the schema is configured for incremental sync,
         - the endpoint supports incremental (has a cursor filter property),
+        - the endpoint's object type is searchable via HubSpot's CRM Objects Search API
+          (see `HubspotEndpointConfig.supports_search`),
         - the initial full sync has completed (so we have a meaningful watermark and the
           delta is small enough that per-page association backfills are cheap),
         - the pipeline isn't being reset.
@@ -470,6 +481,8 @@ class HubspotSource(ResumableSource[HubspotSourceConfig | HubspotSourceOldConfig
             return False
         endpoint_config = HUBSPOT_ENDPOINT_CONFIGS.get(inputs.schema_name)
         if endpoint_config is None or not endpoint_config.cursor_filter_property_field:
+            return False
+        if not endpoint_config.supports_search:
             return False
         from products.warehouse_sources.sources.sdk import ExternalDataSchema
 

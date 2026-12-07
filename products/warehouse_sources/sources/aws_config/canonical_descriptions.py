@@ -236,4 +236,39 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "region": "AWS region selected for this import.",
         },
     },
+    "remediation_exceptions": {
+        "description": "Resources excluded from the remediation of each AWS Config rule. An exception blocks automatic remediation of the resource until it is removed.",
+        "docs_url": "https://docs.aws.amazon.com/config/latest/APIReference/API_DescribeRemediationExceptions.html",
+        "columns": {
+            "config_rule_name": "Name of the AWS Config rule.",
+            "resource_type": "AWS resource type, such as AWS::EC2::SecurityGroup.",
+            "resource_id": "Identifier of the excluded resource.",
+            "message": "Explanation of the remediation exception.",
+            "expiration_time": "Time when AWS Config deletes the exception.",
+            "region": "AWS region selected for this import.",
+        },
+    },
+    "organization_config_rules": {
+        "description": "AWS Config rules that this account deployed to the accounts of its AWS organization.",
+        "docs_url": "https://docs.aws.amazon.com/config/latest/APIReference/API_DescribeOrganizationConfigRules.html",
+        "columns": {
+            "organization_config_rule_name": "Name of the organization config rule.",
+            "organization_config_rule_arn": "Amazon Resource Name of the organization config rule.",
+            "organization_managed_rule_metadata": "Settings of an AWS managed rule: identifier, input parameters, frequency, and resource scope.",
+            "organization_custom_rule_metadata": "Settings of a custom Lambda rule: function ARN, triggers, input parameters, frequency, and resource scope.",
+            "organization_custom_policy_rule_metadata": "Settings of a Guard custom policy rule: policy runtime, triggers, debug log accounts, and resource scope.",
+            "excluded_accounts": "Accounts that the rule does not deploy to.",
+            "last_update_time": "Time of the last update to the rule.",
+            "region": "AWS region selected for this import.",
+        },
+    },
+    "discovered_resource_counts": {
+        "description": "Number of resources of each type that AWS Config records in the selected region for this account.",
+        "docs_url": "https://docs.aws.amazon.com/config/latest/APIReference/API_GetDiscoveredResourceCounts.html",
+        "columns": {
+            "resource_type": "AWS resource type, such as AWS::EC2::Instance.",
+            "count": "Number of recorded resources of this type.",
+            "region": "AWS region selected for this import.",
+        },
+    },
 }

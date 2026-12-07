@@ -1,6 +1,6 @@
 """Workflows' sources for the "For you today" list. Today finds this module by name."""
 
-from products.today.backend.facade.contracts import HighlightSource
+from products.highlights.backend.facade.contracts import HighlightSource
 
 from ..today_highlights.health import find_workflow_health
 from ..today_highlights.ideas import find_workflow_ideas

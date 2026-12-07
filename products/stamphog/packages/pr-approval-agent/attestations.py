@@ -168,6 +168,12 @@ def _siblings(files: set[str], attestation: Attestation, pr_paths: set[str]) -> 
     }
 
 
+def coverable_files(attestation: Attestation, paths: list[str]) -> set[str]:
+    """The paths a still-pending check would lift if it proves every file it covers, siblings included."""
+    covered = {path for path in paths if covers(attestation, path)}
+    return covered | _siblings(covered, attestation, set(paths))
+
+
 def _proven_files(check_run: dict, attestation: Attestation, reviewed: ReviewedHead) -> set[str] | None:
     """The files the marker vouches for, or None when the marker does not prove this review."""
     summary = (check_run.get("output") or {}).get("summary") or ""

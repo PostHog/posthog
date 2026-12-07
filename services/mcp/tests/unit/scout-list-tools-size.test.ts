@@ -40,6 +40,7 @@ function runRow(index: number): Record<string, unknown> {
 
 function configRow(index: number): Record<string, unknown> {
     const owner = { id: index, uuid: `owner-${index}`, distinct_id: `distinct-${index}`, first_name: 'Ada' }
+    const capped = index % 10 === 3
     return {
         id: `0199b000-0000-7000-8000-${String(index).padStart(12, '0')}`,
         skill_name: `signals-scout-example-${index}`,
@@ -54,6 +55,11 @@ function configRow(index: number): Record<string, unknown> {
         run_interval_minutes: 1440,
         run_cron_schedule: null,
         last_run_at: '2026-11-20T10:00:00Z',
+        spend_limit_usd: capped ? 25 : null,
+        spend_limit_window: capped ? 'week' : null,
+        spend_in_window_usd: capped ? 26.4312 : null,
+        spend_limit_reached: capped,
+        spend_limit_resumes_at: capped ? '2026-11-22T08:30:00Z' : null,
         consecutive_failure_count: 0,
         last_precheck_at: '2026-11-20T10:00:00Z',
         last_precheck_outcome: 'run',
@@ -94,5 +100,21 @@ describe('scout list tools fit one Codex tool result', () => {
 
         expect(result.results.map((row) => row[key])).toEqual(rows.map((row) => row[key]))
         expect(byteLength(formatResponse(result))).toBeLessThan(HEADROOM_BYTES)
+    })
+
+    it('shows on every scout-config-list row whether the scout has a spend limit and is at it', async () => {
+        const result = await callTool('scout-config-list', [configRow(3), configRow(4)])
+        const spendState = result.results.map(({ spend_limit_usd, spend_limit_window, spend_limit_reached }) => ({
+            spend_limit_usd,
+            spend_limit_window,
+            spend_limit_reached,
+        }))
+
+        expect(spendState).toEqual([
+            { spend_limit_usd: 25, spend_limit_window: 'week', spend_limit_reached: true },
+            { spend_limit_usd: null, spend_limit_window: null, spend_limit_reached: false },
+        ])
+        // Rows with and without a limit share one key set, so the page stays one compact table.
+        expect(Object.keys(result.results[1]!)).toEqual(Object.keys(result.results[0]!))
     })
 })

@@ -51,7 +51,11 @@ aeo_citation_checks: PostgresTable = PostgresTable(
             description="Prompt version that ran; null for checks recorded before prompts had versions.",
         ),
         "engine": StringDatabaseField(
-            name="engine", description="Answer engine: claude-web-search, openai-web-search, or exa-answer."
+            name="engine",
+            description=(
+                "Answer engine: claude-web-search or openai-web-search. "
+                "Older checks may hold exa-answer or perplexity-web-search."
+            ),
         ),
         "model": StringDatabaseField(name="model", description="Engine model that answered."),
         "mode": StringDatabaseField(
@@ -118,6 +122,11 @@ aeo_citation_checks: PostgresTable = PostgresTable(
         ),
         "cost_usd": FloatDatabaseField(
             name="cost_usd", nullable=True, description="Engine-reported cost, where the engine reports one."
+        ),
+        "billed_searches": IntegerDatabaseField(
+            name="billed_searches",
+            nullable=True,
+            description="Web searches the provider billed for this check, where its response says (OpenAI). Null for other engines and for older checks.",
         ),
         "gateway_trace_id": StringDatabaseField(
             name="gateway_trace_id",

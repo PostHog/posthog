@@ -18,7 +18,12 @@ from products.warehouse_sources.sources.capsule_crm.capsule_crm import (
     validate_credentials,
 )
 from products.warehouse_sources.sources.capsule_crm.source import CapsuleCRMSource
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, scripted_network
+from products.warehouse_sources.sources.sdk.testing import (
+    RecordedRequest,
+    ScriptedResponse,
+    SourceDriver,
+    scripted_network,
+)
 
 
 def _driver(access_token: str = "tok") -> SourceDriver:
@@ -208,6 +213,105 @@ class TestPagination:
         )
         assert isinstance(result.raised, CapsuleCRMUntrustedURLError)
         assert result.requests == []
+
+
+_FANOUT_CASES = [
+    ("goal_periods", "goals", "goals", "/goals/{}/periods", "goalPeriods", "goal_id"),
+    (
+        "opportunity_additional_parties",
+        "opportunities",
+        "opportunities",
+        "/opportunities/{}/parties",
+        "parties",
+        "opportunity_id",
+    ),
+    ("kase_additional_parties", "kases", "kases", "/kases/{}/parties", "parties", "kase_id"),
+]
+
+
+def _fanout_script(
+    parent_path: str, parent_key: str, child_path: str, child_key: str, *, missing_parent: int | None = None
+):
+    parent_page2 = f"{CAPSULE_CRM_BASE_URL}/{parent_path}?perPage=100&page=2"
+    child_page2 = f"{CAPSULE_CRM_BASE_URL}{child_path.format(1)}?perPage=100&page=2"
+
+    def respond(request: RecordedRequest) -> ScriptedResponse:
+        page = request.param("page")
+        if request.path == f"/api/v2/{parent_path}":
+            if page == "2":
+                return _response({parent_key: [{"id": 2}]})
+            return _response({parent_key: [{"id": 1}]}, next_url=parent_page2)
+        for parent_id in (1, 2):
+            if request.path == f"/api/v2{child_path.format(parent_id)}":
+                if parent_id == missing_parent:
+                    return _response({}, status_code=404)
+                if parent_id == 1 and page != "2":
+                    return _response({child_key: [{"id": 10}]}, next_url=child_page2)
+                return _response({child_key: [{"id": 10 + parent_id}]})
+        raise AssertionError(f"unexpected request {request.url}")
+
+    return respond
+
+
+class TestFanout:
+    @parameterized.expand(_FANOUT_CASES)
+    def test_walks_every_parent_and_child_page(
+        self, endpoint: str, parent_path: str, parent_key: str, child_path: str, child_key: str, parent_column: str
+    ) -> None:
+        result = _driver().run(endpoint, _fanout_script(parent_path, parent_key, child_path, child_key))
+
+        assert result.raised is None
+        # The same party id can repeat under several parents, so each row must carry its parent id.
+        assert sorted((row[parent_column], row["id"]) for row in result.rows) == [(1, 10), (1, 11), (2, 12)]
+        assert result.response is not None
+        assert result.response.primary_keys == [parent_column, "id"]
+
+    @parameterized.expand(_FANOUT_CASES)
+    def test_parent_deleted_mid_sync_is_skipped(
+        self, endpoint: str, parent_path: str, parent_key: str, child_path: str, child_key: str, parent_column: str
+    ) -> None:
+        result = _driver().run(
+            endpoint, _fanout_script(parent_path, parent_key, child_path, child_key, missing_parent=2)
+        )
+
+        assert result.raised is None
+        assert sorted((row[parent_column], row["id"]) for row in result.rows) == [(1, 10), (1, 11)]
+
+    def test_resume_skips_completed_parents(self) -> None:
+        resume = CapsuleCRMResumeConfig(
+            fanout_state={"completed": ["/goals/1/periods"], "current": None, "child_state": None}
+        )
+        result = _driver().run(
+            "goal_periods", _fanout_script("goals", "goals", "/goals/{}/periods", "goalPeriods"), resume_state=resume
+        )
+
+        assert result.raised is None
+        assert [(row["goal_id"], row["id"]) for row in result.rows] == [(2, 12)]
+        assert "/api/v2/goals/1/periods" not in result.paths
+
+    def test_resume_starts_parent_listing_at_saved_page(self) -> None:
+        parent_page2 = f"{CAPSULE_CRM_BASE_URL}/goals?perPage=100&page=2"
+        resume = CapsuleCRMResumeConfig(
+            fanout_state={"completed": [], "current": None, "child_state": None, "parent": {"next_url": parent_page2}}
+        )
+        result = _driver().run(
+            "goal_periods", _fanout_script("goals", "goals", "/goals/{}/periods", "goalPeriods"), resume_state=resume
+        )
+
+        assert result.raised is None
+        assert result.urls[0] == parent_page2
+        assert [(row["goal_id"], row["id"]) for row in result.rows] == [(2, 12)]
+
+    def test_hostile_child_next_url_is_rejected(self) -> None:
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.path == "/api/v2/goals":
+                return _response({"goals": [{"id": 1}]})
+            return _response({"goalPeriods": [{"id": 10}]}, next_url="https://evil.example.com/api/v2/goals/1/periods")
+
+        result = _driver().run("goal_periods", respond)
+
+        assert isinstance(result.raised, CapsuleCRMUntrustedURLError)
+        assert all(request.origin == "https://api.capsulecrm.com" for request in result.requests)
 
 
 class TestErrorHandling:

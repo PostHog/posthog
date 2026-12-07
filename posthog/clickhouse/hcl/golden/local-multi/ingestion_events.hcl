@@ -339,6 +339,9 @@ database "posthog" {
     column "team_id" {
       type = "Int64"
     }
+    column "event" {
+      type = "String"
+    }
     column "distinct_id" {
       type = "String"
     }
@@ -1107,6 +1110,12 @@ database "posthog" {
       type    = "LowCardinality(String)"
       default = "''"
     }
+    column "_source_topic" {
+      type = "String"
+    }
+    column "_source_partition" {
+      type = "UInt32"
+    }
     engine "distributed" {
       cluster_name    = "logs"
       remote_database = "posthog"
@@ -1503,7 +1512,9 @@ SELECT
   ifNull(pattern, '') AS pattern,
   toUInt8(ifNull(pattern_version, 0)) AS pattern_version,
   _headers.value[indexOf(_headers.name, 'internal-source')] AS internal_source,
-  _headers.value[indexOf(_headers.name, 'auth-type')] AS auth_type
+  _headers.value[indexOf(_headers.name, 'auth-type')] AS auth_type,
+  _headers.value[indexOf(_headers.name, 'source_topic')] AS _source_topic,
+  toUInt32OrZero(_headers.value[indexOf(_headers.name, 'source_partition')]) AS _source_partition
 FROM posthog.kafka_logs_avro
 SQL
 
@@ -1585,6 +1596,12 @@ SQL
     column "auth_type" {
       type = "LowCardinality(String)"
     }
+    column "_source_topic" {
+      type = "String"
+    }
+    column "_source_partition" {
+      type = "UInt32"
+    }
   }
 
   materialized_view "person_group_membership_mv" {
@@ -1614,6 +1631,8 @@ FROM
       dictHas('posthog.person_group_membership_config_dict', tuple(team_id))
     AND
       (person_mode != 'propertyless')
+    AND
+      (event != '$feature_flag_called')
     AND
       (JSONExtractRaw(properties, '$update_person_last_seen_at') != 'false')
   )

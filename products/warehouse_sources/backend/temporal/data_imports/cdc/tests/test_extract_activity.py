@@ -33,6 +33,7 @@ from products.warehouse_sources.backend.temporal.data_imports.cdc.activities imp
     cleanup_orphan_slots_activity,
 )
 from products.warehouse_sources.backend.temporal.data_imports.cdc.batcher import (
+    CDC_CHANGE_SEQ_COLUMN,
     CDC_OP_COLUMN,
     CDC_SEQ_COLUMN,
     CDC_SEQ_PROVENANCE,
@@ -168,13 +169,16 @@ def _stub_app_db_writes():
 
 
 @contextmanager
-def _capture_harness(source, schemas, events=()) -> Iterator[SimpleNamespace]:
+def _capture_harness(source, schemas, events=(), *, writes_change_positions: bool = False) -> Iterator[SimpleNamespace]:
     reader = MagicMock(last_commit_position=None)
     reader.read_changes.return_value = iter(events)
     reader.truncated_tables = []
     # Below CDC_MAX_CHANGES_PER_READ so the bounded read loop treats this as a single drained pass.
     reader.last_rows_consumed = len(events)
     reader.get_decoder_key_columns.return_value = []
+    # A real reader returns a serialized position or None (unreadable), never a mock.
+    reader.current_position.return_value = None
+    reader.reconnected = False
 
     with (
         patch(f"{_ACTIVITIES}.close_old_connections") as close_old_connections,
@@ -185,6 +189,7 @@ def _capture_harness(source, schemas, events=()) -> Iterator[SimpleNamespace]:
         patch(f"{_ACTIVITIES}.CDCBufferWriter") as MockBufferWriter,
         patch(f"{_ACTIVITIES}.purge_buffer_prefix") as purge,
         patch(f"{_ACTIVITIES}.activity") as mock_activity,
+        patch(f"{_ACTIVITIES}.is_source_flag_enabled", return_value=writes_change_positions),
         # The reset and failure paths call Temporal and Celery, which these tests must not reach.
         patch("products.data_warehouse.backend.facade.api.unpause_external_data_schedule"),
         patch("products.data_warehouse.backend.facade.api.pause_cdc_extraction_schedule"),
@@ -1626,7 +1631,9 @@ class _ScriptedReader:
         self.confirmed_positions: list[str] = []
         self.on_row_calls = 0
         self.upto_nchanges_calls: list[int | None] = []
-        self.pre_read_position = "0/900"
+        # Unreadable, so the slot stops at the last scripted commit and the pages alone set it.
+        self.pre_read_position: str | None = None
+        self.reconnected = False
 
     def connect(self):
         pass
@@ -1712,9 +1719,24 @@ class TestQuietRunSlotAdvance:
 
         assert "cdc_last_run_at" in act.cdc_schemas[0].sync_type_config
 
-    def test_a_quiet_run_releases_the_wal_up_to_where_its_peek_began(self):
+    @parameterized.expand([("paused", True), ("not_paused", False)])
+    def test_a_paused_source_type_does_not_connect(self, _name, paused):
+        source = _make_source()
+        schema = _make_schema("users", source=source)
+
+        with (
+            _capture_harness(source, [schema]) as capture,
+            patch("posthoganalytics.feature_enabled", return_value=paused),
+        ):
+            capture.extract()
+
+        assert capture.reader.connect.called is not paused
+
+    @parameterized.expand([("same_connection", False, ["0/900"]), ("peek_reconnected", True, [])])
+    def test_a_quiet_run_releases_the_wal_up_to_where_its_peek_began(self, _name, reconnected, expected_advances):
         # WAL committed after the peek began was never examined, so the release must stop at the
-        # position taken before the peek.
+        # position taken before the peek. A reconnected peek may have read another server, so that
+        # position no longer bounds what it examined.
         source = _make_source()
         schema = _make_schema("users", source=source)
 
@@ -1722,10 +1744,51 @@ class TestQuietRunSlotAdvance:
             capture.reader.current_position.side_effect = lambda: (
                 "0/A00" if capture.reader.read_changes.called else "0/900"
             )
+            capture.reader.reconnected = reconnected
             capture.extract()
 
-        capture.reader.confirm_position.assert_called_once_with("0/900")
+        assert [c.args[0] for c in capture.reader.confirm_position.call_args_list] == expected_advances
         capture.reader.close.assert_called_once()
+
+    @parameterized.expand(
+        [
+            ("pre_read_past_the_last_commit", "0/900", False, "0/900"),
+            ("commit_after_the_peek_began", "0/300", False, "0/500"),
+            ("pre_read_unreadable", None, False, "0/500"),
+            ("peek_reconnected", "0/900", True, "0/500"),
+        ]
+    )
+    def test_a_run_with_changes_also_releases_the_wal_its_peek_examined(self, _name, pre_read, reconnected, expected):
+        # Tables outside the publication keep writing WAL after its last commit. The run examined
+        # that WAL, so leaving the slot at the last commit pins it until the lag safety net drops it.
+        source = _make_source()
+        schema = _make_schema("users", source=source)
+
+        with _capture_harness(source, [schema], [_make_event(position="0/500")]) as capture:
+            capture.reader.current_position.return_value = pre_read
+            capture.reader.reconnected = reconnected
+            capture.extract()
+
+        capture.reader.confirm_position.assert_called_once_with(expected)
+
+    @parameterized.expand(
+        [
+            ("backlog_not_drained", False, None, ["0/500"]),
+            ("mid_run_advance_past_pre_read", True, "0/A00", []),
+        ]
+    )
+    def test_the_release_past_the_last_commit_is_bounded(self, _name, drained, already_confirmed, expected_advances):
+        source = _make_source()
+        act = _make_extract_activity(source)
+        act.adapter = SimpleNamespace(position_to_seq=lambda position: PgLSN.deserialize(position).value)
+        act.reader = MagicMock(last_commit_position="0/500")
+        act._pre_read_position = "0/900"
+        act._backlog_drained = drained
+        act.last_confirmed_lsn = already_confirmed
+
+        act._advance_slot_after_run()
+
+        assert [c.args[0] for c in act.reader.confirm_position.call_args_list] == expected_advances
 
     @parameterized.expand(
         [
@@ -2111,6 +2174,28 @@ class TestBufferedIngressCapture:
         key_change_columns = capture.reader.set_key_change_columns.call_args.args[0]
         assert key_change_columns.get("public.users") == (primary_key if qualifies else None)
         assert set(buffered.column(CDC_SEQ_COLUMN).to_pylist()) == {0x200}
+
+    def test_each_change_keeps_its_own_position_through_capture(self) -> None:
+        # Column projection and the key-change split rebuild the event, and must carry the position across.
+        source = _make_source()
+        schema = _make_schema("users", cdc_mode="streaming", source=source)
+        schema.sync_type_config["primary_key_columns"] = ["id"]
+        schema.enabled_columns = ["id"]
+        insert = _make_event(op="I", position="0/300", columns={"id": 1, "name": "A"})
+        update = _make_event(op="U", position="0/300", columns={"id": 2, "name": "B"}, previous_values={"id": 1})
+        events = [
+            dataclasses.replace(insert, change_position_serialized="0/2F0"),
+            dataclasses.replace(update, change_position_serialized="0/2F8"),
+        ]
+
+        with _capture_harness(source, [schema], events, writes_change_positions=True) as capture:
+            capture.reader.get_enforced_unique_keys.return_value = {"users": [frozenset({"id"})]}
+            capture.extract()
+
+        buffered = capture.buffer.write_batch.call_args.kwargs["table"]
+        rows = zip(*(buffered.column(name).to_pylist() for name in (CDC_OP_COLUMN, "id", CDC_CHANGE_SEQ_COLUMN)))
+        assert list(rows) == [("I", 1, 0x2F0), ("D", 1, 0x2F8), ("I", 2, 0x2F8)]
+        assert "name" not in buffered.column_names
 
     def test_wal_events_reach_the_schema_they_belong_to(self):
         # WAL events are always schema-qualified, but a schema's `name` may be stored bare. An exact

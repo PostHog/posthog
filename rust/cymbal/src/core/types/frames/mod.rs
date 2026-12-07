@@ -81,10 +81,7 @@ impl RawFrame {
     pub fn symbol_set_ref(&self, debug_images: &[DebugImage]) -> Option<String> {
         match self {
             RawFrame::JavaScriptWeb(frame) | RawFrame::LegacyJS(frame) => frame.symbol_set_ref(),
-            RawFrame::JavaScriptNode(frame) => frame
-                .chunk_id
-                .clone()
-                .or_else(|| frame.mapped_chunk_id.clone()),
+            RawFrame::JavaScriptNode(frame) => frame.chunk_id.clone(),
             RawFrame::Hermes(frame) => frame.symbol_set_ref(),
             RawFrame::Java(frame) => frame.symbol_set_ref(),
             // Native frames (apple, rust) resolve against an uploaded debug
@@ -212,26 +209,26 @@ impl Frame {
     }
 }
 
-// We limit context line length to 300 chars
+// The longest context line we keep, in characters. A longer line is cut and ends in a marker.
 const MAX_CONTEXT_LINE_CHARS: usize = 300;
 
-// Cuts the borrowed line before it copies anything, so a line of several megabytes costs no more
-// than a short one.
-fn constrained_context_line(line: &str) -> String {
-    let constrained = match line.char_indices().nth(MAX_CONTEXT_LINE_CHARS) {
+// Cuts the line before it copies anything. A source file or a sourcemap can hold a line of
+// hundreds of megabytes, and copying all of it to keep 300 characters would allocate that much
+// for every frame that points at it.
+fn constrain_context_line(line: &str) -> String {
+    match line.char_indices().nth(MAX_CONTEXT_LINE_CHARS) {
         Some((cut, _)) => format!("{}...✂️", &line[..cut]),
         None => line.to_string(),
-    };
-    // Use sanitize_source_line, not sanitize_string: source code indentation
-    // (spaces, tabs) is meaningful and must not be collapsed.
-    sanitize_source_line(constrained)
+    }
 }
 
 impl ContextLine {
     pub fn new(number: u32, line: impl AsRef<str>) -> Self {
+        // Use sanitize_source_line, not sanitize_string: source code indentation
+        // (spaces, tabs) is meaningful and must not be collapsed.
         Self {
             number,
-            line: constrained_context_line(line.as_ref()),
+            line: sanitize_source_line(constrain_context_line(line.as_ref())),
         }
     }
 
@@ -241,11 +238,7 @@ impl ContextLine {
         } else {
             baseline.saturating_sub((-offset) as u32)
         };
-
-        Self {
-            number,
-            line: constrained_context_line(line.as_ref()),
-        }
+        Self::new(number, line)
     }
 }
 
@@ -338,19 +331,14 @@ mod test {
     use crate::frames::{ContextLine, Frame, RawFrame};
 
     #[test]
-    fn context_lines_keep_300_characters() {
-        let kept = "é".repeat(300);
-        let cut = format!("{kept}...✂️");
-        for (case, line, expected) in [
-            ("300 characters", kept.clone(), &kept),
-            ("301 characters", "é".repeat(301), &cut),
-        ] {
-            assert_eq!(&ContextLine::new(7, line.as_str()).line, expected, "{case}");
-            assert_eq!(
-                &ContextLine::new_rel(7, -1, line.as_str()).line,
-                expected,
-                "{case}"
-            );
+    fn a_long_context_line_is_cut_at_a_character_boundary() {
+        let cases = [
+            ("x".repeat(300), "x".repeat(300)),
+            ("x".repeat(301), format!("{}...✂️", "x".repeat(300))),
+            ("é".repeat(301), format!("{}...✂️", "é".repeat(300))),
+        ];
+        for (line, expected) in cases {
+            assert_eq!(ContextLine::new(1, &line).line, expected);
         }
     }
 
@@ -373,35 +361,6 @@ mod test {
         match frame {
             RawFrame::Custom(_) => {}
             _ => panic!("Expected a custom frame"),
-        }
-    }
-
-    #[test]
-    fn node_frames_reference_the_chunk_their_source_comes_from() {
-        for (case, chunk_ids, expected) in [
-            (
-                "chunk id",
-                serde_json::json!({ "chunk_id": "CHUNK" }),
-                Some("CHUNK"),
-            ),
-            (
-                "mapped chunk id",
-                serde_json::json!({ "mapped_chunk_id": "MAPPED" }),
-                Some("MAPPED"),
-            ),
-            ("no chunk id", serde_json::json!({}), None),
-        ] {
-            let mut data = serde_json::json!({
-                "platform": "node:javascript",
-                "filename": "src/index.ts",
-                "function": "main",
-            });
-            data.as_object_mut()
-                .unwrap()
-                .extend(chunk_ids.as_object().unwrap().clone());
-
-            let frame: RawFrame = serde_json::from_value(data).unwrap();
-            assert_eq!(frame.symbol_set_ref(&[]).as_deref(), expected, "{case}");
         }
     }
 

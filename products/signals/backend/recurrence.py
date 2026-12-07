@@ -1,9 +1,11 @@
-"""Route new evidence after a fixed verdict, a rejected repository choice, or a failed report.
+"""Route new evidence after a fixed verdict, a dismissal that left the issue open, or a failed report.
 
 A resolved report and a report dismissed as fixed make the same factual claim: the issue is gone.
-A wrong-repo dismissal leaves the issue unresolved. A failed report never promotes again, so a
-signal that joins it starts no research. All of them need a fresh report for later matching
-signals, but only fixed verdicts supply prior-fix context to research.
+Most other dismissals reject the report's repository, wording, analysis or routing, or clear it
+without a verdict, and leave the issue itself unresolved. A failed report never promotes again, so
+a signal that joins it starts no research. All of them need a fresh report for later matching
+signals. Only a `wontfix_*` dismissal says the issue is unwanted, so only that keeps absorbing them.
+Only fixed verdicts supply prior-fix context to research.
 """
 
 from collections.abc import Collection
@@ -11,7 +13,12 @@ from datetime import datetime
 
 from pydantic import ValidationError
 
-from products.signals.backend.artefact_schemas import DISMISSAL_REASON_WRONG_REPO, FIXED_DISMISSAL_REASONS, Dismissal
+from products.signals.backend.artefact_schemas import (
+    DISMISSAL_REASON_WRONG_REPO,
+    FIXED_DISMISSAL_REASONS,
+    RECURRENCE_DISMISSAL_REASONS,
+    Dismissal,
+)
 from products.signals.backend.enums import ReportLinkKind
 from products.signals.backend.models import SignalReport, SignalReportArtefact
 from products.signals.backend.repo_corrections import sanitized_repository
@@ -30,6 +37,17 @@ def _latest_dismissal(*, team_id: int, report_id: str) -> SignalReportArtefact |
         .only("content", "created_at")
         .first()
     )
+
+
+def latest_dismissal(report: SignalReport) -> Dismissal | None:
+    """The report's newest dismissal, or None when it has none or the row is malformed."""
+    latest = _latest_dismissal(team_id=report.team_id, report_id=str(report.id))
+    if latest is None:
+        return None
+    try:
+        return Dismissal.model_validate_json(latest.content)
+    except ValidationError:
+        return None
 
 
 def _dismissal_at(report: SignalReport, reasons: frozenset[str]) -> datetime | None:
@@ -53,7 +71,7 @@ def fixed_dismissal_at(report: SignalReport) -> datetime | None:
 
 
 def recurrence_dismissal_at(report: SignalReport) -> datetime | None:
-    return _dismissal_at(report, FIXED_DISMISSAL_REASONS | {DISMISSAL_REASON_WRONG_REPO})
+    return _dismissal_at(report, RECURRENCE_DISMISSAL_REASONS)
 
 
 def dismissal_reasons_by_report(*, team_id: int, report_ids: Collection[str]) -> dict[str, list[str | None]]:
@@ -105,7 +123,7 @@ def reports_fork_recurrence(*, team_id: int, reports: Collection[SignalReport]) 
         | {
             report_id
             for report_id in suppressed_ids
-            if reasons_by_report.get(report_id, [None])[0] in (FIXED_DISMISSAL_REASONS | {DISMISSAL_REASON_WRONG_REPO})
+            if reasons_by_report.get(report_id, [None])[0] in RECURRENCE_DISMISSAL_REASONS
         }
     )
 

@@ -1,7 +1,6 @@
 from types import SimpleNamespace
 
 from posthog.test.base import APIBaseTest
-from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
@@ -70,7 +69,6 @@ class TestBusinessKnowledgeSettingsScopes(SimpleTestCase):
         assert view.dangerously_get_required_scopes(APIRequestFactory().generic(method, "/"), view) == expected
 
 
-@patch("posthoganalytics.feature_enabled", return_value=True)
 class TestBusinessKnowledgeSettingsAPI(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
@@ -96,7 +94,7 @@ class TestBusinessKnowledgeSettingsAPI(APIBaseTest):
         self.client.logout()
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {key}")
 
-    def test_get_returns_defaults(self, _ff) -> None:
+    def test_get_returns_defaults(self) -> None:
         response = self.client.get(self.url)
 
         assert response.status_code == status.HTTP_200_OK, response.content
@@ -106,7 +104,7 @@ class TestBusinessKnowledgeSettingsAPI(APIBaseTest):
             "learning_backfill": None,
         }
 
-    def test_patch_round_trips(self, _ff) -> None:
+    def test_patch_round_trips(self) -> None:
         self._enable_support()
 
         enabled = self.client.patch(self.url, {"learn_from_support_enabled": True}, format="json")
@@ -126,14 +124,14 @@ class TestBusinessKnowledgeSettingsAPI(APIBaseTest):
         assert disabled.status_code == status.HTTP_200_OK, disabled.content
         assert disabled.json()["learn_from_support_enabled"] is False
 
-    def test_cannot_enable_when_support_is_off(self, _ff) -> None:
+    def test_cannot_enable_when_support_is_off(self) -> None:
         response = self.client.patch(self.url, {"learn_from_support_enabled": True}, format="json")
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json().get("attr") == "learn_from_support_enabled"
         assert get_or_create_team_extension(self.team, TeamBusinessKnowledgeConfig).learn_from_support_enabled is False
 
-    def test_can_disable_when_support_is_off(self, _ff) -> None:
+    def test_can_disable_when_support_is_off(self) -> None:
         self._enable_support()
         enabled = self.client.patch(self.url, {"learn_from_support_enabled": True}, format="json")
         assert enabled.status_code == status.HTTP_200_OK, enabled.content
@@ -150,7 +148,7 @@ class TestBusinessKnowledgeSettingsAPI(APIBaseTest):
             "learning_backfill": None,
         }
 
-    def test_learning_backfill_reports_progress_and_stops_when_learning_is_turned_off(self, _ff) -> None:
+    def test_learning_backfill_reports_progress_and_stops_when_learning_is_turned_off(self) -> None:
         backfill_url = f"/api/projects/{self.team.id}/business_knowledge/learning_backfill/"
         self._enable_support()
 
@@ -187,13 +185,13 @@ class TestBusinessKnowledgeSettingsAPI(APIBaseTest):
         self.client.patch(self.url, {"learn_from_support_enabled": False}, format="json")
         assert self.client.get(self.url).json()["learning_backfill"] is None
 
-    def test_empty_patch_is_a_noop(self, _ff) -> None:
+    def test_empty_patch_is_a_noop(self) -> None:
         response = self.client.patch(self.url, {}, format="json")
 
         assert response.status_code == status.HTTP_200_OK, response.content
         assert response.json()["learn_from_support_enabled"] is False
 
-    def test_child_environment_writes_canonical_parent(self, _ff) -> None:
+    def test_child_environment_writes_canonical_parent(self) -> None:
         self._enable_support()
         child = Team.objects.create(
             organization=self.organization,
@@ -219,7 +217,7 @@ class TestBusinessKnowledgeSettingsAPI(APIBaseTest):
         assert get_or_create_team_extension(self.team, TeamBusinessKnowledgeConfig).learn_from_support_enabled is True
         assert get_or_create_team_extension(child, TeamBusinessKnowledgeConfig).learn_from_support_enabled is False
 
-    def test_child_get_returns_parent_learn_flag_and_own_support(self, _ff) -> None:
+    def test_child_get_returns_parent_learn_flag_and_own_support(self) -> None:
         self._enable_support()
         enabled = self.client.patch(self.url, {"learn_from_support_enabled": True}, format="json")
         assert enabled.status_code == status.HTTP_200_OK, enabled.content
@@ -241,7 +239,7 @@ class TestBusinessKnowledgeSettingsAPI(APIBaseTest):
             "learning_backfill": None,
         }
 
-    def test_child_cannot_enable_when_its_support_is_off(self, _ff) -> None:
+    def test_child_cannot_enable_when_its_support_is_off(self) -> None:
         self._enable_support()
         child = Team.objects.create(
             organization=self.organization,
@@ -261,7 +259,7 @@ class TestBusinessKnowledgeSettingsAPI(APIBaseTest):
         assert get_or_create_team_extension(self.team, TeamBusinessKnowledgeConfig).learn_from_support_enabled is False
         assert get_or_create_team_extension(child, TeamBusinessKnowledgeConfig).learn_from_support_enabled is False
 
-    def test_other_organization_is_forbidden(self, _ff) -> None:
+    def test_other_organization_is_forbidden(self) -> None:
         other_org = Organization.objects.create(name="Other org")
         other_team = Team.objects.create(organization=other_org, name="Other")
 
@@ -269,18 +267,18 @@ class TestBusinessKnowledgeSettingsAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_403_FORBIDDEN
 
-    def test_read_scope_allows_get(self, _ff) -> None:
+    def test_read_scope_allows_get(self) -> None:
         self._auth_with_pak(["business_knowledge:read"])
         response = self.client.get(self.url)
         assert response.status_code == status.HTTP_200_OK, response.content
 
-    def test_read_scope_cannot_patch(self, _ff) -> None:
+    def test_read_scope_cannot_patch(self) -> None:
         self._enable_support()
         self._auth_with_pak(["business_knowledge:read"])
         response = self.client.patch(self.url, {"learn_from_support_enabled": True}, format="json")
         assert response.status_code == status.HTTP_403_FORBIDDEN
 
-    def test_write_scope_allows_patch(self, _ff) -> None:
+    def test_write_scope_allows_patch(self) -> None:
         self._enable_support()
         self._auth_with_pak(["business_knowledge:write"])
         response = self.client.patch(self.url, {"learn_from_support_enabled": True}, format="json")
@@ -297,7 +295,7 @@ class TestBusinessKnowledgeSettingsAPI(APIBaseTest):
         ]
     )
     def test_scoped_key_must_cover_canonical_parent(
-        self, _ff, _name: str, scope_kind: str, method: str, expected: int
+        self, _name: str, scope_kind: str, method: str, expected: int
     ) -> None:
         self._enable_support()
         child = Team.objects.create(
@@ -325,7 +323,6 @@ class TestBusinessKnowledgeSettingsAPI(APIBaseTest):
             )
 
 
-@patch("posthoganalytics.feature_enabled", return_value=True)
 class TestBusinessKnowledgeSettingsResourceLevelAccess(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
@@ -361,7 +358,7 @@ class TestBusinessKnowledgeSettingsResourceLevelAccess(APIBaseTest):
         self.client.force_login(member)
 
     @parameterized.expand([("get", "GET"), ("patch", "PATCH")])
-    def test_a_grant_on_one_source_does_not_open_the_project_setting(self, _ff, _name: str, method: str) -> None:
+    def test_a_grant_on_one_source_does_not_open_the_project_setting(self, _name: str, method: str) -> None:
         if method == "GET":
             response = self.client.get(self.url)
         else:
@@ -370,12 +367,12 @@ class TestBusinessKnowledgeSettingsResourceLevelAccess(APIBaseTest):
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
         assert get_or_create_team_extension(self.team, TeamBusinessKnowledgeConfig).learn_from_support_enabled is False
 
-    def test_a_grant_on_one_source_does_not_open_availability(self, _ff) -> None:
+    def test_a_grant_on_one_source_does_not_open_availability(self) -> None:
         response = self.client.get(f"/api/projects/{self.team.id}/business_knowledge/sources/availability/")
 
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
 
-    def test_a_grant_on_one_source_does_not_change_its_libraries(self, _ff) -> None:
+    def test_a_grant_on_one_source_does_not_change_its_libraries(self) -> None:
         library = create_library(self.team.id, "Docs")
         replace_library_sources(self.team.id, library.id, [self.source.id])
 
@@ -391,7 +388,7 @@ class TestBusinessKnowledgeSettingsResourceLevelAccess(APIBaseTest):
         )
 
     @parameterized.expand([("get", "GET"), ("patch", "PATCH")])
-    def test_a_child_environment_grant_does_not_open_the_parent_setting(self, _ff, _name: str, method: str) -> None:
+    def test_a_child_environment_grant_does_not_open_the_parent_setting(self, _name: str, method: str) -> None:
         # The config row is the parent project's, so RBAC on the child environment's URL must
         # answer for the parent, where this member's `business_knowledge` access is `none`.
         environment = Team.objects.create(
@@ -424,7 +421,7 @@ class TestBusinessKnowledgeSettingsResourceLevelAccess(APIBaseTest):
         ]
     )
     def test_a_child_environment_grant_does_not_open_project_knowledge(
-        self, _ff, _name: str, method: str, path: str, data: dict[str, str]
+        self, _name: str, method: str, path: str, data: dict[str, str]
     ) -> None:
         environment = Team.objects.create(
             organization=self.organization, parent_team=self.team, project=self.team.project, name="Child environment"
@@ -440,7 +437,7 @@ class TestBusinessKnowledgeSettingsResourceLevelAccess(APIBaseTest):
         assert not KnowledgeLibrary.objects.unscoped().filter(team_id=self.team.id).exists()
 
     @parameterized.expand([("list_libraries", "libraries/"), ("search_documents", "documents/search/?query=refund")])
-    def test_a_member_denied_the_parent_project_cannot_reach_it_from_a_child(self, _ff, _name: str, path: str) -> None:
+    def test_a_member_denied_the_parent_project_cannot_reach_it_from_a_child(self, _name: str, path: str) -> None:
         environment = Team.objects.create(
             organization=self.organization, parent_team=self.team, project=self.team.project, name="Child environment"
         )
@@ -459,7 +456,6 @@ class TestBusinessKnowledgeSettingsResourceLevelAccess(APIBaseTest):
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
 
 
-@patch("posthoganalytics.feature_enabled", return_value=True)
 class TestBusinessKnowledgeResourceLevelRule(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
@@ -470,7 +466,7 @@ class TestBusinessKnowledgeResourceLevelRule(APIBaseTest):
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
 
-    def test_a_saved_none_rule_blocks_listing_sources(self, _ff) -> None:
+    def test_a_saved_none_rule_blocks_listing_sources(self) -> None:
         member = User.objects.create_and_join(self.organization, "bk-none@posthog.com", "testtest")
         membership = OrganizationMembership.objects.get(user=member, organization=self.organization)
         sources_url = f"/api/projects/{self.team.id}/business_knowledge/sources/"

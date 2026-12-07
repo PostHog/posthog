@@ -2,7 +2,7 @@ import os
 from datetime import UTC, datetime
 from typing import Any, Final, cast
 
-from django.db import connection, transaction
+from django.db import IntegrityError, connection, transaction
 from django.db.models import F, Q, QuerySet
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -59,6 +59,7 @@ from products.replay_vision.backend.alert_state_machine import (
     apply_user_reset,
 )
 from products.replay_vision.backend.alert_utils import next_allowed_check_at
+from products.replay_vision.backend.api.access import require_recording_access
 from products.replay_vision.backend.api.cloud_only import ReplayVisionCloudOnly
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerType
 from products.replay_vision.backend.models.vision_alert import (
@@ -320,6 +321,16 @@ class VisionAlertConfigurationSerializer(serializers.ModelSerializer):
 
         return attrs
 
+    def save(self, **kwargs: Any) -> VisionAlertConfiguration:
+        # `validate` checks the name before the write, so a concurrent request can take it in between.
+        try:
+            with transaction.atomic():
+                return super().save(**kwargs)
+        except IntegrityError as error:
+            if "vision_alert_unique_team_name" in str(error):
+                raise ValidationError({"name": "An alert with this name already exists."}) from error
+            raise
+
     def update(self, instance: VisionAlertConfiguration, validated_data: dict) -> VisionAlertConfiguration:
         snooze_data = validated_data.pop("snooze_until", _SENTINEL)
 
@@ -406,6 +417,12 @@ class VisionAlertConfigurationSerializer(serializers.ModelSerializer):
                 cursor.execute(
                     "SELECT pg_advisory_xact_lock(hashtext(%s))", [f"replay-vision-alert-cap:{effective_team_id}"]
                 )
+            # Waits out a concurrent scanner delete, whose destination cleanup only covers the alerts that exist when it runs.
+            locked_scanner = ReplayScanner.all_origins.select_for_update(no_key=True).filter(
+                pk=validated_data["scanner"].pk
+            )
+            if not list(locked_scanner.values_list("pk", flat=True)):
+                raise ValidationError({"scanner": "This scanner no longer exists."})
             if effective_team_id not in UNCAPPED_ALERT_TEAM_IDS:
                 count = VisionAlertConfiguration.objects.for_team(effective_team_id, canonical=True).count()
                 if count >= MAX_ALERTS_PER_TEAM:
@@ -566,10 +583,8 @@ class VisionAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
 
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
         super().initial(request, *args, **kwargs)
-        if self.action in self._CONFIG_ACTIONS and not self.user_access_control.check_access_level_for_resource(
-            "session_recording", required_level="viewer"
-        ):
-            raise PermissionDenied("Configuring a Replay Vision alert requires session_recording read access.")
+        if self.action in self._CONFIG_ACTIONS:
+            require_recording_access(self, "Configuring a Replay Vision alert")
 
     def safely_get_queryset(self, queryset: QuerySet) -> QuerySet:
         if self.action == "list":

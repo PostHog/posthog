@@ -18,6 +18,7 @@ class BuildChildEndpoint:
 
     path: str
     params: dict[str, Any]
+    build_tool: str | None = None
 
 
 ENDPOINTS: dict[str, BuildEndpoint | BuildChildEndpoint] = {
@@ -33,6 +34,8 @@ ENDPOINTS: dict[str, BuildEndpoint | BuildChildEndpoint] = {
     "build_tests": BuildChildEndpoint(path="tests/build/{id}", params={}),
     # Failures is a beta API. maxFailures caps the build and test failure lists separately.
     "build_failures": BuildChildEndpoint(path="failures/builds/{id}", params={"maxFailures": 1000}),
+    "gradle_dependencies": BuildChildEndpoint(path="builds/{id}/gradle-dependencies", params={}, build_tool="gradle"),
+    "maven_dependencies": BuildChildEndpoint(path="builds/{id}/maven-dependencies", params={}, build_tool="maven"),
 }
 
 AVAILABLE_AT_FIELDS: list[IncrementalField] = [

@@ -26,7 +26,7 @@ from posthog.schema import (
 )
 
 from posthog.hogql.database.database import get_data_warehouse_table_name
-from posthog.hogql.database.postgres_table import PostgresTable
+from posthog.hogql.database.models import Table
 from posthog.hogql.database.schema.system import SystemTables
 from posthog.hogql.parser import parse_select
 
@@ -90,9 +90,9 @@ class TestQueriedAccessControlledResources(BaseTest):
                 {"account", "ticket"},
             ),
             ("account_non_communication_lazy_join", "select meetings.count from system.accounts", {"account"}),
-            # Activity-log rows for canvases are limited to the canvases in `system.canvases`, so the
-            # rows follow the caller's canvas grants as well as their activity-log access.
-            ("activity_logs", "select * from system.activity_logs", {"activity_log", "canvas"}),
+            # Activity-log rows for canvases and v2 boards are limited to the ones the caller may read, so
+            # the rows follow the caller's canvas and dashboard grants as well as their activity-log access.
+            ("activity_logs", "select * from system.activity_logs", {"activity_log", "canvas", "dashboard"}),
             ("account_tagged_items", "select * from system._account_tagged_items", {"account"}),
             ("account_resource_notebooks", "select * from system._account_resource_notebooks", {"account"}),
             ("ticket_tagged_items", "select * from system._ticket_tagged_items", {"ticket"}),
@@ -492,8 +492,8 @@ class TestHiddenSystemTableCachePartitioning(SimpleTestCase):
             name
             for name, node in SystemTables().children.items()
             if node.hidden
-            and isinstance(node.table, PostgresTable)
-            and node.table.access_scope is None
+            and isinstance(node.table, Table)
+            and getattr(node.table, "access_scope", None) is None
             and not _TRANSITIVE_SYSTEM_TABLE_SCOPES.get(f"system.{name}")
         )
         assert not unpartitioned, (

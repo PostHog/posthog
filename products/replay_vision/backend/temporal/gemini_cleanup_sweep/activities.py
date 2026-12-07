@@ -3,13 +3,12 @@ from datetime import UTC, datetime
 
 import structlog
 from temporalio import activity
-from temporalio.client import Client, WorkflowExecutionStatus
-from temporalio.service import RPCError, RPCStatusCode
 
 from posthog.temporal.common.client import async_connect
 from posthog.temporal.common.heartbeat import Heartbeater
 
 from products.replay_vision.backend.gemini_client import gemini_files_client
+from products.replay_vision.backend.temporal.activities.reaping import workflow_is_open
 from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.gemini_cleanup_sweep.constants import (
     DELETE_CONCURRENCY,
@@ -39,32 +38,6 @@ _FILE_RESULTS = (
     "skipped_temporal_error",
     "skipped_invalid_value",
 )
-
-_TERMINAL_STATUSES = frozenset(
-    {
-        WorkflowExecutionStatus.COMPLETED,
-        WorkflowExecutionStatus.FAILED,
-        WorkflowExecutionStatus.CANCELED,
-        WorkflowExecutionStatus.TERMINATED,
-        WorkflowExecutionStatus.TIMED_OUT,
-    }
-)
-
-
-async def _classify_workflow(temporal: Client, workflow_id: str) -> str:
-    """Returns ``"delete"``, ``"running"``, or ``"error"``."""
-    try:
-        desc = await temporal.get_workflow_handle(workflow_id).describe()
-    except RPCError as e:
-        if e.status == RPCStatusCode.NOT_FOUND:
-            return "delete"
-        return "error"
-    except Exception:
-        return "error"
-
-    if desc.status in _TERMINAL_STATUSES:
-        return "delete"
-    return "running"
 
 
 @activity.defn(name="replay_vision_sweep_gemini_files_activity")
@@ -103,8 +76,10 @@ async def _sweep_gemini_files(inputs: CleanupSweepInputs) -> CleanupSweepResult:
 
     async def _classify(tracked: TrackedFile) -> tuple[TrackedFile, str]:
         async with describe_sem:
-            outcome = await _classify_workflow(temporal, tracked.workflow_id)
-            return tracked, outcome
+            is_open = await workflow_is_open(temporal, tracked.workflow_id)
+        if is_open is None:
+            return tracked, "error"
+        return tracked, "running" if is_open else "delete"
 
     classifications = await asyncio.gather(*(_classify(t) for t in candidates))
     activity.heartbeat({"phase": "classified", "classified": len(classifications)})

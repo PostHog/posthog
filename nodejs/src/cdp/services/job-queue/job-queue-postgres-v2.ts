@@ -117,6 +117,7 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
             | 'CDP_CYCLOTRON_STRIP_PERSON_FROM_STATE_TEAMS'
             | 'CDP_CYCLOTRON_BACKGROUND_DEPTH_CHECK'
             | 'CDP_CYCLOTRON_RELEASE_WRITE_RETRY'
+            | 'CDP_CYCLOTRON_RELEASE_WRITE_RETRY_UNTIL_LIMIT_TEAMS'
             | 'CDP_SEALED_STATE_KEYS'
         > &
             Pick<CommonConfig, 'ENCRYPTION_SALT_KEYS'>
@@ -172,6 +173,7 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
             boundedPolls: this.config.CDP_CYCLOTRON_BOUNDED_POLLS,
             boundedFairDequeue: this.config.CDP_CYCLOTRON_BOUNDED_FAIR_DEQUEUE,
             releaseWriteRetry: this.config.CDP_CYCLOTRON_RELEASE_WRITE_RETRY,
+            releaseWriteRetryUntilLimitTeams: this.config.CDP_CYCLOTRON_RELEASE_WRITE_RETRY_UNTIL_LIMIT_TEAMS,
             includeEmptyBatches: true,
         })
 
@@ -445,11 +447,6 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
                 }
             })
         )
-    }
-
-    public async stillOwns(invocation: CyclotronJobInvocation): Promise<boolean> {
-        const job = this.pendingJobOf(invocation)
-        return job ? await job.stillOwned() : !invocation.queueLockId
     }
 
     public async heartbeatInvocations(invocations: CyclotronJobInvocation[]): Promise<void> {

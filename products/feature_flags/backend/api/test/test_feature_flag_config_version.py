@@ -7,6 +7,7 @@ from django.test import SimpleTestCase, override_settings
 from parameterized import parameterized
 from rest_framework import status
 
+from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.api.feature_flag import FeatureFlagSerializer
 from products.feature_flags.backend.models import FeatureFlag
 
@@ -194,6 +195,53 @@ class TestV2RowReads(APIBaseTest):
         filters_by_key = {flag["key"]: flag["filters"] for flag in response.json()["results"]}
         assert filters_by_key["v2-flag"] == V2_DOCUMENT
         assert filters_by_key["v1-flag"]["groups"] == [{"properties": [], "rollout_percentage": 100}]
+
+    def test_experiment_eligible_list_includes_a_flag_with_an_experiment_rule(self) -> None:
+        experiment_rule = {
+            "id": "0193a1b2-0000-7000-8000-000000000001",
+            "rule_type": "experiment",
+            "targeting": {"properties": []},
+            "paused": False,
+            "rollout_percentage": 100,
+            "on_rollout_miss": "continue",
+            "assignment_algorithm": "sha1_60_v1",
+            "seed": "seed",
+            "variants": [
+                {"key": "control", "weight": 50, "value": False},
+                {"key": "test", "weight": 50, "value": True},
+            ],
+        }
+        FeatureFlag.objects.create(
+            team=self.team,
+            key="v2-experiment-flag",
+            created_by=self.user,
+            filters={**V2_DOCUMENT, "rules": [experiment_rule]},
+        )
+
+        response = self.client.get(f"/api/projects/{self.team.id}/feature_flags/?eligible_for_experiment=true")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert [(flag["key"], flag["is_eligible_for_experiment"]) for flag in response.json()["results"]] == [
+            ("v2-experiment-flag", True)
+        ]
+
+    def test_experiment_metadata_names_the_rule_each_experiment_runs_on(self) -> None:
+        rule_id = "0193a1b2-0000-7000-8000-000000000002"
+        flag = FeatureFlag.objects.create(
+            team=self.team, key="v2-held-rule-flag", created_by=self.user, filters=V2_DOCUMENT
+        )
+        on_rule = create_experiment(
+            team_id=self.team.id, feature_flag_id=flag.id, name="On a rule", feature_flag_rule_id=rule_id
+        )
+        archived = create_experiment(team_id=self.team.id, feature_flag_id=flag.id, name="Archived", archived=True)
+
+        response = self.client.get(f"/api/projects/{self.team.id}/feature_flags/{flag.id}/")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert sorted(
+            (experiment["id"], experiment["feature_flag_rule_id"])
+            for experiment in response.json()["experiment_set_metadata"]
+        ) == sorted([(on_rule, rule_id), (archived, None)])
 
     def test_activity_and_version_history_read_the_v2_row(self) -> None:
         activity = self.client.get(f"/api/projects/{self.team.id}/feature_flags/{self.v2_flag.id}/activity/")

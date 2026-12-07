@@ -12,12 +12,13 @@ from posthog.clickhouse.query_tagging import Product, tags_context
 from posthog.hogql_queries.events_query_runner import EventsQueryRunner
 from posthog.hogql_queries.paginators import HogQLHasMorePaginator
 from posthog.hogql_queries.query_runner import QueryRunner
-from posthog.session_recordings.constants import (
+
+from products.session_replay.backend.facade.contracts import (
+    DEFAULT_EVENT_FIELDS,
     DEFAULT_TOTAL_EVENTS_PER_QUERY,
     EXTRA_SUMMARY_EVENT_FIELDS,
     MAX_TOTAL_EVENTS_PER_QUERY,
 )
-from posthog.session_recordings.queries.session_replay_events import DEFAULT_EVENT_FIELDS
 
 # Type alias for convenience
 SessionEventsResults = dict[str, list[list[Any]]]  # session_id -> events mapping

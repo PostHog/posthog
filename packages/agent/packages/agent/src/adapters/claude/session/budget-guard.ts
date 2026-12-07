@@ -86,10 +86,22 @@ export const DEFAULT_MODEL_PRICES: readonly ModelPriceRule[] = [
     price: { input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10 },
   },
   {
+    match: /fable-5-1/i,
+    price: { input: 10, output: 50, cacheRead: 0.25, cacheWrite: 12.5 },
+  },
+  {
     match: /fable|mythos/i,
     price: { input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5 },
   },
+  {
+    match: /opus-5-5/i,
+    price: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+  },
   { match: /opus/i, price: OPUS_PRICE },
+  {
+    match: /sonnet-5-5/i,
+    price: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+  },
   {
     match: /sonnet-5/i,
     price: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
@@ -115,8 +127,20 @@ export const DEFAULT_MODEL_PRICES: readonly ModelPriceRule[] = [
     price: { input: 0.15, output: 0.5, cacheRead: 0.03, cacheWrite: 0.15 },
   },
   {
+    match: /glm-5\.2/i,
+    price: { input: 1.4, output: 4.4, cacheRead: 0.26, cacheWrite: 1.4 },
+  },
+  {
     match: /glm/i,
     price: { input: 1.4, output: 4.4, cacheRead: 0.14, cacheWrite: 1.4 },
+  },
+  {
+    match: /kimi-k3\.1-pro-highspeed/i,
+    price: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 4 },
+  },
+  {
+    match: /kimi-k3\.1-pro/i,
+    price: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2 },
   },
   {
     match: /kimi/i,
@@ -127,12 +151,8 @@ export const DEFAULT_MODEL_PRICES: readonly ModelPriceRule[] = [
     price: { input: 0.6, output: 2.4, cacheRead: 0.014, cacheWrite: 0.6 },
   },
   {
-    match: /deepseek-v4\.1-flash-1017/i,
-    price: { input: 0.3, output: 1.2, cacheRead: 0.007, cacheWrite: 0.3 },
-  },
-  {
     match: /deepseek/i,
-    price: { input: 0.13, output: 0.26, cacheRead: 0.028, cacheWrite: 0.13 },
+    price: { input: 0.3, output: 1.2, cacheRead: 0.007, cacheWrite: 0.3 },
   },
 ];
 

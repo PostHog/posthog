@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 import textwrap
 from datetime import UTC, datetime, timedelta
@@ -16,6 +17,7 @@ from products.signals.backend.scout_harness.config_registry import register_miss
 from products.signals.backend.scout_harness.deprecation import ScoutDeprecation
 from products.signals.backend.scout_harness.lazy_seed import (
     _MAX_SKILL_FILE_COUNT,
+    SCOUT_ROLE_OPERATIONAL,
     CanonicalSkill,
     CanonicalSkillFile,
     CanonicalSkillParseError,
@@ -877,6 +879,16 @@ class TestShippedMemoryUpkeepScout:
         # only while the skill still moves them to the new prefix.
         assert f"`{DREAM_LEGACY_CANDIDATE_KEY_PREFIX}<kind>:<subject>`" in skill.body
         assert not skill_uses_report_channel(list(skill.allowed_tools))
+        # Without the role a released project gets the scout seeded disabled, so it never runs.
+        assert skill.role == SCOUT_ROLE_OPERATIONAL
+        # The pre-check's memory branch counts other scouts' entries, and only the key prefixes
+        # tell this scout's own entries apart, so a renamed prefix would count them too.
+        dream_prefix = os.path.commonprefix(
+            [DREAM_DIGEST_KEY_PREFIX, DREAM_EVIDENCE_KEY_PREFIX, DREAM_LEGACY_CANDIDATE_KEY_PREFIX]
+        )
+        assert skill.precheck_query is not None
+        for prefix in (LEARNED_KEY_PREFIX, dream_prefix):
+            assert f"key NOT LIKE '{prefix}%'" in skill.precheck_query
 
 
 class TestShippedBillingScoutVocabulary:

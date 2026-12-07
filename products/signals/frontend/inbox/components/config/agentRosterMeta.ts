@@ -108,7 +108,7 @@ export const AGENT_ROSTER_GROUPS: AgentRosterGroup[] = [
                 entitiesAreUserCreated: true,
                 docsUrl: 'https://posthog.com/docs/replay-vision',
                 docsLabel: 'Replay vision',
-                manageUrl: urls.replayVision(),
+                manageUrl: urls.replayVisionNewScanner(),
             },
             {
                 source: 'llm_analytics',
