@@ -8,9 +8,6 @@ from temporalio import common
 
 from posthog.temporal.common.base import PostHogWorkflow
 
-with wf.unsafe.imports_passed_through():
-    pass
-
 from products.replay_vision.backend.models.replay_observation import ObservationTrigger
 from products.replay_vision.backend.temporal.activities.advance_scanner_watermark import (
     advance_scanner_watermark_activity,

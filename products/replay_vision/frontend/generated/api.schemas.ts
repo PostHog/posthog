@@ -1158,7 +1158,7 @@ export interface ObservationFeedDismissalApi {
  * Async-accepted response for POST /vision/scanners/{id}/observations/{id}/retry/.
  */
 export interface RetryResponseApi {
-    /** Temporal workflow id for the re-run. The retried observation row is deleted; look up its replacement via GET /vision/scanners/{id}/observations/?session_id=<session_id>. */
+    /** Temporal workflow id for the re-run. The observation keeps its id and returns to pending once the re-run starts. */
     workflow_id: string
 }
 

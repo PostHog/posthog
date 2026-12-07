@@ -36,6 +36,7 @@ from products.replay_vision.backend.models.replay_observation import (
     ReplayObservation,
 )
 from products.replay_vision.backend.models.replay_observation_label import ReplayObservationLabel
+from products.replay_vision.backend.models.replay_observation_view import ReplayObservationView
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
 from products.replay_vision.backend.models.replay_vision_admission_budget import ReplayVisionAdmissionBudget
 from products.replay_vision.backend.quota import QuotaSnapshot, compute_scanner_budget
@@ -1032,12 +1033,18 @@ class TestCreateObservationActivity:
             team=scanner.team,
             session_id="sess-retake",
             status=seeded_status,
+            error_reason="provider_transient:Timed out.",
+            started_at=timezone.now(),
             workflow_id="wf-old",
             scanner_snapshot=snapshot_for(scanner),
             triggered_by=ObservationTrigger.SCHEDULE,
             completed_at=timezone.now(),
         )
         ReplayObservationLabel.objects.create(observation=existing, team=scanner.team, is_correct=False)
+        viewer = User.objects.create(email="retake-viewer@example.com")
+        ReplayObservationView.objects.for_team(scanner.team_id).create(
+            observation=existing, team=scanner.team, user=viewer
+        )
 
         with unsynced_allowance(credit_limit=1_000_000):
             result = create_observation_activity(
@@ -1055,8 +1062,15 @@ class TestCreateObservationActivity:
         assert result.observation_id == existing.id
         existing.refresh_from_db()
         assert existing.status == (ObservationStatus.PENDING if expect_retaken else seeded_status)
+        # The failed attempt's error would otherwise still show once the re-run succeeds.
+        assert (existing.error_reason == "") is expect_retaken
+        assert (existing.started_at is None) is expect_retaken
         # The failed attempt's rating would otherwise read as a verdict on the new result.
         assert ReplayObservationLabel.objects.filter(observation_id=existing.id).exists() is not expect_retaken
+        # A view of the failed attempt would otherwise mark the new result as already seen.
+        assert (
+            ReplayObservationView.objects.unscoped().filter(observation_id=existing.id).exists() is not expect_retaken
+        )
 
     @parameterized.expand([("scanner_cap", True), ("org_limit", False)])
     def test_retry_near_the_cap_reclaims_its_own_pending_row(self, _name: str, scanner_capped: bool) -> None:

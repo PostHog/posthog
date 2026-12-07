@@ -77,7 +77,9 @@ async def _sweep_gemini_files(inputs: CleanupSweepInputs) -> CleanupSweepResult:
     async def _classify(tracked: TrackedFile) -> tuple[TrackedFile, str]:
         async with describe_sem:
             is_open = await workflow_is_open(temporal, tracked.workflow_id)
-            return tracked, "error" if is_open is None else "running" if is_open else "delete"
+        if is_open is None:
+            return tracked, "error"
+        return tracked, "running" if is_open else "delete"
 
     classifications = await asyncio.gather(*(_classify(t) for t in candidates))
     activity.heartbeat({"phase": "classified", "classified": len(classifications)})

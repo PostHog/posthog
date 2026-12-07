@@ -1,6 +1,7 @@
+import datetime as dt
 from collections.abc import Callable, Container
 from functools import partial
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from django.db import transaction
 from django.utils import timezone
@@ -43,6 +44,13 @@ logger = structlog.get_logger(__name__)
 _FAILURE_KINDS: frozenset[ErrorKind] = frozenset(FailureKind)
 
 
+def _terminal_event_uuid(observation_id: UUID, attempt_created_at: dt.datetime) -> str:
+    """One dedup key per attempt: a retry re-runs the same row, and each attempt has one terminal transition.
+
+    `created_at` is reset on every retake, so it tells the attempts apart."""
+    return str(uuid5(observation_id, attempt_created_at.isoformat()))
+
+
 def _kind_from_error_reason(error_reason: str, valid_kinds: Container[ErrorKind]) -> str:
     """The kind as a metric label, or `"unknown"` when it is missing or not valid for this status."""
     kind = parse_error_reason(error_reason).kind
@@ -74,16 +82,16 @@ def _capture_terminal_scan(*, observation_id: UUID, status: ObservationStatus, s
         "team__uuid",
         "scanner_id",
         "triggered_by",
+        "created_at",
         "scanner_snapshot__model",
         "scanner_snapshot__scanner_version",
     ).get(pk=observation_id)
     posthoganalytics.capture(
         distinct_id=replay_vision_distinct_id(obs["team_id"]),
         event=event,
-        # Deterministic dedup key. Exactly one terminal transition ever lands per observation, so
-        # sharing the key with `replay_vision_scan_completed` also stops one scan being counted as
+        # Sharing the key with `replay_vision_scan_completed` also stops one attempt being counted as
         # both a success and a failure.
-        uuid=str(observation_id),
+        uuid=_terminal_event_uuid(observation_id, obs["created_at"]),
         properties={
             "observation_id": str(observation_id),
             "scanner_id": str(obs["scanner_id"]),
@@ -268,7 +276,7 @@ def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> None:
         distinct_id=replay_vision_distinct_id(obs["team_id"]),
         event="replay_vision_scan_completed",
         # Deterministic event uuid (dedup key) so an ingestion-side retry can't produce a duplicate row.
-        uuid=str(inputs.observation_id),
+        uuid=_terminal_event_uuid(inputs.observation_id, obs["created_at"]),
         properties={
             "observation_id": str(inputs.observation_id),
             "scanner_id": str(obs["scanner_id"]),

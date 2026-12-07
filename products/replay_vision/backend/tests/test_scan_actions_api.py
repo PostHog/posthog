@@ -26,7 +26,6 @@ from products.replay_vision.backend.models.replay_observation import (
     ObservationTrigger,
     ReplayObservation,
 )
-from products.replay_vision.backend.models.replay_observation_label import ReplayObservationLabel
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerOrigin
 from products.replay_vision.backend.scan_trigger import WorkflowStartOutcome, start_apply_scanner_workflow
 from products.replay_vision.backend.temporal.constants import on_demand_priority
@@ -816,8 +815,7 @@ class TestRetryActions(_VisionAPITestCase):
     def test_retry_keeps_row_when_the_scanners_own_limit_is_reached(
         self, mock_sync_connect: MagicMock, mock_async_to_sync: MagicMock
     ) -> None:
-        # Retry deletes the failed row before dispatching; without this gate the refused replacement
-        # leaves the row gone while the caller is told the retry started.
+        # Without this gate the caller is told the retry started while the workflow refuses the scan.
         start_workflow = MagicMock()
         mock_async_to_sync.return_value = start_workflow
         observation = self._create_failed("sess-scanner-limit")
@@ -831,60 +829,34 @@ class TestRetryActions(_VisionAPITestCase):
         self.assertTrue(ReplayObservation.objects.filter(id=observation.id).exists())
         start_workflow.assert_not_called()
 
-    def test_retry_dispatch_failure_returns_503_with_row_and_label_restored(
+    def test_retry_dispatch_failure_returns_503_and_keeps_the_failed_row(
         self, mock_sync_connect: MagicMock, mock_async_to_sync: MagicMock
     ) -> None:
-        # The replacement run never started, so the failed row must come back instead of leaving the
-        # recording looking unscanned while the usage ledger still counts the failed attempt. The delete
-        # cascades the shared rating away, so restoring only the row silently loses the team's feedback
-        # while the response claims the observation was kept.
         mock_sync_connect.return_value = MagicMock()
         mock_async_to_sync.return_value = MagicMock(side_effect=RuntimeError("temporal unavailable"))
         observation = self._create_failed("sess-broken")
-        original_created_at = observation.created_at
-        label = ReplayObservationLabel.objects.create(
-            observation=observation, team=self.team, is_correct=False, feedback="missed the error banner"
-        )
 
         resp = self.client.post(self.retry_url(str(observation.id)))
         self.assertEqual(resp.status_code, 503)
         # `detail` is what the frontend toast surfaces; `error` would be silently dropped.
         self.assertIn("was kept", resp.json()["detail"])
-        restored = ReplayObservation.objects.get(id=observation.id)
-        self.assertEqual(restored.status, ObservationStatus.FAILED)
-        self.assertEqual(restored.created_at, original_created_at)
-        restored_label = ReplayObservationLabel.objects.get(observation_id=observation.id)
-        self.assertEqual(restored_label.id, label.id)
-        self.assertFalse(restored_label.is_correct)
-        self.assertEqual(restored_label.feedback, "missed the error banner")
-        self.assertEqual(restored_label.created_at, label.created_at)
+        self.assertEqual(ReplayObservation.objects.get(id=observation.id).status, ObservationStatus.FAILED)
 
-    def test_retry_returns_429_and_keeps_row_and_label_when_the_atomic_claim_is_refused(
+    def test_retry_returns_429_when_the_atomic_claim_is_refused(
         self, mock_sync_connect: MagicMock, mock_async_to_sync: MagicMock
     ) -> None:
-        # The claim can refuse after the snapshot pre-check passed. Claiming before the delete keeps a
-        # capped retry a pure no-op: deleting first would cascade away the team's rating on a request
-        # that changes nothing.
+        # The claim can refuse after the snapshot pre-check passed.
         mock_sync_connect.return_value = MagicMock()
         start_workflow = MagicMock()
         mock_async_to_sync.return_value = start_workflow
         observation = self._create_failed("sess-capped")
-        original_created_at = observation.created_at
-        ReplayObservationLabel.objects.create(
-            observation=observation, team=self.team, is_correct=False, feedback="missed the error banner"
-        )
 
         with patch("products.replay_vision.backend.scan_trigger.try_claim_enqueue_slot", return_value=False):
             resp = self.client.post(self.retry_url(str(observation.id)))
 
         self.assertEqual(resp.status_code, 429, resp.json())
         start_workflow.assert_not_called()
-        restored = ReplayObservation.objects.get(id=observation.id)
-        self.assertEqual(restored.status, ObservationStatus.FAILED)
-        self.assertEqual(restored.created_at, original_created_at)
-        self.assertEqual(
-            ReplayObservationLabel.objects.get(observation_id=observation.id).feedback, "missed the error banner"
-        )
+        self.assertEqual(ReplayObservation.objects.get(id=observation.id).status, ObservationStatus.FAILED)
 
     def _personal_api_key(self, scopes: list[str]) -> str:
         value = generate_random_token_personal()
@@ -939,8 +911,9 @@ class TestRetryActions(_VisionAPITestCase):
 
         resp = self.client.post(self.retry_url(str(observation.id)))
         self.assertEqual(resp.status_code, 409, resp.json())
-        # The restart was blocked, so the failed row is restored and the retry can be attempted again.
         self.assertTrue(ReplayObservation.objects.filter(id=observation.id).exists())
+        # The racing retry's workflow has not retaken the failed row yet, so the claim is all that counts it.
+        self.assertEqual(pending_enqueue_claims(self.team.id)["team"], 1)
 
     def test_retry_works_on_session_scoped_route(
         self, mock_sync_connect: MagicMock, mock_async_to_sync: MagicMock

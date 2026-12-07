@@ -1,4 +1,6 @@
 import json
+import uuid
+import datetime as dt
 from typing import Any
 
 import pytest
@@ -16,7 +18,7 @@ from posthog.usage_ingestion.client import UsageRecord
 from products.replay_vision.backend.billing import observation_credits_for_model
 from products.replay_vision.backend.core.scanners.monitor import MonitorOutput
 from products.replay_vision.backend.core.scanners.scorer import ScorerOutput
-from products.replay_vision.backend.models.replay_observation import ObservationStatus
+from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
 from products.replay_vision.backend.models.replay_observation_usage import ReplayObservationUsage
 from products.replay_vision.backend.models.replay_scanner import ScannerType
 from products.replay_vision.backend.temporal.activities.emit_observation_event import _emit_event
@@ -330,7 +332,7 @@ class TestObservationStateActivities:
         [event] = payload["batch"]
         assert event["event"] == "replay_vision_scan_completed"
         assert event["distinct_id"] == f"replay-vision:{observation.team_id}"
-        assert event["uuid"] == str(observation.id)
+        assert event["uuid"] == str(uuid.uuid5(observation.id, observation.created_at.isoformat()))
         properties = event["properties"]
         assert properties["scanner_id"] == str(scanner.id)
         assert properties["scanner_type"] == model_output.scanner_type.value
@@ -381,13 +383,20 @@ class TestObservationStateActivities:
         ) as capture:
             activity_fn(inputs)
             activity_fn(inputs)  # retry: the transition is sticky, so no second event
+            first_attempt_call = capture.call_args
+            # A person's retry re-runs the same row, and its terminal event must not dedup into the first one.
+            ReplayObservation.objects.filter(pk=observation.id).update(
+                status=ObservationStatus.RUNNING, completed_at=None, created_at=timezone.now() + dt.timedelta(seconds=1)
+            )
+            activity_fn(inputs)
 
-        capture.assert_called_once()
-        kwargs = capture.call_args.kwargs
+        assert capture.call_count == 2
+        kwargs = first_attempt_call.kwargs
         assert kwargs["event"] == expected_event
         assert kwargs["distinct_id"] == f"replay-vision:{observation.team_id}"
-        # Shared with the success event, so one scan can never count as both.
-        assert kwargs["uuid"] == str(observation.id)
+        # Shared with the success event, so one attempt can never count as both.
+        assert kwargs["uuid"] == str(uuid.uuid5(observation.id, observation.created_at.isoformat()))
+        assert capture.call_args.kwargs["uuid"] != kwargs["uuid"]
         properties = kwargs["properties"]
         assert properties["kind"] == expected_kind
         assert properties["scanner_type"] == "monitor"

@@ -252,7 +252,7 @@ describe('replayObservationLogic', () => {
         }
     })
 
-    // Retry deletes the row and mints a pending replacement with no verdict, so the redirect must
+    // A retry puts the row back to pending with no verdict, so the redirect must
     // drop the reader's filters and page — a filtered list would hide the row it promises "shortly".
     it('retry lands on the unfiltered scanner page, not the reader saved list view', async () => {
         router.actions.push(urls.replayVisionObservation('obs-1'), { tab: 'observations', verdict: 'yes', page: 2 })

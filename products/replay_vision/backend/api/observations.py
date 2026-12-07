@@ -653,8 +653,8 @@ class RetryResponseSerializer(serializers.Serializer):
 
     workflow_id = serializers.CharField(
         help_text=(
-            "Temporal workflow id for the re-run. The retried observation row is deleted; look up its "
-            "replacement via GET /vision/scanners/{id}/observations/?session_id=<session_id>."
+            "Temporal workflow id for the re-run. The observation keeps its id and returns to pending once the "
+            "re-run starts."
         ),
     )
 
@@ -1438,7 +1438,7 @@ class ReplayObservationViewSet(
     )
     @action(detail=True, methods=["post"], required_scopes=["replay_scanner:write", "session_recording:read"])
     def retry(self, request: Request, **kwargs: Any) -> Response:
-        """Delete a failed or ineligible observation and re-run its scanner on the same recording. Returns 202 with the workflow handle."""
+        """Re-run the scanner on a failed or ineligible observation's recording, in place. Returns 202 with the workflow handle."""
         observation = self.get_object()
         # The nested route already resolved the scanner for RBAC; the session route pays one FK fetch.
         scanner = getattr(self, "_scanner_for_url_cache", None) or observation.scanner
@@ -1448,14 +1448,10 @@ class ReplayObservationViewSet(
         # observation should hear that it isn't retryable rather than about consent.
         if observation.status not in (ObservationStatus.FAILED, ObservationStatus.INELIGIBLE):
             raise ValidationError("Only failed or ineligible observations can be retried.")
-        # Consent is gated before the row is touched: the replacement workflow fails closed at create
-        # time when consent is off, and the sweep never revisits past sessions, so a delete would leave
-        # nothing behind.
+        # Consent is gated here because the re-run fails closed at create time when consent is off, which
+        # would only burn the retry.
         require_ai_consent(self.team.id, "retry a Replay Vision scan")
         outcome, workflow_id = retry_observation(observation=observation, user=cast(User, request.user))
-        if outcome is RetryOutcome.NOT_RETRYABLE:
-            # Re-read under the row lock disagreed with the check above; a racing retry won.
-            raise ValidationError("Only failed or ineligible observations can be retried.")
         if outcome is RetryOutcome.CAPPED:
             raise Throttled(detail="This team is at its in-flight observation limit. Try again in a few minutes.")
         if outcome is RetryOutcome.ALREADY_RUNNING:

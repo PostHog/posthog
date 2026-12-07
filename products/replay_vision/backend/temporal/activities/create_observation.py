@@ -26,8 +26,12 @@ from products.replay_vision.backend.models.replay_observation import (
     ObservationTrigger,
     ReplayObservation,
 )
+from products.replay_vision.backend.models.replay_observation_feed_dismissal import ReplayObservationFeedDismissal
+from products.replay_vision.backend.models.replay_observation_feed_impression import ReplayObservationFeedImpression
 from products.replay_vision.backend.models.replay_observation_label import ReplayObservationLabel
 from products.replay_vision.backend.models.replay_observation_media import ReplayObservationMedia
+from products.replay_vision.backend.models.replay_observation_rank import ReplayObservationRank
+from products.replay_vision.backend.models.replay_observation_view import ReplayObservationView
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner
 from products.replay_vision.backend.models.replay_scanner_backfill import BackfillStatus, ReplayScannerBackfill
 from products.replay_vision.backend.models.replay_vision_admission_budget import (
@@ -35,6 +39,7 @@ from products.replay_vision.backend.models.replay_vision_admission_budget import
     org_admission_budget_row,
     write_scanner_admission_budget,
 )
+from products.replay_vision.backend.models.vision_alert import VisionAlertMatch
 from products.replay_vision.backend.quota import (
     BillingPeriod,
     OrgCreditCap,
@@ -302,7 +307,38 @@ def _retakeable_statuses(inputs: CreateObservationInputs, backfill: ReplayScanne
     return ()
 
 
-def _retake_failed_row(
+def _clear_prior_attempt(observation: ReplayObservation) -> None:
+    """Delete what hangs off the row's earlier attempt, as the CASCADE did when a retry replaced the row.
+
+    A model that gains a foreign key to ReplayObservation belongs here too, or it carries over to the new result."""
+    ReplayObservationLabel.objects.filter(observation_id=observation.id, team_id=observation.team_id).delete()
+    # Loaded rather than bulk-deleted so the post_delete receiver expires the exported assets.
+    ReplayObservationMedia.objects.unscoped().filter(observation_id=observation.id).delete()
+    for model in (
+        ReplayObservationRank,
+        ReplayObservationView,
+        ReplayObservationFeedImpression,
+        ReplayObservationFeedDismissal,
+        VisionAlertMatch,
+    ):
+        model.objects.unscoped().filter(observation_id=observation.id).delete()
+
+
+_RETAKE_KEEPS = frozenset({"id", "scanner", "team", "session_id"})
+
+
+def _fresh_attempt_defaults(row_fields: dict[str, Any]) -> dict[str, Any]:
+    """Model defaults for every column `row_fields` leaves out, so a retake starts from what an insert would.
+
+    Without it the failed attempt's error_reason, started_at and session metadata would survive onto the new run."""
+    return {
+        field.attname: field.get_default()
+        for field in ReplayObservation._meta.concrete_fields
+        if field.name not in _RETAKE_KEEPS and field.name not in row_fields and field.attname not in row_fields
+    }
+
+
+def _retake_finished_row(
     inputs: CreateObservationInputs, row_fields: dict[str, Any], statuses: tuple[str, ...]
 ) -> CreateObservationOutput | None:
     """Retake the session's finished row in place, so the scan re-runs without freeing the UNIQUE slot.
@@ -310,14 +346,11 @@ def _retake_failed_row(
     Filtered on `statuses` so a concurrent success wins and this no-ops."""
     retaken = ReplayObservation.objects.filter(
         scanner_id=inputs.scanner_id, session_id=inputs.session_id, status__in=statuses
-    ).update(**row_fields)
+    ).update(**_fresh_attempt_defaults(row_fields), **row_fields)
     if not retaken:
         return None
     existing = ReplayObservation.objects.get(scanner_id=inputs.scanner_id, session_id=inputs.session_id)
-    if inputs.triggered_by == ObservationTrigger.RETRY:
-        # A rating or a frame of the failed attempt would otherwise sit on the new result.
-        ReplayObservationLabel.objects.filter(observation_id=existing.id, team_id=existing.team_id).delete()
-        ReplayObservationMedia.objects.unscoped().filter(observation_id=existing.id).delete()
+    _clear_prior_attempt(existing)
     # Route through the validator so a malformed snapshot surfaces as a tagged non-retryable error.
     existing_snapshot = ScannerSnapshot.load_for(existing.id, existing.scanner_snapshot)
     return CreateObservationOutput(
@@ -485,7 +518,7 @@ def _create_observation(inputs: CreateObservationInputs) -> CreateObservationOut
             # a rolled-back retake then gives the credits back. It cannot wait for the IntegrityError
             # handler, which runs after the transaction aborted.
             if retakeable := _retakeable_statuses(inputs, backfill):
-                retaken_output = _retake_failed_row(inputs, row_fields, retakeable)
+                retaken_output = _retake_finished_row(inputs, row_fields, retakeable)
                 if retaken_output is not None:
                     return retaken_output
 
@@ -530,7 +563,7 @@ def _create_observation(inputs: CreateObservationInputs) -> CreateObservationOut
         # Route through the validator so a malformed legacy snapshot surfaces as a tagged non-retryable error.
         existing_snapshot = ScannerSnapshot.load_for(existing.id, existing.scanner_snapshot)
         if existing.status in _retakeable_statuses(inputs, backfill):
-            # The row turned FAILED after admission looked at it. A retake here would skip admission, so retry
+            # The row finished after admission looked at it. A retake here would skip admission, so retry
             # the activity, which retakes it under admission.
             raise ApplicationError(
                 f"Observation for ({inputs.scanner_id}, {inputs.session_id}) failed mid-create",
