@@ -80,10 +80,13 @@ Scheme-independent values live in `src/ui/tokens.ts`. Colors and everything deri
 Demo mode shows Liquid Glass on phone chrome. For signed-in use, the `mobile-liquid-glass` feature flag turns it on.
 The custom navigation capsule keeps its icon slots, unread dot and separate Chat button. The capsule is 64pt tall
 with 7pt of horizontal padding, the accent-tinted selection is 50pt tall and the Chat pill is 58pt tall.
-The bottom scroll edge fades in blur over the content from 28pt above the bar.
+The bottom scroll edge fades in blur over the content from 28pt above the bar. Android draws this fade with one masked blur to keep scrolling smooth.
+Tapping Chat opens a single glass field above the keyboard. Expanding it into a full chat keeps the draft.
+When iPhone Duo displays its native rail, Chat opens from the compose button beside the content.
 
 `GlassSurface` uses native glass on supported iOS versions. Older iOS and Android use blur or a themed fill
-when blur is unavailable. The tabs header uses the same material, and More opens from the header capsule with
+when blur is unavailable. Android uses a stronger fill over colored content. Its floating composer uses an opaque fill because its native screen cannot blur the tab underneath.
+The header backdrop covers the title row and fades below it. More opens from the header capsule with
 the existing project, status, and account actions. Rows, cards, charts and messages keep their solid surfaces.
 
 ## Proportions
@@ -119,7 +122,7 @@ Its 16pt input has an explicit 20pt line height, centered vertically without And
   The title truncates before either control and stays out of the accessibility tree; the content title remains the heading.
   This pattern covers Settings, browse lists, dashboards, insights, web analytics, scrollable full-screen charts,
   Errors, issues, Sessions, recordings, reports and full reports. Tab titles stay in their shared navigation row.
-- **Header backdrop.** Tab, pushed-page and chat headers use `HeaderBackdrop` with blur intensity 26.6 and the theme's existing tint. Blur and tint remain visible from the lower edge, gain strength through the upper half, and reach full strength at the top. Tab backdrops end just below the logo and title; status lines and controls do not extend them.
+- **Header backdrop.** Tab, pushed-page and chat headers use `HeaderBackdrop` with blur intensity 26.6 and the theme's existing tint. The blur and tint keep their strength through the header row and fade over the next 8pt. A tab’s status line leaves that fade in the same place.
   `ScreenBlur` keeps each screen's content inside an Android `BlurTargetView` and its header outside that target.
   Reports and chat bodies can pass their existing target explicitly. Loading, empty and error states retain the same backdrop.
 - **Text wrapping.** The prototype sets `text-wrap: pretty`. iOS gets the same behavior from

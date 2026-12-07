@@ -395,6 +395,7 @@ export function LiveFilterSheet({ onClose }: { onClose: () => void }): ReactElem
             scrollGesture={gesture}
             dragResetKey={editing}
             glass={glass}
+            hideTabBar={glass}
             maxHeight={maxHeight}
             accessibilityLabel={editing ? LIVE_FILTER_FIELDS[editing] : 'Live filters'}
             testID="live-filter-sheet"

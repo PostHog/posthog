@@ -1,5 +1,6 @@
 import { type ComponentType, type ReactElement, type ReactNode, useState } from 'react'
 import {
+    Platform,
     Pressable,
     type StyleProp,
     StyleSheet,
@@ -118,7 +119,13 @@ export function ChatComposerChrome({ field, children, style, contentStyle }: Cha
             {floating && size.width > 0 ? (
                 <Animated.View style={[styles.material, surface]} pointerEvents="none">
                     {focused ? <View style={styles.focusRing} /> : null}
-                    <GlassSurface style={styles.fill} variant="thick" radius={COMPOSE_RADIUS} />
+                    {/* The tab behind the composer is on a separate native screen and cannot be blurred on Android. */}
+                    <GlassSurface
+                        style={styles.fill}
+                        variant="thick"
+                        radius={COMPOSE_RADIUS}
+                        opaque={Platform.OS === 'android'}
+                    />
                     <Animated.View style={[styles.tint, tint]} />
                 </Animated.View>
             ) : null}

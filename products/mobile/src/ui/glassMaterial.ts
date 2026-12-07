@@ -80,6 +80,9 @@ const SCHEME_LIGHT: Record<Theme['scheme'], Light> = {
     },
 }
 
+const REGULAR_FILL: Record<Theme['scheme'], number> = { light: 0.22, dark: 0.42 }
+const ANDROID_REGULAR_FILL: Record<Theme['scheme'], number> = { light: 0.76, dark: 0.82 }
+
 // Selected slot fills: the accent mixed with a little white, then made translucent so the bar shows through.
 const SELECTION_FILL: Record<Theme['scheme'], string> = {
     light: withAlpha('#FF9F80', 0.51),
@@ -117,25 +120,29 @@ function compose(fill: string, solidFill: string, light: Light): GlassMaterial {
     }
 }
 
-export function glassMaterial(variant: GlassVariant, { colors, scheme }: Theme): GlassMaterial {
+export function glassMaterial(variant: GlassVariant, { colors, scheme }: Theme, android = false): GlassMaterial {
     const base = SCHEME_LIGHT[scheme]
     switch (variant) {
         case 'accent':
-            return compose(withAlpha(colors.accent, 0.82), withAlpha(colors.accent, 0.94), {
-                ...base,
-                sheen: 0.32,
-                top: withAlpha(WHITE, 0.7),
-                bottom: withAlpha(BLACK, 0.18),
-                glow: withAlpha(WHITE, 0.28),
-                rim: { start: 0.9, end: 0.35 },
-                blur: 4,
-                saturate: 1.8,
-                brightness: 1.05,
-            })
+            return compose(
+                withAlpha(colors.accent, android ? 0.94 : 0.82),
+                withAlpha(colors.accent, android ? 0.98 : 0.94),
+                {
+                    ...base,
+                    sheen: android ? 0.19 : 0.32,
+                    top: withAlpha(WHITE, 0.7),
+                    bottom: withAlpha(BLACK, 0.18),
+                    glow: withAlpha(WHITE, 0.28),
+                    rim: { start: 0.9, end: 0.35 },
+                    blur: 4,
+                    saturate: 1.8,
+                    brightness: 1.05,
+                }
+            )
         case 'thick':
             // Menus, sheets, toasts and the composer carry rows of text, so they take more fill and a wider blur.
             return compose(
-                withAlpha(colors.surface, scheme === 'dark' ? 0.72 : 0.64),
+                withAlpha(colors.surface, android ? 0.9 : scheme === 'dark' ? 0.72 : 0.64),
                 withAlpha(colors.surface, 0.96),
                 {
                     ...base,
@@ -182,9 +189,9 @@ export function glassMaterial(variant: GlassVariant, { colors, scheme }: Theme):
             }
         default:
             return compose(
-                withAlpha(colors.surface, scheme === 'dark' ? 0.42 : 0.22),
+                withAlpha(colors.surface, (android ? ANDROID_REGULAR_FILL : REGULAR_FILL)[scheme]),
                 withAlpha(colors.surface, 0.9),
-                base
+                android ? { ...base, blur: 6 } : base
             )
     }
 }

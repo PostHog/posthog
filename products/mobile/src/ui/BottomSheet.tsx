@@ -11,7 +11,7 @@ import { Scrim } from './Scrim'
 import { SceneDimensionsContext } from './sceneDimensions'
 import { createStyles, useTheme } from './theme'
 import { layout, motion, radii } from './tokens'
-import { useOverlayBack } from './useOverlayBack'
+import { useOverlayBack, useOverlayTabBarHidden } from './useOverlayBack'
 import { useOverlayFrame } from './useOverlayFrame'
 import { useOverlayPane } from './useOverlayPane'
 import { usePresence } from './usePresence'
@@ -33,6 +33,7 @@ interface BottomSheetProps {
     /** Defaults to `surface`. Sheets that hold surface cards use the screen background. */
     backgroundColor?: string
     glass?: boolean
+    hideTabBar?: boolean
     maxHeight?: number
     accessibilityLabel?: string
     testID?: string
@@ -89,6 +90,7 @@ export function BottomSheet({
     keyboardHeight,
     backgroundColor,
     glass = false,
+    hideTabBar = false,
     maxHeight,
     accessibilityLabel,
     testID,
@@ -106,6 +108,7 @@ export function BottomSheet({
     const { mounted, progress } = usePresence(visible, motion.sheet)
     const [height, setHeight] = useState(480)
     const { drag, pan } = useSheetDrag(visible, dismissible ? onClose : undefined, scrollGesture, dragResetKey)
+    useOverlayTabBarHidden(hideTabBar && mounted)
     useOverlayBack(visible, () => {
         if (dismissible) onClose()
     })

@@ -14,6 +14,15 @@ describe('glassMaterial', () => {
         expect(alphaOf(material.solidFill)).toBeGreaterThan(alphaOf(material.fill))
     })
 
+    test.each(['light', 'dark'] as const)('Android %s glass reduces backdrop bleed beneath foregrounds', (scheme) => {
+        const theme = themes[scheme]
+        for (const variant of ['regular', 'accent', 'thick'] as const) {
+            const material = glassMaterial(variant, theme, true)
+            expect(alphaOf(material.fill)).toBeGreaterThan(alphaOf(glassMaterial(variant, theme).fill))
+            expect(alphaOf(material.fill)).toBeLessThan(alphaOf(material.solidFill))
+        }
+    })
+
     test.each([
         ['regular light', '#FFFFFF38', 16, 'light'],
         ['thick dark', '#23262EB8', 63, 'dark'],

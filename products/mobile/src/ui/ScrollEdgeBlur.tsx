@@ -21,6 +21,9 @@ const LAYERS = [
     { key: 'medium', blur: 4, start: 0.62, end: 0.88 },
     { key: 'strong', blur: 6, start: 0.8, end: 1 },
 ] as const
+// Each Android BlurView redraws the scrolling target. Feather one pass to keep scroll rendering responsive.
+const ANDROID_LAYERS = [{ key: 'android', blur: 6, start: 0, end: 0.55 }] as const
+
 // Background wash at the clear end of the last layer, and at the edge of the screen. The native blurs add their
 // own tint wash, so only the web build draws it.
 const WASH_MID = 0.13
@@ -48,7 +51,7 @@ export function ScrollEdgeBlur({ direction, blurTarget }: ScrollEdgeBlurProps): 
     }
     return (
         <View pointerEvents="none" style={styles.fill}>
-            {LAYERS.map((layer) => (
+            {(Platform.OS === 'android' ? ANDROID_LAYERS : LAYERS).map((layer) => (
                 <MaskedView
                     key={layer.key}
                     style={styles.fill}

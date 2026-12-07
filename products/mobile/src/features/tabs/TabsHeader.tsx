@@ -189,7 +189,7 @@ export function TabsHeader({
                 },
             ]}
         >
-            <HeaderBackdrop fadeStart={headerTop + STATUS_TOP} />
+            <HeaderBackdrop fadeStart={headerTop + HEADER_ROW_HEIGHT} />
             <View style={styles.titleStack}>
                 <View style={styles.titleGroup}>
                     <View

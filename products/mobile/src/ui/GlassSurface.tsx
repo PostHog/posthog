@@ -12,7 +12,14 @@ import {
 } from 'react-native'
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg'
 
-import { blurTintWash, fillOverWash, type GlassMaterial, type GlassVariant, glassMaterial } from './glassMaterial'
+import {
+    blurTintWash,
+    fillOverWash,
+    type GlassMaterial,
+    type GlassVariant,
+    glassMaterial,
+    withAlpha,
+} from './glassMaterial'
 import { useScreenBlurTarget } from './ScreenBlur'
 import { type Theme, useTheme } from './theme'
 
@@ -22,6 +29,7 @@ interface GlassSurfaceProps {
     radius: number
     variant?: GlassVariant
     interactive?: boolean
+    opaque?: boolean
     blurTarget?: RefObject<ViewInstance | null>
 }
 
@@ -51,17 +59,19 @@ export function GlassSurface({
     radius,
     variant = 'regular',
     interactive = false,
+    opaque = false,
     blurTarget,
 }: GlassSurfaceProps): ReactElement {
     const theme = useTheme()
     const screenTarget = useScreenBlurTarget()
-    const material = glassMaterial(variant, theme)
+    const android = Platform.OS === 'android'
+    const material = glassMaterial(variant, theme, android)
     const corners = { borderRadius: radius, borderCurve: 'continuous' } as const
     const shade = { boxShadow: material.shadow }
 
     // Native glass that sits inside the bar's own glass renders as a soft glow that spreads past the slot,
     // so the selected slot always uses the drawn material.
-    if (supportsNativeGlass() && variant !== 'selection') {
+    if (!opaque && supportsNativeGlass() && variant !== 'selection') {
         // The system draws the fill, blur and refraction. Over flat backgrounds that alone reads as a flat pill,
         // so the drawn sheen, edges and rim go on top.
         return (
@@ -83,12 +93,15 @@ export function GlassSurface({
     }
 
     const scheme = variant === 'clear' ? 'dark' : theme.scheme
-    const target = Platform.OS === 'android' ? (blurTarget ?? screenTarget) : undefined
+    const target = android ? (blurTarget ?? screenTarget) : undefined
     const canBlur =
-        material.blur > 0 && (Platform.OS !== 'android' || (target !== undefined && Number(Platform.Version) >= 31))
+        !opaque && material.blur > 0 && (!android || (target !== undefined && Number(Platform.Version) >= 31))
     const intensity = Math.round(material.blur * INTENSITY_PER_POINT)
     let backdrop: ReactElement | null = null
     let fill = material.blur > 0 && !canBlur ? material.solidFill : material.fill
+    if (opaque) {
+        fill = withAlpha(material.solidFill, 1)
+    }
     if (canBlur && Platform.OS === 'web') {
         backdrop = <View style={[StyleSheet.absoluteFill, webBackdrop(material)]} />
     } else if (canBlur) {
