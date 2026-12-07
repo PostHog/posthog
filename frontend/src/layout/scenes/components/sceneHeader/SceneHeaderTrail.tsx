@@ -110,7 +110,7 @@ export function SceneHeaderTrail({
                             )}
                             {parentMenu}
                         </li>
-                        <Slash className={current ? SLASH_AFTER_LINK : SLASH_BEFORE_NAME} />
+                        <Slash className={current || nameIcon ? SLASH_AFTER_LINK : SLASH_BEFORE_NAME} />
                     </>
                 )}
                 {nameIcon && !current && (

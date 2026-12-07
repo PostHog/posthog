@@ -1,19 +1,19 @@
 import { useActions, useValues } from 'kea'
-import { type ReactNode } from 'react'
+import { type ReactNode, useState } from 'react'
+import { createPortal } from 'react-dom'
 
 import { IconArchive, IconChevronLeft } from '@posthog/icons'
 import { LemonDivider } from '@posthog/lemon-ui'
 import { Button } from '@posthog/quill-primitives'
 
 import { dayjs } from 'lib/dayjs'
-import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { ButtonPrimitive } from 'lib/ui/Button/ButtonPrimitives'
 import { cn } from 'lib/utils/css-classes'
 import { urls } from 'scenes/urls'
 
-import { QuillSceneHeader } from '~/layout/scenes/components/QuillSceneHeader'
 import { QuillSceneName } from '~/layout/scenes/components/QuillSceneName'
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
+import { SceneHeader } from '~/layout/scenes/components/sceneHeader/SceneHeader'
 import { SceneHeaderTrail } from '~/layout/scenes/components/sceneHeader/SceneHeaderTrail'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import {
@@ -82,6 +82,7 @@ export function TaskRunSceneShell({
     const { todayRailEnabled, phoneLayout, phoneHeaderHidden, sidebarBreadcrumbShown } = useValues(todayShellLogic)
     const { goBackOnPhone } = useActions(todayShellLogic)
     const todayPhone = todayRailEnabled && phoneLayout
+    const [menuSlot, setMenuSlot] = useState<HTMLDivElement | null>(null)
     return (
         <SceneContent className="h-full min-h-0 gap-y-0">
             {/* The quill skin moves the panel's facts and actions into the title's overflow menu (QuillTaskMenu). */}
@@ -152,63 +153,69 @@ export function TaskRunSceneShell({
                     )}
 
                     {skin === 'quill' ? (
-                        <QuillSceneHeader
-                            className={cn(taskError && 'mt-4')}
-                            back={
-                                <>
-                                    <SceneHeaderTrail lead={sidebarBreadcrumbShown && <TodaySidebarBreadcrumb />} />
-                                    {isMobile && !todayPhone ? (
-                                        <Button
-                                            variant="default"
-                                            size="icon"
-                                            nativeButton={false}
-                                            render={<LinkPrimitive to={urls.ai()} />}
-                                            aria-label="Back to PostHog AI"
-                                        >
-                                            <IconChevronLeft />
-                                        </Button>
-                                    ) : phoneHeaderHidden ? (
-                                        <Button
-                                            variant="default"
-                                            size="icon-lg"
-                                            className="-ml-2"
-                                            aria-label="Back"
-                                            onClick={goBackOnPhone}
-                                            data-attr="today-phone-back"
-                                        >
-                                            <IconChevronLeft />
-                                        </Button>
-                                    ) : undefined}
-                                </>
-                            }
-                            icon={<TodaySessionIcon item={sessionIconFields(task?.latest_run)} />}
-                            title={
-                                <QuillSceneName
-                                    name={task?.title || 'Task'}
-                                    isLoading={isHeaderLoading}
-                                    onChange={onRename}
-                                    canEdit={!!onRename}
-                                    // One write when the field is left, rather than one per keystroke.
-                                    saveOnBlur
-                                    renameDebounceMs={0}
-                                    editDataAttr="task-rename"
-                                    suffix={
-                                        todayRailEnabled &&
-                                        task && (
-                                            <TodaySessionPinButton sessionId={task.id} name={task.title || 'Task'} />
-                                        )
-                                    }
-                                />
-                            }
-                            actions={
-                                <>
-                                    {titleActions}
-                                    {task && (
-                                        <QuillTaskMenu task={task} selectedRun={selectedRun} onArchive={onArchive} />
-                                    )}
-                                </>
-                            }
-                        />
+                        <>
+                            <SceneHeader
+                                className={cn(taskError && 'mt-4')}
+                                trail={
+                                    <SceneHeaderTrail
+                                        lead={
+                                            sidebarBreadcrumbShown ? (
+                                                <TodaySidebarBreadcrumb />
+                                            ) : phoneHeaderHidden ? (
+                                                <Button
+                                                    variant="default"
+                                                    size="icon-lg"
+                                                    className="-ms-2"
+                                                    aria-label="Back"
+                                                    onClick={goBackOnPhone}
+                                                    data-attr="today-phone-back"
+                                                >
+                                                    <IconChevronLeft />
+                                                </Button>
+                                            ) : undefined
+                                        }
+                                        parent={
+                                            isMobile && !todayPhone
+                                                ? { name: 'PostHog AI', path: urls.ai() }
+                                                : undefined
+                                        }
+                                        icon={<TodaySessionIcon item={sessionIconFields(task?.latest_run)} />}
+                                        iconLeadsName
+                                    />
+                                }
+                                name={
+                                    <QuillSceneName
+                                        name={task?.title || 'Task'}
+                                        isLoading={isHeaderLoading}
+                                        onChange={onRename}
+                                        canEdit={!!onRename}
+                                        // One write when the field is left, rather than one per keystroke.
+                                        saveOnBlur
+                                        renameDebounceMs={0}
+                                        editDataAttr="task-rename"
+                                        suffix={
+                                            todayRailEnabled &&
+                                            task && (
+                                                <TodaySessionPinButton
+                                                    sessionId={task.id}
+                                                    name={task.title || 'Task'}
+                                                />
+                                            )
+                                        }
+                                    />
+                                }
+                                menuSlotRef={setMenuSlot}
+                                // One element, so a scene narrower than 576px keeps all of it. The block hides every
+                                // action but the last there, and the task menu does not hold these actions.
+                                actions={titleActions}
+                            />
+                            {task &&
+                                menuSlot &&
+                                createPortal(
+                                    <QuillTaskMenu task={task} selectedRun={selectedRun} onArchive={onArchive} />,
+                                    menuSlot
+                                )}
+                        </>
                     ) : (
                         <header className={cn('flex flex-col gap-y-2 px-4 pt-2', taskError && 'mt-4')}>
                             <SceneTitleSection
