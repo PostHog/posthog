@@ -256,6 +256,9 @@ impl RawNodeFrame {
         optional_text(&mut hasher, self.module.as_deref());
         lines(&mut hasher, &self.pre_context);
         lines(&mut hasher, &self.post_context);
+        // The cache keeps a resolved frame's in_app, which the sender sets, so a frame with the other
+        // value must not reuse it.
+        hasher.update([u8::from(self.in_app())]);
         hasher.update([0xFF_u8]);
         format!("{:x}", hasher.finalize())
     }
@@ -727,29 +730,36 @@ mod test {
 
     #[test]
     fn frame_id_of_a_mapped_frame_differs_from_crafted_frames() {
-        let frame =
-            |chunk_id: Option<&str>, mapped_chunk_id: Option<&str>, post_context: &[&str]| {
-                serde_json::from_value::<RawNodeFrame>(serde_json::json!({
-                    "filename": "src/index.ts",
-                    "function": "main",
-                    "lineno": 4,
-                    "colno": 17,
-                    "post_context": post_context,
-                    "chunk_id": chunk_id,
-                    "mapped_chunk_id": mapped_chunk_id,
-                }))
-                .unwrap()
-            };
-        let genuine = frame(None, Some("BUILD-A"), &[]).frame_id();
+        let frame = |chunk_id: Option<&str>,
+                     mapped_chunk_id: Option<&str>,
+                     post_context: &[&str],
+                     in_app: bool| {
+            serde_json::from_value::<RawNodeFrame>(serde_json::json!({
+                "filename": "src/index.ts",
+                "function": "main",
+                "lineno": 4,
+                "colno": 17,
+                "post_context": post_context,
+                "chunk_id": chunk_id,
+                "mapped_chunk_id": mapped_chunk_id,
+                "in_app": in_app,
+            }))
+            .unwrap()
+        };
+        let genuine = frame(None, Some("BUILD-A"), &[], true).frame_id();
 
         for (case, crafted) in [
             (
                 "its chunk id moved into post_context",
-                frame(None, None, &["BUILD-A"]),
+                frame(None, None, &["BUILD-A"], true),
             ),
             (
                 "a chunk id added",
-                frame(Some("BOGUS"), Some("BUILD-A"), &[]),
+                frame(Some("BOGUS"), Some("BUILD-A"), &[], true),
+            ),
+            (
+                "marked as not in app",
+                frame(None, Some("BUILD-A"), &[], false),
             ),
         ] {
             assert_ne!(crafted.frame_id(), genuine, "{case}");
