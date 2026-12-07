@@ -624,11 +624,14 @@ _SLOT_TEXT_MAX_LENGTH = 200
 _PLAIN_SLOT_TEXT = re.compile(r"(?:[^\W_]|[.,:/%\- ])*")
 _LIST_MARKER = re.compile(r"[-+*]|\d+[.)]")
 _URL_START = re.compile(r"https?://|www\.", re.IGNORECASE)
-# Slack links a bare domain such as `example.com/login`, so text with a dotted word goes in a code span.
-_DOTTED_WORD = re.compile(r"[^\W\d_]\.[^\W\d_]")
+# Slack links a bare domain such as `example.com/login` or `123.com`, so text with a dotted word goes in
+# a code span. Every top-level domain starts with a letter, so a decimal such as `1.5` stays plain.
+_DOTTED_WORD = re.compile(r"[^\W_]\.[^\W\d_]")
 
 
-def _slot_text(value: Any, decimal_places: Optional[int] = None) -> str:
+def _slot_text(
+    value: Any, decimal_places: Optional[int] = None, *, in_code_span: bool = False, in_table: bool = False
+) -> str:
     """Return the text a slot shows, or an empty string when the value cannot be shown."""
     if value is None:
         return ""
@@ -656,24 +659,49 @@ def _slot_text(value: Any, decimal_places: Optional[int] = None) -> str:
     # synthesis path does for names, so `#`, `*` and `[link](url)` show as typed. A backtick would
     # end the span early.
     # Drop the scheme too: delivery wraps each URL in its own backticks to defang it, which closes
-    # this code span early and leaves the URL clickable.
-    text = sanitize_user_text(_URL_START.sub("", re.sub(r"[<>`]", "", str(value))), _SLOT_TEXT_MAX_LENGTH)
+    # this code span early and leaves the URL clickable. Strip after sanitizing, because removing an
+    # invisible character can join `h​ttps://` into a scheme, and repeat because removing one
+    # scheme can join the text around it into another.
+    text = sanitize_user_text(re.sub(r"[<>`]", "", str(value)), _SLOT_TEXT_MAX_LENGTH)
+    while (stripped := _URL_START.sub("", text)) != text:
+        text = stripped
+    text = text.strip()
+    if in_table:
+        # The table parser splits cells on every unescaped pipe, even inside a code span.
+        text = text.replace("|", "\\|")
     first_word = text.split(" ", 1)[0]
-    if not text or (
-        _PLAIN_SLOT_TEXT.fullmatch(text) and not _LIST_MARKER.fullmatch(first_word) and not _DOTTED_WORD.search(text)
+    if (
+        not text
+        or in_code_span
+        or (
+            _PLAIN_SLOT_TEXT.fullmatch(text)
+            and not _LIST_MARKER.fullmatch(first_word)
+            and not _DOTTED_WORD.search(text)
+        )
     ):
         return text
     return f"`{text}`"
 
 
 def _fill_report_template(template: ReportTemplate, slot_values: Mapping[str, Any]) -> str:
+    layout = template.layout
+
     def slot(match: re.Match[str]) -> str:
         slot_id, decimal_places = parse_slot_token(match)
         if slot_id not in slot_values:
             return SLOT_NOT_COMPUTED
-        return _slot_text(slot_values[slot_id], decimal_places) or SLOT_NO_DATA
+        line_start = layout.rfind("\n", 0, match.start()) + 1
+        line_end = layout.find("\n", match.end())
+        line = layout[line_start : None if line_end == -1 else line_end]
+        # A second pair of backticks inside the template's own code span would close it early.
+        in_code_span = layout.count("`", line_start, match.start()) % 2 == 1
+        in_table = "|" in TEMPLATE_SLOT_TOKEN.sub("", line)
+        return (
+            _slot_text(slot_values[slot_id], decimal_places, in_code_span=in_code_span, in_table=in_table)
+            or SLOT_NO_DATA
+        )
 
-    return TEMPLATE_SLOT_TOKEN.sub(slot, template.layout)
+    return TEMPLATE_SLOT_TOKEN.sub(slot, layout)
 
 
 def _bound_template(

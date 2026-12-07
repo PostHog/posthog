@@ -1241,6 +1241,8 @@ async def test_a_templated_report_is_filled_by_code_on_the_first_run_and_on_repl
         ("__init__", "`__init__`", None),
         ("- item", "`- item`", None),
         ("evil.example/login", "`evil.example/login`", None),
+        ("123.com/login", "`123.com/login`", None),
+        ("see h​ttps://evil.example/x", "`see evil.example/x`", None),
         (Decimal("1234.50"), "1,234.50", 2),
         (float("inf"), "", None),
         (None, "", None),
@@ -1260,6 +1262,8 @@ def test_slot_text(value: object, expected: str, decimal_places: Optional[int]) 
         ("Spend: ${{spend:2}}", {"spend": 1234.5}, "Spend: $1,234.50"),
         ("Spend: {{spend}}", {}, f"Spend: {SLOT_NOT_COMPUTED}"),
         ("Spend: {{spend}}", {"spend": None}, f"Spend: {SLOT_NO_DATA}"),
+        ("| {{name}} | {{count}} |", {"name": "a|b", "count": 42}, "| `a\\|b` | 42 |"),
+        ("Top: `{{name}}`", {"name": "evil.example/login"}, "Top: `evil.example/login`"),
     ],
 )
 def test_fill_report_template(layout: str, slot_values: dict, expected: str) -> None:

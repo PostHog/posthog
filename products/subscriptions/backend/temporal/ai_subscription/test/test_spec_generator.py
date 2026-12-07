@@ -1187,15 +1187,21 @@ _TEMPLATE_PROMPT = "Use exactly this format:\n\n**Signups: {total}**\n🆓 Free:
 class TestValidatedReportTemplate:
     @parameterized.expand(
         [
-            ("the_users_own_lines", True, "**Signups: {{total}}**\n🆓 Free: {{free}}", True),
-            ("a_gap_with_decimal_places", True, "**Signups: {{total:2}}**\n🆓 Free: {{free}}", True),
+            ("the_users_own_lines", True, "**Signups: {{total}}**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}", True),
+            (
+                "a_gap_with_decimal_places",
+                True,
+                "**Signups: {{total:2}}**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}",
+                True,
+            ),
+            ("a_dropped_last_line", True, "**Signups: {{total}}**\n🆓 Free: {{free}}", False),
+            ("a_dropped_middle_line", True, "**Signups: {{total}}**\nSplit: {{web}}{{app}}", False),
             ("the_model_says_no_template", False, "**Signups: {{total}}**\n🆓 Free: {{free}}", False),
             ("a_restyled_line", True, "## Signups: {{total}}\n🆓 Free: {{free}}", False),
             ("an_added_line", True, "**Signups: {{total}}**\n🆓 Free: {{free}}\nFree", False),
             ("reordered_lines", True, "🆓 Free: {{free}}\n**Signups: {{total}}**", False),
             ("a_gap_left_in_the_users_syntax", True, "**Signups: {total}**\n🆓 Free: {{free}}", False),
             ("one_id_in_two_gaps", True, "**Signups: {{total}}**\n🆓 Free: {{total}}", False),
-            ("adjacent_gaps", True, "**Signups: {{total}}**\nSplit: {{web}}{{app}}", True),
             ("an_edited_line_without_gaps", True, "Use this format:\n**Signups: {{total}}**", False),
             ("one_id_with_and_without_decimal_places", True, "**Signups: {{total}}**\n🆓 Free: {{total:2}}", False),
             ("too_many_decimal_places", True, "**Signups: {{total:7}}**\n🆓 Free: {{free}}", False),
@@ -1214,18 +1220,21 @@ class TestValidatedReportTemplate:
 @pytest.mark.parametrize(
     "layout,expected",
     [
-        ("**Signups: {{timestamp}}**\n🆓 Free: {{free}}", "**Signups: {{timestamp_value}}**\n🆓 Free: {{free}}"),
-        ("**Signups: {{date_range:2}}**\n🆓 Free: {{free}}", "**Signups: {{date_range_value:2}}**\n🆓 Free: {{free}}"),
+        ("**Signups: {{timestamp}}**", "**Signups: {{timestamp_value}}**"),
+        ("**Signups: {{date_range:2}}**", "**Signups: {{date_range_value:2}}**"),
     ],
 )
 def test_a_slot_id_that_names_a_column_or_placeholder_is_renamed(layout: str, expected: str) -> None:
-    template = validated_report_template(CompiledTemplate(is_template=True, layout=layout), _TEMPLATE_PROMPT)
+    rest = "\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}"
+    template = validated_report_template(CompiledTemplate(is_template=True, layout=layout + rest), _TEMPLATE_PROMPT)
 
-    assert template is not None and template.layout == expected
+    assert template is not None and template.layout == expected + rest
 
 
 class TestCompileReportTemplate(APIBaseTest):
-    _GOOD = CompiledTemplate(is_template=True, layout="**Signups: {{total}}**\n🆓 Free: {{free}}")
+    _GOOD = CompiledTemplate(
+        is_template=True, layout="**Signups: {{total}}**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}"
+    )
     _RESTYLED = CompiledTemplate(is_template=True, layout="## Signups: {{total}}\n🆓 Free: {{free}}")
 
     @parameterized.expand(

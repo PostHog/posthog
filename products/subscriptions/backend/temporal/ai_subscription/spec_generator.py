@@ -969,7 +969,9 @@ def validated_report_template(compiled: CompiledTemplate, cleaned_prompt: str) -
     if not slot_ids or len(slot_ids) > MAX_TEMPLATE_SLOTS or len(set(slot_ids)) != len(slot_ids):
         return None
     # One pass over the prompt, so the layout must also keep the user's line order.
-    prompt_lines = iter(line.strip() for line in cleaned_prompt.splitlines())
+    prompt_lines = [line.strip() for line in cleaned_prompt.splitlines()]
+    position = 0
+    matched: list[int] = []
     for line in template.layout.splitlines():
         literals = TEMPLATE_SLOT_TOKEN.split(line.strip())[::3]
         if literals == [""]:
@@ -980,7 +982,25 @@ def validated_report_template(compiled: CompiledTemplate, cleaned_prompt: str) -
         # A line with no text of its own would match any prompt line, such as an instruction.
         if not any(literal.strip() for literal in literals):
             return None
-        if not any(_is_line_with_gaps(prompt_line, literals) for prompt_line in prompt_lines):
+        found = next(
+            (
+                index
+                for index in range(position, len(prompt_lines))
+                if _is_line_with_gaps(prompt_lines[index], literals)
+            ),
+            None,
+        )
+        if found is None:
+            return None
+        matched.append(found)
+        position = found + 1
+    # A layout that drops a requested line would be frozen and miss that value on every delivery. The
+    # template is one block, so no text line inside it may be skipped, and no line with a gap anywhere.
+    kept = set(matched)
+    for index, prompt_line in enumerate(prompt_lines):
+        if index in kept or not prompt_line:
+            continue
+        if matched[0] < index < matched[-1] or _PLACEHOLDER_TOKEN.search(prompt_line):
             return None
     return template
 
