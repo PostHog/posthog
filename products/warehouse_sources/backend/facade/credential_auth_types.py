@@ -974,6 +974,7 @@ CREDENTIAL_AUTH_TYPES: Mapping[str, str] = {
     "peec-ai": "credentials",
     "pendo": "credentials",
     "pennylane": "credentials",
+    "perform-media": "token",
     "perigon": "token",
     "perk": "credentials",
     "persist-iq": "token",
