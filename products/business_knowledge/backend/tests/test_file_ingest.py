@@ -14,6 +14,7 @@ from posthog.redis import get_client
 
 from products.business_knowledge.backend import file_parse
 from products.business_knowledge.backend.constants import CHUNK_HARD_MAX_CHARS, MAX_FILE_SIZE_BYTES, MAX_TEXT_SIZE_BYTES
+from products.business_knowledge.backend.file_extract import ERROR_LIMIT_REACHED, extract_pdf_pages
 from products.business_knowledge.backend.file_parse import (
     DOCX_UNREADABLE_MESSAGE,
     PDF_UNREADABLE_MESSAGE,
@@ -28,7 +29,6 @@ from products.business_knowledge.backend.file_parse import (
 )
 from products.business_knowledge.backend.logic import create_file_source, file_parse_lock_key
 from products.business_knowledge.backend.models import KnowledgeChunk, KnowledgeDocument, KnowledgeSource
-from products.business_knowledge.backend.pdf_extract import ERROR_LIMIT_REACHED, extract_pdf_pages
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -322,10 +322,17 @@ class TestParseFileSecurity:
         with pytest.raises(EncryptedPDFError, match="Encrypted"):
             parse_file(data, "secret.pdf")
 
-    def test_pdf_extract_over_time_budget_rejected(self) -> None:
-        with patch.object(file_parse, "PDF_EXTRACT_TIMEOUT_SECONDS", 0.001):
+    @parameterized.expand(
+        [
+            ("pdf", _make_minimal_pdf(), "slow.pdf"),
+            ("docx", _make_minimal_docx(), "slow.docx"),
+            ("csv", b"name,value\nfoo,1\n", "slow.csv"),
+        ]
+    )
+    def test_parse_over_time_budget_rejected(self, _name: str, data: bytes, filename: str) -> None:
+        with patch.object(file_parse, "PARSE_TIMEOUT_SECONDS", 0.001):
             with pytest.raises(FileTooLargeError, match="too complex"):
-                parse_file(_make_minimal_pdf(), "slow.pdf")
+                parse_file(data, filename)
 
     @parameterized.expand([("decompression_cap", LimitReachedError("limit")), ("memory", MemoryError())])
     def test_pdf_page_over_resource_limit_rejects_file(self, _name: str, error: Exception) -> None:
@@ -467,7 +474,7 @@ class TestFileSourceAPIIntegration(APIBaseTest):
             assert self._upload_txt() == http_status.HTTP_201_CREATED
         assert get_client().get(key) == b"newer-request"
 
-    def test_upload_without_a_parse_deadline_holds_the_lock_past_the_pdf_bound(self) -> None:
+    def test_upload_parse_lock_expires_soon_after_the_parse_deadline(self) -> None:
         key = file_parse_lock_key(self.team.id)
         lock_seconds_during_parse: list[int] = []
 
@@ -477,7 +484,7 @@ class TestFileSourceAPIIntegration(APIBaseTest):
 
         with patch.object(file_parse, "parse_file", side_effect=parse_and_read_the_lock):
             assert self._upload_txt() == http_status.HTTP_201_CREATED
-        assert lock_seconds_during_parse[0] > file_parse.PDF_EXTRACT_TIMEOUT_SECONDS + 10
+        assert 0 < lock_seconds_during_parse[0] <= file_parse.PARSE_TIMEOUT_SECONDS + 10
 
     def test_upload_csv_file(self) -> None:
         content = b"name,role\nAlice,Engineer\nBob,Designer"

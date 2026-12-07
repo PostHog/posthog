@@ -1321,10 +1321,8 @@ def delete_source(source_id: UUID, team_id: int) -> bool:
 # --- File sources ------------------------------------------------------------
 
 
-# A crashed request cannot release its lock, so the lock expires just after the longest PDF parse can end.
-_PDF_PARSE_LOCK_SECONDS = int(file_parse.PDF_EXTRACT_TIMEOUT_SECONDS) + 10
-# The other parsers have no deadline, and a lock that expired mid-parse would admit a second parse for the team.
-_UNBOUNDED_PARSE_LOCK_SECONDS = 15 * 60
+# A crashed request cannot release its lock, so the lock expires just after the parse deadline.
+_FILE_PARSE_LOCK_SECONDS = int(file_parse.PARSE_TIMEOUT_SECONDS) + 10
 
 
 def file_parse_lock_key(team_id: int) -> str:
@@ -1362,9 +1360,7 @@ def create_file_source(
         raise QuotaExceededError(f"Team already has {MAX_SOURCES_PER_TEAM} knowledge sources.")
 
     lock_key = file_parse_lock_key(team_id)
-    is_pdf = file_data[:5] == b"%PDF-"
-    lock_seconds = _PDF_PARSE_LOCK_SECONDS if is_pdf else _UNBOUNDED_PARSE_LOCK_SECONDS
-    lock = get_client().lock(lock_key, timeout=lock_seconds, blocking=False)
+    lock = get_client().lock(lock_key, timeout=_FILE_PARSE_LOCK_SECONDS, blocking=False)
     if not lock.acquire():
         raise SourceBusyError("Another file is already being processed for this project.")
     try:

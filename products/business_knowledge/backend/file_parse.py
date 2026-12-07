@@ -11,15 +11,14 @@ Security notes:
 - ZIP-based formats (DOCX) are checked for decompressed size before parsing
   to guard against zip bombs.
 - Encrypted PDFs are rejected with a clear error.
-- PDFs are parsed in a child process with CPU, memory, and wall-clock limits
-  (see pdf_extract.py).
+- PDF, DOCX, and CSV files are parsed in a child process with CPU, memory,
+  and wall-clock limits (see file_extract.py).
 """
 
 from __future__ import annotations
 
 import io
 import os
-import csv
 import sys
 import json
 import zipfile
@@ -29,11 +28,8 @@ from dataclasses import dataclass, field
 from typing import cast
 
 import structlog
-from docx import Document
-from docx.opc.exceptions import PackageNotFoundError
-from docx.table import Table as DocxTable
 
-from . import pdf_extract
+from . import file_extract
 from .constants import MAX_FILE_DECOMPRESSED_BYTES, MAX_FILE_SIZE_BYTES, MAX_PARSED_FILE_TEXT_BYTES
 
 logger = structlog.get_logger(__name__)
@@ -73,7 +69,7 @@ ALLOWED_TYPES: dict[str, str] = {
     "text/csv": "CSV",
 }
 
-MAX_CSV_ROWS = 10_000
+MAX_CSV_ROWS = file_extract.MAX_CSV_ROWS
 
 
 @dataclass(frozen=True)
@@ -185,50 +181,58 @@ def _title_from_filename(filename: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-_PDF_TOO_COMPLEX_MESSAGE = (
-    "This PDF is too complex to process. Split it into smaller files or export it again, then re-upload."
-)
-PDF_EXTRACT_TIMEOUT_SECONDS = 30.0
+PARSE_TIMEOUT_SECONDS = 30.0
 
 
-def _run_pdf_extract(data: bytes) -> pdf_extract.PdfExtractResult:
+def _too_complex_message(label: str) -> str:
+    return f"This {label} is too complex to process. Split it into smaller files or export it again, then re-upload."
+
+
+def _text_over_cap_message(label: str) -> str:
+    return (
+        f"This {label}'s text is over the {MAX_PARSED_FILE_TEXT_BYTES // (1024 * 1024)} MB cap. "
+        "Split it into smaller files."
+    )
+
+
+def _run_extract(kind: str, label: str, data: bytes) -> file_extract.ExtractResult:
     try:
         process = subprocess.run(
-            [sys.executable, "-I", pdf_extract.__file__, str(MAX_PARSED_FILE_TEXT_BYTES)],
+            [sys.executable, "-I", file_extract.__file__, kind, str(MAX_PARSED_FILE_TEXT_BYTES)],
             input=data,
-            # Keeps secrets from the parser, and drops an allocator preload that can exhaust its RLIMIT_AS.
+            # Drops an allocator preload that can exhaust the child's RLIMIT_AS. It is not a credential boundary.
             env={},
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            timeout=PDF_EXTRACT_TIMEOUT_SECONDS,
+            timeout=PARSE_TIMEOUT_SECONDS,
             check=False,
         )
     except subprocess.TimeoutExpired:
-        logger.warning("pdf_extract_timeout", timeout_seconds=PDF_EXTRACT_TIMEOUT_SECONDS)
-        raise FileTooLargeError(_PDF_TOO_COMPLEX_MESSAGE)
+        logger.warning("file_extract_timeout", kind=kind, timeout_seconds=PARSE_TIMEOUT_SECONDS)
+        raise FileTooLargeError(_too_complex_message(label))
 
     if process.returncode != 0:
-        logger.warning("pdf_extract_failed", returncode=process.returncode)
-        raise FileTooLargeError(_PDF_TOO_COMPLEX_MESSAGE)
+        logger.warning("file_extract_failed", kind=kind, returncode=process.returncode)
+        raise FileTooLargeError(_too_complex_message(label))
 
-    return cast(pdf_extract.PdfExtractResult, json.loads(process.stdout))
+    result = cast(file_extract.ExtractResult, json.loads(process.stdout))
+    error = result.get("error")
+    if error == file_extract.ERROR_LIMIT_REACHED:
+        raise FileTooLargeError(_too_complex_message(label))
+    if error == file_extract.ERROR_TEXT_TOO_LARGE:
+        raise FileTooLargeError(_text_over_cap_message(label))
+    return result
 
 
 def _parse_pdf(data: bytes, filename: str) -> ParsedFile:
-    result = _run_pdf_extract(data)
+    result = _run_extract(file_extract.KIND_PDF, "PDF", data)
 
     error = result.get("error")
-    if error == pdf_extract.ERROR_ENCRYPTED:
+    if error == file_extract.ERROR_ENCRYPTED:
         raise EncryptedPDFError("Encrypted PDFs are not supported. Remove the password and re-upload.")
-    if error == pdf_extract.ERROR_TOO_MANY_PAGES:
+    if error == file_extract.ERROR_TOO_MANY_PAGES:
         raise FileTooLargeError(
-            f"PDF has {result['page_count']:,} pages (cap is {pdf_extract.MAX_PDF_PAGES:,}). Split it into smaller files."
-        )
-    if error == pdf_extract.ERROR_LIMIT_REACHED:
-        raise FileTooLargeError(_PDF_TOO_COMPLEX_MESSAGE)
-    if error == pdf_extract.ERROR_TEXT_TOO_LARGE:
-        raise FileTooLargeError(
-            f"This PDF's text is over the {MAX_PARSED_FILE_TEXT_BYTES // (1024 * 1024)} MB cap. Split it into smaller files."
+            f"PDF has {result['page_count']:,} pages (cap is {file_extract.MAX_PDF_PAGES:,}). Split it into smaller files."
         )
     if error is not None:
         logger.info("pdf_extract_unreadable", detail=result.get("detail", ""))
@@ -256,39 +260,12 @@ def _parse_pdf(data: bytes, filename: str) -> ParsedFile:
 
 
 def _parse_docx(data: bytes, filename: str) -> ParsedFile:
-    try:
-        doc = Document(io.BytesIO(data))
-    except (PackageNotFoundError, KeyError, ValueError, zipfile.BadZipFile) as exc:
-        logger.warning("docx_reader_error", error=str(exc), exc_info=True)
+    result = _run_extract(file_extract.KIND_DOCX, "DOCX file", data)
+    if result.get("error") is not None:
+        logger.warning("docx_extract_unreadable", detail=result.get("detail", ""))
         raise FileParseError(DOCX_UNREADABLE_MESSAGE)
 
-    parts: list[str] = []
-    try:
-        for block in doc.iter_inner_content():
-            if isinstance(block, DocxTable):
-                for row in block.rows:
-                    cells = [cell.text.strip() for cell in row.cells]
-                    if any(cells):
-                        parts.append(" | ".join(cells))
-            else:
-                text = block.text.strip()
-                if not text:
-                    continue
-                style_name = (block.style.name or "").lower() if block.style else ""
-                if "heading" in style_name:
-                    level = 1
-                    for ch in style_name:
-                        if ch.isdigit():
-                            level = int(ch)
-                            break
-                    parts.append(f"{'#' * level} {text}")
-                else:
-                    parts.append(text)
-    except Exception as exc:
-        logger.warning("docx_content_error", error=str(exc), exc_info=True)
-        raise FileParseError(DOCX_UNREADABLE_MESSAGE)
-
-    content = "\n\n".join(parts)
+    content = result["content"]
     if not content.strip():
         raise FileParseError("DOCX contains no extractable text.")
 
@@ -331,35 +308,15 @@ def _parse_csv(data: bytes, filename: str) -> ParsedFile:
     if not text.strip():
         raise FileParseError("CSV file is empty.")
 
-    try:
-        reader = csv.DictReader(io.StringIO(text))
-        if reader.fieldnames is None:
-            raise FileParseError("CSV has no header row.")
-
-        rows: list[str] = []
-        data_row_count = 0
-        rendered_bytes = 0
-        for i, row in enumerate(reader):
-            if i >= MAX_CSV_ROWS:
-                rows.append(f"[Truncated at {MAX_CSV_ROWS:,} rows]")
-                break
-            line_parts = [f"{k}: {v}" for k, v in row.items() if v]
-            if line_parts:
-                rendered = "\n".join(line_parts)
-                # Every row repeats the column names, so the rendered text can be far larger than the file.
-                rendered_bytes += len(rendered.encode("utf-8", errors="replace"))
-                if rendered_bytes > MAX_PARSED_FILE_TEXT_BYTES:
-                    raise FileTooLargeError(
-                        f"This CSV's text is over the {MAX_PARSED_FILE_TEXT_BYTES // (1024 * 1024)} MB cap. "
-                        "Split it into smaller files."
-                    )
-                rows.append(rendered)
-                data_row_count += 1
-    except csv.Error as exc:
-        logger.warning("csv_parse_error", error=str(exc), exc_info=True)
+    result = _run_extract(file_extract.KIND_CSV, "CSV", data)
+    error = result.get("error")
+    if error == file_extract.ERROR_NO_HEADER:
+        raise FileParseError("CSV has no header row.")
+    if error is not None:
+        logger.warning("csv_parse_error", detail=result.get("detail", ""))
         raise FileParseError(CSV_UNPARSEABLE_MESSAGE)
 
-    content = "\n\n".join(rows)
+    content = result["content"]
     if not content.strip():
         raise FileParseError("CSV contains no data rows.")
 
@@ -367,7 +324,7 @@ def _parse_csv(data: bytes, filename: str) -> ParsedFile:
         title=_title_from_filename(filename),
         content=content,
         content_type="text/csv",
-        metadata={"source_type": "file", "file_type": "csv", "row_count": data_row_count},
+        metadata={"source_type": "file", "file_type": "csv", "row_count": result["row_count"]},
     )
 
 
