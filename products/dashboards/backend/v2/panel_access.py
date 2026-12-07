@@ -93,7 +93,7 @@ def _gated_panels(spec: Any) -> Counter[_GatedTile]:
         shared_digests[key] = (sha256(content_json.encode()).hexdigest(), len(content_json))
         products = _panel_products(content)
         if products:
-            panel_key = json.dumps(["panels", key, content_json])
+            panel_key = json.dumps(["panels", key, shared_digests[key][0]])
             found.update(_GatedTile(product=product, project=project, key=panel_key) for product, project in products)
     ref_products: dict[str, set[tuple[str, int | None]]] = {}
     ref_bytes = 0
@@ -106,13 +106,16 @@ def _gated_panels(spec: Any) -> Counter[_GatedTile]:
             continue
         if not isinstance(node, dict):
             continue
-        stack.extend(node.values())
         panel = node.get("panel")
         if not isinstance(panel, dict):
+            stack.extend(node.values())
             continue
+        # The panel's own subtree is not walked for more tiles: `_panel_products` already reads all of it, and
+        # treating a nested `panel` as another tile would copy the same content once per level.
+        stack.extend(value for key, value in node.items() if key != "panel")
         # A saved tile can point at a panel in the document's `panels` instead of carrying it.
         ref = panel.get("ref")
-        own_json = json.dumps(panel, sort_keys=True, default=str)
+        own_json = sha256(json.dumps(panel, sort_keys=True, default=str).encode()).hexdigest()
         if isinstance(ref, str) and ref in shared_digests:
             digest, size = shared_digests[ref]
             memo_key = f"{digest}:{own_json}"
