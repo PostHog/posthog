@@ -49,9 +49,6 @@ class ExperimentQueryContext:
     # The rule of a rule-linked experiment. When set, an exposure is only a $experiment_exposure event of this
     # rule and its variant is $feature_flag_variant_key: the exposure event and $feature_flag_response take no part.
     feature_flag_rule_id: str | None = None
-    # Whether the query may declare a CTE AS MATERIALIZED. The caller decides from the ClickHouse
-    # settings it runs the query with, and sets enable_materialized_cte in them when this is True.
-    materialize_ctes: bool = False
 
     def precomputed_entity_id_sql(self) -> str:
         """

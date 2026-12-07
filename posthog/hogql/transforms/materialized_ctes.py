@@ -1,5 +1,7 @@
 from collections import defaultdict
 
+from django.conf import settings as django_settings
+
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
 from posthog.hogql.context import HogQLContext
@@ -15,11 +17,7 @@ def materialized_ctes_supported(settings: HogQLGlobalSettings | None) -> bool:
     A caller that declares one must also set enable_materialized_cte, because ClickHouse ignores
     the keyword without it and inlines the CTE at each reference.
     """
-    from django.conf import (
-        settings as django_settings,  # noqa: PLC0415 -- deployment capability is read only on opt-in compilation
-    )
-
-    return bool(django_settings.HOGQL_MATERIALIZED_CTE_SUPPORTED) and (
+    return django_settings.HOGQL_MATERIALIZED_CTE_SUPPORTED and (
         settings is None or settings.enable_analyzer is not False
     )
 

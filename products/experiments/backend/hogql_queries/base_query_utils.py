@@ -247,9 +247,8 @@ def materialize_entity_metrics(query: ast.SelectQuery) -> None:
     """Declares the entity_metrics CTE of a winsorized query AS MATERIALIZED. ClickHouse inlines a plain CTE at each
     reference, and the percentiles CTE and the clamp both read entity_metrics, so the exposures scan, the metric-events
     scan and their join would otherwise run twice."""
-    cte = query.ctes.get("entity_metrics") if query.ctes else None
-    assert isinstance(cte, ast.CTE)
-    cte.materialized = True
+    assert query.ctes is not None
+    query.ctes["entity_metrics"].materialized = True
 
 
 def quantile_exact_position(level: float, count: int) -> int:

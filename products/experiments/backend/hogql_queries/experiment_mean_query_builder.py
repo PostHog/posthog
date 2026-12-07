@@ -432,7 +432,7 @@ class MeanQueryBuilder:
         if self._b.breakdown_injector:
             self._b.breakdown_injector.inject_mean_breakdown_columns(query, final_cte_name="winsorized_entity_metrics")
 
-        if self._b.context.materialize_ctes:
+        if self._b.materialize_ctes:
             materialize_entity_metrics(query)
 
         return query

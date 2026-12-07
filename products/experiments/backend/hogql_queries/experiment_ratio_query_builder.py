@@ -245,7 +245,7 @@ class RatioQueryBuilder:
         if self._b.breakdown_injector:
             self._b.breakdown_injector.inject_ratio_breakdown_columns(query, winsorized=True)
 
-        if self._b.context.materialize_ctes:
+        if self._b.materialize_ctes:
             materialize_entity_metrics(query)
 
         return query
