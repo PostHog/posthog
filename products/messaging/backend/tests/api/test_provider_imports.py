@@ -378,6 +378,32 @@ class TestProviderImportsAPI(APIBaseTest):
         assert checks == [400, 429]
         assert start.status_code == status.HTTP_400_BAD_REQUEST, start.json()
 
+    @parameterized.expand(
+        [
+            ("start", "", {"provider": "customerio", "steps": ["suppressions"]}),
+            ("domain_check", "domain_setup_check/", {"provider": "resend"}),
+        ]
+    )
+    def test_refuses_a_key_with_a_line_break_before_any_charge(
+        self, _mock_client_class: MagicMock, start_workflow: MagicMock, _name: str, path: str, body: dict
+    ) -> None:
+        with (
+            patch.object(provider_key_budget, "PROJECT_BUDGET", Budget(burst=1, per_hour=1)),
+            patch(
+                "products.messaging.backend.presentation.views.provider_imports.check_domain_setup",
+                side_effect=ProviderImportRejected("Resend rejected this API key.", "invalid_credentials"),
+            ),
+        ):
+            broken = self.client.post(f"{self._url()}{path}", {**body, "api_key": "re_key\r\nX-Injected: 1"})
+            reaching = self.client.post(f"{self._url()}{path}", {**body, "api_key": "  re_key\n"})
+
+        assert broken.status_code == status.HTTP_400_BAD_REQUEST, broken.json()
+        assert broken.json()["attr"] == "api_key"
+        assert reaching.status_code != status.HTTP_429_TOO_MANY_REQUESTS, reaching.json()
+        assert not Integration.objects.filter(
+            team_id=self.team.id, kind="customerio-app", sensitive_config__app_api_key="re_key\r\nX-Injected: 1"
+        ).exists()
+
     @patch.object(provider_key_budget, "PERSON_BUDGET", Budget(burst=1, per_hour=1))
     def test_a_person_has_a_separate_budget_in_each_project(
         self, _mock_client_class: MagicMock, _start_workflow: MagicMock

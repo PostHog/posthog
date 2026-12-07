@@ -39,6 +39,7 @@ from products.messaging.backend.facade.customerio import (
     save_webhook_config,
 )
 from products.messaging.backend.presentation.provider_key_budget import (
+    is_sendable_key,
     one_legacy_customerio_import,
     project_key_check,
     spend_person_key_check,
@@ -203,6 +204,12 @@ class MessageCategoryViewSet(
         app_api_key = request.data.get("app_api_key")
         if app_api_key is not None and not isinstance(app_api_key, str):
             return Response({"error": "app_api_key must be a string."}, status=status.HTTP_400_BAD_REQUEST)
+        app_api_key = app_api_key.strip() if app_api_key else None
+        if app_api_key and not is_sendable_key(app_api_key):
+            return Response(
+                {"error": "The App API key has a line break or another character a key can't contain."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         spend_person_key_check(request.user.id, self.team_id)
         try:
             with (

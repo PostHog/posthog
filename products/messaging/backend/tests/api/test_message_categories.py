@@ -513,6 +513,16 @@ class TestOptOutSyncConfigAPI(APIBaseTest):
         assert unreadable == [400, 400]
         assert readable.status_code == status.HTTP_200_OK, readable.json()
 
+    @patch("products.messaging.backend.services.customerio_config.CustomerIOImportService")
+    def test_import_from_customerio_refuses_a_key_with_a_line_break(self, mock_service_class):
+        response = self.client.post(
+            self._url("import_from_customerio"), {"app_api_key": "key\r\nX-Injected: 1"}, format="json"
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert not Integration.objects.filter(team=self.team, kind="customerio-app").exists()
+        mock_service_class.assert_not_called()
+
     def test_import_from_customerio_fails_without_key(self):
         response = self.client.post(
             self._url("import_from_customerio"),

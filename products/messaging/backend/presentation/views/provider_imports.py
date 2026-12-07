@@ -41,7 +41,11 @@ from products.messaging.backend.facade.provider_imports import (
     start_provider_import,
     template_image_access,
 )
-from products.messaging.backend.presentation.provider_key_budget import project_key_check, spend_person_key_check
+from products.messaging.backend.presentation.provider_key_budget import (
+    is_sendable_key,
+    project_key_check,
+    spend_person_key_check,
+)
 from products.workflows.backend.facade.email_images import can_upload_media
 
 CUSTOMERIO_PROVIDER = "customerio"
@@ -188,6 +192,12 @@ class ProviderImportRunSerializer(serializers.Serializer):
     )
 
 
+def _validate_sendable_key(value: str) -> str:
+    if not is_sendable_key(value):
+        raise serializers.ValidationError("The API key has a line break or another character a key can't contain.")
+    return value
+
+
 class StartProviderImportSerializer(serializers.Serializer):
     provider = serializers.ChoiceField(choices=IMPORT_PROVIDER_CHOICES, help_text="The provider to import from.")
     steps = serializers.ListField(
@@ -207,6 +217,9 @@ class StartProviderImportSerializer(serializers.Serializer):
         help_text="Values for the provider's `settings`, by setting key, from the `providers` endpoint. A setting with a null `default` is required, such as Mailgun's `region`.",
     )
 
+    def validate_api_key(self, value: str) -> str:
+        return _validate_sendable_key(value)
+
 
 class CheckDomainSetupSerializer(serializers.Serializer):
     provider = serializers.ChoiceField(choices=IMPORT_PROVIDER_CHOICES, help_text="The provider to import from.")
@@ -220,6 +233,9 @@ class CheckDomainSetupSerializer(serializers.Serializer):
         required=False,
         help_text="The same `settings` you'd start the import with, such as Mailgun's `region`.",
     )
+
+    def validate_api_key(self, value: str) -> str:
+        return _validate_sendable_key(value)
 
 
 class DomainSetupCheckSerializer(serializers.Serializer):

@@ -37,6 +37,11 @@ class KeyCheckLimitsUnavailable(APIException):
     default_detail = "PostHog can't check the import limits right now. Try again in a minute."
 
 
+def is_sendable_key(key: str) -> bool:
+    """A key goes into a request header, where a control character such as a line break splits or breaks the header."""
+    return bool(key) and not any(ord(character) < 0x20 or ord(character) == 0x7F for character in key)
+
+
 def spend_person_key_check(user_id: int | None, team_id: int) -> None:
     # Per project as well, so a key scoped to one project can't use up its owner's budget in another.
     _spend(f"messaging_provider_key_check_rate:user:{user_id}:team:{team_id}", PERSON_BUDGET)
