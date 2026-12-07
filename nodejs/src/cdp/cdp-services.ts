@@ -58,7 +58,7 @@ import {
     parseTeamEmailCapMode,
     parseTierCaps,
 } from './services/messaging/email.service'
-import { EmailTrackingCodeSigner } from './services/messaging/helpers/tracking-code'
+import { EmailTrackingCodeSigner, emailLinkSigningKeys } from './services/messaging/helpers/tracking-code'
 import { MessageAssetsService } from './services/messaging/message-assets.service'
 import { PushNotificationService } from './services/messaging/push-notification.service'
 import { RecipientPreferencesService } from './services/messaging/recipient-preferences.service'
@@ -244,6 +244,7 @@ export type CdpCoreServicesConfig = Pick<
         | 'CDP_FETCH_BACKOFF_BASE_MS'
         | 'CDP_FETCH_BACKOFF_MAX_MS'
         | 'CDP_EMAIL_TRACKING_URL'
+        | 'CDP_LINK_SIGNING_KEYS'
         | 'HOG_FUNCTION_MONITORING_APP_METRICS_TOPIC'
         | 'HOG_FUNCTION_MONITORING_APP_METRICS_PRODUCER'
         | 'HOG_FUNCTION_MONITORING_LOG_ENTRIES_TOPIC'
@@ -561,7 +562,8 @@ export function createCdpCoreServices(
         valkeyShadow.reader
     )
 
-    const trackingCodeSigner = new EmailTrackingCodeSigner(config.ENCRYPTION_SALT_KEYS, config.CDP_EMAIL_TRACKING_URL)
+    const linkSigningKeys = emailLinkSigningKeys(config.CDP_LINK_SIGNING_KEYS, config.ENCRYPTION_SALT_KEYS)
+    const trackingCodeSigner = new EmailTrackingCodeSigner(linkSigningKeys, config.CDP_EMAIL_TRACKING_URL)
     const teamWorkflowsConfigService = new TeamWorkflowsConfigService(deps.postgres, deps.pubSub)
     const outputs = createCdpOutputsRegistry().build(deps.cdpProducerRegistry, config)
     const messageAssetsService = new MessageAssetsService(outputs)
@@ -634,7 +636,7 @@ export function createCdpCoreServices(
         },
         deps.integrationManager,
         teamWorkflowsConfigService,
-        config.ENCRYPTION_SALT_KEYS,
+        linkSigningKeys,
         config.SITE_URL,
         trackingCodeSigner,
         emailSuppressionService,
@@ -648,7 +650,7 @@ export function createCdpCoreServices(
         sesCopyBucket,
         sesTestSendMetering
     )
-    const recipientTokensService = new RecipientTokensService(config.ENCRYPTION_SALT_KEYS, config.SITE_URL)
+    const recipientTokensService = new RecipientTokensService(linkSigningKeys, config.SITE_URL)
     const hogInputsService = new HogInputsService(deps.integrationManager, recipientTokensService, deps.encryptedFields)
     const pushNotificationService = new PushNotificationService(
         deps.integrationManager,
