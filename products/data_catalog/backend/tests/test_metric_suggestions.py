@@ -783,16 +783,33 @@ class TestMetricSuggestionAPI(APIBaseTest):
         assert accepted.args == ("data-catalog-proposed-metrics", ProposedMetricsInput(team_ids=[self.team.id]))
         assert accepted.kwargs["id"] == f"data-catalog-proposed-metrics-team-{self.team.id}"
 
-    @parameterized.expand([("no_catalog_access", "data_catalog"), ("no_query_access", "query")])
+    @parameterized.expand(
+        [("no_catalog_access", "data_catalog"), ("no_query_access", "query"), ("a_key_for_the_environment_only", None)]
+    )
     def test_a_refresh_from_an_environment_needs_access_in_the_main_environment(
-        self, _name: str, resource: str
+        self, _name: str, resource: str | None
     ) -> None:
         environment = Team.objects.create(organization=self.organization, name="Staging", parent_team=self.team)
-        self._deny_query_access(resource)
+        headers = {}
+        if resource is None:
+            raw_key = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                label="k",
+                user=self.user,
+                secure_value=hash_key_value(raw_key),
+                scopes=["data_catalog:write", "query:read"],
+                scoped_teams=[environment.id],
+            )
+            self.client.logout()
+            headers = {"HTTP_AUTHORIZATION": f"Bearer {raw_key}"}
+        else:
+            self._deny_query_access(resource)
         ui_flag, compute_flags, temporal = self._flags()
 
         with ui_flag, compute_flags, temporal:
-            response = self.client.post(f"/api/projects/{environment.id}/data_catalog/metric_suggestions/refresh/")
+            response = self.client.post(
+                f"/api/projects/{environment.id}/data_catalog/metric_suggestions/refresh/", **headers
+            )
 
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
         assert self.temporal.start_workflow.await_count == 0

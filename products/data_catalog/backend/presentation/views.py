@@ -32,7 +32,7 @@ from posthog.api.utils import action
 from posthog.event_usage import get_request_analytics_properties
 from posthog.helpers.full_text_search import build_search_vector
 from posthog.models import Team, User
-from posthog.permissions import request_subject, scopes_caller_lacks
+from posthog.permissions import credential_admits_team, request_subject, scopes_caller_lacks
 from posthog.rate_limit import (
     ClickHouseBurstRateThrottle,
     ClickHouseSustainedRateThrottle,
@@ -782,6 +782,9 @@ class MetricSuggestionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         main_id = self.team.parent_team_id
         if main_id is None:
             return True
+        # A token can be limited to some environments, and the scope check covered only the one in the URL.
+        if not credential_admits_team(request, main_id, self.team.organization_id):
+            return False
         may_edit_catalog = authorization.check(
             resource=Resource(type=ResourceType.DATA_CATALOG, project_id=main_id),
             action=Action.EDIT,
