@@ -205,6 +205,7 @@ from products.workflows.backend.facade.tasks import (
     recompute_workflows_email_sending_tiers,
     reconcile_ses_tenant_states,
     send_messaging_failure_digests,
+    sweep_broadcast_ab_tests_task,
     sweep_failing_workflow_runs,
     sweep_workflow_email_deliverability,
     sync_sandbox_sender_tenant_state,
@@ -1230,6 +1231,13 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         crontab(minute="37"),
         autoship_workflow_ab_tests_task.s(),
         name="workflows a/b test auto-ship",
+    )
+
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="*/5"),
+        sweep_broadcast_ab_tests_task.s(),
+        name="workflows broadcast a/b test judge and release",
     )
 
     add_periodic_task_with_expiry(
