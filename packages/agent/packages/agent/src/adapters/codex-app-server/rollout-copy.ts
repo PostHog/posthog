@@ -19,9 +19,14 @@ interface CopyContext {
   sessionScan: SessionScanBudget;
   bytes: number;
   seen: Set<string>;
+  ordinal: number;
 }
 
-type RolloutEntry = { type?: unknown; payload?: Record<string, unknown> };
+type RolloutEntry = {
+  ordinal?: unknown;
+  type?: unknown;
+  payload?: Record<string, unknown>;
+};
 
 export async function writeRolloutWithoutReasoning(
   source: string,
@@ -36,6 +41,7 @@ export async function writeRolloutWithoutReasoning(
     sessionScan: sessionScanBudget(),
     bytes: 0,
     seen: new Set(),
+    ordinal: 0,
   };
   await pipeline(
     () =>
@@ -76,7 +82,7 @@ async function* sanitizedRollout(
       if (!meta) throw new Error("Rollout does not belong to the thread");
       owned = true;
       const base = meta.payload?.history_base;
-      if (copyId) yield `${standaloneSessionMeta(meta, copyId)}\n`;
+      if (copyId) yield record(standaloneSessionMeta(meta, copyId), context);
       if (base !== undefined && base !== null) {
         const { threadId, end } = parseHistoryBase(base);
         yield* sanitizedRollout(
@@ -90,7 +96,7 @@ async function* sanitizedRollout(
       continue;
     }
     const kept = rolloutLineWithoutReasoning(line, ownerId, copyId);
-    if (kept !== null) yield `${kept}\n`;
+    if (kept !== null) yield record(kept, context);
   }
   if (!owned) throw new Error("Rollout does not belong to the thread");
 }
@@ -164,17 +170,22 @@ async function findRollout(
   return { file, root: await realpath(context.sessionsDir) };
 }
 
-function standaloneSessionMeta(meta: RolloutEntry, copyId: string): string {
+function record(entry: RolloutEntry, context: CopyContext): string {
+  if (typeof entry.ordinal === "number") entry.ordinal = context.ordinal++;
+  return `${JSON.stringify(entry)}\n`;
+}
+
+function standaloneSessionMeta(
+  meta: RolloutEntry,
+  copyId: string,
+): RolloutEntry {
   const {
     history_base: _historyBase,
     forked_from_id: _forkedFromId,
     forked_from_ordinal_exclusive: _forkedFromOrdinal,
     ...payload
   } = meta.payload ?? {};
-  return JSON.stringify({
-    ...meta,
-    payload: { ...payload, id: copyId, session_id: copyId },
-  });
+  return { ...meta, payload: { ...payload, id: copyId, session_id: copyId } };
 }
 
 async function* rolloutRecords(
@@ -234,14 +245,16 @@ function rolloutLineWithoutReasoning(
   line: string,
   ownerId: string,
   copyId: string | undefined,
-): string | null {
+): RolloutEntry | null {
   let entry: RolloutEntry | null;
   try {
     entry = JSON.parse(line);
   } catch {
     throw new Error("Invalid JSON in rollout");
   }
-  if (!entry || typeof entry !== "object") return line;
+  if (!entry || typeof entry !== "object") {
+    throw new Error("Invalid record in rollout");
+  }
   if (entry.type === "response_item" && entry.payload?.type === "reasoning") {
     return null;
   }
@@ -265,11 +278,11 @@ function rolloutLineWithoutReasoning(
         (index) => metadata[index],
       );
     }
-    return JSON.stringify(entry);
+    return entry;
   }
-  if (entry.type !== "session_meta" || !payload) return line;
-  if (!copyId || payload.id !== ownerId) return line;
+  if (entry.type !== "session_meta" || !payload) return entry;
+  if (!copyId || payload.id !== ownerId) return entry;
   payload.id = copyId;
   payload.session_id = copyId;
-  return JSON.stringify(entry);
+  return entry;
 }
