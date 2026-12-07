@@ -67,6 +67,8 @@ export interface workflowsReputationLogicValues {
     ispSendingHealth: readonly IspSendingHealthApi[]
     ispSharedDomains: readonly string[]
     ispWithheldDomains: readonly string[]
+    loadedSearch: string | null
+    projectBaselineFailed: boolean
     projectWorkflows: readonly WorkflowEmailSendingRatesApi[] | null
     reputationFailed: boolean
     reputationResponse: TeamEmailReputationResponseApi | null
@@ -116,6 +118,12 @@ export interface workflowsReputationLogicActions {
     }
     requestSendingTierIncrease: (allowance: EmailSendingAllowanceApi) => {
         allowance: EmailSendingAllowanceApi
+    }
+    setLoadedSearch: (search: string) => {
+        search: string
+    }
+    setProjectBaselineFailed: (failed: boolean) => {
+        failed: boolean
     }
     setProjectWorkflows: (workflows: readonly WorkflowEmailSendingRatesApi[]) => {
         workflows: readonly WorkflowEmailSendingRatesApi[]
@@ -176,6 +184,8 @@ export const workflowsReputationLogic = kea<workflowsReputationLogicType>([
         teamChanged: true,
         setSearch: (search: string) => ({ search }),
         setProjectWorkflows: (workflows: readonly WorkflowEmailSendingRatesApi[]) => ({ workflows }),
+        setProjectBaselineFailed: (failed: boolean) => ({ failed }),
+        setLoadedSearch: (search: string) => ({ search }),
         requestSendingTierIncrease: (allowance: EmailSendingAllowanceApi) => ({ allowance }),
     }),
     reducers({
@@ -194,6 +204,23 @@ export const workflowsReputationLogic = kea<workflowsReputationLogicType>([
                 teamChanged: () => null,
             },
         ],
+        // Whether the latest unfiltered load failed, so the project status shows as unavailable instead of loading.
+        projectBaselineFailed: [
+            false,
+            {
+                setProjectBaselineFailed: (_, { failed }) => failed,
+                setProjectWorkflows: () => false,
+                teamChanged: () => false,
+            },
+        ],
+        // The search that the response on screen answers.
+        loadedSearch: [
+            null as string | null,
+            {
+                setLoadedSearch: (_, { search }) => search,
+                teamChanged: () => null,
+            },
+        ],
         reputationFailed: [
             false,
             {
@@ -205,14 +232,23 @@ export const workflowsReputationLogic = kea<workflowsReputationLogicType>([
     }),
     loaders(({ actions, values, cache }) => {
         // A search load supersedes the load without one, so the project's own list is kept before that can happen.
+        // Only the latest unfiltered load may set the project status, so a slow older answer can't replace a newer one.
         const loadProjectWorkflows = async (projectId: number): Promise<TeamEmailReputationResponseApi> => {
+            const seq = (cache.baselineSeq = (cache.baselineSeq ?? 0) + 1)
+            const isLatest = (): boolean => projectId === values.currentProjectId && seq === cache.baselineSeq
             cache.projectWorkflowLoads = (cache.projectWorkflowLoads ?? 0) + 1
+            actions.setProjectBaselineFailed(false)
             try {
                 const response = await hogFlowsReputationRetrieve(String(projectId))
-                if (projectId === values.currentProjectId) {
+                if (isLatest()) {
                     actions.setProjectWorkflows(response.workflows)
                 }
                 return response
+            } catch (error) {
+                if (isLatest()) {
+                    actions.setProjectBaselineFailed(true)
+                }
+                throw error
             } finally {
                 cache.projectWorkflowLoads -= 1
             }
@@ -230,6 +266,7 @@ export const workflowsReputationLogic = kea<workflowsReputationLogicType>([
                         if (!search) {
                             const response = await loadProjectWorkflows(projectId)
                             breakpoint() // a newer load superseded this one; discard the stale response
+                            actions.setLoadedSearch(search)
                             return response
                         }
                         if (values.projectWorkflows === null && !cache.projectWorkflowLoads) {
@@ -237,6 +274,7 @@ export const workflowsReputationLogic = kea<workflowsReputationLogicType>([
                         }
                         const response = await hogFlowsReputationRetrieve(String(projectId), { search })
                         breakpoint()
+                        actions.setLoadedSearch(search)
                         return response
                     },
                 },
@@ -250,6 +288,8 @@ export const workflowsReputationLogic = kea<workflowsReputationLogicType>([
         loadCurrentTeamSuccess: ({ currentTeam }) => {
             if (currentTeam?.id !== cache.teamId) {
                 cache.teamId = currentTeam?.id
+                // Leaves the last project's unfiltered loads behind, whatever order they answer in.
+                cache.baselineSeq = (cache.baselineSeq ?? 0) + 1
                 actions.teamChanged()
                 actions.loadReputation()
             }

@@ -1,6 +1,6 @@
 import { useActions, useValues } from 'kea'
 
-import { LemonInput } from '@posthog/lemon-ui'
+import { LemonBanner, LemonInput } from '@posthog/lemon-ui'
 
 import { dayjs } from 'lib/dayjs'
 
@@ -25,12 +25,15 @@ export function HealthSection(): JSX.Element {
         reputationResponse,
         reputationResponseLoading,
         reputationFailed,
+        loadedSearch,
         search,
     } = useValues(workflowsReputationLogic)
-    const { setSearch } = useActions(workflowsReputationLogic)
+    const { setSearch, loadReputation } = useActions(workflowsReputationLogic)
     const { openPeek } = useActions(messagingDrawerLogic)
     const unavailable = reputationFailed && reputationResponse === null
     const searching = !!search.trim()
+    // The rows on screen answer another search, so showing them under this one would mislead.
+    const searchFailed = reputationFailed && !unavailable && loadedSearch !== search.trim()
 
     return (
         <div className="flex flex-col gap-4" data-attr="messaging-hub-health">
@@ -86,6 +89,17 @@ export function HealthSection(): JSX.Element {
                 </div>
                 {unavailable ? (
                     <span className="text-xs text-secondary">Couldn't load the workflow sending rates.</span>
+                ) : searchFailed ? (
+                    <LemonBanner
+                        type="error"
+                        action={{
+                            children: 'Try again',
+                            onClick: () => loadReputation(),
+                            'data-attr': 'messaging-hub-health-search-retry',
+                        }}
+                    >
+                        Couldn't search the workflows.
+                    </LemonBanner>
                 ) : (
                     <WorkflowReputationTable
                         snapshots={workflowSnapshots}

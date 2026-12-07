@@ -51,12 +51,13 @@ function RetryButton(): JSX.Element {
 
 export function ReputationStatusStrip(): JSX.Element {
     const { reputationResponse, reputationResponseLoading, reputationFailed } = useValues(workflowsReputationLogic)
-    const { reputationContext, reputationActions, projectStatusPending } = useValues(healthReputationLogic)
+    const { reputationContext, reputationActions, projectStatusPending, projectStatusUnavailable } =
+        useValues(healthReputationLogic)
 
     if ((reputationResponse === null && reputationResponseLoading) || projectStatusPending) {
         return <LemonSkeleton className="h-16 w-full" />
     }
-    if (reputationResponse === null && reputationFailed) {
+    if ((reputationResponse === null && reputationFailed) || projectStatusUnavailable) {
         return (
             <section
                 className="flex flex-wrap items-center gap-x-8 gap-y-3 rounded-lg border bg-surface-primary px-4 py-3"

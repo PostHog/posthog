@@ -180,15 +180,20 @@ export function hubSearchParams(state: HubUrlState): Partial<Record<HubUrlKey, s
     return params
 }
 
-/** Reads the URL against the current state, keeping the search words the URL leaves out on purpose. */
+/**
+ * Reads the URL against the current state, keeping the search words the URL leaves out on purpose. They stay only
+ * while the URL names the same saved view, because two views can differ only by filters a link leaves out.
+ */
 export function mergeHubStateFromUrl(fromUrl: HubUrlState, current: HubUrlState): HubUrlState {
     return {
         ...fromUrl,
         messagesQuery:
+            fromUrl.messagesView === current.messagesView &&
             fromUrl.messagesQuery === persistableMessagesQuery(current.messagesQuery)
                 ? current.messagesQuery
                 : fromUrl.messagesQuery,
         activityQuery:
+            fromUrl.activityView === current.activityView &&
             fromUrl.activityQuery === persistableActivityQuery(current.activityQuery)
                 ? current.activityQuery
                 : fromUrl.activityQuery,

@@ -93,7 +93,8 @@ function ActionRow({ action, onCta }: { action: ReputationAction; onCta: (cta: R
 /** What to fix for sending health, most urgent first. */
 export function ReputationActionInbox(): JSX.Element {
     const { reputationResponse, reputationResponseLoading, reputationFailed } = useValues(workflowsReputationLogic)
-    const { reputationActions, reputationContext, projectStatusPending } = useValues(healthReputationLogic)
+    const { reputationActions, reputationContext, projectStatusPending, projectStatusUnavailable } =
+        useValues(healthReputationLogic)
     const { loadReputation } = useActions(workflowsReputationLogic)
     const runCta = useRunCta()
 
@@ -107,7 +108,7 @@ export function ReputationActionInbox(): JSX.Element {
         >
             <div className="flex items-center gap-2">
                 <h3 className="m-0 text-sm font-semibold">What to fix</h3>
-                {reputationActions.length > 0 && !projectStatusPending && (
+                {reputationActions.length > 0 && !projectStatusPending && !projectStatusUnavailable && (
                     <LemonTag size="small" type="warning">
                         {reputationActions.length}
                     </LemonTag>
@@ -118,7 +119,7 @@ export function ReputationActionInbox(): JSX.Element {
                     <LemonSkeleton className="h-12 w-full" />
                     <LemonSkeleton className="h-12 w-full" />
                 </div>
-            ) : reputationFailed && reputationResponse === null ? (
+            ) : (reputationFailed && reputationResponse === null) || projectStatusUnavailable ? (
                 <div className="flex flex-col items-start gap-2 text-sm text-secondary">
                     Couldn't load sending health.
                     <LemonButton

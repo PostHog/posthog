@@ -87,6 +87,8 @@ export interface DomainCheck {
     domain: string
     integrationId: number
     fingerprint: string
+    /** Skips the server's short status cache, which still holds the answer from before a sender change or a retry. */
+    refresh: boolean
 }
 
 // Any sender field that changes the DNS records a domain needs makes its last check outdated.
@@ -194,7 +196,11 @@ export const messagingChannelsLogic = kea<messagingChannelsLogicType>([
             while (cache.activeDomainChecks < DOMAIN_STATUS_CONCURRENCY && queue().length > 0) {
                 const next = queue().shift() as DomainCheck
                 cache.activeDomainChecks += 1
-                void integrationsEmailStatusRetrieve(String(next.teamId), next.integrationId)
+                void integrationsEmailStatusRetrieve(
+                    String(next.teamId),
+                    next.integrationId,
+                    next.refresh ? { refresh: true } : undefined
+                )
                     .catch(() => null)
                     .then((status) => {
                         cache.activeDomainChecks -= 1
@@ -209,7 +215,7 @@ export const messagingChannelsLogic = kea<messagingChannelsLogicType>([
                                 // The senders changed while this check ran, so its answer belongs to senders that are gone.
                                 actions.dropDomainCheck(next.domain)
                                 if (group && values.domainStatusesRequestedTeamId === next.teamId) {
-                                    check(next.teamId, [group])
+                                    check(next.teamId, [group], () => true)
                                 }
                             }
                         }
@@ -217,7 +223,11 @@ export const messagingChannelsLogic = kea<messagingChannelsLogicType>([
                     })
             }
         }
-        const check = (teamId: number, groups: EmailIntegrationDomainGroupedType[]): void => {
+        const check = (
+            teamId: number,
+            groups: EmailIntegrationDomainGroupedType[],
+            refresh: (group: EmailIntegrationDomainGroupedType) => boolean
+        ): void => {
             const checks = groups
                 .filter(({ domain }) => !(domain in values.domainsChecking))
                 .map((group) => ({
@@ -225,6 +235,7 @@ export const messagingChannelsLogic = kea<messagingChannelsLogicType>([
                     domain: group.domain,
                     integrationId: group.integrations[0].id,
                     fingerprint: domainFingerprint(group),
+                    refresh: refresh(group),
                 }))
             if (checks.length === 0) {
                 return
@@ -233,6 +244,9 @@ export const messagingChannelsLogic = kea<messagingChannelsLogicType>([
             queue().push(...checks)
             runQueuedChecks()
         }
+        const changedSinceCheck = (group: EmailIntegrationDomainGroupedType): boolean =>
+            group.domain in values.domainFingerprints &&
+            values.domainFingerprints[group.domain] !== domainFingerprint(group)
         const isOutdated = (group: EmailIntegrationDomainGroupedType): boolean =>
             !(group.domain in values.domainStatuses) ||
             values.domainFingerprints[group.domain] !== domainFingerprint(group)
@@ -244,13 +258,13 @@ export const messagingChannelsLogic = kea<messagingChannelsLogicType>([
         return {
             ensureDomainStatuses: ({ teamId }) => {
                 if (teamId === values.currentTeamId && values.integrations) {
-                    check(teamId, values.domainGroupedEmailIntegrations.filter(isUnsettled))
+                    check(teamId, values.domainGroupedEmailIntegrations.filter(isUnsettled), changedSinceCheck)
                 }
             },
             retryDomainStatus: ({ domain }) => {
                 const group = values.domainGroupedEmailIntegrations.find((candidate) => candidate.domain === domain)
                 if (values.currentTeamId && group) {
-                    check(values.currentTeamId, [group])
+                    check(values.currentTeamId, [group], () => true)
                 }
             },
             loadIntegrationsSuccess: () => {
@@ -262,9 +276,14 @@ export const messagingChannelsLogic = kea<messagingChannelsLogicType>([
                 const superseded = queue().filter((queued) => !isCurrent(queued))
                 cache.domainCheckQueue = queue().filter(isCurrent)
                 superseded.forEach(({ domain }) => actions.dropDomainCheck(domain))
+                const supersededDomains = new Set(superseded.map(({ domain }) => domain))
                 const teamId = values.domainStatusesRequestedTeamId
                 if (teamId !== null && teamId === values.currentTeamId) {
-                    check(teamId, values.domainGroupedEmailIntegrations.filter(isOutdated))
+                    check(
+                        teamId,
+                        values.domainGroupedEmailIntegrations.filter(isOutdated),
+                        (group) => changedSinceCheck(group) || supersededDomains.has(group.domain)
+                    )
                 }
             },
             loadCurrentTeamSuccess: ({ currentTeam }) => {

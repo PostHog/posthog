@@ -64,9 +64,14 @@ function findFacet(facets: readonly FacetDefinition[], key: string): FacetDefini
     return facets.find((facet) => facet.key === lowered || facet.aliases?.includes(lowered))
 }
 
+// The server counts characters as Python's `len` does, so an emoji counts once, not as two UTF-16 units.
+function isOversized(value: string): boolean {
+    return Array.from(value).length > MAX_FILTER_VALUE_LENGTH
+}
+
 function resolveValue(facet: FacetDefinition, value: string): string | null {
     const trimmed = value.trim()
-    if (!trimmed || trimmed.length > MAX_FILTER_VALUE_LENGTH) {
+    if (!trimmed || isOversized(trimmed)) {
         return null
     }
     const option = facet.values?.find(
@@ -194,10 +199,7 @@ export function buildFacetSuggestions(
 
 export function hasOversizedFacetValue(input: string, facets: readonly FacetDefinition[]): boolean {
     return tokenize(input).some(
-        (token) =>
-            token.key !== null &&
-            findFacet(facets, token.key) !== undefined &&
-            token.value.trim().length > MAX_FILTER_VALUE_LENGTH
+        (token) => token.key !== null && findFacet(facets, token.key) !== undefined && isOversized(token.value.trim())
     )
 }
 

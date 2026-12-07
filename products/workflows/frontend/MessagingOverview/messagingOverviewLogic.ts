@@ -19,6 +19,7 @@ import { hogFlowsMessagingOverviewRetrieve, hogFlowsPartialUpdate } from 'produc
 import {
     HogFlowsMessagingOverviewRetrieveParams,
     HogFlowsMessagingOverviewRetrieveTab,
+    MessagingMessageApi,
     MessagingOverviewApi,
 } from 'products/workflows/frontend/generated/api.schemas'
 
@@ -83,6 +84,7 @@ export interface messagingOverviewLogicValues {
     featureFlags: FeatureFlagsSet // featureFlagLogic
     receivedFeatureFlags: boolean // featureFlagLogic
     currentTeamId: number | null // teamLogic
+    displayedMessages: MessagingMessageApi[]
     flagResolved: boolean
     hasNoMessages: boolean
     hub: HubUrlState
@@ -120,8 +122,22 @@ export interface messagingOverviewLogicActions {
     checkAccess: () => {
         value: true
     }
+    confirmMessageTags: (
+        workflowId: string,
+        tags: string[]
+    ) => {
+        tags: string[]
+        workflowId: string
+    }
     ensureOverviewFresh: () => {
         value: true
+    }
+    holdMessageTags: (
+        key: string,
+        tags: string[]
+    ) => {
+        key: string
+        tags: string[]
     }
     loadOverview: ({ teamId, request }: OverviewLoad) => OverviewLoad
     loadOverviewFailure: (
@@ -160,13 +176,6 @@ export interface messagingOverviewLogicActions {
     setHubFromUrl: (hub: HubUrlState) => {
         hub: HubUrlState
     }
-    setMessageTags: (
-        workflowId: string,
-        tags: string[]
-    ) => {
-        tags: string[]
-        workflowId: string
-    }
     setMessagesQuery: (query: string) => {
         query: string
     }
@@ -201,8 +210,8 @@ export interface messagingOverviewLogicActions {
             | 'templates'
         sub: 'engagement' | 'recipients' | 'suppression' | 'topics' | null
     }
-    settleMessageTags: (workflowId: string) => {
-        workflowId: string
+    settleMessageTags: (key: string) => {
+        key: string
     }
     teamChanged: () => {
         value: true
@@ -236,6 +245,11 @@ export interface messagingOverviewLogicMeta {
             overview: MessagingOverviewApi | null,
             overviewStale: boolean
         ) => boolean
+        displayedMessages: (
+            overview: MessagingOverviewApi | null,
+            pendingMessageTags: Record<string, string[]>,
+            currentTeamId: number | null
+        ) => MessagingMessageApi[]
         messagesQuery: (hub: HubUrlState) => FacetQuery
     }
 }
@@ -272,8 +286,9 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
         refreshOverview: true,
         ensureOverviewFresh: true,
         updateMessageTags: (workflowId: string, tags: string[]) => ({ workflowId, tags }),
-        setMessageTags: (workflowId: string, tags: string[]) => ({ workflowId, tags }),
-        settleMessageTags: (workflowId: string) => ({ workflowId }),
+        confirmMessageTags: (workflowId: string, tags: string[]) => ({ workflowId, tags }),
+        holdMessageTags: (key: string, tags: string[]) => ({ key, tags }),
+        settleMessageTags: (key: string) => ({ key }),
         openNeedsAttention: true,
         teamChanged: true,
     }),
@@ -338,7 +353,8 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
         ],
         overview: {
             teamChanged: () => null,
-            setMessageTags: (overview, { workflowId, tags }) =>
+            // Only tags the server saved, so a failed save falls back to them.
+            confirmMessageTags: (overview, { workflowId, tags }) =>
                 overview && {
                     ...overview,
                     messages: overview.messages.map((message) =>
@@ -346,13 +362,13 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
                     ),
                 },
         },
-        // Tags whose save is still running. A refresh that another save starts answers with the tags from before.
+        // Tags whose save is still running, by team and workflow. They show over the saved tags until the save settles.
         pendingMessageTags: [
             {} as Record<string, string[]>,
             {
-                updateMessageTags: (state, { workflowId, tags }) => ({ ...state, [workflowId]: tags }),
-                settleMessageTags: (state, { workflowId }) => {
-                    const { [workflowId]: _, ...rest } = state
+                holdMessageTags: (state, { key, tags }) => ({ ...state, [key]: tags }),
+                settleMessageTags: (state, { key }) => {
+                    const { [key]: _, ...rest } = state
                     return rest
                 },
                 teamChanged: () => ({}),
@@ -419,6 +435,18 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
                 overview: MessagingOverviewApi | null,
                 overviewStale: boolean
             ): boolean => overviewFailed && !overviewLoading && (!overview || overviewStale),
+        ],
+        displayedMessages: [
+            (s) => [s.overview, s.pendingMessageTags, s.currentTeamId],
+            (
+                overview: MessagingOverviewApi | null,
+                pendingMessageTags: Record<string, string[]>,
+                currentTeamId: number | null
+            ): MessagingMessageApi[] =>
+                (overview?.messages ?? []).map((message) => {
+                    const pending = pendingMessageTags[`${currentTeamId}:${message.workflow_id}`]
+                    return pending ? { ...message, tags: pending } : message
+                }),
         ],
         messagesQuery: [
             (s) => [s.hub],
@@ -519,11 +547,6 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
             },
             [savedViewsLogic({ table: 'messages' }).actionTypes.setStored]: () => restoreSavedViewQuery('messages'),
             [savedViewsLogic({ table: 'activity' }).actionTypes.setStored]: () => restoreSavedViewQuery('activity'),
-            loadOverviewSuccess: () => {
-                for (const [workflowId, tags] of Object.entries(values.pendingMessageTags)) {
-                    actions.setMessageTags(workflowId, tags)
-                }
-            },
             openNeedsAttention: () => {
                 posthog.capture('messaging hub section viewed', { section: 'messages', sub: null })
                 actions.ensureOverviewFresh()
@@ -537,10 +560,10 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
                 if (!teamId) {
                     return
                 }
-                actions.setMessageTags(workflowId, tags)
+                const key = `${teamId}:${workflowId}`
+                actions.holdMessageTags(key, tags)
                 // Every pick in the open picker saves the whole list, so a workflow's saves run in order: an earlier list
                 // landing last would drop the tags picked after it.
-                const key = `${teamId}:${workflowId}`
                 const queue: Record<string, Promise<unknown>> = cache.tagSaves ?? (cache.tagSaves = {})
                 const save = (queue[key] ?? Promise.resolve()).then(() =>
                     hogFlowsPartialUpdate(String(teamId), workflowId, { tags })
@@ -551,8 +574,8 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
                 try {
                     const saved = await save
                     posthog.capture('workflow tags updated', { source: 'messaging_hub', tags_count: tags.length })
-                    if (isLatest() && values.currentTeamId === teamId) {
-                        actions.setMessageTags(workflowId, saved.tags ? [...saved.tags] : tags)
+                    if (values.currentTeamId === teamId) {
+                        actions.confirmMessageTags(workflowId, saved.tags ? [...saved.tags] : tags)
                     }
                 } catch (error: any) {
                     lemonToast.error(`Couldn't save the tags: ${error?.detail || error?.message || 'unknown error'}`)
@@ -560,7 +583,7 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
                 if (isLatest()) {
                     delete queue[key]
                     if (values.currentTeamId === teamId) {
-                        actions.settleMessageTags(workflowId)
+                        actions.settleMessageTags(key)
                         actions.refreshOverview()
                     }
                 }

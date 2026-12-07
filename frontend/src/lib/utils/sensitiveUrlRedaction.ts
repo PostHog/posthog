@@ -16,13 +16,18 @@ const PROVISIONING_LOGIN_QUERY = new RegExp(
     `(${SEPARATOR}(?:agentic|api${SEPARATOR}+partners${SEPARATOR}+stripe)${SEPARATOR}+login${SEPARATOR}*)(?:\\?|%3F)[^\\s"<>]*`,
     'gi'
 )
-// The searches of the messaging hub can hold tags, names and addresses, and the hub decodes percent escapes in
-// parameter names, so the whole query and fragment of a hub URL go, as for a provisioning login link.
-const ENCODED = (code: string): string => `%(?:25)*${code}`
-const MESSAGING_QUERY = new RegExp(
-    `((?:/|${ENCODED('2F')})messaging(?:(?:/|${ENCODED('2F')})[\\w-]+)?(?:/|${ENCODED('2F')})?)(?:\\?|${ENCODED('3F')})[^\\s"'<>]*`,
-    'gi'
-)
+// The searches of the messaging hub can hold tags, names and addresses, and the app decodes percent escapes in the
+// path and in parameter names. So the whole query and fragment of a hub URL go, as for a provisioning login link,
+// whichever way its path, its separator or a redirect around it is encoded.
+const URL_TOKEN = /[^\s"'<>]+/g
+const QUERY_OR_FRAGMENT = /\?|#|%(?:25)*(?:3f|23)/gi
+const ESCAPE = /%([0-7][0-9a-f])/gi
+const MESSAGING_PATH_END = /\/messaging(?:\/[\w-]+)?\/?$/i
+const MESSAGING_PATH = /^\/?messaging(?:\/[\w-]+)?\/?$/i
+// Long enough for a hub path whose every character is encoded three times. Reading a bounded window before each
+// separator keeps the scan linear, whatever the number of separators in a token.
+const PATH_WINDOW = 256
+const DECODE_PASSES = 3
 // Password reset, two-factor reset and email verification links carry a token after the user id.
 // The id of an invite link is itself the secret: anyone who has it can accept the invite.
 const SENSITIVE_SEGMENTS: [RegExp, string | ((match: string) => string)][] = [
@@ -35,13 +40,40 @@ const SENSITIVE_SEGMENTS: [RegExp, string | ((match: string) => string)][] = [
     [new RegExp(`(${SEPARATOR}signup${SEPARATOR})${UUID}(?![0-9a-f])`, 'gi'), '$1:id'],
     // Invite signup passes the invite id to social login in the query.
     [new RegExp(`((?:\\?|&|%3F|%26)invite_id(?:=|%3D))${UUID}(?![0-9a-f])`, 'gi'), '$1:id'],
-    [MESSAGING_QUERY, '$1?:query'],
+    [URL_TOKEN, redactMessagingSearch],
 ]
-const MAY_HOLD_SECRET = /reset|verify_email|signup|invite_id|login|messaging/i
+const MAY_HOLD_SECRET = /reset|verify_email|signup|invite_id|login|[?#]|%(?:25)*(?:3f|23)/i
 const NETWORK_PLUGIN = 'rrweb/network@1'
 // The bodies of these requests hold invite ids without a URL around them.
 const INVITE_REQUEST = new RegExp(`/api/(?:signup/${UUID}|organizations/[^/?#]+/invites)(?:[/?#]|$)`, 'i')
 const REDACTED_BODY = '[SessionRecording] body redacted as might contain an invite'
+
+/** Decodes the escapes of ASCII characters, which is all a path needs, so a malformed escape never throws. */
+function decodePath(path: string): string {
+    let decoded = path
+    for (let pass = 0; pass < DECODE_PASSES; pass++) {
+        const next = decoded.replace(ESCAPE, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+        if (next === decoded) {
+            break
+        }
+        decoded = next
+    }
+    return decoded
+}
+
+function redactMessagingSearch(token: string): string {
+    for (const separator of token.matchAll(QUERY_OR_FRAGMENT)) {
+        const end = separator.index ?? 0
+        const start = Math.max(0, end - PATH_WINDOW)
+        const path = decodePath(token.slice(start, end))
+        // A window that starts inside the token may start inside a segment, so it needs the slash before `messaging`.
+        if (start === 0 ? MESSAGING_PATH.test(path) || MESSAGING_PATH_END.test(path) : MESSAGING_PATH_END.test(path)) {
+            const fragment = !/\?|3f$/i.test(separator[0])
+            return `${token.slice(0, end)}${fragment ? '#:fragment' : '?:query'}`
+        }
+    }
+    return token
+}
 
 /** Replaces the secret segment of a password reset, two-factor reset, email verification or invite URL
  * anywhere in the text, so the path stays useful for analysis. */

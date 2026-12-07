@@ -95,7 +95,8 @@ function MessageCell({ message }: { message: MessagingMessageApi }): JSX.Element
 }
 
 export function MessagesSection(): JSX.Element {
-    const { hub, messagesQuery, overview, overviewLoading, overviewLoadFailed } = useValues(messagingOverviewLogic)
+    const { hub, messagesQuery, overview, displayedMessages, overviewLoading, overviewLoadFailed } =
+        useValues(messagingOverviewLogic)
     const { setMessagesQuery, setMessagesView, setMessagesStart, updateMessageTags } =
         useActions(messagingOverviewLogic)
 
@@ -245,7 +246,7 @@ export function MessagesSection(): JSX.Element {
             ) : (
                 <LemonTable<MessagingMessageApi>
                     data-attr="messaging-hub-messages-table"
-                    dataSource={overview.messages}
+                    dataSource={displayedMessages}
                     columns={columns}
                     rowKey="workflow_id"
                     loading={overviewLoading}

@@ -19,10 +19,11 @@ import { messagingChannelsLogic } from '../../messagingChannelsLogic'
 export interface healthReputationLogicValues {
     domainStatuses: Record<string, EmailDomainStatusApi | null> // messagingChannelsLogic
     canRequestSendingTierIncrease: boolean // workflowsReputationLogic
+    projectBaselineFailed: boolean // workflowsReputationLogic
     projectWorkflows: readonly WorkflowEmailSendingRatesApi[] | null // workflowsReputationLogic
     reputationResponse: TeamEmailReputationResponseApi | null // workflowsReputationLogic
-    search: string // workflowsReputationLogic
     projectStatusPending: boolean
+    projectStatusUnavailable: boolean
     reputationActions: ReputationAction[]
     reputationContext: ReputationContext
 }
@@ -31,13 +32,16 @@ export interface healthReputationLogicValues {
 export interface healthReputationLogicMeta {
     __keaTypeGenInternalSelectorTypes: {
         projectStatusPending: (
-            search: string,
-            projectWorkflows: readonly WorkflowEmailSendingRatesApi[] | null
+            projectWorkflows: readonly WorkflowEmailSendingRatesApi[] | null,
+            projectBaselineFailed: boolean
+        ) => boolean
+        projectStatusUnavailable: (
+            projectWorkflows: readonly WorkflowEmailSendingRatesApi[] | null,
+            projectBaselineFailed: boolean
         ) => boolean
         reputationContext: (
             reputationResponse: TeamEmailReputationResponseApi | null,
             projectWorkflows: readonly WorkflowEmailSendingRatesApi[] | null,
-            projectStatusPending: boolean,
             domainStatuses: Record<string, EmailDomainStatusApi | null>,
             canRequestSendingTierIncrease: boolean
         ) => ReputationContext
@@ -57,30 +61,32 @@ export const healthReputationLogic = kea<healthReputationLogicType>([
     connect(() => ({
         values: [
             workflowsReputationLogic,
-            ['reputationResponse', 'projectWorkflows', 'search', 'canRequestSendingTierIncrease'],
+            ['reputationResponse', 'projectWorkflows', 'projectBaselineFailed', 'canRequestSendingTierIncrease'],
             messagingChannelsLogic,
             ['domainStatuses'],
         ],
     })),
     selectors({
-        // A search narrows the workflows in the response, so the project status waits for the list without a search.
+        // A search narrows the workflows in the response, so the project status reads only the list without a search.
         projectStatusPending: [
-            (s) => [s.search, s.projectWorkflows],
-            (search: string, projectWorkflows: readonly WorkflowEmailSendingRatesApi[] | null): boolean =>
-                search.trim() !== '' && projectWorkflows === null,
+            (s) => [s.projectWorkflows, s.projectBaselineFailed],
+            (
+                projectWorkflows: readonly WorkflowEmailSendingRatesApi[] | null,
+                projectBaselineFailed: boolean
+            ): boolean => projectWorkflows === null && !projectBaselineFailed,
+        ],
+        projectStatusUnavailable: [
+            (s) => [s.projectWorkflows, s.projectBaselineFailed],
+            (
+                projectWorkflows: readonly WorkflowEmailSendingRatesApi[] | null,
+                projectBaselineFailed: boolean
+            ): boolean => projectWorkflows === null && projectBaselineFailed,
         ],
         reputationContext: [
-            (s) => [
-                s.reputationResponse,
-                s.projectWorkflows,
-                s.projectStatusPending,
-                s.domainStatuses,
-                s.canRequestSendingTierIncrease,
-            ],
+            (s) => [s.reputationResponse, s.projectWorkflows, s.domainStatuses, s.canRequestSendingTierIncrease],
             (
                 response: TeamEmailReputationResponseApi | null,
                 projectWorkflows: readonly WorkflowEmailSendingRatesApi[] | null,
-                projectStatusPending: boolean,
                 domainStatuses: Record<string, EmailDomainStatusApi | null>,
                 canRequestSendingTierIncrease: boolean
             ): ReputationContext =>
@@ -89,7 +95,7 @@ export const healthReputationLogic = kea<healthReputationLogicType>([
                     sendingSuspended: response?.email_sending_suspended,
                     reputation: response?.reputation,
                     allowance: response?.sending_allowance,
-                    workflows: projectWorkflows ?? (projectStatusPending ? [] : response?.workflows),
+                    workflows: projectWorkflows ?? [],
                     isps: response?.isps,
                     domainStatuses,
                     canRequestTierIncrease: canRequestSendingTierIncrease,
