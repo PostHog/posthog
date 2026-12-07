@@ -5,6 +5,7 @@ description, but never a curated (canonical) or user-written one. The post-impor
 before semantic enrichment, so the LLM describes only the columns that the code left undescribed.
 """
 
+from collections.abc import Collection
 from datetime import datetime
 from uuid import UUID
 
@@ -62,7 +63,7 @@ def decide(*, column_synced: bool, existing_source: str | None) -> HintOutcome:
     return HintOutcome(status=WarehouseCatalogHintStatus.APPLIED)
 
 
-def apply_hints(team_id: int, schema_id: UUID) -> AppliedHints:
+def apply_hints(team_id: int, schema_id: UUID, *, retry_dropped: bool = True) -> AppliedHints:
     schema = (
         ExternalDataSchema.objects.select_related("table", "source")
         .filter(team_id=team_id, id=schema_id, deleted=False)
@@ -70,7 +71,7 @@ def apply_hints(team_id: int, schema_id: UUID) -> AppliedHints:
     )
     if schema is None or schema.table is None:
         return AppliedHints(applied=0, dropped=0)
-    hints = list(waiting_hints(team_id, schema.source_id, schema.name))
+    hints = list(waiting_hints(team_id, schema.source_id, schema.name, retry_dropped=retry_dropped))
     if not hints:
         return AppliedHints(applied=0, dropped=0)
 
@@ -110,23 +111,21 @@ def apply_hints(team_id: int, schema_id: UUID) -> AppliedHints:
     return result
 
 
-def apply_hints_to_synced_tables(team_id: int, source_id: UUID) -> AppliedHints:
-    """Apply the source's new hints to the tables that synced before the hints arrived.
+def apply_hints_to_synced_tables(team_id: int, source_id: UUID, table_names: Collection[str]) -> AppliedHints:
+    """Apply the new hints of the given tables, which a send just named, when the tables synced before they arrived.
 
     A small table can finish its first sync while the agent still reads the code, and its next sync is hours away.
+    The send checked the sender's access to these tables only, so the hints of other tables wait for their sync.
     """
-    named = WarehouseCatalogHint.objects.for_team(team_id).filter(
-        source_id=source_id, status=WarehouseCatalogHintStatus.PENDING
-    )
     schema_ids = ExternalDataSchema.objects.filter(
         team_id=team_id,
         source_id=source_id,
         deleted=False,
         initial_sync_complete=True,
         table__isnull=False,
-        name__in=set(named.values_list("table_name", flat=True)),
+        name__in=set(table_names),
     ).values_list("id", flat=True)
-    results = [apply_hints(team_id, schema_id) for schema_id in schema_ids]
+    results = [apply_hints(team_id, schema_id, retry_dropped=False) for schema_id in schema_ids]
     return AppliedHints(
         applied=sum(result.applied for result in results), dropped=sum(result.dropped for result in results)
     )

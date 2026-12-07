@@ -6,7 +6,11 @@ from unittest.mock import patch
 
 from django.utils import timezone
 
-from products.warehouse_sources.backend.logic.catalog_hint_application import apply_hints, decide
+from products.warehouse_sources.backend.logic.catalog_hint_application import (
+    apply_hints,
+    apply_hints_to_synced_tables,
+    decide,
+)
 from products.warehouse_sources.backend.logic.catalog_hints import hints_pending, hints_waiting
 from products.warehouse_sources.backend.models.catalog_hint import WarehouseCatalogHint
 from products.warehouse_sources.backend.models.column_annotation import WarehouseColumnAnnotation
@@ -194,3 +198,50 @@ class TestApplyHints(BaseTest):
             True,
             False,
         )
+
+    def test_a_send_applies_only_the_new_hints_of_its_own_tables(self) -> None:
+        source = ExternalDataSource.objects.create(
+            team_id=self.team.pk,
+            source_id=str(uuid.uuid4()),
+            connection_id=str(uuid.uuid4()),
+            destination_id=str(uuid.uuid4()),
+            source_type="Postgres",
+        )
+        credential = DataWarehouseCredential.objects.create(access_key="k", access_secret="s", team=self.team)
+        for name in ("orders", "payroll"):
+            table = DataWarehouseTable.objects.create(
+                name=f"postgres_{name}",
+                format="Parquet",
+                team=self.team,
+                credential=credential,
+                url_pattern="https://bucket.s3/data/*",
+                external_data_source=source,
+                # The column of the dropped hint exists now, but only the next sync looks at it again.
+                columns={column: {"clickhouse": "Nullable(String)"} for column in ("status", "missing")},
+            )
+            ExternalDataSchema.objects.create(
+                name=name, team_id=self.team.pk, source=source, table=table, initial_sync_complete=True
+            )
+        hints = WarehouseCatalogHint.objects.for_team(self.team.pk)
+        for table_name, column, status in (
+            ("orders", "status", "pending"),
+            ("orders", "missing", "dropped"),
+            ("payroll", "status", "pending"),
+        ):
+            hints.create(
+                team=self.team,
+                source=source,
+                table_name=table_name,
+                column_name=column,
+                description="From code.",
+                status=status,
+                drop_reason="column_not_synced" if status == "dropped" else "",
+            )
+
+        apply_hints_to_synced_tables(self.team.pk, source.id, ["orders"])
+
+        assert sorted(hints.values_list("table_name", "column_name", "status")) == [
+            ("orders", "missing", "dropped"),
+            ("orders", "status", "applied"),
+            ("payroll", "status", "pending"),
+        ]
