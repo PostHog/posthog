@@ -12,8 +12,8 @@ builds the dashboard, renders a picture of it, and sends the picture to the agen
 the screenshot and answers again with corrected boxes. PostHog moves the tiles and repeats this for a few
 rounds, then ends the run.
 
-The agent only reads data and answers. It has read-only scopes and no network, so instructions planted
-in a shared dashboard JSON can change nothing in the project.
+The agent only reads data and answers. It has read-only scopes and reaches only the run's own hosts, so instructions
+planted in a shared dashboard JSON can change nothing in the project.
 """
 
 from __future__ import annotations

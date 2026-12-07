@@ -58,7 +58,8 @@ DASHBOARD_IMPORT = TaskProfile(
     warm=None,
     runtimes=("acp",),
     sandbox_templates=("default_base",),
-    network=NetworkPolicy(levels=(NetworkAccess.CUSTOM,)),
+    # The import reads a dashboard anyone can write, so it reaches only the run's own hosts.
+    network=NetworkPolicy(levels=(NetworkAccess.CUSTOM,), shared_infrastructure=False),
     inherit_user_defaults=False,
     personal_mcp=False,
     mcp_agent=None,
