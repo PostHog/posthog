@@ -36,7 +36,7 @@ def test_persist_sandbox_connection_measures_cpu_when_housekeeping_has_none(
 
     with (
         patch.object(sandbox_connection, "get_primary_sandbox_jwt_kid", return_value="kid"),
-        patch.object(sandbox_connection.TaskRun, "update_state_atomic"),
+        patch.object(sandbox_connection.TaskRun, "mutate_state_atomic"),
         patch.object(sandbox_connection, "measure_sandbox_cpu_usage", return_value=(2_000, MEASURED_AT)),
         patch.object(sandbox_connection, "measure_sandbox_billed_cpu_usage", return_value=700),
         patch.object(sandbox_connection, "open_sandbox_session") as open_session,

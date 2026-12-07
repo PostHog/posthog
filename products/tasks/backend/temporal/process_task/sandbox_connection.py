@@ -1,4 +1,5 @@
 import contextvars
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any
@@ -48,6 +49,7 @@ def persist_sandbox_connection(
     task_runtime: str | None,
     sandbox_backend: str | None = None,
     housekeeping: SandboxHousekeeping | None = None,
+    check_attempt_current: Callable[[], None] | None = None,
 ) -> str:
     with StepTimer("sandbox_jwt_key"):
         jwt_kid = get_primary_sandbox_jwt_kid()
@@ -61,8 +63,13 @@ def persist_sandbox_connection(
     if credentials.token:
         sandbox_state["sandbox_connect_token"] = credentials.token
 
+    def publish(state: dict[str, Any]) -> None:
+        if check_attempt_current is not None:
+            check_attempt_current()
+        state.update(sandbox_state)
+
     with StepTimer("persist_connection_state"):
-        TaskRun.update_state_atomic(run_id, updates=sandbox_state)
+        TaskRun.mutate_state_atomic(run_id, publish)
 
     if housekeeping is None or housekeeping.cpu_usage_usec is None:
         with StepTimer("cpu_usage"):

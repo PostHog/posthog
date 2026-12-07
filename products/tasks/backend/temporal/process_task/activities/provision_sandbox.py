@@ -1215,6 +1215,7 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
                     task_runtime=ctx.task_runtime,
                     sandbox_backend=ctx.sandbox_backend if ctx.sandbox_backend != "modal" else None,
                     housekeeping=connection.housekeeping,
+                    check_attempt_current=lambda: _raise_if_attempt_timed_out(ctx, sandbox),
                 )
 
             # Every agent-server launch path runs after this activity returns, so the agent cannot

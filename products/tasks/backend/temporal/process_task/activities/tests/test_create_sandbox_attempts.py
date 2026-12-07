@@ -16,6 +16,7 @@ from products.tasks.backend.logic.services.connection_token import reset_sandbox
 from products.tasks.backend.logic.services.sandbox import AgentServerResult, Sandbox, SandboxConfig
 from products.tasks.backend.logic.services.sandbox_housekeeping import SandboxHousekeeping
 from products.tasks.backend.models import SandboxSession, TaskRun
+from products.tasks.backend.temporal.process_task import sandbox_connection as sandbox_connection_module
 from products.tasks.backend.temporal.process_task.activities import provision_sandbox as provision_sandbox_module
 from products.tasks.backend.temporal.process_task.activities.get_task_processing_context import TaskProcessingContext
 from products.tasks.backend.temporal.process_task.activities.provision_sandbox import (
@@ -156,6 +157,7 @@ def test_a_retried_create_destroys_the_sandbox_an_earlier_attempt_left_open(
         ("create", True, False),
         ("run_post_create_housekeeping", True, False),
         ("launch_dev_stack_bootstrap", True, False),
+        ("get_primary_sandbox_jwt_kid", True, False),
         ("read_cpu_usage_usec", False, False),
         ("read_cpu_usage_usec", False, True),
     ],
@@ -176,16 +178,25 @@ def test_a_create_attempt_that_outlives_its_timeout_destroys_its_sandbox(
         late_sandbox.run_post_create_housekeeping.return_value, cpu_usage_usec=None
     )
     retry_routing = {"sandbox_id": "sb-retried-attempt", "sandbox_url": "https://sb-retried-attempt.example.com"}
-    if retry_persisted_first:
-        TaskRun.update_state_atomic(test_task_run.id, updates=retry_routing)
     with time_machine.travel(timezone.now(), tick=False) as traveller:
 
         def outlive_the_timeout(result: object) -> object:
             traveller.shift(timedelta(minutes=6))
+            if retry_persisted_first:
+                TaskRun.update_state_atomic(test_task_run.id, updates=retry_routing)
             return result
 
         create = mocker.Mock(return_value=late_sandbox)
-        slow_call = create if slow_step == "create" else getattr(late_sandbox, slow_step)
+        if slow_step == "create":
+            slow_call = create
+        elif slow_step == "get_primary_sandbox_jwt_kid":
+            slow_call = mocker.patch.object(
+                sandbox_connection_module,
+                slow_step,
+                return_value=sandbox_connection_module.get_primary_sandbox_jwt_kid(),
+            )
+        else:
+            slow_call = getattr(late_sandbox, slow_step)
         slow_call.side_effect = lambda *_: outlive_the_timeout(slow_call.return_value)
 
         with pytest.raises(SandboxCreationAttemptTimedOutError):
