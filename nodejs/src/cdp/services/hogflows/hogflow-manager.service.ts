@@ -107,7 +107,8 @@ export class HogFlowManagerService {
         private postgres: PostgresRouter,
         private pubSub: PubSub,
         private encryptedFields: EncryptedFields,
-        loadWithoutEmailDesign = false
+        loadWithoutEmailDesign = false,
+        serveStaleAfterMs?: number
     ) {
         this.columns = hogFlowColumns(loadWithoutEmailDesign).join(', ')
         if (loadWithoutEmailDesign && !loggedLoadWithoutEmailDesign) {
@@ -127,6 +128,7 @@ export class HogFlowManagerService {
             // Absorb transient Postgres blips inside a single load attempt so failed background
             // refreshes don't re-fire at caller QPS and hard-cap refreshes don't fail the batch.
             loaderRetry: DEFAULT_LOADER_RETRY,
+            serveStaleAfterMs,
         }
 
         this.lazyLoaderByTeam = new LazyLoader({

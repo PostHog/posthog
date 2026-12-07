@@ -73,18 +73,21 @@ export class HogFunctionManagerService {
     constructor(
         private postgres: PostgresRouter,
         private pubSub: PubSub,
-        private encryptedFields: EncryptedFields
+        private encryptedFields: EncryptedFields,
+        serveStaleAfterMs?: number
     ) {
         this.lazyLoaderByTeam = new LazyLoader({
             name: 'hog_function_manager_by_team',
             loader: async (teamIds) => await this.fetchTeamHogFunctions(teamIds),
             loaderRetry: DEFAULT_LOADER_RETRY,
+            serveStaleAfterMs,
         })
 
         this.lazyLoader = new LazyLoader({
             name: 'hog_function_manager',
             loader: async (ids) => await this.fetchHogFunctions(ids),
             loaderRetry: DEFAULT_LOADER_RETRY,
+            serveStaleAfterMs,
         })
 
         this.pubSub.on<{ teamId: Team['id']; hogFunctionIds: HogFunctionType['id'][] }>(

@@ -16,7 +16,7 @@ import { ServerCommands } from '~/common/utils/commands'
 import { PostgresRouter } from '~/common/utils/db/postgres'
 import { createRedisPoolFromConfig } from '~/common/utils/db/redis'
 import { GeoIPService, GeoIPServiceComponent, MmdbMode, resolveCdpMmdbMode } from '~/common/utils/geoip'
-import { DEFAULT_LOADER_RETRY } from '~/common/utils/lazy-loader'
+import { DEFAULT_LOADER_RETRY, SERVE_STALE_AFTER_MS } from '~/common/utils/lazy-loader'
 import { logger } from '~/common/utils/logger'
 import { PubSub } from '~/common/utils/pubsub'
 import { TeamManager } from '~/common/utils/team-manager'
@@ -284,10 +284,16 @@ export class PluginServer implements NodeServer {
                           ...CYCLOTRON_QUEUE_ROLES,
                       })
                     : null
+                const strictTeamManager = new TeamManager(this.postgres!, {
+                    name: 'TeamManagerStrict',
+                    loaderRetry: DEFAULT_LOADER_RETRY,
+                })
                 const api = new CdpApi(
                     this.config,
                     {
                         ...cdpDeps!,
+                        teamManager: strictTeamManager,
+                        quotaLimiting: new QuotaLimiting(this.posthogRedisPool!, strictTeamManager),
                         emailAttachmentsValkey: createEmailAttachmentsValkeyPool(this.config),
                         emailValidationValkey: createSesRateLimiterValkeyPool(this.config, 'email-mx-validation', {
                             optional: true,
@@ -647,9 +653,10 @@ export class PluginServer implements NodeServer {
         this.pubsub = new PubSub(this.redisPool)
         await this.pubsub.start()
 
-        // The CDP consumers hold the batch on a retriable lookup error, so an un-absorbed blip
-        // stalls the batch. The hog function and hog flow managers already retry in place.
-        const teamManager = new TeamManager(this.postgres, { loaderRetry: DEFAULT_LOADER_RETRY })
+        const teamManager = new TeamManager(this.postgres, {
+            loaderRetry: DEFAULT_LOADER_RETRY,
+            serveStaleAfterMs: SERVE_STALE_AFTER_MS,
+        })
 
         return { teamManager }
     }
