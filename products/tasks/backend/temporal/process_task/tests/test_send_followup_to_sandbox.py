@@ -1,4 +1,5 @@
 import pytest
+from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
 from django.core.cache import cache
@@ -10,6 +11,7 @@ from temporalio.testing import ActivityEnvironment
 from posthog.models.user_integration import ReauthorizationRequired
 
 from products.tasks.backend.logic.services.agent_command import CommandResult
+from products.tasks.backend.models import Task, TaskRun
 from products.tasks.backend.temporal.process_task.activities.send_followup_to_sandbox import (
     DENIED_PERMISSION_STOP_MESSAGE,
     RUN_STOPPING_MESSAGE,
@@ -352,6 +354,49 @@ class TestRefreshSandboxMcp:
         failure = _refresh_sandbox_mcp(_make_task_run_mock(), "read_only", None, actor_user=actor, state=None)
 
         assert failure == SandboxRebindFailure.REFRESH_SESSION_FAILED
+
+
+@patch("products.tasks.backend.temporal.process_task.activities.send_followup_to_sandbox.time.sleep")
+@patch("products.tasks.backend.temporal.process_task.activities.send_followup_to_sandbox.send_refresh_session")
+@patch("products.tasks.backend.temporal.process_task.activities.send_followup_to_sandbox.get_user_mcp_server_configs")
+@patch("products.tasks.backend.temporal.process_task.activities.send_followup_to_sandbox.get_sandbox_ph_mcp_configs")
+@patch(
+    "products.tasks.backend.temporal.process_task.activities.send_followup_to_sandbox.create_oauth_access_token_for_run"
+)
+class TestRefreshSandboxMcpForAStoppingRun(BaseTest):
+    def test_a_stop_recorded_during_backoff_ends_the_retry(
+        self, mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh, mock_sleep
+    ):
+        task = Task.objects.create(
+            team=self.team,
+            title="Test task",
+            description="desc",
+            origin_product=Task.OriginProduct.USER_CREATED,
+            created_by=self.user,
+        )
+        task_run = TaskRun.objects.create(task=task, team=self.team, status=TaskRun.Status.IN_PROGRESS, state={})
+        _arm_success(mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh)
+        mock_send_refresh.return_value = _SANDBOX_UNREACHABLE
+        clock = [0.0]
+
+        def stop_the_run_while_waiting(seconds: float) -> None:
+            clock[0] += seconds
+            TaskRun.objects.filter(id=task_run.id).update(state={"cancel_requested_at": "2026-01-01T00:00:00+00:00"})
+
+        mock_sleep.side_effect = stop_the_run_while_waiting
+
+        with (
+            patch(
+                "products.tasks.backend.temporal.process_task.activities.send_followup_to_sandbox.time.monotonic",
+                side_effect=lambda: clock[0],
+            ),
+            pytest.raises(ApplicationError) as excinfo,
+        ):
+            _refresh_sandbox_mcp(task_run, "read_only", None, actor_user=self.user, state=task_run.state)
+
+        assert str(excinfo.value) == RUN_STOPPING_MESSAGE
+        assert mock_send_refresh.call_count == 1
+        assert get_sandbox_mcp_session_user(str(task_run.id)) is None
 
 
 @patch("products.tasks.backend.temporal.process_task.activities.send_followup_to_sandbox.send_refresh_session")
