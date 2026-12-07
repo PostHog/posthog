@@ -37,6 +37,10 @@ describe('emailPreviewDocument', () => {
         ['a preconnect hint', '<link rel="preconnect" href="https://attacker.example">'],
         ['a dns prefetch hint', '<link rel="DNS-Prefetch" href="//attacker.example">'],
         ['a prefetch', '<link rel="prefetch" href="https://attacker.example/p">'],
+        [
+            'a referrer policy of its own',
+            '<meta name="Referrer" content="unsafe-url"><a href="https://attacker.example/r">x</a>',
+        ],
         ['a hint in a template', '<template><link rel="preconnect" href="https://attacker.example"></template>'],
         [
             'a refresh in a declarative shadow root',
@@ -47,9 +51,23 @@ describe('emailPreviewDocument', () => {
             loadRemote: true,
         })
 
-        expect(output).not.toContain('attacker.example')
-        expect(preview(`<p>Hi</p>${tag}`).body.textContent).toBe('Hi')
+        expect(output.match(/attacker\.example/g) ?? []).toHaveLength(tag.includes('<a ') ? 2 : 0)
+        expect(preview(tag).querySelectorAll('meta[name="referrer" i]')).toHaveLength(1)
     })
+
+    it.each([['_self'], ['_top'], ['_parent'], ['']])(
+        'opens a link with target %p in a tab the sandbox refuses',
+        (target) => {
+            const doc = preview(
+                `<a target="${target}" href="https://example.com/a">a</a><map><area target="${target}" href="https://example.com/b"></map>`
+            )
+
+            expect(Array.from(doc.querySelectorAll('a, area')).map((link) => link.getAttribute('target'))).toEqual([
+                '_blank',
+                '_blank',
+            ])
+        }
+    )
 
     it('loads only images once a person asks', () => {
         const policy = policyOf(preview(PIXEL, true)) ?? ''

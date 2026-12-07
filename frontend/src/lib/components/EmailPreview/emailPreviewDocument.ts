@@ -7,10 +7,11 @@ const IMAGES_POLICY =
     "default-src 'none'; style-src 'unsafe-inline'; img-src data: https:; font-src data:; base-uri 'none'; form-action 'none'"
 
 // No policy directive covers these. A refresh navigates the frame, which a sandbox without allow-scripts already
-// refuses, and a connection hint can open a connection to its host. Removing them backs up the sandbox; the policy
-// above stays the boundary for everything else, so a tag that survives this removal still loads nothing.
+// refuses, a connection hint can open a connection to its host, and the email's own referrer policy would replace
+// ours. Removing them backs up the sandbox; the policy above stays the boundary for everything else, so a tag that
+// survives this removal still loads nothing.
 const OUTSIDE_THE_POLICY =
-    'meta[http-equiv="refresh" i], link[rel~="preconnect" i], link[rel~="dns-prefetch" i], link[rel~="prefetch" i], link[rel~="prerender" i]'
+    'meta[http-equiv="refresh" i], meta[name="referrer" i], link[rel~="preconnect" i], link[rel~="dns-prefetch" i], link[rel~="prefetch" i], link[rel~="prerender" i]'
 
 // A doctype at the very start decides the rendering mode, so the policy goes right after it. Only the whitespace the
 // HTML tokenizer skips counts: anything else before the doctype starts the body, and a policy there would be ignored.
@@ -28,6 +29,8 @@ function doctypeOf(doc: Document): string {
 
 function removeOutsideThePolicy(root: ParentNode): void {
     root.querySelectorAll(OUTSIDE_THE_POLICY).forEach((element) => element.remove())
+    // A link's own target outranks the base target, and a sandbox without allow-popups refuses only a new tab.
+    root.querySelectorAll('a, area').forEach((link) => link.setAttribute('target', '_blank'))
     // A template's content, a declarative shadow root included, is a separate fragment that the query above skips.
     root.querySelectorAll('template').forEach((template) => removeOutsideThePolicy(template.content))
 }
