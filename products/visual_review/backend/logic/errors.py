@@ -11,6 +11,18 @@ class RepoNotFoundError(Exception):
     pass
 
 
+class RepoNotInstalledError(Exception):
+    """The team's GitHub installation does not cover the repo, or the name does not match the id."""
+
+    pass
+
+
+class RepoTakenError(Exception):
+    """Another team already has the repo."""
+
+    pass
+
+
 class RunNotFoundError(Exception):
     pass
 

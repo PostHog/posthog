@@ -14,6 +14,7 @@ from rest_framework import status
 
 from posthog.egress.github.transport import GitHubRateLimitError
 from posthog.helpers.trigram_search import MAX_SEARCH_LENGTH
+from posthog.models import Team
 
 from products.visual_review.backend.facade import api
 from products.visual_review.backend.facade.contracts import (
@@ -39,18 +40,48 @@ from products.visual_review.backend.tests.conftest import PRODUCT_DATABASES, Vis
 class TestRepoViewSet(VisualReviewTeamScopedTestMixin, APIBaseTest):
     databases = PRODUCT_DATABASES
 
-    def test_create_repo(self):
+    @parameterized.expand(
+        [
+            ("installed", 12345, "org/my-repo", False, status.HTTP_201_CREATED),
+            ("installed_other_case", 12345, "Org/My-Repo", False, status.HTTP_201_CREATED),
+            ("not_installed", 777, "org/elsewhere", False, status.HTTP_400_BAD_REQUEST),
+            ("name_of_another_id", 12345, "org/other-repo", False, status.HTTP_400_BAD_REQUEST),
+            ("taken_by_another_team", 12345, "org/my-repo", True, status.HTTP_409_CONFLICT),
+        ]
+    )
+    def test_create_repo(self, _name: str, repo_id: int, full_name: str, taken: bool, expected: int):
+        if taken:
+            other_team = Team.objects.create(organization=self.organization, name="Other project")
+            Repo.objects.unscoped().create(team_id=other_team.id, repo_external_id=12345, repo_full_name="org/my-repo")
+        github = MagicMock()
+        github.list_all_cached_repositories.return_value = [
+            {"id": 12345, "name": "my-repo", "full_name": "org/my-repo"},
+            {"id": 23456, "name": "other-repo", "full_name": "org/other-repo"},
+        ]
+
+        with patch.object(github_api, "get_github_integration_for_team", return_value=github):
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/visual_review/repos/",
+                {"repo_external_id": repo_id, "repo_full_name": full_name},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, expected)
+        created = Repo.objects.filter(team_id=self.team.id, repo_external_id=repo_id)
+        if expected == status.HTTP_201_CREATED:
+            self.assertEqual(response.json()["repo_full_name"], "org/my-repo")
+            self.assertEqual(list(created.values_list("repo_full_name", flat=True)), ["org/my-repo"])
+        else:
+            self.assertFalse(created.exists())
+
+    def test_create_repo_without_a_github_integration_is_refused(self):
         response = self.client.post(
             f"/api/projects/{self.team.id}/visual_review/repos/",
             {"repo_external_id": 12345, "repo_full_name": "org/my-repo"},
             format="json",
         )
 
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
-        data = response.json()
-        self.assertEqual(data["repo_full_name"], "org/my-repo")
-        self.assertEqual(data["repo_external_id"], 12345)
-        self.assertIn("id", data)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_list_repos(self):
         existing_count = self.client.get(f"/api/projects/{self.team.id}/visual_review/repos/").json()["count"]

@@ -267,16 +267,21 @@ def is_verified_merge_queue_run(repo: Repo, branch: str, commit_sha: str) -> boo
         return False
 
 
-def get_github_integration_for_repo(repo: Repo, priority: Priority = Priority.CRITICAL):
-    """Get GitHub integration for the repo's team."""
+def get_github_integration_for_team(team_id: int, priority: Priority = Priority.CRITICAL) -> GitHubIntegration:
+    """Get the team's GitHub integration, the one every GitHub call for the team's repos goes through."""
     from posthog.models.integration import GitHubIntegration
 
-    integration = IntegrationManager.github.oauth.find(repo.team_id)
+    integration = IntegrationManager.github.oauth.find(team_id)
 
     if not integration:
-        raise errors.GitHubIntegrationNotFoundError(f"No GitHub integration found for team {repo.team_id}")
+        raise errors.GitHubIntegrationNotFoundError(f"No GitHub integration found for team {team_id}")
 
     return GitHubIntegration(integration, source="visual_review", priority=priority)
+
+
+def get_github_integration_for_repo(repo: Repo, priority: Priority = Priority.CRITICAL) -> GitHubIntegration:
+    """Get GitHub integration for the repo's team."""
+    return get_github_integration_for_team(repo.team_id, priority)
 
 
 def _resolve_repo_by_id(github, repo_external_id: int) -> str | None:

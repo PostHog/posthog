@@ -122,6 +122,8 @@ def _sanitize_snapshot_metadata(metadata: dict | None) -> dict:
 
 # Re-export exceptions for callers
 RepoNotFoundError = errors.RepoNotFoundError
+RepoNotInstalledError = errors.RepoNotInstalledError
+RepoTakenError = errors.RepoTakenError
 RunNotFoundError = errors.RunNotFoundError
 QuarantineLiftRequestNotFoundError = errors.QuarantineLiftRequestNotFoundError
 ArtifactNotFoundError = errors.ArtifactNotFoundError
@@ -511,6 +513,12 @@ def list_repos(team_id: int, page: PageRequest) -> Page[contracts.Repo]:
 
 def create_repo(team_id: int, repo_external_id: int, repo_full_name: str) -> contracts.Repo:
     repo = repos.create_repo(team_id=team_id, repo_external_id=repo_external_id, repo_full_name=repo_full_name)
+    return _to_repo(repo)
+
+
+def add_repo_from_github(team_id: int, repo_external_id: int, repo_full_name: str) -> contracts.Repo:
+    """Create a repo after checking the team's GitHub installation covers it and no other team has it."""
+    repo = repos.add_repo_from_github(team_id=team_id, repo_external_id=repo_external_id, repo_full_name=repo_full_name)
     return _to_repo(repo)
 
 

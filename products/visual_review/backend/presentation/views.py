@@ -256,18 +256,37 @@ class RepoViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
     @validated_request(
         request_serializer=CreateRepoInputSerializer,
-        responses={201: OpenApiResponse(response=RepoSerializer)},
+        responses={
+            201: OpenApiResponse(response=RepoSerializer),
+            400: OpenApiResponse(
+                description="No GitHub integration, or the integration does not cover a repo with this id and name."
+            ),
+            409: OpenApiResponse(description="Another project already has this repo."),
+        },
     )
     def create(self, request: TypedRequest[CreateRepoInput], **kwargs) -> Response:
-        """Create a new repo."""
+        """Create a new repo. The project's GitHub integration must cover it, and no other project may have it."""
         data = request.validated_data
         if data.repo_external_id is None:
             return Response({"detail": "repo_external_id is required"}, status=status.HTTP_400_BAD_REQUEST)
-        repo = api.create_repo(
-            team_id=self.team_id,
-            repo_external_id=data.repo_external_id,
-            repo_full_name=data.repo_full_name,
-        )
+        try:
+            repo = api.add_repo_from_github(
+                team_id=self.team_id,
+                repo_external_id=data.repo_external_id,
+                repo_full_name=data.repo_full_name,
+            )
+        except api.GitHubIntegrationNotFoundError:
+            return Response({"detail": "Connect GitHub to this project first."}, status=status.HTTP_400_BAD_REQUEST)
+        except api.RepoNotInstalledError:
+            return Response(
+                {"detail": "The GitHub integration of this project does not have access to this repo."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except api.RepoTakenError:
+            return Response(
+                {"detail": "Another project already uses Visual Review for this repo."},
+                status=status.HTTP_409_CONFLICT,
+            )
         return Response(RepoSerializer(instance=repo).data, status=status.HTTP_201_CREATED)
 
     @extend_schema(responses={200: RepoSerializer})
