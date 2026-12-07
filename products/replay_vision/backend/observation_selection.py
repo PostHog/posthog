@@ -10,17 +10,12 @@ from typing import TYPE_CHECKING, Any
 
 from django.db.models import BooleanField, Expression, F, Func, Q
 
-from products.replay_vision.backend.tags import slugify_tag
+from products.replay_vision.backend.tags import postgres_slugify_sql, slug_list
 
 if TYPE_CHECKING:
     from django.db.models import QuerySet
 
     from products.replay_vision.backend.models import ReplayObservation
-
-
-def selection_tag_slugs(tags: Iterable[Any]) -> list[str]:
-    """The selection's tags as slugs, order kept and duplicates and blanks dropped."""
-    return list(dict.fromkeys(slug for tag in tags if isinstance(tag, str) and (slug := slugify_tag(tag))))
 
 
 class _CarriesAnyTagSlug(Func):
@@ -29,12 +24,12 @@ class _CarriesAnyTagSlug(Func):
         "EXISTS (SELECT 1 FROM jsonb_array_elements_text("
         "jsonb_path_query_array(%(expressions)s, '$.model_output.tags[*]') "
         "|| jsonb_path_query_array(%(expressions)s, '$.model_output.tags_freeform[*]')) AS stored_tag "
-        "WHERE btrim(regexp_replace(lower(stored_tag), '[^a-z0-9_-]+', '_', 'g'), '_') = ANY(%(slugs)s))"
+        f"WHERE {postgres_slugify_sql('stored_tag')} = ANY(%(slugs)s))"
     )
     output_field = BooleanField()
 
     def __init__(self, scanner_result: Expression, slugs: list[str]) -> None:
-        super().__init__(scanner_result, output_field=BooleanField())
+        super().__init__(scanner_result)
         self.slugs = slugs
 
     def as_sql(self, compiler: Any, connection: Any, **extra_context: Any) -> tuple[str, list[Any]]:
@@ -46,7 +41,7 @@ class _CarriesAnyTagSlug(Func):
 
 def carries_any_tag_q(tags: Iterable[Any]) -> Q:
     """Observations whose fixed or freeform tags include any of `tags`, compared by slug."""
-    slugs = selection_tag_slugs(tags)
+    slugs = slug_list(tags)
     if not slugs:
         return Q(pk__in=[])
     return Q(_CarriesAnyTagSlug(F("scanner_result"), slugs))
@@ -93,8 +88,8 @@ def selection_matches(model_output: dict[str, Any], selection: dict[str, Any]) -
 
     tags = selection.get("tags")
     if tags:
-        carried = selection_tag_slugs([*(model_output.get("tags") or []), *(model_output.get("tags_freeform") or [])])
-        if not set(carried).intersection(selection_tag_slugs(tags)):
+        carried = slug_list([*(model_output.get("tags") or []), *(model_output.get("tags_freeform") or [])])
+        if not set(carried).intersection(slug_list(tags)):
             return False
 
     for key, opposite in (("min_score", False), ("max_score", True)):
