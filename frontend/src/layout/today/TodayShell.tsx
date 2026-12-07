@@ -7,11 +7,13 @@ import { ComponentType, Suspense, useEffect, useRef } from 'react'
 import 'scenes/project-homepage/today/Today.scss'
 import { keyBinds } from 'lib/components/Shortcuts/shortcuts'
 import { useShortcut } from 'lib/components/Shortcuts/useShortcut'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { ResizerLogicProps, resizerLogic } from 'lib/lemon-ui/Resizer/resizerLogic'
 import { cn } from 'lib/utils/css-classes'
 import { lazyWithRetry } from 'lib/utils/retryImport'
 
 import { QuillSceneHeader } from '~/layout/scenes/components/QuillSceneHeader'
+import { sceneLayoutLogic } from '~/layout/scenes/sceneLayoutLogic'
 
 import { CHATS_PLACE, TodayPlaceIcon } from './places/todayPlaces'
 import { todayPlacesLogic } from './places/todayPlacesLogic'
@@ -26,8 +28,15 @@ import { TodayRailCustomizeDemo } from './TodayRailCustomizeDemo'
 import { TODAY_PANES } from './todayRailItems'
 import { todayRecentsLogic } from './todayRecentsLogic'
 import { TodayResizeGrip } from './TodayResizeGrip'
-import { TODAY_SIDEBAR_CLOSE_THRESHOLD, TodayRailPane, clampSidebarWidth, todayShellLogic } from './todayShellLogic'
+import {
+    TODAY_SIDEBAR_CLOSE_THRESHOLD,
+    TODAY_SIDEBAR_MAX_WIDTH,
+    TodayRailPane,
+    clampSidebarWidth,
+    todayShellLogic,
+} from './todayShellLogic'
 import { TodaySidebarCollapseButton } from './TodaySidebarCollapseButton'
+import { SHOW_SIDEBAR_ATTR, focusSidebarToggleAfterRender } from './todaySidebarFocus'
 import { TodaySidebarFooter } from './TodaySidebarFooter'
 import { TodaySidebarPinButton } from './TodaySidebarPinButton'
 import { TodayTabBar } from './TodayTabBar'
@@ -111,15 +120,20 @@ const NewSpaceDialog = lazyWithRetry(() =>
 export function TodayShell({ className }: { className?: string }): JSX.Element {
     const {
         activePane,
-        mobileLayout,
+        drawerLayout,
         paneHasSidebar,
         phoneLayout,
         sidebarVisible,
         sidebarWidth,
+        sidebarDockRoom,
         phoneHeaderHidden,
         railWidth,
+        sidebarPeeking,
     } = useValues(todayShellLogic)
-    const { setMobileSidebarOpen, setSidebarOpen, setSidebarWidth, toggleSidebar } = useActions(todayShellLogic)
+    const { setMobileSidebarOpen, setSidebarOpen, setSidebarWidth, toggleSidebar, requestSidebarPeek } =
+        useActions(todayShellLogic)
+    const consistentHeader = !!useFeatureFlag('CONSISTENT_SCENE_HEADER')
+    const { sceneHeaderTwoLines } = useValues(sceneLayoutLogic)
     const { placesEnabled, legacyPane, activePlace, placeMode } = useValues(todayPlacesLogic)
     const shownPane: TodayRailPane = placesEnabled && legacyPane ? legacyPane : activePane
     const paneRef = useRef<HTMLDivElement>(null)
@@ -147,6 +161,9 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
         containerRef: sidebarRef,
         persistent: true,
         closeThreshold: TODAY_SIDEBAR_CLOSE_THRESHOLD,
+        // Beside the open side panel, a drag stops where the scene would drop under its minimum. Past that the sidebar
+        // would turn into a drawer under the pointer. Always set, because kea merges new props into the old.
+        maxSize: consistentHeader ? Math.min(TODAY_SIDEBAR_MAX_WIDTH, sidebarDockRoom) : undefined,
         onToggleClosed: (closed) => setSidebarOpen(!closed),
     }
     const { desiredSize } = useValues(resizerLogic(resizerLogicProps))
@@ -157,19 +174,24 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
     }, [desiredSize, setSidebarWidth])
 
     useEffect(() => {
-        if (!mobileLayout) {
+        if (!drawerLayout) {
             return
         }
         if (sidebarVisible) {
             returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
             drawerRef.current?.focus()
         } else if (returnFocusRef.current) {
-            if (returnFocusRef.current.isConnected) {
+            const savedBody = consistentHeader && returnFocusRef.current === document.body
+            if (returnFocusRef.current.isConnected && !savedBody) {
                 returnFocusRef.current.focus()
+            } else if (consistentHeader) {
+                // The scene's sidebar crumb opened the drawer and unmounted before this effect saved it, so the page body
+                // was saved instead. The crumb that replaces it takes focus.
+                focusSidebarToggleAfterRender(SHOW_SIDEBAR_ATTR)
             }
             returnFocusRef.current = null
         }
-    }, [mobileLayout, sidebarVisible])
+    }, [drawerLayout, sidebarVisible, consistentHeader])
 
     const builtinPane = placeMode ? builtinPlacePane(activePlace?.builtin) : null
     const paneSidebar = builtinPane
@@ -205,6 +227,7 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
                 // Transparent, not removed: the scene header keeps its border inside the same height, so both headers
                 // center their buttons on the same line.
                 className="group/header border-b-transparent"
+                twoLines={consistentHeader && sceneHeaderTwoLines}
                 back={
                     <TodaySidebarCollapseButton
                         icon={
@@ -291,7 +314,7 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
             style={{ '--today-rail-width': `${railWidth}px` } as React.CSSProperties}
         >
             <TodayRail />
-            {mobileLayout ? (
+            {drawerLayout ? (
                 <>
                     <div
                         className="TodayShell__scrim"
@@ -302,8 +325,18 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
                     <aside
                         ref={drawerRef}
                         tabIndex={-1}
-                        className="group/sidebar TodayShell__sidebar TodayShell__drawer outline-none"
+                        className={cn(
+                            'group/sidebar TodayShell__sidebar TodayShell__drawer outline-none',
+                            consistentHeader && 'TodayShell__drawer--focus-on-open'
+                        )}
                         data-open={sidebarVisible}
+                        // Escape from inside the drawer. A handler between it and the window stops the key, so the
+                        // logic's window listener only hears it while focus is outside the drawer.
+                        onKeyDown={
+                            consistentHeader
+                                ? (event) => event.key === 'Escape' && setMobileSidebarOpen(false)
+                                : undefined
+                        }
                         aria-label={paneTitle}
                         aria-hidden={!sidebarVisible}
                         {...(sidebarVisible ? {} : { inert: '' })}
@@ -313,6 +346,27 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
                         {pane}
                     </aside>
                 </>
+            ) : !sidebarVisible && consistentHeader && paneSidebar ? (
+                // The narrow layout's drawer, without its scrim: a peek is a hover preview, not a modal. It stays open
+                // while the pointer is over it, and its header button docks it.
+                <aside
+                    className="group/sidebar TodayShell__sidebar TodayShell__drawer TodayShell__drawer--focus-on-open outline-none"
+                    data-open={sidebarPeeking}
+                    data-attr="today-sidebar-peek"
+                    aria-label={paneTitle}
+                    aria-hidden={!sidebarPeeking}
+                    {...(sidebarPeeking ? {} : { inert: '' })}
+                    // Only the crumb opens a peek. Entering the panel keeps an open peek, so a pointer resting where the
+                    // sidebar was hidden does not bring it straight back.
+                    onPointerEnter={(event) =>
+                        event.pointerType === 'mouse' && sidebarPeeking && requestSidebarPeek(true)
+                    }
+                    onPointerLeave={(event) => event.pointerType === 'mouse' && requestSidebarPeek(false)}
+                    // eslint-disable-next-line react/forbid-dom-props
+                    style={{ width: sidebarWidth }}
+                >
+                    {pane}
+                </aside>
             ) : (
                 sidebarVisible && (
                     <aside

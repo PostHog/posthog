@@ -16,8 +16,10 @@ import { SceneAddToNotebookDropdownMenu } from 'lib/components/Scenes/InsightOrD
 import { SceneFile } from 'lib/components/Scenes/SceneFile'
 import { SceneMenuBarAddToNotebook } from 'lib/components/Scenes/SceneMenuBarAddToNotebook'
 import { SceneMenuBarFileItems } from 'lib/components/Scenes/SceneMenuBarFileItems'
+import { SceneMenuBarTagsItem } from 'lib/components/Scenes/SceneMenuBarTagsItem'
 import { SceneTags } from 'lib/components/Scenes/SceneTags'
 import { SceneTagsCombobox } from 'lib/components/Scenes/SceneTagsCombobox'
+import { SceneTagsDialog } from 'lib/components/Scenes/SceneTagsDialog'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { useFileSystemLogView } from 'lib/hooks/useFileSystemLogView'
@@ -217,6 +219,8 @@ export function FeatureFlag({ id }: FeatureFlagLogicProps): JSX.Element {
 
     const [isQuickSurveyModalOpen, setIsQuickSurveyModalOpen] = useState(false)
     const [quickSurveyVariantKey, setQuickSurveyVariantKey] = useState<string | null>(null)
+    const consistentHeaderFlag = useFeatureFlag('CONSISTENT_SCENE_HEADER')
+    const [tagsDialogOpen, setTagsDialogOpen] = useState(false)
 
     const handleGetFeedback = (variantKey?: string): void => {
         const hasVariantSurvey = variantKey
@@ -297,6 +301,7 @@ export function FeatureFlag({ id }: FeatureFlagLogicProps): JSX.Element {
     })
 
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const consistentHeader = todayRailNav && consistentHeaderFlag
 
     const editButton = (
         <AccessControlAction
@@ -817,15 +822,36 @@ export function FeatureFlag({ id }: FeatureFlagLogicProps): JSX.Element {
                                     </SceneMenuBarItem>
                                 </SceneMenuBarMenu>
                             )}
-                            <SceneMenuBarPopover label="Metadata" dataAttr={`${RESOURCE_TYPE}-menubar-metadata`}>
-                                <SceneTagsCombobox
-                                    onSave={(updatedTags) => saveTagsInline(updatedTags)}
-                                    canEdit
-                                    tags={featureFlag.tags}
-                                    dataAttrKey={RESOURCE_TYPE}
-                                />
-                            </SceneMenuBarPopover>
+                            {consistentHeader ? (
+                                <SceneMenuBarMenu label="Metadata" dataAttr={`${RESOURCE_TYPE}-menubar-metadata`}>
+                                    <SceneMenuBarTagsItem
+                                        tags={featureFlag.tags}
+                                        onClick={() => setTagsDialogOpen(true)}
+                                        dataAttrKey={RESOURCE_TYPE}
+                                    />
+                                </SceneMenuBarMenu>
+                            ) : (
+                                <SceneMenuBarPopover label="Metadata" dataAttr={`${RESOURCE_TYPE}-menubar-metadata`}>
+                                    <SceneTagsCombobox
+                                        onSave={(updatedTags) => saveTagsInline(updatedTags)}
+                                        canEdit
+                                        tags={featureFlag.tags}
+                                        dataAttrKey={RESOURCE_TYPE}
+                                    />
+                                </SceneMenuBarPopover>
+                            )}
                         </SceneMenuBar>
+                    )}
+                    {featureFlags[FEATURE_FLAGS.SCENE_MENU_BAR] && consistentHeader && (
+                        <SceneTagsDialog
+                            open={tagsDialogOpen}
+                            onOpenChange={setTagsDialogOpen}
+                            description="Filter the feature flags list by tag to find this flag again."
+                            onSave={(updatedTags) => saveTagsInline(updatedTags)}
+                            canEdit
+                            tags={featureFlag.tags}
+                            dataAttrKey={RESOURCE_TYPE}
+                        />
                     )}
                     <SceneTitleSection
                         name={featureFlag.key}

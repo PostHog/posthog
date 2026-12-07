@@ -10,9 +10,12 @@ import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 export function QuillNewInsightButton({
     compact = false,
+    fullLabel = false,
     overlay,
 }: {
     compact?: boolean
+    /** Reads "New insight", for the list page where it is the page primary under the consistent scene header. */
+    fullLabel?: boolean
     overlay: JSX.Element
 }): JSX.Element {
     return (
@@ -39,8 +42,14 @@ export function QuillNewInsightButton({
                             />
                         }
                     >
-                        <IconPlus />
-                        {compact ? <span className="hidden @min-[32rem]/saved-insights:inline">New</span> : 'New'}
+                        {!fullLabel && <IconPlus />}
+                        {fullLabel ? (
+                            'New insight'
+                        ) : compact ? (
+                            <span className="hidden @min-[32rem]/saved-insights:inline">New</span>
+                        ) : (
+                            'New'
+                        )}
                     </PopoverTrigger>
                 </Shortcut>
             </AccessControlAction>

@@ -38,10 +38,11 @@ export function TodayFramedLayout({
 }): JSX.Element {
     const { mobileLayout } = useValues(navigationLogic)
     const { isLayoutNavCollapsed, navbarWidth, sidePanelWidth } = useValues(panelLayoutLogic)
-    const { dockedSidebarWidth, leftNavWidth, onAiPage, railWidth, sidebarVisible } = useValues(todayShellLogic)
+    const { dockedSidebarWidth, drawerLayout, leftNavWidth, onAiPage, railWidth, sidebarVisible } =
+        useValues(todayShellLogic)
     const [railShape] = useState(() => readTodayBootLayout() ?? TODAY_BOOT_LAYOUT_DEFAULT)
 
-    const drawerOpen = mobileLayout && sidebarVisible
+    const drawerOpen = drawerLayout && sidebarVisible
     const sceneLayout = sceneConfig?.layout
     const sceneLoading = useMemo(
         () => (
@@ -88,7 +89,7 @@ export function TodayFramedLayout({
                 sceneConfig={sceneConfig}
                 className={cn('TodayAppLayout__content', {
                     // A docked sidebar draws the corner and the seam.
-                    'TodayAppLayout__content--corner': mobileLayout || !sidebarVisible,
+                    'TodayAppLayout__content--corner': drawerLayout || !sidebarVisible,
                     'TodayAppLayout__content--side-panel': sidePanelWidth > 0,
                 })}
                 inert={drawerOpen}

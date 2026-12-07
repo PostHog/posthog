@@ -53,6 +53,12 @@ body.has-today-phone-layout {
         transform: none;
     }
 
+    // Visible from the first frame, so the drawer can take focus as it opens. Closing still waits for the fade. Only
+    // the durations change, so the reduced motion rule's `transition: none` still wins.
+    &.TodayShell__drawer--focus-on-open[data-open='true'] {
+        transition-duration: 280ms, 200ms, 0s;
+    }
+
     // An overlay border, like the docked frame, so the pane header starts where the scene header does.
     &::after {
         position: absolute;

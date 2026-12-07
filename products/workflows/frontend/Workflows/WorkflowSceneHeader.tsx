@@ -1,11 +1,14 @@
 import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
+import { useState } from 'react'
 
 import { IconArchive, IconClock, IconCopy, IconScreen, IconTrash, IconUpload } from '@posthog/icons'
 
 import { AccessControlAction } from 'lib/components/AccessControlAction'
 import { SceneMenuBarFileItems } from 'lib/components/Scenes/SceneMenuBarFileItems'
+import { SceneMenuBarTagsItem } from 'lib/components/Scenes/SceneMenuBarTagsItem'
 import { SceneTagsCombobox } from 'lib/components/Scenes/SceneTagsCombobox'
+import { SceneTagsDialog } from 'lib/components/Scenes/SceneTagsDialog'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { urls } from 'scenes/urls'
@@ -43,6 +46,9 @@ export const WorkflowSceneHeader = (props: WorkflowSceneLogicProps = {}): JSX.El
     const isSavedWorkflow = props.id && props.id !== 'new'
     const { featureFlags } = useValues(featureFlagLogic)
     const sceneMenuBarEnabled = !!featureFlags[FEATURE_FLAGS.SCENE_MENU_BAR]
+    const consistentHeader =
+        !!featureFlags[FEATURE_FLAGS.TODAY_RAIL_NAV] && !!featureFlags[FEATURE_FLAGS.CONSISTENT_SCENE_HEADER]
+    const [tagsDialogOpen, setTagsDialogOpen] = useState(false)
     const { suggestionsAvailable } = useValues(workflowSuggestionsAvailabilityLogic)
     const canEdit = canEditWorkflow(workflow, workflowUserAccessLevel)
 
@@ -153,19 +159,40 @@ export const WorkflowSceneHeader = (props: WorkflowSceneLogicProps = {}): JSX.El
                             </>
                         )}
                     </SceneMenuBarMenu>
-                    <SceneMenuBarPopover
-                        label="Metadata"
-                        dataAttr="workflow-menubar-metadata"
-                        contentClassName="w-80 p-2 flex flex-col gap-2"
-                    >
-                        <SceneTagsCombobox
-                            onSave={(tags) => setWorkflowValue('tags', tags)}
-                            canEdit={canEdit}
-                            tags={workflow?.tags ?? []}
-                            dataAttrKey="workflow"
-                        />
-                    </SceneMenuBarPopover>
+                    {consistentHeader ? (
+                        <SceneMenuBarMenu label="Metadata" dataAttr="workflow-menubar-metadata">
+                            <SceneMenuBarTagsItem
+                                tags={workflow?.tags ?? []}
+                                onClick={() => setTagsDialogOpen(true)}
+                                dataAttrKey="workflow"
+                            />
+                        </SceneMenuBarMenu>
+                    ) : (
+                        <SceneMenuBarPopover
+                            label="Metadata"
+                            dataAttr="workflow-menubar-metadata"
+                            contentClassName="w-80 p-2 flex flex-col gap-2"
+                        >
+                            <SceneTagsCombobox
+                                onSave={(tags) => setWorkflowValue('tags', tags)}
+                                canEdit={canEdit}
+                                tags={workflow?.tags ?? []}
+                                dataAttrKey="workflow"
+                            />
+                        </SceneMenuBarPopover>
+                    )}
                 </SceneMenuBar>
+            )}
+            {sceneMenuBarEnabled && isSavedWorkflow && consistentHeader && (
+                <SceneTagsDialog
+                    open={tagsDialogOpen}
+                    onOpenChange={setTagsDialogOpen}
+                    description="Filter the workflows list by tag to find this workflow again."
+                    onSave={(tags) => setWorkflowValue('tags', tags)}
+                    canEdit={canEdit}
+                    tags={workflow?.tags ?? []}
+                    dataAttrKey="workflow"
+                />
             )}
             <SceneTitleSection
                 name={workflow?.name}

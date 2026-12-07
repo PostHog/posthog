@@ -1,5 +1,6 @@
 import { BindLogic, useActions, useValues } from 'kea'
 import { combineUrl, router } from 'kea-router'
+import { useState } from 'react'
 
 import {
     IconCheck,
@@ -27,8 +28,10 @@ import { Item, ItemContent, Tabs, TabsList, TabsTrigger, Text } from '@posthog/q
 import { ActivityLog } from 'lib/components/ActivityLog/ActivityLog'
 import { NotFound } from 'lib/components/NotFound'
 import { SceneMenuBarFileItems } from 'lib/components/Scenes/SceneMenuBarFileItems'
+import { SceneMenuBarTagsItem } from 'lib/components/Scenes/SceneMenuBarTagsItem'
 import { SceneTags } from 'lib/components/Scenes/SceneTags'
 import { SceneTagsCombobox } from 'lib/components/Scenes/SceneTagsCombobox'
+import { SceneTagsDialog } from 'lib/components/Scenes/SceneTagsDialog'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import 'lib/lemon-ui/LemonModal/LemonModal'
@@ -83,6 +86,9 @@ export function EndpointScene(): JSX.Element {
     const { searchParams } = useValues(router)
     const { featureFlags } = useValues(featureFlagLogic)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const consistentHeaderFlag = useFeatureFlag('CONSISTENT_SCENE_HEADER')
+    const consistentHeader = todayRailNav && consistentHeaderFlag
+    const [tagsDialogOpen, setTagsDialogOpen] = useState(false)
     const lineageSavedQueryId = (viewingVersion ?? endpoint)?.materialization?.saved_query_id ?? null
     const visibleTab =
         activeTab === EndpointTab.LINEAGE && endpoint && !lineageSavedQueryId ? EndpointTab.QUERY : activeTab
@@ -342,15 +348,36 @@ export function EndpointScene(): JSX.Element {
                                 Delete endpoint
                             </SceneMenuBarItem>
                         </SceneMenuBarMenu>
-                        <SceneMenuBarPopover label="Metadata" dataAttr="endpoint-menubar-metadata">
-                            <SceneTagsCombobox
-                                onSave={(tags) => saveTagsInline(tags)}
-                                canEdit
-                                tags={endpoint.tags}
-                                dataAttrKey="endpoint"
-                            />
-                        </SceneMenuBarPopover>
+                        {consistentHeader ? (
+                            <SceneMenuBarMenu label="Metadata" dataAttr="endpoint-menubar-metadata">
+                                <SceneMenuBarTagsItem
+                                    tags={endpoint.tags}
+                                    onClick={() => setTagsDialogOpen(true)}
+                                    dataAttrKey="endpoint"
+                                />
+                            </SceneMenuBarMenu>
+                        ) : (
+                            <SceneMenuBarPopover label="Metadata" dataAttr="endpoint-menubar-metadata">
+                                <SceneTagsCombobox
+                                    onSave={(tags) => saveTagsInline(tags)}
+                                    canEdit
+                                    tags={endpoint.tags}
+                                    dataAttrKey="endpoint"
+                                />
+                            </SceneMenuBarPopover>
+                        )}
                     </SceneMenuBar>
+                )}
+                {sceneMenuBarEnabled && endpoint && consistentHeader && (
+                    <SceneTagsDialog
+                        open={tagsDialogOpen}
+                        onOpenChange={setTagsDialogOpen}
+                        description="Filter the endpoints list by tag to find this endpoint again."
+                        onSave={(tags) => saveTagsInline(tags)}
+                        canEdit
+                        tags={endpoint.tags}
+                        dataAttrKey="endpoint"
+                    />
                 )}
                 <EndpointSceneHeader />
                 {endpoint &&

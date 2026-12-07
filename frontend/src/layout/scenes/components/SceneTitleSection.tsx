@@ -23,6 +23,7 @@ import { FileSystemIconType } from '~/queries/schema/schema-general'
 import { Breadcrumb, FileSystemIconColor } from '~/types'
 
 import { sceneLayoutLogic } from '../sceneLayoutLogic'
+import type { QuillSceneCrumbMenuProps } from './QuillSceneCrumbMenu'
 import { QuillSceneTitleSection } from './QuillSceneTitleSection'
 import { SceneBreadcrumbBackButton } from './SceneBreadcrumbs'
 import { SceneDescription } from './SceneDescription'
@@ -61,6 +62,13 @@ export type SceneMainTitleProps = {
      */
     description?: string | null
     resourceType: ResourceType
+    /**
+     * The second header row (tabs and the selected tab's actions). Only the Today layout with `CONSISTENT_SCENE_HEADER`
+     * shows it, so a scene that passes it still renders its own tabs without the flag.
+     */
+    subheader?: JSX.Element
+    /** The caret after an editable name, listing other things of the same kind. Needs `CONSISTENT_SCENE_HEADER`. */
+    nameSwitcher?: QuillSceneCrumbMenuProps
     markdown?: boolean
     isLoading?: boolean
     onNameChange?: (value: string) => void

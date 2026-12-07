@@ -9,13 +9,11 @@ import { SIDE_PANEL_MIN_WIDTH_COMPACT, useSidePanelFrame } from '~/layout/naviga
 import { TodayContextPanelCard } from './TodayContextPanelCard'
 import { TODAY_SIDE_PANEL_DEFAULT_WIDTH } from './todayContextPanelLogic'
 import { TodayResizeGrip } from './TodayResizeGrip'
-import { todayShellLogic } from './todayShellLogic'
+import { TODAY_SCENE_MIN_WIDTH, todayShellLogic } from './todayShellLogic'
 
 // Up to this width the panel pushes the scene aside. Wider, it covers the scene, which keeps its width and doesn't
 // reflow. Half of the people who resize the panel stop below this.
 const TODAY_SIDE_PANEL_PUSH_MAX_WIDTH = 560
-// The scene keeps at least this much width beside a pushing panel, so a narrow window never collapses it.
-const TODAY_SCENE_MIN_WIDTH = 320
 // A covering panel always leaves this much of the scene showing, so there is scene left to click.
 const TODAY_SCENE_PEEK_WIDTH = 50
 

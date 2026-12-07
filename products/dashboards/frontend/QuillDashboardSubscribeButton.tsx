@@ -12,7 +12,7 @@ import { urlForSubscriptions } from 'products/subscriptions/frontend/components/
 
 import { SubscriptionCountBadge } from './SubscriptionCountBadge'
 
-export function QuillDashboardSubscribeButton(): JSX.Element | null {
+export function QuillDashboardSubscribeButton({ compact = false }: { compact?: boolean }): JSX.Element | null {
     const { dashboard, canEditDashboard, tiles } = useValues(dashboardLogic)
     const { push } = useActions(router)
 
@@ -24,7 +24,8 @@ export function QuillDashboardSubscribeButton(): JSX.Element | null {
 
     return (
         <Button
-            variant="default"
+            variant={compact ? 'outline' : 'default'}
+            size={compact ? 'sm' : undefined}
             data-attr="dashboard-subscribe-prominent-button"
             onClick={() => {
                 posthog.capture('dashboard subscribe clicked', {

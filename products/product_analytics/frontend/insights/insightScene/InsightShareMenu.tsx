@@ -37,14 +37,19 @@ export function useInsightShareItems(insight: InsightShareMenuProps['insight']):
 }
 
 /** The Share menu of a saved insight under the Today navigation. */
-export function InsightShareMenu({ insight }: InsightShareMenuProps): JSX.Element | null {
+export function InsightShareMenu({
+    insight,
+    compact = false,
+}: InsightShareMenuProps & { compact?: boolean }): JSX.Element | null {
     const shareItems = useInsightShareItems(insight)
     if (!shareItems) {
         return null
     }
     return (
         <DropdownMenu>
-            <DropdownMenuTrigger render={<Button variant="outline" data-attr="insight-share-menu" />}>
+            <DropdownMenuTrigger
+                render={<Button variant="outline" size={compact ? 'sm' : undefined} data-attr="insight-share-menu" />}
+            >
                 <IconShare />
                 Share
                 <IconChevronDown />

@@ -39,9 +39,23 @@ export interface QuillSceneTrailProps {
     iconLeadsName?: boolean
     /** The scene itself as the last crumb, for a name nobody can rename. Without it, an editable name follows the trail. */
     current?: QuillSceneTrailCurrent
+    /** The caret after the parent crumb, and after a static scene name. */
+    parentMenu?: ReactNode
+    currentMenu?: ReactNode
+    /** Crumbs keep their full text, and drop to their icons when the header folds its crumbs. */
+    keepCrumbText?: boolean
 }
 
-export function QuillSceneTrail({ lead, parent, icon, iconLeadsName, current }: QuillSceneTrailProps): JSX.Element {
+export function QuillSceneTrail({
+    lead,
+    parent,
+    icon,
+    iconLeadsName,
+    current,
+    parentMenu,
+    currentMenu,
+    keepCrumbText,
+}: QuillSceneTrailProps): JSX.Element {
     const parentIcon = parent && !iconLeadsName ? icon : undefined
     const nameIcon = parentIcon ? undefined : icon
     return (
@@ -50,7 +64,13 @@ export function QuillSceneTrail({ lead, parent, icon, iconLeadsName, current }: 
                 <>
                     {lead}
                     {/* The lead drops to an icon in a narrow scene, and a slash after a bare icon reads as noise. */}
-                    <span className={cn(SLASH_AFTER_LINK, '@max-xl/main-content:hidden')} aria-hidden>
+                    <span
+                        className={cn(
+                            SLASH_AFTER_LINK,
+                            keepCrumbText ? 'in-data-fold-crumbs:hidden' : '@max-xl/main-content:hidden'
+                        )}
+                        aria-hidden
+                    >
                         /
                     </span>
                 </>
@@ -59,7 +79,10 @@ export function QuillSceneTrail({ lead, parent, icon, iconLeadsName, current }: 
                 <>
                     {parent.path ? (
                         <Button
-                            className="-ms-2 min-w-0 max-w-48 text-muted-foreground"
+                            className={cn(
+                                '-ms-2 text-muted-foreground',
+                                keepCrumbText ? 'shrink-0 pe-1' : 'min-w-0 max-w-48'
+                            )}
                             render={<LinkPrimitive to={parent.path} />}
                             data-attr="scene-title-breadcrumb-back"
                         >
@@ -68,7 +91,9 @@ export function QuillSceneTrail({ lead, parent, icon, iconLeadsName, current }: 
                                     {parentIcon}
                                 </span>
                             )}
-                            <span className="truncate">{parent.name}</span>
+                            <span className={keepCrumbText ? 'in-data-fold-crumbs:sr-only' : 'truncate'}>
+                                {parent.name}
+                            </span>
                         </Button>
                     ) : (
                         <span className={STATIC_PARENT}>
@@ -80,6 +105,7 @@ export function QuillSceneTrail({ lead, parent, icon, iconLeadsName, current }: 
                             <span className="truncate">{parent.name}</span>
                         </span>
                     )}
+                    {parentMenu}
                     <span className={current ? SLASH_AFTER_LINK : SLASH_BEFORE_NAME} aria-hidden>
                         /
                     </span>
@@ -96,9 +122,10 @@ export function QuillSceneTrail({ lead, parent, icon, iconLeadsName, current }: 
                     icon={nameIcon}
                     description={current.description}
                     copyable={current.copyable}
-                    className={CRUMB}
+                    className={cn(CRUMB, keepCrumbText && 'pe-1')}
                 />
             )}
+            {current && currentMenu}
         </>
     )
 }

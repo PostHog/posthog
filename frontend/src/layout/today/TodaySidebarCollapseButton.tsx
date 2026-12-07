@@ -2,8 +2,11 @@ import { useActions, useValues } from 'kea'
 
 import { Button, Kbd, Tooltip, TooltipContent, TooltipTrigger, cn } from '@posthog/quill'
 
-import { IconHideSidebar, TODAY_PANES, todaySidebarShortcutLabel } from './todayRailItems'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+
+import { IconHideSidebar, IconShowSidebar, TODAY_PANES, todaySidebarShortcutLabel } from './todayRailItems'
 import { todayShellLogic } from './todayShellLogic'
+import { HIDE_SIDEBAR_ATTR, SHOW_SIDEBAR_ATTR, focusSidebarToggleAfterRender } from './todaySidebarFocus'
 
 // Both icons share one grid cell and cross-fade. Touch screens have no hover, so they show the hide icon.
 const ICON =
@@ -21,8 +24,11 @@ const HIDDEN_ON_HOVER = cn(
 
 /** Hides the sidebar from its own title row. The scene header then shows the pane title to open it again. */
 export function TodaySidebarCollapseButton({ icon }: { icon?: JSX.Element }): JSX.Element {
-    const { activePane } = useValues(todayShellLogic)
+    const { activePane, sidebarPeeking } = useValues(todayShellLogic)
     const { toggleSidebar } = useActions(todayShellLogic)
+    const consistentHeader = !!useFeatureFlag('CONSISTENT_SCENE_HEADER')
+    // In a peek the sidebar is hidden and only previewed, so this button docks it instead of hiding it.
+    const label = sidebarPeeking ? 'Keep sidebar open' : 'Hide sidebar'
 
     return (
         <Tooltip disableHoverablePopup>
@@ -32,21 +38,27 @@ export function TodaySidebarCollapseButton({ icon }: { icon?: JSX.Element }): JS
                     <Button
                         size="icon"
                         className="-ms-2 shrink-0 text-muted-foreground"
-                        aria-label="Hide sidebar"
-                        data-attr="today-pane-hide-sidebar"
-                        onClick={() => toggleSidebar('pane_header')}
+                        aria-label={label}
+                        data-attr={HIDE_SIDEBAR_ATTR}
+                        onClick={() => {
+                            toggleSidebar('pane_header')
+                            // Docking a peek keeps this button. Hiding the sidebar removes it, so focus goes to the crumb.
+                            if (consistentHeader && !sidebarPeeking) {
+                                focusSidebarToggleAfterRender(SHOW_SIDEBAR_ATTR)
+                            }
+                        }}
                     />
                 }
             >
                 <span className="grid">
                     <span className={cn(ICON, HIDDEN_ON_HOVER)}>{icon ?? TODAY_PANES[activePane].icon}</span>
                     <span className={cn(ICON, SHOWN_ON_HOVER)}>
-                        <IconHideSidebar />
+                        {sidebarPeeking ? <IconShowSidebar /> : <IconHideSidebar />}
                     </span>
                 </span>
             </TooltipTrigger>
             <TooltipContent>
-                Hide sidebar
+                {label}
                 <Kbd>{todaySidebarShortcutLabel()}</Kbd>
             </TooltipContent>
         </Tooltip>

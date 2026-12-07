@@ -17,13 +17,21 @@ import { QuillDashboardAddTileButton } from './QuillDashboardAddTileButton'
 import { QuillDashboardCustomizeButton } from './QuillDashboardCustomizeButton'
 import { QuillDashboardSubscribeButton } from './QuillDashboardSubscribeButton'
 
-export function QuillDashboardHeaderActions(): JSX.Element | null {
+/**
+ * `page` is the title row's actions and `tab` the second row's, for the consistent scene header. `all` keeps the
+ * single-row header.
+ */
+export function QuillDashboardHeaderActions({ part = 'all' }: { part?: 'all' | 'page' | 'tab' }): JSX.Element | null {
     const { dashboard, dashboardEditing, dashboardMode, dashboardLoading, canEditDashboard, tiles } =
         useValues(dashboardLogic)
     const { setDashboardMode } = useActions(dashboardLogic)
     const { push } = useActions(router)
 
     if (!dashboard) {
+        return null
+    }
+
+    if (part === 'tab' && dashboardMode === DashboardMode.Fullscreen && !dashboardEditing) {
         return null
     }
 
@@ -45,24 +53,36 @@ export function QuillDashboardHeaderActions(): JSX.Element | null {
         AccessControlLevel.Viewer
     )
 
+    const compact = part === 'tab'
+    const share = !dashboardEditing && (tiles.length > 0 || dashboard.is_shared) && (
+        <Button
+            variant="outline"
+            size={compact ? 'sm' : undefined}
+            data-attr="dashboard-share-button"
+            onClick={() => push(urls.dashboardSharing(dashboard.id))}
+            disabledReason={sharingDisabledReason}
+        >
+            {dashboard.is_shared ? <Badge variant="success">On</Badge> : <IconShare />}
+            <span>{dashboard.is_shared ? 'Sharing' : 'Share'}</span>
+        </Button>
+    )
+
+    if (part === 'page') {
+        return (
+            <>
+                <QuillDashboardAddTileButton />
+            </>
+        )
+    }
+
     return (
         <>
-            <QuillDashboardSubscribeButton />
+            <QuillDashboardSubscribeButton compact={compact} />
             <DashboardLayoutUndoButton />
-            <DashboardShortcuts />
-            {!dashboardEditing && (tiles.length > 0 || dashboard.is_shared) && (
-                <Button
-                    variant="outline"
-                    data-attr="dashboard-share-button"
-                    onClick={() => push(urls.dashboardSharing(dashboard.id))}
-                    disabledReason={sharingDisabledReason}
-                >
-                    {dashboard.is_shared ? <Badge variant="success">On</Badge> : <IconShare />}
-                    <span>{dashboard.is_shared ? 'Sharing' : 'Share'}</span>
-                </Button>
-            )}
-            {canEditDashboard && tiles.length > 0 && <QuillDashboardCustomizeButton />}
-            <QuillDashboardAddTileButton />
+            {part === 'all' && <DashboardShortcuts />}
+            {share}
+            {canEditDashboard && tiles.length > 0 && <QuillDashboardCustomizeButton compact={compact} />}
+            {part === 'all' && <QuillDashboardAddTileButton />}
         </>
     )
 }

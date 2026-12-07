@@ -5,8 +5,10 @@ import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { DashboardEventSource } from 'lib/utils/eventUsageLogic'
 import { sceneConfigurations } from 'scenes/scenes'
 import { Scene } from 'scenes/sceneTypes'
+import { urls } from 'scenes/urls'
 
 import { iconForType } from '~/layout/panel-layout/ProjectTree/defaultTree'
+import { QuillSceneSubheader } from '~/layout/scenes/components/QuillSceneSubheader'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { TodayFileScenePinButton } from '~/layout/today/TodayFileScenePinButton'
 import { dashboardsModel } from '~/models/dashboardsModel'
@@ -39,8 +41,11 @@ export function DashboardHeader({
 }): JSX.Element | null {
     const { dashboard, dashboardLoading, dashboardMode, dashboardEditing, canEditDashboard } = useValues(dashboardLogic)
     const { setDashboardMode, loadDashboard } = useActions(dashboardLogic)
-    const { updateDashboard } = useActions(dashboardsModel)
+    const { updateDashboard, loadDashboardsIfNeeded } = useActions(dashboardsModel)
+    const { nameSortedDashboards, dashboardsLoading } = useValues(dashboardsModel)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const consistentHeaderFlag = useFeatureFlag('CONSISTENT_SCENE_HEADER')
+    const consistentHeader = todayRailNav && !!consistentHeaderFlag
 
     const isLoading = !dashboard && (loading || dashboardLoading)
 
@@ -125,9 +130,32 @@ export function DashboardHeader({
                           }
                         : undefined
                 }
+                nameSwitcher={
+                    consistentHeader && dashboard
+                        ? {
+                              label: 'Dashboards',
+                              items: nameSortedDashboards.map((item) => ({
+                                  key: String(item.id),
+                                  name: item.name || 'Untitled',
+                                  path: urls.dashboard(item.id),
+                              })),
+                              currentKey: String(dashboard.id),
+                              loading: dashboardsLoading,
+                              onOpen: loadDashboardsIfNeeded,
+                              allLink: { name: 'All dashboards', path: urls.dashboards() },
+                          }
+                        : undefined
+                }
+                subheader={
+                    dashboard ? <QuillSceneSubheader actions={<QuillDashboardHeaderActions part="tab" />} /> : undefined
+                }
                 actions={
                     <>
-                        {todayRailNav && dashboard ? <QuillDashboardHeaderActions /> : actions}
+                        {todayRailNav && dashboard ? (
+                            <QuillDashboardHeaderActions part={consistentHeader ? 'page' : 'all'} />
+                        ) : (
+                            actions
+                        )}
                         {extraActions}
                     </>
                 }

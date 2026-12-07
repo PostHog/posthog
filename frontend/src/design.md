@@ -395,6 +395,21 @@ Use via Tailwind utilities (`bg-primary text-primary-foreground`, `border-border
   | `LemonTable bulkSelection`             | `DataTable selectable`, with `getRowId`, `rowSelection` and `onRowSelectionChange`; shift-click still works  |
   | `AccessControlAction`, `Shortcut`      | keep the wrapper around the quill `Button`, menu item, `Checkbox` or `Switch`; it passes `disabledReason` in |
 
+### Scene header
+
+Behind the `consistent-scene-header` flag, every scene fills the same header slots.
+A scene passes content to `SceneTitleSection` and `SceneMenuBar`, never its own layout.
+The `Components/Scene header` stories document each slot, and the Anatomy story numbers them.
+
+- Row 1, left to right: navigation (the product crumb, then the page name), the general actions (the File, Edit, View, Metadata and Help menus), then the page and product actions (the product's settings gear, then the page primary)
+- Row 1, line 2: the page descriptor, which is the object's own description on one line
+- Row 2 is the `subheader` prop, usually a `QuillSceneSubheader`: tabs on the left, then the selected tab's actions. A page with neither leaves row 2 out
+- A callout goes at the level it is about: the product's above row 1, the page's between the rows, the tab's at the top of its body
+- At most one page primary, filled and rightmost, and it never folds. On a list page the product's New <thing> is the primary. A detail page leaves it out
+- Row 1 is 42px, or 68px with a descriptor. Row 2 is 38px
+- Nothing in the header wraps. When row 1 runs short, the name shortens to 140px, then crumbs drop to their icon, then the menus fold into one Menu button, then the gear hides and the other actions move into ⋯
+- In a scene 672px or wider, row 1 sticks to the top and row 2 scrolls under it
+
 ### PostHog Desktop
 
 - <TODO>

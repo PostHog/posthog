@@ -78,13 +78,63 @@ const EXTERNAL_REFERENCE_FORM_BUILDERS: Record<
     jira: createJiraIssueForm,
 }
 
-export const ExternalReferences = (): JSX.Element | null => {
+export interface ExternalReferenceActions {
+    loading: boolean
+    busy: boolean
+    references: ErrorTrackingExternalReference[]
+    integrations: IntegrationType[]
+    labelFor: (reference: ErrorTrackingExternalReference) => string
+    providerFor: (reference: ErrorTrackingExternalReference) => string
+    trackClick: (reference: ErrorTrackingExternalReference) => void
+    createIssue: (integration: IntegrationType) => void
+    linkIssue: (integration: IntegrationType) => void
+}
+
+/** The issue's linked external issues and the create and link flows, shared by the side panel and the Metadata menu. */
+export function useExternalReferenceActions(): ExternalReferenceActions {
     const sceneLogic = useMountedLogic(errorTrackingIssueSceneLogic)
     const { issue, issueLoading, issueFingerprints } = useValues(sceneLogic)
     const { createExternalReference, linkExternalReference } = useActions(sceneLogic)
     const { getIntegrationsByKind, integrationsLoading } = useValues(integrationsLogic)
+    const providerFor = (reference: ErrorTrackingExternalReference): string =>
+        PROVIDER_LABELS[reference.integration.kind as ErrorTrackingIntegrationKind]
 
-    if (!issue || integrationsLoading) {
+    return {
+        loading: !issue || integrationsLoading,
+        busy: !!issue && issueLoading,
+        references: issue?.external_issues ?? [],
+        integrations: getIntegrationsByKind([...ERROR_TRACKING_INTEGRATIONS]),
+        labelFor: (reference) => reference.title || providerFor(reference),
+        providerFor,
+        trackClick: (reference) => {
+            posthog.capture('error_tracking_external_issue_clicked', {
+                issue_id: issue?.id,
+                integration_kind: reference.integration.kind,
+            })
+        },
+        createIssue: (integration) => {
+            const buildForm = EXTERNAL_REFERENCE_FORM_BUILDERS[integration.kind as ErrorTrackingIntegrationKind]
+            if (issue && buildForm) {
+                buildForm(
+                    issue,
+                    getIssueUrl(issueFingerprints),
+                    sceneLogic,
+                    integration as ErrorTrackingIntegration,
+                    createExternalReference
+                )
+            }
+        },
+        linkIssue: (integration) => {
+            linkExistingIssueForm(integration as ErrorTrackingIntegration, linkExternalReference)
+        },
+    }
+}
+
+export const ExternalReferences = (): JSX.Element | null => {
+    const { loading, busy, references, integrations, labelFor, trackClick, createIssue, linkIssue } =
+        useExternalReferenceActions()
+
+    if (loading) {
         return (
             <WrappingLoadingSkeleton fullWidth>
                 <ButtonPrimitive menuItem aria-hidden>
@@ -94,49 +144,19 @@ export const ExternalReferences = (): JSX.Element | null => {
         )
     }
 
-    const errorTrackingIntegrations = getIntegrationsByKind([...ERROR_TRACKING_INTEGRATIONS])
-    const externalReferences = issue.external_issues ?? []
-    const busy = !!issue && issueLoading
-
-    const onClickCreateIssue = (integration: IntegrationType): void => {
-        const buildForm = EXTERNAL_REFERENCE_FORM_BUILDERS[integration.kind as ErrorTrackingIntegrationKind]
-
-        if (buildForm) {
-            buildForm(
-                issue,
-                getIssueUrl(issueFingerprints),
-                sceneLogic,
-                integration as ErrorTrackingIntegration,
-                createExternalReference
-            )
-        }
-    }
-
-    const onClickLinkIssue = (integration: IntegrationType): void => {
-        linkExistingIssueForm(integration as ErrorTrackingIntegration, linkExternalReference)
-    }
-
     return (
         <div className="flex flex-col gap-y-1">
-            {externalReferences.map((reference: ErrorTrackingExternalReference) => (
+            {references.map((reference: ErrorTrackingExternalReference) => (
                 <Link
                     key={reference.id}
                     to={reference.external_url}
                     target="_blank"
-                    onClick={() => {
-                        posthog.capture('error_tracking_external_issue_clicked', {
-                            issue_id: issue.id,
-                            integration_kind: reference.integration.kind,
-                        })
-                    }}
+                    onClick={() => trackClick(reference)}
                 >
-                    <ButtonPrimitive fullWidth disabled={issueLoading}>
+                    <ButtonPrimitive fullWidth disabled={busy}>
                         <div className="flex items-center gap-2 min-w-0 w-full">
                             <IntegrationIcon kind={reference.integration.kind} />
-                            <span className="truncate min-w-0 flex-1 text-left">
-                                {reference.title ||
-                                    PROVIDER_LABELS[reference.integration.kind as ErrorTrackingIntegrationKind]}
-                            </span>
+                            <span className="truncate min-w-0 flex-1 text-left">{labelFor(reference)}</span>
                             {reference.external_id && (
                                 <span className="text-sm text-muted flex-shrink-0 ml-auto">
                                     {reference.external_id}
@@ -146,25 +166,25 @@ export const ExternalReferences = (): JSX.Element | null => {
                     </ButtonPrimitive>
                 </Link>
             ))}
-            {errorTrackingIntegrations.length === 0 ? (
+            {integrations.length === 0 ? (
                 <SetupIntegrationsButton />
             ) : (
                 <>
                     <IntegrationActionButton
-                        integrations={errorTrackingIntegrations}
+                        integrations={integrations}
                         icon={<IconPlus />}
                         label="Create issue"
                         busyLabel="Creating issue..."
                         busy={busy}
-                        onSelect={onClickCreateIssue}
+                        onSelect={createIssue}
                     />
                     <IntegrationActionButton
-                        integrations={errorTrackingIntegrations}
+                        integrations={integrations}
                         icon={<IconLink />}
                         label="Link existing issue"
                         busyLabel="Linking issue..."
                         busy={busy}
-                        onSelect={onClickLinkIssue}
+                        onSelect={linkIssue}
                     />
                 </>
             )}

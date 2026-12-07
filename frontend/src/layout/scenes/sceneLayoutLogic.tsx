@@ -24,6 +24,7 @@ export interface sceneLayoutLogicValues {
     scenePanelOpen: boolean
     scenePanelOpenManual: boolean
     sceneTakeoverActive: boolean
+    sceneHeaderTwoLines: boolean
     sceneTakeoverElement: HTMLElement | null
     showDescription: boolean
 }
@@ -35,6 +36,9 @@ export interface sceneLayoutLogicActions {
     }
     registerSceneTakeoverElement: (element: HTMLElement | null) => {
         element: HTMLElement | null
+    }
+    setSceneHeaderTwoLines: (twoLines: boolean) => {
+        twoLines: boolean
     }
     setSceneLayoutConfig: (config: SceneConfig) => {
         config: SceneConfig
@@ -90,6 +94,7 @@ export const sceneLayoutLogic = kea<sceneLayoutLogicType>([
         setScenePanelOpen: (open: boolean) => ({ open }),
         setSceneTakeoverActive: (active: boolean) => ({ active }),
         setSceneLayoutConfig: (config: SceneConfig) => ({ config }),
+        setSceneHeaderTwoLines: (twoLines: boolean) => ({ twoLines }),
         toggleShowDescription: true,
     }),
     reducers({
@@ -139,6 +144,14 @@ export const sceneLayoutLogic = kea<sceneLayoutLogicType>([
             null as SceneConfig | null,
             {
                 setSceneLayoutConfig: (_, { config }) => config,
+            },
+        ],
+        // The consistent scene header grows a second line for a page descriptor. The sidebar pane header reads this to
+        // take the same height, so both bottom borders stay in one line.
+        sceneHeaderTwoLines: [
+            false,
+            {
+                setSceneHeaderTwoLines: (_, { twoLines }) => twoLines,
             },
         ],
     }),

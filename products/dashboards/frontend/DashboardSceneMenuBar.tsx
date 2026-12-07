@@ -1,5 +1,6 @@
 import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
+import { useState } from 'react'
 
 import {
     IconBell,
@@ -22,9 +23,12 @@ import { Button } from '@posthog/quill'
 import { AccessControlAction } from 'lib/components/AccessControlAction'
 import { exportsLogic } from 'lib/components/ExportButton/exportsLogic'
 import { metalyticsLogic } from 'lib/components/Metalytics/metalyticsLogic'
+import { SceneMenuBarActivityItem } from 'lib/components/Scenes/SceneMenuBarActivityItem'
 import { SceneMenuBarFileItems } from 'lib/components/Scenes/SceneMenuBarFileItems'
 import { SceneMenuBarPinItem } from 'lib/components/Scenes/SceneMenuBarPinItem'
+import { SceneMenuBarTagsItem } from 'lib/components/Scenes/SceneMenuBarTagsItem'
 import { SceneTagsCombobox } from 'lib/components/Scenes/SceneTagsCombobox'
+import { SceneTagsDialog } from 'lib/components/Scenes/SceneTagsDialog'
 import { SceneActivityIndicator } from 'lib/components/Scenes/SceneUpdateActivityInfo'
 import { RenderKeybind } from 'lib/components/Shortcuts/RenderKeybind'
 import { keyBinds } from 'lib/components/Shortcuts/shortcuts'
@@ -118,6 +122,9 @@ function DashboardSceneMenuBarInner(): JSX.Element | null {
     const hasDashboardColors = !!featureFlags[FEATURE_FLAGS.PRODUCT_ANALYTICS_DASHBOARD_COLORS]
     const canConvertToV2 = useCanConvertToV2(dashboard)
     const showMetalytics = dashboard != null && metalyticsInstanceId != null && !!featureFlags[FEATURE_FLAGS.METALYTICS]
+    const consistentHeader =
+        !!featureFlags[FEATURE_FLAGS.TODAY_RAIL_NAV] && !!featureFlags[FEATURE_FLAGS.CONSISTENT_SCENE_HEADER]
+    const [tagsDialogOpen, setTagsDialogOpen] = useState(false)
 
     const { push } = useActions(router)
 
@@ -424,7 +431,33 @@ function DashboardSceneMenuBarInner(): JSX.Element | null {
                         </SceneMenuBarCheckboxItem>
                     </SceneMenuBarMenu>
                 )}
-                {showMetadataMenu && (
+                {consistentHeader && showMetalytics && (
+                    <SceneMenuBarMenu label="View" dataAttr={`${RESOURCE_TYPE}-menubar-view`}>
+                        <SceneMenuBarItem
+                            opensFloatingUi
+                            onClick={() => openSidePanel(SidePanelTab.Activity, 'metalytics')}
+                            data-attr={`${RESOURCE_TYPE}-menubar-metalytics`}
+                        >
+                            <IconPulse />
+                            View metalytics
+                        </SceneMenuBarItem>
+                    </SceneMenuBarMenu>
+                )}
+                {showMetadataMenu && consistentHeader && (
+                    <SceneMenuBarMenu label="Metadata" dataAttr={`${RESOURCE_TYPE}-menubar-metadata`}>
+                        <SceneMenuBarTagsItem
+                            tags={dashboard.tags}
+                            onClick={() => setTagsDialogOpen(true)}
+                            dataAttrKey={RESOURCE_TYPE}
+                        />
+                        <SceneMenuBarActivityItem
+                            prefix="Created"
+                            at={dashboard.created_at}
+                            by={dashboard.created_by}
+                        />
+                    </SceneMenuBarMenu>
+                )}
+                {showMetadataMenu && !consistentHeader && (
                     <SceneMenuBarPopover
                         label="Metadata"
                         dataAttr={`${RESOURCE_TYPE}-menubar-metadata`}
@@ -457,6 +490,18 @@ function DashboardSceneMenuBarInner(): JSX.Element | null {
                 )}
             </SceneMenuBar>
             {collectionTarget && <AnalyticsCollectionDialogHost target={collectionTarget} />}
+            {consistentHeader && (
+                <SceneTagsDialog
+                    open={tagsDialogOpen}
+                    onOpenChange={setTagsDialogOpen}
+                    description="Filter the dashboards list by tag to find this dashboard again."
+                    onSave={(t) => updateDashboardTags(t)}
+                    canEdit={canEditDashboard}
+                    tags={dashboard.tags}
+                    dataAttrKey={RESOURCE_TYPE}
+                    loading={isSavingTags}
+                />
+            )}
         </>
     )
 }
