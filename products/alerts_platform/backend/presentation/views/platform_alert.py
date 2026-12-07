@@ -911,7 +911,7 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
         # An alert already in the mode stays editable after the flag turns off for its project.
         if grouping is None or not grouping.carries_all_labels or (stored is not None and stored.carries_all_labels):
             return
-        if not self._flag_enabled(GROUP_BY_ALL_LABELS_FLAG):
+        if not platform_flag_enabled(self.request, self.canonical_team, GROUP_BY_ALL_LABELS_FLAG):
             raise PermissionDenied(
                 "Grouping by every result label is not available for this project yet.",
                 code=FEATURE_FLAG_REQUIRED_ERROR_CODE,
