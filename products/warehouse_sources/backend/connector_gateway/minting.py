@@ -10,7 +10,7 @@ from products.warehouse_sources.backend.connector_gateway.token import (
     request_claims,
 )
 
-# Django mints, the router and the worker verify. Disabled until the setting is provisioned.
+# Django mints, the router and the worker verify. Disabled until `CONNECTOR_GATEWAY_JWT_SECRETS` is provisioned.
 CONNECTOR_GATEWAY_PURPOSE = ScopedServiceJwtPurpose(
     audience=PosthogJwtAudience.CONNECTOR_GATEWAY,
     settings_name=JWT_SECRETS_NAME,
@@ -18,6 +18,15 @@ CONNECTOR_GATEWAY_PURPOSE = ScopedServiceJwtPurpose(
 )
 
 
+class ConnectorGatewayNotConfigured(RuntimeError):
+    pass
+
+
 def mint_request_token(request: ActionRequest, body: bytes) -> str:
     """`body` must be the exact bytes sent, because the token pins their hash."""
+    if not CONNECTOR_GATEWAY_PURPOSE.enabled():
+        raise ConnectorGatewayNotConfigured(
+            f"{JWT_SECRETS_NAME} is empty, so Django cannot sign connector gateway calls. Set it to the keys the "
+            "gateway verifies with."
+        )
     return CONNECTOR_GATEWAY_PURPOSE.mint(request_claims(request, body))
