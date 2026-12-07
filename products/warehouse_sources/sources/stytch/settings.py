@@ -3,7 +3,7 @@ from typing import Literal, Optional
 
 from products.warehouse_sources.sources.sdk import IncrementalField, IncrementalFieldType
 
-StytchFanOut = Literal["users", "organizations", "organization", "member"]
+StytchFanOut = Literal["users", "user", "organizations", "organization", "member", "scim_connection"]
 
 
 @dataclass(frozen=True)
@@ -20,9 +20,11 @@ class StytchEndpointConfig:
     should_sync_default: bool = True
     description: Optional[str] = None
     # "users": one GET per user enumerated via the users search (sessions).
+    # "user": one GET per user, with `{user_id}` in the path.
     # "organizations": member search fanned out over organization_id chunks (members).
     # "organization": one GET per organization, with `{organization_id}` in the path.
     # "member": one GET per member, enumerated via the chunked member search.
+    # "scim_connection": paginated GETs per organization's SCIM connection, with `{connection_id}` in the path.
     fan_out: Optional[StytchFanOut] = None
     # B2B-only endpoints error on consumer (B2C) projects, so they must not be default-on.
     b2b_only: bool = False
@@ -133,6 +135,61 @@ STYTCH_ENDPOINTS: dict[str, StytchEndpointConfig] = {
             "member, so it is off by default because of the API cost on large projects. Errors on consumer "
             "(B2C) projects"
         ),
+    ),
+    "user_connected_apps": StytchEndpointConfig(
+        name="user_connected_apps",
+        path="/v1/users/{user_id}/connected_apps",
+        data_key="connected_apps",
+        primary_keys=["user_id", "connected_app_id"],
+        fan_out="user",
+        should_sync_default=False,
+        description=(
+            "Connected apps each user has authorized, with the scopes granted. Fetched one request per "
+            "user, so it is off by default because of the API cost on large projects. Errors on B2B projects"
+        ),
+    ),
+    "scim_connections": StytchEndpointConfig(
+        name="scim_connections",
+        path="/v1/b2b/scim/{organization_id}/connection",
+        primary_keys=["connection_id"],
+        fan_out="organization",
+        should_sync_default=False,
+        b2b_only=True,
+        description=(
+            "The SCIM connection of every organization, with its SCIM group to role assignments. Fetched "
+            "one request per organization. Errors on consumer (B2C) projects"
+        ),
+    ),
+    "scim_groups": StytchEndpointConfig(
+        name="scim_groups",
+        path="/v1/b2b/scim/{organization_id}/connection/{connection_id}",
+        data_key="scim_groups",
+        primary_keys=["connection_id", "group_id"],
+        fan_out="scim_connection",
+        should_sync_default=False,
+        b2b_only=True,
+        description=(
+            "SCIM groups that identity providers have pushed to each organization's SCIM connection. "
+            "Fetched with at least one request per organization. Errors on consumer (B2C) projects"
+        ),
+    ),
+    "connected_apps": StytchEndpointConfig(
+        name="connected_apps",
+        path="/v1/connected_apps/clients/search",
+        data_key="connected_apps",
+        primary_keys=["client_id"],
+        should_sync_default=False,
+        any_product_line=True,
+        description="Connected app clients registered in the project. Client secrets are not returned by Stytch",
+    ),
+    "m2m_clients": StytchEndpointConfig(
+        name="m2m_clients",
+        path="/v1/m2m/clients/search",
+        data_key="m2m_clients",
+        primary_keys=["client_id"],
+        should_sync_default=False,
+        any_product_line=True,
+        description="Machine-to-machine clients in the project, with their scopes. Client secrets are not returned by Stytch",
     ),
 }
 
