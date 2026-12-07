@@ -140,6 +140,7 @@ NOT_CHECKABLE: dict[str, str] = {
     "PinterestAds": "database",
     "PlanetScaleMySQL": "driver",
     "PlanetScalePostgres": "driver",
+    "PocketBase": "schemas",
     "Postgres": "driver",
     "ProofpointTap": "no-request",
     "R2DataCatalog": "schemas",

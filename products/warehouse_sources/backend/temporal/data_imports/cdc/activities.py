@@ -2080,7 +2080,6 @@ def cleanup_orphan_slots_activity() -> None:
     metrics.get_sweeper_sources_checked_metric().add(sources_checked)
     metrics.get_sweeper_duration_metric().record(time.monotonic() - sweep_started_mono)
     metrics.record_sweep_progress(processed=sources_checked, errored=sources_errored)
-    metrics.record_sweep_completed()
     log.info(
         "cleanup_orphan_slots_completed",
         sources_checked=sources_checked,

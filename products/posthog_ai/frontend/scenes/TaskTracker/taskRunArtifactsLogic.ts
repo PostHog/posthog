@@ -602,6 +602,7 @@ export const taskRunArtifactsLogic = kea<taskRunArtifactsLogicType>([
                             ),
                             { storage_path: artifact.storage_path }
                         )
+                        // oxlint-disable-next-line react-doctor/no-create-object-url-without-revoke
                         return { artifactId: artifact.id, url: URL.createObjectURL(await response.blob()), error: null }
                     } catch {
                         return {

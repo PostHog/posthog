@@ -31,7 +31,6 @@ import { ImportFromAnotherToolButton } from './OptOuts/ImportFromAnotherToolButt
 import { ProviderImportModal } from './OptOuts/ProviderImportModal'
 import { ProviderImportRunBanner } from './OptOuts/ProviderImportRunBanner'
 import { SendCalendar } from './SendCalendar/SendCalendar'
-import { SendCalendarTabLabel } from './SendCalendar/SendCalendarTabLabel'
 import { MessagingSetupTabLabel } from './setupGuide/MessagingSetupTabLabel'
 import { WorkflowsOnboardingWizard } from './setupGuide/wizard/WorkflowsOnboardingWizard'
 import { useMessagingSurfaceArrival } from './useMessagingSurfaceArrival'
@@ -287,7 +286,7 @@ export function WorkflowsScene(props: WorkflowsSceneProps = {}): JSX.Element {
                 tabs={[
                     workflowsTab,
                     {
-                        label: <SendCalendarTabLabel />,
+                        label: 'Calendar',
                         key: 'calendar',
                         link: urls.workflows('calendar'),
                         content: <SendCalendar />,

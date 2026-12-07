@@ -16,7 +16,6 @@ from posthog.auth import (
 from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.models.utils import hash_key_value
 
-from products.session_replay.backend.api.session_recording_api import SessionRecordingViewSet
 from products.session_replay.backend.presentation.rate_limits import (
     LISTING_RATES,
     REPLAY_TIER_CACHE_TTL_SECONDS,
@@ -31,6 +30,7 @@ from products.session_replay.backend.presentation.rate_limits import (
     listing_rates,
     snapshot_rates,
 )
+from products.session_replay.backend.presentation.views.recordings import SessionRecordingViewSet
 
 
 def _fake_personal_api_key_request():

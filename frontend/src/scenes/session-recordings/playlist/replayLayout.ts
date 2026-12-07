@@ -1,29 +1,16 @@
-export type ReplayLayout = 'classic' | 'compact' | 'youtube' | 'landing'
-
-export const NEW_REPLAY_LAYOUTS: ReplayLayout[] = ['compact', 'youtube', 'landing']
+export type ReplayLayout = 'classic' | 'compact' | 'youtube'
 
 export const STAFF_REPLAY_LAYOUTS: ReplayLayout[] = ['classic', 'compact', 'youtube']
 
-export function offeredReplayLayout(flagValue: string | boolean | undefined): ReplayLayout | null {
-    return typeof flagValue === 'string' && (NEW_REPLAY_LAYOUTS as string[]).includes(flagValue)
-        ? (flagValue as ReplayLayout)
-        : null
-}
-
 export function replayLayoutFrom(
-    flagValue: string | boolean | undefined,
     preferClassicLayout: boolean,
     staffOverride: ReplayLayout | null = null
 ): ReplayLayout {
-    if (staffOverride) {
-        return staffOverride
-    }
-    const offered = offeredReplayLayout(flagValue)
-    return offered && !preferClassicLayout ? offered : 'classic'
+    return staffOverride ?? (preferClassicLayout ? 'classic' : 'compact')
 }
 
 export function staffReplayLayout(storedOverride: ReplayLayout | null): ReplayLayout {
-    return storedOverride && STAFF_REPLAY_LAYOUTS.includes(storedOverride) ? storedOverride : 'classic'
+    return storedOverride && STAFF_REPLAY_LAYOUTS.includes(storedOverride) ? storedOverride : 'compact'
 }
 
 export function isNewReplayLayout(layout: ReplayLayout): boolean {
