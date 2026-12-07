@@ -32,7 +32,8 @@ export function TestSenderRow({
                     ) : null}
                     {stopped ? <span className="min-w-0 break-words text-warning">{stopped}</span> : null}
                     <span className="min-w-0 break-words">
-                        Save your changes and wait until they're saved. Reload this page after you verify a sender.
+                        {sandbox.nextStepNote ??
+                            "Save your changes and wait until they're saved. Reload this page after you verify a sender."}
                     </span>
                 </div>
             </div>

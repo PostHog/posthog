@@ -74,6 +74,7 @@ const mockUsedInResponse: CohortUsedInResponseApi = {
     cohorts: { results: [], total: 0, hidden: 0, has_more: false },
     test_account_filters: { results: [], total: 0, has_more: false },
     workflows: { results: [], total: 0, hidden: 0, has_more: false },
+    experiments: { results: [], total: 0, hidden: 0, has_more: false },
 }
 
 describe('cohortEditLogic', () => {
@@ -399,7 +400,7 @@ describe('cohortEditLogic', () => {
                     .toFinishAllListeners()
 
                 expect((lemonToast.success as jest.Mock).mock.calls).toEqual(
-                    promises ? [[`Realtime is on, and PostHog is preparing this cohort. ${promises}`]] : []
+                    promises ? [[`Real-time is on, and PostHog is preparing this cohort. ${promises}`]] : []
                 )
             }
         )

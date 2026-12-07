@@ -50,7 +50,8 @@ const ImageLink = Node.create({
 
 /** The extensions that decide what a text tile's Markdown can hold, shared by the editor and its round-trip tests. */
 export const MARKDOWN_EXTENSIONS = [
-    StarterKit.configure({ link: false, underline: false }),
+    // Underline reads and writes `++text++`, as v1 text cards do.
+    StarterKit.configure({ link: false }),
     // Pasting a URL over selected text links it.
     LinkExtension.configure({ openOnClick: false }),
     Table,
@@ -71,7 +72,7 @@ export function markdownContent(text: string): { content: string | JSONContent; 
         : { content: { type: 'doc', content: [{ type: 'paragraph' }] } }
 }
 
-const INLINE_SYNTAX = /[\\`*_[\]~<]/g
+const INLINE_SYNTAX = /[\\`*_[\]~<+]/g
 const BLOCK_START = /^(\s*)([#>+-]|\d+[.)])/
 
 function escapeText(node: JSONContent, startsBlock: boolean): JSONContent {
@@ -98,4 +99,12 @@ function escapeLiterals(node: JSONContent): JSONContent {
 /** The editor's content as Markdown that reads back to the same content. */
 export function serializeMarkdown(editor: Editor): string {
     return editor.markdown ? editor.markdown.serialize(escapeLiterals(editor.getJSON())) : editor.getText()
+}
+
+/**
+ * Whether a clicked link may open: a web or mail link, a path on this site, or an anchor. `//host` and `/\host` leave the
+ * site, and so does one split by a tab or newline, which the browser drops before it reads the URL.
+ */
+export function isOpenableHref(href: string): boolean {
+    return /^(https?:|mailto:|\/(?![/\\])|#)/i.test(href.replace(/[\t\n\r]/g, ''))
 }

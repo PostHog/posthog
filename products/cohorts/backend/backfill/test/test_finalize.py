@@ -38,7 +38,10 @@ from products.cohorts.backend.models.backfill import (
 from products.cohorts.backend.models.cohort import Cohort, CohortType
 from products.cohorts.backend.models.dependencies import _behavioral_cohort_ids_key
 from products.cohorts.backend.models.team_access import RealtimeCohortLevel, RealtimeCohortTeamAccess
+from products.notifications.backend.facade.api import NotificationData, create_notification
 from products.notifications.backend.facade.testing import stored_notifications_for_team
+
+_BYTECODE = ["_H", 1, 32, "matched", 32, "event", 1, 1, 11]
 
 
 class TestFinalizerKindCoverage(SimpleTestCase):
@@ -85,7 +88,8 @@ class TestBackfillFinalizer(BaseTest):
                         "key": "$pageview",
                         "event_type": "events",
                         "value": "performed_event_multiple",
-                        "conditionHash": "same-condition-hash",
+                        "conditionHash": "same-condition00",
+                        "bytecode": _BYTECODE,
                         "time_value": 7,
                         "time_interval": "day",
                         "operator": "gte",
@@ -96,7 +100,8 @@ class TestBackfillFinalizer(BaseTest):
                         "key": "email",
                         "value": ["person@example.com"],
                         "operator": "exact",
-                        "conditionHash": "person-condition-hash",
+                        "conditionHash": "person-condition",
+                        "bytecode": _BYTECODE,
                     },
                 ],
             }
@@ -466,6 +471,59 @@ class TestBackfillFinalizer(BaseTest):
         outer.refresh_from_db()
         self.assertIsNone(outer.realtime_ready_notify_user_id)
         self.assertEqual([n.resource_id for n in stored_notifications_for_team(self.team.id)], [str(outer.id)])
+
+    def test_a_send_that_raises_does_not_stop_the_next_cohort_from_being_told(self) -> None:
+        _run, cohorts = self._make_run(["completed", "completed"])
+        Cohort.objects.filter(id__in=[each.id for each in cohorts]).update(
+            last_backfill_person_properties_at=timezone.now(), realtime_ready_notify_user_id=self.user.id
+        )
+        sends: list[str | None] = []
+
+        def first_send_raises(data: NotificationData) -> object:
+            sends.append(data.resource_id)
+            if len(sends) == 1:
+                raise RuntimeError("unavailable")
+            return create_notification(data)
+
+        with (
+            self._notifications_enabled(),
+            mock.patch("products.cohorts.backend.backfill.finalize.create_notification", side_effect=first_send_raises),
+        ):
+            finalize_backfill_runs()
+
+        recipients = {
+            str(cohort_id): user_id
+            for cohort_id, user_id in Cohort.objects.filter(id__in=[each.id for each in cohorts]).values_list(
+                "id", "realtime_ready_notify_user_id"
+            )
+        }
+        self.assertEqual(recipients, {sends[0]: self.user.id, sends[1]: None})
+        self.assertEqual([n.resource_id for n in stored_notifications_for_team(self.team.id)], [sends[1]])
+
+    def test_a_turn_on_that_commits_during_the_send_keeps_its_recipient(self) -> None:
+        _run, cohort = self._turned_on_cohort_missing_only_its_events_stamp()
+        self._waiting_for(cohort)
+        turned_on_again_at = timezone.now()
+
+        def turn_on_again_during_the_send(data: NotificationData) -> object:
+            Cohort.objects.filter(id=cohort.id).update(
+                realtime_enabled_at=turned_on_again_at, realtime_ready_notify_user_id=self.user.id
+            )
+            return create_notification(data)
+
+        with (
+            self._notifications_enabled(),
+            mock.patch(
+                "products.cohorts.backend.backfill.finalize.create_notification",
+                side_effect=turn_on_again_during_the_send,
+            ),
+        ):
+            finalize_backfill_runs()
+
+        cohort.refresh_from_db()
+        self.assertEqual(
+            (cohort.realtime_enabled_at, cohort.realtime_ready_notify_user_id), (turned_on_again_at, self.user.id)
+        )
 
     @parameterized.expand(
         [

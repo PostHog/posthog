@@ -9,7 +9,6 @@ from datetime import datetime
 import numpy as np
 
 from posthog.models.team import Team
-from posthog.temporal.ai_observability.trace_clustering.constants import NOISE_CLUSTER_ID
 from posthog.temporal.ai_observability.trace_clustering.data import fetch_item_summaries
 from posthog.temporal.ai_observability.trace_clustering.labeling_agent import run_labeling_agent
 from posthog.temporal.ai_observability.trace_clustering.labeling_agent.state import ClusterTraceData, TraceMetadata
@@ -19,6 +18,8 @@ from posthog.temporal.ai_observability.trace_clustering.models import (
     ClusterLabel,
     TraceLabelingMetadata,
 )
+
+from products.ai_observability.backend.facade.clustering_runtime import NOISE_CLUSTER_ID
 
 
 def generate_cluster_labels(

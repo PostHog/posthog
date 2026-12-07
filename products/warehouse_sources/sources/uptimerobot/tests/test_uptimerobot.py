@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 import requests
 from parameterized import parameterized
 
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver
+from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, error_message_matches
 from products.warehouse_sources.sources.uptimerobot import uptimerobot
 from products.warehouse_sources.sources.uptimerobot._config import UptimerobotSourceConfig
 from products.warehouse_sources.sources.uptimerobot.settings import PAGE_LIMIT, RESPONSE_TIMES_INITIAL_LOOKBACK_DAYS
@@ -133,10 +133,27 @@ class TestPost:
         with pytest.raises(UptimeRobotAuthError, match=AUTH_ERROR_PREFIX):
             self._call(_response(payload=payload))
 
-    def test_other_in_body_error_raises_api_error(self) -> None:
-        payload = {"stat": "fail", "error": {"type": "invalid_parameter", "parameter_name": "offset"}}
-        with pytest.raises(UptimeRobotAPIError):
-            self._call(_response(payload=payload))
+    @parameterized.expand(
+        [
+            ("generic", {"type": "invalid_parameter", "parameter_name": "offset"}, None),
+            # A monitor-scoped key calling an account-wide v2 method (getAlertContacts/getMWindows/
+            # getPSPs), observed in production.
+            (
+                "not_authorized",
+                {"type": "not_authorized", "message": "You are not allowed to perform this request"},
+                "UptimeRobot API error (not_authorized): You are not allowed to perform this request",
+            ),
+        ]
+    )
+    def test_other_in_body_error_raises_api_error(self, _name: str, error: dict, expected_message: str | None) -> None:
+        with pytest.raises(UptimeRobotAPIError) as excinfo:
+            self._call(_response(payload={"stat": "fail", "error": error}))
+        if expected_message is None:
+            return
+        assert str(excinfo.value) == expected_message
+        # Ties the producer (the f-string above) to source.py's matcher: an edited or removed key
+        # there would let this permanent error retry instead of stopping the sync.
+        assert error_message_matches(str(excinfo.value), UptimerobotSource().get_non_retryable_errors())
 
     @parameterized.expand([("rate_limited", 429), ("server_error", 500), ("bad_gateway", 502)])
     def test_transient_statuses_raise_retryable(self, _name: str, status_code: int) -> None:
@@ -407,6 +424,7 @@ class TestSourceResponseWiring:
             ("monitor_daily_uptime", ["monitor_id", "date"], None),
             ("incident_alerts", ["id"], None),
             ("incident_activity_log", ["id"], None),
+            ("incident_comments", ["incident_id", "id"], None),
             ("status_page_announcements", ["psp_id", "id"], None),
         ]
     )
@@ -551,19 +569,29 @@ class TestV3FanOutRows:
 
     @parameterized.expand(
         [
-            ("alerts", "incident_alerts", "/v3/incidents", "/v3/incidents/{id}/alerts", "incident_id"),
+            ("alerts", "incident_alerts", "/v3/incidents", "/v3/incidents/{id}/alerts", "incident_id", "200"),
             (
                 "activity_log",
                 "incident_activity_log",
                 "/v3/incidents",
                 "/v3/incidents/{id}/activity-log",
                 "incident_id",
+                "200",
             ),
-            ("announcements", "status_page_announcements", "/v3/psps", "/v3/psps/{id}/announcements", "psp_id"),
+            # The comments endpoint rejects a limit above 100.
+            ("comments", "incident_comments", "/v3/incidents", "/v3/incidents/{id}/comments", "incident_id", "100"),
+            (
+                "announcements",
+                "status_page_announcements",
+                "/v3/psps",
+                "/v3/psps/{id}/announcements",
+                "psp_id",
+                "200",
+            ),
         ]
     )
     def test_walks_every_parent_page_and_child_page(
-        self, _name: str, endpoint: str, parent_path: str, child_path: str, parent_key: str
+        self, _name: str, endpoint: str, parent_path: str, child_path: str, parent_key: str, child_limit: str
     ) -> None:
         first_child = child_path.format(id="a1")
         second_child = child_path.format(id="b2")
@@ -585,7 +613,7 @@ class TestV3FanOutRows:
 
         assert result.raised is None
         assert result.paths == [parent_path, first_child, first_child, parent_path, second_child]
-        assert result.params("limit") == ["200"] * 5
+        assert result.params("limit") == ["200", child_limit, child_limit, "200", child_limit]
         assert [row[parent_key] for row in result.rows] == ["a1", "a1", "b2"]
         assert result.committed_states == [
             UptimeRobotResumeConfig(),

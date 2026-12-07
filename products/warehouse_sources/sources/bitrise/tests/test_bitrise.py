@@ -211,22 +211,24 @@ class TestBranches:
 
 class TestSinglePageAppChildren:
     @pytest.mark.parametrize(
-        "endpoint, path, expected_limit",
+        "endpoint, path, expected_limit, list_key",
         [
-            ("archived_builds", "/v0.1/apps/{app}/archived-builds", "1000"),
-            ("build_requests", "/v0.1/apps/{app}/build-requests", None),
+            ("archived_builds", "/v0.1/apps/{app}/archived-builds", "1000", "data"),
+            ("build_requests", "/v0.1/apps/{app}/build-requests", None, "data"),
+            # The quarantined tests listing wraps its rows in its own key, not `data`.
+            ("quarantined_tests", "/v0.1/apps/{app}/quarantined-tests", None, "quarantined_tests"),
         ],
     )
     def test_fans_out_over_apps_with_one_request_per_app(
-        self, endpoint: str, path: str, expected_limit: str | None
+        self, endpoint: str, path: str, expected_limit: str | None, list_key: str
     ) -> None:
         result = _driver().run(
             endpoint,
             [
                 _response({"data": [{"slug": "app1"}, {"slug": "app2"}, {"slug": "gone"}], "paging": {}}),
                 # A paging anchor must not trigger a second request: the endpoint takes no anchor param.
-                _response({"data": [{"slug": "r1"}], "paging": {"next": "ignored"}}),
-                _response({"data": [{"slug": "r2"}, {"slug": "r3"}]}),
+                _response({list_key: [{"slug": "r1"}], "paging": {"next": "ignored"}}),
+                _response({list_key: [{"slug": "r2"}, {"slug": "r3"}]}),
                 # An app deleted between enumeration and its fetch must not fail the sync.
                 _response({"message": "Not Found"}, status_code=404),
             ],
@@ -333,6 +335,90 @@ class TestArtifacts:
         # The after filter is applied at the parent builds level, not the artifact listing.
         assert result.raised is None
         assert result.requests[1].param("after") is not None
+
+
+def _case(name: str, **fields: Any) -> dict[str, Any]:
+    return {"name": name, "status": "passed", **fields}
+
+
+class TestBuildTestResults:
+    @pytest.mark.parametrize(
+        "body, expected",
+        [
+            (
+                {
+                    "test_suites": [
+                        {
+                            "name": "Unit",
+                            "test_count": 3,
+                            "test_cases": [
+                                _case("test_a", flaky=True),
+                                # Two cases may share a name; the index keeps them apart.
+                                _case("test_a", status="failed", message="boom"),
+                            ],
+                            "test_suites": [{"name": "Nested", "test_cases": [_case("test_b")]}],
+                        },
+                        {"name": "UI", "test_cases": [_case("test_c", test_suites=["Legacy"])]},
+                    ]
+                },
+                [
+                    ("test_a", ["Unit"], 0, "passed", None),
+                    ("test_a", ["Unit"], 1, "failed", None),
+                    ("test_b", ["Unit", "Nested"], 2, "passed", None),
+                    # The case's own `test_suites` stays apart from the path PostHog adds.
+                    ("test_c", ["UI"], 3, "passed", ["Legacy"]),
+                ],
+            ),
+            ({"test_suites": [{"name": "Empty", "test_cases": None, "test_suites": None}]}, []),
+        ],
+    )
+    def test_explodes_suite_tree_into_test_case_rows(
+        self, body: dict[str, Any], expected: list[tuple[Any, ...]]
+    ) -> None:
+        result = _driver().run(
+            "build_test_results",
+            [
+                _response({"data": [{"slug": "app1"}], "paging": {}}),
+                _response({"data": [{"slug": "b1", "triggered_at": "2026-01-01T00:00:00Z"}], "paging": {}}),
+                _response(body),
+            ],
+        )
+
+        assert result.raised is None
+        assert [
+            (row["name"], row["test_suite_path"], row["test_case_index"], row["status"], row.get("test_suites"))
+            for row in result.rows
+        ] == expected
+        assert all(
+            (row["app_slug"], row["build_slug"], row["build_triggered_at"]) == ("app1", "b1", "2026-01-01T00:00:00Z")
+            for row in result.rows
+        )
+        assert not any(key.startswith("_builds_") for row in result.rows for key in row)
+        assert result.paths[2] == "/v0.1/apps/app1/builds/b1/test-results"
+        assert result.requests[2].param("sort_by") == "name"
+
+    def test_skips_builds_that_have_not_finished(self) -> None:
+        result = _driver().run(
+            "build_test_results",
+            [
+                _response({"data": [{"slug": "app1"}], "paging": {}}),
+                _response(
+                    {
+                        "data": [
+                            {"slug": "running", "status": 0, "triggered_at": "2026-01-02T00:00:00Z"},
+                            {"slug": "done", "status": 2, "triggered_at": "2026-01-01T00:00:00Z"},
+                        ],
+                        "paging": {},
+                    }
+                ),
+                _response({"test_suites": [{"name": "Unit", "test_cases": [_case("test_a")]}]}),
+            ],
+        )
+
+        # Bitrise answers 400 for an unfinished build, so it gets no test results request.
+        assert result.raised is None
+        assert result.paths[2:] == ["/v0.1/apps/app1/builds/done/test-results"]
+        assert [(row["build_slug"], row["name"]) for row in result.rows] == [("done", "test_a")]
 
 
 class TestUnknownEndpoint:

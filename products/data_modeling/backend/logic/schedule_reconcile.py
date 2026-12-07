@@ -54,7 +54,6 @@ from products.data_modeling.backend.facade.contracts import (
 from products.data_modeling.backend.logic.cadence_changes import cadence_changes
 from products.data_modeling.backend.logic.cohort_scheduling import (
     MINUTES_PER_WEEK,
-    ScheduleReconcilePlan,
     Tier,
     bucket_into_cadence_tiers,
     plan_schedule_reconciliation,
@@ -62,8 +61,6 @@ from products.data_modeling.backend.logic.cohort_scheduling import (
 )
 from products.data_modeling.backend.logic.freshness import (
     SCHEDULABLE_BUCKETS,
-    ClampedCadence,
-    InvalidTarget,
     format_cadence,
     validate_declared_target,
     validate_pin,
@@ -79,7 +76,6 @@ from products.data_modeling.backend.logic.node_frequency import (
     persist_seed_targets,
     scheduled_cadences,
     scheduled_cadences_by_dag,
-    seed_targets,
     set_declared_anchor,
     set_declared_pin,
     set_declared_target,
@@ -104,6 +100,9 @@ tracer = trace.get_tracer(__name__)
 PLAN_FLOOR_REFUSAL_EVENT = "data modeling refresh refused by plan floor"
 PLAN_FLOOR_CLAMP_EVENT = "data modeling refresh clamped to plan floor"
 PLAN_FLOOR_CLAMP_ACTIVITY = "sync_frequency_plan_floor"
+
+TIER_RUN_TIMEOUT_FLOOR = timedelta(hours=6)
+TIER_RUN_TIMEOUT_CAP = timedelta(hours=24)
 
 
 class StaleScheduleDeleteError(Exception):
@@ -530,69 +529,6 @@ def _plan_floor_clamp_activity(
     ]
 
 
-def convert_dag_to_tiers(dag: DAG, default: timedelta | None = None) -> int:
-    """Seed per-node targets from the DAG's current cadence, then reconcile it to per-cadence tier
-    schedules. The shared conversion step of batch_reconcile_teams and reconcile_freshness_schedules.
-    Also repairs nodes a table backs but the graph still calls ephemeral views.
-
-    Returns how many targets were seeded.
-    """
-    from products.data_modeling.backend.logic.saved_query_dag_sync import (  # noqa: PLC0415 — saved_query_dag_sync imports this module
-        promote_dag_view_nodes_to_matview,
-    )
-
-    promote_dag_view_nodes_to_matview(dag)
-    seeded = persist_seed_targets(dag, default=default)
-    reconcile_dag_schedules(dag)
-    return seeded
-
-
-@dataclasses.dataclass
-class DagSchedulePreview:
-    """What reconcile would do for a DAG, computed read-only (no schedule writes)."""
-
-    effective: dict[str, timedelta | None]  # every schedulable node's resolved cadence (post-clamp)
-    desired_tiers: dict[Tier, set[str]]
-    plan: ScheduleReconcilePlan
-    best_effort_source_ids: set[str]  # sources whose freshness is not actually guaranteed
-    clamped: list[ClampedCadence]  # nodes coarsened to what their sources can deliver
-    invalid_targets: list[InvalidTarget]  # declared targets that drifted outside their bounds
-    unsupported_tiers: list[timedelta]  # tiers reconcile would refuse (non-bucket cadence)
-    seeded: bool  # whether targets were seeded in-memory from current cadence
-
-
-def preview_dag_schedules(dag: DAG, *, seed: bool = False) -> DagSchedulePreview:
-    """Compute the reconciliation a DAG would undergo, without creating/updating/deleting anything.
-
-    Reads the graph and lists the DAG's current schedules; never writes. This is the dry-run
-    behind the preview management command. With `seed`, nodes lacking an explicit target fall
-    back in memory to `seed_targets(dag)`, modelling the go-live plan once targets are
-    backfilled, without persisting anything (explicit targets still win).
-    """
-    graph = build_frequency_graph(dag)
-    declared = {**seed_targets(dag), **graph.declared_targets} if seed else graph.declared_targets
-    effective, clamped = scheduled_cadences(graph, declared_targets=declared)
-    desired_tiers = bucket_into_cadence_tiers(effective, graph.declared_anchors)
-    existing_ids = list_existing_schedule_ids(str(dag.id))
-    plan = plan_schedule_reconciliation(str(dag.id), desired_tiers, existing_ids)
-    return DagSchedulePreview(
-        effective=effective,
-        desired_tiers=desired_tiers,
-        plan=plan,
-        best_effort_source_ids=graph.best_effort_source_ids,
-        clamped=clamped,
-        invalid_targets=graph.invalid_targets(declared),
-        unsupported_tiers=sorted({tier.interval for tier in desired_tiers if tier.interval not in SCHEDULABLE_BUCKETS}),
-        seeded=seed,
-    )
-
-
-@async_to_sync
-async def list_existing_schedule_ids(dag_id: str) -> set[str]:
-    temporal = await async_connect()
-    return await _list_execute_dag_schedule_ids(temporal, dag_id)
-
-
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class DagScheduleTeardown:
     """`ok` is False when the listing or any delete failed, so Temporal may still hold a schedule
@@ -751,6 +687,16 @@ async def _list_execute_dag_schedule_ids(temporal: Client, dag_id: str) -> set[s
     return ids
 
 
+def tier_run_timeout(interval: timedelta) -> timedelta:
+    """How long one tier run may stay open before Temporal times it out.
+
+    Tier schedules skip a fire while the previous run is still open, so a run that never ends stops
+    the tier for good. The timeout ends such a run. Its children start with REQUEST_CANCEL, so each
+    running materialization is cancelled and marks its job CANCELLED, and the next fire runs.
+    """
+    return min(max(interval * 3, TIER_RUN_TIMEOUT_FLOOR), TIER_RUN_TIMEOUT_CAP)
+
+
 def _build_tier_schedule(
     dag_id: str, team_id: int, team_timezone: str, tier: Tier, node_ids: Iterable[str]
 ) -> Schedule:
@@ -774,6 +720,7 @@ def _build_tier_schedule(
             dataclasses.asdict(inputs),
             id=f"execute-dag-{tier_schedule_id(dag_id, tier.interval, tier.anchor_minutes)}",
             task_queue=str(settings.DATA_MODELING_TASK_QUEUE),
+            execution_timeout=tier_run_timeout(tier.interval),
             retry_policy=RetryPolicy(
                 initial_interval=timedelta(seconds=10),
                 maximum_interval=timedelta(seconds=60),

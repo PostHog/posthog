@@ -6,13 +6,10 @@ from typing import Any
 
 import structlog
 from asgiref.sync import sync_to_async
-from temporalio import activity
 
 from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.models import Team
 from posthog.models.group_type_mapping import get_group_types_for_project
-from posthog.session_recordings.models.metadata import RecordingMetadata
-from posthog.session_recordings.queries.session_replay_events import SessionReplayEvents
 
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
 from products.replay_vision.backend.queries.session_group_keys import (
@@ -31,7 +28,6 @@ from products.replay_vision.backend.session_limits import (
     MIN_ACTIVE_SECONDS_FOR_VIDEO_SCANNER_S,
     MIN_SESSION_DURATION_FOR_VIDEO_SCANNER_S,
 )
-from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.errors import IneligibleSessionError, IneligibleSessionKind
 from products.replay_vision.backend.temporal.state import (
     StateActivitiesEnum,
@@ -47,6 +43,8 @@ from products.replay_vision.backend.temporal.types import (
     SessionIdentity,
     SessionMetadata,
 )
+from products.session_replay.backend.models.metadata import RecordingMetadata
+from products.session_replay.backend.queries.session_replay_events import SessionReplayEvents
 
 logger = structlog.get_logger(__name__)
 
@@ -81,12 +79,6 @@ _WINDOW_PREFIX = "window"
 _MAX_FIELD_LEN = 2000
 # Fixed-size dedup key — keeps `seen_hashes` bounded on chatty sessions where each row can carry ~KB-sized truncated exception text.
 _DEDUP_HASH_BYTES = 8
-
-
-@activity.defn
-@track_activity()
-async def fetch_session_events_activity(inputs: FetchSessionEventsInputs) -> None:
-    return await fetch_session_events(inputs)
 
 
 async def fetch_session_events(inputs: FetchSessionEventsInputs) -> None:

@@ -10,9 +10,9 @@ from posthog.models.activity_logging.activity_log import ActivityLog, Detail
 from posthog.models.person.divergence.cleanup_queue import PG_CLEANUP_QUEUE_TABLE
 from posthog.models.person.divergence.inspection import hash_distinct_id, inspect_mappings, inspect_persons
 from posthog.models.person.test.divergence_fixtures import DivergenceFixturesMixin
-from posthog.models.person.util import tombstone_persons_in_postgres
 from posthog.personhog_client.fake_client import get_active_fake
 from posthog.persons_db import persons_db_connection
+from posthog.test.persons import tombstone_person
 
 
 class TestDivergenceInspection(DivergenceFixturesMixin, ClickhouseTestMixin, BaseTest):
@@ -37,7 +37,7 @@ class TestDivergenceInspection(DivergenceFixturesMixin, ClickhouseTestMixin, Bas
         self._ch_person(str(blanked.uuid), 1, {"email": "kept@example.com"})
         self._ch_person(str(blanked.uuid), 105, {})
         deleted = self._pg_person(version=2)
-        tombstone_persons_in_postgres(self.team.pk, [deleted.uuid])
+        tombstone_person(self.team.pk, deleted.uuid)
         self._ch_person(str(deleted.uuid), 7, {"email": "old@example.com"})
         stale = self._pg_person(version=1)
         self._ch_person(str(stale.uuid), 40, {"email": "old@example.com"})

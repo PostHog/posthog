@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import { type FilterSpec, findFilterType, hasFilterOn } from '../../filters/filterSpec'
+import { type FilterSpec, findFilterKind, hasFilterOn } from '../../filters/filterSpec'
 import { sharedPanelSchema, type SavedPanel } from '../../panels/core/panelSchema'
 import { type PanelTypeSpec, findPanel, sizeOfPanels } from '../../panels/core/panelSpec'
 import {
@@ -8,6 +8,7 @@ import {
     documentContentPanelSchema,
     gridTabSchema,
     linkTabSchema,
+    MAX_TILE_ROWS,
     ONE_GRID_TAB,
     sectionPanelSchema,
     tileSchema,
@@ -17,6 +18,8 @@ import { type DashboardDocument, type SavedFilter, GRID } from './dashboardTypes
 
 // Deeper than anyone builds by hand, and shallow enough that walking a hostile document cannot overflow the stack.
 export const MAX_SECTION_DEPTH = 10
+
+const TOO_TALL = `A tile is at most ${MAX_TILE_ROWS} rows tall`
 
 export type DashboardProblem = {
     /** Where the problem is, such as `tabs[0].tiles[2].panel.config.query`. */
@@ -50,18 +53,19 @@ type PanelHead = z.infer<typeof panelHeadSchema>
 const tileHeadSchema = tileSchema.extend({ panel: z.union([panelHeadSchema, panelRefSchema.loose()]) })
 type TileHead = z.infer<typeof tileHeadSchema>
 const sectionHeadSchema = sectionPanelSchema.extend({ tiles: z.array(tileHeadSchema) })
+const gridTabHeadSchema = gridTabSchema.extend({ tiles: z.array(tileHeadSchema) })
 const dashboardHeadSchema = dashboardDocumentSchema.extend({
     panels: z.record(z.string(), panelHeadSchema).optional(),
     tabs: z
-        .array(z.union([gridTabSchema.extend({ tiles: z.array(tileHeadSchema) }), linkTabSchema]))
+        .array(z.union([gridTabHeadSchema, linkTabSchema]))
         .refine((tabs) => tabs.some((tab) => 'tiles' in tab), ONE_GRID_TAB),
 })
 
-// Loading walks every section's tiles, so a section without them is not a dashboard's shape.
+// Loading walks the tiles of any panel that has them, so only a section may, and it must.
 function sectionsHaveTiles(tiles: TileHead[], depth: number): boolean {
     return tiles.every((tile) => {
         if (!('type' in tile.panel) || tile.panel.type !== 'section') {
-            return true
+            return !('tiles' in tile.panel)
         }
         const section = sectionHeadSchema.safeParse(tile.panel)
         return depth < MAX_SECTION_DEPTH && section.success && sectionsHaveTiles(section.data.tiles, depth + 1)
@@ -74,7 +78,26 @@ export function isDashboardDocument(document: unknown): document is DashboardDoc
     return parsed.success && parsed.data.tabs.every((tab) => !('tiles' in tab) || sectionsHaveTiles(tab.tiles, 0))
 }
 
-function issuesAt(path: string, error: z.ZodError): DashboardProblem[] {
+// A failed union only says "Invalid input", so a tab is checked again as the kind it looks like, which names the field.
+function explainTabUnions(document: unknown, issues: z.core.$ZodIssue[]): z.core.$ZodIssue[] {
+    return issues.flatMap((issue) => {
+        const [key, index] = issue.path
+        if (issue.code !== 'invalid_union' || key !== 'tabs' || typeof index !== 'number' || issue.path.length !== 2) {
+            return [issue]
+        }
+        const rawTab = (document as { tabs: unknown[] }).tabs[index]
+        if (typeof rawTab !== 'object' || rawTab === null) {
+            return [issue]
+        }
+        const schema = 'href' in rawTab && !('tiles' in rawTab) ? linkTabSchema : gridTabHeadSchema
+        const retried = schema.safeParse(rawTab)
+        return retried.success
+            ? [issue]
+            : retried.error.issues.map((inner) => ({ ...inner, path: [...issue.path, ...inner.path] }))
+    })
+}
+
+function issuesAt(path: string, error: { issues: z.core.$ZodIssue[] }): DashboardProblem[] {
     return error.issues.map((issue) => ({
         path: [path, ...issue.path.map((key) => (typeof key === 'number' ? `[${key}]` : `.${String(key)}`))]
             .join('')
@@ -96,11 +119,29 @@ export function validateDashboard(
 ): DashboardProblem[] {
     const parsed = dashboardHeadSchema.safeParse(document)
     if (!parsed.success) {
-        return issuesAt('', parsed.error)
+        return issuesAt('', { issues: explainTabUnions(document, parsed.error.issues) })
     }
     const problems: DashboardProblem[] = []
     const sizeOf = sizeOfPanels(panels)
     const seenIds = new Set<string>()
+
+    // A known kind whose config fits, or null with the problem recorded.
+    const checkFilterKind = (filter: { type: string; config?: unknown }, path: string): FilterSpec | null => {
+        const spec = findFilterKind(filters, filter.type)
+        if (!spec) {
+            problems.push({
+                path: `${path}.type`,
+                message: `Unknown filter type "${filter.type}". Known types: ${filters.map((known) => known.type).join(', ')}`,
+            })
+            return null
+        }
+        const config = spec.configSchema.safeParse(filter.config)
+        if (!config.success) {
+            problems.push(...issuesAt(`${path}.config`, config.error))
+            return null
+        }
+        return spec
+    }
 
     // Parsing drops fields it doesn't know, so a field that belongs elsewhere in the document is checked by hand.
     const checkContent = (
@@ -130,6 +171,18 @@ export function validateDashboard(
         if (configError) {
             problems.push(...issuesAt(`${path}.config`, configError))
         }
+        if (!configError) {
+            spec.savedFilters(panel.config).forEach((filter) => {
+                const filterPath = `${path}.config.${filter.path}`
+                const kind = checkFilterKind(filter, filterPath)
+                if (kind) {
+                    const value = kind.valueSchema.safeParse(filter.value)
+                    if (!value.success) {
+                        problems.push(...issuesAt(`${filterPath}.value`, value.error))
+                    }
+                }
+            })
+        }
         return fields.success && !configError ? fields.data : null
     }
 
@@ -151,6 +204,9 @@ export function validateDashboard(
                 path: `${tilePath}.place`,
                 message: `This ${panel.type} tile is at least ${size.minW} columns wide and ${size.minH} rows tall`,
             })
+        }
+        if (tile.place.h > MAX_TILE_ROWS) {
+            problems.push({ path: `${tilePath}.place`, message: TOO_TALL })
         }
     }
 
@@ -195,6 +251,9 @@ export function validateDashboard(
                     problems.push(...issuesAt(`${tilePath}.panel`, section.error))
                     return
                 }
+                if ((section.data.minRows ?? 0) > MAX_TILE_ROWS) {
+                    problems.push({ path: `${tilePath}.panel.minRows`, message: TOO_TALL })
+                }
                 checkGrid(section.data.tiles, tile.place.w, `${tilePath}.panel.tiles`, depth + 1)
                 return
             }
@@ -217,18 +276,15 @@ export function validateDashboard(
             problems.push({ path: `${path}.id`, message: `The id "${filter.id}" is used by another filter` })
         }
         filterIds.add(filter.id)
-        const spec = findFilterType(filters, filter.type)
+        const spec = checkFilterKind(filter, path)
         if (!spec) {
-            problems.push({
-                path: `${path}.type`,
-                message: `Unknown filter type "${filter.type}". Known types: ${filters.map((known) => known.type).join(', ')}`,
-            })
             return
         }
-        const config = spec.configSchema.safeParse(filter.config)
-        if (!config.success) {
-            problems.push(...issuesAt(`${path}.config`, config.error))
-            return
+        if (filter.locked) {
+            const value = spec.valueSchema.safeParse(filter.value)
+            if (!value.success) {
+                problems.push(...issuesAt(`${path}.value`, value.error))
+            }
         }
         if (hasFilterOn(validFilters, filter, filters)) {
             problems.push({ path, message: 'Another filter already narrows this field' })
@@ -251,4 +307,47 @@ export function validateDashboard(
         }
     })
     return problems
+}
+
+export type LocatedProblem = DashboardProblem & { location: string | null }
+
+function titleOf(value: unknown): string | null {
+    const title = (value as { title?: unknown } | undefined)?.title
+    return typeof title === 'string' && title.trim() ? title : null
+}
+
+export function problemLocation(document: unknown, path: string): string | null {
+    const keys = path.match(/[^.[\]]+/g) ?? []
+    const names: string[] = []
+    let node: unknown = document
+    for (let i = 0; i < keys.length; i++) {
+        const key = keys[i]
+        const next = keys[i + 1]
+        const child = (node as Record<string, unknown> | undefined)?.[key]
+        if ((key === 'tabs' || key === 'tiles' || key === 'filters') && next !== undefined && /^\d+$/.test(next)) {
+            const item = (child as unknown[] | undefined)?.[Number(next)]
+            const position = Number(next) + 1
+            if (key === 'tabs') {
+                const title = titleOf(item)
+                names.push(title ? `${title} tab` : `Tab ${position}`)
+            } else if (key === 'tiles') {
+                const panel = (item as { panel?: unknown } | undefined)?.panel
+                const title = titleOf(panel)
+                names.push(title ? `${title} tile` : `Tile ${position}`)
+            } else {
+                names.push(`Filter ${position}`)
+            }
+            node = item
+            i++
+            continue
+        }
+        if (key === 'panels' && next !== undefined) {
+            names.push(`Shared panel "${next}"`)
+            node = (child as Record<string, unknown> | undefined)?.[next]
+            i++
+            continue
+        }
+        node = child
+    }
+    return names.length ? names.join(' › ') : null
 }

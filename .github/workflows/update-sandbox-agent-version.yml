@@ -64,7 +64,7 @@ jobs:
             - name: Get app token
               id: app-token
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/create-github-app-token@v3.1.1
+              uses: actions/create-github-app-token@v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_SCHEDULED_ACTIONS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_SCHEDULED_ACTIONS_PRIVATE_KEY }}
@@ -73,7 +73,7 @@ jobs:
 
             - name: Checkout repository
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   token: ${{ steps.app-token.outputs.token }}
                   sparse-checkout: |
@@ -284,7 +284,7 @@ jobs:
               id: commit
               if: steps.state.outputs.action == 'bump'
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: planetscale/ghcommit-action@v0.2.20
+              uses: planetscale/ghcommit-action@v0.2.22
               with:
                   commit_message: 'chore(tasks): bump sandbox @posthog/agent to ${{ steps.resolve.outputs.latest }}'
                   repo: ${{ github.repository }}
@@ -343,7 +343,7 @@ jobs:
               if: steps.state.outputs.action == 'bump' && inputs.slack_thread_ts != ''
               continue-on-error: true
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: slackapi/slack-github-action@v3.0.1
+              uses: slackapi/slack-github-action@v3.0.5
               with:
                   method: chat.postMessage
                   token: ${{ secrets.SLACK_DEVEX_BOT_TOKEN }}
@@ -360,7 +360,7 @@ jobs:
               if: steps.state.outputs.action == 'bump' && inputs.slack_thread_ts == ''
               continue-on-error: true
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: slackapi/slack-github-action@v3.0.1
+              uses: slackapi/slack-github-action@v3.0.5
               with:
                   method: chat.postMessage
                   token: ${{ secrets.SLACK_DEVEX_BOT_TOKEN }}
@@ -488,7 +488,7 @@ jobs:
               if: ${{ !cancelled() && github.event_name == 'schedule' && contains(fromJSON('["noop", "declined", "current"]'), steps.state.outputs.action) && steps.nightly-smoke.outputs.result != 'pass' && steps.nightly-smoke.outputs.result != 'unavailable' }}
               continue-on-error: true
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: slackapi/slack-github-action@v3.0.1
+              uses: slackapi/slack-github-action@v3.0.5
               with:
                   method: chat.postMessage
                   token: ${{ secrets.SLACK_BOT_TOKEN }}
@@ -510,7 +510,7 @@ jobs:
               id: releaser-token
               if: steps.state.outputs.action == 'bump'
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/create-github-app-token@v3.1.1
+              uses: actions/create-github-app-token@v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_RELEASER_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_RELEASER_PRIVATE_KEY }}
@@ -588,7 +588,7 @@ jobs:
               if: ${{ !cancelled() && steps.outcome.outputs.text != '' }}
               continue-on-error: true
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: slackapi/slack-github-action@v3.0.1
+              uses: slackapi/slack-github-action@v3.0.5
               with:
                   method: chat.postMessage
                   token: ${{ secrets.SLACK_DEVEX_BOT_TOKEN }}
@@ -662,7 +662,7 @@ jobs:
             - name: Login to ghcr.io
               if: steps.merge.outputs.state == 'merged'
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: docker/login-action@v4.1.0
+              uses: docker/login-action@v4.8.0
               with:
                   registry: ghcr.io
                   username: ${{ github.actor }}
@@ -808,7 +808,7 @@ jobs:
               if: ${{ !cancelled() && steps.outcome.outputs.text != '' && needs.update-sandbox-agent-version.outputs.thread_ts != '' }}
               continue-on-error: true
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: slackapi/slack-github-action@v3.0.1
+              uses: slackapi/slack-github-action@v3.0.5
               with:
                   method: chat.postMessage
                   token: ${{ secrets.SLACK_DEVEX_BOT_TOKEN }}
@@ -823,7 +823,7 @@ jobs:
               if: ${{ !cancelled() && steps.outcome.outputs.text != '' && needs.update-sandbox-agent-version.outputs.thread_ts == '' }}
               continue-on-error: true
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: slackapi/slack-github-action@v3.0.1
+              uses: slackapi/slack-github-action@v3.0.5
               with:
                   method: chat.postMessage
                   token: ${{ secrets.SLACK_DEVEX_BOT_TOKEN }}

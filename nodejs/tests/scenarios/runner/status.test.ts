@@ -47,6 +47,8 @@ const REFUSED_LOAD: Admission = { name: 'load', passed: false, reason: 'email cl
 
 const BROKEN = { name: 'at_least_once', passed: false, observed: 2, violation: 'run-1 email: lost', unitIds: ['run-1'] }
 
+const IN_FLIGHT = 'feedback in flight at the final read: the edge was still posting the feedback of 2 sends'
+
 const UNJUDGED: InvariantResult = {
     name: 'no_loss',
     passed: false,
@@ -57,6 +59,7 @@ const UNJUDGED: InvariantResult = {
 
 const EMAIL_WORKER = 'cdp-cyclotron-worker-email'
 const HOGFLOW_WORKER = 'cdp-cyclotron-worker-hogflow'
+const EVENTS_CONSUMER = 'cdp-processed-events'
 
 const at = (second: number): string => new Date(Date.UTC(2026, 0, 5, 10, 0, second)).toISOString()
 
@@ -172,6 +175,24 @@ describe('statusOf', () => {
             { exits: [exited(HOGFLOW_WORKER, 20)] },
             'failed',
             `${HOGFLOW_WORKER} exited (SIGKILL) without a valve causing it`,
+        ],
+        [
+            'its liveness probe killed a role while its reads were throttled',
+            {
+                timeline: [{ ...failedOver, valve: 'pg.read_throttle', target: 'reader' }],
+                exits: [{ ...exited(EVENTS_CONSUMER, 20), byLiveness: true }],
+            },
+            'failed',
+            `${EVENTS_CONSUMER} was killed by its liveness probe, while pg.read_throttle on reader was applied`,
+        ],
+        [
+            'its liveness probe stopped a role cleanly while its connections were dropped',
+            {
+                timeline: [dropped(18, 22)],
+                exits: [{ ...exited(EVENTS_CONSUMER, 20), code: 0, signal: null, byLiveness: true }],
+            },
+            'failed',
+            `${EVENTS_CONSUMER} was killed by its liveness probe, while pg.drop_connections on postgres was applied`,
         ],
         [
             'a second replica exited while its role was killed on replica 0',
@@ -358,6 +379,77 @@ describe('statusOf', () => {
             'the ramp broke: refused_at_intake broke at the 2x step; the judge could not read the final state: The operation was aborted due to timeout',
         ],
         [
+            'a run that held while SES feedback was still in flight at the final read',
+            { convergence: { converged: true, unfinishedJobs: 0, unrecorded: [], tookMs: 1000, feedbackInFlight: 2 } },
+            'invalid',
+            IN_FLIGHT,
+        ],
+        [
+            'a ramp that held to its ceiling while SES feedback was still in flight at the final read',
+            {
+                convergence: { converged: true, unfinishedJobs: 0, unrecorded: [], tookMs: 1000, feedbackInFlight: 2 },
+                ramp: { end: 'ceiling', sustainedScale: 10, reason: 'every step held up to the 10x ceiling' },
+            },
+            'invalid',
+            IN_FLIGHT,
+        ],
+        [
+            'a ramp whose intake broke mid-ramp while SES feedback was still in flight, on a card without no_loss',
+            {
+                convergence: { converged: true, unfinishedJobs: 0, unrecorded: [], tookMs: 1000, feedbackInFlight: 2 },
+                invariants: [
+                    { name: 'refused_at_intake', passed: false, observed: 3, unitIds: ['run-9'], crossedBy: 'run-9' },
+                ],
+                ramp: { end: 'broke', sustainedScale: 1, reason: 'refused_at_intake broke at the 2x step' },
+            },
+            'failed',
+            `the ramp broke: refused_at_intake broke at the 2x step; ${IN_FLIGHT}`,
+        ],
+        [
+            'a ramp whose intake broke mid-ramp while SES feedback was still in flight at the final read',
+            {
+                convergence: { converged: true, unfinishedJobs: 0, unrecorded: [], tookMs: 1000, feedbackInFlight: 2 },
+                invariants: [
+                    { ...BROKEN, crossedBy: 'run-1' },
+                    { name: 'refused_at_intake', passed: false, observed: 3, unitIds: ['run-9'], crossedBy: 'run-9' },
+                    { ...UNJUDGED, unjudged: IN_FLIGHT },
+                ],
+                ramp: { end: 'broke', sustainedScale: 1, reason: 'refused_at_intake broke at the 2x step' },
+            },
+            'failed',
+            `the ramp broke: refused_at_intake broke at the 2x step; no_loss was not judged: ${IN_FLIGHT}`,
+        ],
+        [
+            'a ramp that hit a harness limit while SES feedback was still in flight at the final read',
+            {
+                convergence: { converged: true, unfinishedJobs: 0, unrecorded: [], tookMs: 1000, feedbackInFlight: 2 },
+                invariants: [
+                    { ...BROKEN, crossedBy: 'run-1' },
+                    { ...UNJUDGED, unjudged: IN_FLIGHT },
+                ],
+                ramp: {
+                    end: 'harness_limit',
+                    sustainedScale: 1,
+                    reason: 'the generator offered 0 of 600 units in the 2x step, under minOffered 0.9',
+                },
+            },
+            'invalid',
+            `the ramp hit a harness limit: the generator offered 0 of 600 units in the 2x step, under minOffered 0.9; no_loss was not judged: ${IN_FLIGHT}`,
+        ],
+        [
+            'a ramp that hit a harness limit and did not converge with no job left',
+            {
+                convergence: { converged: false, unfinishedJobs: 0, unrecorded: [], tookMs: 120_000 },
+                ramp: {
+                    end: 'harness_limit',
+                    sustainedScale: 1,
+                    reason: 'the generator offered 0 of 600 units in the 2x step, under minOffered 0.9',
+                },
+            },
+            'invalid',
+            'the ramp hit a harness limit: the generator offered 0 of 600 units in the 2x step, under minOffered 0.9',
+        ],
+        [
             'a run that held but whose judge could not read the final state',
             {
                 convergence: {
@@ -520,6 +612,37 @@ describe('statusOf', () => {
             },
             'failed',
             'the ramp ran to its last step, but lost 2 of 360 deliveries (0.56%): 2 in the 2x step; sent 1 duplicate of 357 deliveries (0.28%): 1 in the 1x step',
+        ],
+        [
+            'a ramp that ran to its ceiling with a confirmed duplicate while SES feedback was still in flight',
+            {
+                convergence: { converged: true, unfinishedJobs: 0, unrecorded: [], tookMs: 1000, feedbackInFlight: 2 },
+                invariants: [
+                    { name: 'duplicate_sends', passed: false, observed: 1, unitIds: ['run-3'], crossedBy: 'run-3' },
+                    { ...UNJUDGED, unjudged: IN_FLIGHT },
+                ],
+                ramp: {
+                    end: 'ceiling',
+                    sustainedScale: 1,
+                    reason: 'every step held up to the 1x ceiling',
+                    rates: [
+                        {
+                            index: 0,
+                            scale: 1,
+                            expected: 120,
+                            lost: 0,
+                            lossRate: 0,
+                            sent: 120,
+                            duplicates: 1,
+                            duplicateRate: 1 / 120,
+                            refused: 0,
+                            refusedRate: 0,
+                        },
+                    ],
+                },
+            },
+            'failed',
+            `the ramp ran to its last step, but sent 1 duplicate of 120 deliveries (0.83%): 1 in the 1x step; no_loss was not judged: ${IN_FLIGHT}`,
         ],
         [
             'a ramp that ran to its ceiling with duplicates the janitor resets allow',
@@ -805,6 +928,15 @@ describe('statusOf', () => {
             { timeline: [failedOver], exits: [exitedWithError('cdp-ses-webhooks', 15)] },
             'failed',
             'cdp-ses-webhooks exited (code 1) without a valve causing it, while pg.failover on cyclotron was applied',
+        ],
+        [
+            'a role that never opens Cyclotron exited with an error while the writer was down',
+            {
+                timeline: [{ ...failedOver, valve: 'pg.writer_down' }],
+                exits: [exitedWithError('cdp-ses-webhooks', 15)],
+            },
+            'failed',
+            'cdp-ses-webhooks exited (code 1) without a valve causing it, while pg.writer_down on cyclotron was applied',
         ],
         [
             'a role that writes to Cyclotron was killed during the failover, and tsx reported the kill as an exit code',

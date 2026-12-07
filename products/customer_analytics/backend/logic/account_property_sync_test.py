@@ -1,4 +1,5 @@
 import io
+import asyncio
 import hashlib
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractContextManager, ExitStack
@@ -39,6 +40,7 @@ from products.customer_analytics.backend.logic.account_property_sync import (
     _matching_account_ids,
     _merge_snapshot_files,
     _read_snapshot_hashes,
+    _SharedSegmentExternalIds,
     _source_values,
     _value_hash,
     _write_snapshot_hashes,
@@ -1119,3 +1121,84 @@ async def test_snapshot_read_propagates_non_missing_file_errors() -> None:
 
     with patch.object(fake, "_cat_file", _raise_s3_error), pytest.raises(OSError, match="S3 unavailable"):
         await _read(fake)
+
+
+class _GatedSegmentLoads:
+    def __init__(self, failures: int = 0) -> None:
+        self.release = asyncio.Event()
+        self.calls: list[tuple[int, AccountPropertySyncSegment]] = []
+        self._failures = failures
+
+    async def __call__(self, team_id: int, segment: AccountPropertySyncSegment) -> frozenset[str]:
+        self.calls.append((team_id, segment))
+        await self.release.wait()
+        if len(self.calls) <= self._failures:
+            raise OSError("database unavailable")
+        return frozenset({f"{segment.value}-load-{len(self.calls)}"})
+
+
+async def _hold_ids(
+    shared: _SharedSegmentExternalIds, job_id: str, segment: AccountPropertySyncSegment
+) -> frozenset[str]:
+    async with shared.hold(7, job_id, segment) as external_ids:
+        return external_ids
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "second_job_id, second_segment, overlapping_loads",
+    [
+        ("job-1", AccountPropertySyncSegment.TRACKED, 1),
+        ("job-2", AccountPropertySyncSegment.TRACKED, 2),
+        ("job-1", AccountPropertySyncSegment.IGNORED, 2),
+    ],
+)
+async def test_overlapping_source_syncs_of_one_run_share_one_segment_load(
+    second_job_id: str, second_segment: AccountPropertySyncSegment, overlapping_loads: int
+) -> None:
+    loads = _GatedSegmentLoads()
+    shared = _SharedSegmentExternalIds(loads)
+    first = asyncio.create_task(_hold_ids(shared, "job-1", AccountPropertySyncSegment.TRACKED))
+    second = asyncio.create_task(_hold_ids(shared, second_job_id, second_segment))
+    await asyncio.sleep(0)
+    loads.release.set()
+
+    first_ids, second_ids = await asyncio.gather(first, second)
+    later_ids = await _hold_ids(shared, "job-1", AccountPropertySyncSegment.TRACKED)
+
+    assert len(loads.calls) == overlapping_loads + 1
+    assert (first_ids is second_ids) == (overlapping_loads == 1)
+    assert later_ids == frozenset({f"tracked-load-{overlapping_loads + 1}"})
+
+
+@pytest.mark.asyncio
+async def test_failed_segment_load_reaches_every_holder_and_is_retried() -> None:
+    loads = _GatedSegmentLoads(failures=1)
+    shared = _SharedSegmentExternalIds(loads)
+    first = asyncio.create_task(_hold_ids(shared, "job-1", AccountPropertySyncSegment.TRACKED))
+    second = asyncio.create_task(_hold_ids(shared, "job-1", AccountPropertySyncSegment.TRACKED))
+    await asyncio.sleep(0)
+    loads.release.set()
+
+    results = await asyncio.gather(first, second, return_exceptions=True)
+    retried_ids = await _hold_ids(shared, "job-1", AccountPropertySyncSegment.TRACKED)
+
+    assert [type(result) for result in results] == [OSError, OSError]
+    assert retried_ids == frozenset({"tracked-load-2"})
+
+
+@pytest.mark.asyncio
+async def test_cancelled_holder_does_not_cancel_the_shared_segment_load() -> None:
+    loads = _GatedSegmentLoads()
+    shared = _SharedSegmentExternalIds(loads)
+    cancelled = asyncio.create_task(_hold_ids(shared, "job-1", AccountPropertySyncSegment.TRACKED))
+    surviving = asyncio.create_task(_hold_ids(shared, "job-1", AccountPropertySyncSegment.TRACKED))
+    await asyncio.sleep(0)
+    cancelled.cancel()
+    loads.release.set()
+
+    surviving_ids = await surviving
+
+    assert cancelled.cancelled()
+    assert surviving_ids == frozenset({"tracked-load-1"})
+    assert len(loads.calls) == 1

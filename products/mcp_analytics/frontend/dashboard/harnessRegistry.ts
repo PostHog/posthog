@@ -94,6 +94,13 @@ export function harnessMark(label: string): BrandMarkName {
     return HARNESS_BY_LABEL[label]?.mark ?? 'Other harnesses'
 }
 
+// Harnesses that share a brand also share its colour. Monochrome harnesses all take the neutral gray but
+// belong to unrelated brands, so they get no group.
+export function harnessBrand(label: string): string | undefined {
+    const brand = HARNESS_BY_LABEL[label]?.brand
+    return brand === 'monochrome' ? undefined : brand
+}
+
 export function harnessColor(theme: ChartTheme, label: string): string | undefined {
     if (label === 'Other' || label === 'Unidentified client') {
         return theme.axisColor

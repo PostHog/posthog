@@ -12,7 +12,6 @@ import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 import { sceneConfigurations } from 'scenes/scenes'
 import { Scene, SceneExport } from 'scenes/sceneTypes'
 
-import { FeaturePreviewSceneGate } from '~/layout/scenes/components/FeaturePreviewSceneGate'
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { ProductKey } from '~/queries/schema/schema-general'
@@ -27,7 +26,6 @@ import { MetricsViewer } from './components/MetricsViewer'
 import { QuillMetricsDashboardActions } from './components/QuillMetricsDashboardActions'
 import { MetricsDashboardImportModal } from './dashboardImport/MetricsDashboardImportModal'
 import { metricsEmptyState } from './emptyState/metricsEmptyState'
-import { metricsFeaturePreviewGate } from './featurePreviewGate'
 import { DEFAULT_ACTIVE_TAB, MetricsSceneActiveTab, metricsSceneLogic } from './metricsSceneLogic'
 import { MetricsPrometheusConnectModal } from './prometheusConnect/MetricsPrometheusConnectModal'
 
@@ -50,11 +48,9 @@ export const scene: SceneExport = {
 
 export function MetricsScene(): JSX.Element {
     return (
-        <FeaturePreviewSceneGate config={metricsFeaturePreviewGate}>
-            <SceneContent className="@container/metrics-scene h-[calc(var(--scene-layout-rect-height,_100vh)_-_1rem)]">
-                <MetricsSceneContent />
-            </SceneContent>
-        </FeaturePreviewSceneGate>
+        <SceneContent className="@container/metrics-scene h-[calc(var(--scene-layout-rect-height,_100vh)_-_1rem)]">
+            <MetricsSceneContent />
+        </SceneContent>
     )
 }
 
@@ -155,14 +151,14 @@ const MetricsSceneContent = (): JSX.Element => {
             />
             <LemonBanner
                 type="warning"
-                dismissKey="metrics-alpha-notice"
                 action={{
                     icon: <IconFeedback />,
                     children: 'Share feedback',
                     onClick: onFeedbackClick,
                 }}
             >
-                Metrics is in alpha. Please share feedback on how to improve the product.
+                <strong>Open alpha:</strong> Metrics is still in active development, so things may change or break.
+                Please share feedback on how to improve the product.
             </LemonBanner>
             <LemonTabs<MetricsSceneActiveTab>
                 activeKey={shownTab}

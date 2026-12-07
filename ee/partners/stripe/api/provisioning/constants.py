@@ -3,6 +3,20 @@
 from __future__ import annotations
 
 import re
+from typing import TypeGuard
+
+from django.core.cache import caches
+from django.utils.connection import ConnectionProxy
+
+provisioning_cache = ConnectionProxy(caches, "provisioning")
+provisioning_memo_cache = ConnectionProxy(caches, "provisioning_memo")
+
+SINGLE_USE_TOKEN_RE = re.compile(r"[A-Za-z0-9_\-]{1,128}")
+
+
+def is_well_formed_token(token: object) -> TypeGuard[str]:
+    return isinstance(token, str) and SINGLE_USE_TOKEN_RE.fullmatch(token) is not None
+
 
 SUPPORTED_VERSIONS = ["0.1d"]
 MAX_TIMESTAMP_DRIFT_SECONDS = 300

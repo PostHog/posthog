@@ -21,6 +21,7 @@ from products.warehouse_sources.sources.sdk import (
 from products.warehouse_sources.sources.wix._config import WixSourceConfig
 from products.warehouse_sources.sources.wix.settings import ENDPOINTS, INCREMENTAL_FIELDS
 from products.warehouse_sources.sources.wix.wix import (
+    WIX_NO_SITE_ERROR_CODE,
     WixResumeConfig,
     check_endpoint_permissions,
     validate_credentials as validate_wix_credentials,
@@ -47,9 +48,15 @@ class WixSource(ResumableSource[WixSourceConfig, WixResumeConfig]):
 
     def get_non_retryable_errors(self) -> dict[str, str | None]:
         return {
-            "401 Client Error: Unauthorized for url: https://www.wixapis.com": "Wix rejected this API key. Create a new key in the Wix API Key Manager and reconnect the source.",
+            # Wix also answers 401 for one table when its app is not installed, while other tables still sync.
+            "401 Client Error: Unauthorized for url: https://www.wixapis.com": "Wix refused this API key for this table. Check that the Wix app for this table is installed on the site and that the key is still active in the Wix API Key Manager.",
             "403 Client Error: Forbidden for url: https://www.wixapis.com": "This API key is missing a permission for this table. Grant it in the Wix API Key Manager and reconnect the source.",
-            "428 Client Error": "Wix could not find this site. Check the site ID matches the site you want to sync.",
+            # Wix answers 428 when the app behind the table (Stores, Events, Pricing Plans) is not installed,
+            # and also when the site is not reachable with this key.
+            "428 Client Error": "The Wix app for this table is not installed on the site, or the site ID no longer belongs to this API key's account. Install the app in Wix or check the site ID, then turn the table back on.",
+            # Wix answers 400 for a request it rejects. Only a site mismatch is permanent and fixable by the
+            # user; other codes, such as a field violation in the request we build, stay retryable.
+            f"(codes: {WIX_NO_SITE_ERROR_CODE}": "Wix could not find this site. Check the site ID matches the site you want to sync, and that the API key belongs to the same account.",
         }
 
     @property

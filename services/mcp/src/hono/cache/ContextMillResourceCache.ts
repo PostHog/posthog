@@ -18,6 +18,8 @@ export interface SlimManifestEntry {
     name: string
     mimeType: string
     description: string
+    // A skill's former URI stays readable, and only the skill's own URI is listed.
+    alias?: true
 }
 
 export interface SlimManifest {
@@ -144,6 +146,7 @@ export class ContextMillResourceCache extends SharedBlobCache {
                 name: e.name,
                 mimeType: e.resource.mimeType,
                 description: e.resource.description,
+                ...(e.aliasOf === undefined ? {} : { alias: true as const }),
             })),
         }
         return new TextEncoder().encode(JSON.stringify(slim))

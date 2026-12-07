@@ -32,6 +32,12 @@ from products.alerts.backend.platform_investigation_detail import (
     InvestigationClaims,
     MetricsInvestigationRun,
 )
+from products.alerts.backend.platform_series_values_shadow_detail import (
+    SERIES_VALUES_SHADOW_WORKFLOW,
+    SeriesValuesShadowInputs,
+    SeriesValuesShadowRequest,
+    with_shadow_requests,
+)
 from products.alerts.backend.platform_source_cycle import PLATFORM_LLM_CHECKS
 from products.alerts.backend.temporal.platform_evaluate import (
     CHART_RENDER_FAILED,
@@ -55,6 +61,7 @@ from products.alerts.backend.temporal.platform_evaluate import (
     StopInsightQueriesInputs,
     evaluate_platform_insight_llm_check_activity,
 )
+from products.alerts.backend.temporal.platform_series_values_shadow import InsightAlertSeriesValuesShadowWorkflow
 from products.alerts_platform.backend.facade.contracts import (
     RECORD_OUTCOMES_ACTIVITY,
     AlertBatchKey,
@@ -821,3 +828,101 @@ async def test_a_recorded_firing_emits_its_inbox_signal_and_a_failed_send_keeps_
             breaches=("above 100",),
         ),
     )
+
+
+async def test_recorded_checks_start_their_series_values_comparisons_one_at_a_time_without_recording_the_requests(
+    environment: WorkflowEnvironment,
+) -> None:
+    scheduled: list[str] = []
+    recorded: list[SourceOutcomeInputs] = []
+    compared: list[SeriesValuesShadowInputs] = []
+    requested = SeriesValuesShadowRequest(
+        alert_id="legacy-alert",
+        calculation_interval="daily",
+        created_by_id=3,
+        alert_kind="threshold",
+        query={"kind": "TrendsQuery", "series": [{"kind": "EventsNode", "event": "signed_up"}]},
+        filters_override=None,
+        live_days=("2026-09-15", "2026-09-16"),
+        live_values=(4.0, 5.0),
+        live_cached=False,
+        live_duration_ms=120,
+    )
+    checked = {
+        configuration_id: _outcome(configuration_id, AlertEventKind.CHECK, "not_firing")
+        for configuration_id in ADMITTED
+    }
+    outcomes = {
+        configuration_id: replace(outcome, groups=(replace(outcome.groups[0], source_detail={"value": 5.0}),))
+        for configuration_id, outcome in checked.items()
+    }
+    evaluating = asyncio.Barrier(len(ADMITTED))
+
+    @activity.defn(name="plan_platform_insight_checks_activity")
+    async def plan(inputs: InsightBatchPlanInputs) -> list[AdmittedInsightCheck]:
+        if inputs.exclude:
+            return []
+        return [
+            AdmittedInsightCheck(configuration_id=configuration_id, owned_by_platform=True)
+            for configuration_id in ADMITTED
+        ]
+
+    @activity.defn(name="evaluate_platform_insight_check_activity")
+    async def evaluate(inputs: InsightCheckInputs) -> SourceBatchEvaluation | None:
+        await evaluating.wait()
+        outcome = with_shadow_requests(outcomes[inputs.configuration_id], (requested,))
+        return SourceBatchEvaluation(outcomes=(outcome,), deliveries=())
+
+    @activity.defn(name=RECORD_OUTCOMES_ACTIVITY)
+    async def record(inputs: SourceOutcomeInputs) -> int:
+        scheduled.append("record")
+        recorded.append(inputs)
+        return len(inputs.outcomes)
+
+    @activity.defn(name="compare_platform_insight_series_values_activity")
+    async def compare(inputs: SeriesValuesShadowInputs) -> None:
+        scheduled.append("compare")
+        compared.append(inputs)
+
+    async with Worker(
+        environment.client,
+        task_queue=QUEUE,
+        workflows=[InsightAlertPlatformEvaluateWorkflow, InsightAlertSeriesValuesShadowWorkflow],
+        activities=[plan, evaluate, record, compare],
+        workflow_runner=UnsandboxedWorkflowRunner(),
+    ):
+        handle = await environment.client.start_workflow(
+            InsightAlertPlatformEvaluateWorkflow.run,
+            SourceEvaluationInputs(
+                source=SourceKind.INSIGHT,
+                cutoff="2026-09-16T10:00:00+00:00",
+                batch_key=AlertBatchKey(team_id=1, slot="2026-09-16T10:00:00+00:00"),
+            ),
+            id=f"test-{uuid.uuid4()}",
+            task_queue=QUEUE,
+        )
+        result = await handle.result()
+        for configuration_id, outcome in outcomes.items():
+            shadow = environment.client.get_workflow_handle(
+                f"{SERIES_VALUES_SHADOW_WORKFLOW}-{configuration_id}-{outcome.evaluation_key}"
+            )
+            await shadow.result()
+        history = await handle.fetch_history()
+
+    started_by = [
+        event.start_child_workflow_execution_initiated_event_attributes.workflow_task_completed_event_id
+        for event in history.events
+        if event.event_type == EventType.EVENT_TYPE_START_CHILD_WORKFLOW_EXECUTION_INITIATED
+    ]
+    assert result == 2
+    assert (scheduled[0], scheduled.count("compare")) == ("record", 2)
+    assert [group.source_detail for inputs in recorded for o in inputs.outcomes for group in o.groups] == [
+        {"value": 5.0}
+    ] * 2
+    assert sorted(compared, key=lambda inputs: inputs.configuration_id) == [
+        SeriesValuesShadowInputs(
+            team_id=1, configuration_id=configuration_id, evaluation_key=outcome.evaluation_key, requests=(requested,)
+        )
+        for configuration_id, outcome in outcomes.items()
+    ]
+    assert len(set(started_by)) == len(started_by) == 2

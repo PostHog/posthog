@@ -14,6 +14,7 @@ import {
     IconPerson,
     IconPieChart,
     IconPlug,
+    IconSend,
     IconSparkles,
     IconStar,
     IconToggle,
@@ -49,6 +50,7 @@ const NOTIFICATION_TYPE_ICONS: Record<string, { Icon: ComponentType<{ className?
     first_report_completed: { Icon: IconSparkles, color: 'text-success' },
     report_claim_taken_over: { Icon: IconPerson, color: 'text-primary' },
     cohort_realtime_ready: { Icon: IconPeople, color: 'text-success' },
+    messaging_workflow_failing: { Icon: IconSend, color: 'text-danger' },
 }
 
 export function getNotificationIcon(notificationType: string, className: string = 'size-5'): JSX.Element {

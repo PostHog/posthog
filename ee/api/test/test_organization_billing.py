@@ -2,6 +2,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
+import time_machine
 from unittest.mock import MagicMock, patch
 
 from django.utils import timezone
@@ -96,17 +97,10 @@ class OrganizationBillingTestMixin(APILicensedTest):
         self.organization_membership.save()
         owner_only = patch("ee.billing.grants._owner_only_billing_enabled", return_value=False)
         member_read = patch("ee.billing.grants._member_billing_usage_spend_read_access_enabled", return_value=False)
-        # The viewset is behind a feature flag. It is on for the suite, and off in the one test
-        # about the gate.
-        api_flag = patch("posthog.permissions.posthog_feature_flag_enabled", return_value=True)
         self.owner_only = owner_only.start()
         self.member_read = member_read.start()
-        # The patcher as well as the mock: a case that wants the real helper has to stop it.
-        self.api_flag_patcher = api_flag
-        self.api_flag = api_flag.start()
         self.addCleanup(owner_only.stop)
         self.addCleanup(member_read.stop)
-        self.addCleanup(api_flag.stop)
 
     def _url(self, path: str) -> str:
         return f"/api/organizations/{self.organization.id}/billing/{path}"
@@ -134,34 +128,31 @@ class OrganizationBillingTestMixin(APILicensedTest):
 
 class TestOrganizationBillingAPI(OrganizationBillingTestMixin, APILicensedTest):
     @patch("ee.billing.billing_manager.http_session.get")
-    def test_endpoints_are_behind_the_feature_flag(self, mock_get):
-        self.api_flag.return_value = False
-        response = self.client.get(self._url("subscription/"))
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
-        mock_get.assert_not_called()
+    def test_endpoints_answer_without_a_feature_flag(self, mock_get):
+        mock_get.return_value = _response(SUBSCRIPTION)
 
-        # A flag key nobody has created yet answers None, not False, and so does a flag service
-        # that cannot be reached. The gate is the only thing between an unannounced API and the
-        # open internet, so neither may read as a yes. Patched at the client rather than at the
-        # helper above it, because the helper is where None becomes a refusal.
-        self.api_flag_patcher.stop()
-        self.addCleanup(self.api_flag_patcher.start)
-        with patch("posthoganalytics.feature_enabled", return_value=None):
+        with patch("posthoganalytics.feature_enabled", return_value=False):
             response = self.client.get(self._url("subscription/"))
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
-        mock_get.assert_not_called()
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
 
     @patch("ee.billing.billing_manager.http_session.get")
-    def test_session_callers_are_throttled_too(self, mock_get):
+    def test_the_app_and_token_callers_each_spend_their_own_budget(self, mock_get):
         mock_get.return_value = _response(SUBSCRIPTION)
         with (
             patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True),
             patch.object(BillingReadBurstRateThrottle, "rate", "1/minute"),
+            patch.object(BillingReadBurstRateThrottle, "session_rate", "2/minute"),
         ):
-            first = self.client.get(self._url("subscription/"))
-            second = self.client.get(self._url("subscription/"))
+            from_the_app = [self.client.get(self._url("subscription/")).status_code for _ in range(3)]
+            bearer = {"authorization": f"Bearer {self._oauth_token('billing:read')}"}
+            from_a_token = [self.client.get(self._url("subscription/"), headers=bearer).status_code for _ in range(2)]
         self.assertEqual(
-            (first.status_code, second.status_code), (status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS)
+            (from_the_app, from_a_token),
+            (
+                [status.HTTP_200_OK, status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS],
+                [status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS],
+            ),
         )
 
     @patch("ee.billing.billing_manager.http_session.get")
@@ -177,7 +168,9 @@ class TestOrganizationBillingAPI(OrganizationBillingTestMixin, APILicensedTest):
         self.assertEqual(body["trial"]["expires_at"], "2026-10-01T00:00:00Z")
         self.assertNotIn("id", body["trial"])
         self.assertIsNone(body["free_trial_until"])
-        self.assertTrue(body["billing_portal_url"].endswith("/api/billing/portal"))
+        self.assertTrue(
+            body["billing_portal_url"].endswith(f"/api/organizations/{self.organization.id}/billing/portal")
+        )
         self.assertEqual(body["license"]["plan"], self.license.plan)
         self.assertNotIn("invoices_url", body)
         called_url = mock_get.call_args.args[0]
@@ -340,6 +333,43 @@ class TestOrganizationBillingAPI(OrganizationBillingTestMixin, APILicensedTest):
         self.assertTrue(mock_get.call_args.args[0].endswith("/api/v2/billing/products/catalog/"))
 
     @patch("ee.billing.billing_manager.http_session.get")
+    def test_usage_returns_the_published_permission_message(self, mock_get):
+        message = "Ask an organization owner to grant billing access."
+        mock_get.return_value = _response(
+            {"detail": "Internal entitlement check", "extra": {"public_message": message, "context": "internal"}},
+            403,
+        )
+
+        response = self.client.get(self._url("usage/"))
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(
+            response.json(),
+            {
+                "type": "authentication_error",
+                "code": "permission_denied",
+                "detail": message,
+                "attr": None,
+            },
+        )
+
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_published_usage_guidance_preserves_the_code_used_by_the_page(self, mock_get):
+        message = "Select fewer projects."
+        mock_get.return_value = _response(
+            {
+                "code": "usage_breakdown_too_large",
+                "detail": "Internal diagnostic",
+                "extra": {"public_message": message},
+            },
+            400,
+        )
+        response = self.client.get(self._url("usage/timeseries/?start_date=2026-09-01&end_date=2026-09-14"))
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.json()["code"], "usage_breakdown_too_large")
+        self.assertEqual(response.json()["detail"], message)
+
+    @patch("ee.billing.billing_manager.http_session.get")
     def test_billings_refusals_come_back_as_the_matching_errors(self, mock_get):
         mock_get.return_value = _response({"detail": "No product time_travel."}, 404)
         response = self.client.get(self._url("products/time_travel/"))
@@ -347,6 +377,7 @@ class TestOrganizationBillingAPI(OrganizationBillingTestMixin, APILicensedTest):
         mock_get.return_value = _response({"detail": "This resource needs the billing:full_access entitlement."}, 403)
         response = self.client.get(self._url("usage/"))
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(response.json()["detail"], "You do not have access to Billing for this organization.")
 
         # A failure inside billing is not the caller's to fix, so it never reads as a bad request.
         mock_get.return_value = _response({"type": "server_error", "code": "response_invalid"}, 500)
@@ -454,6 +485,13 @@ USAGE_STATUS: dict[str, Any] = {
             "approaching_limit": False,
             "addons": [],
         },
+    ],
+}
+
+PROJECT_USAGE_STATUS: dict[str, Any] = {
+    **USAGE_STATUS,
+    "products": [
+        {key: value for key, value in product.items() if key != "usage_limit"} for product in USAGE_STATUS["products"]
     ],
 }
 
@@ -939,6 +977,39 @@ class TestProjectBillingAPI(OrganizationBillingTestMixin, APILicensedTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
         self.assertEqual(json.loads(mock_get.call_args.kwargs["params"]["team_ids"]), [self.team.id])
 
+    @parameterized.expand(
+        [
+            (path, credential, allowed)
+            for path in ("features/", "products/summary/", "usage/status/")
+            for credential, allowed in (
+                ("session", True),
+                ("personal_key_for_this_project", True),
+                ("personal_key_for_another_project", False),
+                ("project_secret_key_for_this_project", True),
+                ("project_secret_key_for_another_project", False),
+            )
+        ]
+    )
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_project_organization_reads_keep_the_credentials_project_scope(self, path, credential, allowed, mock_get):
+        mock_get.return_value = _response({"available_product_features": [], "products": []})
+        response = self.client.get(self._project_url(path), **self._credential(credential))
+        if not allowed:
+            self.assertIn(response.status_code, (status.HTTP_403_FORBIDDEN, status.HTTP_404_NOT_FOUND))
+            mock_get.assert_not_called()
+            return
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        billing_path = {"products/summary/": "products/catalog/", "usage/status/": "project/usage/status/"}.get(
+            path, path
+        )
+        self.assertTrue(
+            mock_get.call_args.args[0].endswith(f"/api/v2/billing/{billing_path}"), mock_get.call_args.args[0]
+        )
+        token = mock_get.call_args.kwargs["headers"]["Authorization"].removeprefix("Bearer ")
+        claims = jwt.decode(token, options={"verify_signature": False})
+        expected_projects = None if credential == "session" else [self.team.id]
+        self.assertEqual(claims["projects"], expected_projects)
+
     @parameterized.expand([("usage",), ("spend",)])
     @patch("ee.billing.billing_manager.http_session.get")
     async def test_project_export_sends_billing_only_the_project_in_the_path(self, kind, mock_get):
@@ -962,7 +1033,7 @@ class TestProjectBillingAPI(OrganizationBillingTestMixin, APILicensedTest):
     @parameterized.expand([("billing_period_read", 0), ("usage_read", 1)])
     @patch("ee.billing.billing_manager.http_session.get")
     def test_project_usage_timeout_tells_the_person_to_ask_for_less(self, _name, timed_out_call, mock_get):
-        answers: list[Any] = [_response(SUBSCRIPTION), _response(SERIES)]
+        answers: list[Any] = [_response(PROJECT_USAGE_STATUS), _response(SERIES)]
         answers[timed_out_call] = requests.Timeout()
         mock_get.side_effect = answers
         response = self.client.get(self._project_url("usage/"))
@@ -984,7 +1055,7 @@ class TestProjectBillingAPI(OrganizationBillingTestMixin, APILicensedTest):
                 }
             ],
         }
-        mock_get.side_effect = [_response(SUBSCRIPTION), _response(series)]
+        mock_get.side_effect = [_response(PROJECT_USAGE_STATUS), _response(series)]
         response = self.client.get(self._project_url("usage/"))
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
         self.assertEqual(
@@ -992,3 +1063,84 @@ class TestProjectBillingAPI(OrganizationBillingTestMixin, APILicensedTest):
         )
         sent = mock_get.call_args.kwargs["params"]
         self.assertEqual((sent["start_date"], json.loads(sent["team_ids"])), ("2026-09-01", [self.team.id]))
+
+    @parameterized.expand(
+        [
+            ("session",),
+            ("organization_oauth_token",),
+            ("personal_key_for_this_project",),
+            ("project_secret_key_for_this_project",),
+        ]
+    )
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_project_usage_reads_the_period_without_the_subscription(self, credential, mock_get):
+        mock_get.side_effect = [_response(PROJECT_USAGE_STATUS), _response(SERIES)]
+        response = self.client.get(self._project_url("usage/"), **self._credential(credential))
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        called = [call.args[0].split("/api/v2/billing/")[1] for call in mock_get.call_args_list]
+        self.assertEqual(called, ["project/usage/status/", "usage/timeseries/"])
+        self.assertEqual(response.json()["billing_period"]["current_period_start"], "2026-09-01T00:00:00Z")
+
+    @parameterized.expand(
+        [
+            (
+                "current_annual",
+                ["2026-03-01T00:00:00Z", "2027-03-01T00:00:00Z"],
+                ["usage/timeseries/"],
+                {
+                    "current_period_start": "2026-03-01T00:00:00Z",
+                    "current_period_end": "2027-03-01T00:00:00Z",
+                    "interval": "year",
+                },
+            ),
+            (
+                "current_31_days",
+                ["2026-08-20T00:00:00Z", "2026-09-20T00:00:00Z"],
+                ["usage/timeseries/"],
+                {
+                    "current_period_start": "2026-08-20T00:00:00Z",
+                    "current_period_end": "2026-09-20T00:00:00Z",
+                    "interval": "month",
+                },
+            ),
+            (
+                "ended",
+                ["2026-08-01T00:00:00Z", "2026-09-01T00:00:00Z"],
+                ["project/usage/status/", "usage/timeseries/"],
+                {
+                    "current_period_start": "2026-09-01T00:00:00Z",
+                    "current_period_end": "2026-10-01T00:00:00Z",
+                    "interval": "month",
+                },
+            ),
+        ]
+    )
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_project_usage_reads_the_stored_period_until_it_ends(
+        self, _name, stored, expected_paths, expected_period, mock_get
+    ):
+        self.organization.usage = {"period": stored}
+        self.organization.save()
+        responses = {"project/usage/status/": PROJECT_USAGE_STATUS, "usage/timeseries/": SERIES}
+        mock_get.side_effect = [_response(responses[path]) for path in expected_paths]
+        with time_machine.travel(datetime(2026, 9, 15, tzinfo=UTC), tick=False):
+            response = self.client.get(self._project_url("usage/"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        called = [call.args[0].split("/api/v2/billing/")[1] for call in mock_get.call_args_list]
+        self.assertEqual(called, expected_paths)
+        self.assertEqual(response.json()["billing_period"], expected_period)
+        self.assertEqual(
+            mock_get.call_args.kwargs["params"]["start_date"], expected_period["current_period_start"][:10]
+        )
+
+    @parameterized.expand([("session",), ("organization_oauth_token",), ("personal_key_for_this_project",)])
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_project_usage_status_has_no_limit_for_any_credential(self, credential, mock_get):
+        mock_get.return_value = _response(PROJECT_USAGE_STATUS)
+        response = self.client.get(self._project_url("usage/status/"), **self._credential(credential))
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertTrue(mock_get.call_args.args[0].endswith("/api/v2/billing/project/usage/status/"))
+        for product in response.json()["products"]:
+            self.assertNotIn("usage_limit", product)
+            self.assertIn("approaching_limit", product)
+            self.assertIn("quota_limited_until", product)

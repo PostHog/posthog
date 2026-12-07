@@ -77,9 +77,9 @@ const IS_LATEST = join(import.meta.dir, 'is-latest.ts')
 // The publishing job promotes only on "true", so anything it can't compare must fail instead of answering.
 describe('is-latest', () => {
     test.each([
-        ['an older latest', '{"version":"0.1.0-alpha.2"}', 0, 'true'],
-        ['the same version', '{"version":"0.1.0-alpha.3"}', 0, 'true'],
-        ['a newer latest', '{"version":"0.2.0"}', 0, 'false'],
+        ['an older latest', '{"version":"1.1.0-alpha.2"}', 0, 'true'],
+        ['the same version', '{"version":"1.1.0-alpha.3"}', 0, 'true'],
+        ['a newer latest', '{"version":"1.2.0"}', 0, 'false'],
         ['a manifest with no version', '{}', 1, ''],
         ['a version that is not semver', '{"version":"latest"}', 1, ''],
         ['a file that is not JSON', '<Error><Code>AccessDenied</Code></Error>', 1, ''],
@@ -87,7 +87,7 @@ describe('is-latest', () => {
         const path = join(await mkdtemp(join(tmpdir(), 'hog-latest-')), 'manifest.json')
         await writeFile(path, manifest)
 
-        const child = Bun.spawnSync([process.execPath, IS_LATEST, '--version', '0.1.0-alpha.3', '--current', path])
+        const child = Bun.spawnSync([process.execPath, IS_LATEST, '--version', '1.1.0-alpha.3', '--current', path])
 
         expect(child.exitCode).toBe(exitCode)
         expect(child.stdout.toString().trim()).toBe(stdout)
@@ -223,20 +223,20 @@ function receiptPath(release: FakeRelease): string {
 
 describe.skipIf(process.platform === 'win32' || !here)('install.sh', () => {
     test('installs the latest release and records the install', async () => {
-        const release = await fakeRelease('0.1.0-alpha.3', 'bucket')
+        const release = await fakeRelease('1.1.0-alpha.3', 'bucket')
 
         const result = await install(release)
 
         expect(result.stderr).toBe('')
         expect(result.exitCode).toBe(0)
-        expect(result.stdout).toContain(`Installed hog 0.1.0-alpha.3 to ${release.installDir}/hog.`)
+        expect(result.stdout).toContain(`Installed hog 1.1.0-alpha.3 to ${release.installDir}/hog.`)
         expect(result.stdout).toContain(`export PATH="${release.installDir}:$PATH"`)
-        expect(await readFile(join(release.installDir, 'hog-worker'), 'utf8')).toContain('echo worker 0.1.0-alpha.3')
+        expect(await readFile(join(release.installDir, 'hog-worker'), 'utf8')).toContain('echo worker 1.1.0-alpha.3')
         expect((await stat(join(release.installDir, 'hog-worker'))).mode & 0o111).toBe(0o111)
         expect(await Bun.file(receiptPath(release)).json()).toEqual({
             method: 'script',
             install_dir: release.installDir,
-            version: '0.1.0-alpha.3',
+            version: '1.1.0-alpha.3',
             target: here,
         })
     })
@@ -338,7 +338,7 @@ test('install.sh closes its PowerShell comment exactly once, after the sh code',
 test.skipIf(!Bun.which('npm'))('the npm launcher package installs the hog command', async () => {
     const folder = await mkdtemp(join(tmpdir(), 'hog-npm-'))
     await mkdir(join(folder, 'bin'))
-    await writeFile(join(folder, 'package.json'), JSON.stringify(wrapperPackageJson('0.1.0-alpha.1')))
+    await writeFile(join(folder, 'package.json'), JSON.stringify(wrapperPackageJson('1.1.0-alpha.1')))
     await writeFile(join(folder, 'bin', 'hog.cjs'), await readFile(join(import.meta.dir, 'npm', 'hog.cjs')))
 
     const pack = Bun.spawnSync(['npm', 'pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: folder })
@@ -346,7 +346,7 @@ test.skipIf(!Bun.which('npm'))('the npm launcher package installs the hog comman
     expect(pack.exitCode).toBe(0)
     const [tarball] = readJson(pack.stdout.toString(), PackOutput)
     expect(tarball!.files.map((file) => file.path).sort()).toEqual(['bin/hog.cjs', 'package.json'])
-    expect(wrapperPackageJson('0.1.0-alpha.1').bin).toEqual({ hog: 'bin/hog.cjs' })
+    expect(wrapperPackageJson('1.1.0-alpha.1').bin).toEqual({ hog: 'bin/hog.cjs' })
     expect((await readFile(join(folder, 'bin', 'hog.cjs'), 'utf8')).startsWith('#!/usr/bin/env node\n')).toBe(true)
 })
 

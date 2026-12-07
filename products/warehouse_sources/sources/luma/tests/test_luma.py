@@ -18,10 +18,14 @@ from products.warehouse_sources.sources.luma.luma import (
 )
 from products.warehouse_sources.sources.luma.settings import (
     BLASTS_PATH,
+    CALENDAR_ADMINS_PATH,
+    CALENDAR_COUPONS_PATH,
     ENDPOINTS,
     EVENTS_PATH,
     GUESTS_PATH,
     LUMA_ENDPOINTS,
+    MEMBERSHIP_TIERS_PATH,
+    ORGANIZATION_EVENTS_PATH,
     TICKET_TYPES_PATH,
 )
 from products.warehouse_sources.sources.luma.source import LumaSource
@@ -67,6 +71,44 @@ class TestGetRows:
         assert result.paths == [path]
         assert result.params("pagination_cursor") == ["cur-2"]
         assert result.rows == [{"api_id": "per-2"}]
+
+
+class TestTopLevelEndpoints:
+    @pytest.mark.parametrize(
+        "endpoint,path",
+        [
+            ("calendar_coupons", CALENDAR_COUPONS_PATH),
+            ("membership_tiers", MEMBERSHIP_TIERS_PATH),
+            ("organization_events", ORGANIZATION_EVENTS_PATH),
+        ],
+    )
+    def test_paginated_endpoint_walks_every_page_and_keeps_rows_flat(self, endpoint: str, path: str) -> None:
+        first = {"id": "row-1", "calendar_id": "cal-1", "event": {"id": "nested-not-the-row"}}
+        second = {"id": "row-2", "calendar_id": None}
+        result = _driver().run(endpoint, [_page([first], "cur-2"), _page([second])])
+        assert result.raised is None
+        assert result.paths == [path, path]
+        assert result.params("pagination_cursor") == [None, "cur-2"]
+        assert result.params("pagination_limit") == ["50", "50"]
+        assert result.rows == [first, second]
+        assert result.saved_states == [LumaResumeConfig(pagination_cursor="cur-2")]
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"entries": [{"id": "usr-1", "email": "admin@example.com"}], "has_more": False},
+            # The admins endpoint takes no cursor, so a stray `has_more=true` must not loop.
+            {"entries": [{"id": "usr-1", "email": "admin@example.com"}], "has_more": True},
+        ],
+    )
+    def test_calendar_admins_is_one_unpaginated_request(self, body: dict[str, Any]) -> None:
+        result = _driver().run("calendar_admins", [ScriptedResponse(json=body)])
+        assert result.raised is None
+        assert result.paths == [CALENDAR_ADMINS_PATH]
+        assert result.params("pagination_limit") == [None]
+        assert result.params("pagination_cursor") == [None]
+        assert result.rows == [{"id": "usr-1", "email": "admin@example.com"}]
+        assert result.saved_states == []
 
 
 class TestGuestsFanOut:

@@ -87,26 +87,42 @@ class TestShowFanout:
         assert result.response is not None
         assert result.response.sort_mode is None
 
-    def test_cast_rows_expose_person_and_character_ids(self) -> None:
-        result = _run(
-            "cast",
-            route(
-                {
-                    "/shows": _shows_index(1),
-                    "/shows/1/cast": [
-                        _json(
-                            [
-                                {"person": {"id": 7}, "character": {"id": 70}},
-                                {"person": {"id": 8}, "character": None},
-                            ]
-                        )
-                    ],
-                }
+    @pytest.mark.parametrize(
+        ("endpoint", "child_rows", "key_fields", "expected_keys"),
+        [
+            (
+                "cast",
+                [{"person": {"id": 7}, "character": {"id": 70}}, {"person": {"id": 8}, "character": None}],
+                ("show_id", "person_id", "character_id"),
+                [(1, 7, 70), (1, 8, None)],
             ),
+            (
+                # One person can hold several roles on the same show.
+                "crew",
+                [
+                    {"type": "Creator", "person": {"id": 7}},
+                    {"type": "Executive Producer", "person": {"id": 7}},
+                    {"type": "Co-Producer", "person": None},
+                ],
+                ("show_id", "person_id", "type"),
+                [(1, 7, "Creator"), (1, 7, "Executive Producer"), (1, None, "Co-Producer")],
+            ),
+        ],
+    )
+    def test_rows_expose_their_primary_key_columns(
+        self,
+        endpoint: str,
+        child_rows: list[dict[str, Any]],
+        key_fields: tuple[str, ...],
+        expected_keys: list[tuple[Any, ...]],
+    ) -> None:
+        result = _run(
+            endpoint,
+            route({"/shows": _shows_index(1), f"/shows/1/{endpoint}": [_json(child_rows)]}),
         )
 
         assert result.raised is None
-        assert [(r["show_id"], r["person_id"], r["character_id"]) for r in result.rows] == [(1, 7, 70), (1, 8, None)]
+        assert [tuple(r[field] for field in key_fields) for r in result.rows] == expected_keys
 
     def test_resume_skips_finished_shows_and_starts_at_the_saved_index_page(self) -> None:
         result = _run(
@@ -127,6 +143,29 @@ class TestShowFanout:
         assert result.paths == ["/shows", "/shows/252/episodes", "/shows"]
         assert result.params("page")[0] == "1"
         assert all(state.page is None and state.fanout_state for state in result.saved_states)
+
+
+class TestScheduleEndpoint:
+    @pytest.mark.parametrize(
+        ("embedded", "expected_show_id"),
+        [
+            ({"show": {"id": 5, "name": "Show 5"}}, 5),
+            (None, None),
+        ],
+    )
+    def test_reads_the_full_schedule_in_one_request_and_tags_rows_with_the_show(
+        self, embedded: dict[str, Any] | None, expected_show_id: int | None
+    ) -> None:
+        row = {"id": 900, "airstamp": "2030-01-01T20:00:00+00:00", "_embedded": embedded}
+
+        result = _run("schedule", [_json([row, {**row, "id": 901}])])
+
+        assert result.raised is None
+        assert [(r["id"], r["show_id"]) for r in result.rows] == [(900, expected_show_id), (901, expected_show_id)]
+        assert result.paths == ["/schedule/full"]
+        assert result.params("page") == [None]
+        assert result.response is not None
+        assert result.response.sort_mode is None
 
 
 class TestUpdatesEndpoints:

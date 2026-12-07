@@ -30,10 +30,31 @@ _MW = "products.data_warehouse.backend.presentation.views.data_warehouse.managed
 
 
 class TestDataWarehouseAPI(APIBaseTest):
+    @parameterized.expand([("default", "", 7), ("thirty_days", "?days=30", 30)])
+    def test_landing_history_returns_one_zero_filled_bucket_per_day(self, _name: str, query: str, days: int) -> None:
+        with patch(f"{_MW}.is_enabled", return_value=True):
+            response = self.client.get(
+                f"/api/projects/{self.team.id}/data_warehouse/managed-warehouse-landing-history/{query}"
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json()["days"], days)
+        self.assertEqual(len(response.json()["buckets"]), days)
+        self.assertEqual(response.json()["buckets"][0]["source_failed"], 0)
+
+    def test_landing_history_rejects_an_unsupported_window(self) -> None:
+        with patch(f"{_MW}.is_enabled", return_value=True):
+            response = self.client.get(
+                f"/api/projects/{self.team.id}/data_warehouse/managed-warehouse-landing-history/?days=5"
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
     @parameterized.expand(
         [
             ("data_status", "managed-warehouse-data-status/"),
             ("source_schemas", "managed-warehouse-source-schemas/?source_id=00000000-0000-0000-0000-000000000000"),
+            ("landing_history", "managed-warehouse-landing-history/"),
         ]
     )
     def test_overview_endpoints_require_a_managed_warehouse_flag(self, _name: str, path: str) -> None:
@@ -113,6 +134,35 @@ class TestDataWarehouseAPI(APIBaseTest):
             self.assertEqual(body["connection"], pgwire)
             self.assertIsNone(body["trino"])
             mock_trino_status.assert_not_called()
+
+    @parameterized.expand(
+        [
+            ("shared_hoglake_catalog", "hoglake", None),
+            ("per_org_catalog", "org_my_warehouse", "prod"),
+        ]
+    )
+    def test_warehouse_status_presents_the_schema_the_catalog_serves(
+        self, _name: str, catalog: str, expected_schema: str | None
+    ) -> None:
+        views = "products.data_warehouse.backend.presentation.views.data_warehouse.managed_warehouse"
+        trino_status = {
+            "state": "ready",
+            "ready_at": "2026-09-01T12:00:00Z",
+            "connection": {"host": "my-warehouse.dw.example.com", "port": 443, "catalog": catalog, "username": "root"},
+            "hoglake": True,
+        }
+        with (
+            patch(f"{views}.status_for", return_value=Response({"state": "ready"}, status=200)),
+            patch(f"{views}.team_backfill_state", return_value={"has_backfill": False, "table_suffix": None}),
+            patch(f"{views}.team_onboarding_state", return_value={"team_onboarded": True, "schema_name": "prod"}),
+            patch(f"{views}.ensure_direct_connection_tables"),
+            patch(f"{views}.data_ops_variant", return_value="trino"),
+            patch(f"{views}.trino_status_for", return_value=trino_status),
+        ):
+            response = self.client.get(f"/api/projects/{self.team.id}/data_warehouse/warehouse_status/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json()["schema_name"], expected_schema or f"team_{self.team.id}")
 
     def test_warehouse_status_skips_the_trino_read_until_the_warehouse_is_ready(self) -> None:
         views = "products.data_warehouse.backend.presentation.views.data_warehouse.managed_warehouse"

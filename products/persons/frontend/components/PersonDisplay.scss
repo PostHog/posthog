@@ -10,6 +10,16 @@
         }
     }
 
+    // Under the quill surface, ProfilePicture renders a quill avatar without the ProfilePicture class,
+    // so it needs the same gap before the name. Lemon's sm and xs sizes both map to quill's xs.
+    [data-slot='avatar'] {
+        margin-right: 0.5rem;
+
+        &[data-size='xs'] {
+            margin-right: 0.25rem;
+        }
+    }
+
     a:hover {
         .ProfilePicture {
             opacity: 0.75;

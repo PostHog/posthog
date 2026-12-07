@@ -1,8 +1,10 @@
 import { expectLogic } from 'kea-test-utils'
 
+import { insightsApi } from '~/scenes/insights/utils/api'
 import { initKeaTests } from '~/test/init'
-import { FunnelPathType } from '~/types'
+import { FunnelPathType, InsightModel } from '~/types'
 
+import { customerJourneysLogic } from './customerJourneysLogic'
 import { journeyEditorLogic } from './journeyEditorLogic'
 
 describe('journeyEditorLogic', () => {
@@ -128,6 +130,36 @@ describe('journeyEditorLogic', () => {
                 'path-1_baz',
                 'path-2_bar',
             ])
+        })
+    })
+
+    describe('saveChanges', () => {
+        it('keeps steps staged after a remount when an earlier save finishes', async () => {
+            customerJourneysLogic.mount()
+            customerJourneysLogic.actions.loadActiveInsightSuccess({
+                id: 1,
+                query: { kind: 'InsightVizNode', source: { kind: 'FunnelsQuery', series: [] } },
+            } as unknown as InsightModel)
+            let finishUpdate: (insight: InsightModel) => void = () => {}
+            const update = new Promise<InsightModel>((resolve) => {
+                finishUpdate = resolve
+            })
+            const updateSpy = jest.spyOn(insightsApi, 'update').mockReturnValue(update)
+
+            try {
+                logic.actions.stagePathNode('path-0_foo', 'foo', expansionX, 3)
+                logic.actions.saveChanges()
+                logic.unmount()
+                logic.mount()
+                logic.actions.stagePathNode('path-2_bar', 'bar', expansionY, 3)
+
+                finishUpdate({ id: 1 } as InsightModel)
+                await update
+
+                expect(logic.values.stagedNodes).toEqual([{ nodeId: 'path-2_bar', eventName: 'bar' }])
+            } finally {
+                updateSpy.mockRestore()
+            }
         })
     })
 })

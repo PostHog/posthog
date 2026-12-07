@@ -12,9 +12,10 @@ from django.utils import timezone
 
 from drf_spectacular.utils import extend_schema, extend_schema_field, extend_schema_view
 from pydantic import ValidationError as PydanticValidationError
-from rest_framework import serializers, viewsets
+from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import APIException, NotFound, ValidationError
+from rest_framework.fields import empty
 from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -27,13 +28,17 @@ from posthog.api.fields import RepeatedOrCommaSeparatedListField
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
 from posthog.dataclasses import frozen
-from posthog.event_usage import report_user_action
+from posthog.event_usage import get_event_source, report_user_action
 from posthog.exceptions import as_drf_validation_error
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
 from posthog.models.user import User
-from posthog.permissions import posthog_feature_flag_enabled
+from posthog.permissions import (
+    get_authenticator_scopes,
+    posthog_feature_flag_enabled,
+    scopes_missing_after_legacy_fallback,
+)
 from posthog.queryset_paging import stable_queryset_ordering
 from posthog.utils import relative_date_parse
 
@@ -56,12 +61,15 @@ from products.alerts_platform.backend.facade.api import (
     history_by_public_id,
     list_source_destinations,
     recent_destination_sends,
+    record_managed_request,
     record_source_destination,
     redact_destination_data as redact_platform_destination_data,
     reset_broken,
     runtime_by_public_id,
 )
 from products.alerts_platform.backend.facade.contracts import (
+    MANAGED_READ_HEADER,
+    MANAGED_VIA_HELP,
     AlertDestinationData,
     AlertDestinationValidationError,
     DestinationType,
@@ -75,7 +83,7 @@ from products.alerts_platform.backend.facade.contracts import (
     PlatformAlertHistory,
     PlatformAlertRuntime,
 )
-from products.alerts_platform.backend.facade.enums import DeliveryPath, PlatformAlertState
+from products.alerts_platform.backend.facade.enums import DeliveryPath, ManagedClient, PlatformAlertState
 from products.alerts_platform.backend.facade.scheduling import validate_and_normalize_schedule_restriction
 from products.alerts_platform.backend.presentation.views.platform_alert import (
     RULE_ANNOTATIONS_HELP,
@@ -83,6 +91,12 @@ from products.alerts_platform.backend.presentation.views.platform_alert import (
     GroupingSerializer,
 )
 from products.alerts_platform.backend.presentation.views.schedule_restriction import ScheduleRestrictionField
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource as AuthorizationResource
+from products.authorization.backend.facade.enums import (
+    Action as AuthorizationAction,
+    ResourceType,
+)
 from products.logs.backend.alert_check_query import AlertCheckQuery, BucketedCount
 from products.logs.backend.alert_destinations import (
     LOGS_ALERT_EVENT_IDS,
@@ -147,6 +161,9 @@ from products.logs.backend.models import MAX_EVALUATION_PERIODS, LogsAlertConfig
 MAX_SIMULATE_LOOKBACK_DAYS = 30
 MAX_SIMULATE_BUCKETS = 15_000
 MAX_DESTINATION_IDS_PER_DELETE_REQUEST = 100
+
+
+_MANAGED_CLIENT_SOURCES: Final = frozenset(client.value for client in ManagedClient)
 
 
 class LogsAlertListQuerySerializer(serializers.Serializer):
@@ -473,6 +490,17 @@ class PlatformCopyDictField(serializers.DictField):
         return {}
 
 
+class PlatformCopyBooleanField(serializers.BooleanField):
+    # The logs row has no column for this field, and the logs stack always sends a resolve.
+    # `to_representation` of the alert serializer replaces it with the platform copy's value for an
+    # alert the platform owns.
+    # A form body that leaves the field out keeps the stored value. DRF would otherwise read it as false.
+    default_empty_html = empty
+
+    def get_attribute(self, instance: LogsAlertConfiguration) -> bool:
+        return True
+
+
 class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
     id = serializers.UUIDField(
         read_only=True,
@@ -636,6 +664,16 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
             "update to keep the current annotations. A value replaces all of them."
         ),
     )
+    send_resolved = PlatformCopyBooleanField(
+        required=False,
+        help_text=(
+            "Whether the alert's destinations get a message when the alert resolves. Incident destinations "
+            "such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts "
+            "platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on "
+            "update to keep the current value."
+        ),
+    )
+    managed_via = serializers.SerializerMethodField(help_text=MANAGED_VIA_HELP)
     platform_owned = serializers.BooleanField(
         read_only=True,
         help_text=(
@@ -881,6 +919,10 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
         data["grouping"] = self.fields["grouping"].to_representation(runtime.grouping)
         data["labels"] = self.fields["labels"].to_representation(runtime.labels)
         data["annotations"] = self.fields["annotations"].to_representation(runtime.annotations)
+        data["send_resolved"] = runtime.send_resolved
+        data["managed_via"] = {
+            client: self.fields["created_at"].to_representation(at) for client, at in runtime.managed_via.items()
+        }
         data["next_check_at"] = self.fields["next_check_at"].to_representation(runtime.next_check_at)
         data["last_notified_at"] = self.fields["last_notified_at"].to_representation(runtime.last_notified_at)
 
@@ -935,6 +977,8 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
             "grouping",
             "labels",
             "annotations",
+            "send_resolved",
+            "managed_via",
             "platform_owned",
             "first_enabled_at",
             "created_at",
@@ -958,6 +1002,11 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
             "created_by",
             "updated_at",
         ]
+
+    @extend_schema_field(serializers.DictField(child=serializers.DateTimeField()))
+    def get_managed_via(self, obj: LogsAlertConfiguration) -> dict[str, str]:
+        # `to_representation` fills it from the platform for an alert the platform owns.
+        return {}
 
     def validate(self, attrs: dict) -> dict:
         filters = attrs.get("filters", getattr(self.instance, "filters", None) or {})
@@ -1024,6 +1073,7 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
         grouping: Grouping | None = validated_data.pop("grouping", None)
         labels: dict[str, str] | None = validated_data.pop("labels", None)
         annotations: dict[str, str] | None = validated_data.pop("annotations", None)
+        send_resolved: bool | None = validated_data.pop("send_resolved", None)
         if instance.platform_owned:
             return self._update_native(
                 instance,
@@ -1031,10 +1081,13 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
                 grouping=grouping,
                 labels=labels,
                 annotations=annotations,
+                send_resolved=send_resolved,
                 snooze_data=snooze_data,
             )
         _write_platform_edit(
-            lambda: refuse_platform_only_settings(grouping=grouping, labels=labels, annotations=annotations)
+            lambda: refuse_platform_only_settings(
+                grouping=grouping, labels=labels, annotations=annotations, send_resolved=send_resolved
+            )
         )
 
         threshold_or_filter_fields = {
@@ -1123,6 +1176,7 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
         grouping: Grouping | None,
         labels: dict[str, str] | None,
         annotations: dict[str, str] | None,
+        send_resolved: bool | None,
         snooze_data: object,
     ) -> LogsAlertConfiguration:
         snooze_changed = snooze_data is not _SENTINEL
@@ -1134,6 +1188,7 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
                 grouping=grouping,
                 labels=labels,
                 annotations=annotations,
+                send_resolved=send_resolved,
                 snooze_until=cast(datetime | None, snooze_data) if snooze_changed else None,
                 snooze_changed=snooze_changed,
             )
@@ -1154,8 +1209,11 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
         grouping: Grouping | None = validated_data.pop("grouping", None)
         labels: dict[str, str] | None = validated_data.pop("labels", None)
         annotations: dict[str, str] | None = validated_data.pop("annotations", None)
+        send_resolved: bool | None = validated_data.pop("send_resolved", None)
         if creates_native_alert(validated_data["team_id"]):
-            return _write_platform_edit(lambda: _create_native_alert(validated_data, grouping, labels, annotations))
+            return _write_platform_edit(
+                lambda: _create_native_alert(validated_data, grouping, labels, annotations, send_resolved)
+            )
 
         with transaction.atomic():
             try:
@@ -1175,6 +1233,7 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
                     grouping=grouping,
                     labels=labels,
                     annotations=annotations,
+                    send_resolved=send_resolved,
                 )
             ):
                 created.refresh_from_db(fields=["owner", "owner_changed_at"])
@@ -1186,6 +1245,7 @@ def _create_native_alert(
     grouping: Grouping | None,
     labels: dict[str, str] | None,
     annotations: dict[str, str] | None,
+    send_resolved: bool | None,
 ) -> LogsAlertConfiguration:
     team_id = validated_data["team_id"]
     snooze_until = validated_data.get("snooze_until")
@@ -1200,6 +1260,7 @@ def _create_native_alert(
                 grouping=grouping,
                 labels=labels,
                 annotations=annotations,
+                send_resolved=send_resolved,
                 created_by_id=validated_data["created_by"].id,
             )
         except PlatformAlertCreateRefused as error:
@@ -1213,6 +1274,7 @@ def _create_native_alert(
                     grouping=None,
                     labels=None,
                     annotations=None,
+                    send_resolved=None,
                     snooze_until=snooze_until,
                     snooze_changed=True,
                 )
@@ -1751,6 +1813,50 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     queryset = LogsAlertConfiguration.objects.all().order_by("-created_at")
     serializer_class = LogsAlertConfigurationSerializer
     lookup_field = "id"
+
+    def finalize_response(self, request: Request, response: Response, *args: Any, **kwargs: Any) -> Response:
+        response = super().finalize_response(request, response, *args, **kwargs)
+        # A failed request may have no team to resolve, such as an anonymous `@current` request.
+        if not status.is_success(response.status_code):
+            return response
+        alert_id = str(response.data["id"]) if isinstance(response.data, dict) and "id" in response.data else None
+        event_source = get_event_source(request).value
+        token_can_write = False
+        # Only a read uses it. The response already succeeded, so a failed lookup drops the stamp
+        # rather than failing a create or edit that Terraform would then retry.
+        if alert_id is not None and event_source in _MANAGED_CLIENT_SOURCES and request.method in ("GET", "HEAD"):
+            try:
+                token_can_write = self._token_can_write(request, alert_id)
+            except Exception as error:
+                capture_exception(error, additional_properties={"team_id": self.team_id, "action": self.action})
+        record_managed_request(
+            team_id=self.team_id,
+            action=self.action,
+            status_code=response.status_code,
+            alert_id=alert_id,
+            event_source=event_source,
+            method=request.method,
+            managed_read_header=request.headers.get(MANAGED_READ_HEADER),
+            token_can_write=token_can_write,
+        )
+        return response
+
+    def _token_can_write(self, request: Request, alert_id: str) -> bool:
+        # Session auth carries no scopes. A declarative client such as Terraform always sends a token.
+        scopes = get_authenticator_scopes(request.successful_authenticator)
+        if scopes is None:
+            return False
+        if "*" not in scopes and scopes_missing_after_legacy_fallback(
+            request, self, scopes, [f"{self.scope_object}:write"]
+        ):
+            return False
+        # A token's scopes do not limit what its user may do, and a user restricted to viewer can still
+        # create a key with write scopes. Access control refuses that user's writes, so require edit
+        # access to this alert, which an editor grant on the alert itself also gives.
+        return authorization.check(
+            resource=AuthorizationResource(type=ResourceType(self.scope_object), id=alert_id, project_id=self.team_id),
+            action=AuthorizationAction.EDIT,
+        )
 
     def get_serializer_class(self) -> type[LogsAlertConfigurationSerializer]:
         # Only a single-alert read carries the destinations. Every other action would pay

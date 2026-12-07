@@ -3,7 +3,8 @@ from uuid import UUID
 
 from django.db.models import QuerySet
 
-from products.messaging.backend.models.message_category import MessageCategory
+from products.messaging.backend.facade.contracts import MarketingTemplate
+from products.messaging.backend.models.message_category import MessageCategory, MessageCategoryType
 
 
 def team_categories(team_id: int) -> QuerySet[MessageCategory]:
@@ -12,14 +13,6 @@ def team_categories(team_id: int) -> QuerySet[MessageCategory]:
 
 def team_category(team_id: int, category_id: UUID | str) -> MessageCategory:
     return team_categories(team_id).get(pk=category_id)
-
-
-def team_category_by_key(team_id: int, key: str) -> MessageCategory:
-    return team_categories(team_id).get(key=key)
-
-
-def last_category_by_key(team_id: int, key: str) -> MessageCategory:
-    return MessageCategory.objects.filter(team_id=team_id, key=key).latest("updated_at")
 
 
 def key_in_use(team_id: int, key: str) -> bool:
@@ -36,3 +29,9 @@ def update_category(team_id: int, category_id: UUID | str, fields: dict[str, Any
         setattr(category, attr, value)
     category.save()
     return category
+
+
+def check_category_sendable(category_type: str) -> None:
+    # Transactional sends skip opt-outs, so a marketing template must never go out this way.
+    if category_type == MessageCategoryType.MARKETING:
+        raise MarketingTemplate("The template is in a marketing category. Only transactional templates can be sent.")

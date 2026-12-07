@@ -45,6 +45,11 @@ type Registration struct {
 	Revoked        bool      `json:"revoked"`
 }
 
+type Authorization struct {
+	Registration
+	ExpiresAt time.Time
+}
+
 type LookupRequest struct {
 	TeamID      int64
 	RunID       string
@@ -108,73 +113,82 @@ func New(config Config) (*Verifier, error) {
 	}, nil
 }
 
-func validVerifiedChain(chains [][]*x509.Certificate, leaf *x509.Certificate, now time.Time) bool {
+func verifiedUntil(chains [][]*x509.Certificate, leaf *x509.Certificate, now time.Time) time.Time {
+	var until time.Time
 	for _, chain := range chains {
 		if len(chain) == 0 || chain[0] == nil || !chain[0].Equal(leaf) {
 			continue
 		}
 		valid := true
+		expires := leaf.NotAfter
 		for _, cert := range chain {
 			if cert == nil || now.Before(cert.NotBefore) || !now.Before(cert.NotAfter) {
 				valid = false
 				break
 			}
+			if cert.NotAfter.Before(expires) {
+				expires = cert.NotAfter
+			}
 		}
-		if valid {
-			return true
+		if valid && expires.After(until) {
+			until = expires
 		}
 	}
-	return false
+	return until
 }
 
-func (v *Verifier) Authorize(r *http.Request) (Registration, error) {
+func (v *Verifier) Authorize(r *http.Request) (Authorization, error) {
 	if r == nil || r.TLS == nil || !r.TLS.HandshakeComplete ||
 		len(r.TLS.PeerCertificates) == 0 || r.TLS.PeerCertificates[0] == nil {
-		return Registration{}, ErrUnauthorized
+		return Authorization{}, ErrUnauthorized
 	}
 	leaf := r.TLS.PeerCertificates[0]
-	if !validVerifiedChain(r.TLS.VerifiedChains, leaf, v.now()) {
-		return Registration{}, ErrUnauthorized
+	if verifiedUntil(r.TLS.VerifiedChains, leaf, v.now()).IsZero() {
+		return Authorization{}, ErrUnauthorized
 	}
 	values := r.Header.Values("Authorization")
 	if len(values) != 1 {
-		return Registration{}, ErrUnauthorized
+		return Authorization{}, ErrUnauthorized
 	}
 	scheme, encoded, ok := strings.Cut(values[0], " ")
 	if !ok || !strings.EqualFold(scheme, "Bearer") || encoded == "" || len(encoded) > 8192 || strings.ContainsAny(encoded, " \t\r\n") {
-		return Registration{}, ErrUnauthorized
+		return Authorization{}, ErrUnauthorized
 	}
 	claims := new(Claims)
 	if _, err := v.parser.ParseWithClaims(encoded, claims, v.verificationKey); err != nil || !claims.valid(v.now(), v.maxLifetime, v.clockSkew) || claims.RelayKeySHA256 != KeySHA256(leaf) {
-		return Registration{}, ErrUnauthorized
+		return Authorization{}, ErrUnauthorized
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), v.lookupTimeout)
 	defer cancel()
 	if ctx.Err() != nil {
-		return Registration{}, ErrUnavailable
+		return Authorization{}, ErrUnavailable
 	}
 	registration, err := v.lookup(ctx, LookupRequest{
 		TeamID: claims.TeamID, RunID: claims.Subject, ExecutionID: claims.ExecutionID,
 	})
 	if ctx.Err() != nil {
-		return Registration{}, ErrUnavailable
+		return Authorization{}, ErrUnavailable
 	}
 	if err != nil {
 		if errors.Is(err, ErrUnauthorized) {
-			return Registration{}, ErrUnauthorized
+			return Authorization{}, ErrUnauthorized
 		}
-		return Registration{}, ErrUnavailable
+		return Authorization{}, ErrUnavailable
 	}
 	now := v.now()
+	expires := verifiedUntil(r.TLS.VerifiedChains, leaf, now)
 	host, port, valid := parseAuthority(registration.Authority)
 	requestHost, requestPort, requestValid := parseAuthority(r.Host)
-	if !claims.valid(now, v.maxLifetime, v.clockSkew) || !validVerifiedChain(r.TLS.VerifiedChains, leaf, now) ||
+	if !claims.valid(now, v.maxLifetime, v.clockSkew) || expires.IsZero() ||
 		!registration.matches(claims, now) || !valid || !requestValid ||
 		registration.Authority != strings.ToLower(registration.Authority) ||
 		!strings.EqualFold(r.TLS.ServerName, host) || requestHost != host || requestPort != port {
-		return Registration{}, ErrUnauthorized
+		return Authorization{}, ErrUnauthorized
 	}
-	return registration, nil
+	if claims.ExpiresAt.Before(expires) {
+		expires = claims.ExpiresAt.Time
+	}
+	return Authorization{Registration: registration, ExpiresAt: expires}, nil
 }
 
 func (v *Verifier) verificationKey(token *jwt.Token) (any, error) {

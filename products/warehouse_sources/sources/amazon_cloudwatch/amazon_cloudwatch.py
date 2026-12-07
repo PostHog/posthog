@@ -10,7 +10,6 @@ from typing import Any, Optional
 from urllib.parse import urlencode
 
 import requests
-from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
 from botocore.credentials import Credentials
 from botocore.loaders import Loader
@@ -31,6 +30,8 @@ from tenacity import (
 from products.warehouse_sources.sources.amazon_cloudwatch.settings import (
     ALARMS_PAGE_SIZE,
     AMAZON_CLOUDWATCH_ENDPOINTS,
+    ANOMALY_DETECTORS_PAGE_SIZE,
+    INSIGHT_RULES_PAGE_SIZE,
     LOG_EVENTS_PAGE_SIZE,
     LOG_GROUPS_PAGE_SIZE,
     LOGS_DESCRIBE_PAGE_SIZE,
@@ -47,11 +48,13 @@ from products.warehouse_sources.sources.sdk import (
     NO_RETRY,
     ResumableSourceManager,
     SourceResponse,
+    aws_redact_values,
     camel_to_snake,
     capture_exception,
     interruptible_wait,
     make_tracked_session,
     reach_safe_point,
+    sign_aws_request,
 )
 
 # (connect, read) seconds for one try.
@@ -73,6 +76,8 @@ THROTTLING_ERROR_CODES = frozenset(
 
 
 ALARM_TYPES = ["CompositeAlarm", "MetricAlarm"]
+# DescribeAnomalyDetectors returns single metric detectors only unless asked for both types.
+ANOMALY_DETECTOR_TYPES = ["SINGLE_METRIC", "METRIC_MATH"]
 
 
 class AmazonCloudWatchError(Exception):
@@ -295,8 +300,8 @@ def _operation(service: AwsService, operation: str) -> OperationModel:
     return _service_model(service).operation_model(operation)
 
 
-def make_session(secret_access_key: str, session_token: Optional[str]) -> requests.Session:
-    redact = tuple(value for value in (secret_access_key, session_token) if value)
+def make_session(credentials: Credentials) -> requests.Session:
+    redact = aws_redact_values(credentials)
     return make_tracked_session(retry=NO_RETRY, redact_values=redact, allow_redirects=False)
 
 
@@ -361,7 +366,7 @@ def send_operation(
     url = f"https://{model.endpoint_prefix}.{region}.{suffix}{serialized['url_path']}"
 
     aws_request = AWSRequest(method="POST", url=url, data=body, headers=dict(serialized["headers"]))
-    SigV4Auth(credentials, model.signing_name, region).add_auth(aws_request)
+    sign_aws_request(aws_request, credentials, model.signing_name, region)
 
     response = session.post(url, data=body, headers=dict(aws_request.headers.items()), timeout=REQUEST_TIMEOUT)
 
@@ -383,8 +388,10 @@ def send_operation(
 
 ACCESS_DENIED_MESSAGE = (
     "These AWS credentials cannot read CloudWatch. Grant logs:DescribeLogGroups, logs:DescribeLogStreams, "
-    "logs:DescribeMetricFilters, logs:FilterLogEvents, logs:ListAnomalies, cloudwatch:DescribeAlarms, "
-    "cloudwatch:DescribeAlarmHistory, cloudwatch:GetMetricData and cloudwatch:ListMetrics to the IAM user or role."
+    "logs:DescribeMetricFilters, logs:DescribeSubscriptionFilters, logs:FilterLogEvents, logs:ListAnomalies, "
+    "cloudwatch:DescribeAlarms, cloudwatch:DescribeAlarmHistory, cloudwatch:DescribeAnomalyDetectors, "
+    "cloudwatch:DescribeInsightRules, cloudwatch:GetMetricData, cloudwatch:ListDashboards and "
+    "cloudwatch:ListMetrics to the IAM user or role."
 )
 
 # AWS error code -> the message the setup wizard shows. A denial names the calling identity's
@@ -405,15 +412,11 @@ VALIDATION_ERROR_MESSAGES: dict[str, str] = {
 
 TRANSIENT_VALIDATION_ERROR = "Amazon CloudWatch is busy or temporarily unavailable. Wait a moment and try again."
 
-GENERIC_VALIDATION_ERROR = (
-    "AWS didn't accept the CloudWatch request. Check the access key is active and can read CloudWatch, then try again."
-)
+GENERIC_VALIDATION_ERROR = "AWS didn't accept the CloudWatch request. Check that the access key or IAM role can read CloudWatch, then try again."
 
 
 def validate_credentials(
-    aws_access_key_id: str,
-    aws_secret_access_key: str,
-    aws_session_token: Optional[str],
+    credentials: Credentials,
     aws_region: str,
     metric_queries: Optional[str],
     start_date: Optional[str] = None,
@@ -422,8 +425,6 @@ def validate_credentials(
 
     STS answers any valid key without an IAM permission, so a key scoped to metrics or alarms only
     still connects. A missing permission for a table surfaces when that table syncs."""
-    if not aws_access_key_id or not aws_secret_access_key:
-        return False, "AWS access key ID and secret access key are required"
     if not aws_region or not is_valid_region(aws_region):
         return False, "Enter an AWS region code, for example us-east-1."
     try:
@@ -434,8 +435,8 @@ def validate_credentials(
 
     try:
         send_operation(
-            make_session(aws_secret_access_key, aws_session_token),
-            Credentials(aws_access_key_id, aws_secret_access_key, aws_session_token or None),
+            make_session(credentials),
+            credentials,
             aws_region.strip(),
             STS_SERVICE,
             "GetCallerIdentity",
@@ -533,15 +534,9 @@ def build_windows(window: TimeWindow, window_days: Optional[int]) -> list[TimeWi
 
 
 class CloudWatchClient:
-    def __init__(
-        self,
-        aws_access_key_id: str,
-        aws_secret_access_key: str,
-        aws_session_token: Optional[str],
-        aws_region: str,
-    ) -> None:
-        self._session = make_session(aws_secret_access_key, aws_session_token)
-        self._credentials = Credentials(aws_access_key_id, aws_secret_access_key, aws_session_token or None)
+    def __init__(self, credentials: Credentials, aws_region: str) -> None:
+        self._session = make_session(credentials)
+        self._credentials = credentials
         self._region = aws_region.strip()
 
     def call(self, service: AwsService, operation: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -625,6 +620,47 @@ def anomaly_rows(body: dict[str, Any]) -> list[dict[str, Any]]:
             row[key] = _from_millis(row.get(key))
         rows.append(row)
     return rows
+
+
+def subscription_filter_rows(log_group_name: str, body: dict[str, Any]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for subscription_filter in body.get("subscriptionFilters") or []:
+        row = _snake_keys(subscription_filter)
+        row["log_group_name"] = log_group_name
+        row["creation_time"] = _from_millis(row.get("creation_time"))
+        rows.append(row)
+    return rows
+
+
+def dashboard_rows(body: dict[str, Any]) -> list[dict[str, Any]]:
+    return [_snake_keys(entry) for entry in body.get("DashboardEntries") or []]
+
+
+def _sorted_dimensions(dimensions: Any) -> list[dict[str, Any]]:
+    return sorted(dimensions or [], key=lambda d: (str(d.get("Name")), str(d.get("Value"))))
+
+
+def anomaly_detector_rows(body: dict[str, Any]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for detector in body.get("AnomalyDetectors") or []:
+        row = _snake_keys(detector)
+        # AWS can fill the deprecated top-level metric fields, SingleMetricAnomalyDetector, or both.
+        single = detector.get("SingleMetricAnomalyDetector") or {}
+        identity = [
+            single.get("AccountId"),
+            single.get("Namespace") or detector.get("Namespace"),
+            single.get("MetricName") or detector.get("MetricName"),
+            _sorted_dimensions(single.get("Dimensions") or detector.get("Dimensions")),
+            single.get("Stat") or detector.get("Stat"),
+            (detector.get("MetricMathAnomalyDetector") or {}).get("MetricDataQueries"),
+        ]
+        row["detector_key"] = hashlib.sha256(json.dumps(identity, sort_keys=True, default=str).encode()).hexdigest()
+        rows.append(row)
+    return rows
+
+
+def insight_rule_rows(body: dict[str, Any]) -> list[dict[str, Any]]:
+    return [_snake_keys(rule) for rule in body.get("InsightRules") or []]
 
 
 def metric_rows(body: dict[str, Any]) -> list[dict[str, Any]]:
@@ -741,7 +777,7 @@ def _params(
                 "endTime": _to_millis(window.end),
                 "limit": LOG_EVENTS_PAGE_SIZE,
             }
-        elif operation == "DescribeLogStreams":
+        elif endpoint_config.per_log_group:
             params = {"logGroupName": log_group, "limit": LOGS_DESCRIBE_PAGE_SIZE}
         else:
             # DescribeMetricFilters and ListAnomalies with no log group or detector list the whole region.
@@ -749,8 +785,12 @@ def _params(
         if next_token:
             params["nextToken"] = next_token
         return params
-    if operation == "ListMetrics":
+    if operation in ("ListMetrics", "ListDashboards"):
         params = {}
+    elif operation == "DescribeAnomalyDetectors":
+        params = {"AnomalyDetectorTypes": ANOMALY_DETECTOR_TYPES, "MaxResults": ANOMALY_DETECTORS_PAGE_SIZE}
+    elif operation == "DescribeInsightRules":
+        params = {"MaxResults": INSIGHT_RULES_PAGE_SIZE}
     elif operation == "DescribeAlarms":
         params = {"AlarmTypes": ALARM_TYPES, "MaxRecords": ALARMS_PAGE_SIZE}
     elif operation == "DescribeAlarmHistory":
@@ -790,6 +830,14 @@ def _rows(
         return log_stream_rows(log_group or "", body)
     if operation == "DescribeMetricFilters":
         return metric_filter_rows(body)
+    if operation == "DescribeSubscriptionFilters":
+        return subscription_filter_rows(log_group or "", body)
+    if operation == "ListDashboards":
+        return dashboard_rows(body)
+    if operation == "DescribeAnomalyDetectors":
+        return anomaly_detector_rows(body)
+    if operation == "DescribeInsightRules":
+        return insight_rule_rows(body)
     if operation == "ListAnomalies":
         return anomaly_rows(body)
     if operation == "ListMetrics":
@@ -806,9 +854,7 @@ def _next_token(endpoint_config: CloudWatchEndpointConfig, body: dict[str, Any])
 
 
 def get_rows(
-    aws_access_key_id: str,
-    aws_secret_access_key: str,
-    aws_session_token: Optional[str],
+    credentials: Credentials,
     aws_region: str,
     log_group_names: Optional[str],
     metric_queries: Optional[str],
@@ -820,7 +866,7 @@ def get_rows(
     logger: FilteringBoundLogger,
 ) -> Iterator[list[dict[str, Any]]]:
     endpoint_config = AMAZON_CLOUDWATCH_ENDPOINTS[endpoint]
-    client = CloudWatchClient(aws_access_key_id, aws_secret_access_key, aws_session_token, aws_region)
+    client = CloudWatchClient(credentials, aws_region)
 
     queries = parse_metric_queries(metric_queries) if endpoint_config.operation == "GetMetricData" else []
     if endpoint_config.operation == "GetMetricData" and not queries:
@@ -893,9 +939,7 @@ def get_rows(
 
 
 def amazon_cloudwatch_source(
-    aws_access_key_id: str,
-    aws_secret_access_key: str,
-    aws_session_token: Optional[str],
+    credentials: Credentials,
     aws_region: str,
     log_group_names: Optional[str],
     metric_queries: Optional[str],
@@ -911,9 +955,7 @@ def amazon_cloudwatch_source(
     return SourceResponse(
         name=endpoint,
         items=lambda: get_rows(
-            aws_access_key_id=aws_access_key_id,
-            aws_secret_access_key=aws_secret_access_key,
-            aws_session_token=aws_session_token,
+            credentials=credentials,
             aws_region=aws_region,
             log_group_names=log_group_names,
             metric_queries=metric_queries,

@@ -151,6 +151,18 @@ MISTRAL_AI_ENDPOINTS: dict[str, MistralAIEndpointConfig] = {
         parent="libraries",
         parent_id_field="library_id",
     ),
+    # Beta. Every saved version of each agent, as a bare JSON array of full agent configs. A row's `id`
+    # is the agent id, so the key pairs it with the version number. Pages hold at most 100 versions.
+    "agent_versions": MistralAIEndpointConfig(
+        name="agent_versions",
+        path="/v1/agents/{parent_id}/versions",
+        partition_key="created_at",
+        data_key=None,
+        primary_keys=["agent_id", "version"],
+        should_sync_default=False,
+        parent="agents",
+        parent_id_field="agent_id",
+    ),
     # Beta. Observability traces (one row per agent/workflow run) with latency, token and error
     # counts. `from` filters on the trace start time. The feed documents no ordering, so the
     # watermark is persisted only at the end of a successful run.

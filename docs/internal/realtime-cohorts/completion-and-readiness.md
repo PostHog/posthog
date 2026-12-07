@@ -236,7 +236,7 @@ An edit that clears a stamp makes the cohort report again once it is rebuilt, an
 In the same pass, the finalizer sends an in-app notification, of type `cohort_realtime_ready`, to the user who turned realtime on for a cohort.
 The turn-on records that user in `realtime_ready_notify_user_id` (see [turning realtime on and off](backfill-coordination.md#turning-realtime-on-and-off)).
 For each team with a cohort that became ready in the pass, the finalizer reads the cohorts of the team that still have a recipient.
-It notifies for a cohort only when the flag API's readiness check passes for it: the cohort and every cohort it includes that has event criteria are flag-compatible.
+It notifies for a cohort only when the flag API's readiness check passes for it: every cohort that has event criteria and is not static, whether the cohort itself or one it includes, is flag-compatible, and the check does not follow a static cohort to the cohorts it includes.
 It does not check the realtime cohorts gate described below, which the request that turned the cohort on had passed.
 So the notification can come in a later pass than the cohort's own `cohort realtime ready` event, when a cohort it includes becomes ready after it.
 When `create_notification` returns the notification, the finalizer queues an email to the same user with `send_cohort_realtime_ready_email` on the email queue.
@@ -272,7 +272,9 @@ Behind the same gate, for teams at the `serving` level, the cohort API's `realti
 `off` is a cohort with event criteria that could be realtime and that nobody turned realtime on for.
 An `off` cohort whose criteria look back further than the [plan's history limit](definitions-and-eligibility.md#plan-limits) carries `reason: history_over_limit`, because it can't be turned on.
 An `off` or `needs_attention` cohort carries `reason: unsupported_time_range` when the pipeline drops one of its event criteria for its time range, such as an event counted several times since a fixed date.
-The reason is read at request time with the leaf rule a turn-on checks, so an `off` cohort with this reason is one a turn-on refuses, and the reason wins over `history_over_limit`, because a turn-on checks the pipeline first.
+It carries `reason: negated_criteria` when its root is [negated](definitions-and-eligibility.md#eligibility-which-cohorts-the-processor-composes), so that some people match it only through negated criteria, and the processor finds no dropped leaf or empty group first.
+Both reasons are read at request time with the rules a turn-on checks, so an `off` cohort with either reason is one a turn-on refuses.
+Either reason wins over `history_over_limit`, because a turn-on checks the pipeline first, and `unsupported_time_range` wins over `negated_criteria`, because the processor excludes a cohort for a dropped leaf before it checks for a negated root.
 The converse does not hold: an `off` cohort with no reason can still be refused, because the reason reads only the cohort's own criteria, not the cohorts it includes, and covers none of a turn-on's other refusals.
 A `daily` cohort carries the first check of the [realtime decision](definitions-and-eligibility.md#the-realtime-decision) that kept it off realtime, in the order the save applies them.
 The reason is read at request time from what the save stored, with no query and no second compile:

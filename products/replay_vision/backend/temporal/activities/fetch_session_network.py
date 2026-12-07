@@ -4,16 +4,8 @@ import time
 import asyncio
 
 import structlog
-from asgiref.sync import sync_to_async
-from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from posthog.session_recordings.models.session_recording import SessionRecording
-from posthog.session_recordings.recordings.errors import RecordingApiConfigurationError, RecordingDeletedError
-from posthog.session_recordings.recordings.recording_api_client import recording_api_client
-from posthog.session_recordings.session_recording_v2_service import RecordingBlock, list_blocks_async
-
-from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.network_capture import NetworkCollector, SessionNetworkPayload
 from products.replay_vision.backend.temporal.state import (
     StateActivitiesEnum,
@@ -21,6 +13,13 @@ from products.replay_vision.backend.temporal.state import (
     store_data_in_redis,
 )
 from products.replay_vision.backend.temporal.types import FetchSessionNetworkInputs
+from products.session_replay.backend.facade.api import list_recording_blocks
+from products.session_replay.backend.facade.contracts import (
+    RecordingApiConfigurationError,
+    RecordingBlock,
+    RecordingDeletedError,
+)
+from products.session_replay.backend.recordings.recording_api_client import recording_api_client
 
 logger = structlog.get_logger(__name__)
 
@@ -47,12 +46,6 @@ _READ_BUDGET_SECONDS = 60.0
 _MAX_BATCH_COMPRESSED_BYTES = 16 * 1024 * 1024
 
 
-@activity.defn
-@track_activity()
-async def fetch_session_network_activity(inputs: FetchSessionNetworkInputs) -> None:
-    return await fetch_session_network(inputs)
-
-
 async def fetch_session_network(inputs: FetchSessionNetworkInputs) -> None:
     """Decode the session's network requests into Redis; idempotent, and never fails the scan.
 
@@ -70,10 +63,8 @@ async def fetch_session_network(inputs: FetchSessionNetworkInputs) -> None:
             return
         payload = await _load_payload(inputs.team_id, inputs.session_id)
     except RecordingApiConfigurationError as exc:
-        # A missing setting stops every session, not this one, so absorbing it here would bury a
-        # deployment fault in one warning per scan. Fail the activity instead: `_optional` in the
-        # workflow keeps the scan running, and the failure reaches Temporal and the activity metric
-        # under a named cause. Non-retryable because no further attempt can find the setting.
+        # A missing setting stops every session, so raise it under a named cause for the prepare step to log
+        # instead of storing an empty payload that reads as a session without network data.
         raise ApplicationError(str(exc), type="RecordingApiConfigurationError", non_retryable=True) from exc
     except Exception:
         logger.warning(
@@ -98,9 +89,8 @@ async def fetch_session_network(inputs: FetchSessionNetworkInputs) -> None:
 
 
 async def _load_payload(team_id: int, session_id: str) -> SessionNetworkPayload:
-    recording = await sync_to_async(_build_recording)(team_id, session_id)
     try:
-        blocks = await list_blocks_async(recording)
+        blocks = await list_recording_blocks(team_id, session_id)
     except RecordingDeletedError:
         # A deleted recording has no network data to read, and retrying cannot bring it back.
         return SessionNetworkPayload()
@@ -120,11 +110,6 @@ async def _load_payload(team_id: int, session_id: str) -> SessionNetworkPayload:
         return SessionNetworkPayload(partial=True)
 
     return await _collect(blocks, session_id=session_id, team_id=team_id)
-
-
-def _build_recording(team_id: int, session_id: str) -> SessionRecording:
-    """The block listing keys off `session_id` and `team_id` only, so an unsaved instance is enough."""
-    return SessionRecording(session_id=session_id, team_id=team_id)
 
 
 def _next_batch(blocks: list[RecordingBlock], start: int) -> list[RecordingBlock]:

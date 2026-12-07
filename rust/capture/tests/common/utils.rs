@@ -26,6 +26,7 @@ use tokio::net::TcpListener;
 use tokio::time::timeout;
 use tracing::{info, warn, Level};
 
+use capture::ai_event_limits::AI_MAX_EVENT_BYTES_DEFAULT;
 use capture::config::{CaptureMode, Config, EnvelopeCompression, OutputsConfig};
 use capture::producers::ProducerName;
 use capture::server::serve;
@@ -93,6 +94,10 @@ pub static DEFAULT_CONFIG: Lazy<Config> = Lazy::new(|| Config {
     event_restrictions_redis_url: None,
     event_restrictions_refresh_interval_secs: 30,
     event_restrictions_fail_open_after_secs: 300,
+    quota_limiting_redis_url: None,
+    quota_limiting_redis_read_mode: "disabled".to_string(),
+    quota_limiting_redis_response_timeout_ms: None,
+    quota_limiting_redis_connection_timeout_ms: None,
     overflow_enabled: false,
     ai_events_overflow_enabled: false,
     overflow_preserve_partition_locality: false,
@@ -144,7 +149,7 @@ pub static DEFAULT_CONFIG: Lazy<Config> = Lazy::new(|| Config {
     s3_fallback_endpoint: None,
     s3_fallback_prefix: String::new(),
     ai_max_sum_of_parts_bytes: 26_214_400, // 25MB default
-    ai_max_event_bytes: 8_388_608,         // 8MiB default
+    ai_max_event_bytes: AI_MAX_EVENT_BYTES_DEFAULT,
     ai_max_event_bytes_overrides_csv: None,
     ai_gateway_signing_secret: None,
     http1_header_read_timeout_ms: Some(5000), // 5 seconds default
@@ -154,7 +159,6 @@ pub static DEFAULT_CONFIG: Lazy<Config> = Lazy::new(|| Config {
     capture_v1_max_compressed_body_bytes: None,
     capture_v1_max_decompressed_body_bytes: None,
     capture_v1_scatter_gather_min_batch: 8,
-    capture_v1_legacy_property_splice: true,
     capture_ingestion_warnings_enabled: false,
     capture_ingestion_warnings_kafka_queue_mib: 16,
     capture_ingestion_warnings_kafka_message_max_bytes: 1048576,

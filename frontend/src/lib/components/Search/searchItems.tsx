@@ -16,7 +16,6 @@ import type { AlertApi } from 'products/alerts/frontend/generated/api.schemas'
 import type { TicketApi } from 'products/conversations/frontend/generated/api.schemas'
 import { getAccountStatusTags } from 'products/customer_analytics/frontend/components/Accounts/accountStatusTags'
 import type { AccountApi } from 'products/customer_analytics/frontend/generated/api.schemas'
-import type { ProductTourApi } from 'products/product_tours/frontend/generated/api.schemas'
 import type { HogFlowMinimalApi } from 'products/workflows/frontend/generated/api.schemas'
 
 import { filterSearchItems } from './utils'
@@ -29,6 +28,8 @@ export interface SearchItem {
     id: string
     name: string
     displayName?: string
+    leadingLabel?: string
+    idMatch?: boolean
     category: string
     productCategory?: string | null
     href?: string
@@ -132,8 +133,13 @@ export const fileSystemEntryToSearchItem = (
     }
 }
 
+export const ID_MATCH_TYPES = new Set(['experiment', 'feature_flag', 'cohort'])
+
 /** Maps one unified search result to a search item. */
-export const unifiedSearchResultToSearchItem = (result: SearchResponse['results'][number]): SearchItem => {
+export const unifiedSearchResultToSearchItem = (
+    result: SearchResponse['results'][number],
+    searchedId: string | null = null
+): SearchItem => {
     let name = result.result_id
     let href = ''
     let itemType: string = result.type
@@ -199,9 +205,12 @@ export const unifiedSearchResultToSearchItem = (result: SearchResponse['results'
             break
     }
 
+    const isIdMatch = searchedId !== null && ID_MATCH_TYPES.has(result.type) && result.result_id === searchedId
+
     return {
         id: `${result.type}-${result.result_id}`,
         name,
+        ...(isIdMatch ? { idMatch: true, leadingLabel: `#${result.result_id}` } : {}),
         category: result.type,
         href,
         itemType,
@@ -257,11 +266,12 @@ const ticketStatus = (ticket: TicketApi): string | null =>
 export const ticketToSearchItem = (ticket: TicketApi): SearchItem => {
     // The number leads either way: it is how support refers to a ticket everywhere else, and
     // it is what someone who typed a number is looking to confirm.
-    const displayName = `#${ticket.ticket_number} ${ticketSubject(ticket)}`
+    const subject = ticketSubject(ticket)
     return {
         id: `ticket-${ticket.id}`,
-        name: displayName,
-        displayName,
+        name: `#${ticket.ticket_number} ${subject}`,
+        displayName: subject,
+        leadingLabel: `#${ticket.ticket_number}`,
         category: 'tickets',
         // The detail scene redirects a UUID to the ticket-number URL, so linking
         // there directly saves the row a redirect.
@@ -282,11 +292,11 @@ export const ticketResultToSearchItem = (ticket: TicketApi): SearchItem => {
         id: `ticket-${ticket.id}`,
         name: subject,
         displayName: subject,
+        leadingLabel: `#${ticket.ticket_number}`,
         category: 'results',
         href: urls.supportTicketDetail(ticket.ticket_number),
         itemType: 'conversations',
         productCategory: [
-            `#${ticket.ticket_number}`,
             safeString(person.name) || safeString(person.email) || safeString(traits.name) || safeString(traits.email),
             ticketStatus(ticket),
         ]
@@ -321,16 +331,6 @@ export const hogFlowToSearchItem = (flow: HogFlowMinimalApi): SearchItem => {
         record: { type: 'workflows', id: flow.id, created_at: flow.created_at },
     }
 }
-
-export const productTourToSearchItem = (tour: ProductTourApi): SearchItem => ({
-    id: `product_tour-${tour.id}`,
-    name: tour.name,
-    displayName: tour.name,
-    category: 'results',
-    href: urls.productTour(tour.id),
-    itemType: 'product_tour',
-    record: { type: 'product_tour', id: tour.id },
-})
 
 /** "Create new" items match when every word is "new"/"create" or appears in the item's name, type, or path. */
 const LEADING_CREATE_WORD = /^\s*create\b/i

@@ -1,10 +1,17 @@
+import type { ReactNode } from 'react'
+
 import { IconInfo } from '@posthog/icons'
 import { Button, Text, Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
 
-import type { ModelViewSummaryProps } from './ModelViewSummary'
 import { QuillModelDownstreamSummary } from './QuillModelDownstreamSummary'
 import { QuillModelFacts } from './QuillModelFacts'
 import { QuillModelSummaryCard } from './QuillModelSummaryCard'
+
+export interface ModelViewSummaryProps {
+    downstreamCount: number
+    lineageUrl: string
+    metadata?: ReactNode
+}
 
 export function QuillModelViewSummary({ downstreamCount, lineageUrl, metadata }: ModelViewSummaryProps): JSX.Element {
     return (

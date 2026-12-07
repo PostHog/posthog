@@ -13,7 +13,7 @@ can miss persons whose only target properties hold null values.
 Scrubbing happens either by:
 
   - events mode (fewest requests): sends `$delete_person_property` capture events
-    with `$unset` through the batch endpoint - one event per person covers all matched
+    with `$unset` through capture v1 - one event per person covers all matched
     properties, batched --batch-size events per request.
   - api mode: calls `POST /api/projects/:id/persons/:uuid/delete_property/` - one request
     per person covers all matched properties, but still one request per person, so prefer
@@ -45,9 +45,12 @@ email, so acting on behalf of an impersonated user is always a conscious choice.
 import os
 import sys
 import json
+import uuid
 import argparse
 from collections import Counter
 from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Optional
 from urllib.parse import urlencode
 
@@ -61,6 +64,7 @@ from lib.posthog_api import (
     request_with_retries,
     resolve_host,
     run_hogql_query,
+    send_capture_batch,
 )
 
 # api mode deletes the properties for one person per request (all matched properties in one $unset list);
@@ -185,21 +189,42 @@ def find_affected_persons(
         return find_affected_persons_api(session, host, project_id, properties, page_size)
 
 
+MAX_DISTINCT_ID_BYTES = 200
+
+
+# The stdlib form of `posthog.dataclasses.frozen`: importing `posthog` would load Celery and Django in this standalone script.
+@dataclass(frozen=True, kw_only=True, slots=True)
+class _EventScrubResult:
+    persons_scrubbed: int
+    batch_requests: int
+    not_scrubbed: Counter[str]
+
+
 def scrub_via_events(
     host: str, project_api_key: str, affected: list[dict[str, Any]], batch_size: int
-) -> tuple[int, int]:
-    """Send batched $delete_person_property events with $unset. Returns (persons_scrubbed, requests_made)."""
+) -> _EventScrubResult:
+    """Send batched $delete_person_property events with $unset."""
     session = requests.Session()
     events = []
+    not_scrubbed: Counter[str] = Counter()
     for person in affected:
-        if not person["distinct_ids"]:
-            log(f"  skipping person {person['uuid']}: no distinct_ids to send an event for")
+        # Capture v1 trims whitespace from a distinct_id, which could route the event to a different person, and drops
+        # one over 200 UTF-8 bytes.
+        distinct_id = next(
+            (d for d in person["distinct_ids"] if d and d == d.strip() and len(d.encode()) <= MAX_DISTINCT_ID_BYTES),
+            None,
+        )
+        if distinct_id is None:
+            log(f"  skipping person {person['uuid']}: no distinct_id capture would route to this person")
+            not_scrubbed["no usable distinct_id"] += 1
             continue
         events.append(
             {
                 "event": "$delete_person_property",
+                "uuid": str(uuid.uuid4()),
                 # any of the person's distinct_ids routes the event to the same merged person
-                "distinct_id": person["distinct_ids"][0],
+                "distinct_id": distinct_id,
+                "timestamp": datetime.now(UTC).isoformat(timespec="milliseconds"),
                 "properties": {"$unset": person["matched_properties"]},
             }
         )
@@ -208,15 +233,14 @@ def scrub_via_events(
     request_count = 0
     for start in range(0, len(events), batch_size):
         chunk = events[start : start + batch_size]
-        response = request_with_retries(
-            session, "POST", f"{host}/batch/", json={"api_key": project_api_key, "batch": chunk}
-        )
-        if response.status_code >= 400:
-            raise PostHogScriptError(f"Batch capture failed (HTTP {response.status_code}): {response.text[:500]}")
-        sent += len(chunk)
+        rejected = send_capture_batch(session, host, project_api_key, chunk, capture_internal=True)
+        sent += len(chunk) - rejected.total()
         request_count += 1
         log(f"  sent {sent}/{len(events)} scrub events ({request_count} batch requests)")
-    return sent, request_count
+        if rejected:
+            log(f"  capture did not process {rejected.total()} events in this batch: {format_status_counts(rejected)}")
+        not_scrubbed += rejected
+    return _EventScrubResult(persons_scrubbed=sent, batch_requests=request_count, not_scrubbed=not_scrubbed)
 
 
 def scrub_via_api(
@@ -400,10 +424,13 @@ def execute_scrub(
     session: requests.Session, args: argparse.Namespace, affected: list[dict[str, Any]], pair_count: int
 ) -> int:
     if args.mode == "events":
-        sent, request_count = scrub_via_events(args.host, args.project_api_key, affected, args.batch_size)
+        result = scrub_via_events(args.host, args.project_api_key, affected, args.batch_size)
         log("")
-        log(f"Done: sent {sent} scrub events in {request_count} batch requests.")
+        log(f"Done: sent {result.persons_scrubbed} scrub events in {result.batch_requests} batch requests.")
         log("Ingestion is asynchronous - properties disappear once the events are processed.")
+        if result.not_scrubbed:
+            log(f"  {result.not_scrubbed.total()} persons not scrubbed: {format_status_counts(result.not_scrubbed)}")
+            return 1
         return 0
 
     status_counts, failures, values_deleted = scrub_via_api(session, args.host, args.project_id, affected)

@@ -6,8 +6,9 @@ import { objectsEqual } from 'lib/utils/objects'
 
 import { Experiment } from '~/types'
 
+import { getSessionLinkabilityEventNames } from 'products/experiments/frontend/utils'
+
 import type { ExperimentIdType } from '../../types'
-import { getSessionLinkabilityEventNames } from './utils'
 
 export interface ViewRecordingsLinkabilityLogicProps {
     experiment: Experiment

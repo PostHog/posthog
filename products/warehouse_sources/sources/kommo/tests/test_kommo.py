@@ -144,6 +144,65 @@ class TestKommoSourceTransport:
         assert result.response is not None
         assert result.response.primary_keys == ["uid"]
 
+    @pytest.mark.parametrize(
+        ("name", "selector", "id_field", "path", "expected_limit", "extra_params"),
+        [
+            ("Conversations", "talks", "talk_id", "/api/v4/talks", "250", {}),
+            ("Salesbots", "items", "id", "/api/v4/bots", "250", {}),
+            # Kommo caps chat templates at 50 per page, below the 250 of the other lists.
+            ("ChatTemplates", "chat_templates", "id", "/api/v4/chats/templates", "50", {"with": "reviews"}),
+        ],
+    )
+    def test_full_refresh_lists_walk_pages_until_kommo_answers_204(
+        self, name: str, selector: str, id_field: str, path: str, expected_limit: str, extra_params: dict[str, str]
+    ) -> None:
+        def page(ids: list[int], number: int) -> ScriptedResponse:
+            return ScriptedResponse(
+                json={
+                    "_page": number,
+                    "_embedded": {selector: [{id_field: row_id, "created_at": 1700000000} for row_id in ids]},
+                }
+            )
+
+        result = self._driver().run(name, [page([1, 2], 1), page([3], 2), ScriptedResponse(status=204)])
+
+        assert result.raised is None
+        assert result.paths == [path] * 3
+        assert result.params("page") == ["1", "2", "3"]
+        assert result.params("limit") == [expected_limit] * 3
+        for key, value in extra_params.items():
+            assert result.params(key) == [value] * 3
+        assert not any(key.startswith("filter[") for query in result.queries for key in query)
+        assert [row[id_field] for row in result.rows] == [1, 2, 3]
+        assert result.response is not None
+        assert result.response.primary_keys == [id_field]
+
+    def test_event_types_are_read_in_one_english_request(self) -> None:
+        result = self._driver().run(
+            "EventTypes",
+            [
+                ScriptedResponse(
+                    json={
+                        "_total_items": 2,
+                        "_embedded": {
+                            "events_types": [
+                                {"key": "lead_added", "type": 1, "lang": "New lead"},
+                                {"key": "lead_deleted", "type": 7, "lang": "Lead deleted"},
+                            ]
+                        },
+                    }
+                )
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/api/v4/events/types"]
+        assert result.params("language_code") == ["en"]
+        assert result.params("page") == [None]
+        assert [row["key"] for row in result.rows] == ["lead_added", "lead_deleted"]
+        assert result.response is not None
+        assert result.response.primary_keys == ["key"]
+
     @staticmethod
     def _catalogs_page(ids: list[int]) -> ScriptedResponse:
         return ScriptedResponse(

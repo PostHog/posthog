@@ -1077,6 +1077,7 @@ def call_llm_judge(
         "allows_na": allows_na,
         "model": model,
         "provider": provider,
+        "judge_method": "decision" if decision_result is not None else "llm",
     }
     if decision_result is not None:
         result_dict["input_tokens"] = decision_result.input_tokens

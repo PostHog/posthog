@@ -12,7 +12,7 @@ const DEV_RUNS: Record<string, string[]> = {
 export const DEV_CAPS = { ratePerSecond: 10, units: 2000, driveMs: 10 * 60_000, stepMs: 60_000, convergeMs: 5 * 60_000 }
 
 function devProblems(
-    { drive, invariants, measure, bars, valves, setup, convergeWithin }: Card,
+    { drive, invariants, measure, bars, valves, setup, convergeWithin, liveness }: Card,
     profile: Profile
 ): string[] {
     const shapes = drive.traffic.map(({ name }) => captureWebhook.profile.safeParse(profile.traffic[name]).data)
@@ -24,7 +24,7 @@ function devProblems(
         valves: valves.map(({ valve }) => valve),
         profile: [
             ...(['settings', 'replicas'] as const).filter((key) => Object.keys(profile[key]).length > 0),
-            ...(['backlog', 'load', 'host'] as const).filter((key) => profile[key] !== undefined),
+            ...(['backlog', 'load', 'host', 'feedback'] as const).filter((key) => profile[key] !== undefined),
             ...(shapes.some((shape) => (shape?.parks ?? 0) > 0) ? ['parks'] : []),
         ],
     }
@@ -42,6 +42,8 @@ function devProblems(
             names.filter((name) => !DEV_RUNS[where]?.includes(name)).map((name) => `${where}: dev does not run ${name}`)
         ),
         ...(setup.teams === 1 ? [] : ['setup.teams: dev drives its one fixture project']),
+        ...(setup.hogflows === undefined ? [] : ['setup.hogflows: dev seeds no workflows of its own']),
+        ...(liveness === undefined ? [] : ['liveness: dev does not run the roles it would probe']),
         ...(drive.traffic.length === 1 ? [] : ['drive.traffic: dev drives one traffic entry, so offers cannot bunch']),
         ...(peak <= DEV_CAPS.ratePerSecond ? [] : [`drive: ${peak} units a second is above the dev cap`]),
         ...(units <= DEV_CAPS.units ? [] : [`drive: ${units} units is above the dev cap`]),

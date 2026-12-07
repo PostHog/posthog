@@ -71,7 +71,7 @@ _CREDENTIALS_REJECTED_ERROR = (
 )
 _PROPERTY_ACCESS_ERROR = (
     "Your connected Google account can't read this Google Analytics property. Check the property ID, "
-    "or reconnect with an account that has access to it."
+    "or reconnect and choose the Google account that has access to it."
 )
 _MISSING_SCOPE_ERROR = (
     "Your Google connection doesn't include Google Analytics access. Reconnect your Google account "
@@ -216,6 +216,11 @@ class GoogleAnalyticsSource(ResumableSource[GoogleAnalyticsSourceConfig, GoogleA
             # `session.post()` before any HTTP status is available to match on, so match Google's
             # stable OAuth error code instead.
             "invalid_grant": "Your Google Analytics connection has expired or been revoked. Please reconnect your account.",
+            # google.auth.exceptions.RefreshError raised when the user's Google Workspace admin has
+            # restricted third-party API access for this app (org policy / app not approved).
+            # Retrying cannot recover because an admin must grant access before the user reconnects.
+            # Same error code and non-retryable classification as the `google_ads` source.
+            "access_not_configured": "Your Google Workspace administrator has restricted API access for this app. Ask your admin to approve it, then reconnect your Google Analytics account.",
             # A custom report was removed or renamed in the source settings while its table was still
             # enabled. Schema discovery disables that table only on its next run, so until then every
             # sync of it fails identically.
@@ -240,6 +245,7 @@ class GoogleAnalyticsSource(ResumableSource[GoogleAnalyticsSourceConfig, GoogleA
         # "Connection broken" is the urllib3 `ProtocolError` prefix for a body cut off mid-stream.
         # It carries the underlying reason (an incomplete read, an invalid chunk length, or a reset),
         # so only the reset variant matches the text above — match the prefix to cover them all.
+        # urllib3 2 reports a body cut off at a chunk boundary as "Response ended prematurely".
         #
         # "Max retries exceeded with url" is the urllib3 wrapper around a connect that never
         # succeeded (a DNS failure, a refused connection, or a connect timeout). `Retry.increment`
@@ -253,6 +259,7 @@ class GoogleAnalyticsSource(ResumableSource[GoogleAnalyticsSourceConfig, GoogleA
             "Connection reset by peer",
             "Max retries exceeded with url",
             "Read timed out",
+            "Response ended prematurely",
             # `_run_report` already retries a 409 inline as Google's ABORTED concurrency conflict
             # (see `_is_retryable_server_error`); if it's still 409 once that budget is spent, the
             # conflict is still clearing on Google's end, so let Temporal retry the activity too.

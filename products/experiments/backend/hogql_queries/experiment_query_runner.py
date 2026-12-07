@@ -140,7 +140,7 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
         experiment: Optional[Experiment] = None,
         team_experiments_config: Optional[TeamExperimentsConfig] = None,
         **kwargs,
-    ):
+    ) -> None:
         super().__init__(*args, **kwargs)
         self.user_facing = user_facing
         self.max_execution_time = max_execution_time if max_execution_time is not None else MAX_EXECUTION_TIME
@@ -165,7 +165,7 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
             self.experiment = experiment
         else:
             try:
-                self.experiment = Experiment.objects.get(id=self.query.experiment_id, team=self.team)
+                self.experiment = Experiment.objects.on_exact_team(self.team.id).get(id=self.query.experiment_id)
             except Experiment.DoesNotExist:
                 raise ValidationError(f"Experiment with id {self.query.experiment_id} not found")
 
@@ -619,27 +619,32 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
                 "Open the exposure criteria and save them again to turn the filter off."
             )
 
-        statement = WarehouseNativeQueryBuilder(
+        builder = WarehouseNativeQueryBuilder(
             exposure=exposure,
             metric=self.metric,
             variants=tuple(self.variants),
             date_from=self.date_range_query.date_from(),
             date_to=self.date_range_query.date_to(),
             multiple_variant_handling=self.multiple_variant_handling,
-        ).build()
-        response = execute_hogql_query(
-            query_type="ExperimentQuery",
-            query=statement,
-            team=self.team,
-            user=self.user,
-            # A background run has no user. Without the bypass a project that enforces warehouse table access
-            # refuses the statement, as it would on the ClickHouse path.
-            bypass_warehouse_access_control=self.bypass_warehouse_access_control,
-            send_raw_query=True,
-            connection_id=connection_id,
-            timings=self.timings,
-            settings=HogQLGlobalSettings(max_execution_time=self.max_execution_time),
         )
+        statement = builder.build()
+        try:
+            response = execute_hogql_query(
+                query_type="ExperimentQuery",
+                query=statement,
+                team=self.team,
+                user=self.user,
+                # A background run has no user. Without the bypass a project that enforces warehouse table access
+                # refuses the statement, as it would on the ClickHouse path.
+                bypass_warehouse_access_control=self.bypass_warehouse_access_control,
+                send_raw_query=True,
+                connection_id=connection_id,
+                timings=self.timings,
+                settings=HogQLGlobalSettings(max_execution_time=self.max_execution_time),
+            )
+        except ExposedHogQLError as error:
+            # The same class, so a timeout or an outage still classifies as one.
+            raise type(error)(builder.explain_error(statement, str(error))) from error
         columns = list(response.columns or [])
         rows: list[tuple] = [tuple(row) for row in response.results or []]
         # The diagnostic column leaves the rows before the stats parser reads them.

@@ -2,7 +2,7 @@ import { Tooltip } from '@posthog/lemon-ui'
 
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 
-import { formatCredits } from '../../utils/credits'
+import { creditsToUsd, formatCredits, usdToCredits } from '../../utils/credits'
 
 export function RecordedSpend({
     amount,
@@ -18,6 +18,7 @@ export function RecordedSpend({
     return (
         <Tooltip
             title={[
+                amount == null ? null : `About ${creditsToUsd(amount)} (${formatCredits(usdToCredits(1))} = $1).`,
                 description,
                 amount == null
                     ? 'Usage was not recorded for this activity.'
@@ -25,8 +26,17 @@ export function RecordedSpend({
             ]
                 .filter(Boolean)
                 .join(' ')}
+            openOnClick
         >
-            <span className="tabular-nums" translate="no">
+            {/* The label sits inside row links (the scout roster card), so a tap that opens the tooltip must not also navigate. */}
+            <span
+                className="tabular-nums"
+                translate="no"
+                onClick={(e) => {
+                    e.preventDefault()
+                    e.stopPropagation()
+                }}
+            >
                 {amount == null ? 'Not tracked' : formatCredits(amount)}
             </span>
         </Tooltip>

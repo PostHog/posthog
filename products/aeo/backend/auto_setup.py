@@ -33,6 +33,7 @@ from posthog.models import Team
 from posthog.redis import get_client
 
 from products.aeo.backend import catalog, engine_settings, keyword_suggestions, prompt_limit, run_stop, suggestions
+from products.aeo.backend.cache_aliases import SUGGESTION_CACHE_ALIAS
 from products.aeo.backend.facade.contracts import (
     MAX_SETUP_WEBSITES,
     SETUP_ENOUGH_KEYWORDS,
@@ -75,7 +76,7 @@ from products.aeo.backend.models import (
 )
 from products.aeo.backend.seeding import PromptCandidate, upsert_prompts
 from products.aeo.backend.stored_results import bump_data_version_on_commit
-from products.aeo.backend.suggestions import SUGGESTION_CACHE_ALIAS, SUGGESTION_JOB_TTL_SECONDS
+from products.aeo.backend.suggestions import SUGGESTION_JOB_TTL_SECONDS
 
 logger = structlog.get_logger(__name__)
 
@@ -380,6 +381,7 @@ def _ensure_own_brand(team_id: int, request: SetupRequest) -> SetupStepState:
             team_id,
             str(existing.id),
             BrandUpdate(kind=BrandKind.OWN, status=BrandStatus.CONFIRMED, name=request.brand or None),
+            by_person=False,
         )
     else:
         create_brand(team_id, BrandCreate(domain=request.domain, kind=BrandKind.OWN, name=request.brand or None))
@@ -688,7 +690,12 @@ def reset(team_id: int) -> None:
             )
             # Inside the transaction, so a brand removed meanwhile rolls the whole reset back.
             for brand_id in list(setup_brands):
-                update_brand(team_id, str(brand_id), BrandUpdate(kind=BrandKind.UNKNOWN, status=BrandStatus.SUGGESTED))
+                update_brand(
+                    team_id,
+                    str(brand_id),
+                    BrandUpdate(kind=BrandKind.UNKNOWN, status=BrandStatus.SUGGESTED),
+                    by_person=False,
+                )
         bump_data_version_on_commit(team_id)
     finally:
         _save_job(team_id, SetupJob(id=job.id, status=SuggestionJobStatus.COMPLETED, steps=job.steps))

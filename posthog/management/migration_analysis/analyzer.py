@@ -1,7 +1,17 @@
 """Main risk analyzer for Django migrations."""
 
 import re
+from types import ModuleType
 
+from django.contrib.postgres import operations as postgres_operations
+from django.contrib.postgres.operations import ValidateConstraint as PostgresValidateConstraint
+from django.db.migrations import (
+    RunSQL,
+    operations as django_operations,
+)
+from django.db.migrations.operations.base import Operation
+
+from posthog import migration_helpers
 from posthog.management.migration_analysis.models import MigrationRisk, OperationRisk
 from posthog.management.migration_analysis.operations import (
     AddConstraintAnalyzer,
@@ -21,10 +31,12 @@ from posthog.management.migration_analysis.operations import (
     DropForeignKeyAnalyzer,
     DropIndexConcurrentlyAnalyzer,
     ExtensionAnalyzer,
+    RemoveConstraintAnalyzer,
     RemoveFieldAnalyzer,
     RemoveIndexAnalyzer,
     RemoveIndexConcurrentlyAnalyzer,
     RenameFieldAnalyzer,
+    RenameIndexAnalyzer,
     RenameModelAnalyzer,
     RunPythonAnalyzer,
     RunSQLAnalyzer,
@@ -37,21 +49,13 @@ from posthog.management.migration_analysis.operations import (
 )
 from posthog.management.migration_analysis.policies import POSTHOG_ADVISORIES, POSTHOG_POLICIES
 from posthog.management.migration_analysis.utils import OperationCategorizer
+from posthog.migration_helpers import concurrent_index, squash_idempotent
 
 # Generated squash tail files (django-nextgensquash): NNNN_squash_YYYY_MM_DD_*.
 # The name alone proves nothing — a file claiming it must still pass the
 # all-operations-guarded check below.
 _SQUASH_TAIL_NAME_RE = re.compile(r"^\d{4}_squash_\d{4}_\d{2}_\d{2}_")
 
-# Ops from posthog/migration_helpers/squash_idempotent.py: each probes the
-# catalog and no-ops when its object already exists.
-_SQUASH_IDEMPOTENT_MODULE = "posthog.migration_helpers.squash_idempotent"
-
-# Probe-first helpers (posthog/migration_helpers/not_valid_*.py): each checks
-# pg_constraint and skips when the constraint is already present / validated.
-_PROBE_FIRST_HELPER_OPS = frozenset(
-    {"AddConstraintNotValid", "AddForeignKeyNotValid", "ValidateConstraint", "ValidateForeignKey"}
-)
 
 # The SQL shapes the squash tool forwards into schema_addons files: a DO-block
 # whose body only runs when the constraint is absent, CREATE INDEX ... IF NOT
@@ -79,6 +83,47 @@ _SESSION_LOCK_TIMEOUT_RE = re.compile(
     r"(?:SET\s+lock_timeout\s*(?:=|TO)\s*[^;]+|RESET\s+lock_timeout)\s*;?",
     re.IGNORECASE,
 )
+
+
+def _operation_classes(*modules: ModuleType) -> frozenset[type]:
+    return frozenset(
+        value
+        for module in modules
+        for value in vars(module).values()
+        if isinstance(value, type) and issubclass(value, Operation)
+    )
+
+
+# The analyzer scores an operation by its class name only when the class is one of these class
+# objects. A subclass defined anywhere else, a migration file included, can override
+# database_forwards to run any SQL, so its name says nothing about what it runs. The check is by
+# identity, because a class body can set __module__ and __class__ to anything. A helper module
+# missing from this list makes its ops Needs Review, never Safe.
+_KNOWN_OPERATION_CLASSES = _operation_classes(
+    django_operations, postgres_operations, migration_helpers, concurrent_index, squash_idempotent
+)
+
+# Ops from posthog/migration_helpers/squash_idempotent.py: each probes the
+# catalog and no-ops when its object already exists.
+_SQUASH_IDEMPOTENT_CLASSES = frozenset(
+    cls for cls in _operation_classes(squash_idempotent) if cls.__module__ == squash_idempotent.__name__
+)
+
+# Probe-first helpers (posthog/migration_helpers/not_valid_*.py): each checks
+# pg_constraint and skips when the constraint is already present / validated.
+_PROBE_FIRST_HELPER_CLASSES = frozenset(
+    {
+        migration_helpers.AddConstraintNotValid,
+        migration_helpers.AddForeignKeyNotValid,
+        migration_helpers.ValidateConstraint,
+        migration_helpers.ValidateForeignKey,
+    }
+)
+
+
+def is_known_operation_class(op: object) -> bool:
+    # type() and not op.__class__, because a class can override __class__ to claim another class.
+    return type(op) in _KNOWN_OPERATION_CLASSES
 
 
 class RiskAnalyzer:
@@ -116,6 +161,8 @@ class RiskAnalyzer:
         "AlterUniqueTogetherIfMissing": AlterUniqueTogetherAnalyzer(),
         "AlterIndexTogether": AlterIndexTogetherAnalyzer(),
         "RemoveIndex": RemoveIndexAnalyzer(),
+        "RemoveConstraint": RemoveConstraintAnalyzer(),
+        "RenameIndex": RenameIndexAnalyzer(),
         "RemoveIndexConcurrently": RemoveIndexConcurrentlyAnalyzer(),
         # PostHog migration helpers (posthog/migration_helpers/concurrent_index.py)
         "CreateIndexConcurrently": CreateIndexConcurrentlyAnalyzer(),
@@ -179,7 +226,7 @@ class RiskAnalyzer:
         self.unmanaged_models = set()
 
         for op in migration.operations:
-            if op.__class__.__name__ == "CreateModel" and hasattr(op, "name"):
+            if op.__class__.__name__ == "CreateModel" and hasattr(op, "name") and is_known_operation_class(op):
                 model_name = op.name.lower()
                 if is_unmanaged_model(op, migration):
                     self.unmanaged_models.add(model_name)
@@ -193,8 +240,9 @@ class RiskAnalyzer:
         operation_risks = []
 
         for op in migration.operations:
-            # Skip operations on managed=False models - Django won't execute DDL for them
-            if is_unmanaged_model(op, migration):
+            # Skip operations on managed=False models - Django won't execute DDL for them.
+            # A custom class decides for itself what it runs, so it is never skipped.
+            if is_known_operation_class(op) and is_unmanaged_model(op, migration):
                 continue
 
             risk = self.analyze_operation(op)
@@ -262,16 +310,16 @@ class RiskAnalyzer:
         if not migration.operations or not _SQUASH_TAIL_NAME_RE.match(migration.name):
             return False
         for op in migration.operations:
-            cls = op.__class__
-            if cls.__module__ == _SQUASH_IDEMPOTENT_MODULE:
+            cls = type(op)
+            if cls in _SQUASH_IDEMPOTENT_CLASSES:
                 continue
-            if cls.__name__ in _PROBE_FIRST_HELPER_OPS and cls.__module__.startswith("posthog.migration_helpers"):
+            if cls in _PROBE_FIRST_HELPER_CLASSES:
                 continue
             # Django's own ValidateConstraint: Postgres skips a VALIDATE on an
             # already-validated constraint, so it is a no-op in catch-up runs.
-            if cls.__name__ == "ValidateConstraint" and cls.__module__.startswith("django.contrib.postgres"):
+            if cls is PostgresValidateConstraint:
                 continue
-            if cls.__name__ == "RunSQL" and cls.__module__.startswith("django.db.migrations"):
+            if cls is RunSQL:
                 if self._runsql_is_existence_guarded(op):
                     continue
             return False
@@ -303,6 +351,16 @@ class RiskAnalyzer:
         return model_name in self.newly_created_models
 
     def analyze_operation(self, op) -> OperationRisk:
+        if not is_known_operation_class(op):
+            op_class = f"{type(op).__module__}.{type(op).__qualname__}"
+            return OperationRisk(
+                type=op_class,
+                score=2,
+                reason=f"Custom operation class {op_class}: the analyzer cannot see what it runs",
+                details={},
+                guidance="Use the Django operation or the posthog.migration_helpers helper directly, so the analyzer can score it.",
+            )
+
         op_type = op.__class__.__name__
 
         # Look up specific analyzer for this operation type
@@ -310,10 +368,15 @@ class RiskAnalyzer:
 
         if analyzer:
             # Pass migration context to the drop analyzers so they can check the staging
-            if op_type in ("RunSQL", "SafeDropTable") and hasattr(self, "migration") and hasattr(self, "loader"):
+            # AlterField also reads the loader to find the migrations this run has not applied yet
+            if (
+                op_type in ("RunSQL", "SafeDropTable", "AlterField")
+                and hasattr(self, "migration")
+                and hasattr(self, "loader")
+            ):
                 return analyzer.analyze(op, migration=self.migration, loader=self.loader)  # type: ignore[call-arg]
-            # Pass migration context to RenameModelAnalyzer for db_table check
-            if op_type == "RenameModel" and hasattr(self, "migration"):
+            # RenameModel checks db_table in it, and RemoveConstraint rebuilds the state before the operation from it
+            if op_type in ("RenameModel", "RemoveConstraint") and hasattr(self, "migration"):
                 return analyzer.analyze(op, migration=self.migration)  # type: ignore[call-arg]
             return analyzer.analyze(op)
 

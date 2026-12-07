@@ -24,15 +24,17 @@ from django.db.models import Q
 import dagster
 
 from posthog.clickhouse.query_tagging import get_query_tags
-from posthog.dags.common import JobOwners, dagster_tags, skip_if_already_running
+from posthog.dags.common import JobOwners, bounded_batches, dagster_tags, skip_if_already_running
 from posthog.exceptions_capture import capture_exception
 from posthog.models.team.production_event_activation import (
     RECHECK_BACKOFF,
-    SWEEP_BATCH_SIZE,
+    SWEEP_CHUNK_SIZE,
     WINDOW_DAYS,
     evaluate_and_mark_team_batch,
 )
 from posthog.models.team.team import Team
+
+MAX_BATCHES = 10
 
 
 @dataclass(kw_only=True)
@@ -68,16 +70,14 @@ def get_teams_without_production_event_op(context: dagster.OpExecutionContext):
         .exclude(Q(is_demo=True) | Q(organization__for_internal_metrics=True) | Q(id=0))
         .values_list("id", flat=True)
     )
-    total = len(candidate_ids)
-    batch_count = (total + SWEEP_BATCH_SIZE - 1) // SWEEP_BATCH_SIZE
+    batches = bounded_batches(candidate_ids, max_batches=MAX_BATCHES, min_batch_size=SWEEP_CHUNK_SIZE)
 
-    context.log.info(f"Found {total} candidate teams, fanning out into {batch_count} batches of {SWEEP_BATCH_SIZE}")
+    context.log.info(f"Found {len(candidate_ids)} candidate teams, fanning out into {len(batches)} batches")
 
     # `add_output_metadata` is not permitted on a `DynamicOut` op without a per-output
     # `mapping_key`. Run-level totals get surfaced by `summarize_run_op`.
-    for index in range(0, total, SWEEP_BATCH_SIZE):
-        batch = candidate_ids[index : index + SWEEP_BATCH_SIZE]
-        yield dagster.DynamicOutput(batch, mapping_key=f"batch_{index // SWEEP_BATCH_SIZE}")
+    for index, batch in enumerate(batches):
+        yield dagster.DynamicOutput(batch, mapping_key=f"batch_{index}")
 
 
 @dagster.op(

@@ -103,7 +103,11 @@ export const REALTIME_NOTIFICATION_TYPE_META: Record<string, { label: string; de
     },
     cohort_realtime_ready: {
         label: 'Cohorts ready',
-        description: 'When a realtime cohort you turned on is ready for feature flags and surveys',
+        description: 'When a real-time cohort you turned on is ready for feature flags and surveys',
+    },
+    messaging_workflow_failing: {
+        label: 'Workflow failures',
+        description: 'When a workflow you manage keeps failing',
     },
 }
 

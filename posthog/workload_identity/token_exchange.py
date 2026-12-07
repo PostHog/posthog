@@ -69,7 +69,7 @@ WORKLOAD_ACCESS_TOKEN_MAX_LIFETIME_SECONDS = 600
 WORKLOAD_TOKEN_CLOCK_SKEW_SECONDS = 30
 # The registry pins every JWKS URL, so a provider's key set may be larger than one a client registers.
 REGISTRY_JWKS_MAX_KEYS = 32
-WORKLOAD_IDENTITY_DOCS_URL = "https://posthog.com/docs/api/workload-identity"
+WORKLOAD_IDENTITY_DOCS_URL = "https://posthog.com/docs/api/oidc"
 
 _RESOURCE_PATH = re.compile(r"^/api/projects/(\d+)/?$")
 

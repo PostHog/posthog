@@ -1,5 +1,7 @@
 import posthog from 'posthog-js'
 
+import { BIConfig } from '~/queries/schema/schema-business-intelligence'
+
 import {
     BI_EDITOR_EVENTS,
     captureBIEditorQueryRun,
@@ -9,7 +11,12 @@ import {
 import { BIEditorView, DEFAULT_BI_CONFIG } from './biEditorTypes'
 
 describe('BI usage tracking', () => {
-    it('records capabilities while excluding worksheet contents from every event', () => {
+    it.each<[BIConfig['pivotInitialState'], 'expanded' | 'collapsed']>([
+        [undefined, 'expanded'],
+        ['expanded', 'expanded'],
+        ['collapsed', 'collapsed'],
+        ['private-preference' as BIConfig['pivotInitialState'], 'expanded'],
+    ])('records capabilities without worksheet contents, pivot state %s', (pivotInitialState, expectedPivotState) => {
         const capture = jest.spyOn(posthog, 'capture').mockImplementation()
         const field = {
             id: 'private-field',
@@ -35,6 +42,7 @@ describe('BI usage tracking', () => {
             filters: [{ field, operator: 'equals' as const, value: 'private-value' }],
             topN: { fieldId: field.id, count: 5, measureIndex: 0, includeOther: true },
             compareFilter: { compare: true },
+            pivotInitialState,
         }
         try {
             const state = { editorView: BIEditorView.BI, config }
@@ -53,6 +61,7 @@ describe('BI usage tracking', () => {
                     comparison_enabled: true,
                     formatted_measure_count: 1,
                     property_field_count: 3,
+                    pivot_initial_state: expectedPivotState,
                 })
                 expect(JSON.stringify(properties)).not.toContain('private-')
             }

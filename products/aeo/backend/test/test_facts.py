@@ -10,7 +10,13 @@ from parameterized import parameterized
 
 from posthog.models.team import Team
 
-from products.aeo.backend.facts import backfill_facts, has_checks_without_facts, write_facts
+from products.aeo.backend.facts import (
+    backfill_answer_snippets,
+    backfill_facts,
+    has_checks_without_answer_snippet,
+    has_checks_without_facts,
+    write_facts,
+)
 from products.aeo.backend.models import AEOCheckCitation, AEOCheckSearch, AEOCitationCheck, AEOPrompt
 
 
@@ -70,6 +76,49 @@ class TestCheckFacts(BaseTest):
             ("https://first.example.com/a", "first.example.com", "example.com"),
             ("", "late.example.org", "example.org"),
         ]
+
+    def test_an_answer_flags_its_first_citation_of_each_domain_and_url(self) -> None:
+        check = self._check(
+            cited_urls=[
+                "https://a.example.com/1",
+                "https://b.example.com/2",
+                "https://a.example.com/1",
+                "https://a.example.com/1?utm_source=openai",
+                "not a url",
+            ],
+            top_cited_domains=["a.example.com", "b.example.com", "late.example.org"],
+        )
+
+        write_facts([check])
+
+        assert list(
+            AEOCheckCitation.objects.for_team(self.team.id)
+            .order_by("position")
+            .values_list("position", "first_of_domain", "first_of_url")
+        ) == [
+            (1, True, True),
+            (2, False, True),
+            (3, False, False),
+            (4, False, False),
+            (5, False, True),
+            (6, True, False),
+        ]
+
+    def test_the_backfill_flags_rows_written_before_the_flags_existed(self) -> None:
+        for urls in (
+            ["https://example.com/a", "https://www.example.com/b", "https://example.com/a"],
+            ["https://x.org/"],
+        ):
+            write_facts([self._check(cited_urls=urls)])
+        rows = AEOCheckCitation.objects.for_team(self.team.id).order_by("citation_check_id", "position")
+        flags = list(rows.values_list("first_of_domain", "first_of_url"))
+        rows.update(first_of_domain=None, first_of_url=None)
+
+        before = has_checks_without_facts(self.team.id)
+        backfill_facts(self.team.id)
+
+        assert (before, has_checks_without_facts(self.team.id)) == (True, False)
+        assert list(rows.values_list("first_of_domain", "first_of_url")) == flags
 
     def test_a_team_has_checks_without_facts_until_the_backfill_ran(self) -> None:
         self._check(cited_urls=["https://example.com/old"])
@@ -133,3 +182,27 @@ class TestCheckFacts(BaseTest):
 
         assert AEOCheckCitation.objects.for_team(self.team.id).count() == 2
         assert AEOCheckSearch.objects.for_team(self.team.id).count() == 2
+
+    def test_the_snippet_backfill_fills_every_check_without_one_and_then_nothing(self) -> None:
+        long_answer = "Example records every session. " * 20
+        long = self._check(answer_text=long_answer)
+        short = self._check(answer_text="Rival does replay.")
+        failed = self._check(check_failed=True)
+        written_by_a_run = self._check(answer_text="Kept as written.", answer_snippet="Kept", answer_truncated=True)
+
+        before = has_checks_without_answer_snippet(self.team.id)
+        filled = (backfill_answer_snippets(self.team.id), backfill_answer_snippets(self.team.id))
+
+        stored = {
+            check_id: (snippet, truncated)
+            for check_id, snippet, truncated in AEOCitationCheck.objects.for_team(self.team.id).values_list(
+                "id", "answer_snippet", "answer_truncated"
+            )
+        }
+        assert (before, has_checks_without_answer_snippet(self.team.id), filled) == (True, False, (3, 0))
+        assert [stored[check.id] for check in (long, short, failed, written_by_a_run)] == [
+            (long_answer[:300], True),
+            ("Rival does replay.", False),
+            (None, False),
+            ("Kept", True),
+        ]

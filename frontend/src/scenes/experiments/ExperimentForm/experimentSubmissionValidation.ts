@@ -1,6 +1,7 @@
 import type { Experiment } from '~/types'
 
-import { getExperimentVariants } from '../utils'
+import { getExperimentVariants } from 'products/experiments/frontend/utils'
+
 import type { FeatureFlagKeyValidation } from './variantsPanelLogic'
 import { getVariantValidationErrors } from './variantsPanelValidation'
 

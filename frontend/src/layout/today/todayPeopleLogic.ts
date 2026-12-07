@@ -170,7 +170,7 @@ export interface todayPeopleLogicValues {
         search: string
         hash: string
     } // router
-    shortcutData: FileSystemEntry[] // sidebarPinsLogic
+    pinnedRecords: FileSystemEntry[] // sidebarPinsLogic
     currentTeam: TeamPublicType | TeamType | null // teamLogic
     currentRecent: TodayRecent | null // todayRecentsLogic
     peopleRecentRows: TodayPeopleRecent[] // todayRecentsLogic
@@ -248,7 +248,7 @@ export interface todayPeopleLogicMeta {
         matchingRows: (rows: TodayPeopleRow[], searchQuery: string) => TodayPeopleRow[]
         topRows: (matchingRows: TodayPeopleRow[]) => TodayPeopleRow[]
         rowSections: (matchingRows: TodayPeopleRow[]) => TodayPeopleRowSectionGroup[]
-        pinnedRows: (shortcutData: FileSystemEntry[]) => TodayPeoplePin[]
+        pinnedRows: (pinnedRecords: FileSystemEntry[]) => TodayPeoplePin[]
         matchingPinnedRows: (pinnedRows: TodayPeoplePin[], searchQuery: string) => TodayPeoplePin[]
         matchingRecentRows: (
             peopleRecentRows: TodayPeopleRecent[],
@@ -285,7 +285,7 @@ export const todayPeopleLogic = kea<todayPeopleLogicType>([
             teamLogic,
             ['currentTeam'],
             sidebarPinsLogic,
-            ['shortcutData'],
+            ['pinnedRecords'],
         ],
     })),
     actions({
@@ -406,8 +406,8 @@ export const todayPeopleLogic = kea<todayPeopleLogicType>([
             (rows: TodayPeopleRow[]): TodayPeopleRowSectionGroup[] => peopleRowSections(rows),
         ],
         pinnedRows: [
-            (s) => [s.shortcutData],
-            (shortcutData: FileSystemEntry[]): TodayPeoplePin[] => peoplePinsFromShortcuts(shortcutData),
+            (s) => [s.pinnedRecords],
+            (pinnedRecords: FileSystemEntry[]): TodayPeoplePin[] => peoplePinsFromShortcuts(pinnedRecords),
         ],
         matchingPinnedRows: [
             (s) => [s.pinnedRows, s.searchQuery],
