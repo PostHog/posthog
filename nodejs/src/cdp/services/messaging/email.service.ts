@@ -394,7 +394,7 @@ const sesCopyTokensTotal = new Counter({
 
 const sesTestSendTokensTotal = new Counter({
     name: 'cdp_email_ses_test_send_tokens_total',
-    help: 'Global SES bucket tokens for the to, cc and bcc recipients of live editor test sends, claimed right before the SES call. outcome is charged when the bucket granted them, rejected when it was too low and the test send was refused, shadow when metering is off, and error when Valkey failed or lost its reply, so the test send went out and the bucket may or may not have taken its tokens.',
+    help: 'Global SES bucket tokens for the to, cc and bcc recipients of live editor test sends, claimed right before the SES call. outcome is charged when the bucket granted them, rejected when it was too low and the test send was refused, shadow when metering is off, and error when Valkey failed or lost its reply, so the test send went to SES without a confirmed claim and the bucket may or may not have taken its tokens.',
     labelNames: ['outcome'],
 })
 
