@@ -5188,7 +5188,7 @@ Note (2026-11-19): Parsed every GET path in the official Swagger spec and diffed
 
 ## Easypost — gaps
 
-Today (17): `addresses`, `batches`, `carrier_accounts`, `carrier_types`, `carriers`, `child_users`, `claims`, `end_shippers`, `events`, `insurances`, `pickups`, `refunds`, `reports`, `scan_forms`, `shipments`, `trackers`, `usps_claims`
+Today (20): `addresses`, `batches`, `carrier_accounts`, `carrier_types`, `carriers`, `child_users`, `claim_messages`, `claim_payout_reports`, `claims`, `end_shippers`, `events`, `insurances`, `pickups`, `referral_customers`, `refunds`, `reports`, `scan_forms`, `shipments`, `trackers`, `usps_claims`
 
 Diffed against: <https://docs.easypost.com/docs/carrier-accounts>
 
@@ -5205,9 +5205,9 @@ Note: Diffed against the 45 /docs/\* pages in docs.easypost.com/sitemap.xml and 
 
 Re-audited 2026-11-19 against: <https://docs.easypost.com/llms.txt>
 
-- [ ] `Claim messages (GET /claims/{id}/messages)` — message thread on each insurance claim, for resolution time and status analysis (medium)
-- [ ] `Referral customers (GET /referral_customers)` — referral customer roster for Forge partner accounts (low)
-- [ ] `Claim payout report (GET /claim_payout_reports/{month})` — monthly USPS claim payout totals (low)
+- [x] `Claim messages (GET /claims/{id}/messages)` — message thread on each insurance claim, for resolution time and status analysis (medium) — added as `claim_messages`, full refresh only: one request per claim, and the thread list takes no time filter
+- [x] `Referral customers (GET /referral_customers)` — referral customer roster for Forge partner accounts (low) — added as `referral_customers`, full refresh only and unselected by default (partner production keys only)
+- [x] `Claim payout report (GET /claim_payout_reports/{month})` — monthly USPS claim payout totals (low) — added as `claim_payout_reports`, one row per closed month from 2024-07; months that answer 404 are skipped. The docs describe it as the insurance claim payout snapshot, not a USPS one
 
 Note (2026-11-19): No OpenAPI file is published, so I read the per-resource docs pages served as Markdown from the llms.txt index. Orders only have a single GET, fees are embedded in shipments, and payment methods and API keys were excluded. Referral customers need a partner API key. The payout report docs example is sloppy, so check the live shape.
 
