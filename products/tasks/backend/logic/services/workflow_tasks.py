@@ -98,8 +98,8 @@ SHALLOW_CLONE_SENTENCE = (
     "Any repository in your workspace is a depth-1 clone, where fetching a pull request or another branch "
     "without a depth can stall for minutes, and `gh pr checkout` fetches without one. To read one, use "
     "`gh pr diff` or `gh api`. When you need its files, run `git fetch --depth <n> origin <ref>`, then "
-    "read them with `git show FETCH_HEAD:<path>`. Run `git checkout -B <branch> FETCH_HEAD` only to commit "
-    "to a branch of this repository, never for a pull request from a fork."
+    "read them with `git show FETCH_HEAD:<path>`. Check out `FETCH_HEAD` only to commit to a branch of this "
+    "repository, with `git checkout -B <its head branch> FETCH_HEAD`, never for a pull request from a fork."
 )
 
 WORKFLOW_FRAMING_BLOCK = (
