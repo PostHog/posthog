@@ -34,6 +34,13 @@ describe('displayOptions', () => {
         expect(drawnOptions({}, saved)).toBe(saved)
     })
 
+    it('keeps its own prototype when saved options carry a `__proto__` key', () => {
+        const saved = JSON.parse('{ "__proto__": { "stack": true } }')
+        const drawn = drawnOptions({ barCornerRadius: 0 }, saved)
+        expect(Object.getPrototypeOf(drawn)).toBe(Object.prototype)
+        expect(drawn.stack).toBeUndefined()
+    })
+
     it('leaves out the options a chart ignores because of a host default', () => {
         const host = displayOptionsFor({ shown: 'all', defaults: { orientation: 'horizontal' } }, barSpec)
         const keys = chartOptionFields(barSpec, {}, host).map((field) => field.key)

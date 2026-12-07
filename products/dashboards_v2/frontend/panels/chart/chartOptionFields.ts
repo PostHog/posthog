@@ -181,7 +181,11 @@ function isOptions(value: OptionValue | undefined): value is VizOptions {
 export function mergedOptions(under: VizOptions, over: VizOptions): VizOptions {
     const result = { ...under }
     for (const [name, value] of Object.entries(over)) {
-        const below = result[name]
+        // Assigning to `__proto__` would swap the result's prototype, and a chart would read what it inherits as options.
+        if (name === '__proto__') {
+            continue
+        }
+        const below = Object.hasOwn(result, name) ? result[name] : undefined
         result[name] = isOptions(below) && isOptions(value) ? mergedOptions(below, value) : value
     }
     return result
