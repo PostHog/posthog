@@ -6298,6 +6298,7 @@ removed:public-surface	demo	products.session_replay.backend.facade.testing.produ
 removed:public-surface	error_tracking	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
 removed:public-surface	error_tracking	products.session_replay.backend.facade.testing.produce_replay_summary	1
 removed:public-surface	experiments	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
+removed:public-surface	experiments	products.authorization.backend.presentation.resources.resource_for_object	1
 removed:public-surface	experiments	products.session_replay.backend.data_retention.retention_period_in_days	1
 removed:public-surface	experiments	products.session_replay.backend.facade.testing.produce_replay_summary	1
 removed:public-surface	experiments	products.session_replay.backend.queries.session_replay_events.uuidv7_session_lower_bound	1
