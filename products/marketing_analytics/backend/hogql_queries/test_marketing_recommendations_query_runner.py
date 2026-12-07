@@ -1154,6 +1154,9 @@ class TestMarketingAnalyticsRecommendationsSourceDiscovery(BaseTest):
             {
                 "campaign": True,
                 "campaign_stats": True,
+                "campaign_overview_stats": True,
+                "ad_group_stats": True,
+                "ad_group_overview_stats": False,
                 "search_term_stats": True,
                 "search_term_conversion_action_stats": True,
                 "ad": True,
@@ -1174,7 +1177,8 @@ class TestMarketingAnalyticsRecommendationsSourceDiscovery(BaseTest):
             {
                 "sourceType": "GoogleAds",
                 "campaignTable": "googleads.acme.campaign",
-                "campaignStatsTable": "googleads.acme.campaign_stats",
+                "campaignStatsTable": "googleads.acme.campaign_overview_stats",
+                "adGroupStatsTable": "googleads.acme.ad_group_stats",
                 "searchTermTable": "googleads.acme.search_term_stats",
                 "searchTermConversionActionTable": "googleads.acme.search_term_conversion_action_stats",
                 "adTable": "googleads.acme.ad",

@@ -1217,7 +1217,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
         return int(rows[0][0]) if rows and rows[0][0] else None
 
     def _currency(self, source: MarketingAnalyticsRecommendationsSource) -> str | None:
-        # campaign_stats carries the account currency like the other marketing queries read it; the customer
+        # The campaign stats table carries the account currency like the other marketing queries read it; the customer
         # table is only a fallback for stats synced before that column existed.
         for table in (source.campaignStatsTable, source.customerTable):
             if not table or not self._readable(table) or not self._has_field(table, "customer_currency_code"):
@@ -1289,19 +1289,21 @@ def _posthog_gaps(posthog: PostHogConversions) -> list[MarketingAnalyticsRecomme
 
 def _recommendation_source(source_type: str, tables: dict[str, str]) -> MarketingAnalyticsRecommendationsSource | None:
     if source_type == "GoogleAds":
-        if "campaign" not in tables or "campaign_stats" not in tables:
+        # The click type split of the plain stats tables leaves out cost Google has not assigned to a click type yet.
+        campaign_stats = tables.get("campaign_overview_stats") or tables.get("campaign_stats")
+        if "campaign" not in tables or campaign_stats is None:
             return None
         return MarketingAnalyticsRecommendationsSource(
             sourceType=MarketingAnalyticsRecommendationsSourceType.GOOGLE_ADS,
             campaignTable=tables["campaign"],
-            campaignStatsTable=tables["campaign_stats"],
+            campaignStatsTable=campaign_stats,
             campaignImpressionShareTable=tables.get("campaign_impression_share_stats"),
             customerTable=tables.get("customer"),
             searchTermTable=tables.get("search_term_stats"),
             searchTermKeywordTable=tables.get("search_term_keyword_stats"),
             adTable=tables.get("ad"),
             adGroupTable=tables.get("ad_group"),
-            adGroupStatsTable=tables.get("ad_group_stats"),
+            adGroupStatsTable=tables.get("ad_group_overview_stats") or tables.get("ad_group_stats"),
             keywordTable=tables.get("keyword"),
             performanceMaxSearchTermTable=tables.get("performance_max_search_term_stats"),
             campaignConversionActionTable=tables.get("campaign_conversion_action_stats"),

@@ -383,7 +383,12 @@ export interface RecommendationDataGap {
     rules: MarketingAnalyticsRecommendationRule[]
 }
 
-const DATA_GAP_TABLES: Omit<RecommendationDataGap, 'sourceId' | 'sourceName'>[] = [
+interface DataGapTable extends Omit<RecommendationDataGap, 'sourceId' | 'sourceName'> {
+    // A table that carries the same data, so this one is not missing while that one syncs.
+    coveredBy?: string
+}
+
+const DATA_GAP_TABLES: DataGapTable[] = [
     {
         table: 'search_term_stats',
         purpose: 'get recommendations about the searches that trigger your ads.',
@@ -413,7 +418,8 @@ const DATA_GAP_TABLES: Omit<RecommendationDataGap, 'sourceId' | 'sourceName'>[] 
         rules: ['ad_copy'],
     },
     {
-        table: 'ad_group_stats',
+        table: 'ad_group_overview_stats',
+        coveredBy: 'ad_group_stats',
         purpose: 'measure the spend of each ad group.',
         rules: ['ad_copy'],
     },
@@ -424,12 +430,7 @@ const DATA_GAP_TABLES: Omit<RecommendationDataGap, 'sourceId' | 'sourceName'>[] 
     },
 ]
 
-interface SearchConsoleDataGapTable extends Omit<RecommendationDataGap, 'sourceId' | 'sourceName'> {
-    // A table that carries the same data, so this one is not missing while that one syncs.
-    coveredBy?: string
-}
-
-const SEARCH_CONSOLE_DATA_GAP_TABLES: SearchConsoleDataGapTable[] = [
+const SEARCH_CONSOLE_DATA_GAP_TABLES: DataGapTable[] = [
     {
         table: 'search_analytics_by_query',
         coveredBy: 'search_analytics_by_query_page',
@@ -452,7 +453,7 @@ function hasAdsSource(sources: ExternalDataSource[]): boolean {
     return sources.some((source) => source.source_type === 'GoogleAds' && !!recommendationsSource(source))
 }
 
-function dataGapTables(source: ExternalDataSource): SearchConsoleDataGapTable[] {
+function dataGapTables(source: ExternalDataSource): DataGapTable[] {
     if (source.source_type === 'GoogleAds') {
         return recommendationsSource(source) ? DATA_GAP_TABLES : []
     }
@@ -544,7 +545,8 @@ export function conversionSourceLabel(source: MarketingAnalyticsRecommendationsC
 export function recommendationsSource(source: ExternalDataSource): MarketingAnalyticsRecommendationsSource | null {
     if (source.source_type === 'GoogleAds') {
         const campaignTable = syncedTable(source, 'campaign')
-        const campaignStatsTable = syncedTable(source, 'campaign_stats')
+        const campaignStatsTable =
+            syncedTable(source, 'campaign_overview_stats') ?? syncedTable(source, 'campaign_stats')
         if (!campaignTable || !campaignStatsTable) {
             return null
         }
@@ -559,7 +561,7 @@ export function recommendationsSource(source: ExternalDataSource): MarketingAnal
             performanceMaxSearchTermTable: syncedTable(source, 'performance_max_search_term_stats'),
             adTable: syncedTable(source, 'ad'),
             adGroupTable: syncedTable(source, 'ad_group'),
-            adGroupStatsTable: syncedTable(source, 'ad_group_stats'),
+            adGroupStatsTable: syncedTable(source, 'ad_group_overview_stats') ?? syncedTable(source, 'ad_group_stats'),
             keywordTable: syncedTable(source, 'keyword'),
         }
     }
