@@ -425,6 +425,10 @@ def evaluate_alert_check(
             new_state = AlertState.FIRING
             if policy.renotify_while_firing:
                 notification = NotificationAction.FIRE
+        elif snapshot.keep_firing_for and check.threshold_breached:
+            # Prometheus keeps a firing alert on any breaching sample, and an N-of-N window encodes
+            # its `for:`, which gates only the first fire, so one breach restarts the hold.
+            new_state = AlertState.FIRING
         elif now - (cleared_at := snapshot.resolving_since or now) < snapshot.keep_firing_for:
             new_state = AlertState.FIRING
             resolving_since = cleared_at
