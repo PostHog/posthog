@@ -1009,6 +1009,7 @@ CREDENTIAL_AUTH_TYPES: Mapping[str, str] = {
     "plunk": "credentials",
     "pluralsight-flow": "credentials",
     "pocket": "credentials",
+    "pocketbase": "credentials",
     "podbean": "credentials",
     "podium": "credentials",
     "polar": "token",
