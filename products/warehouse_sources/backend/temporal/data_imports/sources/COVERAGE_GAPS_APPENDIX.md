@@ -5892,7 +5892,7 @@ Note: Parsed the official documentation index and the embedded OpenAPI definitio
 
 ## Flagsmith — gaps
 
-Today (20): `audit_logs`, `change_requests`, `environment_feature_versions`, `environments`, `evaluation_data`, `feature_segments`, `feature_states`, `features`, `groups`, `identities`, `identity_feature_states`, `identity_traits`, `multivariate_options`, `organisations`, `projects`, `segment_members`, `segments`, `tags`, `usage_data`, `users`
+Today (24): `audit_logs`, `change_requests`, `cohorts`, `environment_feature_versions`, `environments`, `evaluation_data`, `experiments`, `feature_segments`, `feature_states`, `features`, `groups`, `identities`, `identity_feature_states`, `identity_traits`, `metadata_fields`, `multivariate_options`, `organisations`, `projects`, `release_pipelines`, `segment_members`, `segments`, `tags`, `usage_data`, `users`
 
 Diffed against: <https://api.flagsmith.com/api/v1/swagger.json>
 
@@ -5913,12 +5913,12 @@ Note: Spec is the live Flagsmith SaaS swagger (325 paths). Roles, permissions, S
 
 Re-audited 2026-11-19 against: <https://api.flagsmith.com/api/v1/swagger.json>
 
-- [ ] `Experiments (GET /api/v1/environments/{environment_api_key}/experiments/)` — Beta experiments per environment, with status and linked feature; lets users track flag experiments next to synced features (medium)
+- [x] `Experiments (GET /api/v1/environments/{environment_api_key}/experiments/)` — Beta experiments per environment, with status and linked feature; lets users track flag experiments next to synced features (medium)
 - [ ] `Experiment results (GET /api/v1/environments/{environment_api_key}/experiments/{experiment_id}/results/)` — Statistical results per experiment metric; needs experiment fan-out and returns null until computed (low)
-- [ ] `Release pipelines (GET /api/v1/projects/{project_pk}/release-pipelines/)` — Staged rollout pipelines per project, for tracking release process adoption (medium)
+- [x] `Release pipelines (GET /api/v1/projects/{project_pk}/release-pipelines/)` — Staged rollout pipelines per project, for tracking release process adoption (medium)
 - [ ] `Feature health events (GET /api/v1/projects/{project_pk}/feature-health/events/)` — Health monitoring events raised against features by provider integrations (low)
-- [ ] `Metadata fields (GET /api/v1/projects/{project_pk}/metadata/fields/)` — Custom metadata field definitions that describe extra data on features and segments (low)
-- [ ] `Cohorts (GET /api/v1/environments/{environment_api_key}/cohorts/)` — Environment cohorts, a second audience grouping next to segments (low)
+- [x] `Metadata fields (GET /api/v1/projects/{project_pk}/metadata/fields/)` — Custom metadata field definitions that describe extra data on features and segments (low). Built with `include_organisation=true`, so organisation-level fields appear once per project.
+- [x] `Cohorts (GET /api/v1/environments/{environment_api_key}/cohorts/)` — Environment cohorts, a second audience grouping next to segments (low)
 
 Note (2026-11-19): Re-parsed the live swagger (about 325 paths, GET routes only). All earlier gaps are built. New candidates are beta experiments, release pipelines, feature health, metadata fields and cohorts. Experiments, cohorts and release pipelines are not in the swagger as list data we sync today; experiments need environment fan-out and results need experiment fan-out. Excluded roles, permissions, invites, integrations, SCIM and GitHub or GitLab proxies as access-control and plumbing.
 
