@@ -46008,6 +46008,10 @@
                     "key": "summary"
                 },
                 {
+                    "param": "brief",
+                    "key": "brief"
+                },
+                {
                     "param": "append_note",
                     "key": "append_note"
                 },
@@ -46179,6 +46183,10 @@
                 {
                     "param": "idempotency_key",
                     "key": "idempotency_key"
+                },
+                {
+                    "param": "brief",
+                    "key": "brief"
                 }
             ],
             "injectBody": {},
@@ -49028,6 +49036,10 @@
                     "key": "summary"
                 },
                 {
+                    "param": "brief",
+                    "key": "brief"
+                },
+                {
                     "param": "append_note",
                     "key": "append_note"
                 },
@@ -49199,6 +49211,10 @@
                 {
                     "param": "idempotency_key",
                     "key": "idempotency_key"
+                },
+                {
+                    "param": "brief",
+                    "key": "brief"
                 }
             ],
             "injectBody": {},
