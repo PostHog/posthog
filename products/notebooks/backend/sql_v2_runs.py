@@ -147,15 +147,13 @@ def add_kernel_read_scopes(team_id: int, kernel_runtime_id: UUID, read_scopes: s
         runtime.save(update_fields=["read_scopes"])
 
 
-def run_credential_denied_scopes(team_id: int, run_id: str | None, *, client_ip: str | None = None) -> frozenset[str]:
+def run_credential_denied_scopes(team_id: int, run_id: str | None) -> frozenset[str]:
     """What the credential that started `run_id` may not read, for the queries the sandbox makes without it.
 
     The dispatch snapshot is joined with the key's scopes as they are now, because a run and its data-plane
     token outlive the request by hours, and a key revoked or narrowed since then must not keep its authority.
     Raises `PermissionDenied` when the key, or the run's user, could no longer start the run at all, so the
     run reads nothing, ungated tables included.
-    `client_ip` is the address of the request asking on the run's behalf, when there is one, so IP block rules
-    apply to it.
     """
     if not run_id:
         return frozenset()
@@ -243,18 +241,10 @@ def run_credential_denied_scopes(team_id: int, run_id: str | None, *, client_ip:
         and _user_blocked_by_domain_enforcement(user_id, organization_id)
     ):
         raise PermissionDenied("The user who started this run is outside this organization's verified domains.")
-    if client_ip is not None and access_refused(
-        SecuritySubject(ip=client_ip), SecuritySurface.APP, call_site="notebook_run"
-    ):
-        raise RunCallerBlocked("This address is blocked.")
     denied = set(snapshot or ())
     if key_id is not None:
         denied |= credential_denied_read_scopes(key_scopes)
     return frozenset(denied)
-
-
-class RunCallerBlocked(PermissionDenied):
-    """The request asking on the run's behalf is blocked, not the run: its own authorization still holds."""
 
 
 def _user_may_run_queries(team_id: int, user_id: int, notebook_id: UUID, notebook_created_by_id: int | None) -> bool:

@@ -2457,13 +2457,13 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
                 NotebookNodeRun.Status.RUNNING,
             ),
             ("heartbeat_does_not_revive", "heartbeat", NotebookNodeRun.Status.DONE, False, NotebookNodeRun.Status.DONE),
-            # A refused run's cell is still executing, so it keeps its slots until it stops; the heartbeat stops it.
+            # A refused run's heartbeat asks the kernel to stop it and never renews it, so the watchdog frees its slots.
             (
                 "heartbeat_of_a_refused_run_interrupts_it",
                 "heartbeat",
                 NotebookNodeRun.Status.RUNNING,
-                False,
-                NotebookNodeRun.Status.RUNNING,
+                True,
+                NotebookNodeRun.Status.FAILED,
                 True,
             ),
         ]

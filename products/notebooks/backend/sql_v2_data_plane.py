@@ -42,7 +42,6 @@ from posthog.clickhouse.client.execute_async import QueryNotFoundError, enqueue_
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.models import Team, User
 from posthog.query_status_access import assert_read_scopes_readable, read_scopes_from_labels
-from posthog.utils import get_trusted_client_ip
 
 from products.notebooks.backend import frame_store
 from products.notebooks.backend.models import Notebook, NotebookNodeRun
@@ -58,7 +57,6 @@ from products.notebooks.backend.sql_v2 import (
 )
 from products.notebooks.backend.sql_v2_direct import apply_page_bounds
 from products.notebooks.backend.sql_v2_runs import (
-    RunCallerBlocked,
     record_kernel_read_scopes,
     run_credential_denied_scopes,
     touch_run_progress,
@@ -104,7 +102,7 @@ def _rows_to_arrow_bytes(
     return sink.getvalue().to_pybytes()
 
 
-def record_sandbox_heartbeat(token: str, client_ip: str | None = None) -> bool:
+def record_sandbox_heartbeat(token: str) -> bool:
     """Reset the watchdog clock of the run a data-plane token names; return whether the token is valid."""
     try:
         claims = verify_data_plane_token(token)
@@ -114,15 +112,12 @@ def record_sandbox_heartbeat(token: str, client_ip: str | None = None) -> bool:
     # its only sign of life would be the final callback, and the watchdog would fail it first.
     if claims.run_id:
         try:
-            run_credential_denied_scopes(claims.team_id, claims.run_id, client_ip=client_ip)
-        except RunCallerBlocked:
-            # A blocked caller replaying the token: ignore it, and leave the run alone.
-            return True
+            run_credential_denied_scopes(claims.team_id, claims.run_id)
         except PermissionDenied:
-            # Stop the cell rather than ignore the heartbeat, or the watchdog frees the run's slots while the
-            # cell still executes. When the stop can't be delivered, the watchdog is the only stop left.
-            if not _interrupt_refused_run(claims.team_id, claims.run_id):
-                return True
+            # A refused run is never renewed, so the watchdog fails it and frees its slots even if the cell
+            # ignores the interrupt; it can't read data meanwhile.
+            _interrupt_refused_run(claims.team_id, claims.run_id)
+            return True
         touch_run_progress(claims.team_id, claims.notebook_short_id, claims.run_id)
     return True
 
@@ -130,18 +125,11 @@ def record_sandbox_heartbeat(token: str, client_ip: str | None = None) -> bool:
 _REFUSED_RUN_INTERRUPT_TTL_SECONDS = 60
 
 
-def _interrupt_refused_run(team_id: int, run_id: str) -> bool:
-    """Ask the kernel to stop a refused run, at most once a minute; return whether the kernel took the interrupt.
-
-    The outcome is cached per run, so replayed heartbeats can't each hold a web worker on a call to the sandbox.
-    """
-    cache_key = f"notebook_refused_run_interrupt:{team_id}:{run_id}"
-    cached = cache.get(cache_key)
-    if cached is not None:
-        return bool(cached)
-    delivered = _send_refused_run_interrupt(team_id, run_id)
-    cache.set(cache_key, delivered, timeout=_REFUSED_RUN_INTERRUPT_TTL_SECONDS)
-    return delivered
+def _interrupt_refused_run(team_id: int, run_id: str) -> None:
+    """Ask the kernel to stop a refused run, at most once a minute however many heartbeats arrive."""
+    claim = f"notebook_refused_run_interrupt:{team_id}:{run_id}"
+    if cache.add(claim, 1, timeout=_REFUSED_RUN_INTERRUPT_TTL_SECONDS):
+        _send_refused_run_interrupt(team_id, run_id)
 
 
 def _send_refused_run_interrupt(team_id: int, run_id: str) -> bool:
@@ -215,9 +203,7 @@ def notebook_sql_v2_data_plane(request: HttpRequest) -> HttpResponse:
 
     # Before the progress write, so a refused run doesn't keep its watchdog clock and slots alive.
     try:
-        denied_scopes = run_credential_denied_scopes(
-            claims.team_id, claims.run_id, client_ip=get_trusted_client_ip(request)
-        )
+        denied_scopes = run_credential_denied_scopes(claims.team_id, claims.run_id)
     except PermissionDenied as error:
         return JsonResponse({"error": str(error.detail)}, status=403)
 
@@ -339,9 +325,7 @@ def notebook_sql_v2_data_plane_status(request: HttpRequest, query_id: str) -> Ht
 
     try:
         # Before the status is read, so a revoked run learns nothing, not even whether its query is still running.
-        denied_scopes = run_credential_denied_scopes(
-            claims.team_id, claims.run_id, client_ip=get_trusted_client_ip(request)
-        )
+        denied_scopes = run_credential_denied_scopes(claims.team_id, claims.run_id)
     except PermissionDenied as error:
         return JsonResponse({"error": str(error.detail)}, status=403)
 
