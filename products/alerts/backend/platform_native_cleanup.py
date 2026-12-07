@@ -51,9 +51,9 @@ def native_alert_ids(inputs: NativeCleanupInputs) -> list[str]:
     ]
 
 
-def delete_native_alert(team_id: int, configuration_id: str) -> None:
+def delete_native_alert(team_id: int, configuration_id: str, *, in_request: bool = True) -> None:
     """Raises on failure, so a retry deletes it. An alert already gone is not a failure."""
-    delete_owned_configuration(team_id=team_id, configuration_id=UUID(configuration_id))
+    delete_owned_configuration(team_id=team_id, configuration_id=UUID(configuration_id), in_request=in_request)
 
 
 def _existing_alert_ids(alert_ids: Collection[UUID]) -> set[UUID]:

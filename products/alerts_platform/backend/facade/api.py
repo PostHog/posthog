@@ -892,10 +892,13 @@ def delete_copy(*, team_id: int, legacy_configuration_id: UUID, owner: PlatformA
     return platform_writes.delete_copy(team_id=team_id, legacy_configuration_id=legacy_configuration_id, owner=owner)
 
 
-def delete_owned_configuration(*, team_id: int, configuration_id: UUID) -> None:
+def delete_owned_configuration(*, team_id: int, configuration_id: UUID, in_request: bool = True) -> None:
     """Deletes a configuration the platform owns whose source row is gone or never existed, after
-    sending the resolves of its open firings. Call it outside any transaction."""
-    platform_writes.delete_owned_configuration(team_id=team_id, configuration_id=configuration_id)
+    sending the resolves of its open firings. Call it outside any transaction. Pass `in_request=False`
+    from a background job, so the resolves wait for a slow history insert instead of being dropped."""
+    platform_writes.delete_owned_configuration(
+        team_id=team_id, configuration_id=configuration_id, in_request=in_request
+    )
 
 
 def delete_orphaned_shadow_copies(

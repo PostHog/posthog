@@ -545,7 +545,7 @@ def close_owned_firings_now(*, team_id: int, legacy_configuration_id: UUID) -> N
     _close_firings_now(lambda: _locked_owned_copy(team_id, legacy_configuration_id))
 
 
-def _close_firings_now(locked: Callable[[], PlatformAlertConfiguration | None]) -> None:
+def _close_firings_now(locked: Callable[[], PlatformAlertConfiguration | None], *, in_request: bool = True) -> None:
     with transaction.atomic():
         configuration = locked()
         pending = (
@@ -553,7 +553,7 @@ def _close_firings_now(locked: Callable[[], PlatformAlertConfiguration | None]) 
             if configuration is None
             else control_plane.end_firings(configuration, reason="deleted", now=django_timezone.now())
         )
-    control_plane.announce_now(pending)
+    control_plane.announce_now(pending, in_request=in_request)
 
 
 def delete_configuration(*, team_id: int, source_kinds: Sequence[str], configuration_id: UUID) -> bool:
@@ -585,7 +585,7 @@ def delete_configuration(*, team_id: int, source_kinds: Sequence[str], configura
     return True
 
 
-def delete_owned_configuration(*, team_id: int, configuration_id: UUID) -> None:
+def delete_owned_configuration(*, team_id: int, configuration_id: UUID, in_request: bool = True) -> None:
     """Deletes a configuration the platform owns whose source row is gone or never existed: closes
     its firings, then removes its destinations and deletes it. Nothing happens when it is gone.
 
@@ -595,7 +595,7 @@ def delete_owned_configuration(*, team_id: int, configuration_id: UUID) -> None:
         id=configuration_id, owner=PlatformAlertOwner.PLATFORM
     )
     # Before the destinations go, so an incident manager still gets the resolve for an open firing.
-    _close_firings_now(lambda: configurations.select_for_update().first())
+    _close_firings_now(lambda: configurations.select_for_update().first(), in_request=in_request)
     _delete_each(configurations, before_delete=lambda locked: _remove_owned_destinations(team_id, locked))
 
 

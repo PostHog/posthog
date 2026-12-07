@@ -189,14 +189,15 @@ def announce_after_commit(pending: PendingClose | None) -> None:
         )
 
 
-def announce_now(pending: PendingClose | None) -> None:
+def announce_now(pending: PendingClose | None, *, in_request: bool = True) -> None:
     """Writes the history and sends the resolve before returning, for a change about to remove the
     destinations a later delivery would look up.
 
-    The history insert has no time bound here, because a Temporal activity also deletes through this
-    path and nothing retries a close that a timed-out insert dropped."""
+    In a request the history insert is bounded, so a stalled ClickHouse cannot hold a web worker.
+    Outside one it waits, because nothing retries a close that a timed-out insert dropped."""
     if pending is not None:
-        _announce(pending, inline=True, send_receive_timeout=None)
+        timeout = REQUEST_INSERT_TIMEOUT_SECONDS if in_request else None
+        _announce(pending, inline=True, send_receive_timeout=timeout)
 
 
 def _announce(pending: PendingClose, *, inline: bool, send_receive_timeout: int | None) -> None:
