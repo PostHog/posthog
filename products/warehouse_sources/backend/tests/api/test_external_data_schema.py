@@ -6444,7 +6444,7 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
             team=self.team,
             source=source,
             table=source_table,
-            should_sync=True,
+            should_sync=False,
             sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
             sync_type_config={
                 "schema_metadata": {
@@ -6485,7 +6485,9 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
 
         saved_query.refresh_from_db()
         backing_table.refresh_from_db()
+        source_table.refresh_from_db()
         schema.refresh_from_db()
+        assert "email" not in (source_table.columns or {})
         assert saved_query.table_id is None
         assert backing_table.deleted is True
         assert "materialization_invalidated_at" in (schema.sync_type_config or {})
@@ -6525,6 +6527,7 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
             sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
             sync_type_config={
                 "mask_rebuild_pending": True,
+                "mask_rebuild_generation": 2,
                 "query_folder_state": {"customer__query": {"active": "customer__query_a"}},
             },
         )
@@ -6554,25 +6557,52 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
 
         mock_s3 = mock.MagicMock()
         base = f"{settings.BUCKET_URL}/{schema.folder_path()}"
-        mock_s3.ls.return_value = [f"{base}/customer__query_a", f"{base}/customer__query_b", f"{base}/other_table"]
+        mock_s3.ls.return_value = [
+            f"{base}/customer",
+            f"{base}/customer__query_a",
+            f"{base}/customer__query_b",
+            f"{base}/other_table",
+        ]
+        stale_schema_snapshot = ExternalDataSchema(
+            id=schema.id, team_id=schema.team_id, sync_type_config=dict(schema.sync_type_config)
+        )
         with mock.patch("products.data_warehouse.backend.facade.api.get_s3_client", return_value=mock_s3):
-            retire_table_for_empty_mask_rebuild(schema, "Customer")
+            retire_table_for_empty_mask_rebuild(schema, "Customer", expected_mask_generation=1)
+        mock_s3.rm.assert_not_called()
+        schema.refresh_from_db()
+        assert schema.sync_type_config.get("mask_rebuild_pending") is True
 
-        mock_s3.rm.assert_called_once_with([f"{base}/customer__query_a", f"{base}/customer__query_b"], recursive=True)
+        with mock.patch("products.data_warehouse.backend.facade.api.get_s3_client", return_value=mock_s3):
+            retire_table_for_empty_mask_rebuild(schema, "Customer", expected_mask_generation=2)
+
+        mock_s3.rm.assert_called_once_with(
+            [f"{base}/customer", f"{base}/customer__query_a", f"{base}/customer__query_b"], recursive=True
+        )
         source_table.refresh_from_db()
         schema.refresh_from_db()
         saved_query.refresh_from_db()
         backing_table.refresh_from_db()
-        assert source_table.deleted is True
+        assert source_table.deleted is False
         assert source_table.queryable_folder is None
         assert source_table.row_count == 0
-        assert schema.table_id is None
+        assert schema.table_id == source_table.id
         assert "mask_rebuild_pending" not in (schema.sync_type_config or {})
         assert "last_mask_rebuild_at" in (schema.sync_type_config or {})
         assert "customer__query" not in (schema.sync_type_config or {}).get("query_folder_state", {})
         assert WarehouseColumnStatistics.objects.for_team(self.team.pk).filter(table=source_table).count() == 0
         assert saved_query.table_id is None
         assert backing_table.deleted is True
+
+        source_table.queryable_folder = "customer__query_fresh"
+        source_table.row_count = 10
+        source_table.save(update_fields=["queryable_folder", "row_count"])
+        mock_s3.rm.reset_mock()
+        with mock.patch("products.data_warehouse.backend.facade.api.get_s3_client", return_value=mock_s3):
+            retire_table_for_empty_mask_rebuild(stale_schema_snapshot, "Customer", expected_mask_generation=2)
+        mock_s3.rm.assert_not_called()
+        source_table.refresh_from_db()
+        assert source_table.queryable_folder == "customer__query_fresh"
+        assert source_table.row_count == 10
 
     def test_masking_column_invalidates_downstream_materialized_views(self) -> None:
         from datetime import timedelta
@@ -6681,7 +6711,13 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         saved_query.table = mid_rebuild_table
         saved_query.save(update_fields=["table"])
 
-        _invalidate_masked_materializations_for_schema(schema)
+        _invalidate_masked_materializations_for_schema(schema, expected_mask_generation=None)
+        schema.refresh_from_db()
+        assert schema.sync_type_config.get("mask_rebuild_pending") is True
+
+        _invalidate_masked_materializations_for_schema(
+            schema, expected_mask_generation=schema.sync_type_config.get("mask_rebuild_generation")
+        )
 
         saved_query.refresh_from_db()
         mid_rebuild_table.refresh_from_db()

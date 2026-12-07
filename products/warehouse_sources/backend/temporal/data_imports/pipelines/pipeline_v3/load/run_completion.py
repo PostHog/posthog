@@ -141,6 +141,7 @@ def run_post_load_for_already_processed_batch(export_signal: ExportSignalMessage
             resource_name=export_signal.resource_name,
             logger=logger,
             cdc_write_mode=export_signal.cdc_write_mode,
+            mask_rebuild_generation=export_signal.mask_rebuild_generation,
         )
 
         logger.debug("post_load_operations_complete_for_already_processed_batch")
@@ -446,6 +447,7 @@ def finalize_run(
             resource_name=run_signal.resource_name,
             logger=logger,
             cdc_write_mode=run_signal.cdc_write_mode,
+            mask_rebuild_generation=run_signal.mask_rebuild_generation,
         )
 
         # Post-load can run minutes (compaction, S3 prep) — re-check before

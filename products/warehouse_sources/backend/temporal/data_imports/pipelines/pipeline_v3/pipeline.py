@@ -411,6 +411,12 @@ class PipelineV3(Generic[ResumableData]):
         # Resolved in `_get_models`, not here: the pipeline is built inside an async activity,
         # so the query that tells the warehouse from an external destination cannot run here.
         self._external_destination_ids: list[str] = list(models.external_destination_ids)
+        raw_mask_gen = (
+            models.schema.sync_type_config.get("mask_rebuild_generation")
+            if isinstance(models.schema.sync_type_config, dict)
+            else None
+        )
+        self._mask_rebuild_generation: int | None = raw_mask_gen if isinstance(raw_mask_gen, int) else None
 
         self._producer_kwargs: dict[str, Any] = {
             "sync_type": sync_type,
@@ -422,6 +428,7 @@ class PipelineV3(Generic[ResumableData]):
             "partition_mode": partition_mode,
             "is_first_ever_sync": is_first_ever_sync,
             "continued_job_ids": list(continued_job_ids),
+            "mask_rebuild_generation": self._mask_rebuild_generation,
         }
         self._pg_producer = self._build_producer(
             self._s3_batch_writer, resource_name=self._resource_name, cdc_write_mode=self._resource.cdc_write_mode
@@ -1399,7 +1406,9 @@ class PipelineV3(Generic[ResumableData]):
                 )
 
                 await database_sync_to_async_pool(retire_table_for_empty_mask_rebuild)(
-                    self._schema, self._resource_name
+                    self._schema,
+                    self._resource_name,
+                    expected_mask_generation=self._mask_rebuild_generation,
                 )
             # No batch reaches the loader, so nothing would promote a staged cursor. With no rows
             # outstanding the cursor is already safe to store.

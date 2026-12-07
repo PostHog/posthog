@@ -939,25 +939,29 @@ def canonical_masked_columns(masked_columns: list[str], source_columns: Iterable
     return list(dict.fromkeys(by_folded.get(fold_column_name(column), column) for column in masked_columns))
 
 
-def _stage_mask_rebuild(config: dict[str, Any]) -> None:
-    config["reset_pipeline"] = True
+def _bump_mask_rebuild_generation(config: dict[str, Any]) -> None:
+    current = config.get("mask_rebuild_generation")
+    config["mask_rebuild_generation"] = (current if isinstance(current, int) else 0) + 1
     config["mask_rebuild_pending"] = True
     config["materialization_invalidated_at"] = dt.datetime.now(dt.UTC).isoformat()
+
+
+def _stage_mask_rebuild(config: dict[str, Any]) -> None:
+    config["reset_pipeline"] = True
+    _bump_mask_rebuild_generation(config)
 
 
 def _stage_disabled_cdc_mask_snapshot(config: dict[str, Any]) -> None:
     config["cdc_mode"] = "snapshot"
     config["reset_pipeline"] = True
-    config["mask_rebuild_pending"] = True
-    config["materialization_invalidated_at"] = dt.datetime.now(dt.UTC).isoformat()
+    _bump_mask_rebuild_generation(config)
     config.pop(CDC_SNAPSHOT_LANE_KEY, None)
     config.pop(CDC_RESET_PENDING_KEY, None)
 
 
 def _stage_handed_over_mask_reset(config: dict[str, Any]) -> None:
     stage_handed_over_reset(config)
-    config["mask_rebuild_pending"] = True
-    config["materialization_invalidated_at"] = dt.datetime.now(dt.UTC).isoformat()
+    _bump_mask_rebuild_generation(config)
 
 
 def _validate_masked_columns(
@@ -2518,7 +2522,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
 
             if direct_engine_adapter is not None and should_sync is False and instance.should_sync is True:
                 direct_engine_adapter.hide_table(instance.table)
-        elif enabled_columns_changed and instance.table is not None and instance.should_sync:
+        elif enabled_columns_changed and instance.table is not None:
             # Warehouse mode: hide newly-disabled columns from HogQL immediately. Restoration
             # (reset to None or re-enabling a column) is deferred to the next sync — Delta may
             # not contain the column yet, so exposing it now would surface all-NULL queries.

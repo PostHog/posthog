@@ -8,6 +8,7 @@ from opentelemetry import trace
 from structlog import get_logger
 from structlog.typing import FilteringBoundLogger
 from temporalio import activity
+from temporalio.exceptions import ApplicationError
 
 from posthog.dataclasses import frozen
 from posthog.sync import database_sync_to_async_pool
@@ -90,7 +91,11 @@ def _link_or_discard_table(
                 saved_query_id=str(saved_query.id),
                 table_id=str(saved_query_table.id),
             )
-            return False
+            raise ApplicationError(
+                "Upstream warehouse table was invalidated by a mask or column selection change",
+                type="StaleMaskRebuildError",
+                non_retryable=True,
+            )
         if link_table_if_materializing(saved_query.team_id, saved_query.id, saved_query_table.id):
             return True
         unlink_table(saved_query.team_id, saved_query.id, saved_query_table.id)
@@ -194,7 +199,11 @@ async def _publish_table(
             saved_query_id=str(saved_query.id),
             job_id=inputs.job_id,
         )
-        return PrepareQueryableTableResult(storage_delta_mib=None, total_storage_mib=None)
+        raise ApplicationError(
+            "Upstream warehouse table was invalidated by a mask or column selection change",
+            type="StaleMaskRebuildError",
+            non_retryable=True,
+        )
     await logger.ainfo("Preparing table for querying")
     folder_path = staged.staged_folder_path
     create_result = await create_table_from_saved_query(

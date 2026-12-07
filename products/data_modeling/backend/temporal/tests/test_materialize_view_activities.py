@@ -2057,9 +2057,11 @@ class TestPrepareQueryableTableActivity:
                 "products.data_modeling.backend.temporal.activities.prepare_queryable_table.saved_query_blocked_by_mask_rebuild",
                 return_value=True,
             ),
+            pytest.raises(ApplicationError) as publish_exc,
         ):
             await activity_environment.run(prepare_queryable_table_activity, inputs)
 
+        assert publish_exc.value.non_retryable is True
         mock_create_table.assert_not_called()
         await database_sync_to_async(asaved_query.refresh_from_db)()
         assert asaved_query.table_id is None
