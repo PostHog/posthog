@@ -11,11 +11,15 @@ from dns.rdtypes.ANY.TXT import TXT
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.constants import AvailableFeature
 from posthog.models.integration import EmailIntegration, Integration
+from posthog.models.organization import OrganizationMembership
 from posthog.models.team import Team
+from posthog.models.user import User
 from posthog.redis import TEST_clear_clients
 from posthog.token_bucket import Budget
 
+from products.access_control.backend.models.access_control import AccessControl
 from products.workflows.backend.test.email_domain_api_test_case import (
     ALL_KINDS,
     DOMAIN,
@@ -158,6 +162,44 @@ class TestOneClickEmailDomainSetup(EmailDomainConnectTestCase):
         assert refused.status_code == status.HTTP_429_TOO_MANY_REQUESTS
         assert refused.headers["Retry-After"]
         assert self.world.ses.writes == writes_before
+
+    @patch("posthog.api.integration.EMAIL_DOMAIN_CHECK_BUDGET", Budget(burst=1, per_hour=1))
+    @patch(
+        "products.access_control.backend.facade.user_access_control.UserAccessControl.access_controls_supported", True
+    )
+    def test_apply_url_for_a_sender_the_member_may_not_edit_answers_403_and_spends_no_budget(self) -> None:
+        TEST_clear_clients()
+        sender = self.create_sender(f"hello@{DOMAIN}")
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        member = User.objects.create_and_join(self.organization, "sender-viewer@example.com", "test")
+        membership = OrganizationMembership.objects.get(user=member, organization=self.organization)
+        AccessControl.objects.create(
+            team=self.team,
+            resource="project",
+            resource_id=str(self.team.id),
+            access_level="admin",
+            organization_member=membership,
+        )
+        AccessControl.objects.create(
+            team=self.team,
+            resource="integration",
+            resource_id=str(sender),
+            access_level="viewer",
+            organization_member=membership,
+        )
+        writes_before = list(self.world.ses.writes)
+
+        self.client.force_login(member)
+        refused = self.apply_url(sender)
+        self.client.force_login(self.user)
+        allowed = self.apply_url(sender)
+
+        assert refused.status_code == status.HTTP_403_FORBIDDEN
+        assert allowed.status_code == status.HTTP_200_OK, allowed.json()
+        assert self.world.ses.writes[: len(writes_before)] == writes_before
 
     @parameterized.expand(
         [

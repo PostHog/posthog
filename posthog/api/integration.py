@@ -3369,8 +3369,10 @@ class IntegrationViewSet(
         if context == "email":
             integration_id = data["integration_id"]
             try:
-                # Looked up before the budget, so a sender that doesn't exist spends none of it.
-                IntegrationManager.email.credentials.get(self.team_id, integration_id)
+                # Checked like email/verify, before the budget, so a request that can't edit the sender spends none.
+                self.check_object_permissions(
+                    request, IntegrationManager.email.credentials.get(self.team_id, integration_id)
+                )
                 # Resolving the context runs the same SES verify as email/verify, so it spends the same budget.
                 self._consume_email_verify_budget()
                 resolved = resolve_email_context(
