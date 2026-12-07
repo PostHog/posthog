@@ -1,19 +1,30 @@
+from datetime import UTC, datetime
+
 from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
+from products.signals.backend.auto_start import _build_autostart_task_description
+from products.signals.backend.models import SignalScoutRun
+from products.signals.backend.report_generation.research import build_initial_research_prompt
 from products.signals.backend.scout_experiments import (
     CONTROL_VARIANT,
     ExperimentUnit,
     ExperimentVaries,
     ScoutExperiment,
     ScoutExperimentAssignment,
+    ScoutExperimentResolution,
+    ScoutPromptSection,
     assignment_from_flag_response,
     resolve_scout_experiments,
     validated_registry,
 )
+from products.signals.backend.scout_harness.prompt import build_run_prompt
+from products.signals.backend.scout_harness.skill_loader import LoadedSkill
+from products.signals.backend.scout_harness.tools.report_author import ScoutRunReportAuthor
+from products.signals.backend.temporal.types import SignalData
 
 _FLAG_PATH = "products.signals.backend.scout_experiments.posthoganalytics.get_feature_flag"
 
@@ -93,6 +104,116 @@ class TestScoutExperimentResolver(SimpleTestCase):
         assert resolution.variant_for(general_only) == CONTROL_VARIANT
         assert resolution.variant_for(broken) == CONTROL_VARIANT
         assert [assignment.flag_key for assignment in resolution.exposed] == ["scout-fleet-wide"]
+        assert resolution.run_properties() == {
+            "$feature/scout-fleet-wide": "plain",
+            "experiments": {"scout-fleet-wide": "plain"},
+        }
         assert [call.args[0] for call in flag.call_args_list] == ["scout-fleet-wide", "scout-broken"]
         assert flag.call_args.kwargs["groups"] == {"project": "project-uuid"}
         assert flag.call_args.kwargs["send_feature_flag_events"] is False
+
+
+class TestReportCarriesRunExperiments(SimpleTestCase):
+    def test_report_events_copy_every_experiment_the_run_was_stamped_with(self) -> None:
+        run = SignalScoutRun(
+            skill_name="signals-scout-general",
+            skill_version=3,
+            metadata={
+                "$feature/self-driving-first-report-model": "test-terra",
+                "experiment_variant": "test-terra",
+                "$feature/scout-writing-style": "plain",
+                "experiments": {"scout-writing-style": "plain"},
+                "runtime": "acp",
+                "harness_prompt_version": "v9",
+            },
+        )
+
+        properties = ScoutRunReportAuthor(run=run).event_properties()
+
+        assert {key: properties.get(key) for key in run.metadata or {}} == {
+            "$feature/self-driving-first-report-model": "test-terra",
+            "experiment_variant": "test-terra",
+            "$feature/scout-writing-style": "plain",
+            "experiments": {"scout-writing-style": "plain"},
+            "runtime": "acp",
+            "harness_prompt_version": None,
+        }
+
+
+class TestPromptVariants(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("control", "control", True),
+            ("outside_rollout", "control", False),
+            ("variant", "short", True),
+            ("remove_style", "omit", True),
+        ]
+    )
+    def test_exposed_arms_render_their_writing_style_at_the_end(self, _name: str, variant: str, exposed: bool) -> None:
+        report_style = "Use concrete examples in the report."
+        research_style = "State the evidence in {count} sentences."
+        implementation_style = "Give one example in the pull request."
+        experiment = ScoutExperiment(
+            flag_key="example-writing-style",
+            variants=("control", "short", "omit"),
+            unit=ExperimentUnit.PROJECT,
+            varies=ExperimentVaries.PROMPT_SECTION,
+            description="Example prompt section override",
+            prompt_sections={
+                ScoutPromptSection.REPORT_WRITING_STYLE: {"short": report_style, "omit": ""},
+                ScoutPromptSection.RESEARCH_WRITING_STYLE: {"short": research_style, "omit": ""},
+                ScoutPromptSection.IMPLEMENTATION_WRITING_STYLE: {"short": implementation_style, "omit": ""},
+            },
+        )
+        resolution = ScoutExperimentResolution(
+            assignments=(ScoutExperimentAssignment(flag_key=experiment.flag_key, variant=variant, exposed=exposed),)
+        )
+        signal = SignalData(
+            signal_id="signal-1",
+            content="The settings panel takes two clicks to open.",
+            source_product="conversations",
+            source_type="ticket",
+            source_id="ticket-1",
+            weight=1,
+            timestamp=datetime(2026, 12, 1, tzinfo=UTC),
+        )
+
+        with patch("products.signals.backend.scout_experiments.SCOUT_EXPERIMENTS", (experiment,)):
+            report = build_run_prompt(
+                LoadedSkill(
+                    name="example-scout",
+                    version=1,
+                    body="Watch settings.",
+                    description="Example",
+                    files=[],
+                    skill_id="skill-1",
+                    origin="canonical",
+                    authors=[],
+                    allowed_tools=["emit_report"],
+                ),
+                run_id="run-1",
+                team_id=1,
+                started_at=signal.timestamp,
+                scout_experiments=resolution,
+            )
+            research = build_initial_research_prompt(signal, 1, scout_experiments=resolution)
+            implementation = _build_autostart_task_description(
+                report_id="report-1",
+                team_id=1,
+                summary="The settings panel takes two clicks to open.",
+                repository="example/app",
+                priority=None,
+                scout_experiments=resolution,
+            )
+
+        for prompt, style in (
+            (report, report_style),
+            (research, research_style),
+            (implementation, implementation_style),
+        ):
+            prefix, last_section = prompt.rsplit("\n\n", 1)
+            assert ("Simplified Technical English" in prefix) == (variant == "control" and not exposed)
+            assert ("Simplified Technical English" in last_section) == (variant == "control" and exposed)
+            assert prompt.endswith(style) == (variant == "short")
+            for other_style in {report_style, research_style, implementation_style} - {style}:
+                assert other_style not in prompt

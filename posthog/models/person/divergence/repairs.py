@@ -310,8 +310,8 @@ def _execute_plan(
             owned.append(mapping)
             stored_versions[mapping.distinct_id] = int(row.version)
 
-    # Without the person as written, re-read after the raise so the published properties are the ones Postgres
-    # holds at the published version, including any ingestion update that landed after the first read.
+    # When no raise was needed, re-read so the published properties are the ones Postgres holds at the published
+    # version, including any ingestion update that landed after the first read.
     reread: Person | None = None
     if plan.kind is not None:
         reread = raised or _reread_person(plan.team_id, plan.person_uuid, plan.target_version)

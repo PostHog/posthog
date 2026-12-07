@@ -565,12 +565,12 @@
         'opentelemetry-*',
         // Later releases break `pipeline()` with ONNX models (huggingface/optimum#2324)
         'optimum',
-        // 2.3.12 breaks non-ASCII text decoding
-        'pymssql',
         // 1.1.2 drops strict certificate checks and changes a method that the connector overrides
         'pymysql',
         // 6.13 and later change extracted text for stored documents
         'pypdf',
+        // The MSSQL source builds its login from private names of this library
+        'python-tds',
         // 9.2.0 has regressions (pytest-dev/pytest#15287)
         'pytest',
         // 16.7 writes a retried failure to JUnit twice
