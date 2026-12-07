@@ -1379,22 +1379,29 @@ _REFUSING_FACTS = {
 }
 
 
+_BOT, _PERSON = ("coderabbitai", True), ("maintainer", False)
+_OTHER_GROUNDS_ONLY = {**_REFUSING_FACTS, "unresolved_substantive_concerns": [], "other_refusal_grounds": ["No tests."]}
+
+
 @pytest.mark.parametrize(
-    "changed_path, thread_author, is_bot, is_resolved, expect_verdict, expect_hint",
+    "changed_path, thread_authors, is_resolved, facts, expect_verdict, expect_hint",
     [
-        pytest.param("src/app.py", "coderabbitai", True, False, "REFUSED", True, id="open-bot-thread"),
-        pytest.param("src/app.py", "coderabbitai", True, True, "REFUSED", False, id="resolved-bot-thread"),
-        pytest.param("src/app.py", "maintainer", False, False, "REFUSED", False, id="open-thread-from-a-person"),
-        pytest.param("docs/app.md", "coderabbitai", True, False, "ESCALATE", False, id="t0-change-escalates"),
+        pytest.param("src/app.py", [_BOT], False, _REFUSING_FACTS, "REFUSED", True, id="open-bot-thread"),
+        pytest.param("src/app.py", [_BOT], True, _REFUSING_FACTS, "REFUSED", False, id="resolved-bot-thread"),
+        pytest.param("src/app.py", [_PERSON], False, _REFUSING_FACTS, "REFUSED", False, id="person-thread"),
+        pytest.param("src/app.py", [_PERSON, _BOT], False, _REFUSING_FACTS, "REFUSED", False, id="bot-reply"),
+        pytest.param("src/app.py", [_BOT], False, _OTHER_GROUNDS_ONLY, "REFUSED", False, id="no-concerns"),
+        pytest.param("docs/app.md", [_BOT], False, _REFUSING_FACTS, "ESCALATE", False, id="t0-escalates"),
+        pytest.param(".github/workflows/ci.yml", [_BOT], False, _REFUSING_FACTS, "REFUSED", False, id="gate-denied"),
     ],
 )
 def test_refusal_with_an_open_bot_thread_tells_the_author_how_to_settle_a_wrong_finding(
     monkeypatch,
     tmp_path,
     changed_path: str,
-    thread_author: str,
-    is_bot: bool,
+    thread_authors: list[tuple[str, bool]],
     is_resolved: bool,
+    facts: dict,
     expect_verdict: str,
     expect_hint: bool,
 ) -> None:
@@ -1409,7 +1416,7 @@ def test_refusal_with_an_open_bot_thread_tells_the_author_how_to_settle_a_wrong_
     monkeypatch.setattr(review_pr, "REPO_ROOT", repo)
     monkeypatch.setattr(review_local, "REPO_ROOT", repo)
     monkeypatch.setattr(review_pr, "_POSTHOG_AVAILABLE", False)
-    model = SimpleNamespace(responses=SimpleNamespace(create=lambda **kwargs: _model_answer(_REFUSING_FACTS)))
+    model = SimpleNamespace(responses=SimpleNamespace(create=lambda **kwargs: _model_answer(facts)))
     monkeypatch.setattr(openai_reviewer.OpenAIReviewer, "_new_client", lambda *args: model)
     context = {
         **_run_context([_api_file(changed_path, status="modified")]),
@@ -1422,7 +1429,9 @@ def test_refusal_with_an_open_bot_thread_tells_the_author_how_to_settle_a_wrong_
                 "is_outdated": False,
                 "path": changed_path,
                 "line": 2,
-                "comments": [_thread_comment(thread_author, _RETRY_FINDING, is_bot=is_bot)],
+                "comments": [
+                    _thread_comment(author, _RETRY_FINDING, is_bot=is_bot) for author, is_bot in thread_authors
+                ],
             }
         ],
     }
@@ -1430,4 +1439,4 @@ def test_refusal_with_an_open_bot_thread_tells_the_author_how_to_settle_a_wrong_
     result = review_local.run(context)
 
     assert result["final_verdict"] == expect_verdict
-    assert (review_pr.BOT_FINDING_HINT in result["review_body"]) is expect_hint
+    assert ("reply in its thread to say why and ask a teammate to resolve it" in result["review_body"]) is expect_hint

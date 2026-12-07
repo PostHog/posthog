@@ -1437,7 +1437,8 @@ class Pipeline:
         except InvalidFactsError:
             return False
         return bool(facts.unresolved_substantive_concerns) and any(
-            comment.get("is_bot") and not comment.get("is_resolved") for comment in self.pr.review_comments
+            comment.get("is_bot") and comment.get("in_reply_to_id") is None and not comment.get("is_resolved")
+            for comment in self.pr.review_comments
         )
 
     def to_dict(self) -> dict:
