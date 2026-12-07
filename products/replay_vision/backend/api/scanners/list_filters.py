@@ -23,7 +23,7 @@ SCANNER_ORDER_FIELDS = (
     "enabled",
     "sampling_rate",
     "created_by",
-    "credits_this_month",
+    "credits_this_period",
 )
 
 _SCANNER_ENABLED_CHOICES = frozenset({"enabled", "disabled"})
@@ -38,8 +38,8 @@ class _ScannerOrderByFilter(OrderByFilter):
     _allowed_keys = frozenset(SCANNER_ORDER_FIELDS)
 
     def _handle(self, qs: QuerySet[ReplayScanner], key: str, descending: bool) -> QuerySet[ReplayScanner]:
-        if key == "credits_this_month":
-            # Same receipts and window as `credits_this_month`, in SQL so the database can order by it.
+        if key == "credits_this_period":
+            # Same receipts and window as `credits_this_period`, in SQL so the database can order by it.
             organization_id = qs.values_list("team__organization_id", flat=True).first()
             if organization_id is None:
                 return qs.order_by(self._tiebreaker)
