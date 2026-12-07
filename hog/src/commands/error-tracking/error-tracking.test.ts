@@ -474,12 +474,12 @@ describe('hog error-tracking upload', () => {
         }
     })
 
-    // Bun 1.4.2 `--compile --minify --sourcemap=external` output. A header stands in for the 60 MB executable.
+    // Bun 1.4.2 `--compile --minify --sourcemap=external` output. The smallest program hog-worker reads as Bun's
+    // stands in for the 60 MB executable.
     const BUN_COMPILED_MAP =
         '{\n  "version": 3,\n  "sources": ["src/lib/helper.ts", "src/index.ts"],\n  "sourcesContent": [\n    "export function checkout(cart: string[]): number {\\n    if (cart.length === 0) {\\n        throw new Error(\'The cart is empty\')\\n    }\\n    return cart.length\\n}\\n",\n    "import { checkout } from \'./lib/helper\'\\n\\ntry {\\n    checkout([])\\n} catch (error) {\\n    console.log((error as Error).stack)\\n}\\n"\n  ],\n  "mappings": ";AAAO,SAAS,CAAQ,CAAC,EAAwB,CAC7C,GAAI,EAAK,SAAW,EAChB,MAAU,MAAM,mBAAmB,EAEvC,OAAO,EAAK,OCFhB,GAAI,CACA,EAAS,CAAC,CAAC,EACb,MAAO,EAAO,CACZ,QAAQ,IAAK,EAAgB,KAAK",\n  "debugId": "0DEC47A8FA89B47E64756E2164756E21",\n  "names": []\n}'
     const BUN_COMPILED_DEBUG_ID = '0DEC47A8FA89B47E64756E2164756E21'
 
-    const PE_HEADER = [0x4d, 0x5a, 0x90, 0x00]
     test.each([
         {
             platform: 'Linux',
@@ -492,21 +492,21 @@ describe('hog error-tracking upload', () => {
             platform: 'Windows (--outfile app.exe)',
             executable: 'compiled/app.exe',
             map: 'compiled/app.exe.map',
-            header: PE_HEADER,
+            header: compiledBunWindowsProgram(),
             skipped: [],
         },
         {
             platform: 'Windows (--outfile app)',
             executable: 'compiled/app.exe',
             map: 'compiled/app.map',
-            header: PE_HEADER,
+            header: compiledBunWindowsProgram(),
             skipped: [],
         },
         {
             platform: 'Windows (--outfile app.v1)',
             executable: 'compiled/app.v1.exe',
             map: 'compiled/app.v1.map',
-            header: PE_HEADER,
+            header: compiledBunWindowsProgram(),
             skipped: [],
         },
     ])(
@@ -541,6 +541,26 @@ describe('hog error-tracking upload', () => {
     // The smallest 64-bit ELF executable that hog-worker reads as a program `bun build --compile` wrote.
     function compiledBunProgram(): Buffer {
         return elfWithBunSection(Buffer.from('module graph\n---- Bun! ----\n'))
+    }
+
+    // The smallest PE file hog-worker reads as a program `bun build --compile` wrote for Windows.
+    function compiledBunWindowsProgram(): Buffer {
+        const SIGNATURE_AT = 0x40
+        const COFF_HEADER_SIZE = 20
+        const SECTION_HEADER_SIZE = 40
+        const bun = Buffer.from('module graph\n---- Bun! ----\n')
+        const dosHeader = Buffer.alloc(SIGNATURE_AT)
+        dosHeader.write('MZ')
+        dosHeader.writeUInt32LE(SIGNATURE_AT, 0x3c) // e_lfanew
+        const coffHeader = Buffer.alloc(COFF_HEADER_SIZE)
+        coffHeader.writeUInt16LE(0x8664, 0) // Machine: x86-64
+        coffHeader.writeUInt16LE(1, 2) // NumberOfSections
+        const section = Buffer.alloc(SECTION_HEADER_SIZE)
+        section.write('.bun')
+        section.writeUInt32LE(bun.length, 8) // VirtualSize
+        section.writeUInt32LE(bun.length, 16) // SizeOfRawData
+        section.writeUInt32LE(SIGNATURE_AT + 4 + COFF_HEADER_SIZE + SECTION_HEADER_SIZE, 20) // PointerToRawData
+        return Buffer.concat([dosHeader, Buffer.from('PE\0\0'), coffHeader, section, bun])
     }
 
     // The plain Bun runtime has the section too, but empty.

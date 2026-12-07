@@ -10,7 +10,7 @@ use std::{
     path::Path,
     sync::Arc,
 };
-use symbolic::debuginfo::{dwarf::Dwarf, Archive, FileFormat, Object, ObjectKind};
+use symbolic::debuginfo::{Archive, FileFormat, Object, ObjectKind};
 
 use crate::{
     node,
@@ -146,7 +146,7 @@ pub fn candidates(path: &Path) -> Result<Vec<Candidate>, String> {
             continue;
         }
 
-        if is_compiled_bun_app(&object) {
+        if crate::bun::is_compiled_bun_program(object.data()) {
             candidates.push(Candidate::Problem(Problem::BunExecutable));
             continue;
         }
@@ -168,37 +168,6 @@ pub fn candidates(path: &Path) -> Result<Vec<Candidate>, String> {
         });
     }
     Ok(candidates)
-}
-
-// Only hog: `bun build --compile` stores the app in a `.bun` section (`__BUN,__bun` on macOS)
-// that ends with this marker. The plain Bun runtime ships the section empty.
-const BUN_MARKER: &[u8] = b"\n---- Bun! ----\n";
-
-fn is_compiled_bun_app(object: &Object<'_>) -> bool {
-    let section = match object {
-        Object::Elf(elf) => elf.raw_section("bun"),
-        Object::MachO(macho) => macho.raw_section("bun"),
-        _ => None,
-    };
-    section.is_some_and(|section| {
-        let end = section
-            .data
-            .iter()
-            .rposition(|&byte| byte != 0)
-            .map_or(0, |last| last + 1);
-        section.data[..end].ends_with(BUN_MARKER)
-    })
-}
-
-// Whether any object in the file is a program `bun build --compile` wrote. `pair.rs` asks it of the
-// executable beside a map.
-pub fn is_compiled_bun_program(file: &[u8]) -> bool {
-    Archive::parse(file).is_ok_and(|archive| {
-        archive
-            .objects()
-            .flatten()
-            .any(|object| is_compiled_bun_app(&object))
-    })
 }
 
 fn problem(object: &Object<'_>, format: Format) -> Option<Problem> {
@@ -311,7 +280,7 @@ pub(crate) mod test_support {
 
     // A compiled Bun program, and the plain Bun runtime, whose section is empty.
     pub(crate) fn compiled_bun_elf() -> Vec<u8> {
-        elf_with_bun_section(&[b"module graph".as_slice(), super::BUN_MARKER, &[0; 8]].concat())
+        elf_with_bun_section(&crate::bun::test_support::bun_app())
     }
 
     pub(crate) fn bun_runtime_elf() -> Vec<u8> {

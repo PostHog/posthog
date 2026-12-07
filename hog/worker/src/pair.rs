@@ -17,11 +17,12 @@ use std::{
 };
 
 use crate::{
+    bun,
     constant::{
         CHUNKID_COMMENT_PREFIX, CHUNKID_PLACEHOLDER, CHUNK_ID_NAMESPACE, CODE_SNIPPET_TEMPLATE,
         CODE_SNIPPET_WITH_RELEASE_TEMPLATE, QUOTED_CHUNKID_PLACEHOLDER, RELEASE_ID_PLACEHOLDER,
     },
-    native, node,
+    node,
 };
 
 // A release id longer than this between the snippet halves is not one hog or posthog-cli wrote.
@@ -317,27 +318,21 @@ fn beside_executable(map: &Path) -> bool {
     is_bun_executable(&map.with_file_name(stem)) || is_bun_executable(&map.with_file_name(windows))
 }
 
-// Windows executables start with `MZ`, which `native` ignores: hog uploads no debug info from them.
-const PE_MAGIC: &[u8; 2] = b"MZ";
-
 // No sourcemap or compiled Bun program comes near this size, so a larger file, such as a sparse
 // one, is never read.
 const MAX_READ_BYTES: u64 = 1024 * 1024 * 1024;
 
-// An ELF or Mach-O file counts only when it is a program `bun build --compile` wrote, so a map
-// beside any other native binary never takes that binary's place in the native upload.
+// A file counts only when it is an ELF, Mach-O or PE program that `bun build --compile` wrote. So a
+// map beside any other binary, or beside a file that only starts like one, never uploads alone or
+// takes a native binary's place in the native upload. Discovery runs this for `--kind js` too, so
+// it reads only the headers that lead to Bun's section rather than parse the whole binary.
 fn is_bun_executable(path: &Path) -> bool {
     let Some(mut file) = open_regular_file(path) else {
         return false;
     };
     let mut magic = [0u8; 4];
-    if file.read_exact(&mut magic).is_err() {
-        return false;
-    }
-    if magic.starts_with(PE_MAGIC) {
-        return true;
-    }
-    if native::format_of(&magic).is_none()
+    if file.read_exact(&mut magic).is_err()
+        || !bun::has_program_magic(&magic)
         || !file
             .metadata()
             .is_ok_and(|meta| meta.len() <= MAX_READ_BYTES)
@@ -345,9 +340,7 @@ fn is_bun_executable(path: &Path) -> bool {
         return false;
     }
     let mut contents = magic.to_vec();
-    // symbolic can panic on a malformed binary, so the check runs under the guard native uploads use.
-    file.read_to_end(&mut contents).is_ok()
-        && crate::guard::guarded(|| Ok(native::is_compiled_bun_program(&contents))).unwrap_or(false)
+    file.read_to_end(&mut contents).is_ok() && bun::is_compiled_bun_program(&contents)
 }
 
 // Discovery never listed this file, so it can be a FIFO or a device, whose open or read blocks, or
@@ -754,6 +747,7 @@ pub fn find_sourcemap(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::native;
     use std::{ffi::CString, os::unix::ffi::OsStrExt, sync::mpsc, thread, time::Duration};
 
     const MAP: &str = r#"{"version":3,"sources":["a.ts"],"names":[],"mappings":"AAAA"}"#;
@@ -847,10 +841,47 @@ mod tests {
         )
         .unwrap();
         fs::write(folder.join("malformed"), malformed_bun_elf()).unwrap();
+        let app = bun::test_support::bun_app();
+        fs::write(
+            folder.join("macos"),
+            bun::test_support::macho_with_bun_section(&app),
+        )
+        .unwrap();
+        fs::write(
+            folder.join("windows"),
+            bun::test_support::pe_with_bun_section(&app),
+        )
+        .unwrap();
+        fs::write(folder.join("mz"), b"MZ, and no PE headers after it").unwrap();
+        fs::write(
+            folder.join("stalling"),
+            bun::test_support::macho_with_a_command_that_never_advances(),
+        )
+        .unwrap();
 
         for (case, place, expected) in [
             ("a compiled Bun program", Place::Copy("compiled"), true),
+            (
+                "a compiled Bun program for macOS",
+                Place::Copy("macos"),
+                true,
+            ),
+            (
+                "a compiled Bun program for Windows",
+                Place::Copy("windows"),
+                true,
+            ),
             ("an ordinary ELF binary", Place::Copy("runtime"), false),
+            (
+                "a file that only starts like a Windows program",
+                Place::Copy("mz"),
+                false,
+            ),
+            (
+                "a Mach-O file whose load command never advances",
+                Place::Copy("stalling"),
+                false,
+            ),
             (
                 "a binary whose Bun section is past its end",
                 Place::Copy("malformed"),

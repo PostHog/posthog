@@ -47,6 +47,7 @@
 // the worker ship as two files, and WORKER_PROTOCOL in hog/src/error-tracking/worker.ts must
 // equal it.
 
+mod bun;
 mod cleanup;
 mod constant;
 mod dsym;
