@@ -8939,6 +8939,20 @@ class TestTaskRunAPI(BaseTaskAPITest):
         assert logged_keys == expected_logged_keys
 
     @patch("products.tasks.backend.models.TaskRun.publish_stream_state_event")
+    def test_patch_cannot_take_a_pending_message_id_in_the_thread_forward_namespace(self, _mock_publish):
+        run = TaskRun.objects.create(task=self.create_task(), team=self.team, status=TaskRun.Status.IN_PROGRESS)
+
+        response = self.client.patch(
+            f"/api/projects/@current/tasks/{run.task_id}/runs/{run.id}/",
+            {"state": {"pending_user_message": "hi", "pending_user_message_id": "thread-forward:taken"}},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_200_OK
+        run.refresh_from_db()
+        assert not run.state["pending_user_message_id"].startswith("thread-forward:")
+
+    @patch("products.tasks.backend.models.TaskRun.publish_stream_state_event")
     def test_patch_cannot_mutate_protected_credential_state_keys(self, _mock_publish):
         trial_context = {"version": 1, "launch_id": "synthetic-launch"}
         trial_private = {"reports": {"synthetic-report": {"title": "Saved finding"}}}
@@ -17948,6 +17962,15 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
             (
                 "side_question_oversized_question",
                 {"jsonrpc": "2.0", "method": "side_question", "params": {"question": "x" * 10_001}},
+            ),
+            (
+                "id_in_the_thread_forward_namespace",
+                {
+                    "jsonrpc": "2.0",
+                    "method": "user_message",
+                    "params": {"content": "hello"},
+                    "id": "thread-forward:taken",
+                },
             ),
         ]
     )

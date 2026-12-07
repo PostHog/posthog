@@ -2243,6 +2243,16 @@ class TestTaskRun(TestCase):
         self.assertEqual(recorded[0]["id"], "m1")
         self.assertEqual(recorded[0]["content"], "retried")
 
+    def test_record_pending_followup_message_skips_an_already_echoed_id(self):
+        run = TaskRun.objects.create(task=self.task, team=self.team)
+        run.record_pending_followup_message("m1", "delivered one", accepted_at=django_timezone.now())
+        run.clear_echoed_followup_messages(self._prompt_entries([[{"type": "text", "text": "delivered one"}]]))
+
+        run.record_pending_followup_message("m1", "delivered one", accepted_at=django_timezone.now())
+
+        run.refresh_from_db()
+        self.assertFalse(run.has_pending_followup_messages)
+
     def test_record_pending_followup_message_caps_the_backlog_keeping_the_newest(self):
         run = TaskRun.objects.create(task=self.task, team=self.team)
 

@@ -1092,15 +1092,19 @@ class ThreadMessagesAPITestCase(ChannelTaskAPITestCase):
 
     @parameterized.expand(
         [
-            ("own_claim_after_temporal_unavailable", {}, status.HTTP_200_OK),
+            ("own_claim_after_temporal_unavailable", {}, False, status.HTTP_200_OK),
+            ("own_claim_of_a_comment_deleted_mid_signal", {}, True, status.HTTP_200_OK),
             (
                 "claim_of_another_message",
                 {"warm_activation_started": True, "warm_activation_message_id": "another-message"},
+                False,
                 status.HTTP_502_BAD_GATEWAY,
             ),
         ]
     )
-    def test_send_to_agent_releases_only_its_own_warm_claim(self, _name: str, claim: dict, expected_status: int):
+    def test_send_to_agent_releases_only_its_own_warm_claim(
+        self, _name: str, claim: dict, delete_mid_signal: bool, expected_status: int
+    ):
         TaskRun.objects.create(
             task=self.task,
             team=self.team,
@@ -1110,13 +1114,55 @@ class ThreadMessagesAPITestCase(ChannelTaskAPITestCase):
         message_id = self.peer_client.post(self._thread_url(), {"content": "try X"}).json()["id"]
         signal = "products.tasks.backend.temporal.client.signal_task_followup_message"
 
-        with patch(signal, side_effect=RPCError("signal failed", RPCStatusCode.UNAVAILABLE, b"")):
+        def unavailable(*args: object, **kwargs: object) -> None:
+            if delete_mid_signal:
+                self.peer_client.delete(f"{self._thread_url()}{message_id}/")
+            raise RPCError("signal failed", RPCStatusCode.UNAVAILABLE, b"")
+
+        with patch(signal, side_effect=unavailable):
             self.author_client.post(f"{self._thread_url()}{message_id}/send_to_agent/")
 
         other_id = self.peer_client.post(self._thread_url(), {"content": "try Y"}).json()["id"]
         with patch(signal):
             response = self.author_client.post(f"{self._thread_url()}{other_id}/send_to_agent/")
         self.assertEqual(response.status_code, expected_status, response.content)
+
+    def test_send_to_agent_does_not_report_a_forward_another_attempt_took_over(self):
+        TaskRun.objects.create(task=self.task, team=self.team, status=TaskRun.Status.IN_PROGRESS)
+        message_id = self.peer_client.post(self._thread_url(), {"content": "try X"}).json()["id"]
+
+        def reclaimed_mid_signal(*args: object, **kwargs: object) -> None:
+            TaskThreadMessage.objects.unscoped().filter(id=message_id).update(
+                forwarded_to_agent_at=django_timezone.now()
+            )
+
+        with patch(
+            "products.tasks.backend.temporal.client.signal_task_followup_message", side_effect=reclaimed_mid_signal
+        ):
+            response = self.author_client.post(f"{self._thread_url()}{message_id}/send_to_agent/")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.content)
+
+    def test_send_to_agent_signals_a_new_id_to_a_successor_run(self):
+        first_run = TaskRun.objects.create(task=self.task, team=self.team, status=TaskRun.Status.IN_PROGRESS)
+        message_id = self.peer_client.post(self._thread_url(), {"content": "try X"}).json()["id"]
+        url = f"{self._thread_url()}{message_id}/send_to_agent/"
+        signal = "products.tasks.backend.temporal.client.signal_task_followup_message"
+        sent_ids: list[str] = []
+
+        def unavailable(*args: str, **kwargs: object) -> None:
+            sent_ids.append(args[3])
+            raise RPCError("signal failed", RPCStatusCode.UNAVAILABLE, b"")
+
+        with patch(signal, side_effect=unavailable):
+            self.author_client.post(url)
+        TaskRun.objects.filter(id=first_run.id).update(status=TaskRun.Status.COMPLETED)
+        TaskRun.objects.create(task=self.task, team=self.team, status=TaskRun.Status.IN_PROGRESS)
+        with patch(signal, side_effect=lambda *args, **kwargs: sent_ids.append(args[3])):
+            response = self.author_client.post(url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertEqual(len(set(sent_ids)), 2)
 
     @parameterized.expand(
         [
