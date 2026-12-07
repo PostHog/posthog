@@ -26,6 +26,13 @@ const withSetupTabContext: Decorator = function SetupTabContextDecorator(Story):
     return <Story />
 }
 
+// The app gives its shell the viewport height, so the backdrop fills the page. The runner gives the shell an auto
+// height unless this class is set, and the backdrop then stops under the card.
+const pinShellToViewport = (): (() => void) => {
+    document.body.classList.add('storybook-viewport-layout')
+    return () => document.body.classList.remove('storybook-viewport-layout')
+}
+
 const meta: Meta = {
     title: 'Scenes-App/OAuth/Setup tab',
     parameters: {
@@ -58,6 +65,7 @@ type Story = StoryObj<{}>
 
 export const NewTab: Story = {
     decorators: [withSetupTabContext],
+    beforeEach: pinShellToViewport,
     render: () => <App />,
     parameters: { pageUrl: `${urls.oauthSetupTab()}?client_id=example-client&project_id=${SETUP_PROJECT.id}` },
 }
