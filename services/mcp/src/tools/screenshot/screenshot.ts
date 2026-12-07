@@ -20,6 +20,7 @@ const POLL_INTERVAL_MS = 2000
 // Past the render worker's own 90 s timeout, so a slow render ends in its own `exception`.
 const RENDER_DEADLINE_MS = 100_000
 const EXPORT_TTL_MS = 60 * 60 * 1000
+const EXPORT_FORMAT = 'image/png'
 
 type Target = {
     label: string
@@ -64,6 +65,14 @@ const schema = z.preprocess(
         id: z
             .union([z.number().int().positive(), z.string().min(1)])
             .describe('Numeric id of the dashboard, or numeric id or 8-character `short_id` of the insight.'),
+        export_id: z
+            .number()
+            .int()
+            .positive()
+            .optional()
+            .describe(
+                'The `export_id` from a "still rendering" error. Pass it with the same `type` and `id` to wait for that render and not start a new one.'
+            ),
     })
 )
 
@@ -71,24 +80,57 @@ type Params = z.infer<typeof schema>
 
 type Result = WithImages<WithPostHogUrl<{ summary: string }>>
 
-type ExportedAsset = { id: number; has_content: boolean; exception: string | null }
+type ExportedAsset = {
+    id: number
+    has_content: boolean
+    exception: string | null
+    export_format?: string
+    dashboard?: number | null
+    insight?: number | null
+}
 
-async function renderExport(context: Context, projectId: string, target: Target): Promise<number> {
-    const deadline = Date.now() + RENDER_DEADLINE_MS
-    let asset = await context.api.request<ExportedAsset>({
+function startExport(context: Context, projectId: string, target: Target): Promise<ExportedAsset> {
+    return context.api.request<ExportedAsset>({
         method: 'POST',
         path: `/api/projects/${projectId}/exports/`,
         body: {
             ...target.exportBody,
-            export_format: 'image/png',
+            export_format: EXPORT_FORMAT,
             export_context: { image_size: { width: RENDER_WIDTH } },
             expires_after: new Date(Date.now() + EXPORT_TTL_MS).toISOString(),
         },
     })
+}
+
+async function findExport(
+    context: Context,
+    projectId: string,
+    target: Target,
+    exportId: number
+): Promise<ExportedAsset> {
+    const asset = await context.api.request<ExportedAsset>({
+        method: 'GET',
+        path: `/api/projects/${projectId}/exports/${exportId}/`,
+    })
+    const [field, id] = Object.entries(target.exportBody)[0] as ['dashboard' | 'insight', number]
+    if (asset.export_format !== EXPORT_FORMAT || asset[field] !== id) {
+        throw new MCPToolResultError(
+            `Export ${exportId} is not a screenshot of ${target.label}. Call again without \`export_id\` to start a new render.`,
+            'validation'
+        )
+    }
+    return asset
+}
+
+async function renderExport(context: Context, projectId: string, target: Target, exportId?: number): Promise<number> {
+    const deadline = Date.now() + RENDER_DEADLINE_MS
+    let asset = exportId
+        ? await findExport(context, projectId, target, exportId)
+        : await startExport(context, projectId, target)
     while (!asset.has_content && !asset.exception) {
         if (Date.now() >= deadline) {
             throw new MCPToolResultError(
-                `The screenshot of ${target.label} is still rendering. Try again in a minute.`,
+                `The screenshot of ${target.label} is still rendering. Call again with \`export_id\` ${asset.id} to wait for it.`,
                 'timeout'
             )
         }
@@ -132,7 +174,7 @@ const screenshot = (): ToolBase<typeof schema, Result> => ({
     handler: async (context: Context, params: Params) => {
         const projectId = encodeURIComponent(await context.stateManager.getProjectId())
         const target = await TARGETS[params.type](context, projectId, params.id)
-        const assetId = await renderExport(context, projectId, target)
+        const assetId = await renderExport(context, projectId, target, params.export_id)
 
         const first = await fetchBand(context, projectId, assetId, 0, BAND_HEIGHT)
         const width = Number(first.headers.get('X-PostHog-Image-Width')) || RENDER_WIDTH

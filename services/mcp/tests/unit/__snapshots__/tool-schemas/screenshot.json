@@ -1,6 +1,12 @@
 {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
+        "export_id": {
+            "description": "The `export_id` from a \"still rendering\" error. Pass it with the same `type` and `id` to wait for that render and not start a new one.",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991,
+            "type": "integer"
+        },
         "id": {
             "anyOf": [
                 {

@@ -156,4 +156,56 @@ describe('screenshot', () => {
             'GET /api/projects/7/exports/5/',
         ])
     })
+
+    it('names the export in the error when the render outlasts the wait', async () => {
+        vi.useFakeTimers()
+        const { context } = makeContext(1000, Array(60).fill({ id: 5, has_content: false, exception: null }))
+
+        const outcome = screenshot()
+            .handler(context, { type: 'dashboard', id: 12 })
+            .catch((error: unknown) => error)
+        await vi.advanceTimersByTimeAsync(102_000)
+
+        expect(await outcome).toEqual(
+            new MCPToolResultError(
+                'The screenshot of dashboard 12 is still rendering. Call again with `export_id` 5 to wait for it.',
+                'timeout'
+            )
+        )
+    })
+
+    it('waits for the render that `export_id` names and starts no new one', async () => {
+        vi.useFakeTimers()
+        const pending = { id: 5, export_format: 'image/png', dashboard: 12, has_content: false, exception: null }
+        const { context, request } = makeContext(1000, [pending, { ...pending, has_content: true }])
+
+        const outcome = screenshot().handler(context, { type: 'dashboard', id: 12, export_id: 5 })
+        await vi.advanceTimersByTimeAsync(2000)
+
+        expect(toolResultImages(await outcome)).toHaveLength(1)
+        expect(request.mock.calls.map(([opts]) => `${opts.method} ${opts.path}`)).toEqual([
+            'GET /api/projects/7/exports/5/',
+            'GET /api/projects/7/exports/5/',
+            'GET /api/projects/7/exports/5/content/',
+        ])
+    })
+
+    it.each([
+        { name: 'another dashboard', asset: { export_format: 'image/png', dashboard: 13 } },
+        { name: 'another format', asset: { export_format: 'application/pdf', dashboard: 12 } },
+    ])('refuses an `export_id` of $name and fetches no image', async ({ asset }) => {
+        const { context, request } = makeContext(1000, [{ id: 5, has_content: true, exception: null, ...asset }])
+
+        const error = await screenshot()
+            .handler(context, { type: 'dashboard', id: 12, export_id: 5 })
+            .catch((e: unknown) => e)
+
+        expect(error).toEqual(
+            new MCPToolResultError(
+                'Export 5 is not a screenshot of dashboard 12. Call again without `export_id` to start a new render.',
+                'validation'
+            )
+        )
+        expect(request).toHaveBeenCalledTimes(1)
+    })
 })
