@@ -23,12 +23,12 @@ This skill covers the parts that are easy to get wrong: when a test is the right
 
 ## Pick the right step
 
-| The user wants to                                                  | Use                                                                                    |
-| ------------------------------------------------------------------ | -------------------------------------------------------------------------------------- |
-| Find out which of two versions works better, and roll out the winner | `ab_test` with two branches                                                            |
-| Find out whether a message matters at all                          | `ab_test` with a **holdout** challenger: a branch that sends nothing                   |
+| The user wants to                                                                | Use                                                                                   |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Find out which of two versions works better, and roll out the winner             | `ab_test` with two branches                                                           |
+| Find out whether a message matters at all                                        | `ab_test` with a **holdout** challenger: a branch that sends nothing                  |
 | Spread people over branches without judging anything, such as load or a rotation | `random_cohort_branch`. It draws again on every run, is not sticky and has no results |
-| Test more than two versions                                        | Not possible in one step: a test has exactly two branches. Test two at a time          |
+| Test more than two versions                                                      | Not possible in one step: a test has exactly two branches. Test two at a time         |
 
 A holdout answers a different question from a two-email test. When the user asks "is this email worth sending?", offer the holdout.
 
@@ -41,7 +41,7 @@ A holdout answers a different question from a two-email test. When the user asks
    - Only the challenger can be a holdout, and a holdout branch sends nothing: no email, SMS, push or webhook. It can wait or exit.
 3. **Check the trigger.** Every run must have a person to keep them on one branch: an event trigger, a cohort, or a batch of persons. Any other trigger, such as a webhook or a batch of groups, can't carry a test.
 4. **Test-run both branches.** `workflows-test-run` always sends a test run down control, so walk the challenger by starting at its first step with `current_action_id`.
-5. **Publish.** For a draft workflow, enable it with `workflows-enable`. For a live workflow, `workflows-patch-graph` stages a draft, and `workflows-publish` previews and then confirms it. Both need the user's go-ahead: publishing starts the test for real people.
+5. **Publish.** For a draft workflow, enable it with `workflows-enable`. For a live workflow, `workflows-patch-graph` stages a draft, and `workflows-publish` previews and then confirms it. Both need the user's go-ahead: publishing starts the test for real people. A live workflow's draft can hold other staged changes, and publishing puts all of them live, so show the user every change in the draft first.
 6. **Confirm it started.** Read the workflow again with `workflows-get`. A started step's `config` holds an `experiment_id` in place of its arms and metric.
 
 When publishing refuses, the message names the fix. [references/step-config.md](references/step-config.md) lists each refusal and what to change.
@@ -90,7 +90,7 @@ The experiment's name is the workflow's name and the step's name. Its variants a
 
 There is no workflow tool to promote or stop a test. Use the experiment tools, and ask the user first: each one changes who gets which branch.
 
-- **Ship a branch now:** `experiment-ship-variant` with `variant_key` `control` or `test`, and `release_to_everyone` true, as the hourly check does. Resume a paused test with `experiment-resume` first. New people all get that branch, and people already in the test finish theirs. Use it when the user wants to pick before the hourly check does, or after an auto-ship was refused.
+- **Ship a branch now:** `experiment-ship-variant` with `variant_key` `control` or `test`, and `release_to_everyone` true, as the hourly check does. On a paused test, shipping changes the split but leaves its flag off, so everyone still gets control. Say so, and don't resume it first: resuming brings the old split back. New people all get that branch, and people already in the test finish theirs. Use it when the user wants to pick before the hourly check does, or after an auto-ship was refused.
 - **Stop the test:** ship `control` with `experiment-ship-variant`. That ends the test and keeps the current version for everyone.
 - **Don't stop it with `experiment-end` alone.** It ends the experiment but leaves people split between the branches, and the test never ships.
 - **Check guardrails before a manual ship.** Shipping by hand skips the bounce and complaint check. Compare both branches' rates and tell the user about any rise or missing result before they confirm.
