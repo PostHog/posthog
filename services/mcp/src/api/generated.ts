@@ -372,7 +372,7 @@ export namespace Schemas {
     } as const;
 
     export interface AEOEngineSetting {
-      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** 'web_search' when the engine searches the web while answering, 'no_search' when it answers from training data alone. A no-search engine never cites, so read its mention rate.
        *
@@ -389,6 +389,45 @@ export namespace Schemas {
        * * `every_3_days` - Every 72 hours
        * * `weekly` - Weekly */
       frequency: CheckFrequencyEnum;
+    }
+
+    export interface AEOHeadToHeadTopic {
+      /** The prompt topic the checks ran with. Spellings that differ only in letter case are one topic. Empty for prompts with no topic. */
+      topic: string;
+      /** Answered checks whose text names both the project's brand and the competitor: the denominator of 'own_first_share'. An answer that only cites one of them is not shared, because it has no mention order. */
+      shared_answers: number;
+      /** Of those, the answers whose text names the project's brand before the competitor. */
+      own_first: number;
+      /** Share (0-1) of the shared answers that name the project's brand first. */
+      own_first_share: number;
+      /** The project's average place in the shared answers, by first mention among the ranked brands. 1 means named before every other ranked brand; lower is better. */
+      own_average_place: number;
+      /** The competitor's average place in the shared answers, by first mention among the ranked brands. Brands named at one offset share a place. */
+      rival_average_place: number;
+    }
+
+    export interface AEOHeadToHead {
+      /** The shared answers per topic, the topics with the most first, and the prompts with no topic last. */
+      topics: AEOHeadToHeadTopic[];
+      /** Answered checks whose text names both the project's brand and the competitor: the denominator of 'own_first_share'. An answer that only cites one of them is not shared, because it has no mention order. */
+      shared_answers: number;
+      /** Of those, the answers whose text names the project's brand before the competitor. */
+      own_first: number;
+      /** Share (0-1) of the shared answers that name the project's brand first. */
+      own_first_share: number;
+    }
+
+    export interface AEOHeadToHeadPrompt {
+      /** ID of the tracked prompt. */
+      prompt_id: string;
+      /** The prompt's current text. */
+      prompt: string;
+      /** Answered checks whose text names both the project's brand and the competitor: the denominator of 'own_first_share'. An answer that only cites one of them is not shared, because it has no mention order. */
+      shared_answers: number;
+      /** Of those, the answers whose text names the project's brand before the competitor. */
+      own_first: number;
+      /** Share (0-1) of the shared answers that name the project's brand first. */
+      own_first_share: number;
     }
 
     export interface AEOKeyword {
@@ -418,7 +457,7 @@ export namespace Schemas {
     }
 
     export interface AEOModifierEngineCount {
-      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** Answers from this engine whose searches used the modifier. */
       answers: number;
@@ -659,7 +698,7 @@ export namespace Schemas {
     }
 
     export interface AEOPromptEngineCheck {
-      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** 'web_search' when the engine could search the web, 'no_search' when it answered from training data alone.
        *
@@ -802,7 +841,7 @@ export namespace Schemas {
       id: string;
       /** Groups the checks of one daily run across prompts and engines. */
       run_id: string;
-      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** 'web_search' when the engine could search the web, 'no_search' when it answered from training data alone and so never cites.
        *
@@ -871,7 +910,7 @@ export namespace Schemas {
       id: string;
       /** Groups the checks of one daily run across prompts and engines. */
       run_id: string;
-      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** 'web_search' when the engine could search the web, 'no_search' when it answered from training data alone and so never cites.
        *
@@ -944,7 +983,7 @@ export namespace Schemas {
     export interface AEOPromptDailyEngineStats {
       /** Day, in the project's timezone. */
       date: string;
-      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** Checks on this engine that day, failed ones included. */
       checks: number;
@@ -962,7 +1001,7 @@ export namespace Schemas {
     }
 
     export interface AEOPromptEngineDomainShare {
-      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** One of the most cited domains across all engines in the window. */
       domain: string;
@@ -973,7 +1012,7 @@ export namespace Schemas {
     }
 
     export interface AEOPromptEngineSentiment {
-      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** Answers in the last 30 days whose brand sentences read positive. */
       positive: number;
@@ -996,7 +1035,7 @@ export namespace Schemas {
          * @nullable
          */
       readonly mention_rate: number | null;
-      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** Checks of the prompt on this engine, failed ones included. */
       checks: number;
@@ -1125,14 +1164,14 @@ export namespace Schemas {
          * @nullable
          */
       avg_position: number | null;
-      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
     }
 
     export interface AEOPromptSetEngineTopicCounts {
       /** Share (0-1) of the answers that name the brand: 'mentioned' over 'answers'. */
       readonly mention_rate: number;
-      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** Topic the checks ran with. Empty for prompts that have no topic. Matches 'topic' in 'topics'. */
       topic: string;
@@ -1140,6 +1179,34 @@ export namespace Schemas {
       answers: number;
       /** Of those answers, how many name the brand. A cited answer counts as a mention. */
       mentioned: number;
+    }
+
+    export interface AEOPromptSetHeadToHeadPrompts {
+      /** Every prompt of the topic with a shared answer, the ones with the most first. */
+      prompts: AEOHeadToHeadPrompt[];
+      /** Length of the window in days. */
+      days: number;
+      /** First day of the window, in the project's timezone. */
+      window_from: string;
+      /** Last day of the window, in the project's timezone. */
+      window_to: string;
+      /** Which checks every count covers: 'all', 'branded' or 'non_branded' prompts, as requested.
+       *
+       * * `all` - All
+       * * `branded` - Branded
+       * * `non_branded` - Non-branded */
+      branded: BrandedSegmentEnum;
+      /**
+         * The answer engine every count covers, as requested. Null when every engine counts.
+         * @nullable
+         */
+      engine: string | null;
+      /** The topic the prompts ran with, as requested. Empty for prompts with no topic. */
+      topic: string;
+      /** The competitor's registrable domain. */
+      domain: string;
+      /** The competitor's name in the brand catalog. */
+      name: string;
     }
 
     export interface AEOPromptSetMovers {
@@ -1296,6 +1363,8 @@ export namespace Schemas {
     }
 
     export interface AEORankedBrand {
+      /** Mention order against the project's brand in the answers that name both. Null for the project's own brand, and for a competitor no answer names next to it. */
+      head_to_head: AEOHeadToHead | null;
       /** Registrable domain of the brand, for example 'example.com'. */
       domain: string;
       /** The word an answer must contain to count as naming the brand. For the project's own brand, a comma-separated list where any name counts. */
@@ -1319,11 +1388,23 @@ export namespace Schemas {
          * @nullable
          */
       previous_visibility: number | null;
+      /** Answers in the current window that name the brand and have a sentiment for it: the base of 'positive_share', 'neutral_share' and 'negative_share'. */
+      sentiment_scored: number;
       /**
-         * The share (0-1) of scored answers naming the brand whose sentences about it were positive. Null when none of them was scored yet.
+         * Share (0-1) of the scored answers naming the brand whose sentences about it were positive. Null when none of them was scored yet.
          * @nullable
          */
       positive_share: number | null;
+      /**
+         * Share (0-1) of the scored answers naming the brand whose sentences about it were neutral. Null when none of them was scored yet.
+         * @nullable
+         */
+      neutral_share: number | null;
+      /**
+         * Share (0-1) of the scored answers naming the brand whose sentences about it were negative. Null when none of them was scored yet.
+         * @nullable
+         */
+      negative_share: number | null;
     }
 
     export interface AEORankedBrandDay {
@@ -13348,6 +13429,8 @@ export namespace Schemas {
       scatter?: ScatterChartSettings | null;
       seriesBreakdownColumn?: string | null;
       showAnnotations?: boolean | null;
+      /** Dashes each line and area series into its last point, for a last row whose period is still in progress. */
+      showLastPointAsIncomplete?: boolean | null;
       showLegend?: boolean | null;
       showMovingAverage?: boolean | null;
       showNullsAsZero?: boolean | null;
@@ -13616,6 +13699,14 @@ export namespace Schemas {
       referenceLines?: ReferenceLines | null;
     }
 
+    export type PivotInitialState = typeof PivotInitialState[keyof typeof PivotInitialState];
+
+
+    export const PivotInitialState = {
+      Expanded: 'expanded',
+      Collapsed: 'collapsed',
+    } as const;
+
     export type Operator1 = typeof Operator1[keyof typeof Operator1];
 
 
@@ -13765,6 +13856,8 @@ export namespace Schemas {
       missingDates?: MissingDates | null;
       /** Split the returned groups into charts using these ordered dimension IDs. */
       panes?: BIPaneSettings | null;
+      /** Initial state of row and column groups, including on dashboard tiles. Unset means expanded. */
+      pivotInitialState?: PivotInitialState | null;
       /** Executable catalog query snapshot. Dates and grouping belong to the definition, not the shelves. */
       querySnapshot?: HogQLQuery | null;
       resultFilterGroup?: BIConditionGroup | null;
@@ -19352,6 +19445,36 @@ export namespace Schemas {
     } as const;
 
     /**
+     * * `search` - Search
+     * * `refresh` - Refresh
+     * * `waiting_for_outcomes` - Waiting for outcomes
+     * * `needs_attention` - Needs attention
+     */
+    export type AutoresearchPipelineResearchModeEnum = typeof AutoresearchPipelineResearchModeEnum[keyof typeof AutoresearchPipelineResearchModeEnum];
+
+
+    export const AutoresearchPipelineResearchModeEnum = {
+      Search: 'search',
+      Refresh: 'refresh',
+      WaitingForOutcomes: 'waiting_for_outcomes',
+      NeedsAttention: 'needs_attention',
+    } as const;
+
+    /**
+     * * `backend` - Backend
+     * * `agent` - Agent
+     * * `person` - Person
+     */
+    export type AutoresearchPipelineResearchModeSourceEnum = typeof AutoresearchPipelineResearchModeSourceEnum[keyof typeof AutoresearchPipelineResearchModeSourceEnum];
+
+
+    export const AutoresearchPipelineResearchModeSourceEnum = {
+      Backend: 'backend',
+      Agent: 'agent',
+      Person: 'person',
+    } as const;
+
+    /**
      * * `draft` - Draft
      * * `bootstrapping` - Bootstrapping
      * * `running` - Running
@@ -19498,6 +19621,29 @@ export namespace Schemas {
          * @nullable
          */
       readonly research_backoff_failed_runs: number | null;
+      /** What the next scheduled research run is. search: the agent's full search, on the explore and maintain schedule. refresh: a run that only refits the champion on fresh data, with 1 iteration, every research_interval_days. waiting_for_outcomes: no scheduled research until the champion has realized results. needs_attention: no scheduled research until a person looks. In every mode a live pipeline keeps scoring, and a champion that cannot score still gets a rescue run.
+       *
+       * * `search` - Search
+       * * `refresh` - Refresh
+       * * `waiting_for_outcomes` - Waiting for outcomes
+       * * `needs_attention` - Needs attention */
+      readonly research_mode: AutoresearchPipelineResearchModeEnum;
+      /** Who set research_mode: agent (a training run's verdict, which the backend's evidence supported), backend (PostHog moved the pipeline back to search) or person. Null until the mode first changes.
+       *
+       * * `backend` - Backend
+       * * `agent` - Agent
+       * * `person` - Person */
+      readonly research_mode_source: AutoresearchPipelineResearchModeSourceEnum | null;
+      /**
+         * Why research_mode was set: the agent's verdict reason, or the backend's reason for moving back to search. Null when a person set it, or before the mode first changed.
+         * @nullable
+         */
+      readonly research_mode_reason: string | null;
+      /**
+         * When research_mode last changed. Null before the mode first changed.
+         * @nullable
+         */
+      readonly research_mode_changed_at: string | null;
       /**
          * Why the best model of the newest completed training run did not go live, for example a failed fit or a failed scorability check. Set only while the pipeline is bootstrapping with no champion.
          * @nullable
@@ -19685,6 +19831,13 @@ export namespace Schemas {
          * @nullable
          */
       agent_reasoning_effort?: string | null;
+      /** Update only. What the next scheduled research run is: 'search' (the agent's full search, which costs a full run of iterations_per_run), 'refresh' (only refit the current model on fresh data, 1 iteration per run) or 'needs_attention' (no scheduled research until a person changes it). 'waiting_for_outcomes' cannot be set by a person. A mode you set is never changed by the agent or by PostHog, except that 'search' hands the choice back to the agent's verdicts from the next run.
+       *
+       * * `search` - Search
+       * * `refresh` - Refresh
+       * * `waiting_for_outcomes` - Waiting for outcomes
+       * * `needs_attention` - Needs attention */
+      research_mode?: AutoresearchPipelineResearchModeEnum;
       /**
          * Target AUC threshold (0-1). Training stops early if reached. Default: 0.75.
          * @minimum 0
@@ -19887,6 +20040,7 @@ export namespace Schemas {
      * * `scheduled` - Scheduled
      * * `rescue` - Rescue
      * * `manual` - Manual
+     * * `refresh` - Refresh
      */
     export type AutoresearchTrainingRunKickoffReasonEnum = typeof AutoresearchTrainingRunKickoffReasonEnum[keyof typeof AutoresearchTrainingRunKickoffReasonEnum];
 
@@ -19896,6 +20050,7 @@ export namespace Schemas {
       Scheduled: 'scheduled',
       Rescue: 'rescue',
       Manual: 'manual',
+      Refresh: 'refresh',
     } as const;
 
     /**
@@ -20050,12 +20205,13 @@ export namespace Schemas {
        * * `completed` - Completed
        * * `failed` - Failed */
       readonly status: ZendeskImportJobStatusEnum;
-      /** Why the run started: explore (the first burst of daily runs), scheduled (the research interval), rescue (the champion cannot score) or manual (a person or an agent asked). Null for older runs.
+      /** Why the run started: explore (the first burst of daily runs), scheduled (the research interval), refresh (the pipeline's research mode is refresh, so the run only refits the champion), rescue (the champion cannot score) or manual (a person or an agent asked). Null for older runs.
        *
        * * `explore` - Explore
        * * `scheduled` - Scheduled
        * * `rescue` - Rescue
-       * * `manual` - Manual */
+       * * `manual` - Manual
+       * * `refresh` - Refresh */
       readonly kickoff_reason: AutoresearchTrainingRunKickoffReasonEnum | null;
       /**
          * Runtime that drove the training agent, 'claude' or 'codex'. Null for older runs and runs with no task.
@@ -20107,7 +20263,7 @@ export namespace Schemas {
          * @nullable
          */
       readonly next_steps: readonly string[] | null;
-      /** The training agent's advice on what the pipeline's research should do next: continue, refresh_only, wait_for_outcomes or needs_attention. Evidence only; it does not change the schedule. Null when the agent gave none.
+      /** The training agent's advice on what the pipeline's research should do next: continue, refresh_only, wait_for_outcomes or needs_attention. Advice: completion applies it to the pipeline's research mode only when the backend's evidence supports it (see verdict_applied). Null when the agent gave none.
        *
        * * `continue` - Continue
        * * `refresh_only` - Refresh only
@@ -20124,6 +20280,11 @@ export namespace Schemas {
          * @nullable
          */
       readonly verdict_next_run_in_days: number | null;
+      /**
+         * Whether completion applied the verdict to the pipeline's research mode. False when the run was started by hand or by an external agent (advice only), when a person set the mode, or when the backend's evidence did not support the verdict. Null when the run has no verdict, or completed before verdicts were applied.
+         * @nullable
+         */
+      readonly verdict_applied: boolean | null;
       /** Facts the backend computed about the pipeline's research when this run completed. Null until the run completes, and for runs completed before the evidence existed or whose evidence could not be computed. */
       readonly research_evidence: AutoresearchResearchEvidence | null;
       /** Per-iteration breakdown — every recipe the agent tried this run, kept or discarded, with its model spec, holdout/train AUC, and one-line rationale. Ordered by iteration_number. */
@@ -30216,12 +30377,18 @@ export namespace Schemas {
     }
 
     /**
+     * The same `settings` you'd start the import with, such as Mailgun's `region`.
+     */
+    export type CheckDomainSetupSettings = {[key: string]: string};
+
+    /**
      * * `customerio` - Customer.io
      * * `resend` - Resend
      * * `postmark` - Postmark
      * * `sendgrid` - SendGrid
      * * `mailgun` - Mailgun
      * * `mailchimp` - Mailchimp
+     * * `loops` - Loops
      */
     export type ImportProviderKeyEnum = typeof ImportProviderKeyEnum[keyof typeof ImportProviderKeyEnum];
 
@@ -30233,6 +30400,7 @@ export namespace Schemas {
       Sendgrid: 'sendgrid',
       Mailgun: 'mailgun',
       Mailchimp: 'mailchimp',
+      Loops: 'loops',
     } as const;
 
     export interface CheckDomainSetup {
@@ -30243,13 +30411,16 @@ export namespace Schemas {
        * * `postmark` - Postmark
        * * `sendgrid` - SendGrid
        * * `mailgun` - Mailgun
-       * * `mailchimp` - Mailchimp */
+       * * `mailchimp` - Mailchimp
+       * * `loops` - Loops */
       provider: ImportProviderKeyEnum;
       /**
          * The provider's API key, the same one you'd start the import with. It isn't stored.
          * @maxLength 512
          */
       api_key: string;
+      /** The same `settings` you'd start the import with, such as Mailgun's `region`. */
+      settings?: CheckDomainSetupSettings;
     }
 
     export interface CheckFailedSignalExtra {
@@ -33310,7 +33481,7 @@ export namespace Schemas {
       next_steps?: string[] | null;
       /** Short id of the report notebook you built for this run. Stored in the run summary only if the notebook exists in this project; an unknown id is dropped and does not fail the completion. */
       report_notebook_short_id?: string;
-      /** Your advice on what this pipeline's research should do next: 'continue' (the search still finds gains or has more to try), 'refresh_only' (the search is finished; keep the model fresh with retrains), 'wait_for_outcomes' (nothing more can be learned until realized results arrive) or 'needs_attention' (the data or the definition has a problem that training cannot fix). The backend treats it as evidence and checks it against its own data. An unknown value is dropped and does not fail the completion.
+      /** Your advice on what this pipeline's research should do next: 'continue' (the search still finds gains or has more to try), 'refresh_only' (the search is finished; keep the model fresh with retrains), 'wait_for_outcomes' (nothing more can be learned until realized results arrive) or 'needs_attention' (the data or the definition has a problem that training cannot fix). The backend checks it against its own data and sets the pipeline's research mode only when the data supports it, and never on a run started by hand or by an external agent. An unknown value is dropped and does not fail the completion.
        *
        * * `continue` - Continue
        * * `refresh_only` - Refresh only
@@ -41840,6 +42011,10 @@ export namespace Schemas {
       readonly gate: RunGateEnum;
       /** How many open approvals this run rests on have a baseline that changed after the approval, because another pull request merged a different picture for the same snapshot. A run that would pass gets a failing commit status while this is above 0. Update the branch and review the new run. Only for current `commit_status` pull request runs, and only on the single-run read: 0 elsewhere and in lists. */
       readonly stale_approval_count: number;
+      /** The identifiers of the snapshots counted in `stale_approval_count`, sorted. Empty wherever `stale_approval_count` is 0. */
+      readonly stale_approval_identifiers: readonly string[];
+      /** Whether a finalize leaves the run red because of stale approvals. False when finalizing replaces each of them, which happens when another merge landed the same picture this run shows for the snapshot. When true, update the branch and review the new run instead. */
+      readonly stale_approvals_block_finalize: boolean;
       id: string;
       repo_id: string;
       status: string;
@@ -50039,6 +50214,7 @@ export namespace Schemas {
      * * `turn_ended_without_response` - turn_ended_without_response
      * * `subscription_usage_limit` - subscription_usage_limit
      * * `task_spend_limit` - task_spend_limit
+     * * `gateway_usage_limit` - gateway_usage_limit
      * * `agent_error` - agent_error
      * * `ActiveSessionCapError` - ActiveSessionCapError
      */
@@ -50062,6 +50238,7 @@ export namespace Schemas {
       TurnEndedWithoutResponse: 'turn_ended_without_response',
       SubscriptionUsageLimit: 'subscription_usage_limit',
       TaskSpendLimit: 'task_spend_limit',
+      GatewayUsageLimit: 'gateway_usage_limit',
       AgentError: 'agent_error',
       ActiveSessionCapError: 'ActiveSessionCapError',
     } as const;
@@ -59149,7 +59326,7 @@ export namespace Schemas {
       key: string;
       /** Comparison operator */
       operator: string;
-      /** Expected property value */
+      /** Expected property value. Null for operators that take no value, such as `is_set` and `is_not_set`. */
       value: unknown;
       /** Property type (person, group, etc.) */
       type: string;
@@ -63789,7 +63966,7 @@ export namespace Schemas {
     } as const;
 
     /**
-     * Type-specific config keyed by action type. trigger: {type: event|webhook|manual|batch|schedule|tracking_pixel|internal-event, filters?}. An active event trigger must name at least one event, action or property filter; with filters.source 'person-updates' that means at least one property filter. internal-event requires filters.events naming one or more allowed event ids, and runs once for each matching event on the internal-events stream. Runs are person-less, so person-dependent steps are rejected. $slack_message_received takes filters: {properties: [<cond>]} over the message properties (channel, user, bot_id, text, subtype, is_thread_reply), and requires an exact-match channel filter; without one it runs on every message in every connected channel. $github_event_received takes filters: {properties: [<cond>]} over the delivery properties (repository, event_type, action, sender, bot_sender, own_app, author_association, actor_access, title, body, review_state, branch, repository_visibility), and requires exact-match repository and event_type filters; without them it runs on every delivery from every connected repository. webhook and manual triggers also require template_id: 'template-source-webhook', and tracking_pixel requires template_id: 'template-source-webhook-pixel'. filters shape: {events: [{id, name, type:'events', properties:[<cond>]}], properties:[<cond>], actions:[...], filter_test_accounts:<bool>}. <cond>: {key, value, operator, type: event|person|group}, or {key: 'id', type: 'cohort', value: <cohort_id>, operator: 'in'} to reference a cohort. batch triggers may set filters.audience_type: 'persons' (default) or 'accounts'. An accounts audience fans out one run per customer analytics account and takes account filters instead: properties entries of type 'account_custom_property' (key = definition id), plus tag_names: [<str>], assignment_status: 'all'|'assigned'|'unassigned', and assigned_to_user_ids: [<int>] when assignment_status is 'assigned'. all_roles_unassigned remains accepted for workflows saved before assignment_status was added. function*: {template_id, inputs: {<key>: {value: <str>}}}. Wrap values in {value:...} to enable hog templating ({person.x}, {event.x}); flat strings won't interpolate. function_email also accepts tracking_enabled?: <bool> (default true) - when false, no open pixel is injected, links are not rewritten, and the send skips ESP-level open/click tracking, so opens and clicks are not recorded for that step (delivery/bounce/unsubscribe still are). function_email also accepts run_link_tag_enabled?: <bool> (default true) - when false, tracked link clicks in that email are not connected to the sessions they start. The project setting workflows_config.email_workflow_run_link_tag_enabled turns it off for every email. function_email also accepts click_tracking_enabled?: <bool> (defaults to false when sensitive is true, true otherwise) to override link click tracking without turning off opens. function_push also accepts sensitive?: <bool> (default false) - when true, the notification is still sent but PostHog keeps no copy of its title, subtitle, body or image, and the run keeps no variables, so it can't be rerun. email_sandbox: {message_category_id?, message_category_type?: marketing|transactional, inputs: {email: {templating: hog|liquid, value: {to: {email, name?}, subject, preheader?, text?, html?, design?}}}}. Sends from the PostHog test sender to members of the organization only, so it takes no sender, reply-to, template, headers or attachments. Needs text or html. Only workflows, not broadcasts or templates, can hold it. Dictionary input values are template strings too — write booleans/numbers as single-expression templates ('{true}', '{42}'), which evaluate to the typed value. delay: waits a fixed span or until a per-person/-event date — set EXACTLY ONE of delay_duration or delay_until. {delay_duration: '<number><unit>'} where unit is s|m|h|d, at most 365d, 24h, 60m or 60s. Fractions OK ('1.5d'=36h). A larger value is rejected. delay_until: {expression: '<SQL>', offset?: '<±number><unit>'} waits until the date expression evaluates to (an ISO string, unix seconds, or a date value all resolve to the same instant); offset is a signed duration shifting it ('-1d' a day before, '2h' two hours after). expression is compiled server-side, so any bytecode sent with it is discarded. A person property is person.properties.<key>; an event property is properties.<key>, as the 'event.' prefix resolves to nothing and aborts the run. Optional timezone (IANA name), use_person_timezone (read $geoip_time_zone) and fallback_timezone decide which zone a date with no offset of its own is read in; a date that states an offset, and unix seconds, ignore them. Default UTC. Optional sibling max_delay_duration (default 30d, at most 365d, same '<number><unit>' format) caps how far past the step's start the wait may run. conditional_branch: {conditions: [{filters}, ...]}. Index N matches the 'branch' edge with index:N. random_cohort_branch: {cohorts: [{percentage: <number>, name?}, ...]}. Index N matches the 'branch' edge with index:N; percentages are relative weights, so they should sum to 100 but a total above or below that still splits traffic in the given proportions. wait_until_condition: {condition: {filters}, events?: [{filters: {events: [{id, name, type: 'events'}], actions?: [...]}, name?}], max_wait_duration: <duration>} (same format as delay, at most 30d). Continues when condition.filters match OR any events entry fires; each events entry must target at least one event or action. On resolution (a condition match or any events entry firing) it advances via the 'branch' edge with index:0; the max_wait_duration timeout falls through the 'continue' edge. ab_test: {arms: [{key: 'control', weight}, {key, weight, holdout?}], metric: 'conversion' | 'clicks', goal?}. Splits people between control and one challenger, and each person keeps their arm. goal: the test's own conversion goal, same shape as the workflow's conversion (events, filters, window); required when metric is 'conversion'. Its window defaults to '7d'. Once the workflow is published, config is {experiment_id} and that experiment holds the split, metric and goal. Weights are whole percents that add up to 100. holdout: true makes the challenger an empty arm that sends nothing. Wire one 'branch' edge per arm: index 0 is control, index 1 the challenger. Needs an event, cohort or persons batch trigger. Saving doesn't check the arm wiring, the trigger or what the goal matches, and publishing a workflow with an A/B test step is refused for now. exit: {reason}.
+     * Type-specific config keyed by action type. trigger: {type: event|webhook|manual|batch|schedule|tracking_pixel|internal-event, filters?}. An active event trigger must name at least one event, action or property filter; with filters.source 'person-updates' that means at least one property filter. internal-event requires filters.events naming one or more allowed event ids, and runs once for each matching event on the internal-events stream. Runs are person-less, so person-dependent steps are rejected. $slack_message_received takes filters: {properties: [<cond>]} over the message properties (channel, user, bot_id, text, subtype, is_thread_reply), and requires an exact-match channel filter; without one it runs on every message in every connected channel. $github_event_received takes filters: {properties: [<cond>]} over the delivery properties (repository, event_type, action, sender, bot_sender, own_app, author_association, actor_access, title, body, review_state, branch, repository_visibility), and requires exact-match repository and event_type filters; without them it runs on every delivery from every connected repository. webhook and manual triggers also require template_id: 'template-source-webhook', and tracking_pixel requires template_id: 'template-source-webhook-pixel'. filters shape: {events: [{id, name, type:'events', properties:[<cond>]}], properties:[<cond>], actions:[...], filter_test_accounts:<bool>}. <cond>: {key, value, operator, type: event|person|group}, or {key: 'id', type: 'cohort', value: <cohort_id>, operator: 'in'} to reference a cohort. batch triggers may set filters.audience_type: 'persons' (default) or 'accounts'. An accounts audience fans out one run per customer analytics account and takes account filters instead: properties entries of type 'account_custom_property' (key = definition id), plus tag_names: [<str>], assignment_status: 'all'|'assigned'|'unassigned', and assigned_to_user_ids: [<int>] when assignment_status is 'assigned'. all_roles_unassigned remains accepted for workflows saved before assignment_status was added. function*: {template_id, inputs: {<key>: {value: <str>}}}. Wrap values in {value:...} to enable hog templating ({person.x}, {event.x}); flat strings won't interpolate. function_email also accepts tracking_enabled?: <bool> (default true) - when false, no open pixel is injected, links are not rewritten, and the send skips ESP-level open/click tracking, so opens and clicks are not recorded for that step (delivery/bounce/unsubscribe still are). function_email also accepts run_link_tag_enabled?: <bool> (default true) - when false, tracked link clicks in that email are not connected to the sessions they start. The project setting workflows_config.email_workflow_run_link_tag_enabled turns it off for every email. function_email also accepts click_tracking_enabled?: <bool> (defaults to false when sensitive is true, true otherwise) to override link click tracking without turning off opens. function_push also accepts sensitive?: <bool> (default false) - when true, the notification is still sent but PostHog keeps no copy of its title, subtitle, body or image, and the run keeps no variables, so it can't be rerun. email_sandbox: {message_category_id?, message_category_type?: marketing|transactional, inputs: {email: {templating: hog|liquid, value: {to: {email, name?}, subject, preheader?, text?, html?, design?}}}}. Sends from the PostHog test sender to members of the organization only, so it takes no sender, reply-to, template, headers or attachments. Needs text or html. Only workflows, not broadcasts or templates, can hold it. Dictionary input values are template strings too — write booleans/numbers as single-expression templates ('{true}', '{42}'), which evaluate to the typed value. delay: waits a fixed span or until a per-person/-event date — set EXACTLY ONE of delay_duration or delay_until. {delay_duration: '<number><unit>'} where unit is s|m|h|d, at most 365d, 24h, 60m or 60s. Fractions OK ('1.5d'=36h). A larger value is rejected. delay_until: {expression: '<SQL>', offset?: '<±number><unit>'} waits until the date expression evaluates to (an ISO string, unix seconds, or a date value all resolve to the same instant); offset is a signed duration shifting it ('-1d' a day before, '2h' two hours after). expression is compiled server-side, so any bytecode sent with it is discarded. A person property is person.properties.<key>; an event property is properties.<key>, as the 'event.' prefix resolves to nothing and aborts the run. Optional timezone (IANA name), use_person_timezone (read $geoip_time_zone) and fallback_timezone decide which zone a date with no offset of its own is read in; a date that states an offset, and unix seconds, ignore them. Default UTC. Optional sibling max_delay_duration (default 30d, at most 365d, same '<number><unit>' format) caps how far past the step's start the wait may run. conditional_branch: {conditions: [{filters}, ...]}. Index N matches the 'branch' edge with index:N. random_cohort_branch: {cohorts: [{percentage: <number>, name?}, ...]}. Index N matches the 'branch' edge with index:N; percentages are relative weights, so they should sum to 100 but a total above or below that still splits traffic in the given proportions. wait_until_condition: {condition: {filters}, events?: [{filters: {events: [{id, name, type: 'events'}], actions?: [...]}, name?}], max_wait_duration: <duration>} (same format as delay, at most 30d). Continues when condition.filters match OR any events entry fires; each events entry must target at least one event or action. On resolution (a condition match or any events entry firing) it advances via the 'branch' edge with index:0; the max_wait_duration timeout falls through the 'continue' edge. ab_test: {arms: [{key: 'control', weight}, {key, weight, holdout?}], metric: 'conversion' | 'clicks', goal?}. Splits people between control and one challenger, and each person keeps their arm. goal: the test's own conversion goal, same shape as the workflow's conversion (events, filters, window); required when metric is 'conversion'. Its window defaults to '7d'. Once the workflow is published, config is {experiment_id} and that experiment holds the split, metric and goal. Weights are whole percents that add up to 100. holdout: true makes the challenger an empty arm that sends nothing. Wire one 'branch' edge per arm: index 0 is control, index 1 the challenger. Needs an event, cohort or persons batch trigger. Saving doesn't check the arm wiring, the trigger or what the goal matches; publishing does. exit: {reason}.
      */
     export type HogFlowActionConfig = { [key: string]: unknown } | {
       /** Property-based wait condition; continues when the person matches. A condition with no property filters is ignored — the wait then relies on 'events' and the max_wait_duration timeout. */
@@ -63850,7 +64027,7 @@ export namespace Schemas {
        * * `email_sandbox` - email_sandbox
        * * `ab_test` - ab_test */
       type: HogFlowActionTypeEnum;
-      /** Type-specific config keyed by action type. trigger: {type: event|webhook|manual|batch|schedule|tracking_pixel|internal-event, filters?}. An active event trigger must name at least one event, action or property filter; with filters.source 'person-updates' that means at least one property filter. internal-event requires filters.events naming one or more allowed event ids, and runs once for each matching event on the internal-events stream. Runs are person-less, so person-dependent steps are rejected. $slack_message_received takes filters: {properties: [<cond>]} over the message properties (channel, user, bot_id, text, subtype, is_thread_reply), and requires an exact-match channel filter; without one it runs on every message in every connected channel. $github_event_received takes filters: {properties: [<cond>]} over the delivery properties (repository, event_type, action, sender, bot_sender, own_app, author_association, actor_access, title, body, review_state, branch, repository_visibility), and requires exact-match repository and event_type filters; without them it runs on every delivery from every connected repository. webhook and manual triggers also require template_id: 'template-source-webhook', and tracking_pixel requires template_id: 'template-source-webhook-pixel'. filters shape: {events: [{id, name, type:'events', properties:[<cond>]}], properties:[<cond>], actions:[...], filter_test_accounts:<bool>}. <cond>: {key, value, operator, type: event|person|group}, or {key: 'id', type: 'cohort', value: <cohort_id>, operator: 'in'} to reference a cohort. batch triggers may set filters.audience_type: 'persons' (default) or 'accounts'. An accounts audience fans out one run per customer analytics account and takes account filters instead: properties entries of type 'account_custom_property' (key = definition id), plus tag_names: [<str>], assignment_status: 'all'|'assigned'|'unassigned', and assigned_to_user_ids: [<int>] when assignment_status is 'assigned'. all_roles_unassigned remains accepted for workflows saved before assignment_status was added. function*: {template_id, inputs: {<key>: {value: <str>}}}. Wrap values in {value:...} to enable hog templating ({person.x}, {event.x}); flat strings won't interpolate. function_email also accepts tracking_enabled?: <bool> (default true) - when false, no open pixel is injected, links are not rewritten, and the send skips ESP-level open/click tracking, so opens and clicks are not recorded for that step (delivery/bounce/unsubscribe still are). function_email also accepts run_link_tag_enabled?: <bool> (default true) - when false, tracked link clicks in that email are not connected to the sessions they start. The project setting workflows_config.email_workflow_run_link_tag_enabled turns it off for every email. function_email also accepts click_tracking_enabled?: <bool> (defaults to false when sensitive is true, true otherwise) to override link click tracking without turning off opens. function_push also accepts sensitive?: <bool> (default false) - when true, the notification is still sent but PostHog keeps no copy of its title, subtitle, body or image, and the run keeps no variables, so it can't be rerun. email_sandbox: {message_category_id?, message_category_type?: marketing|transactional, inputs: {email: {templating: hog|liquid, value: {to: {email, name?}, subject, preheader?, text?, html?, design?}}}}. Sends from the PostHog test sender to members of the organization only, so it takes no sender, reply-to, template, headers or attachments. Needs text or html. Only workflows, not broadcasts or templates, can hold it. Dictionary input values are template strings too — write booleans/numbers as single-expression templates ('{true}', '{42}'), which evaluate to the typed value. delay: waits a fixed span or until a per-person/-event date — set EXACTLY ONE of delay_duration or delay_until. {delay_duration: '<number><unit>'} where unit is s|m|h|d, at most 365d, 24h, 60m or 60s. Fractions OK ('1.5d'=36h). A larger value is rejected. delay_until: {expression: '<SQL>', offset?: '<±number><unit>'} waits until the date expression evaluates to (an ISO string, unix seconds, or a date value all resolve to the same instant); offset is a signed duration shifting it ('-1d' a day before, '2h' two hours after). expression is compiled server-side, so any bytecode sent with it is discarded. A person property is person.properties.<key>; an event property is properties.<key>, as the 'event.' prefix resolves to nothing and aborts the run. Optional timezone (IANA name), use_person_timezone (read $geoip_time_zone) and fallback_timezone decide which zone a date with no offset of its own is read in; a date that states an offset, and unix seconds, ignore them. Default UTC. Optional sibling max_delay_duration (default 30d, at most 365d, same '<number><unit>' format) caps how far past the step's start the wait may run. conditional_branch: {conditions: [{filters}, ...]}. Index N matches the 'branch' edge with index:N. random_cohort_branch: {cohorts: [{percentage: <number>, name?}, ...]}. Index N matches the 'branch' edge with index:N; percentages are relative weights, so they should sum to 100 but a total above or below that still splits traffic in the given proportions. wait_until_condition: {condition: {filters}, events?: [{filters: {events: [{id, name, type: 'events'}], actions?: [...]}, name?}], max_wait_duration: <duration>} (same format as delay, at most 30d). Continues when condition.filters match OR any events entry fires; each events entry must target at least one event or action. On resolution (a condition match or any events entry firing) it advances via the 'branch' edge with index:0; the max_wait_duration timeout falls through the 'continue' edge. ab_test: {arms: [{key: 'control', weight}, {key, weight, holdout?}], metric: 'conversion' | 'clicks', goal?}. Splits people between control and one challenger, and each person keeps their arm. goal: the test's own conversion goal, same shape as the workflow's conversion (events, filters, window); required when metric is 'conversion'. Its window defaults to '7d'. Once the workflow is published, config is {experiment_id} and that experiment holds the split, metric and goal. Weights are whole percents that add up to 100. holdout: true makes the challenger an empty arm that sends nothing. Wire one 'branch' edge per arm: index 0 is control, index 1 the challenger. Needs an event, cohort or persons batch trigger. Saving doesn't check the arm wiring, the trigger or what the goal matches, and publishing a workflow with an A/B test step is refused for now. exit: {reason}. */
+      /** Type-specific config keyed by action type. trigger: {type: event|webhook|manual|batch|schedule|tracking_pixel|internal-event, filters?}. An active event trigger must name at least one event, action or property filter; with filters.source 'person-updates' that means at least one property filter. internal-event requires filters.events naming one or more allowed event ids, and runs once for each matching event on the internal-events stream. Runs are person-less, so person-dependent steps are rejected. $slack_message_received takes filters: {properties: [<cond>]} over the message properties (channel, user, bot_id, text, subtype, is_thread_reply), and requires an exact-match channel filter; without one it runs on every message in every connected channel. $github_event_received takes filters: {properties: [<cond>]} over the delivery properties (repository, event_type, action, sender, bot_sender, own_app, author_association, actor_access, title, body, review_state, branch, repository_visibility), and requires exact-match repository and event_type filters; without them it runs on every delivery from every connected repository. webhook and manual triggers also require template_id: 'template-source-webhook', and tracking_pixel requires template_id: 'template-source-webhook-pixel'. filters shape: {events: [{id, name, type:'events', properties:[<cond>]}], properties:[<cond>], actions:[...], filter_test_accounts:<bool>}. <cond>: {key, value, operator, type: event|person|group}, or {key: 'id', type: 'cohort', value: <cohort_id>, operator: 'in'} to reference a cohort. batch triggers may set filters.audience_type: 'persons' (default) or 'accounts'. An accounts audience fans out one run per customer analytics account and takes account filters instead: properties entries of type 'account_custom_property' (key = definition id), plus tag_names: [<str>], assignment_status: 'all'|'assigned'|'unassigned', and assigned_to_user_ids: [<int>] when assignment_status is 'assigned'. all_roles_unassigned remains accepted for workflows saved before assignment_status was added. function*: {template_id, inputs: {<key>: {value: <str>}}}. Wrap values in {value:...} to enable hog templating ({person.x}, {event.x}); flat strings won't interpolate. function_email also accepts tracking_enabled?: <bool> (default true) - when false, no open pixel is injected, links are not rewritten, and the send skips ESP-level open/click tracking, so opens and clicks are not recorded for that step (delivery/bounce/unsubscribe still are). function_email also accepts run_link_tag_enabled?: <bool> (default true) - when false, tracked link clicks in that email are not connected to the sessions they start. The project setting workflows_config.email_workflow_run_link_tag_enabled turns it off for every email. function_email also accepts click_tracking_enabled?: <bool> (defaults to false when sensitive is true, true otherwise) to override link click tracking without turning off opens. function_push also accepts sensitive?: <bool> (default false) - when true, the notification is still sent but PostHog keeps no copy of its title, subtitle, body or image, and the run keeps no variables, so it can't be rerun. email_sandbox: {message_category_id?, message_category_type?: marketing|transactional, inputs: {email: {templating: hog|liquid, value: {to: {email, name?}, subject, preheader?, text?, html?, design?}}}}. Sends from the PostHog test sender to members of the organization only, so it takes no sender, reply-to, template, headers or attachments. Needs text or html. Only workflows, not broadcasts or templates, can hold it. Dictionary input values are template strings too — write booleans/numbers as single-expression templates ('{true}', '{42}'), which evaluate to the typed value. delay: waits a fixed span or until a per-person/-event date — set EXACTLY ONE of delay_duration or delay_until. {delay_duration: '<number><unit>'} where unit is s|m|h|d, at most 365d, 24h, 60m or 60s. Fractions OK ('1.5d'=36h). A larger value is rejected. delay_until: {expression: '<SQL>', offset?: '<±number><unit>'} waits until the date expression evaluates to (an ISO string, unix seconds, or a date value all resolve to the same instant); offset is a signed duration shifting it ('-1d' a day before, '2h' two hours after). expression is compiled server-side, so any bytecode sent with it is discarded. A person property is person.properties.<key>; an event property is properties.<key>, as the 'event.' prefix resolves to nothing and aborts the run. Optional timezone (IANA name), use_person_timezone (read $geoip_time_zone) and fallback_timezone decide which zone a date with no offset of its own is read in; a date that states an offset, and unix seconds, ignore them. Default UTC. Optional sibling max_delay_duration (default 30d, at most 365d, same '<number><unit>' format) caps how far past the step's start the wait may run. conditional_branch: {conditions: [{filters}, ...]}. Index N matches the 'branch' edge with index:N. random_cohort_branch: {cohorts: [{percentage: <number>, name?}, ...]}. Index N matches the 'branch' edge with index:N; percentages are relative weights, so they should sum to 100 but a total above or below that still splits traffic in the given proportions. wait_until_condition: {condition: {filters}, events?: [{filters: {events: [{id, name, type: 'events'}], actions?: [...]}, name?}], max_wait_duration: <duration>} (same format as delay, at most 30d). Continues when condition.filters match OR any events entry fires; each events entry must target at least one event or action. On resolution (a condition match or any events entry firing) it advances via the 'branch' edge with index:0; the max_wait_duration timeout falls through the 'continue' edge. ab_test: {arms: [{key: 'control', weight}, {key, weight, holdout?}], metric: 'conversion' | 'clicks', goal?}. Splits people between control and one challenger, and each person keeps their arm. goal: the test's own conversion goal, same shape as the workflow's conversion (events, filters, window); required when metric is 'conversion'. Its window defaults to '7d'. Once the workflow is published, config is {experiment_id} and that experiment holds the split, metric and goal. Weights are whole percents that add up to 100. holdout: true makes the challenger an empty arm that sends nothing. Wire one 'branch' edge per arm: index 0 is control, index 1 the challenger. Needs an event, cohort or persons batch trigger. Saving doesn't check the arm wiring, the trigger or what the goal matches; publishing does. exit: {reason}. */
       config: HogFlowActionConfig;
       /** Output variable for downstream actions: {key, result_path?, spread?, label?} or a list of those. */
       output_variable?: unknown;
@@ -64196,7 +64373,7 @@ export namespace Schemas {
     }
 
     /**
-     * Test trigger payload, typically {event, person, groups}. Shape it like the trigger's real payload: an event matching the trigger filters for event triggers, or for an internal-event trigger an event named in its filters.events (e.g. $slack_message_received with Slack properties like channel, user, text, ts) and no person.
+     * Test trigger payload: {event, person, groups}. event is required for every trigger type. Shape it like the trigger's real payload: an event matching the trigger filters for event triggers, or for an internal-event trigger an event named in its filters.events (e.g. $slack_message_received with Slack properties like channel, user, text, ts) and no person.
      */
     export type HogFlowInvocationGlobals = { [key: string]: unknown };
 
@@ -64320,8 +64497,8 @@ export namespace Schemas {
     export interface HogFlowInvocation {
       /** Optional override; omit to use saved definition. */
       configuration?: HogFlowTestConfiguration;
-      /** Test trigger payload, typically {event, person, groups}. Shape it like the trigger's real payload: an event matching the trigger filters for event triggers, or for an internal-event trigger an event named in its filters.events (e.g. $slack_message_received with Slack properties like channel, user, text, ts) and no person. */
-      globals?: HogFlowInvocationGlobals;
+      /** Test trigger payload: {event, person, groups}. event is required for every trigger type. Shape it like the trigger's real payload: an event matching the trigger filters for event triggers, or for an internal-event trigger an event named in its filters.events (e.g. $slack_message_received with Slack properties like channel, user, text, ts) and no person. */
+      globals: HogFlowInvocationGlobals;
       /** True (default) mocks HTTP/email/SMS. False fires real side effects. */
       mock_async_functions?: boolean;
       /** Start execution from this action ID instead of the trigger. Each test run executes a single node and returns the next action id. */
@@ -66131,6 +66308,7 @@ export namespace Schemas {
       StrikingDistance: 'striking_distance',
       KeywordTracking: 'keyword_tracking',
       ConversionMismatch: 'conversion_mismatch',
+      SearchSettings: 'search_settings',
     } as const;
 
     export type MarketingAnalyticsRecommendationIdentitySourceType = typeof MarketingAnalyticsRecommendationIdentitySourceType[keyof typeof MarketingAnalyticsRecommendationIdentitySourceType];
@@ -66993,6 +67171,14 @@ export namespace Schemas {
       Connect: 'connect',
     } as const;
 
+    export type MetricsStatGoodDirection = typeof MetricsStatGoodDirection[keyof typeof MetricsStatGoodDirection];
+
+
+    export const MetricsStatGoodDirection = {
+      Up: 'up',
+      Down: 'down',
+    } as const;
+
     export type MetricsStatSummary = typeof MetricsStatSummary[keyof typeof MetricsStatSummary];
 
 
@@ -67049,6 +67235,8 @@ export namespace Schemas {
       nullMode?: MetricsNullMode | null;
       /** How scalar panels and legend calcs collapse a series to one number. */
       reduce?: MetricsReducer | null;
+      /** `stat` display only: which direction of change counts as good, which sets the change pill's color. */
+      statGoodDirection?: MetricsStatGoodDirection | null;
       /** `stat` display only: whether a graph of the series shows under the value. */
       statSparkline?: boolean | null;
       /** `stat` display only: which summary the headline value shows. */
@@ -69589,7 +69777,8 @@ export namespace Schemas {
        * * `postmark` - Postmark
        * * `sendgrid` - SendGrid
        * * `mailgun` - Mailgun
-       * * `mailchimp` - Mailchimp */
+       * * `mailchimp` - Mailchimp
+       * * `loops` - Loops */
       key: ImportProviderKeyEnum;
       /** Display name of the provider. */
       label: string;
@@ -70359,6 +70548,11 @@ export namespace Schemas {
       title: string;
       /** Project-specific evidence for this suggestion, in prose. */
       why_here: string;
+      /**
+         * One plain sentence saying what the scout would do. Blank on batches stored before the field existed, so a client falls back to `description`, then to the first sentence of `why_here`.
+         * @maxLength 200
+         */
+      goal?: string;
       /** Custom only: the one-line description the scout would be created with. */
       description: string;
       /** Custom only: the complete skill body the scout would be created with. */
@@ -74258,6 +74452,7 @@ export namespace Schemas {
      * * `project` - Project
      * * `default` - Default
      * * `code` - Code
+     * * `project_setting` - Project Setting
      */
     export type LimitSourceEnum = typeof LimitSourceEnum[keyof typeof LimitSourceEnum];
 
@@ -74266,6 +74461,7 @@ export namespace Schemas {
       Project: 'project',
       Default: 'default',
       Code: 'code',
+      ProjectSetting: 'project_setting',
     } as const;
 
     /**
@@ -89002,48 +89198,6 @@ export namespace Schemas {
     }
 
     /**
-     * Read-only serializer for Integration info embedded in external references
-     */
-    export interface SessionRecordingExternalReferenceIntegration {
-      readonly id: number;
-      /** The provider of the integration, for example 'github'. */
-      readonly kind: string;
-      readonly display_name: string;
-    }
-
-    /**
-     * Get provider-specific metadata (e.g. repository for GitHub, project for Jira)
-     */
-    export type SessionRecordingExternalRefMetadata = {[key: string]: string};
-
-    /**
-     * Serializer for linking session recordings to external issue trackers.
-     * Reuses error tracking's integration infrastructure
-     */
-    export interface SessionRecordingExternalRef {
-      readonly id: string;
-      readonly integration: SessionRecordingExternalReferenceIntegration | null;
-      integration_id: number;
-      config: unknown;
-      session_recording_id: string;
-      readonly external_url: string;
-      readonly title: string;
-      /** Get the external issue ID (e.g., POST-123) from the issue tracker */
-      readonly issue_id: string;
-      /** Get provider-specific metadata (e.g. repository for GitHub, project for Jira) */
-      readonly metadata: SessionRecordingExternalRefMetadata;
-    }
-
-    export interface PaginatedSessionRecordingExternalRefList {
-      count: number;
-      /** @nullable */
-      next?: string | null;
-      /** @nullable */
-      previous?: string | null;
-      results: SessionRecordingExternalRef[];
-    }
-
-    /**
      * * `collection` - Collection
      * * `filters` - Filters
      */
@@ -90166,6 +90320,29 @@ export namespace Schemas {
       readonly steps: readonly ReportPlanStep[];
     }
 
+    export interface ReportOpenCheck {
+      /** The follow-up check's ID. */
+      id: string;
+      /** Short label for what the check expects after the fix ships. */
+      title: string;
+      /** `metric_threshold` compares one query result with a target. `agent` has a scout judge the claim.
+       *
+       * * `metric_threshold` - Metric Threshold
+       * * `agent` - Agent */
+      kind: SignalReportCheckKindEnum;
+      /** `pending` waits for the fix to ship: for Monitoring to start where the organization has it on, otherwise for the report to resolve. `active` is scheduled to run.
+       *
+       * * `pending` - Pending
+       * * `active` - Active
+       * * `passed` - Passed
+       * * `failed` - Failed
+       * * `errored` - Errored
+       * * `inconclusive` - Inconclusive
+       * * `expired` - Expired
+       * * `cancelled` - Cancelled */
+      status: SignalReportCheckStatusEnum;
+    }
+
     export interface ReportMonitoringSummary {
       /** Where the Monitoring period stands. `not_on_track`: a check's latest interim reading misses its target. `awaiting_reading`: a metric check has no interim reading yet. `readings_hidden`: this viewer may not read the data of a metric check whose readings would decide the state. `on_track`: every metric check's latest reading meets its target. `final_check_only`: no metric check takes interim readings, so the outcome waits for the final checks. `window_ended`: every observation window has ended and final verification is due or running.
        *
@@ -90366,6 +90543,11 @@ export namespace Schemas {
       /** The plan this report leads or is a step of, with every step in it. A report that other reports link to with `part_of` is a plan. Null when the report is in no plan, and always null in list responses, because finding a plan's steps costs several queries per report. */
       readonly plan: ReportPlan | null;
       /**
+         * Follow-up checks that will test whether this report's fix worked, and have no verdict yet, newest first. Empty when there are none. Always null in list responses.
+         * @nullable
+         */
+      readonly open_checks: readonly ReportOpenCheck[] | null;
+      /**
          * Sort key from the ranker named by the list response's ranker field, for sort=recommended and sort=personal only. Lower keys rank first, so rows from several requests merge in the order of one request. The priority ranker uses the priority rank only, from 0 (P0) to 5 (no priority). For the personal ranker, a report in the stored personal ranking gets its position in that ranking from 0, and every other report gets the number of those positions plus its priority rank. Null for every other sort.
          * @nullable
          */
@@ -90380,6 +90562,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly personal_reason: string | null;
+      /** How many reviewers the report's newest reviewer suggestion names. */
+      readonly suggested_reviewer_count: number;
       /** Progress of the current Monitoring period, for the inbox row. Null unless the report is in Monitoring with follow-up checks, or, with `view=monitoring_recent`, left Monitoring in the last 14 days. */
       readonly monitoring_summary: ReportMonitoringSummary | null;
       /** How Monitoring ended, for a resolved or closed report that went through it. Null otherwise, and when Monitoring is disabled. */
@@ -95818,6 +96002,13 @@ export namespace Schemas {
          * @nullable
          */
       agent_reasoning_effort?: string | null;
+      /** Update only. What the next scheduled research run is: 'search' (the agent's full search, which costs a full run of iterations_per_run), 'refresh' (only refit the current model on fresh data, 1 iteration per run) or 'needs_attention' (no scheduled research until a person changes it). 'waiting_for_outcomes' cannot be set by a person. A mode you set is never changed by the agent or by PostHog, except that 'search' hands the choice back to the agent's verdicts from the next run.
+       *
+       * * `search` - Search
+       * * `refresh` - Refresh
+       * * `waiting_for_outcomes` - Waiting for outcomes
+       * * `needs_attention` - Needs attention */
+      research_mode?: AutoresearchPipelineResearchModeEnum;
       /**
          * Target AUC threshold (0-1). Training stops early if reached. Default: 0.75.
          * @minimum 0
@@ -101400,6 +101591,13 @@ export namespace Schemas {
       tabs?: PinnedSceneTab[];
       /** Tab descriptor for the user's chosen home page — the destination opened when they click the PostHog logo or hit `/`. Set to a tab descriptor to pick a homepage, send `null` or `{}` to clear it and fall back to the project default. */
       homepage?: PinnedSceneTab | null;
+      /**
+         * ID of the dashboard on the user's Today page in the current project. Setting it, or sending `null` for no dashboard, applies to this user only and replaces the project's `primary_dashboard` for them. The dashboard must belong to the current project and be visible to the user.
+         * @nullable
+         */
+      primary_dashboard?: number | null;
+      /** Whether the user has chosen their own Today dashboard. When false, `primary_dashboard` is null and the project's `primary_dashboard` applies. */
+      readonly primary_dashboard_is_personal?: boolean;
     }
 
     /**
@@ -102856,6 +103054,15 @@ export namespace Schemas {
       web_analytics_pre_aggregated_tables_enabled?: boolean | null;
     }
 
+    export interface PatchedProjectLimitsUpdate {
+      /**
+         * The project's own monthly training budget, in whole US dollars. It covers sandbox training runs only: at the budget a new training run is refused, a run in progress finishes, and scoring continues. Must be at most training_spend_ceiling_usd_per_month. 0 turns training off. Null clears the project's budget, so the ceiling applies.
+         * @minimum 0
+         * @nullable
+         */
+      max_training_spend_usd_per_month?: number | null;
+    }
+
     export interface PatchedProjectSecretAPIKey {
       readonly id?: string;
       /** @maxLength 40 */
@@ -103756,29 +103963,6 @@ export namespace Schemas {
       readonly event_count?: number | null;
     }
 
-    /**
-     * Get provider-specific metadata (e.g. repository for GitHub, project for Jira)
-     */
-    export type PatchedSessionRecordingExternalRefMetadata = {[key: string]: string};
-
-    /**
-     * Serializer for linking session recordings to external issue trackers.
-     * Reuses error tracking's integration infrastructure
-     */
-    export interface PatchedSessionRecordingExternalRef {
-      readonly id?: string;
-      readonly integration?: SessionRecordingExternalReferenceIntegration | null;
-      integration_id?: number;
-      config?: unknown;
-      session_recording_id?: string;
-      readonly external_url?: string;
-      readonly title?: string;
-      /** Get the external issue ID (e.g., POST-123) from the issue tracker */
-      readonly issue_id?: string;
-      /** Get provider-specific metadata (e.g. repository for GitHub, project for Jira) */
-      readonly metadata?: PatchedSessionRecordingExternalRefMetadata;
-    }
-
     export type PatchedSessionRecordingPlaylistRecordingsCounts = {[key: string]: {[key: string]: number | boolean | null}};
 
     export interface PatchedSessionRecordingPlaylist {
@@ -104069,7 +104253,12 @@ export namespace Schemas {
          */
       max_messages_per_day?: number | null;
       /**
-         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.
+         * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+         * @nullable
+         */
+      combine_messages?: boolean | null;
+      /**
+         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts and never during a run, so the scout can go over it by the cost of one run. Set it together with `spend_limit_window`, or set both to null.
          * @minimum 0.01
          * @exclusiveMaximum 100000000
          * @nullable
@@ -105461,6 +105650,7 @@ export namespace Schemas {
        * * `turn_ended_without_response` - turn_ended_without_response
        * * `subscription_usage_limit` - subscription_usage_limit
        * * `task_spend_limit` - task_spend_limit
+       * * `gateway_usage_limit` - gateway_usage_limit
        * * `agent_error` - agent_error
        * * `ActiveSessionCapError` - ActiveSessionCapError */
       error_type?: ErrorTypeEnum | null;
@@ -106976,7 +107166,7 @@ export namespace Schemas {
       events_queued_for_deletion: boolean;
       /** Whether recording deletion was requested for the matched persons. If a deletion was already queued for a person, it will not be duplicated. */
       recordings_queued_for_deletion: boolean;
-      /** Persons whose deletion did not fully complete in this request. Each entry contains 'person_uuid' and 'step', the deletion step that failed for that person. Failures are reported here rather than as an error status, so a 202 with entries means those persons were not deleted and the request should be retried for them. Two steps are exceptions, and retrying won't find these persons. For 'log_activity', the person was deleted, but the activity log entry was not written. For 'publish_clickhouse_tombstone', the person was deleted, but it can still show in analytics until a weekly cleanup job removes it. Always empty when the deletion was queued (see persons_queued_for_deletion). Contact support if this persists. */
+      /** Persons whose deletion did not fully complete in this request. Each entry contains 'person_uuid' and 'step', the deletion step that failed for that person. Failures are reported here rather than as an error status, so a 202 with entries means those persons were not deleted and the request should be retried for them. The exception is 'log_activity': the person was deleted, but the activity log entry was not written, and retrying won't find the person. Always empty when the deletion was queued (see persons_queued_for_deletion). Contact support if this persists. */
       deletion_errors?: PersonBulkDeleteResponseDeletionErrorsItem[];
     }
 
@@ -107641,6 +107831,13 @@ export namespace Schemas {
       tabs?: PinnedSceneTab[];
       /** Tab descriptor for the user's chosen home page — the destination opened when they click the PostHog logo or hit `/`. Set to a tab descriptor to pick a homepage, send `null` or `{}` to clear it and fall back to the project default. */
       homepage?: PinnedSceneTab | null;
+      /**
+         * ID of the dashboard on the user's Today page in the current project. Setting it, or sending `null` for no dashboard, applies to this user only and replaces the project's `primary_dashboard` for them. The dashboard must belong to the current project and be visible to the user.
+         * @nullable
+         */
+      primary_dashboard?: number | null;
+      /** Whether the user has chosen their own Today dashboard. When false, `primary_dashboard` is null and the project's `primary_dashboard` applies. */
+      readonly primary_dashboard_is_personal: boolean;
     }
 
     export interface PinnedTaskIdsResponse {
@@ -110912,33 +111109,39 @@ export namespace Schemas {
       live_pipelines: number;
       /** The project's monthly training budget, in whole US dollars. A training run is refused once training_spend_usd reaches it. A run in progress is never stopped. 0 means training is turned off. */
       max_training_spend_usd_per_month: number;
+      /** The most the project can set max_training_spend_usd_per_month to, in whole US dollars. Only staff can change it. */
+      training_spend_ceiling_usd_per_month: number;
       /** Token and compute cost, in US dollars, of the project's sandbox training runs created this UTC calendar month, a run in progress included. A run whose cost is not recorded yet counts as 0. */
       training_spend_usd: number;
       /** When training_spend_usd resets to 0: the start of the next UTC calendar month. */
       training_spend_resets_at: string;
-      /** Where max_training_runs_per_day comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+      /** Where max_training_runs_per_day comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
        *
        * * `project` - Project
        * * `default` - Default
-       * * `code` - Code */
+       * * `code` - Code
+       * * `project_setting` - Project Setting */
       max_training_runs_per_day_source: LimitSourceEnum;
-      /** Where max_iterations_per_run comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+      /** Where max_iterations_per_run comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
        *
        * * `project` - Project
        * * `default` - Default
-       * * `code` - Code */
+       * * `code` - Code
+       * * `project_setting` - Project Setting */
       max_iterations_per_run_source: LimitSourceEnum;
-      /** Where max_live_pipelines comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+      /** Where max_live_pipelines comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
        *
        * * `project` - Project
        * * `default` - Default
-       * * `code` - Code */
+       * * `code` - Code
+       * * `project_setting` - Project Setting */
       max_live_pipelines_source: LimitSourceEnum;
-      /** Where max_training_spend_usd_per_month comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+      /** Where max_training_spend_usd_per_month comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
        *
        * * `project` - Project
        * * `default` - Default
-       * * `code` - Code */
+       * * `code` - Code
+       * * `project_setting` - Project Setting */
       max_training_spend_usd_per_month_source: LimitSourceEnum;
     }
 
@@ -111887,7 +112090,8 @@ export namespace Schemas {
        * * `postmark` - Postmark
        * * `sendgrid` - SendGrid
        * * `mailgun` - Mailgun
-       * * `mailchimp` - Mailchimp */
+       * * `mailchimp` - Mailchimp
+       * * `loops` - Loops */
       provider: ImportProviderKeyEnum;
       /** `queued` until the first step starts, `running`, then `completed` when every step completed or `failed` when any step failed.
        *
@@ -116826,7 +117030,7 @@ export namespace Schemas {
      * Request body for triggering a metrics recalculation.
      */
     export interface RecalculateMetricsRequest {
-      /** What triggered this recalculation (manual is the default for user-initiated runs). Only client triggers are accepted; agent_mcp, timeseries_sync and scheduled are set by the server.
+      /** What triggered this recalculation (manual is the default for user-initiated runs). Only client triggers are accepted; agent_mcp, api, api_retry, timeseries_sync and scheduled are set by the server. A request authenticated with an API key or OAuth token is recorded as api_retry when it sends manual_retry, metric_config_change or heal_latest_run, and as api otherwise.
        *
        * * `manual` - Manual
        * * `manual_retry` - Manual Retry
@@ -116877,6 +117081,7 @@ export namespace Schemas {
      * * `striking_distance` - Striking Distance
      * * `keyword_tracking` - Keyword Tracking
      * * `conversion_mismatch` - Conversion Mismatch
+     * * `search_settings` - Search Settings
      */
     export type RecommendationRuleEnum = typeof RecommendationRuleEnum[keyof typeof RecommendationRuleEnum];
 
@@ -116894,6 +117099,7 @@ export namespace Schemas {
       StrikingDistance: 'striking_distance',
       KeywordTracking: 'keyword_tracking',
       ConversionMismatch: 'conversion_mismatch',
+      SearchSettings: 'search_settings',
     } as const;
 
     /**
@@ -116920,7 +117126,8 @@ export namespace Schemas {
        * * `spend_without_conversions` - Spend Without Conversions
        * * `striking_distance` - Striking Distance
        * * `keyword_tracking` - Keyword Tracking
-       * * `conversion_mismatch` - Conversion Mismatch */
+       * * `conversion_mismatch` - Conversion Mismatch
+       * * `search_settings` - Search Settings */
       rule: RecommendationRuleEnum;
       /** The ad platform the ids belong to.
        *
@@ -117227,6 +117434,11 @@ export namespace Schemas {
       recorded_count: number;
       /** Deterministic event ids of the recorded `$scout_structured_output` events, in submission order. Stable across a resubmission of the identical batch, which is what makes retrying a failed delivery safe. */
       record_ids: string[];
+    }
+
+    export interface RecordVisitRequest {
+      /** Whether to refresh the user's achievement tracks after recording the visit. Defaults to true. */
+      recompute_achievements?: boolean;
     }
 
     export interface RecordVisitResponse {
@@ -118329,6 +118541,11 @@ export namespace Schemas {
       readonly ranking: ReportRanking;
       /** The plan this report leads or is a step of, with every step in it. A report that other reports link to with `part_of` is a plan. Null when the report is in no plan, and always null in list responses, because finding a plan's steps costs several queries per report. */
       readonly plan: ReportPlan | null;
+      /**
+         * Follow-up checks that will test whether this report's fix worked, and have no verdict yet, newest first. Empty when there are none. Always null in list responses.
+         * @nullable
+         */
+      readonly open_checks: readonly ReportOpenCheck[] | null;
     }
 
     /**
@@ -119954,7 +120171,7 @@ export namespace Schemas {
      * Async-accepted response for POST /vision/scanners/{id}/observations/{id}/retry/.
      */
     export interface RetryResponse {
-      /** Temporal workflow id for the re-run. The retried observation row is deleted; look up its replacement via GET /vision/scanners/{id}/observations/?session_id=<session_id>. */
+      /** Temporal workflow id for the re-run. The observation keeps its id and returns to pending once the re-run starts. */
       workflow_id: string;
     }
 
@@ -122638,6 +122855,11 @@ export namespace Schemas {
          * @nullable
          */
       max_messages_per_day?: number | null;
+      /**
+         * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+         * @nullable
+         */
+      combine_messages?: boolean | null;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       lifecycle_locked?: boolean;
       /**
@@ -123006,6 +123228,11 @@ export namespace Schemas {
          * @nullable
          */
       readonly max_messages_per_day: number | null;
+      /**
+         * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+         * @nullable
+         */
+      readonly combine_messages: boolean | null;
       /** The message limit this scout's runs apply in any 24 hours: `max_messages_per_day`, or the project default when it is null, capped at the project's ceiling. */
       readonly message_cap: number;
       /** The project default message limit, which applies while `max_messages_per_day` is null. */
@@ -123013,7 +123240,7 @@ export namespace Schemas {
       /** The highest `max_messages_per_day` this project allows. */
       readonly message_cap_ceiling: number;
       /**
-         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.
+         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts and never during a run, so the scout can go over it by the cost of one run. Set it together with `spend_limit_window`, or set both to null.
          * @minimum 0.01
          * @exclusiveMaximum 100000000
          * @nullable
@@ -126990,6 +127217,50 @@ export namespace Schemas {
       logs_expired: boolean;
     }
 
+    /**
+     * Provider details: the repository for GitHub, the project for Jira.
+     */
+    export type SessionRecordingExternalRefMetadata = {[key: string]: string};
+
+    /**
+     * Read-only serializer for Integration info embedded in external references
+     */
+    export interface SessionRecordingExternalReferenceIntegration {
+      /** The integration's id. */
+      readonly id: number;
+      /** The provider of the integration, for example 'github'. */
+      readonly kind: string;
+      /** The integration's name as shown in PostHog. */
+      readonly display_name: string;
+    }
+
+    /**
+     * An issue in an external tracker that links to a session recording.
+     */
+    export interface SessionRecordingExternalRef {
+      /** The link's id. */
+      readonly id: string;
+      /** The issue tracker integration, or null when it was removed. */
+      readonly integration: SessionRecordingExternalReferenceIntegration | null;
+      /** The issue's URL in the tracker. */
+      readonly external_url: string;
+      /** The issue's title. */
+      readonly title: string;
+      /** The issue's id in the tracker, for example POST-123. */
+      readonly issue_id: string;
+      /** Provider details: the repository for GitHub, the project for Jira. */
+      readonly metadata: SessionRecordingExternalRefMetadata;
+    }
+
+    export interface SessionRecordingExternalReferenceCreate {
+      /** The id of a Linear, GitHub, GitLab or Jira integration of this project. */
+      integration_id: number;
+      /** The session id of the recording to link. */
+      session_recording_id: string;
+      /** The issue to create, in the provider's shape: a title and a description or body, plus the repository (GitHub), team (Linear) or project_key (Jira). A timestamp in seconds links the issue to that moment of the recording. */
+      config: unknown;
+    }
+
     export interface SessionRecordingListResponse {
       /** Recordings on this page. */
       results: SessionRecording[];
@@ -128405,6 +128676,11 @@ export namespace Schemas {
          * @nullable
          */
       max_messages_per_day?: number | null;
+      /**
+         * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+         * @nullable
+         */
+      combine_messages?: boolean | null;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       lifecycle_locked?: boolean;
       /**
@@ -130916,7 +131192,8 @@ export namespace Schemas {
        * * `postmark` - Postmark
        * * `sendgrid` - SendGrid
        * * `mailgun` - Mailgun
-       * * `mailchimp` - Mailchimp */
+       * * `mailchimp` - Mailchimp
+       * * `loops` - Loops */
       provider: ImportProviderKeyEnum;
       /**
          * Keys of the steps to run, from the `providers` endpoint. They run in the provider's order, whatever order you send.
@@ -130925,7 +131202,7 @@ export namespace Schemas {
          */
       steps: string[];
       /**
-         * The provider's API key. For Customer.io, an App API key: leave it out to reuse the stored key. For Resend, a full access key. For Postmark, a server token or the account token. For SendGrid, a key with read access to the selected steps. For Mailgun, an account key that can read suppressions. For Mailchimp, a Marketing API key ending in its data center, such as -us21. PostHog deletes a Resend, Postmark, SendGrid, Mailgun or Mailchimp key when the run ends, so send it every time.
+         * The provider's API key. For Customer.io, an App API key: leave it out to reuse the stored key. For Resend, a full access key. For Postmark, a server token or the account token. For SendGrid, a key with read access to the selected steps. For Mailgun, an account key that can read suppressions. For Mailchimp, a Marketing API key ending in its data center, such as -us21. For Loops, an API key. PostHog deletes a Resend, Postmark, SendGrid, Mailgun, Mailchimp or Loops key when the run ends, so send it every time.
          * @maxLength 512
          */
       api_key?: string;
@@ -135569,7 +135846,7 @@ export namespace Schemas {
     export interface TicketAttachment {
       /** ID of the stored file. */
       id: string;
-      /** Public download URL of the stored file. */
+      /** Download URL of the stored file. A document on a widget ticket needs a signed-in team member. */
       url: string;
       /** Sanitized file name. */
       name: string;
@@ -146118,6 +146395,7 @@ export namespace Schemas {
      * * `ReviewProjectSettings` - ReviewProjectSettings
      * * `ReviewInstallationClaim` - ReviewInstallationClaim
      * * `RecommendationResolution` - RecommendationResolution
+     * * `AutoresearchProjectSettings` - AutoresearchProjectSettings
      * @minLength 1
      */
     scope?: ActivityLogListScope;
@@ -146247,6 +146525,7 @@ export namespace Schemas {
       ReviewProjectSettings: 'ReviewProjectSettings',
       ReviewInstallationClaim: 'ReviewInstallationClaim',
       RecommendationResolution: 'RecommendationResolution',
+      AutoresearchProjectSettings: 'AutoresearchProjectSettings',
     } as const;
 
     /**
@@ -146362,6 +146641,7 @@ export namespace Schemas {
      * * `ReviewProjectSettings` - ReviewProjectSettings
      * * `ReviewInstallationClaim` - ReviewInstallationClaim
      * * `RecommendationResolution` - RecommendationResolution
+     * * `AutoresearchProjectSettings` - AutoresearchProjectSettings
      */
     export type ActivityLogListScopesItem = typeof ActivityLogListScopesItem[keyof typeof ActivityLogListScopesItem];
 
@@ -146479,6 +146759,7 @@ export namespace Schemas {
       ReviewProjectSettings: 'ReviewProjectSettings',
       ReviewInstallationClaim: 'ReviewInstallationClaim',
       RecommendationResolution: 'RecommendationResolution',
+      AutoresearchProjectSettings: 'AutoresearchProjectSettings',
     } as const;
 
     export type AdvancedActivityLogsListParams = {
@@ -146944,6 +147225,60 @@ export namespace Schemas {
 
 
     export const AeoPromptsCitationsBranded = {
+      All: 'all',
+      Branded: 'branded',
+      NonBranded: 'non_branded',
+    } as const;
+
+    export type AeoPromptsHeadToHeadPromptsParams = {
+    /**
+     * Registrable domain of a competitor in the rankings' 'brands', for example 'example.com'.
+     * @minLength 1
+     * @maxLength 253
+     */
+    brand: string;
+    /**
+     * Which checks to count, by the prompt as it ran: 'all' (default), 'branded' (the prompt names the brand) or 'non_branded'. Every count, the window before included, uses the same checks. Use 'non_branded' to judge visibility, since a prompt that names the brand almost always gets an answer that mentions it. A prompt is branded when its text names the brand: the registrable name of a target domain as a word, case ignored, so 'example' and 'example.com' both name example.com. Branded prompts almost always get answers that mention the brand.
+     *
+     * * `all` - All
+     * * `branded` - Branded
+     * * `non_branded` - Non-branded
+     * @minLength 1
+     */
+    branded?: AeoPromptsHeadToHeadPromptsBranded;
+    /**
+     * Count only the checks of prompts that aren't archived. Setup's first results use it, so the answers to prompts archived by a reset don't count.
+     */
+    current_prompts?: boolean;
+    /**
+     * First day of the window. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default '-30d'. The window from date_from to date_to can cover at most 91 days.
+     * @maxLength 32
+     * @nullable
+     */
+    date_from?: string | null;
+    /**
+     * Last day of the window, included. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default today. A later day is read as today.
+     * @maxLength 32
+     * @nullable
+     */
+    date_to?: string | null;
+    /**
+     * Only count checks from this answer engine, for example 'claude-web-search'. Omit to count every engine.
+     * @maxLength 64
+     * @nullable
+     */
+    engine?: string | null;
+    /**
+     * The topic whose prompts to list, as in the competitor's 'head_to_head.topics'. Empty for prompts with no topic.
+     * @maxLength 200
+     */
+    topic: string;
+    };
+
+    export type AeoPromptsHeadToHeadPromptsBranded = typeof AeoPromptsHeadToHeadPromptsBranded[keyof typeof AeoPromptsHeadToHeadPromptsBranded];
+
+
+    export const AeoPromptsHeadToHeadPromptsBranded = {
       All: 'all',
       Branded: 'branded',
       NonBranded: 'non_branded',
@@ -155771,7 +156106,7 @@ export namespace Schemas {
      */
     limit?: number;
     /**
-     * Comma-separated invocation statuses to include, e.g. 'failed' or 'success,failed'.
+     * Comma-separated invocation statuses to include: running, succeeded, failed, or canceled. For example 'failed' or 'succeeded,failed'.
      * @minLength 1
      */
     status?: string;
@@ -155800,7 +156135,7 @@ export namespace Schemas {
      */
     error_message_contains?: string;
     /**
-     * Comma-separated invocation statuses to include, e.g. 'failed' or 'success,failed'.
+     * Comma-separated invocation statuses to include: running, succeeded, failed, or canceled. For example 'failed' or 'succeeded,failed'.
      * @minLength 1
      */
     status?: string;
@@ -160160,17 +160495,6 @@ export namespace Schemas {
       HogFlow: 'hog_flow',
     } as const;
 
-    export type SessionRecordingExternalReferencesListParams = {
-    /**
-     * Number of results to return per page.
-     */
-    limit?: number;
-    /**
-     * The initial index from which to return the results.
-     */
-    offset?: number;
-    };
-
     export type SessionRecordingPlaylistsListParams = {
     created_by?: number;
     /**
@@ -160627,6 +160951,10 @@ export namespace Schemas {
      */
     exclude?: string[];
     /**
+     * Put the reports `view=for_you` returns before every other report, each part in the requested order. Lets a client that shows a For you group page through it before the rest. Defaults to false.
+     */
+    for_you_first?: boolean;
+    /**
      * Filter reports by whether an implementation pull request is attached. 'true' keeps only reports with a PR; 'false' keeps only those without. Pair with count_only=true to return only the filtered total.
      */
     has_implementation_pr?: boolean;
@@ -160901,7 +161229,7 @@ export namespace Schemas {
 
     export type SignalsReportsSearchParams = {
     /**
-     * ISO 8601 datetime. Keeps reports created at or after this time.
+     * ISO 8601 datetime. Keeps reports created at or after this time. Defaults to 30 days ago. Pass an earlier time to search older reports.
      */
     created_after?: string;
     /**

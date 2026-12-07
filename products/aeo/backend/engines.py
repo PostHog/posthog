@@ -18,7 +18,7 @@ import hashlib
 import threading
 from collections.abc import Callable
 from dataclasses import field
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 from urllib.parse import urlparse
 
 from django.conf import settings
@@ -35,7 +35,7 @@ from posthog.security.llm_prompt_sanitization import (
 )
 
 from products.aeo.backend.brand import names_brand
-from products.aeo.backend.facade.contracts import ANSWER_SNIPPET_CHARS, CheckMode
+from products.aeo.backend.facade.contracts import AEO_DATAFORSEO_ENGINES_FLAG, ANSWER_SNIPPET_CHARS, CheckMode
 
 logger = structlog.get_logger(__name__)
 
@@ -44,8 +44,10 @@ AI_VISIBILITY_AI_PRODUCT = "ai_visibility"
 # Engine ids are stored on every check, so renaming one splits its history in two.
 CLAUDE_WEB_SEARCH = "claude-web-search"
 OPENAI_WEB_SEARCH = "openai-web-search"
-CLAUDE_NO_SEARCH = "claude-no-search"
 OPENAI_NO_SEARCH = "openai-no-search"
+# Answered by DataForSEO from the assistant's consumer app or page (see dataforseo.py).
+CHATGPT_APP = "chatgpt-app"
+GEMINI_APP = "gemini-app"
 
 # Anthropic's server-side web search tool. The gateway passes server tool
 # blocks through unchanged on the native /messages path.
@@ -119,6 +121,15 @@ class CitationEngine(Protocol):
     mode: CheckMode
 
     def run(self, prompt: str, *, trace_id: str, custom_properties: dict[str, str]) -> CitationCheck: ...
+
+
+@runtime_checkable
+class RevocableEngine(Protocol):
+    """An engine a run can turn off part way, when the project's flag or setting closes on it."""
+
+    name: str
+
+    def revoke(self) -> None: ...
 
 
 class _ThreadSessions:
@@ -490,15 +501,12 @@ def _request_error(e: requests.RequestException) -> str:
 
 
 class ClaudeWebSearchEngine:
-    """Claude with Anthropic's native web_search server tool, via the AI gateway.
+    """Claude with Anthropic's native web_search server tool, via the AI gateway."""
 
-    With `search=False` the request carries no tool, so the answer comes from training data alone. That
-    variant is its own engine, `claude-no-search`, so its answers get their own column next to the others."""
-
-    def __init__(self, model: str | None = None, *, search: bool = True) -> None:
+    def __init__(self, model: str | None = None) -> None:
         self.model = model or settings.AEO_ANTHROPIC_MODEL
-        self.mode = CheckMode.WEB_SEARCH if search else CheckMode.NO_SEARCH
-        self.name = CLAUDE_WEB_SEARCH if search else CLAUDE_NO_SEARCH
+        self.mode = CheckMode.WEB_SEARCH
+        self.name = CLAUDE_WEB_SEARCH
         gateway = resolve_ai_gateway_config()
         if gateway is None:
             raise ValueError("AI gateway is not configured (AI_GATEWAY_URL / AI_GATEWAY_API_KEY)")
@@ -510,9 +518,7 @@ class ClaudeWebSearchEngine:
             "model": self.model,
             "max_tokens": CLAUDE_MAX_OUTPUT_TOKENS,
             "messages": [{"role": "user", "content": prompt}],
-        }
-        if self.mode == CheckMode.WEB_SEARCH:
-            payload["tools"] = [
+            "tools": [
                 {
                     "type": ANTHROPIC_WEB_SEARCH_TOOL_TYPE,
                     "name": "web_search",
@@ -523,7 +529,8 @@ class ClaudeWebSearchEngine:
                     # eligible for zero data retention.
                     "allowed_callers": ["direct"],
                 }
-            ]
+            ],
+        }
         headers = gateway_request_headers(
             self._gateway, trace_id=trace_id, properties=custom_properties, anthropic=True
         )
@@ -557,7 +564,8 @@ def _post_gateway_responses(
 class OpenAIWebSearchEngine:
     """An OpenAI model with its web search tool, via the AI gateway's /responses path.
 
-    With `search=False` the request carries no tool, the same as ClaudeWebSearchEngine, and runs as `openai-no-search`."""
+    With `search=False` the request carries no tool, so the answer comes from training data alone. That variant
+    is its own engine, `openai-no-search`, so its answers get their own column next to the others."""
 
     def __init__(self, model: str | None = None, *, search: bool = True) -> None:
         self.model = model or settings.AEO_OPENAI_MODEL
@@ -636,20 +644,47 @@ def _answered_check(engine: CitationEngine, trace_id: str, parsed: ParsedAnswer)
 
 @frozen
 class EngineSpec:
-    """An engine a project can run. `default_enabled` applies until someone changes the project's setting."""
+    """An engine a project can run. `default_enabled` applies until someone changes the project's setting.
+
+    `feature_flag` limits an engine to the projects the flag lets in: for any other project it is not listed and
+    never runs."""
 
     engine: str
     mode: CheckMode
     default_enabled: bool
     build: Callable[[], CitationEngine]
     is_configured: Callable[[], bool]
+    feature_flag: str | None = None
 
 
 def _gateway_configured() -> bool:
     return resolve_ai_gateway_config() is not None
 
 
-# Display order. The no-search variants cost a gateway call each, so they start off.
+def dataforseo_configured() -> bool:
+    return bool(settings.DATAFORSEO_LOGIN and settings.DATAFORSEO_PASSWORD)
+
+
+def _dataforseo_spec(engine: str) -> EngineSpec:
+    """Each provider engine starts off, and only the projects its feature flag lets in can see it."""
+
+    def build() -> CitationEngine:
+        from products.aeo.backend.dataforseo import build_engine  # noqa: PLC0415 -- it builds on this module
+
+        return build_engine(engine)
+
+    return EngineSpec(
+        engine=engine,
+        mode=CheckMode.WEB_SEARCH,
+        default_enabled=False,
+        build=build,
+        is_configured=dataforseo_configured,
+        feature_flag=AEO_DATAFORSEO_ENGINES_FLAG,
+    )
+
+
+# Display order. OpenAI no-search starts off, and settings no longer offers it: a project runs it only while
+# its saved setting turns it on.
 ENGINE_SPECS: tuple[EngineSpec, ...] = (
     EngineSpec(
         engine=CLAUDE_WEB_SEARCH,
@@ -666,23 +701,22 @@ ENGINE_SPECS: tuple[EngineSpec, ...] = (
         is_configured=_gateway_configured,
     ),
     EngineSpec(
-        engine=CLAUDE_NO_SEARCH,
-        mode=CheckMode.NO_SEARCH,
-        default_enabled=False,
-        build=lambda: ClaudeWebSearchEngine(search=False),
-        is_configured=_gateway_configured,
-    ),
-    EngineSpec(
         engine=OPENAI_NO_SEARCH,
         mode=CheckMode.NO_SEARCH,
         default_enabled=False,
         build=lambda: OpenAIWebSearchEngine(search=False),
         is_configured=_gateway_configured,
     ),
+    _dataforseo_spec(CHATGPT_APP),
+    _dataforseo_spec(GEMINI_APP),
 )
 ENGINE_SPECS_BY_ID: dict[str, EngineSpec] = {spec.engine: spec for spec in ENGINE_SPECS}
 
 
 def available_engines() -> list[CitationEngine]:
     """The engines a project with default settings runs, among the ones this deployment can run."""
-    return [spec.build() for spec in ENGINE_SPECS if spec.default_enabled and spec.is_configured()]
+    return [
+        spec.build()
+        for spec in ENGINE_SPECS
+        if spec.default_enabled and spec.is_configured() and spec.feature_flag is None
+    ]

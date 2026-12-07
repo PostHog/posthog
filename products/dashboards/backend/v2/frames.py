@@ -232,6 +232,8 @@ def trends_frames(query: TrendsQuery, result: Mapping[str, Any]) -> Optional[lis
     display = query.trendsFilter.display if query.trendsFilter else None
     if display in _AGGREGATED_DISPLAYS:
         return trends_aggregated_frames(query, result)
+    if display == ChartDisplayType.CALENDAR_HEATMAP:
+        return trends_calendar_frames(query, result)
     if display not in TIME_SERIES_DISPLAYS:
         return None
     timezone = ZoneInfo(result.get("timezone") or "UTC")
@@ -355,6 +357,27 @@ def trends_aggregated_frames(query: TrendsQuery, result: Mapping[str, Any]) -> l
             )
         )
     return frames
+
+
+def trends_calendar_frames(query: TrendsQuery, result: Mapping[str, Any]) -> Optional[list[Frame]]:
+    """A calendar heatmap: one row per day of the week and hour, with `day` as ClickHouse's 1 (Monday) to 7 (Sunday)."""
+    rows = result["results"]
+    heatmap = rows[0].get("calendar_heatmap_data") if rows and isinstance(rows[0], Mapping) else None
+    if not isinstance(heatmap, Mapping):
+        return None
+    cells = [cell for cell in heatmap.get("data") or [] if isinstance(cell, Mapping)]
+    return [
+        Frame(
+            name=_trends_series_name(rows[0], query, {}, has_formula=False),
+            labels={},
+            fields=[
+                FrameField(name="day", type="number", values=[cell.get("row") for cell in cells]),
+                FrameField(name="hour", type="number", values=[cell.get("column") for cell in cells]),
+                FrameField(name="value", type="number", values=[cell.get("value") for cell in cells]),
+            ],
+            meta=_meta(result.get("resolved_date_range"), None, previous=False),
+        )
+    ]
 
 
 # Stickiness, lifecycle, funnels and retention, with the numbers their insight charts draw.

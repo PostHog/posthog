@@ -237,7 +237,9 @@ class ImportProvider(ABC):
         """
         raise NotImplementedError(f"{self.key} keeps its credentials on the run.")
 
-    def check_domain_setup(self, team_id: int, organization_id: str, api_key: str | None) -> DomainSetupCheck:
+    def check_domain_setup(
+        self, team_id: int, organization_id: str, api_key: str | None, settings: Mapping[str, str]
+    ) -> DomainSetupCheck:
         """Say which domains the domain setup step would add. Raises the ImportCredentials* errors like
         `check_credentials`, and ImportProviderUnavailable."""
         raise UnknownImportStep(f"{self.label} can't add sending domains.")

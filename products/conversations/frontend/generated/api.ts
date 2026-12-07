@@ -756,7 +756,8 @@ export const getConversationsTicketsAttachmentsCreateUrl = (projectId: string, i
  * Upload a file to put in a reply to this ticket.
  *
  * Images are validated and shown inline. Other files are stored as they are and
- * served as a download. Widget tickets do not accept file attachments yet.
+ * served as a download. A document on a widget ticket is private: its URL needs a signed-in
+ * team member, and the widget gives the customer a short-lived link.
  */
 export const conversationsTicketsAttachmentsCreate = async (
     projectId: string,
@@ -773,6 +774,28 @@ export const conversationsTicketsAttachmentsCreate = async (
         ...options,
         method: 'POST',
         body: formData,
+    })
+}
+
+export const getConversationsTicketsAttachmentsRetrieveUrl = (projectId: string, id: string, mediaId: string) => {
+    return `/api/projects/${projectId}/conversations/tickets/${id}/attachments/${mediaId}/`
+}
+
+/**
+ * Download a private document from this ticket.
+ *
+ * A document is served only while a message on this ticket links it, and only when the
+ * author of that message uploaded it.
+ */
+export const conversationsTicketsAttachmentsRetrieve = async (
+    projectId: string,
+    id: string,
+    mediaId: string,
+    options?: RequestInit
+): Promise<unknown> => {
+    return apiMutator<unknown>(getConversationsTicketsAttachmentsRetrieveUrl(projectId, id, mediaId), {
+        ...options,
+        method: 'GET',
     })
 }
 

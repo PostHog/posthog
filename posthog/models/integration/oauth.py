@@ -786,7 +786,8 @@ class OauthIntegration:
                         "crm.objects.products.read crm.objects.invoices.read crm.objects.orders.read "
                         "crm.objects.subscriptions.read crm.objects.commercepayments.read "
                         "crm.objects.forecasts.read conversations.read crm.objects.users.read "
-                        "settings.users.teams.read marketing.campaigns.read"
+                        "settings.users.teams.read marketing.campaigns.read crm.objects.goals.read "
+                        "crm.objects.marketing_events.read account-info.security.read cms.blogs.blog_posts.read"
                     )
                 },
                 id_path="hub_id",

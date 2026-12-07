@@ -33,6 +33,7 @@ RESEND_APP_CLIENT_ID = get_from_env("RESEND_APP_CLIENT_ID", "")
 RESEND_APP_CLIENT_SECRET = get_from_env("RESEND_APP_CLIENT_SECRET", "")
 MESSAGING_RESEND_API_URL = get_from_env("MESSAGING_RESEND_API_URL", "https://api.resend.com")
 MESSAGING_POSTMARK_API_URL = get_from_env("MESSAGING_POSTMARK_API_URL", "https://api.postmarkapp.com")
+MESSAGING_LOOPS_API_URL = get_from_env("MESSAGING_LOOPS_API_URL", "https://app.loops.so/api")
 MESSAGING_SENDGRID_API_URL = get_from_env("MESSAGING_SENDGRID_API_URL", "https://api.sendgrid.com")
 MESSAGING_SENDGRID_EU_API_URL = get_from_env("MESSAGING_SENDGRID_EU_API_URL", "https://api.eu.sendgrid.com")
 MESSAGING_MAILGUN_US_API_URL = get_from_env("MESSAGING_MAILGUN_US_API_URL", "https://api.mailgun.net")
@@ -95,6 +96,8 @@ HELPSCOUT_APP_CLIENT_SECRET = get_from_env("HELPSCOUT_APP_CLIENT_SECRET", "")
 
 GITHUB_APP_CLIENT_ID = get_from_env("GITHUB_APP_CLIENT_ID", "")
 GITHUB_APP_PRIVATE_KEY = get_from_env("GITHUB_APP_PRIVATE_KEY", "")
+GITHUB_AGENT_MINT_PER_MINUTE = get_from_env("GITHUB_AGENT_MINT_PER_MINUTE", 30, type_cast=int)
+GITHUB_AGENT_MINT_PER_HOUR = get_from_env("GITHUB_AGENT_MINT_PER_HOUR", 300, type_cast=int)
 # OAuth *secret* for the same GitHub App as above - generated in the App's settings
 # when "Request user authorization during installation" is enabled.
 # Used with GITHUB_APP_CLIENT_ID to exchange an authorization code for a user access token,
