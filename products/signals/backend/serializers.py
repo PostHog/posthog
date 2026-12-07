@@ -3271,6 +3271,7 @@ class SignalReportSerializer(serializers.ModelSerializer):
             "title",
             "summary",
             "summary_lead",
+            "brief",
             "reviewer_assignment",
             "status",
             "monitoring_started_at",
@@ -3323,6 +3324,13 @@ class SignalReportSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
         extra_kwargs = {
+            "brief": {
+                "help_text": (
+                    "One or two plain sentences a scout wrote to say what the report found and what it needs "
+                    "from a person. Plain text on one line. Null when the report has none, which is the case "
+                    "for every report the pipeline or a project member authored."
+                )
+            },
             "billing_exempt_reason": {
                 "help_text": (
                     "Non-null when this report is system-marked never-billable (PostHog-system origin, "

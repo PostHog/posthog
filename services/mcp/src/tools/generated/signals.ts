@@ -2341,6 +2341,9 @@ const scoutEditReport = (): ToolBase<ReturnType<typeof ScoutEditReportSchema>, S
         if (params.summary !== undefined) {
             body['summary'] = params.summary
         }
+        if (params.brief !== undefined) {
+            body['brief'] = params.brief
+        }
         if (params.append_note !== undefined) {
             body['append_note'] = params.append_note
         }
@@ -2468,6 +2471,9 @@ const scoutEmitReport = (): ToolBase<ReturnType<typeof ScoutEmitReportSchema>, S
         }
         if (params.idempotency_key !== undefined) {
             body['idempotency_key'] = params.idempotency_key
+        }
+        if (params.brief !== undefined) {
+            body['brief'] = params.brief
         }
         const result = await context.api.request<Schemas.EmitReportResponse>({
             method: 'POST',
@@ -4133,6 +4139,9 @@ const signalsScoutEditReport = (): ToolBase<
         if (params.summary !== undefined) {
             body['summary'] = params.summary
         }
+        if (params.brief !== undefined) {
+            body['brief'] = params.brief
+        }
         if (params.append_note !== undefined) {
             body['append_note'] = params.append_note
         }
@@ -4263,6 +4272,9 @@ const signalsScoutEmitReport = (): ToolBase<
         }
         if (params.idempotency_key !== undefined) {
             body['idempotency_key'] = params.idempotency_key
+        }
+        if (params.brief !== undefined) {
+            body['brief'] = params.brief
         }
         const result = await context.api.request<Schemas.EmitReportResponse>({
             method: 'POST',
