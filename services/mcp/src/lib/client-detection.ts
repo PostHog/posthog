@@ -29,6 +29,10 @@
  *   the model. Used to keep the env-context on the exec command description for
  *   them. Cowork surfaces instructions normally, so it is deliberately excluded.
  *
+ * - `shellAccess()` decides whether the get-started steps lead with the setup
+ *   prompt that runs `install.sh`. A client it does not recognize gets `maybe`,
+ *   so the steps offer both that prompt and the chat path.
+ *
  * - `capabilities` is a feature-flag-style object describing protocol
  *   features the client actually implements (e.g. `supportsInstructions` —
  *   Codex ignores the `instructions` field returned from `initialize`).
@@ -143,9 +147,19 @@ export const ANTHROPIC_UI_HOST_VENDOR_FRAGMENTS = ['claudeai', 'cowork'] as cons
 export const ANTHROPIC_CHAT_HOST_VENDOR_FRAGMENTS = ['claudeai'] as const
 
 // Claude Code runs shell commands for the user. Cowork can too, but Claude desktop chat also
-// reports `Cowork`, so a session with that header may have no shell.
-export const ANTHROPIC_SHELL_VENDOR_FRAGMENTS = ['claudecode'] as const
-export const ANTHROPIC_MAYBE_SHELL_VENDOR_FRAGMENTS = ['cowork'] as const
+// reports `Cowork`, so a session with that header may have no shell. Any other Anthropic product
+// is also unknown, so only these two lists answer `yes` or `no` for a vendor header.
+const ANTHROPIC_SHELL_VENDOR_FRAGMENTS = ['claudecode'] as const
+const ANTHROPIC_NO_SHELL_VENDOR_FRAGMENTS = ['claudeai', 'claudeartifacts'] as const
+
+// Claude Code reports `claude-code` as its User-Agent product and client name from the terminal,
+// its desktop and IDE hosts, the Agent SDK and `mcp-remote` alike. Codex CLI and the Codex app
+// report `codex-mcp-client`.
+const SHELL_CLIENT_PRODUCTS = ['claude-code', 'codex-mcp-client'] as const
+
+// Codex also connects through OpenAI's shared `openai-mcp` client, which ChatGPT uses too. Only the
+// `(Codex)` label in its User-Agent or client name tells the two apart.
+const OPENAI_CODEX_LABEL = /\(\s*codex\s*[;,)]/i
 
 // Anthropic surfaces that render MCP UI apps on the `exec` response itself, so they
 // get the same treatment as the PostHog Desktop consumer. `Cowork` is not one: Claude
@@ -357,6 +371,41 @@ export class MCPClientProfile {
         return matchesAnyFragment(this.userAgent, ANTHROPIC_UI_HOST_USER_AGENT_FRAGMENTS)
     }
 
+    shellAccess(): ShellAccess {
+        // The vendor header is authoritative because Anthropic pools one transport across
+        // products, so the pooled client name and the `Claude-User` User-Agent are shared by
+        // surfaces with and without a shell.
+        if (this.vendorClient) {
+            if (matchesAnyFragment(this.vendorClient, ANTHROPIC_SHELL_VENDOR_FRAGMENTS)) {
+                return 'yes'
+            }
+            return matchesAnyFragment(this.vendorClient, ANTHROPIC_NO_SHELL_VENDOR_FRAGMENTS) ? 'no' : 'maybe'
+        }
+        if (this.isAnthropicConnector() || this.isArtifactRuntime()) {
+            return 'no'
+        }
+        if (this.isCursor() || this.isShellClientProduct() || this.isCodexThroughOpenAI()) {
+            return 'yes'
+        }
+        const isOpenAIChat =
+            matchesProductName(this.userAgent, OPENAI_RENDER_UI_CLIENT_NAMES) ||
+            matchesProductName(this.clientName, OPENAI_RENDER_UI_CLIENT_NAMES)
+        return isOpenAIChat ? 'no' : 'maybe'
+    }
+
+    private isShellClientProduct(): boolean {
+        return (
+            matchesProductName(this.userAgent, SHELL_CLIENT_PRODUCTS) ||
+            matchesProductName(this.clientName, SHELL_CLIENT_PRODUCTS)
+        )
+    }
+
+    private isCodexThroughOpenAI(): boolean {
+        return [this.userAgent, this.clientName].some(
+            (value) => matchesProductName(value, OPENAI_RENDER_UI_CLIENT_NAMES) && OPENAI_CODEX_LABEL.test(value ?? '')
+        )
+    }
+
     get capabilities(): ClientCapabilities {
         if (!this._capabilities) {
             this._capabilities = this._resolveCapabilities()
@@ -384,11 +433,10 @@ export function isLegacyDialectOnlyClient(clientName: string | undefined): boole
 
 export type ShellAccess = 'yes' | 'maybe' | 'no'
 
-export function vendorShellAccess(vendorClient: string | undefined): ShellAccess {
-    if (matchesAnyFragment(vendorClient, ANTHROPIC_SHELL_VENDOR_FRAGMENTS)) {
-        return 'yes'
-    }
-    return matchesAnyFragment(vendorClient, ANTHROPIC_MAYBE_SHELL_VENDOR_FRAGMENTS) ? 'maybe' : 'no'
+export function clientShellAccess(
+    client: Pick<MCPClientProfileInput, 'clientName' | 'vendorClient' | 'userAgent'>
+): ShellAccess {
+    return new MCPClientProfile(client).shellAccess()
 }
 
 export function isPostHogCodeConsumer(mcpConsumer: string | undefined): boolean {

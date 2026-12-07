@@ -333,6 +333,89 @@ describe('MCPClientProfile', () => {
         })
     })
 
+    describe('shellAccess()', () => {
+        it.each([
+            {
+                client: 'Claude Code through the claude.ai connector',
+                input: { vendorClient: 'ClaudeCode', clientName: 'Anthropic/ClaudeAI', userAgent: 'Claude-User' },
+                expected: 'yes',
+            },
+            {
+                client: 'Claude Code in a terminal',
+                input: { clientName: 'claude-code', userAgent: 'claude-code/2.1.0 (cli)' },
+                expected: 'yes',
+            },
+            {
+                client: 'Claude Code in an IDE',
+                input: { userAgent: 'claude-code/2.1.0 (claude-vscode, agent-sdk/0.3.0)' },
+                expected: 'yes',
+            },
+            {
+                client: 'Claude Code through mcp-remote',
+                input: { clientName: 'claude-code (via mcp-remote 0.17.4)', userAgent: 'undici' },
+                expected: 'yes',
+            },
+            {
+                client: 'Codex CLI',
+                input: { clientName: 'codex-mcp-client', userAgent: 'codex-mcp-client/0.50.0' },
+                expected: 'yes',
+            },
+            {
+                client: 'Codex through the ChatGPT app',
+                input: { clientName: 'openai-mcp (Codex)', userAgent: 'openai-mcp/1.0.0 (Codex)' },
+                expected: 'yes',
+            },
+            {
+                client: 'Cursor',
+                input: { clientName: 'cursor-vscode', userAgent: 'Cursor/1.7.0 (darwin arm64)' },
+                expected: 'yes',
+            },
+            {
+                client: 'Claude web',
+                input: { vendorClient: 'ClaudeAI', clientName: 'Anthropic/ClaudeAI', userAgent: 'Claude-User' },
+                expected: 'no',
+            },
+            {
+                client: 'a Claude artifact page',
+                input: { vendorClient: 'ClaudeArtifacts', clientName: 'ClaudeArtifacts', userAgent: 'Claude-User' },
+                expected: 'no',
+            },
+            {
+                client: 'Claude web without the vendor header',
+                input: { clientName: 'Anthropic/ClaudeAI', userAgent: 'Claude-User' },
+                expected: 'no',
+            },
+            {
+                client: 'ChatGPT',
+                input: { clientName: 'openai-mcp', userAgent: 'openai-mcp/1.0.0' },
+                expected: 'no',
+            },
+            {
+                client: 'ChatGPT with its own label',
+                input: { userAgent: 'openai-mcp/1.0.0 (ChatGPT)' },
+                expected: 'no',
+            },
+            {
+                client: 'Claude desktop, which may be chat or Cowork',
+                input: { vendorClient: 'Cowork', clientName: 'claude-code', userAgent: 'Claude-User' },
+                expected: 'maybe',
+            },
+            {
+                client: 'an Anthropic product with no known shell',
+                input: { vendorClient: 'ExampleAgent', clientName: 'claude-code', userAgent: 'Claude-User' },
+                expected: 'maybe',
+            },
+            {
+                client: 'an unrecognized agent',
+                input: { clientName: 'example-agent', userAgent: 'example-agent/1.0.0' },
+                expected: 'maybe',
+            },
+            { client: 'a client with no identity', input: {}, expected: 'maybe' },
+        ])('answers $expected for $client', ({ input, expected }) => {
+            expect(new MCPClientProfile(input).shellAccess()).toBe(expected)
+        })
+    })
+
     describe('capabilities.supportsInstructions', () => {
         it.each([['codex'], ['Codex'], ['CODEX'], ['codex-cli'], ['Codex CLI'], ['codex/1.2.3'], ['openai-codex']])(
             'is false for Codex variant %s',

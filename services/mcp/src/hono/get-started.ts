@@ -2,7 +2,7 @@ import { RESOURCE_URI_META_KEY } from '@modelcontextprotocol/ext-apps/server'
 import type { Tool as McpTool } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
 
-import { vendorShellAccess } from '@/lib/client-detection'
+import { clientShellAccess, type ShellAccess } from '@/lib/client-detection'
 import { isCustomerAgentCaller } from '@/lib/event-source'
 import { buildJsSnippet } from '@/lib/js-snippet'
 import { buildMCPAnalyticsGroups } from '@/lib/posthog/analytics'
@@ -222,13 +222,12 @@ async function getStartedCard(context: Context, state: ResolvedState): Promise<G
     const read = await readProject(context)
     const { project } = read
     const projectId = String(project.id)
-    const { mcpVendorClient } = getEffectiveMCPClientIdentity(state.requestContext, state.sessionContext)
     const card: GetStartedCardData = {
         project_id: project.id,
         project_name: project.name ?? '',
         has_events: read.receivedData === true,
         issued_at: new Date().toISOString(),
-        shell_access: vendorShellAccess(mcpVendorClient),
+        shell_access: callerShellAccess(state),
         hog_prompt: setupPrompt(project),
         github_connect_url: await cardGitHubConnectUrl(context, state, projectId),
         snippet: buildJsSnippet({ projectToken: project.api_token, apiHost: project.api_host }),
@@ -237,6 +236,17 @@ async function getStartedCard(context: Context, state: ResolvedState): Promise<G
         analytics_groups: state.analyticsContext ? buildMCPAnalyticsGroups(state.analyticsContext) : {},
     }
     return { ...card, [POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY]: await getStartedText(context, state, read) }
+}
+
+// Reads the identity live-first per field instead of through the session-first `state.clientProfile`, because a
+// pooled Anthropic session can switch products between calls.
+function callerShellAccess({ requestContext, sessionContext }: ResolvedState): ShellAccess {
+    const { mcpClientName, mcpVendorClient } = getEffectiveMCPClientIdentity(requestContext, sessionContext)
+    return clientShellAccess({
+        clientName: mcpClientName,
+        vendorClient: mcpVendorClient,
+        userAgent: requestContext.clientUserAgent,
+    })
 }
 
 // The card sends this back as `conversation_id` on each check. That argument selects the project only when the call
@@ -261,8 +271,7 @@ async function getStartedText(
     if (receivedData) {
         return formatPrompt(FIRST_EVENT, { project_id: projectId })
     }
-    const { mcpVendorClient } = getEffectiveMCPClientIdentity(state.requestContext, state.sessionContext)
-    const shellAccess = vendorShellAccess(mcpVendorClient)
+    const shellAccess = callerShellAccess(state)
     const steps =
         shellAccess === 'yes'
             ? codingAgentSteps(context, project)
