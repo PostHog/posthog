@@ -70,7 +70,7 @@ class EgressRedirectRefused(requests.exceptions.RequestException):
     """
 
 
-# The statuses that ``requests`` treats as redirects when a Location header comes with them.
+# Refused even without a Location header, because a caller that reads ``response.ok`` would take one as success.
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 
@@ -236,11 +236,7 @@ class _SyncEgressTransport(_EgressHooks):
             self._set_span_response_metadata(
                 span, getattr(response, "url", None), getattr(response, "status_code", None)
             )
-            if (
-                kwargs.get("allow_redirects") is False
-                and response.status_code in _REDIRECT_STATUSES
-                and "Location" in response.headers
-            ):
+            if kwargs.get("allow_redirects") is False and response.status_code in _REDIRECT_STATUSES:
                 refused = _redirect_refused(self.egress_domain, response)
                 self._mark_span_exception(span, refused)
                 raise refused
@@ -413,11 +409,7 @@ class AsyncEgressClient(_EgressHooks, ABC):
 
             self._set_span_response_metadata(span, response.url, response.status)
             self._record_response(response, source=source, scope=scope, method=method, endpoint=endpoint)
-            if (
-                kwargs.get("allow_redirects") is False
-                and response.status in _REDIRECT_STATUSES
-                and "Location" in response.headers
-            ):
+            if kwargs.get("allow_redirects") is False and response.status in _REDIRECT_STATUSES:
                 response.release()
                 refused = _redirect_refused(self.egress_domain)
                 self._mark_span_exception(span, refused)

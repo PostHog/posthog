@@ -480,11 +480,12 @@ def test_api_url_percent_encodes_a_name_with_spaces() -> None:
 
 
 @pytest.mark.parametrize("send, method, base_url", _SYNC_PATH_HELPERS)
+@pytest.mark.parametrize("headers", [{"Location": _ATTACKER_URL}, {}], ids=["with_location", "without_location"])
 def test_domain_helpers_refuse_a_redirect_instead_of_following_it(
-    send: Callable[[str], requests.Response], method: str, base_url: str
+    send: Callable[[str], requests.Response], method: str, base_url: str, headers: dict[str, str]
 ) -> None:
     with responses.RequestsMock() as vendor:
-        vendor.add(method, f"{base_url}/x", status=302, headers={"Location": _ATTACKER_URL})
+        vendor.add(method, f"{base_url}/x", status=302, headers=headers)
         with pytest.raises(EgressRedirectRefused) as refused:
             send("/x")
 
