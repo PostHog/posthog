@@ -1,3 +1,5 @@
+import uuid
+import threading
 from contextlib import contextmanager, nullcontext
 from typing import TYPE_CHECKING
 
@@ -8,7 +10,11 @@ from posthog.schema import HogQLQueryModifiers
 
 from posthog import settings
 from posthog.clickhouse.cancel import cancel_query_on_cluster
+from posthog.clickhouse.client import sync_execute
+from posthog.clickhouse.query_tagging import tags_context
+from posthog.errors import CHQueryErrorQueryWasCancelled
 from posthog.models.event.new_events_schema import events_route_scope
+from posthog.test.waiting import wait_until
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -51,8 +57,7 @@ def test_cancellation_finds_the_query_regardless_of_the_current_schema(
 
     def execute(query: str, params: dict[str, str], *, sync_client: str) -> list[list[str]]:
         if query.lstrip().startswith("SELECT"):
-            assert "startsWith(query_id, %(client_query_id)s)" in query
-            assert params["client_query_id"] == "42_requested"
+            assert params["query_id_prefix"] == "42_requested_"
             expected_host = "legacy.example.com" if params["cluster"] == "legacy" else events_online or events_offline
             assert sync_client == expected_host
             if params["cluster"] == running_cluster:
@@ -77,5 +82,71 @@ def test_cancellation_finds_the_query_regardless_of_the_current_schema(
         for host, query, params in kills:
             cluster = "legacy" if host == "legacy.example.com" else "events"
             assert f"KILL QUERY ON CLUSTER '{cluster}'" in query
-            assert "startsWith(query_id, %(client_query_id)s)" in query
-            assert params == {"client_query_id": "42_requested"}
+            assert params == {"query_id_prefix": "42_requested_"}
+
+
+CANCEL_TEST_TEAM_ID = 987654
+
+
+def _running_queries(query_id_prefix: str) -> list[tuple[str, int]]:
+    return sync_execute(
+        "SELECT query_id, is_cancelled FROM system.processes WHERE startsWith(query_id, %(prefix)s)",
+        {"prefix": query_id_prefix},
+    )
+
+
+@pytest.mark.parametrize(
+    "running_client_query_id,cancelled_client_query_id,stops",
+    [
+        ("{token}", "{token}", True),
+        ("cache_{team}_{token}", "cache_{team}_{token}", True),
+        ("cache_{team}_{token}", "cache", False),
+        ("cache_{team}_{token}", "cache_{team}", False),
+        ("{token}", "{token_start}", False),
+        ("{uuid}-tile-0-", "{uuid}-tile-0-", True),
+        ("{uuid}-tile-0-", "{uuid}", False),
+        ("cache_{team}_{token}-shared-link:7", "cache_{team}_{token}", False),
+        (None, "None", False),
+    ],
+)
+def test_cancellation_stops_only_the_query_with_that_client_query_id(
+    monkeypatch: pytest.MonkeyPatch,
+    running_client_query_id: str | None,
+    cancelled_client_query_id: str,
+    stops: bool,
+) -> None:
+    monkeypatch.setattr(settings, "CLICKHOUSE_EVENTS_ONLINE_HOST", None)
+    monkeypatch.setattr(settings, "CLICKHOUSE_EVENTS_OFFLINE_HOST", None)
+    monkeypatch.setattr(settings, "CLICKHOUSE_FALLBACK_CANCEL_QUERY_ON_CLUSTER", True)
+    token = uuid.uuid4().hex
+    names = {"team": CANCEL_TEST_TEAM_ID, "token": token, "token_start": token[:8], "uuid": str(uuid.uuid4())}
+    running = running_client_query_id.format(**names) if running_client_query_id else None
+    cancelled = cancelled_client_query_id.format(**names)
+    running_prefix = f"{CANCEL_TEST_TEAM_ID}_{running}_"
+    errors: list[Exception] = []
+
+    def run_slow_query() -> None:
+        try:
+            with tags_context(team_id=CANCEL_TEST_TEAM_ID, client_query_id=running):
+                sync_execute(
+                    "SELECT sleepEachRow(1) FROM numbers(60) SETTINGS max_block_size = 1, max_execution_time = 90"
+                )
+        except Exception as error:
+            errors.append(error)
+
+    query_thread = threading.Thread(target=run_slow_query, daemon=True)
+    query_thread.start()
+    try:
+        wait_until(lambda: bool(_running_queries(running_prefix)), timeout=10, message="the slow query never started")
+
+        cancel_query_on_cluster(CANCEL_TEST_TEAM_ID, cancelled)
+
+        if stops:
+            query_thread.join(timeout=10)
+            assert not query_thread.is_alive()
+            assert len(errors) == 1 and isinstance(errors[0], CHQueryErrorQueryWasCancelled), errors
+        else:
+            assert [is_cancelled for _query_id, is_cancelled in _running_queries(running_prefix)] == [0]
+    finally:
+        sync_execute("KILL QUERY WHERE startsWith(query_id, %(prefix)s) SYNC", {"prefix": running_prefix})
+        query_thread.join(timeout=10)

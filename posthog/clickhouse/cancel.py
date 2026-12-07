@@ -11,8 +11,17 @@ from posthog.settings import CLICKHOUSE_DATABASE
 # statements carry their own max_execution_time, so its sockets get a short bound instead.
 _SEND_RECEIVE_TIMEOUT_SECONDS = 15
 
+_UNTAGGED_CLIENT_QUERY_ID = str(None)
+
+_MATCHES_CLIENT_QUERY_ID = (
+    "startsWith(query_id, %(query_id_prefix)s) AND position(query_id, '_', length(%(query_id_prefix)s) + 1) = 0"
+)
+
 
 def cancel_query_on_cluster(team_id: int, client_query_id: str) -> None:
+    if client_query_id == _UNTAGGED_CLIENT_QUERY_ID:
+        return
+    query_id_prefix = f"{team_id}_{client_query_id}_"
     initiator_host = None
     # Cancel requests do not carry the query's schema override, so either cluster can own the query.
     clusters = {settings.CLICKHOUSE_CLUSTER: settings.CLICKHOUSE_HOST}
@@ -26,14 +35,15 @@ def cancel_query_on_cluster(team_id: int, client_query_id: str) -> None:
             with default_client(
                 host=lookup_host, database=CLICKHOUSE_DATABASE, send_receive_timeout=_SEND_RECEIVE_TIMEOUT_SECONDS
             ) as client:
+                # nosemgrep: clickhouse-fstring-param-audit - the only interpolation is the module constant predicate
                 result = sync_execute(
-                    """
+                    f"""
                     SELECT FQDN(), query_id
                     FROM clusterAllReplicas(%(cluster)s, system.processes)
-                    WHERE startsWith(query_id, %(client_query_id)s)
+                    WHERE {_MATCHES_CLIENT_QUERY_ID}
                     SETTINGS max_execution_time = 2, skip_unavailable_shards = 1
                     """,
-                    {"cluster": cluster, "client_query_id": f"{team_id}_{client_query_id}"},
+                    {"cluster": cluster, "query_id_prefix": query_id_prefix},
                     sync_client=client,
                 )
             initiator_host, query_id = result[0] if (result and len(result[0]) == 2) else (None, None)
@@ -61,10 +71,10 @@ def cancel_query_on_cluster(team_id: int, client_query_id: str) -> None:
                 with default_client(
                     host=lookup_host, database=CLICKHOUSE_DATABASE, send_receive_timeout=_SEND_RECEIVE_TIMEOUT_SECONDS
                 ) as client:
-                    # nosemgrep: clickhouse-fstring-param-audit - cluster is a cluster name from settings
+                    # nosemgrep: clickhouse-fstring-param-audit - cluster is a cluster name from settings and the predicate a module constant
                     result = sync_execute(
-                        f"KILL QUERY ON CLUSTER '{cluster}' WHERE startsWith(query_id, %(client_query_id)s) SETTINGS max_execution_time = 10, skip_unavailable_shards=1",
-                        {"client_query_id": f"{team_id}_{client_query_id}"},
+                        f"KILL QUERY ON CLUSTER '{cluster}' WHERE {_MATCHES_CLIENT_QUERY_ID} SETTINGS max_execution_time = 10, skip_unavailable_shards=1",
+                        {"query_id_prefix": query_id_prefix},
                         sync_client=client,
                     )
             except Exception as exc:
