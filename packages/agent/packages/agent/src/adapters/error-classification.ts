@@ -161,8 +161,9 @@ export function sanitizeAgentErrorCause(
     return classification;
   }
   if (classification === "upstream_request_rejected") {
-    if (PROVIDER_SAFETY_REFUSAL_PATTERN.test(text)) {
-      return PROVIDER_SAFETY_REFUSAL_CAUSE;
+    const safetyRefusalCause = providerSafetyRefusalCause(text);
+    if (safetyRefusalCause) {
+      return safetyRefusalCause;
     }
     if (!text.startsWith("{")) {
       return text.slice(0, 200);
@@ -170,6 +171,12 @@ export function sanitizeAgentErrorCause(
     return (rejectedRequestMessage(text) ?? classification).slice(0, 200);
   }
   return text.slice(0, 400);
+}
+
+export function providerSafetyRefusalCause(text: string): string | undefined {
+  return PROVIDER_SAFETY_REFUSAL_PATTERN.test(text)
+    ? PROVIDER_SAFETY_REFUSAL_CAUSE
+    : undefined;
 }
 
 export function agentErrorRetryAfterMs(result: string): number | undefined {
