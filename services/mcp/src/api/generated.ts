@@ -106279,12 +106279,16 @@ export namespace Schemas {
     }
 
     /**
+     * Baseline file path per run type, with `default` for the rest. Each path is relative to the repo root, ends in `.yml` or `.yaml`, and stays outside `.github/`.
      * @nullable
      */
     export type PatchedUpdateRepoRequestInputBaselineFilePaths = {[key: string]: string} | null;
 
     export interface PatchedUpdateRepoRequestInput {
-      /** @nullable */
+      /**
+         * Baseline file path per run type, with `default` for the rest. Each path is relative to the repo root, ends in `.yml` or `.yaml`, and stays outside `.github/`.
+         * @nullable
+         */
       baseline_file_paths?: PatchedUpdateRepoRequestInputBaselineFilePaths;
       /**
          * Post a pull request comment when a run finds visual changes to review.

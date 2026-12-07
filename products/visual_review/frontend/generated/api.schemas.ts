@@ -49,13 +49,24 @@ export interface CreateRepoInputApi {
     repo_external_id?: number | null
 }
 
+export interface ErrorDetailApi {
+    /** What went wrong and what to do next. */
+    detail: string
+    /** A stable code for the error, such as `lift_commit_unknown` or `rate_limited`. */
+    code?: string
+}
+
 /**
+ * Baseline file path per run type, with `default` for the rest. Each path is relative to the repo root, ends in `.yml` or `.yaml`, and stays outside `.github/`.
  * @nullable
  */
 export type PatchedUpdateRepoRequestInputApiBaselineFilePaths = { [key: string]: string } | null
 
 export interface PatchedUpdateRepoRequestInputApi {
-    /** @nullable */
+    /**
+     * Baseline file path per run type, with `default` for the rest. Each path is relative to the repo root, ends in `.yml` or `.yaml`, and stays outside `.github/`.
+     * @nullable
+     */
     baseline_file_paths?: PatchedUpdateRepoRequestInputApiBaselineFilePaths
     /**
      * Post a pull request comment when a run finds visual changes to review.
@@ -323,13 +334,6 @@ export interface UnquarantineQueryApi {
      * @maxLength 512
      */
     identifier: string
-}
-
-export interface ErrorDetailApi {
-    /** What went wrong and what to do next. */
-    detail: string
-    /** A stable code for the error, such as `lift_commit_unknown` or `rate_limited`. */
-    code?: string
 }
 
 export interface TolerationPileupEntryApi {

@@ -21,7 +21,12 @@ export const VisualReviewReposCreateBody = /* @__PURE__ */ zod.object({
  * Update a repo's settings.
  */
 export const VisualReviewReposPartialUpdateBody = /* @__PURE__ */ zod.object({
-    baseline_file_paths: zod.record(zod.string(), zod.string()).nullish(),
+    baseline_file_paths: zod
+        .record(zod.string(), zod.string())
+        .nullish()
+        .describe(
+            'Baseline file path per run type, with `default` for the rest. Each path is relative to the repo root, ends in `.yml` or `.yaml`, and stays outside `.github\/`.'
+        ),
     enable_pr_comments: zod
         .boolean()
         .nullish()
