@@ -318,29 +318,22 @@ fn beside_executable(map: &Path) -> bool {
     is_bun_executable(&map.with_file_name(stem)) || is_bun_executable(&map.with_file_name(windows))
 }
 
-// No sourcemap or compiled Bun program comes near this size, so a larger file, such as a sparse
-// one, is never read.
+// No sourcemap comes near this size, so a larger file, such as a sparse one, is never read.
 const MAX_READ_BYTES: u64 = 1024 * 1024 * 1024;
 
 // A file counts only when it is an ELF, Mach-O or PE program that `bun build --compile` wrote. So a
 // map beside any other binary, or beside a file that only starts like one, never uploads alone or
-// takes a native binary's place in the native upload. Discovery runs this for `--kind js` too, so
-// it reads only the headers that lead to Bun's section rather than parse the whole binary.
+// takes a native binary's place in the native upload. Discovery runs this for `--kind js` too, and
+// for many maps at once, so it reads only the headers that lead to Bun's section and the end of
+// that section, never the whole binary.
 fn is_bun_executable(path: &Path) -> bool {
     let Some(mut file) = open_regular_file(path) else {
         return false;
     };
     let mut magic = [0u8; 4];
-    if file.read_exact(&mut magic).is_err()
-        || !bun::has_program_magic(&magic)
-        || !file
-            .metadata()
-            .is_ok_and(|meta| meta.len() <= MAX_READ_BYTES)
-    {
-        return false;
-    }
-    let mut contents = magic.to_vec();
-    file.read_to_end(&mut contents).is_ok() && bun::is_compiled_bun_program(&contents)
+    file.read_exact(&mut magic).is_ok()
+        && bun::has_program_magic(&magic)
+        && bun::is_compiled_bun_program(&mut file)
 }
 
 // Discovery never listed this file, so it can be a FIFO or a device, whose open or read blocks, or
@@ -852,6 +845,14 @@ mod tests {
             bun::test_support::pe_with_bun_section(&app),
         )
         .unwrap();
+        fs::write(
+            folder.join("universal"),
+            bun::test_support::universal_macho(&[
+                bun::test_support::macho_with_bun_section(&[0; 64]),
+                bun::test_support::macho_with_bun_section(&app),
+            ]),
+        )
+        .unwrap();
         fs::write(folder.join("mz"), b"MZ, and no PE headers after it").unwrap();
         fs::write(
             folder.join("stalling"),
@@ -869,6 +870,11 @@ mod tests {
             (
                 "a compiled Bun program for Windows",
                 Place::Copy("windows"),
+                true,
+            ),
+            (
+                "a universal program with a compiled Bun slice",
+                Place::Copy("universal"),
                 true,
             ),
             ("an ordinary ELF binary", Place::Copy("runtime"), false),

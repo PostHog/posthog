@@ -146,7 +146,7 @@ pub fn candidates(path: &Path) -> Result<Vec<Candidate>, String> {
             continue;
         }
 
-        if crate::bun::is_compiled_bun_program(object.data()) {
+        if crate::bun::is_compiled_bun_program(&mut object.data()) {
             candidates.push(Candidate::Problem(Problem::BunExecutable));
             continue;
         }
