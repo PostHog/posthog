@@ -7,7 +7,7 @@ from rest_framework import status
 from posthog.constants import AvailableFeature
 from posthog.models.integration import Integration
 from posthog.models.organization import OrganizationMembership
-from posthog.token_bucket import Budget
+from posthog.token_bucket import BucketUnavailable, Budget
 
 from products.access_control.backend.facade.testing import PropertyAccess, set_member_property_access
 from products.access_control.backend.models.access_control import AccessControl
@@ -377,6 +377,18 @@ class TestProviderImportsAPI(APIBaseTest):
         assert checks == [400, 429]
         assert start.status_code == status.HTTP_400_BAD_REQUEST, start.json()
 
+    @patch(
+        "products.messaging.backend.presentation.provider_key_budget.consume",
+        return_value=BucketUnavailable(error="Connection refused"),
+    )
+    def test_refuses_key_checks_while_the_limits_cannot_be_read(
+        self, _consume: MagicMock, _mock_client_class: MagicMock, start_workflow: MagicMock
+    ) -> None:
+        response = self.client.post(self._url(), {"provider": "customerio", "steps": ["suppressions"], "api_key": "k"})
+
+        assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE, response.json()
+        start_workflow.assert_not_called()
+
     @patch.object(provider_key_budget, "PROJECT_BUDGET", Budget(burst=1, per_hour=1))
     def test_a_start_that_loses_the_race_to_another_start_keeps_its_charge(
         self, mock_client_class: MagicMock, _start_workflow: MagicMock
@@ -400,33 +412,41 @@ class TestProviderImportsAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("from_an_agent", "posthog/mcp-server", status.HTTP_400_BAD_REQUEST),
-            (
-                "forwarded_by_a_connection_for_an_agent",
-                "posthog-connection; posthog/mcp-server",
-                status.HTTP_400_BAD_REQUEST,
-            ),
-            ("from_a_script", "python-requests/2.32", status.HTTP_201_CREATED),
+            ("token_from_an_agent", "token", "posthog/mcp-server", True, status.HTTP_400_BAD_REQUEST),
+            ("token_from_a_script", "token", "python-requests/2.32", True, status.HTTP_400_BAD_REQUEST),
+            ("token_reusing_the_stored_key", "token", "python-requests/2.32", False, status.HTTP_201_CREATED),
+            ("person_in_the_import_window", "session", "Mozilla/5.0", True, status.HTTP_201_CREATED),
         ]
     )
-    def test_refuses_a_provider_key_sent_by_an_agent(
-        self, _mock_client_class: MagicMock, start_workflow: MagicMock, _name: str, user_agent: str, expected: int
+    def test_takes_a_provider_key_only_from_a_signed_in_person(
+        self,
+        _mock_client_class: MagicMock,
+        start_workflow: MagicMock,
+        _name: str,
+        auth: str,
+        user_agent: str,
+        sends_key: bool,
+        expected: int,
     ) -> None:
-        key = self.create_personal_api_key_with_scopes(["hog_flow:write", "person:read"])
-        self.client.logout()
+        if not sends_key:
+            Integration.objects.create(
+                team=self.team, kind="customerio-app", sensitive_config={"app_api_key": "stored"}, created_by=self.user
+            )
+        headers = {"User-Agent": user_agent}
+        if auth == "token":
+            headers["Authorization"] = (
+                f"Bearer {self.create_personal_api_key_with_scopes(['hog_flow:write', 'person:read'])}"
+            )
+            self.client.logout()
 
         response = self.client.post(
             self._url(),
-            {"provider": "customerio", "steps": ["suppressions"], "api_key": "app-key"},
-            HTTP_AUTHORIZATION=f"Bearer {key}",
-            HTTP_USER_AGENT=user_agent,
+            {"provider": "customerio", "steps": ["suppressions"], **({"api_key": "app-key"} if sends_key else {})},
+            headers=headers,
         )
 
         assert response.status_code == expected, response.json()
         assert start_workflow.called == (expected == status.HTTP_201_CREATED)
-        assert Integration.objects.filter(team_id=self.team.id, kind="customerio-app").exists() == (
-            expected == status.HTTP_201_CREATED
-        )
 
     def test_starting_an_import_with_a_key_needs_person_read(
         self, _mock_client_class: MagicMock, start_workflow: MagicMock

@@ -30,10 +30,10 @@ export interface sentEmailContentLogicActions {
         errorObject?: any
     }
     loadHtmlSuccess: (
-        html: string | null,
+        html: string,
         payload?: any
     ) => {
-        html: string | null
+        html: string
         payload?: any
     }
 }

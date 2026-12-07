@@ -15,7 +15,7 @@ from posthog.api.cdp_permissions import CDPPropertyAccessPermission
 from posthog.api.documentation import _FallbackSerializer
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
-from posthog.auth import is_mcp_request
+from posthog.auth import SessionAuthentication
 from posthog.event_usage import report_user_action
 from posthog.exceptions import Conflict
 from posthog.permissions import REQUIRED_LEVEL_ACTIONS, TeamMemberStrictManagementPermission, get_authenticator_scopes
@@ -199,7 +199,7 @@ class StartProviderImportSerializer(serializers.Serializer):
         required=False,
         write_only=True,
         max_length=512,
-        help_text="The provider's API key. For Customer.io, an App API key: leave it out to reuse the stored key. For Resend, a full access key. For Postmark, a server token or the account token. For SendGrid, a key with read access to the selected steps. For Mailgun, an account key that can read suppressions. For Mailchimp, a Marketing API key ending in its data center, such as -us21. For Loops, an API key. PostHog deletes a Resend, Postmark, SendGrid, Mailgun, Mailchimp or Loops key when the run ends, so send it every time.",
+        help_text="The provider's API key. For Customer.io, an App API key: leave it out to reuse the stored key. For Resend, a full access key. For Postmark, a server token or the account token. For SendGrid, a key with read access to the selected steps. For Mailgun, an account key that can read suppressions. For Mailchimp, a Marketing API key ending in its data center, such as -us21. For Loops, an API key. PostHog deletes a Resend, Postmark, SendGrid, Mailgun, Mailchimp or Loops key when the run ends, so send it every time. Only a request from someone signed in to PostHog can send a key: a personal API key or OAuth token gets a 400, and can only reuse a stored Customer.io key.",
     )
     settings = serializers.DictField(
         child=serializers.CharField(max_length=64),
@@ -213,7 +213,7 @@ class CheckDomainSetupSerializer(serializers.Serializer):
     api_key = serializers.CharField(
         write_only=True,
         max_length=512,
-        help_text="The provider's API key, the same one you'd start the import with. It isn't stored.",
+        help_text="The provider's API key, the same one you'd start the import with. It isn't stored. Only a request from someone signed in to PostHog can send a key.",
     )
     settings = serializers.DictField(
         child=serializers.CharField(max_length=64),
@@ -314,7 +314,6 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         self._require_project_access("editor")
 
         data = request.validated_data
-        self._refuse_key_from_an_agent(request, data.get("api_key"))
         if {"automations", "transactional"} & set(data["steps"]):
             # Both create workflows, so they need the property access that editing a workflow needs.
             permission = CDPPropertyAccessPermission()
@@ -366,6 +365,7 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 resource=Resource(type=ResourceType.INTEGRATION, project_id=self.team.id), action=Action.EDIT
             ):
                 raise PermissionDenied("You need edit access to integrations to add sending domains.")
+        self._refuse_key_from_a_token(request, data.get("api_key"))
         provider = next((provider for provider in self._providers() if provider.key == data["provider"]), None)
         if provider is None:
             raise ValidationError(f"Unknown import provider: {data['provider']}.")
@@ -434,7 +434,7 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         spend_person_key_check(request.user.id)
         self._require_project_access("editor")
         data = request.validated_data
-        self._refuse_key_from_an_agent(request, data["api_key"])
+        self._refuse_key_from_a_token(request, data["api_key"])
         if data["provider"] not in {provider.key for provider in self._providers()}:
             raise ValidationError(f"Unknown import provider: {data['provider']}.")
         try:
@@ -452,12 +452,13 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             raise ProviderUnavailable(str(e)) from e
         return Response(DomainSetupCheckSerializer(check).data)
 
-    def _refuse_key_from_an_agent(self, request: Request, api_key: str | None) -> None:
-        # A provider key can read and change everything in the customer's account, so it never passes through an
-        # agent. The MCP tool leaves the key out, and this also stops a key forwarded through a PostHog connection.
-        if api_key and is_mcp_request(request):
+    def _refuse_key_from_a_token(self, request: Request, api_key: str | None) -> None:
+        # A provider key can read and change everything in the customer's account, so it only comes from a person
+        # signed in to the import window. A token can belong to a script or an agent, and nothing in a token request
+        # proves which, so a token can start only an import that reuses a stored key.
+        if api_key and not isinstance(getattr(request, "successful_authenticator", None), SessionAuthentication):
             raise ValidationError(
-                "An AI agent can't send a provider API key. Start the import in PostHog under Workflows, Opt-outs, "
+                "A provider API key can only be entered in PostHog. Start the import under Workflows, Opt-outs, "
                 "Import from another tool, and paste the key there."
             )
 

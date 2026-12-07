@@ -1,4 +1,4 @@
-import posthog, { BeforeSendFn, CapturedNetworkRequest, PostHogConfig } from 'posthog-js'
+import posthog, { BeforeSendFn, PostHogConfig } from 'posthog-js'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { redactAIObservabilityUrls } from 'lib/utils/aiObservabilityUrlRedaction'
@@ -39,10 +39,27 @@ const suppressPassiveTelemetryLastSeen: BeforeSendFn = (event) => {
 }
 
 // A sent email's HTML holds the recipient's values, and the email viewers fetch it to frame it with the preview policy.
+// This runs in before_send, after the SDK's own body scrubbing, because a maskCapturedNetworkRequestFn would replace it.
 const SENT_EMAIL_CONTENT = /\/hog_flows\/[^/?#]+\/assets\/content\//
 
-function withoutSentEmailBodies(request: CapturedNetworkRequest): CapturedNetworkRequest {
-    return SENT_EMAIL_CONTENT.test(request.name) ? { ...request, responseBody: undefined } : request
+const dropSentEmailBodiesFromReplay: BeforeSendFn = (event) => {
+    const snapshots = event?.properties?.$snapshot_data
+    if (!event || !Array.isArray(snapshots)) {
+        return event
+    }
+    let changed = false
+    const cleaned = snapshots.map((snapshot) => {
+        const requests = snapshot?.data?.plugin === 'rrweb/network@1' ? snapshot.data.payload?.requests : undefined
+        if (!Array.isArray(requests) || !requests.some((r) => SENT_EMAIL_CONTENT.test(String(r?.name)))) {
+            return snapshot
+        }
+        changed = true
+        const kept = requests.map((r) =>
+            SENT_EMAIL_CONTENT.test(String(r?.name)) ? { ...r, responseBody: undefined } : r
+        )
+        return { ...snapshot, data: { ...snapshot.data, payload: { ...snapshot.data.payload, requests: kept } } }
+    })
+    return changed ? { ...event, properties: { ...event.properties, $snapshot_data: cleaned } } : event
 }
 
 let removeMobileHandoff: (() => void) | undefined
@@ -182,6 +199,7 @@ export function loadPostHogJS(): void {
                 redactAIObservabilityUrls,
                 redactDashboardV2Urls,
                 redactDestinationSecretsInReplay,
+                dropSentEmailBodiesFromReplay,
                 redactSensitiveUrls,
                 suppressPassiveTelemetryLastSeen,
                 // A page in a frame counts its own pageviews, so its events say so and analysis can filter them.
@@ -290,7 +308,6 @@ export function loadPostHogJS(): void {
                 blockSelector: '.ph-replay-block',
                 streamNetworkBody: true,
                 captureJsonLd: false,
-                maskCapturedNetworkRequestFn: withoutSentEmailBodies,
             },
             person_profiles: 'always',
             // posthog-js patches fetch to add X-POSTHOG-* tracing headers to these hosts. In OAuth

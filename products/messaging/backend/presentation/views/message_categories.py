@@ -38,7 +38,11 @@ from products.messaging.backend.facade.customerio import (
     save_track_config,
     save_webhook_config,
 )
-from products.messaging.backend.presentation.provider_key_budget import project_key_check, spend_person_key_check
+from products.messaging.backend.presentation.provider_key_budget import (
+    one_legacy_customerio_import,
+    project_key_check,
+    spend_person_key_check,
+)
 
 
 class MessageCategorySerializer(serializers.Serializer):
@@ -197,10 +201,13 @@ class MessageCategoryViewSet(
         """
         spend_person_key_check(request.user.id)
         try:
-            with project_key_check(
-                self.team_id,
-                "start",
-                provider_not_reached=lambda e: isinstance(e, CustomerIOConfigIncomplete | CustomerIOConfigConflict),
+            with (
+                one_legacy_customerio_import(self.team_id),
+                project_key_check(
+                    self.team_id,
+                    "start",
+                    provider_not_reached=lambda e: isinstance(e, CustomerIOConfigIncomplete | CustomerIOConfigConflict),
+                ),
             ):
                 result = import_from_customerio(self.team_id, request.data.get("app_api_key"), request.user.id)
         except CustomerIOConfigIncomplete as e:

@@ -1,6 +1,6 @@
 import { MOCK_DEFAULT_ORGANIZATION, MOCK_DEFAULT_TEAM, MOCK_DEFAULT_USER } from 'lib/api.mock'
 
-import posthog, { CaptureResult, CapturedNetworkRequest, PostHog, PostHogConfig } from 'posthog-js'
+import posthog, { CaptureResult, PostHog, PostHogConfig } from 'posthog-js'
 
 import { networkMetricName } from 'lib/utils/networkMetricName'
 
@@ -254,14 +254,38 @@ describe('loadPostHogJS', () => {
         expect(result?.properties?.$update_person_last_seen_at).toBe(passive ? false : undefined)
     })
 
+    function replayRequestsAfterBeforeSend(requests: Record<string, unknown>[]): Record<string, unknown>[] {
+        const beforeSend = [initConfigFor({ run_mode: 'US' }, false).before_send ?? []].flat()
+        const snapshot = {
+            uuid: 'example',
+            event: '$snapshot',
+            properties: {
+                $snapshot_data: [{ type: 6, data: { plugin: 'rrweb/network@1', payload: { requests } } }],
+            },
+        } as unknown as CaptureResult
+        const result = beforeSend.reduce<CaptureResult | null>(
+            (current, filter) => (current ? filter(current) : null),
+            snapshot
+        )
+        return result?.properties?.$snapshot_data[0].data.payload.requests
+    }
+
+    it('leaves body scrubbing to the SDK, so a password change body never reaches replay', () => {
+        // Any maskCapturedNetworkRequestFn replaces the SDK's scrubbing of fields such as `password`.
+        expect(initConfigFor({ run_mode: 'US' }, false).session_recording).not.toHaveProperty(
+            'maskCapturedNetworkRequestFn'
+        )
+    })
+
     it.each([
         ['https://us.posthog.com/api/projects/2/hog_flows/0190f1a2/assets/content/?invocation_id=i&action_id=a', true],
         ['https://us.posthog.com/api/projects/2/hog_flows/0190f1a2/assets/?limit=20', false],
     ])('keeps the body of %s out of replay when it is a sent email', (url, dropped) => {
-        const mask = initConfigFor({ run_mode: 'US' }, false).session_recording?.maskCapturedNetworkRequestFn
-        const request = { name: url, responseBody: '<p>Hi Ada, your code is 123456</p>' } as CapturedNetworkRequest
+        const body = '<p>Hi Ada, your code is 123456</p>'
 
-        expect(mask!(request)?.responseBody).toBe(dropped ? undefined : request.responseBody)
+        const [request] = replayRequestsAfterBeforeSend([{ name: url, responseBody: body }])
+
+        expect(request.responseBody).toBe(dropped ? undefined : body)
     })
 
     it('redacts invite ids from captured URLs', () => {

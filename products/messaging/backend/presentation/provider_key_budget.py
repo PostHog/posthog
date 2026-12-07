@@ -5,16 +5,28 @@ from contextlib import contextmanager
 from typing import Literal
 
 import structlog
-from rest_framework.exceptions import Throttled
+from redis.exceptions import RedisError
+from rest_framework import status
+from rest_framework.exceptions import APIException, Throttled
 
+from posthog.exceptions import Conflict
+from posthog.redis import get_client
 from posthog.token_bucket import BucketUnavailable, Budget, consume, refund
 
 # These are Redis token buckets rather than DRF throttles, because the DRF throttles follow the global rate limit
 # switch, and a self-hosted or local install often runs with it off. The provider call happens either way.
 PERSON_BUDGET = Budget(burst=20, per_hour=1200)
 PROJECT_BUDGET = Budget(burst=60, per_hour=60)
+# A worker that dies mid-import never releases its claim, so the claim expires on its own.
+LEGACY_IMPORT_LOCK_SECONDS = 15 * 60
 
 logger = structlog.get_logger(__name__)
+
+
+class KeyCheckLimitsUnavailable(APIException):
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    default_code = "key_check_limits_unavailable"
+    default_detail = "PostHog can't check the import limits right now. Try again in a minute."
 
 
 def spend_person_key_check(user_id: int | None) -> None:
@@ -40,11 +52,31 @@ def project_key_check(
         raise
 
 
+@contextmanager
+def one_legacy_customerio_import(team_id: int) -> Iterator[None]:
+    """The legacy Customer.io import reads every suppression on a web worker while the request waits, so a project
+    runs one at a time."""
+    key = f"messaging_legacy_customerio_import:{team_id}"
+    try:
+        claimed = get_client().set(key, "1", nx=True, ex=LEGACY_IMPORT_LOCK_SECONDS)
+    except RedisError as error:
+        raise KeyCheckLimitsUnavailable() from error
+    if not claimed:
+        raise Conflict("A Customer.io import is already running for this project. Wait for it to finish.")
+    try:
+        yield
+    finally:
+        try:
+            get_client().delete(key)
+        except RedisError:
+            logger.warning("messaging_legacy_customerio_import_unlock_failed", team_id=team_id)
+
+
 def _spend(key: str, budget: Budget) -> None:
     decision = consume(key, budget)
     if isinstance(decision, BucketUnavailable):
-        # Failing open keeps imports working through a Redis outage. The provider's own rate limit still applies.
+        # Without the limits, nothing stops a caller from tying up web workers on provider calls, so the request waits.
         logger.warning("messaging_provider_key_check_budget_unavailable", error=decision.error)
-        return
+        raise KeyCheckLimitsUnavailable()
     if not decision.allowed:
         raise Throttled(wait=decision.retry_after)

@@ -457,6 +457,25 @@ class TestOptOutSyncConfigAPI(APIBaseTest):
         assert without_a_key == [400, 400]
         assert with_the_stored_key == [200, 200, 429]
 
+    @patch("products.messaging.backend.services.customerio_config.CustomerIOImportService")
+    def test_import_from_customerio_refuses_a_second_import_while_one_runs(self, mock_service_class):
+        url = self._url("import_from_customerio")
+        Integration.objects.create(
+            team=self.team, kind="customerio-app", sensitive_config={"app_api_key": "stored_key"}, created_by=self.user
+        )
+        statuses: list[int] = []
+
+        def import_while_another_request_starts(*args, **kwargs):
+            statuses.append(self.client.post(url, {}, format="json").status_code)
+            return {"status": "completed", "errors": []}
+
+        mock_service_class.return_value.import_api_data.side_effect = import_while_another_request_starts
+
+        first = self.client.post(url, {}, format="json")
+        after = self.client.post(url, {}, format="json")
+
+        assert (first.status_code, statuses[0], after.status_code) == (200, 409, 200)
+
     def test_import_from_customerio_fails_without_key(self):
         response = self.client.post(
             self._url("import_from_customerio"),
