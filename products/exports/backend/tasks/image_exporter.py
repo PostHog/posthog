@@ -430,12 +430,8 @@ def _export_rendered_asset(
             if not ok:
                 raise InvalidExportContext(f"heatmap_url not allowed: {err}")
 
-            # URL-encode the page and data URLs so their inner `?` and `&` (e.g.
-            # `?width=1024&format=jpeg` on screenshot content URLs) don't corrupt
-            # the `/exporter` query string.
-            encoded_page_url = quote(heatmap_url, safe="")
-            encoded_data_url = quote(exported_asset.export_context.get("heatmap_data_url") or "", safe="")
-            url_to_render = _exporter_url(f"token={access_token}&pageURL={encoded_page_url}&dataURL={encoded_data_url}")
+            # The render page reads the heatmap addresses from the asset, so the render address leaves them out.
+            url_to_render = _exporter_url(f"token={access_token}")
             wait_for_css_selector = exported_asset.export_context.get("css_selector", ".heatmaps-ready")
             screenshot_width = exported_asset.export_context.get("width", 1400)
             screenshot_height = exported_asset.export_context.get("height", 600)
@@ -445,7 +441,7 @@ def _export_rendered_asset(
 
             logger.info(
                 "exporting_heatmap",
-                heatmap_url=exported_asset.export_context.get("heatmap_url"),
+                asset_id=exported_asset.id,
                 url_to_render=_redact_render_token(url_to_render),
                 css_selector=wait_for_css_selector,
                 token_preview=access_token[:10],

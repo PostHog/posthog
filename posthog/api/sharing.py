@@ -1547,12 +1547,16 @@ class SharingViewerPageViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSe
             "asset_opengraph_image_url": shared_url_as_png(request.build_absolute_uri()),
         }
 
-        return render_template(
+        page = render_template(
             "exporter.html",
             request=request,
             context=context,
             team_for_public_context=resource.team,
         )
+        if request.GET.get("token"):
+            # The page address carries the asset token, and a full referrer hands it to every request the page sends.
+            page["Referrer-Policy"] = "strict-origin"
+        return page
 
     def exported_asset_for_sharing_configuration(self, resource: SharingConfiguration) -> ExportedAsset | None:
         target = resource.insight or resource.dashboard

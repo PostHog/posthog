@@ -796,7 +796,7 @@ class TestImageExporter(APIBaseTest):
 @patch("os.remove")
 @override_settings(BROWSERLESS_CDP_URL="wss://chrome.browserless.example")
 class TestHeatmapExportURLEncoding(APIBaseTest):
-    def test_heatmap_urls_with_query_params_are_encoded_in_exporter_url(
+    def test_heatmap_render_address_leaves_out_the_page_and_data_addresses(
         self,
         mock_remove: Any,
         mock_open: Any,
@@ -822,14 +822,7 @@ class TestHeatmapExportURLEncoding(APIBaseTest):
 
         url_to_render = mock_screenshot_asset.call_args[0][1]
 
-        # Verify URL parsing recovers the full values (same as browser URL parsing)
-
-        parsed = urlparse(url_to_render)
-        params = parse_qs(parsed.query)
-
-        assert params["pageURL"] == ["https://example.com/page?tab=home"]
-        assert params["dataURL"] == [data_url]
-        assert set(params.keys()) == {"token", "pageURL", "dataURL"}
+        assert set(parse_qs(urlparse(url_to_render).query)) == {"token"}
 
     def test_heatmap_export_rejects_url_outside_authorized_urls(
         self,
@@ -857,28 +850,6 @@ class TestHeatmapExportURLEncoding(APIBaseTest):
             image_exporter.export_image(exported_asset)
 
         mock_screenshot_asset.assert_not_called()
-
-    def test_without_encoding_inner_ampersands_corrupt_query_string(
-        self,
-        mock_remove: Any,
-        mock_open: Any,
-        mock_screenshot_asset: Any,
-    ) -> None:
-        # Data URLs with multiple query params (e.g. `?width=1024&format=jpeg`)
-        # contain `&` which, without encoding, splits into separate top-level params
-        # and truncates the dataURL value the exporter receives.
-
-        data_url = "/api/environments/1/heatmap_screenshots/abc/content/?width=1024&format=jpeg"
-        unencoded = f"https://example.com/exporter?token=fake&pageURL=https://example.com&dataURL={data_url}"
-
-        parsed = urlparse(unencoded)
-        params = parse_qs(parsed.query)
-
-        # The inner `&format=jpeg` leaks as a top-level param
-        assert "format" in params, "Inner &format leaked as top-level param"
-        # And the dataURL is truncated — missing `&format=jpeg`
-        assert params["dataURL"] == ["/api/environments/1/heatmap_screenshots/abc/content/?width=1024"]
-        assert params["dataURL"] != [data_url]
 
 
 @patch("products.exports.backend.tasks.image_exporter._screenshot_asset_browserless")
