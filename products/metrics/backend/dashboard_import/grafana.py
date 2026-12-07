@@ -239,6 +239,7 @@ class GrafanaDashboardParser:
         self._variables = TemplateVariables.from_templating(templating, self._datasource_type)
         self._has_adhoc_filters = any(isinstance(item, dict) and item.get("type") == "adhoc" for item in templating)
         self._used_keys: set[str] = set()
+        self._item_count = 0
 
     @staticmethod
     def _unwrap(raw: Any) -> _UnwrappedDashboard:
@@ -265,8 +266,8 @@ class GrafanaDashboardParser:
     def parse(self) -> DashboardSpec:
         items = self._ordered_items()
         notes: list[str] = []
-        if len(items) > MAX_PANELS:
-            notes.append(f"The dashboard has {len(items)} panels. The import reads the first {MAX_PANELS}.")
+        if self._item_count > MAX_PANELS:
+            notes.append(f"The dashboard has {self._item_count} panels. The import reads the first {MAX_PANELS}.")
         panels = [self._panel(panel, layout) for panel, layout in items[:MAX_PANELS]]
         if not panels:
             raise GrafanaImportError("The dashboard has no panels to import.")
@@ -289,24 +290,33 @@ class GrafanaDashboardParser:
     def _ordered_items(self) -> list[tuple[dict[str, Any], GridLayout]]:
         packer = GridPacker()
         if not self._dashboard.get("panels") and self._dashboard.get("rows"):
-            return self._legacy_rows(packer)
-        items: list[tuple[dict[str, Any], GridLayout]] = []
+            items = self._legacy_rows(packer)
+            self._item_count = len(items)
+            return items
+        items = []
+
+        def place(panels: list[dict[str, Any]]) -> None:
+            # Panels past the limit are counted but not placed, so that a very large dashboard costs no layout memory.
+            self._item_count += len(panels)
+            items.extend(self._place_all(packer, panels[: max(MAX_PANELS - len(items), 0)]))
+
         top_level = [panel for panel in _list(self._dashboard.get("panels")) if isinstance(panel, dict)]
         pending: list[dict[str, Any]] = []
         for panel in _reading_order(top_level):
             if panel.get("type") != "row":
                 pending.append(panel)
                 continue
-            items.extend(self._place_all(packer, pending))
+            place(pending)
             pending = []
             if _text(panel.get("title"), MAX_TITLE_LENGTH):
-                items.append((panel, packer.place_full_width(h=1)))
+                self._item_count += 1
+                if len(items) < MAX_PANELS:
+                    items.append((panel, packer.place_full_width(h=1)))
             else:
                 packer.start_band()
             if panel.get("collapsed"):
-                children = [child for child in _list(panel.get("panels")) if isinstance(child, dict)]
-                items.extend(self._place_all(packer, _reading_order(children)))
-        items.extend(self._place_all(packer, pending))
+                place(_reading_order([child for child in _list(panel.get("panels")) if isinstance(child, dict)]))
+        place(pending)
         return items
 
     def _legacy_rows(self, packer: GridPacker) -> list[tuple[dict[str, Any], GridLayout]]:

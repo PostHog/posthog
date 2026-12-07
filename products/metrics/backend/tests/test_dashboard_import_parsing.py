@@ -208,6 +208,15 @@ def test_grafana_panels_in_one_row_stay_side_by_side(
     assert [(layout.x, layout.y, layout.w) for layout in layouts] == expected
 
 
+def test_a_dashboard_over_the_panel_limit_keeps_the_first_panels_and_reports_the_total() -> None:
+    panels = [{"id": index, **_grid_panel("stat", 0, index, 24, 3)} for index in range(160)]
+
+    spec = GrafanaDashboardParser({"title": "Large", "panels": panels}).parse()
+
+    assert len(spec.panels) == 150
+    assert spec.notes == ["The dashboard has 160 panels. The import reads the first 150."]
+
+
 def test_legacy_rows_place_spans_side_by_side_under_a_title() -> None:
     spec = GrafanaDashboardParser(
         {
