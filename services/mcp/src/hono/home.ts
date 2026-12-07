@@ -7,7 +7,7 @@ import type { Schemas } from '@/api/generated'
 import { vendorShellAccess } from '@/lib/client-detection'
 import { MCPToolResultError, PostHogApiError, PostHogPermissionError } from '@/lib/errors'
 import { buildJsSnippet } from '@/lib/js-snippet'
-import { isChatGptConnection } from '@/lib/oauth-constants'
+import { isChatGptAppConnection, isChatGptConnection } from '@/lib/oauth-constants'
 import { buildMCPAnalyticsGroups } from '@/lib/posthog/analytics'
 import type { FlagValue } from '@/lib/posthog/flags'
 import { withUiApp } from '@/resources/ui-apps'
@@ -89,13 +89,15 @@ function isHomeVariant(flag: FlagValue): flag is HomeVariant {
     return flag === 'control' || flag === 'test'
 }
 
-// Codex signs in with the ChatGPT app's OAuth client, so a ChatGPT connection also needs a host that renders apps.
+// Codex also signs in with the published ChatGPT app's OAuth client, so that client needs a host that renders apps.
+// Other ChatGPT clients connect only to a development server. There the desktop app uses the same MCP client as Codex
+// in a terminal, which declares no MCP Apps support, so the server cannot tell the two apart.
 function homeHost({ oauthClientId, clientProfile }: ExperimentCaller): HomeHost | undefined {
     if (clientProfile.uiSupported === false) {
         return undefined
     }
     if (isChatGptConnection(oauthClientId)) {
-        return clientProfile.isRenderUiHost() ? 'chatgpt' : undefined
+        return clientProfile.isRenderUiHost() || !isChatGptAppConnection(oauthClientId) ? 'chatgpt' : undefined
     }
     if (!isClaudeConnector(clientProfile)) {
         return undefined

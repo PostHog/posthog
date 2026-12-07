@@ -618,6 +618,7 @@ describe('RequestStateResolver MCP client contexts', () => {
             chatGptApp: true,
             oauthClientId: 'https://chatgpt.com/oauth/codex/SyntheticDesktop1/client.json',
             devEnv: { NODE_ENV: 'development' },
+            props: { clientUserAgent: 'codex-mcp-client/0.174.0', mcpClientName: 'codex-mcp-client' },
             listed: ['home'],
             exposures: [],
         },
