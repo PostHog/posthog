@@ -1,4 +1,5 @@
 import socket
+import struct
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -17,6 +18,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.conn
 from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.source import (
     _CONNECTION_DROPPED_ERROR,
     _CONNECTION_TIMED_OUT_ERROR,
+    _RESPONSE_TOO_LARGE_MESSAGE,
     _SERVER_UNREACHABLE_VALIDATION_ERROR,
     MSSQLErrors,
     MSSQLSource,
@@ -96,6 +98,7 @@ def test_failed_connect_raises_an_error_the_source_classifies(answer, expected_v
                 password="p",
                 login_timeout_seconds=0.5,
                 work_timeout_seconds=5,
+                work_max_bytes=None,
                 require_encryption=require_encryption,
             )
 
@@ -129,6 +132,7 @@ def test_login_the_driver_cannot_send_correctly_is_refused_before_the_connect(us
             password=password,
             login_timeout_seconds=0.5,
             work_timeout_seconds=5,
+            work_max_bytes=None,
             require_encryption=False,
         )
 
@@ -142,3 +146,137 @@ def test_packet_size_from_the_server_cannot_exceed_the_protocol_limit():
     writer.bufsize = 32767
     with pytest.raises(pytds.InterfaceError):
         writer.bufsize = 2_000_000_000
+
+
+_LOGIN7 = 0x10
+_TDS74 = 0x74000004
+_DONE = b"\xfd" + struct.pack("<HHQ", 0, 0, 0)
+
+
+def _read_exactly(peer: socket.socket, size: int) -> bytes:
+    data = b""
+    while len(data) < size:
+        chunk = peer.recv(size - len(data))
+        if not chunk:
+            raise ConnectionError("The client closed the connection")
+        data += chunk
+    return data
+
+
+def _read_message(peer: socket.socket) -> int:
+    packet_type, last = 0, False
+    while not last:
+        header = _read_exactly(peer, 8)
+        packet_type, status, length = struct.unpack(">BBH", header[:4])
+        _read_exactly(peer, length - 8)
+        last = bool(status & 1)
+    return packet_type
+
+
+def _send_reply(peer: socket.socket, payload: bytes) -> None:
+    # Until the login sets a packet size, the client reads packets of up to 4096 bytes.
+    chunks = [payload[i : i + 4088] for i in range(0, len(payload), 4088)] or [b""]
+    for number, chunk in enumerate(chunks, start=1):
+        status = 1 if number == len(chunks) else 0
+        peer.sendall(struct.pack(">BBHHBB", 0x04, status, len(chunk) + 8, 0, number % 256, 0) + chunk)
+
+
+def _prelogin_reply(*, mars: bool) -> bytes:
+    # VERSION, ENCRYPTION (not supported, so the login goes in the clear) and MARS.
+    options = [(0x00, struct.pack(">LH", 0x10000000, 0)), (0x01, b"\x02"), (0x04, bytes([mars]))]
+    table, data = b"", b""
+    for token, value in options:
+        table += struct.pack(">BHH", token, 5 * len(options) + 1 + len(data), len(value))
+        data += value
+    return table + b"\xff" + data
+
+
+def _b_varchar(text: str) -> bytes:
+    return bytes([len(text)]) + text.encode("utf-16-le")
+
+
+def _loginack(tds_version: int) -> bytes:
+    body = b"\x01" + struct.pack(">L", tds_version) + _b_varchar("SQL Server") + struct.pack(">L", 0x10000000)
+    return b"\xad" + struct.pack("<H", len(body)) + body
+
+
+def _env_change(change_type: int, value: str) -> bytes:
+    body = bytes([change_type]) + _b_varchar(value) + _b_varchar("")
+    return b"\xe3" + struct.pack("<H", len(body)) + body
+
+
+def _login_reply(*tokens: bytes, tds_version: int = _TDS74) -> bytes:
+    # The database change keeps python-tds from sending a `USE` query after the login.
+    return _loginack(tds_version) + _env_change(1, "d") + b"".join(tokens)
+
+
+def _info(text: str) -> bytes:
+    body = struct.pack("<iBBH", 5701, 1, 0, len(text)) + text.encode("utf-16-le")
+    body += _b_varchar("db") + _b_varchar("") + struct.pack("<i", 1)
+    return b"\xab" + struct.pack("<H", len(body)) + body
+
+
+def _varbinary_max_value_cut_short() -> bytes:
+    metadata = b"\x81" + struct.pack("<H", 1) + struct.pack("<IHBH", 0, 0, 0xA5, 0xFFFF) + _b_varchar("v")
+    return metadata + b"\xd1" + struct.pack("<QI", 100, 100) + b"x" * 10
+
+
+class _FakeSqlServer:
+    def __init__(self, login_reply: bytes, *, mars: bool = False) -> None:
+        self._login_reply = login_reply
+        self._mars = mars
+        self.received_packet_types: list[int] = []
+
+    def __call__(self, peer: socket.socket) -> None:
+        try:
+            self.received_packet_types.append(_read_message(peer))
+            _send_reply(peer, _prelogin_reply(mars=self._mars))
+            self.received_packet_types.append(_read_message(peer))
+            _send_reply(peer, self._login_reply)
+        except (ConnectionError, OSError):
+            pass
+
+
+@pytest.mark.timeout(30)
+@pytest.mark.parametrize(
+    "login_reply, mars, expected_reason, expected_validation_message",
+    [
+        (b"", True, "turned on MARS", _CONNECTION_DROPPED_ERROR),
+        (_login_reply(_DONE, tds_version=0x70000000), False, "TDS version", _CONNECTION_DROPPED_ERROR),
+        (_login_reply(_env_change(3, "rot13"), _DONE), False, "not a text encoding", _CONNECTION_DROPPED_ERROR),
+        (_login_reply(_info("m") * 1001, _DONE), False, "messages in one reply", _CONNECTION_DROPPED_ERROR),
+        (_login_reply(_varbinary_max_value_cut_short()), False, "ended inside a value", _CONNECTION_DROPPED_ERROR),
+        (_login_reply(_info("m" * 30_000) * 20, _DONE), False, "bytes", _RESPONSE_TOO_LARGE_MESSAGE),
+    ],
+    ids=[
+        "mars",
+        "tds_7_0",
+        "non_text_charset",
+        "message_limit",
+        "incomplete_value",
+        "login_size_limit",
+    ],
+)
+def test_unsupported_login_reply_is_refused(login_reply, mars, expected_reason, expected_validation_message):
+    server = _FakeSqlServer(login_reply, mars=mars)
+    with _loopback_peer(server) as port:
+        with pytest.raises(pytds.OperationalError) as error:
+            open_connection(
+                "127.0.0.1",
+                port,
+                server_name="db.example.com",
+                database="d",
+                user="u",
+                password="p",
+                login_timeout_seconds=5,
+                work_timeout_seconds=5,
+                work_max_bytes=None,
+                require_encryption=False,
+            )
+
+    message = str(error.value)
+    assert expected_reason in message
+    assert error_message_matches(message, MSSQLSource().get_non_retryable_errors())
+    assert next(text for key, text in MSSQLErrors.items() if key in message) == expected_validation_message
+    # MARS is refused at the pre-login, before the client sends its login.
+    assert server.received_packet_types == ([0x12] if mars else [0x12, _LOGIN7])

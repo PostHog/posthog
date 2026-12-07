@@ -173,6 +173,11 @@ MSSQL_METADATA_SOCKET_TIMEOUT_SECONDS = MSSQL_SCHEMA_DISCOVERY_DEADLINE_SECONDS 
 MSSQL_ROW_READ_SOCKET_TIMEOUT_SECONDS = MSSQL_FIRST_BATCH_DEADLINE_SECONDS + MSSQL_SOCKET_TIMEOUT_MARGIN_SECONDS
 MSSQL_NEXT_BATCH_SOCKET_TIMEOUT_SECONDS = MSSQL_NEXT_BATCH_DEADLINE_SECONDS + MSSQL_SOCKET_TIMEOUT_MARGIN_SECONDS
 
+# The most bytes a metadata connection may receive. Schema discovery reads the whole catalog with
+# `fetchall`, and the limit is far above the catalog of a large database. The connection that reads
+# rows has no byte limit, because it streams in batches.
+MSSQL_METADATA_MAX_BYTES = 256 * 1024 * 1024
+
 # Stable prefix, matched by `MSSQLSource.get_non_retryable_errors`.
 MSSQL_METADATA_TIMEOUT_ERROR = "SQL Server did not answer in time"
 
@@ -1099,6 +1104,7 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
         team_id: int | None = None,
         lock_timeout_ms: int = MSSQL_METADATA_LOCK_TIMEOUT_MS,
         socket_timeout_seconds: float = MSSQL_METADATA_SOCKET_TIMEOUT_SECONDS,
+        max_bytes: int | None = MSSQL_METADATA_MAX_BYTES,
     ) -> Iterator[pytds.Connection]:
         """Open a python-tds connection for the duration of the context.
 
@@ -1109,10 +1115,10 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
         transaction would only stay open on the customer's server for as long as the read takes.
 
         `lock_timeout_ms` limits how long each statement on this connection waits for a lock.
-        `socket_timeout_seconds` limits all the work on this connection, see `open_connection`.
-        The defaults suit metadata work. The connection that reads the rows passes
-        `MSSQL_ROW_READ_LOCK_TIMEOUT_MS` and `MSSQL_ROW_READ_SOCKET_TIMEOUT_SECONDS`, and restarts
-        the limit for each batch.
+        `socket_timeout_seconds` and `max_bytes` limit all the work on this connection, see
+        `open_connection`. The defaults suit metadata work. The connection that reads the rows passes
+        `MSSQL_ROW_READ_LOCK_TIMEOUT_MS`, `MSSQL_ROW_READ_SOCKET_TIMEOUT_SECONDS` and no byte limit,
+        and restarts the time limit for each batch.
 
         A direct connection dials only the addresses the host check approved, see `_pinned_addresses`.
         """
@@ -1134,6 +1140,7 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
                     password=config.password,
                     login_timeout_seconds=MSSQL_LOGIN_TIMEOUT_SECONDS,
                     work_timeout_seconds=socket_timeout_seconds,
+                    work_max_bytes=max_bytes,
                     # Without it the driver still encrypts when the server requires encryption.
                     require_encryption=bool(config.require_encryption),
                 )
@@ -1903,6 +1910,7 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
                 team_id=inputs.team_id,
                 lock_timeout_ms=MSSQL_ROW_READ_LOCK_TIMEOUT_MS,
                 socket_timeout_seconds=MSSQL_ROW_READ_SOCKET_TIMEOUT_SECONDS,
+                max_bytes=None,
             ) as streaming_connection:
                 projection, column_types = _refreshed_projection(streaming_connection)
                 arrow_schema = projection.table.to_arrow_schema()
@@ -1968,6 +1976,7 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
                 team_id=inputs.team_id,
                 lock_timeout_ms=MSSQL_ROW_READ_LOCK_TIMEOUT_MS,
                 socket_timeout_seconds=MSSQL_ROW_READ_SOCKET_TIMEOUT_SECONDS,
+                max_bytes=None,
             ) as connection:
                 projection, column_types = _refreshed_projection(connection)
                 arrow_schema = projection.table.to_arrow_schema()

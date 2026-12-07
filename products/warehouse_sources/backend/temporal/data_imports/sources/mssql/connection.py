@@ -6,10 +6,14 @@
 - Refuse a redirect. It follows the server's routing answer to any host, with no host check.
 - Fail on the first refused connect. It retries inside the login timeout and then raises a
   `TimeoutError` with no message.
-- Limit how long a peer can hold the connection, and how large a packet buffer it can ask for.
+- Limit how long a peer can hold the connection, how much it can send, and how large a packet
+  buffer it can ask for.
+- Refuse the server settings that this source does not support: MARS, a TDS version before 7.1,
+  and a charset that is not a text encoding.
 
-So this module fills `_TdsLogin` and drives `_TdsSocket` as `pytds.connect` does. Both are private
-names, which is why `python-tds` is pinned to one version in `pyproject.toml`.
+So this module fills `_TdsLogin` and drives `_TdsSocket` as `pytds.connect` does, with subclasses of
+the private session, reader and writer classes. These are private names, which is why `python-tds` is
+pinned to one version in `pyproject.toml`.
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ from __future__ import annotations
 import os
 import time
 import uuid
+import codecs
 import socket
 import weakref
 import collections
@@ -26,6 +31,8 @@ import pytds.tz
 import OpenSSL.SSL
 from pytds import lcid, tds_base
 from pytds.connection import NonMarsConnection
+from pytds.tds_reader import _TdsReader
+from pytds.tds_session import _TdsSession
 from pytds.tds_socket import _TdsSocket
 from pytds.tds_writer import _TdsWriter
 
@@ -40,9 +47,16 @@ MSSQL_DOMAIN_LOGIN_ERROR = "SQL Server domain logins are not supported"
 MSSQL_UNSUPPORTED_LOGIN_CHARACTER_ERROR = (
     "SQL Server login value holds a character outside the Basic Multilingual Plane"
 )
+# Stable prefix, matched by `MSSQLSource.get_non_retryable_errors` and `MSSQLErrors`.
+MSSQL_RESPONSE_TOO_LARGE_ERROR = "SQL Server sent more data than the limit for this work"
 
 # The largest packet the TDS protocol allows.
 _MAX_PACKET_SIZE = 32767
+# The login reply of SQL Server is a few kilobytes.
+_LOGIN_MAX_BYTES = 1024 * 1024
+# python-tds keeps every error and info message of a reply in memory. The queries of this source send
+# a few messages.
+_MAX_SERVER_MESSAGES = 1000
 
 
 class MSSQLRedirectError(Exception):
@@ -58,22 +72,32 @@ class MSSQLRedirectError(Exception):
 
 
 class _DeadlineSocket:
-    """The TCP socket of one connection, with a time limit on a whole unit of work.
+    """The TCP socket of one connection, with a time limit and a size limit on a whole unit of work.
 
     A socket timeout limits one wait for bytes. A peer that sends a few bytes inside each wait
     never reaches it, and so holds the thread, the socket and the SSH tunnel for as long as it
     likes. Here every wait gets only the time that is left of the unit of work, and the wait after
     that raises `TimeoutError`.
+
+    python-tds keeps a whole result set in memory for `fetchall`, so the size limit bounds the memory
+    that one unit of work can use.
     """
 
-    def __init__(self, sock: socket.socket, timeout_seconds: float) -> None:
+    def __init__(self, sock: socket.socket, timeout_seconds: float, max_bytes: int | None) -> None:
         self._sock = sock
         self._closed = False
-        self.restart(timeout_seconds)
+        self.restart(timeout_seconds, max_bytes)
 
-    def restart(self, timeout_seconds: float) -> None:
-        """Start a new unit of work that has `timeout_seconds` to finish."""
+    def restart(self, timeout_seconds: float, max_bytes: int | None = None) -> None:
+        """Start a new unit of work that has `timeout_seconds` to finish and may receive `max_bytes`."""
         self._deadline = time.monotonic() + timeout_seconds
+        self._max_bytes = max_bytes
+        self._received = 0
+
+    def _count(self, received: int) -> None:
+        self._received += received
+        if self._max_bytes is not None and self._received > self._max_bytes:
+            raise pytds.OperationalError(f"{MSSQL_RESPONSE_TOO_LARGE_ERROR} ({self._max_bytes} bytes)")
 
     def _arm(self) -> None:
         # python-tds closes the socket when a read fails, and its next statement still writes to
@@ -87,11 +111,15 @@ class _DeadlineSocket:
 
     def recv(self, size: int) -> bytes:
         self._arm()
-        return self._sock.recv(size)
+        data = self._sock.recv(size)
+        self._count(len(data))
+        return data
 
     def recv_into(self, buffer: bytearray | memoryview, size: int = 0, flags: int = 0) -> int:
         self._arm()
-        return self._sock.recv_into(buffer, size, flags)
+        received = self._sock.recv_into(buffer, size, flags)
+        self._count(received)
+        return received
 
     def sendall(self, buf: bytes, flags: int = 0) -> None:
         self._arm()
@@ -125,6 +153,75 @@ class _BoundedWriter(_TdsWriter):
         if bufsize > _MAX_PACKET_SIZE:
             raise pytds.InterfaceError(f"The server asked for a packet size of {bufsize} bytes")
         _TdsWriter.bufsize.fset(self, bufsize)
+
+
+class _GuardedReader(_TdsReader):
+    """A packet reader that raises when a reply ends before a value is complete.
+
+    The stock reader returns no bytes there, and its callers expect bytes.
+    """
+
+    def recv(self, size: int) -> bytes:
+        data = super().recv(size)
+        if size and not data and self.stream_finished():
+            self._session.bad_stream("The server reply ended inside a value")
+        return data
+
+
+class _GuardedSession(_TdsSession):
+    """A session that refuses a reply with more messages than `_MAX_SERVER_MESSAGES`."""
+
+    def process_msg(self, marker: int) -> None:
+        if len(self.messages) >= _MAX_SERVER_MESSAGES:
+            self.bad_stream(f"The server sent more than {_MAX_SERVER_MESSAGES} messages in one reply")
+        super().process_msg(marker)
+
+
+class _GuardedTdsSocket(_TdsSocket):
+    """A `_TdsSocket` that refuses the server settings that this source does not support.
+
+    python-tds writes each of these settings to an attribute of the socket while it reads a reply,
+    so each attribute is a property here that raises before python-tds acts on the value.
+    """
+
+    def __init__(self, *, sock: _DeadlineSocket, login: tds_base._TdsLogin, **kwargs) -> None:
+        super().__init__(sock=sock, login=login, **kwargs)
+        session = self._main_session
+        session.__class__ = _GuardedSession
+        session._writer = _BoundedWriter(sock, login.blocksize, session)
+        session._reader = _GuardedReader(session, sock)
+
+    @property
+    def _mars_enabled(self) -> bool:
+        return False
+
+    @_mars_enabled.setter
+    def _mars_enabled(self, enabled: bool) -> None:
+        # This source does not use MARS, and the session that `__init__` sets up must stay the one in use.
+        if enabled:
+            raise pytds.InterfaceError("The server turned on MARS, which the login did not ask for")
+
+    @property
+    def tds_version(self) -> int:
+        return self._tds_version
+
+    @tds_version.setter
+    def tds_version(self, version: int) -> None:
+        # Before TDS 7.1, python-tds decodes text with the codec that the server names, see `server_codec`.
+        if version < tds_base.TDS71:
+            raise pytds.InterfaceError(f"The server chose TDS version {version:#x}, which is not supported")
+        self._tds_version = version
+
+    @property
+    def server_codec(self) -> codecs.CodecInfo:
+        return self._server_codec
+
+    @server_codec.setter
+    def server_codec(self, codec: codecs.CodecInfo) -> None:
+        # `codecs.lookup` also returns codecs that are not text encodings, and those cannot decode text.
+        if not codec._is_text_encoding:
+            raise pytds.InterfaceError(f"The server chose the charset {codec.name}, which is not a text encoding")
+        self._server_codec = codec
 
 
 _deadline_sockets: weakref.WeakKeyDictionary[pytds.Connection, _DeadlineSocket] = weakref.WeakKeyDictionary()
@@ -169,6 +266,7 @@ def open_connection(
     password: str,
     login_timeout_seconds: float,
     work_timeout_seconds: float,
+    work_max_bytes: int | None,
     require_encryption: bool,
 ) -> pytds.Connection:
     """Connect to `address` and log in. The connection is in autocommit mode.
@@ -177,7 +275,8 @@ def open_connection(
     carry, so a gateway that routes on the name still sees it when `address` is a pinned IP.
 
     The TCP connect and the login each get `login_timeout_seconds`. All work after the login gets
-    `work_timeout_seconds` in total, until the caller starts a new unit with `restart_deadline`.
+    `work_timeout_seconds` in total and may receive `work_max_bytes`, until the caller starts a new
+    unit with `restart_deadline`. `None` puts no limit on the bytes.
 
     Raises `pytds.OperationalError` with a stable prefix when the server cannot be reached or drops
     the login, and `MSSQLRedirectError` when it routes the login to another host.
@@ -242,21 +341,15 @@ def open_connection(
     try:
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-        transport = _DeadlineSocket(sock, login_timeout_seconds)
-        tds_socket = _TdsSocket(
+        transport = _DeadlineSocket(sock, login_timeout_seconds, _LOGIN_MAX_BYTES)
+        tds_socket = _GuardedTdsSocket(
             sock=transport,
             login=login,
             row_strategy=pytds.tuple_row_strategy,
             autocommit=True,
         )
-        session = tds_socket.main_session
-        session._writer = _BoundedWriter(transport, login.blocksize, session)
         try:
             route = tds_socket.login()
-            # The login did not ask for MARS. A peer that turns it on anyway makes python-tds
-            # replace the session, and the new one has a stock writer.
-            if tds_socket.mars_enabled:
-                raise pytds.InterfaceError("The server turned on MARS, which the login did not ask for")
         except pytds.DatabaseError:
             # The server answered the login with its own error, such as error 18456.
             raise
@@ -272,7 +365,7 @@ def open_connection(
             ) from e
         if route is not None:
             raise MSSQLRedirectError(route["server"], route["port"])
-        transport.restart(work_timeout_seconds)
+        transport.restart(work_timeout_seconds, work_max_bytes)
         connection = NonMarsConnection(pooling=False, key=(), tds_socket=tds_socket)
         _deadline_sockets[connection] = transport
         return connection
