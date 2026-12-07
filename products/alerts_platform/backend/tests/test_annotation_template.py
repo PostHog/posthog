@@ -115,6 +115,13 @@ _LABELS = {"service": "checkout", "environment": "staging-prod-eu", "bytes": "57
             0.0,
             "31 15 -3 1000 a\tbé raw }} }}",
         ),
+        (
+            "group_number_too_long_to_convert_is_empty",
+            '{{ reReplaceAll "^" (printf "$9' + "%01000d" * 5 + '" 0 0 0 0 0) "x" }}',
+            0.0,
+            "x",
+        ),
+        ("width_too_long_to_convert", '{{ printf (printf "%%9' + "%01000d" * 5 + 'd" 0 0 0 0 0) 1 }}', 0.0, None),
         ("int_and_float_do_not_compare", "{{ if gt $value 0 }}up{{ end }}", 1.0, None),
         ("humanize_needs_a_number", "{{ humanize $labels.service }}", 0.0, None),
     ]

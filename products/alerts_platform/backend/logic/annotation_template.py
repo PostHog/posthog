@@ -416,6 +416,8 @@ def _number(text: str) -> int | float:
     # Go reads a constant with a point or an exponent as a float64 and any other as an int, and refuses
     # one that does not fit. A larger one would also overflow `float()` and `str()` when it renders.
     unsigned = text.lstrip("+-")
+    if len(unsigned) > 64:
+        raise TemplateError(f"The number `{text}` is too large.")
     number: int | float
     if unsigned[:2].lower() == "0x":
         number = int(text, 16)
@@ -873,9 +875,14 @@ def _argument_index(template: str, position: int, count: int) -> _ArgumentIndex 
     if close == -1 or len(template) - position < 3:
         return _ArgumentIndex(index=None, good=False, end=position + 1)
     digits = template[position + 1 : close]
-    index = int(digits) - 1 if digits.isascii() and digits.isdigit() else None
+    index = _decimal(digits) - 1 if digits.isascii() and digits.isdigit() else None
     good = index is not None and 0 <= index < count
     return _ArgumentIndex(index=index if good else None, good=good, end=close + 1)
+
+
+def _decimal(digits: str) -> int:
+    # Python refuses to convert more than a few thousand digits. Anything past nine is over every limit here anyway.
+    return int(digits) if len(digits) <= 9 else 10**9
 
 
 def _digits(template: str, position: int) -> int:
@@ -910,12 +917,12 @@ def sprintf(template: str, arguments: Sequence[Value], budget: _Budget) -> str:
             position = index_before_width.end
 
         width_end = _digits(template, position)
-        width = int(template[position:width_end]) if width_end > position else None
+        width = _decimal(template[position:width_end]) if width_end > position else None
         position = width_end
         precision = None
         if template[position : position + 1] == ".":
             precision_end = _digits(template, position + 1)
-            precision = int(template[position + 1 : precision_end] or "0")
+            precision = _decimal(template[position + 1 : precision_end] or "0")
             position = precision_end
         if index_before_width is not None and (width is not None or precision is not None):
             good_index = False
@@ -1224,8 +1231,8 @@ def _replacement_pieces(replacement: str, regex: re2._Regexp) -> tuple[str | int
         if reference.group(3):
             pieces.append("$")
         elif name is not None and name.isdigit():
-            if int(name) <= regex.groups:
-                pieces.append(int(name))
+            if _decimal(name) <= regex.groups:
+                pieces.append(_decimal(name))
         elif name is not None and name in group_numbers:
             pieces.append(group_numbers[name])
         position = reference.end()
