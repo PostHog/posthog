@@ -4,10 +4,7 @@ import type { OptionEditorProps, OptionValue } from '../vizTypes'
 
 type Seen = { saved: string | undefined; version: number; sent: { saved: string | undefined } | null }
 
-/**
- * A chart kind's own form keeps a draft in its own state. When the option changes from outside the form, such as on
- * an undo or a switch of chart type, the form starts again, so it never saves a stale draft over the new value.
- */
+/** Restarts a kind's own form when its option changes from outside it, such as on undo, so no stale draft is saved. */
 export function ChartOptionCustom({
     Editor,
     value,
