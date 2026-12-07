@@ -158,12 +158,19 @@ export function AlertDefinitionSection({
             {(trends.isBreakdownValid || !!alertForm.fires_per_breakdown_value) &&
                 isTrendsAlertConfig(alertForm.config) &&
                 alertMode === 'threshold' && (
-                    <LemonCheckbox
-                        checked={!!alertForm.fires_per_breakdown_value}
-                        onChange={(checked) => onSetAlertFormValue('fires_per_breakdown_value', checked)}
-                        data-attr="alertForm-fires-per-breakdown-value"
-                        label="Alert on each breakdown value separately"
-                    />
+                    <div className="space-y-1">
+                        <LemonCheckbox
+                            checked={!!alertForm.fires_per_breakdown_value}
+                            onChange={(checked) => onSetAlertFormValue('fires_per_breakdown_value', checked)}
+                            data-attr="alertForm-fires-per-breakdown-value"
+                            label="Alert on each breakdown value separately"
+                        />
+                        {alertForm.created_at && (
+                            <div className="text-xs text-secondary">
+                                Saving a change to this resolves the alert's open firings.
+                            </div>
+                        )}
+                    </div>
                 )}
             <div
                 className={
