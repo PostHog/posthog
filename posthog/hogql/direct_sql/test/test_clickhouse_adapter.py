@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
 
+from clickhouse_connect.driver.exceptions import StreamFailureError
 from parameterized import parameterized
 from sshtunnel import BaseSSHTunnelForwarderError
 
@@ -163,6 +164,49 @@ class TestClickHouseAdapterExecute(BaseTest):
                 adapter.execute(request)
 
         self.assertEqual(str(error.exception), "Read timed out")
+
+
+class TestClickHouseAdapterStreamFailure(SimpleTestCase):
+    @parameterized.expand([("raises", False), ("debug_returns_error", True)])
+    def test_execute_handles_stream_failure_mid_query(self, _name: str, debug: bool):
+        stream_error = StreamFailureError(
+            "Code: 307. DB::Exception: Limit for result exceeded (TOO_MANY_BYTES)\nStack trace: ..."
+        )
+        stream = MagicMock()
+        stream.source.column_names = ["n"]
+        stream.source.column_types = ["Int64"]
+        stream.__iter__.side_effect = stream_error
+        client = MagicMock()
+        client.query_row_block_stream.return_value.__enter__.return_value = stream
+        client.query_row_block_stream.return_value.__exit__.return_value = False
+        source = MagicMock()
+        source.id = "src"
+        clickhouse_source = MagicMock()
+        clickhouse_source.direct_query_client.return_value.__enter__.return_value = client
+        clickhouse_source.direct_query_client.return_value.__exit__.return_value = False
+
+        adapter = ClickHouseAdapter()
+        request = DirectQueryRequest(
+            source=source,
+            team=MagicMock(pk=1),
+            sql="SELECT n FROM t",
+            values=None,
+            settings=HogQLGlobalSettings(),
+            timings=HogQLTimings(),
+            query_type="HogQLQuery",
+            debug=debug,
+        )
+        expected_message = "Code: 307. DB::Exception: Limit for result exceeded (TOO_MANY_BYTES)"
+
+        with patch.object(adapter, "validate_source_config", return_value=(clickhouse_source, MagicMock())):
+            if debug:
+                result = adapter.execute(request)
+                self.assertEqual(result.error, expected_message)
+                self.assertEqual(result.results, [])
+            else:
+                with self.assertRaises(ExposedHogQLError) as error:
+                    adapter.execute(request)
+                self.assertEqual(str(error.exception), expected_message)
 
 
 class TestClickHouseReadOnlyGuard(SimpleTestCase):

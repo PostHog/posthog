@@ -275,7 +275,7 @@ class ClickHouseAdapter:
         return ensure_read_only_raw_clickhouse_statement(sql)
 
     def execute(self, request: DirectQueryRequest) -> DirectQueryResult:
-        from clickhouse_connect.driver.exceptions import ClickHouseError
+        from clickhouse_connect.driver.exceptions import ClickHouseError, StreamFailureError
 
         from products.warehouse_sources.backend.facade.source_management import (
             ClickHouseConnectionError,
@@ -319,6 +319,8 @@ class ClickHouseAdapter:
                     )
         except (
             ClickHouseError,
+            # Raised when the server fails mid-stream (e.g. TOO_MANY_BYTES); it isn't a ClickHouseError.
+            StreamFailureError,
             ClickHouseConnectionError,
             OSError,
             BaseSSHTunnelForwarderError,
