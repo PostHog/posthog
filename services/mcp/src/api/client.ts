@@ -284,11 +284,15 @@ function intentHeaderValue(intent: unknown): string | undefined {
 
 type Endpoint = Record<string, any>
 
+// The scopes go into the remediation the agent is told to follow, so only text in the shape of a
+// PostHog scope name may pass. Any other server text stays in `detail`.
+const SCOPE_NAME = /^[a-z_]+:[a-z_]+$/
+
 /** The scopes a 403 says the caller lacks, from the API's `extra.missing_scopes`. */
 function parseMissingScopes(errorData: any): string[] | undefined {
     const fromApi: unknown = errorData?.extra?.missing_scopes
     if (Array.isArray(fromApi)) {
-        const scopes = fromApi.filter((scope): scope is string => typeof scope === 'string')
+        const scopes = fromApi.filter((scope): scope is string => typeof scope === 'string' && SCOPE_NAME.test(scope))
         return scopes.length > 0 ? scopes : undefined
     }
     // A self-hosted PostHog from before `extra.missing_scopes` names the scope only in this detail.
