@@ -153,7 +153,13 @@ const workflowsMakePushTemplateTransactionalExecute = (): ToolBase<
                 path: `/api/projects/${encodeURIComponent(String(projectId))}/messaging_templates/${encodeURIComponent(String(params.id))}/make_transactional/`,
                 body,
             })
-            const filtered = omitResponseFields(result, ['content', 'draft_content', 'created_by']) as typeof result
+            const filtered = omitResponseFields(result, [
+                'content',
+                'draft_content',
+                'created_by',
+                'description',
+                'tags',
+            ]) as typeof result
             return await withPostHogUrl(context, filtered, `/transactional/push/${filtered.id}`)
         })
     },

@@ -20,6 +20,7 @@ const TOOL = 'workflows-make-push-template-transactional'
 describe('push template preview', () => {
     let template: Record<string, any> | null
     let integrations: Record<string, [number, unknown]>
+    let workflowStatus: number
     let posts: string[]
     let sent: Record<string, unknown>
     let postStatus: number
@@ -34,6 +35,7 @@ describe('push template preview', () => {
             content: { push: { title: 'Hi', body: 'There', channels: [13] } },
         }
         integrations = { 13: [200, { kind: 'firebase', display_name: 'my-app' }] }
+        workflowStatus = 200
         posts = []
         postStatus = 200
         const server = createServer((incoming, response) => {
@@ -52,9 +54,11 @@ describe('push template preview', () => {
             }
             const [status, body] = integration
                 ? (integrations[integration] ?? [404, { detail: 'Not found.' }])
-                : template
-                  ? [200, template]
-                  : [404, { detail: 'Not found.' }]
+                : incoming.url?.includes('/hog_flows/')
+                  ? [workflowStatus, workflowStatus === 200 ? { id: TEMPLATE_ID } : { detail: 'Not found.' }]
+                  : template
+                    ? [200, template]
+                    : [404, { detail: 'Not found.' }]
             response.statusCode = status
             response.end(JSON.stringify(body))
         })
@@ -177,8 +181,8 @@ describe('push template preview', () => {
     })
 
     it.each([
-        [`https:/${'x'.repeat(300)}@example.net/a`, '[host "example.net"]'],
-        [`https:/${'x'.repeat(300)}@example.net/{{ variables.id }}`, '[where it leads is decided when it is sent]'],
+        [`https:/${'x'.repeat(150)}@example.net/a`, '[host "example.net"]'],
+        [`https:/${'x'.repeat(150)}@example.net/{{ variables.id }}`, '[where it leads is decided when it is sent]'],
         ['https:example.net{{ variables.id }}', '[where it leads is decided when it is sent]'],
         ['https://\t/trusted.example{{ ".invalid" }}/', '[where it leads is decided when it is sent]'],
     ])('says where the data value %s leads', async (url, expected) => {
@@ -199,19 +203,43 @@ describe('push template preview', () => {
         expect((await prepare()).message).not.toMatch(/Data.*\[(host|where)/)
     })
 
-    it('shows the data keys that act as the link or the image first, and says how many keys it leaves out', async () => {
-        const data: Record<string, string> = Object.fromEntries(
-            Array.from({ length: 60 }, (_, index) => [`key_${index}`, 'x'])
-        )
-        template!.content.push.data = { ...data, link: 'https://example.com/a' }
+    it('shows the data keys that act as the link or the image first', async () => {
+        template!.content.push.data = { key: 'x', link: 'https://example.com/a' }
 
         const lines = (await prepare()).message.split('\n').filter((line) => line.startsWith('Data'))
 
         expect(lines[0]).toBe(
             'Data "link": "https://example.com/a" [host "example.com"] [where a tap goes when Link is empty]'
         )
-        expect(lines.at(-1)).toBe('Data: [cut: 11 more keys]')
-        expect(lines).toHaveLength(51)
+    })
+
+    it.each([
+        ['title', (): void => void (template!.content.push.title = 'x'.repeat(201))],
+        ['body', (): void => void (template!.content.push.body = 'x'.repeat(501))],
+        ['link', (): void => void (template!.content.push.link = `https://example.com/${'x'.repeat(490)}`)],
+        ['image', (): void => void (template!.content.push.image = `https://example.com/${'x'.repeat(490)}`)],
+        ['data', (): void => void (template!.content.push.data = { a: 'x'.repeat(201) })],
+        [
+            'data',
+            (): void =>
+                void (template!.content.push.data = Object.fromEntries(
+                    Array.from({ length: 51 }, (_, index) => [`key_${index}`, 'x'])
+                )),
+        ],
+    ])('sends to the editor a push whose %s is too long to show in full', async (field, change) => {
+        change()
+
+        await expect(prepare()).rejects.toThrow(`too long to show here in full (${field})`)
+    })
+
+    it.each([
+        [200, 'Already sendable: its workflow sends it'],
+        [404, 'Sendable again: its workflow was deleted'],
+    ])('says what confirming does when the workflow answers %s', async (status, expected) => {
+        template!.transactional_hog_flow_id = TEMPLATE_ID
+        workflowStatus = status
+
+        expect((await prepare()).message).toContain(expected)
     })
 
     it.each([

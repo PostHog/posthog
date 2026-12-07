@@ -71,6 +71,8 @@ tools:
                 - content
                 - draft_content
                 - created_by
+                - description
+                - tags
         confirmed_action:
             message: >-
                 About to make this push template sendable from code. This can't be undone, and its sends will ignore

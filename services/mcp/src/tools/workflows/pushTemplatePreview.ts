@@ -58,6 +58,48 @@ function describeData(data: Record<string, unknown>): string[] {
     return hidden > 0 ? [...lines, `Data: [cut: ${hidden} more keys]`] : lines
 }
 
+function length(value: unknown): number {
+    return typeof value === 'string' ? Array.from(value).length : 0
+}
+
+// A field cut short in the preview could hide what a send does, such as where a long link really leads.
+function cutFields(push: NonNullable<Schemas.MessageTemplate['content']>['push']): string[] {
+    const data = push?.data ?? {}
+    const keys = Object.keys(data)
+    return [
+        length(push?.title) > MAX_TITLE_CHARACTERS ? 'title' : null,
+        length(push?.body) > MAX_BODY_CHARACTERS ? 'body' : null,
+        length(push?.link) > MAX_LINK_CHARACTERS ? 'link' : null,
+        length(push?.image) > MAX_LINK_CHARACTERS ? 'image' : null,
+        keys.length > MAX_DATA_KEYS ||
+        keys.some(
+            (key) =>
+                length(key) > MAX_NAME_CHARACTERS ||
+                length(typeof data[key] === 'string' ? data[key] : JSON.stringify(data[key])) > MAX_DATA_CHARACTERS
+        )
+            ? 'data'
+            : null,
+    ].filter((field): field is string => field !== null)
+}
+
+async function describeSending(context: Context, projectId: string, workflowId: string): Promise<string> {
+    try {
+        await context.api.request({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(projectId)}/hog_flows/${encodeURIComponent(workflowId)}/`,
+        })
+        return 'Already sendable: its workflow sends it, and can hold settings that are not shown here.'
+    } catch (error) {
+        if (error instanceof PostHogApiError && error.status === 404) {
+            return 'Sendable again: its workflow was deleted, so confirming creates a new one and sending starts again.'
+        }
+        if (error instanceof PostHogPermissionError) {
+            return 'Already sendable: its workflow sends it, and can hold settings that are not shown here.'
+        }
+        throw error
+    }
+}
+
 async function describeChannel(context: Context, projectId: string, id: number): Promise<string> {
     try {
         const integration = await context.api.request<{ kind?: string; display_name?: string | null }>({
@@ -90,6 +132,15 @@ const previewPushTemplate: ConfirmedActionPreviewLoader<{ id: string }> = async 
         throw new ToolInputValidationError('This is not a push template.')
     }
     const push = template.content?.push
+    const cut = cutFields(push)
+    if (cut.length) {
+        throw new ToolInputValidationError(
+            `This push is too long to show here in full (${cut.join(', ')}). Review it in the PostHog editor and make it sendable there.`
+        )
+    }
+    const sending = template.transactional_hog_flow_id
+        ? await describeSending(context, projectId, template.transactional_hog_flow_id)
+        : null
     const channelIds = [...new Set(push?.channels ?? [])]
     const channels = await Promise.all(channelIds.map((id) => describeChannel(context, projectId, id)))
     const lines = [
@@ -104,9 +155,7 @@ const previewPushTemplate: ConfirmedActionPreviewLoader<{ id: string }> = async 
         template.sensitive === true
             ? 'Sensitive: yes, PostHog keeps no copy of what each send shows'
             : "Sensitive: no, PostHog keeps each send's title, body and image, and shows them in the push log",
-        ...(template.transactional_hog_flow_id
-            ? ['Already sendable: its workflow sends it, and can hold settings that are not shown here.']
-            : []),
+        ...(sending ? [sending] : []),
     ]
     return {
         text: ['```text', ...lines, '```'].join('\n'),
