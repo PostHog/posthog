@@ -53,7 +53,15 @@ class TestGitHubReadASGIAuthority(NonAtomicBaseTest):
             team=self.team,
             task=task,
             status=TaskRun.Status.IN_PROGRESS,
-            state={"sandbox_id": "sb-api", "sandbox_backend": "modal"},
+            github_api_read_access={
+                "repositories": [{"repository": "example/repo", "operations": [GitHubReadOperation.PULL_REQUEST_LIST]}]
+            },
+            state={
+                "sandbox_id": "sb-api",
+                "sandbox_backend": "modal",
+                "github_read_access": True,
+                "agent_egress_git_reads": True,
+            },
         )
         execution_id = uuid4()
         AgentEgressRegistry(region="test-us").register(
@@ -69,6 +77,8 @@ class TestGitHubReadASGIAuthority(NonAtomicBaseTest):
             team_id=self.team.id,
             run_id=run.id,
             execution_id=execution_id,
+            integration_ref=integration.reference,
+            installation_id=12345,
             credentials=(
                 GitHubApiReadCredential(
                     repository="example/repo",

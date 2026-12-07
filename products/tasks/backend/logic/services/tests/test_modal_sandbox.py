@@ -3478,7 +3478,8 @@ class TestModalSandboxProxyRateLimit:
         with pytest.raises(SandboxTimeoutError):
             mock_sandbox.execute_bounded("sleep 2", timeout_seconds=1, max_output_bytes=16)
 
-    def test_bounded_execution_rejects_output_before_reading_more(self, mock_sandbox: Any):
+    @pytest.mark.parametrize("task_filesystem", [False, True])
+    def test_bounded_execution_rejects_output_before_reading_more(self, mock_sandbox: Any, task_filesystem: bool):
         from products.tasks.backend.logic.services.sandbox import SandboxOutputTooLarge
 
         def chunks():
@@ -3488,9 +3489,14 @@ class TestModalSandboxProxyRateLimit:
 
         process = _running_process()
         process.stdout = chunks()
-        mock_sandbox._sandbox.exec.return_value = process
+        mock_sandbox._sandbox.exec.side_effect = lambda *args, **kwargs: (
+            process if "echo sample" in args[-1] else _running_process()
+        )
         with pytest.raises(SandboxOutputTooLarge):
-            mock_sandbox.execute_bounded("echo sample", timeout_seconds=5, max_output_bytes=8)
+            if task_filesystem:
+                mock_sandbox.execute_in_task_filesystem("echo sample", timeout_seconds=5, max_output_bytes=8)
+            else:
+                mock_sandbox.execute_bounded("echo sample", timeout_seconds=5, max_output_bytes=8)
         process.wait.assert_not_called()
 
     @pytest.mark.parametrize("stage", ["wait", "iterate"])

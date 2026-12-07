@@ -4622,6 +4622,85 @@ class TestTaskAPI(BaseTaskAPITest):
         self.assertEqual(response.json()["run_error"], "Failed to start task workflow.")
         self.assertIsNotNone(response.json()["latest_run"])
 
+    @parameterized.expand(
+        [(Task.Runtime.ACP, False), (Task.Runtime.ACP, True), (Task.Runtime.PI, False), (Task.Runtime.PI, True)]
+    )
+    @patch(
+        "products.tasks.backend.temporal.client.execute_task_processing_workflow",
+        side_effect=AssertionError("Unexpected workflow dispatch"),
+    )
+    def test_run_endpoint_rejects_scoped_api_resume(
+        self, runtime: Task.Runtime, rejected_successor: bool, _dispatch: MagicMock
+    ) -> None:
+        task = self.create_task(runtime=runtime)
+        session = TaskSession.create_for_task(task) if runtime == "pi" else None
+        previous = TaskRun.objects.create(
+            task=task,
+            team=self.team,
+            status=TaskRun.Status.COMPLETED,
+            github_api_read_access={"repositories": []},
+            active_task_session=session,
+            state={"github_read_access": True},
+        )
+        if rejected_successor:
+            previous = TaskRun.objects.create(
+                task=task,
+                team=self.team,
+                status=TaskRun.Status.FAILED,
+                active_task_session=session,
+                state={"resume_from_run_id": str(previous.id)} if runtime == "acp" else {},
+            )
+        count = task.runs.count()
+        response = self.client.post(
+            f"/api/projects/@current/tasks/{task.id}/run/",
+            {"resume_from_run_id": str(previous.id)},
+            format="json",
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["attr"] == "resume_from_run_id"
+        assert "cannot be resumed" in response.json()["detail"]
+        assert task.runs.count() == count
+
+    @parameterized.expand(
+        [
+            ("unscoped", True),
+            ("scoped", False),
+            ("missing_parent", False),
+            ("invalid_parent", False),
+            ("cycle", False),
+            ("unrelated_scoped", True),
+        ]
+    )
+    def test_github_api_resume_checks_long_histories_with_bounded_queries(self, case: str, allowed: bool) -> None:
+        task = self.create_task()
+        runs: list[TaskRun] = []
+        for index in range(101):
+            runs.append(
+                TaskRun(
+                    task=task,
+                    team=self.team,
+                    status=TaskRun.Status.COMPLETED,
+                    state={"resume_from_run_id": str(runs[-1].id)} if runs else {},
+                    github_api_read_access={"repositories": []} if case == "scoped" and index == 0 else None,
+                )
+            )
+        if case in ("missing_parent", "invalid_parent", "cycle"):
+            runs[0].state = {
+                "resume_from_run_id": {
+                    "missing_parent": str(uuid.uuid4()),
+                    "invalid_parent": "invalid",
+                    "cycle": str(runs[-1].id),
+                }[case]
+            }
+        TaskRun.objects.bulk_create(runs)
+        if case == "unrelated_scoped":
+            TaskRun.objects.create(task=task, team=self.team, github_api_read_access={"repositories": []})
+        with self.assertNumQueries(1):
+            assert runs[-1].supports_github_api_resume() is allowed
+        if allowed:
+            successor = task.create_run(extra_state={"resume_from_run_id": str(runs[-1].id)})
+            assert successor.supports_github_api_resume()
+
     @parameterized.expand([({"pr_base_branch": "main"},), ({"pr_base_branch": None},), ({},)])
     @patch("products.tasks.backend.temporal.client.execute_task_processing_workflow")
     def test_run_endpoint_rejects_different_resume_branch(self, base_state, mock_workflow):
@@ -8970,6 +9049,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                 "sandbox_id": "sb-real",
                 "agent_egress_probe": egress_probe,
                 "agent_egress_git_reads": True,
+                "github_api_read_access": {"repositories": []},
                 "sandbox_cpu_cores": 2,
                 "sandbox_memory_gb": 8,
                 "sandbox_ttl_seconds": 1800,
@@ -9049,6 +9129,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                     "sandbox_id": "sb-attacker",
                     "agent_egress_probe": {"sandbox_id": "sb-attacker"},
                     "agent_egress_git_reads": False,
+                    "github_api_read_access": {"repositories": [{"repository": "example/foreign"}]},
                     "sandbox_cpu_cores": 128,
                     "sandbox_memory_gb": 512,
                     "sandbox_ttl_seconds": 86400,
@@ -9131,6 +9212,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
         assert run.state["sandbox_id"] == "sb-real"
         assert run.state["agent_egress_probe"] == egress_probe
         assert run.state["agent_egress_git_reads"] is True
+        assert run.state["github_api_read_access"] == {"repositories": []}
         assert run.state["sandbox_cpu_cores"] == 2
         assert run.state["sandbox_memory_gb"] == 8
         assert run.state["sandbox_ttl_seconds"] == 1800
@@ -9217,6 +9299,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                     "sandbox_id",
                     "agent_egress_probe",
                     "agent_egress_git_reads",
+                    "github_api_read_access",
                     "use_modal_vm_sandbox",
                     "custom_image_id",
                     "snapshot_external_id",
@@ -9268,6 +9351,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
         assert run.state["sandbox_id"] == "sb-real"  # protected key survives removal
         assert run.state["agent_egress_probe"] == egress_probe
         assert run.state["agent_egress_git_reads"] is True
+        assert run.state["github_api_read_access"] == {"repositories": []}
         assert run.state["use_modal_vm_sandbox"] is False  # protected key survives removal
         assert run.state["custom_image_id"] == "img-server"
         assert run.state["snapshot_external_id"] == "im-real"  # protected key survives removal
@@ -9316,6 +9400,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                 "state_append": {
                     "agent_egress_probe": {"sandbox_id": "sb-attacker"},
                     "agent_egress_git_reads": False,
+                    "github_api_read_access": {"repositories": [{"repository": "example/foreign"}]},
                     "include_live_context": True,
                     "analytics_query_context": [{"kind": "private"}],
                     "sandbox_oauth_token_ids": ["forged-token-id"],
@@ -9341,6 +9426,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
         assert run.state["slack_actor_slack_user_id"] == "U_ORIGINAL_ACTOR"
         assert run.state["agent_egress_probe"] == egress_probe
         assert run.state["agent_egress_git_reads"] is True
+        assert run.state["github_api_read_access"] == {"repositories": []}
 
     @patch("products.tasks.backend.facade.api.signal_workflow_completion")
     def test_update_run_status_to_completed_signals_workflow(self, mock_signal):

@@ -77,10 +77,16 @@ def _with_live_credential_state(ctx: TaskProcessingContext) -> TaskProcessingCon
     on every Slack turn — while `ctx.state` is a snapshot from workflow start, so reading
     either from there mints the wrong person's credentials.
     """
-    persisted = TaskRun.objects.filter(id=ctx.run_id, team_id=ctx.team_id).values_list("state", flat=True).first() or {}
+    persisted, api_access = (
+        TaskRun.objects.filter(id=ctx.run_id, team_id=ctx.team_id)
+        .values_list("state", "github_api_read_access")
+        .first()
+    ) or ({}, None)
+    persisted = persisted or {}
     live = {key: persisted[key] for key in ("pr_authorship_mode", "slack_actor_user_id") if key in persisted}
     return dataclasses.replace(
         ctx,
+        github_api_read_access_requested=ctx.github_api_read_access_requested or api_access is not None,
         state={
             **(ctx.state or {}),
             **live,

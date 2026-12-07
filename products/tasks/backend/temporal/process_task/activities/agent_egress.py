@@ -20,6 +20,8 @@ from products.tasks.backend.logic.services.agent_egress import AGENT_EGRESS_LEAS
 from products.tasks.backend.logic.services.agent_egress_enrollment import AgentEgressRunConfig
 from products.tasks.backend.logic.services.agent_egress_git import GitGrantUnavailable
 from products.tasks.backend.logic.services.agent_egress_git_worker import publish_agent_egress_git_grant
+from products.tasks.backend.logic.services.agent_egress_github import GitHubGrantUnavailable
+from products.tasks.backend.logic.services.agent_egress_github_worker import publish_agent_egress_github_grant
 from products.tasks.backend.logic.services.agent_egress_lifecycle import (
     AgentEgressExecution,
     AgentEgressLifecycle,
@@ -119,9 +121,18 @@ def _initialize_git_grant(input: AgentEgressExecutionInput) -> None:
                     sandbox_id=input.probe.sandbox_id,
                     initialize=True,
                 )
+                publish_agent_egress_github_grant(
+                    team_id=session.config.team_id,
+                    run_id=str(session.config.run_id),
+                    execution_id=str(session.execution_id),
+                    sandbox_id=input.probe.sandbox_id,
+                    initialize=True,
+                )
                 session.configure_git_read()
             except DatabaseError:
                 raise GitGrantUnavailable("Git grant storage unavailable") from None
+            except GitHubGrantUnavailable:
+                raise GitGrantUnavailable("GitHub API credential publication unavailable") from None
 
 
 @activity.defn

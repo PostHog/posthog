@@ -92,7 +92,10 @@ class TestSetGitRemoteToken:
 
 
 class TestClearGithubEnvFromGitlabSandbox:
-    def test_clears_github_remotes_and_preserves_gitlab(self, tmp_path):
+    @pytest.mark.parametrize("preserve_egress_routes", [False, True])
+    def test_clears_github_remotes_and_preserves_gitlab(self, tmp_path, monkeypatch, preserve_egress_routes):
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "global.gitconfig"))
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
         github = tmp_path / "old" / "repo"
         gitlab = tmp_path / "new" / "repo"
         for repo in (github, gitlab):
@@ -161,6 +164,11 @@ class TestClearGithubEnvFromGitlabSandbox:
             ],
             check=True,
         )
+        relay_endpoint = "http://egress-relay-" + "1" * 32 + ":8080/v1/git/old/repo.git"
+        subprocess.run(
+            ["git", "-C", str(github), "config", f"url.{relay_endpoint}.insteadOf", "https://github.com/old/repo.git"],
+            check=True,
+        )
         subprocess.run(
             [
                 "git",
@@ -195,18 +203,29 @@ class TestClearGithubEnvFromGitlabSandbox:
         )
         env_file = tmp_path / "agent-github-env"
         env_file.write_bytes(b"GITHUB_TOKEN=old\x00GH_TOKEN=old\x00KEEP=value\x00")
+        scoped_credentials_file = tmp_path / "managed-github-env"
+        scoped_credentials_file.write_bytes(b"GITHUB_TOKEN=synthetic-legacy-token\x00")
         sandbox = MagicMock()
         sandbox.write_file.return_value = _ok()
 
-        def execute(command, **kwargs):
+        def execute(command, *, home=None, **kwargs):
             if command.startswith("chmod "):
                 return _ok()
-            env = {**os.environ, "HOME": str(tmp_path / "home")}
+            home = home or tmp_path / "home"
+            command = command.replace(str(tmp_path / "home"), str(home))
+            env = {**os.environ, "HOME": str(home)}
             result = subprocess.run(command, shell=True, capture_output=True, text=True, env=env)
             return ExecutionResult(stdout=result.stdout, stderr=result.stderr, exit_code=result.returncode)
 
         sandbox.execute.side_effect = execute
-        (tmp_path / "home").mkdir()
+        sandbox.execute_bounded.side_effect = execute
+        sandbox.execute_in_task_filesystem.side_effect = lambda command, **kwargs: execute(
+            command, home=tmp_path / "task-home", **kwargs
+        )
+        for home in (tmp_path / "home", tmp_path / "task-home"):
+            (home / ".config" / "gh").mkdir(parents=True)
+            (home / ".git-credentials").write_text("https://x-access-token:synthetic@github.com/old/repo.git\n")
+            (home / ".config" / "gh" / "hosts.yml").write_text("github.com:\n  oauth_token: synthetic-token\n")
         with (
             patch(
                 "products.tasks.backend.temporal.process_task.sandbox_credentials.DEFAULT_SANDBOX_WORKING_DIR",
@@ -217,23 +236,26 @@ class TestClearGithubEnvFromGitlabSandbox:
                 str(tmp_path / "home"),
             ),
             patch("products.tasks.backend.temporal.process_task.sandbox_credentials.ENV_FILE", str(env_file)),
-            patch("products.tasks.backend.temporal.process_task.sandbox_credentials.GITHUB_ENV_FILE", str(env_file)),
+            patch(
+                "products.tasks.backend.temporal.process_task.sandbox_credentials.GITHUB_ENV_FILE",
+                str(scoped_credentials_file),
+            ),
         ):
-            assert clear_github_env_from_gitlab_sandbox(sandbox) is True
-        assert (
-            subprocess.check_output(["git", "-C", str(github), "remote", "get-url", "origin"], text=True).strip()
-            == "https://github.com/old/repo.git"
-        )
+            assert clear_github_env_from_gitlab_sandbox(sandbox, preserve_egress_routes=preserve_egress_routes) is True
+        assert subprocess.check_output(
+            ["git", "-C", str(github), "remote", "get-url", "origin"], text=True
+        ).strip() == (relay_endpoint if preserve_egress_routes else "https://github.com/old/repo.git")
         assert (
             subprocess.check_output(["git", "-C", str(gitlab), "remote", "get-url", "origin"], text=True).strip()
             == "https://oauth2:fake@gitlab.com/new/repo.git"
         )
-        config_result = subprocess.run(
-            ["git", "-C", str(github), "config", "--get-regexp", "^(url|http)\\."], capture_output=True
-        )
-        assert (
-            config_result.stdout.decode().strip() == "http.https://gitlab.com/.extraheader Authorization: Basic gitlab"
-        )
+        config_result = subprocess.check_output(
+            ["git", "-C", str(github), "config", "--get-regexp", "^(url|http)\\."], text=True
+        ).splitlines()
+        expected = ["http.https://gitlab.com/.extraheader Authorization: Basic gitlab"]
+        if preserve_egress_routes:
+            expected.append(f"url.{relay_endpoint}.insteadof https://github.com/old/repo.git")
+        assert sorted(config_result) == sorted(expected)
         assert (
             subprocess.check_output(
                 ["git", "-C", str(github), "config", "--get", "remote.origin.pushurl"], text=True
@@ -267,7 +289,15 @@ class TestClearGithubEnvFromGitlabSandbox:
         )
         assert credentials.read_text() == "https://oauth2:gitlab@gitlab.com/new/repo.git\n"
         assert env_file.read_bytes() == b"KEEP=value\x00"
-        assert sandbox.write_file.call_args.args[1] == b""
+        if preserve_egress_routes:
+            assert scoped_credentials_file.read_bytes() == b""
+            for home in (tmp_path / "home", tmp_path / "task-home"):
+                assert (home / ".git-credentials").read_text() == ""
+                assert not (home / ".config" / "gh" / "hosts.yml").exists()
+            sandbox.execute.assert_not_called()
+            sandbox.write_file.assert_not_called()
+        else:
+            assert sandbox.write_file.call_args.args[1] == b""
         assert (
             subprocess.check_output(["git", "-C", str(nested), "remote", "get-url", "origin"], text=True).strip()
             == "https://github.com/dep.git"
@@ -306,6 +336,15 @@ class TestClearGithubEnvFromGitlabSandbox:
         sandbox.execute.side_effect = [ExecutionResult(stdout="", stderr="failed", exit_code=1), _ok()]
         assert clear_github_env_from_gitlab_sandbox(sandbox) is False
         assert sandbox.write_file.call_args.args[1] == b""
+
+    @pytest.mark.parametrize("failed_namespace", ["task", "control"])
+    def test_scoped_cleanup_failure_blocks_followup(self, failed_namespace):
+        sandbox = MagicMock()
+        failed = ExecutionResult(stdout="", stderr="failed", exit_code=1)
+        sandbox.execute_in_task_filesystem.return_value = failed if failed_namespace == "task" else _ok()
+        sandbox.execute_bounded.return_value = failed if failed_namespace == "control" else _ok()
+
+        assert clear_github_env_from_gitlab_sandbox(sandbox, preserve_egress_routes=True) is False
 
 
 class TestReplaceSandboxCredentials:
@@ -542,7 +581,7 @@ class TestGitHubSandboxCredential:
 class TestGitHubCredentialForGitLabTask:
     def test_refresh_skips_a_task_that_moved_to_gitlab(self):
         sandbox = MagicMock()
-        ctx = MagicMock(github_read_access=False, has_github_credentials=True)
+        ctx = _context()
         with patch(f"{MODULE}.get_sandbox_github_token") as get_token:
             outcome = GitHubSandboxCredential().refresh(sandbox, ctx, MagicMock(repository_integration_id=5))
 

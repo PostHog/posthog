@@ -91,7 +91,15 @@ class TestAgentEgressGitHubRead(BaseTest):
             team=self.team,
             task=task,
             status=TaskRun.Status.IN_PROGRESS,
-            state={"sandbox_id": "sb-api", "sandbox_backend": "modal"},
+            github_api_read_access={
+                "repositories": [{"repository": "example/repo", "operations": list(GitHubReadOperation)}]
+            },
+            state={
+                "sandbox_id": "sb-api",
+                "sandbox_backend": "modal",
+                "github_read_access": True,
+                "agent_egress_git_reads": True,
+            },
         )
         self.scope: EgressScope = {"team_id": self.team.id, "run_id": self.task_run.id, "execution_id": uuid4()}
         self.registry = AgentEgressRegistry(region="test-us")
@@ -112,7 +120,14 @@ class TestAgentEgressGitHubRead(BaseTest):
             expires_at=timezone.now() + timedelta(minutes=10),
         )
         self.version = uuid4()
-        self.grants.publish(**self.scope, credentials=(self.credential,), version=self.version, previous_version=None)
+        self.grants.publish(
+            integration_ref=self.integration.reference,
+            installation_id=self.installation_id,
+            **self.scope,
+            credentials=(self.credential,),
+            version=self.version,
+            previous_version=None,
+        )
         self.url = (
             f"/api/projects/{self.team.id}/internal/agent_egress/runs/{self.task_run.id}"
             f"/executions/{self.scope['execution_id']}/github_read/"
@@ -339,7 +354,12 @@ class TestAgentEgressGitHubRead(BaseTest):
                 self.registry.revoke(**self.scope)
             elif change == "rotate":
                 self.grants.publish(
-                    **self.scope, credentials=(self.credential,), version=uuid4(), previous_version=self.version
+                    integration_ref=self.integration.reference,
+                    installation_id=self.installation_id,
+                    **self.scope,
+                    credentials=(self.credential,),
+                    version=uuid4(),
+                    previous_version=self.version,
                 )
             elif change == "disconnect":
                 IntegrationManager.github.oauth.delete(self.team.id, self.integration.id)
@@ -445,7 +465,9 @@ class TestAgentEgressGitHubRead(BaseTest):
         self.assertEqual(result.status_code, 200)
         self.assertEqual(self.http.calls[0].request.headers["Authorization"], "Bearer synthetic-upstream-token")
 
-    @parameterized.expand([("delete",), ("credential_expiry",), ("actor",), ("domain",), ("connection",)])
+    @parameterized.expand(
+        [("delete",), ("credential_expiry",), ("scope",), ("provider",), ("actor",), ("domain",), ("connection",)]
+    )
     def test_release_checks_after_waiting_for_authority_locks(self, change: str) -> None:
         self.http.get(f"{ROOT}/pulls", json=[])
         original = QuerySet.first
@@ -467,6 +489,10 @@ class TestAgentEgressGitHubRead(BaseTest):
                     self.organization.save(update_fields=["enforce_verified_domains"])
                 elif change == "connection":
                     IntegrationManager.github.oauth.delete(self.team.id, self.integration.id)
+                elif change == "scope":
+                    TaskRun.objects.filter(id=self.task_run.id).update(github_api_read_access=None)
+                elif change == "provider":
+                    Task.objects.filter(id=self.task_run.task_id).update(options={"github_access": "none"})
                 else:
                     TaskRun.update_state_atomic(
                         self.task_run.id, updates={"interaction_origin": "slack", "slack_actor_user_id": -1}

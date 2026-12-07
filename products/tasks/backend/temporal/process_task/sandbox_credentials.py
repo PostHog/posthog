@@ -20,6 +20,7 @@ from posthog.redis import get_client
 from products.tasks.backend.constants import DEFAULT_SANDBOX_WORKING_DIR, GITLAB_HOST, SANDBOX_REPOSITORIES_ROOT
 from products.tasks.backend.exceptions import CredentialUnavailableError, SandboxExecutionError
 from products.tasks.backend.logic.services.agent_egress_git_worker import refresh_agent_egress_git_grant
+from products.tasks.backend.logic.services.agent_egress_github_worker import refresh_agent_egress_github_grant
 from products.tasks.backend.logic.services.agentsh import ENV_FILE, GITHUB_ENV_FILE, OAUTH_ENV_FILE
 from products.tasks.backend.logic.services.run_actor import loop_owner_eligible_for_credentials
 from products.tasks.backend.models import Task, TaskRun
@@ -164,7 +165,7 @@ def clear_github_credentials_from_sandbox(sandbox: "SandboxBase", repositories: 
     return remote_cleared and env_cleared
 
 
-def clear_github_remotes_from_sandbox(sandbox: "SandboxBase") -> bool:
+def clear_github_remotes_from_sandbox(sandbox: "SandboxBase", *, preserve_egress_routes: bool = False) -> bool:
     """Remove GitHub credentials from the restored workspace and effective Git config sources."""
     script = textwrap.dedent("""\
         import glob
@@ -173,11 +174,14 @@ def clear_github_remotes_from_sandbox(sandbox: "SandboxBase") -> bool:
         import shlex
         import subprocess
         import sys
+        import tempfile
         from urllib.parse import urlsplit
 
         root = os.path.realpath(sys.argv[1])
         env_file = sys.argv[2]
         default_home = sys.argv[3]
+        scoped_credentials_file = sys.argv[4]
+        clear_environment = sys.argv[5] == "1"
         git = "/usr/bin/git"
         git_env = {
             "HOME": default_home,
@@ -401,6 +405,12 @@ def clear_github_remotes_from_sandbox(sandbox: "SandboxBase") -> bool:
                 ):
                     remove_keys.add(key)
                 if lower_key.startswith(b"url.") and lower_key.endswith((b".insteadof", b".pushinsteadof")):
+                    relay_route = re.fullmatch(
+                        rb"url\\.http://egress-relay-[a-f0-9]{32}:8080/v1/git/([a-z0-9_.-]+/[a-z0-9_.-]+\\.git)\\.insteadof",
+                        lower_key,
+                    )
+                    if scoped_credentials_file and relay_route and value.lower() == b"https://github.com/" + relay_route[1]:
+                        continue
                     if has_github_host(key) or has_github_host(value) or has_github_credentials(key) or has_github_credentials(value):
                         remove_keys.add(key)
                 if (lower_key.startswith(b"remote.") and lower_key.endswith((b".url", b".pushurl"))) or (
@@ -502,6 +512,8 @@ def clear_github_remotes_from_sandbox(sandbox: "SandboxBase") -> bool:
             if os.path.lexists(hosts_file):
                 os.remove(os.path.realpath(hosts_file))
 
+        if not clear_environment:
+            sys.exit(0)
         kept_env = []
         for entry in cleaned_env.split(b"\\0"):
             if not entry:
@@ -523,24 +535,40 @@ def clear_github_remotes_from_sandbox(sandbox: "SandboxBase") -> bool:
                 handle.write(cleaned_env)
             os.chmod(temporary, 0o600)
             os.replace(temporary, target)
+        if scoped_credentials_file:
+            descriptor, temporary = tempfile.mkstemp(dir=os.path.dirname(scoped_credentials_file))
+            os.close(descriptor)
+            os.replace(temporary, scoped_credentials_file)
     """)
     command = (
         f"/usr/bin/python3 -I -c {shlex.quote(script)} "
-        f"{shlex.quote(DEFAULT_SANDBOX_WORKING_DIR)} {shlex.quote(ENV_FILE)} {shlex.quote(DEFAULT_SANDBOX_HOME)}"
+        f"{shlex.quote(DEFAULT_SANDBOX_WORKING_DIR)} {shlex.quote(ENV_FILE)} {shlex.quote(DEFAULT_SANDBOX_HOME)} "
+        f"{shlex.quote(GITHUB_ENV_FILE if preserve_egress_routes else '')}"
     )
-    result = sandbox.execute(command, timeout_seconds=GITHUB_REMOTE_SCRUB_TIMEOUT_SECONDS)
+    if preserve_egress_routes:
+        result = sandbox.execute_in_task_filesystem(
+            command + " 0", timeout_seconds=GITHUB_REMOTE_SCRUB_TIMEOUT_SECONDS, max_output_bytes=1024
+        )
+        if result.exit_code == 0:
+            result = sandbox.execute_bounded(
+                command + " 1", timeout_seconds=GITHUB_REMOTE_SCRUB_TIMEOUT_SECONDS, max_output_bytes=1024
+            )
+    else:
+        result = sandbox.execute(command + " 1", timeout_seconds=GITHUB_REMOTE_SCRUB_TIMEOUT_SECONDS)
     if result.exit_code != 0:
         logger.warning(
             "Failed to scrub GitHub credentials from sandbox config",
-            extra={"sandbox_id": sandbox.id, "stderr": result.stderr},
+            extra={"sandbox_id": sandbox.id},
         )
         return False
     return True
 
 
-def clear_github_env_from_gitlab_sandbox(sandbox: "SandboxBase") -> bool:
+def clear_github_env_from_gitlab_sandbox(sandbox: "SandboxBase", *, preserve_egress_routes: bool = False) -> bool:
     """Clear GitHub credentials while retaining GitLab remote URLs."""
-    configs_cleared = clear_github_remotes_from_sandbox(sandbox)
+    configs_cleared = clear_github_remotes_from_sandbox(sandbox, preserve_egress_routes=preserve_egress_routes)
+    if preserve_egress_routes:
+        return configs_cleared
     env_cleared = _write_sandbox_credential_file(sandbox, GITHUB_ENV_FILE, b"")
     return configs_cleared and env_cleared
 
@@ -620,8 +648,12 @@ def _is_gitlab_task(task_id: str) -> bool:
 
 
 def _run_requires_scoped_git(run_id: str) -> bool:
-    state = TaskRun.objects.filter(id=run_id).values_list("state", flat=True).first() or {}
-    return bool(state.get("agent_egress_git_reads") or state.get("github_read_access"))
+    state, api_access = (TaskRun.objects.filter(id=run_id).values_list("state", "github_api_read_access").first()) or (
+        {},
+        None,
+    )
+    state = state or {}
+    return bool(state.get("agent_egress_git_reads") or state.get("github_read_access") or api_access is not None)
 
 
 def _apply_token_locked(
@@ -691,6 +723,7 @@ def _live_sandboxes_for_user_integration(user_integration_id: int) -> list[LiveS
         status=TaskRun.Status.IN_PROGRESS,
         task__github_user_integration_id=user_integration_id,
         task__repository_integration_id__isnull=True,
+        github_api_read_access__isnull=True,
     ).select_related("task", "task__team")
     for run in runs:
         sandbox_id = (run.state or {}).get("sandbox_id")
@@ -823,7 +856,16 @@ class GitHubSandboxCredential:
 
     def refresh(self, sandbox: "SandboxBase", ctx: "TaskProcessingContext", task: Task) -> CredentialRefreshOutcome:
         refresh_agent_egress_git_grant(ctx, sandbox_id=sandbox.id)
-        if ctx.agent_egress_git_reads or (ctx.state or {}).get("agent_egress_git_reads"):
+        refresh_agent_egress_github_grant(ctx, sandbox_id=sandbox.id)
+        if ctx.github_api_read_access_requested:
+            with sandbox_credential_lock(sandbox.id) as acquired:
+                if not acquired or not clear_github_env_from_gitlab_sandbox(sandbox, preserve_egress_routes=True):
+                    raise RuntimeError("GitHub credential cleanup could not be confirmed")
+        if (
+            ctx.agent_egress_git_reads
+            or (ctx.state or {}).get("agent_egress_git_reads")
+            or ctx.github_api_read_access_requested
+        ):
             return CredentialRefreshOutcome(
                 self.kind, refreshed=False, next_refresh_seconds=DEFAULT_REFRESH_INTERVAL_SECONDS
             )
@@ -1022,6 +1064,7 @@ def build_sandbox_credentials(ctx: "TaskProcessingContext") -> list[SandboxCrede
     credentials: list[SandboxCredential] = []
     if (
         ctx.has_github_credentials
+        or ctx.github_api_read_access_requested
         or ctx.agent_egress_git_reads
         or (ctx.state or {}).get("agent_egress_git_reads") is True
     ):

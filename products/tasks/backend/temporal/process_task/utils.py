@@ -1256,13 +1256,21 @@ def resolve_readonly_github_integration(team_id: int, *, include_unavailable: bo
 def mint_readonly_github_credential(integration: GitHubIntegration, repository: str) -> GitHubInstallationToken | None:
     if not _private_repositories([repository]):
         return None
+    return _mint_github_read_credential(integration, repository, {"contents": "read", "metadata": "read"})
+
+
+def mint_github_api_read_credential(integration: GitHubIntegration, repository: str) -> GitHubInstallationToken | None:
+    return _mint_github_read_credential(integration, repository, {"pull_requests": "read", "metadata": "read"})
+
+
+def _mint_github_read_credential(
+    integration: GitHubIntegration, repository: str, permissions: dict[str, str]
+) -> GitHubInstallationToken | None:
     names = _installation_repository_names(integration, [repository])
     if not names:
         return None
     try:
-        return integration.mint_scoped_installation_credential(
-            {"contents": "read", "metadata": "read"}, repositories=names
-        )
+        return integration.mint_scoped_installation_credential(permissions, repositories=names)
     except GitHubIntegrationError as error:
         if error.status_code == 422:
             return None

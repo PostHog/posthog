@@ -33,6 +33,7 @@ from products.tasks.backend.logic.services.agent_egress_github import (
     AgentEgressGitHubGrants,
     GitHubApiReadCredential,
     GitHubReadOperation,
+    github_api_read_access,
 )
 from products.tasks.backend.models import AgentEgressRegistration, Task, TaskRun
 
@@ -369,6 +370,7 @@ def execute_github_read(
             or task is None
             or task.deleted
             or not _run_actor_matches(run, current[0].actor_id)
+            or not github_api_read_access(run).allows(current[1])
             or run.is_terminal
             or (run.state or {}).get("cancel_requested_at")
             or current[1].expires_at <= now
