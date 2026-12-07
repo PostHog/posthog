@@ -126,11 +126,17 @@ fi
 # merge base with origin/master, so it also checks what the pre-commit hook leaves to it (findings
 # off the staged lines and owed removal records). Every outcome but a clean pass blocks the push,
 # including a Hoglint that cannot run, because a push that skipped the check would read as checked.
-# The checkout's flox venv comes first for the same reason as in the pre-commit hook.
+# The checkout's own venv comes first, found the way bin/hogli finds it, for the same reason as in
+# the pre-commit hook.
 # hoglint_hook_telemetry.py sends one `hoglint_run` event per checked branch, from the JSON the
 # same run writes, so the event can be read against the pre-commit hook's.
-if [ -x .flox/cache/venv/bin/hoglint ]; then
-    hoglint_bin=.flox/cache/venv/bin/hoglint
+hook_dir="$(cd "$(dirname "$0")" && pwd)"
+if [ -f "$hook_dir/../bin/helpers/worktree-borrow.sh" ]; then
+    . "$hook_dir/../bin/helpers/worktree-borrow.sh"
+fi
+hoglint_venv="$(posthog_find_venv "$repo_root" 2>/dev/null || true)"
+if [ -n "$hoglint_venv" ] && [ -x "$hoglint_venv/bin/hoglint" ]; then
+    hoglint_bin="$hoglint_venv/bin/hoglint"
 else
     hoglint_bin="$(command -v hoglint 2>/dev/null || true)"
 fi

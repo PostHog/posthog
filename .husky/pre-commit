@@ -63,16 +63,18 @@ fi
 # finding blocks only when it sits on a line this commit adds or edits, and Hoglint counts the rest
 # in one line for CI's `hoglint compare`. Exit 0 continues, 1 and 2 stop the commit, and 3 means
 # Hoglint did not judge the commit, so it continues: Hoglint then prints the one line that says CI
-# runs the full check. A missing command continues too, with that line from here. The checkout's
-# flox venv comes first: it holds the version pyproject.toml pins, while a `hoglint` elsewhere on
-# PATH can be an older global install that cannot read this config, which lets the commit through
-# unchecked. PATH is the fallback for a checkout without that venv. husky runs this file with
-# `sh -e`, so each command that can fail carries its own `||`.
+# runs the full check. A missing command continues too, with that line from here. The checkout's own
+# venv comes first (the flox venv, `.venv` or `env`, found the way bin/hogli finds it): it holds the
+# version pyproject.toml pins, while a `hoglint` elsewhere on PATH can be an older global install
+# that cannot read this config, which lets the commit through unchecked. PATH is the fallback for a
+# checkout without a venv, and holds the main clone's venv when the hook borrowed it. husky runs
+# this file with `sh -e`, so each command that can fail carries its own `||`.
 #
 # Hoglint also writes its verdict as JSON, from the same run, and hoglint_hook_telemetry.py sends
 # one `hoglint_run` event from it through hogli's telemetry, from a detached process.
-if [ -x .flox/cache/venv/bin/hoglint ]; then
-    hoglint_bin=.flox/cache/venv/bin/hoglint
+hoglint_venv="$(posthog_find_venv "$PWD" 2>/dev/null || true)"
+if [ -n "$hoglint_venv" ] && [ -x "$hoglint_venv/bin/hoglint" ]; then
+    hoglint_bin="$hoglint_venv/bin/hoglint"
 else
     hoglint_bin="$(command -v hoglint 2>/dev/null || true)"
 fi
