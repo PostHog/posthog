@@ -178,7 +178,7 @@ from posthog.permissions import (
 )
 from posthog.rate_limit import EmailSenderCreateThrottle, GitHubRepositoryRefreshThrottle, PushTokenImportThrottle
 from posthog.tasks.email import send_integration_access_request
-from posthog.token_bucket import BucketDecision, BucketUnavailable, Budget, consume, refund
+from posthog.token_bucket import BucketDecision, BucketUnavailable, Budget, consume
 from posthog.utils import absolute_uri, is_relative_url
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
@@ -3256,14 +3256,11 @@ class IntegrationViewSet(
         return Response(EmailDomainStatusSerializer(report).data)
 
     def _consume_email_verify_budget(self) -> None:
-        match consume(self._email_verify_budget_key(), EMAIL_DOMAIN_CHECK_BUDGET):
+        match consume(f"email_domain_verify_rate:{self.team_id}", EMAIL_DOMAIN_CHECK_BUDGET):
             case BucketDecision(allowed=False, retry_after=retry_after):
                 raise EmailDomainCheckThrottled(retry_after)
             case BucketUnavailable(error=error):
                 logger.warning("email_domain_verify_budget_unavailable", team_id=self.team_id, error=error)
-
-    def _email_verify_budget_key(self) -> str:
-        return f"email_domain_verify_rate:{self.team_id}"
 
     def _within_status_refresh_budget(self) -> bool:
         match consume(f"email_domain_status_refresh_rate:{self.team_id}", EMAIL_DOMAIN_CHECK_BUDGET):
@@ -3371,17 +3368,17 @@ class IntegrationViewSet(
 
         if context == "email":
             integration_id = data["integration_id"]
-            # Resolving the context runs the same SES verify as email/verify, so it spends the same budget.
-            self._consume_email_verify_budget()
             try:
+                # Looked up before the budget, so a sender that doesn't exist spends none of it.
+                IntegrationManager.email.credentials.get(self.team_id, integration_id)
+                # Resolving the context runs the same SES verify as email/verify, so it spends the same budget.
+                self._consume_email_verify_budget()
                 resolved = resolve_email_context(
                     integration_id,
                     self.team_id,
                     on_domain_verified=lambda instance: self._report_email_domain_verified(request, instance),
                 )
             except IntegrationNotFound:
-                # Raised before any SES call, so the check gives its token back.
-                refund(self._email_verify_budget_key(), EMAIL_DOMAIN_CHECK_BUDGET)
                 raise NotFound("Email integration not found.")
             except ValueError as e:
                 capture_exception(e, {"integration_id": integration_id, "team_id": self.team_id, "context": context})
