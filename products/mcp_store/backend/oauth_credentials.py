@@ -10,6 +10,7 @@ _TRUSTED_OAUTH_METADATA_BY_SOURCE: dict[str, dict[str, str]] = {
     "slack_app": {
         "issuer": "https://mcp.slack.com",
         "authorization_endpoint": "https://slack.com/oauth/v2_user/authorize",
+        # nosemgrep: vendor-api-hosts-go-through-egress -- the OAuth exchange runs before any workspace budget exists
         "token_endpoint": "https://slack.com/api/oauth.v2.user.access",
     },
 }

@@ -7,6 +7,9 @@ from posthog.egress.google_workspace.observability import google_workspace_egres
 from posthog.egress.limiter.policies import Priority
 from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClient
 
+GMAIL_API_URL = "https://gmail.googleapis.com/gmail"
+GOOGLE_CALENDAR_API_URL = "https://www.googleapis.com/calendar"
+
 
 class GoogleWorkspaceEgressBudgetExhausted(EgressBudgetExhausted):
     pass

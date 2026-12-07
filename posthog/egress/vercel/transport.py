@@ -10,6 +10,8 @@ import requests
 from posthog.egress.transport.transport import RecordedEgressClient
 from posthog.egress.vercel.observability import vercel_egress
 
+VERCEL_API_URL = "https://api.vercel.com"
+
 
 class VercelClient(RecordedEgressClient):
     observability = vercel_egress

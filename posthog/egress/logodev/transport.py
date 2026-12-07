@@ -15,6 +15,9 @@ from posthog.egress.logodev.limiter import ACCOUNT_SCOPE_ID, consume_logodev_syn
 from posthog.egress.logodev.observability import logodev_egress
 from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClient
 
+LOGODEV_API_URL = "https://api.logo.dev"
+LOGODEV_IMG_URL = "https://img.logo.dev"
+
 
 class LogoDevEgressBudgetExhausted(EgressBudgetExhausted):
     """A sheddable (BATCH/NORMAL) logo.dev call was shed by our egress limiter before it was sent.

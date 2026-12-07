@@ -15,12 +15,13 @@ from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponen
 
 from posthog.dataclasses import frozen
 from posthog.egress.vercel import vercel_request
+from posthog.egress.vercel.transport import VERCEL_API_URL
 
 from ee.api.vercel.crypto import decrypt_payload, encrypt_payload
 
 logger = structlog.get_logger(__name__)
 
-VERCEL_OAUTH_TOKEN_URL = "https://api.vercel.com/v2/oauth/access_token"
+VERCEL_OAUTH_TOKEN_URL = f"{VERCEL_API_URL}/v2/oauth/access_token"
 INSTALLATION_TOKEN_CACHE_PREFIX = "vercel_installation_token:"
 INSTALLATION_TOKEN_CACHE_SALT = "vercel_installation_token"
 INSTALLATION_TOKEN_MAX_AGE_SECONDS = 3600
@@ -108,9 +109,9 @@ class VercelAPIClient:
         self,
         bearer_token: str | None,
         timeout: int = 30,
-        base_url: str = "https://api.vercel.com/v1",
+        base_url: str = f"{VERCEL_API_URL}/v1",
         source: str = "integration",
-    ):
+    ) -> None:
         self.bearer_token = bearer_token
         self.timeout = timeout
         self.base_url = base_url
@@ -341,7 +342,7 @@ class VercelAPIClient:
         try:
             response = self._request(
                 "POST",
-                "https://api.vercel.com/v2/oauth/access_token",
+                VERCEL_OAUTH_TOKEN_URL,
                 installation_id=None,
                 data=urlencode(
                     {

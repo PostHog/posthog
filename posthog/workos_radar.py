@@ -31,6 +31,7 @@ from rest_framework.exceptions import APIException
 
 from posthog.dataclasses import frozen
 from posthog.egress.workos_radar import workos_radar_check, workos_radar_report
+from posthog.egress.workos_radar.transport import WORKOS_RADAR_BASE_URL
 from posthog.models.instance_setting import get_instance_setting
 from posthog.turnstile import (
     TooManyOpenChallenges,
@@ -44,7 +45,7 @@ from products.security.backend.facade.api import is_signup_risk_exempt
 
 logger = structlog.get_logger(__name__)
 
-WORKOS_RADAR_API_URL = "https://api.workos.com/radar/attempts"
+WORKOS_RADAR_API_URL = f"{WORKOS_RADAR_BASE_URL}/attempts"
 WORKOS_RADAR_TIMEOUT = 5.0
 # Every login waits on this call, so login gets a shorter timeout than signup
 WORKOS_RADAR_LOGIN_TIMEOUT = 2.0
