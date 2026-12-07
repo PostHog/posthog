@@ -100,16 +100,30 @@ if (user.body.total_count == 1) {
         if (conflict?.code == 'conflict') {
             let conflictParts := splitByString('id=', conflict.message ?? '')
             if (length(conflictParts) == 2 and not empty(conflictParts.2)) {
-                res := fetch(f'https://{regions[inputs.oauth['app.region']]}/contacts/{conflictParts.2}', {
-                    'method': 'PUT',
+                let existing := fetch(f'https://{regions[inputs.oauth['app.region']]}/contacts/{conflictParts.2}', {
+                    'method': 'GET',
                     'headers': {
-                        'Content-Type': 'application/json',
                         'Intercom-Version': '2.11',
                         'Accept': 'application/json',
                         'Authorization': f'Bearer {inputs.oauth.access_token}',
-                    },
-                    'body': payload
+                    }
                 })
+                // Intercom also answers 409 for a duplicate external_id, which can belong to a contact with another email.
+                // Update the contact only when its email matches, so that this path never overwrites a different contact.
+                if (existing.status < 400) {
+                    if (lower(existing.body.email ?? '') == lower(inputs.email)) {
+                        res := fetch(f'https://{regions[inputs.oauth['app.region']]}/contacts/{conflictParts.2}', {
+                            'method': 'PUT',
+                            'headers': {
+                                'Content-Type': 'application/json',
+                                'Intercom-Version': '2.11',
+                                'Accept': 'application/json',
+                                'Authorization': f'Bearer {inputs.oauth.access_token}',
+                            },
+                            'body': payload
+                        })
+                    }
+                }
             }
         }
     }
