@@ -121,6 +121,24 @@ def _columns_from_client_types(client_types: list[list[str]]) -> dict[str, dict[
     }
 
 
+def _select_without_placeholders(sql: str) -> ast.SelectQuery | ast.SelectSetQuery:
+    try:
+        select_ast = parse_select(sql)
+        find_placeholders = FindPlaceholders()
+        find_placeholders.visit(select_ast)
+    except ExposedHogQLError as err:
+        raise exceptions.ValidationError(detail=f"Invalid query: {err}")
+    if len(find_placeholders.placeholder_fields) > 0:
+        placeholder = find_placeholders.placeholder_fields.pop()
+        placeholder_string = ".".join(str(field) for field in placeholder if field is not None)
+        raise exceptions.ValidationError(
+            detail=f"Variables like {'{'}{placeholder_string}{'}'} are not allowed in views"
+        )
+    if find_placeholders.placeholder_expressions or find_placeholders.has_filters:
+        raise exceptions.ValidationError(detail="Filters and placeholder expressions are not allowed in views")
+    return select_ast
+
+
 def _capture_unless_user_error(error: Exception) -> None:
     # Errors in the user's own SQL are not defects. Classify by error code, not by class, because
     # some user-safe ClickHouse codes, for example UNKNOWN_IDENTIFIER, are not ExposedCHQueryError.
@@ -993,6 +1011,7 @@ class DataWarehouseSavedQuerySerializer(
         engine = modeling_api.with_connection_models_flag(ViewEngine.from_query(query), team_id)
 
         if engine.is_connection_model:
+            _select_without_placeholders(query["query"])
             try:
                 modeling_api.compile_connection_view(
                     self.context["get_team"](), query["query"], engine.connection_id, user=user
@@ -1020,21 +1039,7 @@ class DataWarehouseSavedQuerySerializer(
         context = HogQLContext(
             team_id=team_id, user=user, enable_select_queries=True, database=self.context.get("database")
         )
-        try:
-            select_ast = parse_select(query["query"])
-
-            find_placeholders = FindPlaceholders()
-            find_placeholders.visit(select_ast)
-        except ExposedHogQLError as err:
-            raise exceptions.ValidationError(detail=f"Invalid query: {err}")
-        if len(find_placeholders.placeholder_fields) > 0:
-            placeholder = find_placeholders.placeholder_fields.pop()
-            placeholder_string = ".".join(str(field) for field in placeholder if field is not None)
-            raise exceptions.ValidationError(
-                detail=f"Variables like {'{'}{placeholder_string}{'}'} are not allowed in views"
-            )
-        elif find_placeholders.placeholder_expressions or find_placeholders.has_filters:
-            raise exceptions.ValidationError(detail="Filters and placeholder expressions are not allowed in views")
+        select_ast = _select_without_placeholders(query["query"])
 
         try:
             self._jev_plan = modeling_api.plan_prompt_jev_on_zero_rows(select_ast, context, self.context["get_team"]())

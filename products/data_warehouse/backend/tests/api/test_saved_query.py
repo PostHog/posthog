@@ -95,7 +95,7 @@ from products.data_warehouse.backend.presentation.views.saved_query.viewset impo
     SavedQueryResumeSchedulesRequestSerializer,
     SavedQueryRunSerializer,
 )
-from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSource
+from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSchema, ExternalDataSource
 from products.warehouse_sources.backend.facade.types import DataWarehouseManagedViewSetKind
 
 
@@ -443,6 +443,7 @@ class TestSavedQuery(APIBaseTest):
                 {"connection_metadata": {"available_functions": ["setval"]}},
                 "SELECT setval('orders_id_seq', 1) AS id FROM orders",
             ),
+            ("placeholder_expression", {}, "SELECT {1 + 2} AS id FROM orders"),
         ]
     )
     def test_a_view_on_a_direct_connection_is_refused(self, _name: str, source_fields: dict, sql: str) -> None:
@@ -452,6 +453,28 @@ class TestSavedQuery(APIBaseTest):
             "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG
         ):
             response = self._save_view_on_connection(source, sql)
+
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertFalse(DataWarehouseSavedQuery.objects.filter(team=self.team, name="paid_orders").exists())
+
+    def test_a_view_on_a_synced_connection_queried_live_is_refused(self) -> None:
+        source = self._direct_postgres_source_with_orders(
+            access_method=ExternalDataSource.AccessMethod.WAREHOUSE, direct_query_enabled=True
+        )
+        ExternalDataSchema.objects.create(
+            team=self.team,
+            source=source,
+            name="orders",
+            should_sync=True,
+            sync_type_config={
+                "schema_metadata": {"columns": [{"name": "id", "data_type": "integer", "is_nullable": False}]}
+            },
+        )
+
+        with patch(
+            "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG
+        ):
+            response = self._save_view_on_connection(source, "SELECT id FROM orders")
 
         self.assertEqual(response.status_code, 400, response.content)
         self.assertFalse(DataWarehouseSavedQuery.objects.filter(team=self.team, name="paid_orders").exists())
