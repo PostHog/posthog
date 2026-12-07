@@ -76,9 +76,19 @@ class TestLmxToLiquid(SimpleTestCase):
                 "{% for item_2 in variables.a %}<p>{{ item_2.n }}</p>{% endfor %}",
             ),
             (
-                "image source with a variable",
-                '<Image src="https://example.com/{data.id}.png" />',
-                '<img src="https://example.com/{{ variables.id }}.png"',
+                "image with a per-recipient source",
+                '<Image src="https://example.com/placeholder.png" dynamicSrc="{contact.avatar}" />',
+                '<img src="{{ person.properties.avatar }}"',
+            ),
+            (
+                "link Loops doesn't track",
+                '<Paragraph><Link href="https://example.com/t" notrack="true">x</Link></Paragraph>',
+                '<a href="https://example.com/t" data-ph-no-track>',
+            ),
+            (
+                "button in a section Loops doesn't track",
+                '<Section notrack="true"><Button href="https://example.com/t">x</Button></Section>',
+                '<a href="https://example.com/t" data-ph-no-track style=',
             ),
             (
                 "section with a condition that can't convert stays hidden",

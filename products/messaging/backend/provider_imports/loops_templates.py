@@ -220,6 +220,7 @@ class _Renderer:
         self.unknown_tags: list[str] = []
         self.unsafe_links = 0
         self.dropped_images = 0
+        self._untracked_sections = 0
 
     def blocks(self, element: Element) -> str:
         return "".join(self.block(child) for child in element)
@@ -280,18 +281,19 @@ class _Renderer:
         if tag == "Text":
             return f"<span{color}>{self.inline(element)}</span>"
         if tag == "Link":
-            return f'<a href="{self._href(element.get("href"))}"{color}>{self.inline(element)}</a>'
+            return f"<a {self._link(element)}{color}>{self.inline(element)}</a>"
         if tag in _HEADINGS or tag in ("Paragraph", "Quote", "Section", "Columns", "Image", "Button", "Divider"):
             return self.block(element)
         self.unknown_tags.append(tag)
         return self.inline(element)
 
-    def _href(self, value: str | None) -> str:
-        url = self._url(value, _LINK_SCHEME)
+    def _link(self, element: Element) -> str:
+        """The `href` attribute for an element's link, marked so a send doesn't track clicks when Loops didn't."""
+        url = self._url(element.get("href"), _LINK_SCHEME)
         if url is None:
             self.unsafe_links += 1
-            return "#"
-        return url or "#"
+        untracked = element.get("notrack") == "true" or self._untracked_sections
+        return f'href="{url or "#"}"' + (" data-ph-no-track" if untracked else "")
 
     def _url(self, value: str | None, scheme: re.Pattern[str]) -> str | None:
         """`value` with its variables in Liquid, or None when it can start with a scheme `scheme` doesn't allow.
@@ -325,11 +327,12 @@ class _Renderer:
             styles.append(f"background-color:{element.get('bgColor')}")
         if _COLOR.match(element.get("textColor") or ""):
             styles.append(f"color:{element.get('textColor')}")
-        link = f'<a href="{self._href(element.get("href"))}" style="{";".join(styles)}">{self.inline(element)}</a>'
+        link = f'<a {self._link(element)} style="{";".join(styles)}">{self.inline(element)}</a>'
         return f"<p{_align_style(element)}>{link}</p>"
 
     def _image(self, element: Element) -> str:
-        src = self._url(element.get("src"), _IMAGE_SCHEME)
+        # `src` is a placeholder Loops hosts, and `dynamicSrc` holds the per-recipient address when there is one.
+        src = self._url(element.get("dynamicSrc") or element.get("src"), _IMAGE_SCHEME)
         if src is None:
             self.dropped_images += 1
         if not src:
@@ -339,7 +342,7 @@ class _Renderer:
         alt = self.variables.text(element.get("alt") or "")
         image = f'<img src="{src}" alt="{alt}"{width_attr} style="max-width:100%;height:auto" />'
         if element.get("href"):
-            image = f'<a href="{self._href(element.get("href"))}">{image}</a>'
+            image = f"<a {self._link(element)}>{image}</a>"
         return f"<p{_align_style(element)}>{image}</p>"
 
     def _columns(self, element: Element) -> str:
@@ -352,7 +355,10 @@ class _Renderer:
         return f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>{cells}</tr></table>'
 
     def _section(self, element: Element) -> str:
+        untracked = element.get("notrack") == "true"
+        self._untracked_sections += untracked
         body = f"<div{_block_style(element)}>{self.blocks(element)}</div>"
+        self._untracked_sections -= untracked
         condition = (element.get("if") or "").strip()
         if not condition:
             return body
@@ -390,7 +396,7 @@ class _Renderer:
 
     def _icons(self, element: Element) -> str:
         links = [
-            f'<a href="{self._href(icon.get("href"))}">{_escaped(_icon_label(icon.get("name") or ""))}</a>'
+            f"<a {self._link(icon)}>{_escaped(_icon_label(icon.get('name') or ''))}</a>"
             for icon in element
             if icon.tag == "Icon"
         ]
