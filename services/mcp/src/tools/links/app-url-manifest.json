@@ -1364,6 +1364,11 @@
         "params": [],
         "scope": "global"
     },
+    "oauthSetupTab": {
+        "template": "/oauth/setup",
+        "params": [],
+        "scope": "global"
+    },
     "onboarding": {
         "template": "/onboarding",
         "params": [],
