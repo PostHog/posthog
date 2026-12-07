@@ -1,7 +1,12 @@
 import { constants, createWriteStream } from "node:fs";
-import { lstat, open, readdir, realpath } from "node:fs/promises";
-import { basename, dirname, join, sep } from "node:path";
+import { open } from "node:fs/promises";
+import { basename, dirname } from "node:path";
 import { pipeline } from "node:stream/promises";
+import {
+  findCodexRollout,
+  type SessionScanBudget,
+  sessionScanBudget,
+} from "./thread-state";
 
 const MAX_ROLLOUT_RECORD_BYTES = 32 * 1024 * 1024;
 const MAX_ROLLOUT_BYTES = 512 * 1024 * 1024;
@@ -11,6 +16,7 @@ const THREAD_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
 interface CopyContext {
   signal: AbortSignal;
   sessionsDir?: string;
+  sessionScan: SessionScanBudget;
   bytes: number;
   seen: Set<string>;
 }
@@ -27,6 +33,7 @@ export async function writeRolloutWithoutReasoning(
   const context: CopyContext = {
     signal,
     sessionsDir: sessionsRoot(source),
+    sessionScan: sessionScanBudget(),
     bytes: 0,
     seen: new Set(),
   };
@@ -74,7 +81,7 @@ async function* sanitizedRollout(
       if (base !== undefined && base !== null) {
         const { threadId, end } = parseHistoryBase(base);
         yield* sanitizedRollout(
-          await findRollout(context.sessionsDir, threadId),
+          await findRollout(context, threadId),
           threadId,
           undefined,
           end,
@@ -114,23 +121,19 @@ function parseHistoryBase(base: unknown): { threadId: string; end: number } {
 }
 
 async function findRollout(
-  sessionsDir: string | undefined,
+  context: CopyContext,
   threadId: string,
 ): Promise<string> {
-  if (!sessionsDir) throw new Error("Rollout is outside a sessions folder");
-  const suffix = `-${threadId}.jsonl`;
-  const root = await realpath(sessionsDir);
-  const entries = await readdir(sessionsDir, { recursive: true });
-  for (const entry of entries) {
-    const name = basename(entry);
-    if (!name.startsWith("rollout-") || !name.endsWith(suffix)) continue;
-    const candidate = join(sessionsDir, entry);
-    if (!(await lstat(candidate)).isFile()) continue;
-    if ((await realpath(candidate)).startsWith(`${root}${sep}`)) {
-      return candidate;
-    }
+  if (!context.sessionsDir) {
+    throw new Error("Rollout is outside a sessions folder");
   }
-  throw new Error("Inherited rollout is missing");
+  const rollout = await findCodexRollout(
+    context.sessionsDir,
+    threadId,
+    context.sessionScan,
+  );
+  if (!rollout) throw new Error("Inherited rollout is missing");
+  return rollout;
 }
 
 function standaloneSessionMeta(meta: RolloutEntry, copyId: string): string {
