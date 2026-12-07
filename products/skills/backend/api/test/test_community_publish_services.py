@@ -1,5 +1,6 @@
 import re
 from typing import Any
+from urllib.parse import unquote
 
 import pytest
 from unittest.mock import MagicMock, patch
@@ -579,7 +580,7 @@ class TestPublishSkillToCommunity:
         publisher.delete_branch.return_value = {"success": True}
         return publisher
 
-    def _publish(self, publisher: MagicMock, *, publisher_id: str = TEAM_A) -> dict:
+    def _publish(self, publisher: MagicMock, *, publisher_id: str = TEAM_A, first_party: bool | None = None) -> dict:
         with patch(
             "products.skills.backend.api.community_publish_services.get_community_skills_publisher",
             return_value=publisher,
@@ -591,6 +592,7 @@ class TestPublishSkillToCommunity:
                 description="Open a PR.",
                 body="body",
                 files=[{"path": "references/playbook.md", "content": "hints", "content_type": "text/markdown"}],
+                first_party=first_party,
             )
 
     @pytest.mark.parametrize(
@@ -646,6 +648,39 @@ class TestPublishSkillToCommunity:
         assert publisher.commit_files_to_branch.call_args.kwargs["replace_directory"] == "skills/make-pr"
         committed_files = publisher.commit_files_to_branch.call_args.args[3]
         assert set(committed_files) == {"skills/make-pr/SKILL.md", "skills/make-pr/references/playbook.md"}
+
+    @parameterized.expand(
+        [
+            ("posthog-owned on cloud", True, True, "Add community skill: Make PR", "> [!NOTE]", True),
+            ("external on cloud", False, True, "[external] Add community skill: Make PR", "> [!WARNING]", True),
+            # Self-hosted lists no PostHog organizations and reports to no PostHog project.
+            ("self-hosted", None, False, "Add community skill: Make PR", "Adds the **Make PR**", False),
+        ]
+    )
+    def test_the_pull_request_says_where_the_publish_came_from(
+        self,
+        _label: str,
+        first_party: bool | None,
+        cloud: bool,
+        expected_title: str,
+        expected_opening: str,
+        has_staff_lookup: bool,
+    ) -> None:
+        publisher = self._publisher()
+
+        with patch("products.skills.backend.api.community_publish_services.is_cloud", return_value=cloud):
+            self._publish(publisher, first_party=first_party)
+
+        title, body = publisher.create_pull_request.call_args.args[1:3]
+        assert title == expected_title
+        assert body.startswith(expected_opening)
+        lookup = re.search(r"\[look up who published this\]\((?P<url>[^)]+)\)", body)
+        assert (lookup is not None) is has_staff_lookup
+        if lookup is not None:
+            assert lookup["url"].startswith("https://us.posthog.com/project/2/sql?open_query=")
+            query = unquote(lookup["url"].split("open_query=", 1)[1])
+            assert "properties.skill_name = 'make-pr'" in query
+            assert f"properties.community_branch = '{TEAM_A_BRANCH}'" in query
 
     @parameterized.expand(
         [

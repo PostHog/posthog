@@ -164,6 +164,16 @@ After a conflict, retrieve the skill again and require new consent before anothe
   review and then be dropped by ingest, so the skill would never appear in the catalog.
 - `author_handle` is validated against GitHub's username shape, and is self-reported. Nothing checks it
   against the publisher's PostHog account, so the PR body presents it as a handle the publisher gave.
+- The pull request says where the publish came from, without naming the organization or the user.
+  A publish from an organization in `POSTHOG_INTERNAL_ORG_IDS` opens with a note that it came from a PostHog-owned project.
+  Any other publish opens with a warning that it is external, and its title starts with `[external]` so the pull request list shows it.
+  When `POSTHOG_INTERNAL_ORG_IDS` is empty, as it is on self-hosted, neither mark appears.
+- On Cloud the body ends with a link for PostHog staff to a SQL query in PostHog's own analytics project.
+  It lists the `llma skill published to community` events for this skill name and branch, with the pull request number, person, project and organization.
+  The body is written before the pull request exists, so the query filters on the branch, which is unique to the publishing team and skill.
+  Opening it needs a PostHog login with access to that project.
+- A successful publish records the `llma skill published to community` event with `community_pr_number`, `community_branch` and `first_party`, and writes a `published_to_community` row to the skill's activity log with the pull request URL.
+  A failed publish records neither. Its branch is deleted, and the failure is logged as `llma_skill_publish_to_community_failed`.
 - Bundled files are text only. `CommunitySkillFile.content` is a `TextField` and the renderer takes
   `str`, so a skill referencing an image or other binary asset cannot round-trip through the catalog.
 - Community publishing also checks the smaller limits in `PostHog/community-skills/scripts/build_registry.py`: at most 256 KiB (262,144 bytes) per bundled file and 1 MiB (1,048,576 bytes) for the body plus bundled files.

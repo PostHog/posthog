@@ -14,12 +14,15 @@ from posthog.models import User
 
 from products.skills.backend.api.metrics import skills_track_latency
 
+from ..activity_logging import log_skill_activity, skill_change
 from ..models.community_skills import CommunitySkillKind
 from ..models.skills import SCOUT_SKILL_CATEGORY
 from .community_publish_services import (
+    COMMUNITY_PUBLISH_EVENT,
     CommunitySkillPublishError,
     CommunitySkillPublishNotConfiguredError,
     CommunitySkillPublishValidationError,
+    community_publish_first_party,
     community_skill_name_taken_message,
     publish_skill_to_community,
     publishable_tags,
@@ -102,6 +105,7 @@ class SkillCommunityPublishMixin(SkillAccessMixin):
         kind = (
             CommunitySkillKind.SCOUT.value if skill.category == SCOUT_SKILL_CATEGORY else CommunitySkillKind.SKILL.value
         )
+        first_party = community_publish_first_party(self.team.organization_id)
 
         try:
             result = publish_skill_to_community(
@@ -121,6 +125,7 @@ class SkillCommunityPublishMixin(SkillAccessMixin):
                 metadata=skill.metadata,
                 kind=kind,
                 scout_config=payload.validated_data.get("scout_config"),
+                first_party=first_party,
             )
         except CommunitySkillPublishNotConfiguredError:
             # The fail-safe is otherwise silent, so an instance that meant to have publishing on
@@ -151,13 +156,27 @@ class SkillCommunityPublishMixin(SkillAccessMixin):
             )
             return Response({"detail": str(err)}, status=status.HTTP_502_BAD_GATEWAY)
 
-        props = {**skill_analytics_props(skill), "community_pr_number": result["pr_number"]}
+        user = cast(User, request.user)
+        # The pull request links staff to this event by skill name and branch, so both must be on it.
+        props = {
+            **skill_analytics_props(skill),
+            "community_pr_number": result["pr_number"],
+            "community_branch": result["branch"],
+            "first_party": first_party is True,
+        }
         record_skill_event(
             log_event="llma_skill_published_to_community",
-            action="llma skill published to community",
-            user=cast(User, request.user),
+            action=COMMUNITY_PUBLISH_EVENT,
+            user=user,
             team=self.team,
             request=request,
             props=props,
+        )
+        log_skill_activity(
+            team=self.team,
+            user=user,
+            skill_name=skill.name,
+            activity="published_to_community",
+            changes=[skill_change("community_pull_request", after=result["pr_url"])],
         )
         return Response(result, status=status.HTTP_201_CREATED)

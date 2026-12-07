@@ -2425,6 +2425,56 @@ class TestLLMSkillAPI(APIBaseTest):
         assert kwargs["files"] == [
             {"path": "references/playbook.md", "content": "hints", "content_type": "text/markdown"}
         ]
+        # A second record of the publish inside the product, beside the analytics event.
+        activity = ActivityLog.objects.get(team_id=self.team.id, scope="LLMSkill", activity="published_to_community")
+        assert activity.user == self.user
+        assert activity.detail is not None
+        assert activity.detail["changes"][0]["after"] == "https://github.com/PostHog/community-skills/pull/7"
+
+    @parameterized.expand(
+        [
+            ("posthog-owned", "own", True, True),
+            ("external", "other", False, False),
+            # Self-hosted lists no PostHog organizations, so it marks nothing either way.
+            ("no organizations listed", "none", None, False),
+        ]
+    )
+    @patch(SKILL_ANALYTICS_REPORT)
+    @patch(COMMUNITY_FLAG, return_value=True)
+    @patch("products.skills.backend.api.skill_view_community.publish_skill_to_community")
+    def test_publish_to_community_records_its_origin(
+        self,
+        _label: str,
+        internal_orgs: str,
+        expected_mark: bool | None,
+        expected_first_party: bool,
+        mock_publish,
+        _mock_flag,
+        mock_report,
+    ):
+        mock_publish.return_value = {
+            "pr_url": "https://github.com/PostHog/community-skills/pull/7",
+            "pr_number": 7,
+            "branch": "community-skill/make-pr-abc123",
+        }
+        skill = self.create_skill(name="make-pr", description="Open a PR.", body="# Make PR")
+        internal_org_ids = {"own": [str(self.organization.id)], "other": [str(uuid.uuid4())], "none": []}
+
+        with self.settings(POSTHOG_INTERNAL_ORG_IDS=internal_org_ids[internal_orgs]):
+            response = self.client.post(
+                self._url("name/make-pr/publish-community"),
+                data={"expected_skill_id": str(skill.id), "expected_version": 1},
+                format="json",
+            )
+
+        assert response.status_code == status.HTTP_201_CREATED, response.content
+        assert mock_publish.call_args.kwargs["first_party"] is expected_mark
+        published_events = [
+            call.args[2] for call in mock_report.call_args_list if call.args[1] == "llma skill published to community"
+        ]
+        assert len(published_events) == 1
+        assert published_events[0]["first_party"] is expected_first_party
+        assert published_events[0]["community_branch"] == "community-skill/make-pr-abc123"
 
     @parameterized.expand(
         [
@@ -2523,7 +2573,11 @@ class TestLLMSkillAPI(APIBaseTest):
     @patch(COMMUNITY_FLAG, return_value=True)
     @patch("products.skills.backend.api.skill_view_community.publish_skill_to_community")
     def test_publish_to_community_accepts_the_category_the_publisher_reviewed(self, mock_publish, _mock_flag):
-        mock_publish.return_value = {"pr_url": "https://github.com/PostHog/community-skills/pull/1", "pr_number": 1}
+        mock_publish.return_value = {
+            "pr_url": "https://github.com/PostHog/community-skills/pull/1",
+            "pr_number": 1,
+            "branch": "b",
+        }
         skill = self.create_skill(name="make-pr")
 
         response = self.client.post(
