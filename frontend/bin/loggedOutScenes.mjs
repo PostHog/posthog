@@ -50,6 +50,24 @@ export function sceneLoaders(source, registry) {
     return loaders
 }
 
+const SCENE_LOADER_HELPER = /(?:\[Scene\.(\w+)\]|(["']?)(\w+)\2):\s*([A-Za-z_$][\w$]*)\s*[,}]/g
+
+/** `[scene, module specifier]` for each loader passed by name, as `[Scene.Name]: importName`. */
+export function sceneLoaderHelpers(source, registry) {
+    return [...source.matchAll(SCENE_LOADER_HELPER)].map(([, sceneEnumName, , sceneKey, helper]) => {
+        const helperImport = new RegExp(`import\\s*\\{[^}]*\\b${helper}\\b[^}]*\\}\\s*from\\s*(["'])([^"']+)\\1`)
+        const specifier = source.match(helperImport)?.[2]
+        if (!specifier) {
+            throw new Error(`stable chunks: cannot find the module of the scene loader '${helper}' in ${registry}`)
+        }
+        return [sceneEnumName ?? sceneKey, specifier]
+    })
+}
+
+function dynamicImports(source) {
+    return [...source.matchAll(/import\(\s*(["'])([^"']+)\1\s*\)/g)].map(([, , specifier]) => specifier)
+}
+
 /** A module path relative to the frontend directory, without its extension or a trailing `/index`. */
 export function moduleKey(modulePath) {
     return path.posix
@@ -72,14 +90,39 @@ function resolveLoader(registry, specifier) {
     return PATH_ALIASES[alias] + specifier.slice(alias.length)
 }
 
-/** Scene name -> module key of its loader, for every scene with a loader. */
+function resolveModuleFile(frontendDir, modulePath) {
+    const file = ['.ts', '.tsx', '/index.ts', '/index.tsx']
+        .map((extension) => `${modulePath}${extension}`)
+        .find((candidate) => fs.existsSync(path.resolve(frontendDir, candidate)))
+    if (!file) {
+        throw new Error(`stable chunks: no source file for the scene loader module ${modulePath}`)
+    }
+    return file
+}
+
+function frontendModuleKey(frontendDir, modulePath) {
+    const relativePath = path.relative(frontendDir, path.resolve(frontendDir, modulePath))
+    return moduleKey(relativePath.split(path.sep).join('/'))
+}
+
+/** Scene name -> module keys of its loader, for every scene with a loader. A helper loader yields each module it imports. */
 export function sceneModules(frontendDir) {
     const modules = new Map()
     for (const registry of SCENE_REGISTRIES) {
         const source = fs.readFileSync(path.resolve(frontendDir, registry), 'utf8')
         for (const [scene, specifier] of sceneLoaders(source, registry)) {
-            const modulePath = path.relative(frontendDir, path.resolve(frontendDir, resolveLoader(registry, specifier)))
-            modules.set(scene, moduleKey(modulePath.split(path.sep).join('/')))
+            modules.set(scene, [frontendModuleKey(frontendDir, resolveLoader(registry, specifier))])
+        }
+        for (const [scene, specifier] of sceneLoaderHelpers(source, registry)) {
+            const helperFile = resolveModuleFile(frontendDir, resolveLoader(registry, specifier))
+            const helperSource = fs.readFileSync(path.resolve(frontendDir, helperFile), 'utf8')
+            const imported = dynamicImports(helperSource).map((dynamicSpecifier) =>
+                frontendModuleKey(frontendDir, resolveLoader(helperFile, dynamicSpecifier))
+            )
+            if (imported.length === 0) {
+                throw new Error(`stable chunks: the scene loader module ${helperFile} imports no scene`)
+            }
+            modules.set(scene, [...new Set(imported)])
         }
     }
     return modules

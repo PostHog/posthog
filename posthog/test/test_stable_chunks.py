@@ -23,7 +23,11 @@ from posthog.utils import get_context_for_template
 
 VALID_MANIFEST = {
     "imports": {"@c/eAAAA": "static/index-S0000000000.js"},
-    "preload": {"js": ["static/index-S0000000000.js"], "authenticatedJs": ["static/chunk-S1111111111.js"]},
+    "preload": {
+        "js": ["static/index-S0000000000.js"],
+        "authenticatedJs": ["static/chunk-S1111111111.js"],
+        "loggedOutJs": ["static/Auth-S2222222222.js"],
+    },
     "eagerCss": ["static/stylesEagerTailwind-AAAA1111.css", "static/stylesEagerApp-BBBB2222.css"],
 }
 
@@ -51,7 +55,10 @@ class TestStableChunks(SimpleTestCase):
             assert json.loads(stable.import_map_json("https://cdn.example.com")) == {
                 "imports": {"@c/eAAAA": "https://cdn.example.com/static/index-S0000000000.js"}
             }
-            assert stable.preload_urls(include_authenticated_shell=False) == ("static/index-S0000000000.js",)
+            assert stable.preload_urls(is_authenticated=False) == (
+                "static/index-S0000000000.js",
+                "static/Auth-S2222222222.js",
+            )
             assert stable.eager_css_urls == (
                 "static/stylesEagerTailwind-AAAA1111.css",
                 "static/stylesEagerApp-BBBB2222.css",
