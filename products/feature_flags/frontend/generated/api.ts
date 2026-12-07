@@ -1245,7 +1245,7 @@ export const getFeatureFlagsSyncReplicasCreateUrl = (projectId: string, id: numb
 }
 
 /**
- * Write this flag again to every project it replicates to, except detached ones, as you.
+ * Write this flag again to every project it replicates to, as you.
  *
  * The sync runs in the background. Read `replication` on the flag for the result: each project shows
  * synced, or failed with the reason.

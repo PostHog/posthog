@@ -12906,7 +12906,7 @@ export namespace Schemas {
          */
         project_name: string;
         /**
-         * pending until the first sync, synced, failed (last_error says why), or detached after someone edited the replica in that project.
+         * pending until the first sync, synced, or failed (last_error says why). An edit to the replica in that project doesn't detach it: the next sync overwrites what replicates, and keeps that project's on/off and rollout.
          *
          * * `pending` - Pending
          * * `synced` - Synced

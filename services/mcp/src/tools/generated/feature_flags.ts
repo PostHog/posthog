@@ -517,7 +517,7 @@ const featureFlagReplicationPreview = (): ToolBase<
             method: 'GET',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/feature_flags/${encodeURIComponent(String(params.id))}/replication_preview/`,
             query: {
-                project_id: params.project_id,
+                target_project_id: params.target_project_id,
             },
         })
         return result

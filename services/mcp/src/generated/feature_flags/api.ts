@@ -1228,7 +1228,7 @@ export const FeatureFlagsReplicationPreviewRetrieveParams = () => zod.object({
 })
 
 export const FeatureFlagsReplicationPreviewRetrieveQueryParams = () => zod.object({
-    project_id: zod.number().describe('ID of the project to preview the replication to.'),
+    target_project_id: zod.number().describe('ID of the project to preview the replication to.'),
 })
 
 /**
@@ -1351,7 +1351,7 @@ export const FeatureFlagsStatusRetrieveParams = () => zod.object({
 })
 
 /**
- * Write this flag again to every project it replicates to, except detached ones, as you.
+ * Write this flag again to every project it replicates to, as you.
  *
  * The sync runs in the background. Read `replication` on the flag for the result: each project shows
  * synced, or failed with the reason.

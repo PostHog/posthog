@@ -5,11 +5,11 @@
             "description": "A unique integer value identifying this feature flag.",
             "type": "number"
         },
-        "project_id": {
+        "target_project_id": {
             "description": "ID of the project to preview the replication to.",
             "type": "number"
         }
     },
-    "required": ["id", "project_id"],
+    "required": ["id", "target_project_id"],
     "type": "object"
 }
