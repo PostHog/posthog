@@ -14,6 +14,7 @@ from products.batch_exports.backend.facade.contracts import (
     DestinationTestStepResult,
     UnsupportedDestinationTestError,
 )
+from products.warehouse_sources.backend.connector_gateway.executor import get_executor
 from products.warehouse_sources.backend.facade.models import ExternalDataDestination
 from products.warehouse_sources.backend.presentation.destination_connection_check import (
     CONFIG_FAILURES,
@@ -166,13 +167,10 @@ def run_connection_test(
         config if isinstance(config, Mapping) else {}, new_connection_test_table()
     )
     steps = list(described.steps)
+    executor = get_executor(integration.team_id)
     for index in range(len(steps)):
-        step = batch_exports_api.run_destination_test_step(
-            integration.team_id,
-            destination_type=test_type,
-            config=test_config,
-            integration_id=integration.id,
-            step=index,
+        step = executor.destination_run_test_step(
+            test_type, test_config, integration.team_id, integration_id=integration.id, step=index
         )
         steps[index] = step
         if step.result is not None and step.result.status == DestinationConnectionTestStepStatus.FAILED:
