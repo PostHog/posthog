@@ -142,6 +142,14 @@ class TestClassifyPostgresCDCError:
                 CDCErrorCategory.HOST_UNREACHABLE,
             ),
             (
+                "supavisor_ip_allow_list_rejection_is_non_retryable_host",
+                psycopg.OperationalError(
+                    'connection to server at "203.0.113.1", port 6543 failed: '
+                    "FATAL:  (EADDRNOTALLOWED) address not in tenant allow_list: {198, 51, 100, 7}"
+                ),
+                CDCErrorCategory.HOST_UNREACHABLE,
+            ),
+            (
                 "database_host_not_allowed_is_non_retryable_host",
                 HostNotAllowedError("Database host not allowed: resolves to a private address"),
                 CDCErrorCategory.HOST_UNREACHABLE,
