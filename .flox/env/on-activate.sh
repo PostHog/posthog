@@ -470,7 +470,8 @@ if [[ -n "$_WATCH_PID" ]] && kill -0 "$_WATCH_PID" 2>/dev/null; then
 fi
 if [[ "${POSTHOG_WATCH:-1}" != "0" ]] && [[ -z "${CI:-}" ]] && [[ -x "$UV_PROJECT_ENVIRONMENT/bin/python" ]] \
   && [[ "$_WATCH_ALIVE" == "0" ]]; then
-  "$UV_PROJECT_ENVIRONMENT/bin/python" -P -m hogli watch --detach
+  "$UV_PROJECT_ENVIRONMENT/bin/python" -P -m hogli watch --detach 2>/dev/null \
+    || warn_step "Background housekeeping did not start. Run hogli watch --detach to see why."
 fi
 unset _WATCH_PID _WATCH_ALIVE
 
