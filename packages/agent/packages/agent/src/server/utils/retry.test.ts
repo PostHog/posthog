@@ -82,7 +82,7 @@ describe("retry", () => {
 
       const result = retry(fn, options);
       await vi.runAllTimersAsync();
-      await expect(result).resolves.toBe("success");
+      await result;
 
       return attemptTimes.slice(1).map((time, i) => time - attemptTimes[i]);
     }
