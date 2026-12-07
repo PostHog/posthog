@@ -321,10 +321,10 @@ async function findEntry(target: ShareToSpaceTarget): Promise<FileSystemEntry | 
     return found.results[0] ?? null
 }
 
-/** Moves an item into a space, or back to personal, so the people in that space find it from the Analytics pane. */
 // A bulk move costs one lookup and one write per item, so they go a few at a time.
 const BULK_MOVE_CONCURRENCY = 10
 
+/** Moves an item into a space, or back to personal, so the people in that space find it from the Analytics pane. */
 export const analyticsShareLogic = kea<analyticsShareLogicType>([
     path(['scenes', 'analytics', 'analyticsShareLogic']),
     connect(() => ({

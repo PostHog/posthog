@@ -11,6 +11,7 @@ import { initKeaTests } from '~/test/init'
 import { resetAnalyticsFeedSnapshot } from './analyticsFeedLogic'
 import { analyticsListLogic } from './analyticsListLogic'
 import { analyticsSelectionLogic } from './analyticsSelectionLogic'
+import { analyticsShareLogic } from './analyticsShareLogic'
 
 const entry = (type: string, ref: string, path: string): Record<string, unknown> => ({
     id: `fs-${ref}`,
@@ -134,5 +135,35 @@ describe('analyticsSelectionLogic', () => {
         await expectLogic(logic).toDispatchActions(['bulkTagsDone'])
 
         expect(tagRequests.map((request) => (request as { tags: string[] }).tags)).toEqual([['q4'], ['q4']])
+    })
+
+    it('keeps the rows that did not move selected after a partial bulk move', async () => {
+        const list = analyticsListLogic()
+        list.mount()
+        const logic = analyticsSelectionLogic()
+        logic.mount()
+        router.actions.push(urls.analyticsList({ folder: 'Growth' }))
+        await expectLogic(list).toDispatchActions(['loadFolderContentsSuccess'])
+        logic.actions.setRowSelection({ 'dashboard:7': true, 'insight:abc123': true })
+
+        analyticsShareLogic.actions.itemsMoved([{ type: 'dashboard', ref: '7', name: 'Board' }])
+
+        expect(logic.values.rowSelection).toEqual({ 'insight:abc123': true })
+    })
+
+    it('clears the selection when a filter changes, and keeps it through a re-sort', async () => {
+        const list = analyticsListLogic()
+        list.mount()
+        const logic = analyticsSelectionLogic()
+        logic.mount()
+        router.actions.push(urls.analyticsList({ folder: 'Growth' }))
+        await expectLogic(list).toDispatchActions(['loadFolderContentsSuccess'])
+        logic.actions.setRowSelection({ 'dashboard:7': true })
+
+        list.actions.setFilters({ orderBy: '-created_at' })
+        expect(logic.values.rowSelection).toEqual({ 'dashboard:7': true })
+
+        list.actions.setFilters({ types: ['insight'] })
+        expect(logic.values.rowSelection).toEqual({})
     })
 })
