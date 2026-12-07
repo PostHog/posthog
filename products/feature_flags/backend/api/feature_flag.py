@@ -6569,7 +6569,7 @@ class FeatureFlagViewSet(
         },
     )
     @action(methods=["GET"], detail=False, pagination_class=None, required_scopes=["feature_flag:read"])
-    def my_flags(self, request: request.Request, **kwargs):
+    def my_flags(self, request: request.Request, **kwargs) -> Response:
         if not request.user.is_authenticated:  # for mypy
             raise exceptions.NotAuthenticated()
 
@@ -6584,12 +6584,10 @@ class FeatureFlagViewSet(
         flag_keys = request.validated_query_data.get("flag_keys") or None
 
         flags_qs = (
-            FeatureFlag.objects.filter(team__project_id=self.project_id)
+            self._flags_the_list_shows(flag_keys)
             .exclude(Q(id__in=survey_flag_ids))
             .exclude(Q(id__in=product_tour_internal_targeting_flags))
         )
-        if flag_keys:
-            flags_qs = flags_qs.filter(key__in=flag_keys)
 
         feature_flags = list(
             flags_qs.annotate(
@@ -6661,7 +6659,7 @@ class FeatureFlagViewSet(
         },
     )
     @action(methods=["POST"], detail=False, required_scopes=["feature_flag:read"])
-    def bulk_keys(self, request: request.Request, **kwargs):
+    def bulk_keys(self, request: request.Request, **kwargs) -> Response:
         """
         Get feature flag keys by IDs.
         Accepts a list of feature flag IDs and returns a mapping of ID to key.
@@ -6704,9 +6702,9 @@ class FeatureFlagViewSet(
         # Filter through per-object ACLs so a caller can't probe IDs to learn keys of flags they've been denied.
         # The queryset is project-scoped (team__project_id) while the AC filter is team-scoped — equivalent today
         # since team_id == project_id, asymmetric only under the deprecated multi-team-per-project ("environments")
-        # path being removed. Mirrors the list endpoint's ACL filtering.
+        # path being removed.
         queryset = FeatureFlag.objects.filter(id__in=flag_ids, team__project_id=self.project_id)
-        queryset = self.user_access_control.filter_queryset_by_access_level(queryset, include_all_if_admin=True)
+        queryset = self._filter_collection_by_access_level(queryset)
         flags = queryset.values_list("id", "key")
 
         # Create mapping of ID to key
@@ -6714,6 +6712,16 @@ class FeatureFlagViewSet(
         response_data["keys"] = keys_mapping
 
         return Response(response_data)
+
+    def _flags_the_list_shows(self, flag_keys: builtins.list[str] | None) -> QuerySet[FeatureFlag]:
+        """The project's undeleted flags that the list endpoint shows this caller, narrowed to `flag_keys` when given.
+
+        This applies the list endpoint's access filter, which `_visible_flags` does not use.
+        """
+        queryset = self._filter_queryset_by_parents_lookups(FeatureFlag.objects.filter(deleted=False))
+        if flag_keys:
+            queryset = queryset.filter(key__in=flag_keys)
+        return self._filter_collection_by_access_level(queryset)
 
     def _visible_flags(self, flags: builtins.list[FeatureFlag]) -> builtins.list[FeatureFlag]:
         """The flags the caller can read, in the order given."""
@@ -7231,7 +7239,7 @@ class FeatureFlagViewSet(
         ],
     )
     @action(methods=["GET"], detail=False, required_scopes=["feature_flag:read"])
-    def evaluation_reasons(self, request: request.Request, **kwargs):
+    def evaluation_reasons(self, request: request.Request, **kwargs) -> Response:
         distinct_id = request.validated_query_data["distinct_id"]
         groups = request.validated_query_data.get("groups", {})
         # Ensure groups is always a dict, not a string
@@ -7288,7 +7296,11 @@ class FeatureFlagViewSet(
         flags_data = result.get("flags", {})
         flags_with_evaluation_reasons = {}
 
+        visible_flags = dict(self._flags_the_list_shows(flag_keys).values_list("key", "active"))
+
         for flag_key, flag_data in flags_data.items():
+            if flag_key not in visible_flags:
+                continue
             value = (
                 flag_data.get("variant") if flag_data.get("variant") is not None else flag_data.get("enabled", False)
             )
@@ -7303,10 +7315,7 @@ class FeatureFlagViewSet(
                 },
             }
 
-        disabled_flags_qs = FeatureFlag.objects.filter(team__project_id=self.project_id, active=False)
-        if flag_keys:
-            disabled_flags_qs = disabled_flags_qs.filter(key__in=flag_keys)
-        disabled_flags = disabled_flags_qs.values_list("key", flat=True)
+        disabled_flags = [key for key, active in visible_flags.items() if not active]
 
         for flag_key in disabled_flags:
             flags_with_evaluation_reasons[flag_key] = {

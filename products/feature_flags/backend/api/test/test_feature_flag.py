@@ -64,6 +64,7 @@ from posthog.test.persons import (
     create_group_type_mapping,
     create_person,
 )
+from posthog.test.project_access import enable_access_control
 from posthog.test.test_utils import create_group_type_mapping_without_created_at
 
 from products.access_control.backend.facade.contracts import PropertyAccessLevel
@@ -9671,9 +9672,8 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         self.assertNotIn(str(blocked_flag.id), keys)
 
     def test_member_with_explicit_viewer_grant_can_bulk_keys_default_none_flag(self) -> None:
-        # Inverse of the test above — exercises the allowed_resource_ids branch
-        # of filter_queryset_by_access_level: a flag with a team-wide "none"
-        # default plus an explicit viewer grant for this member must round-trip.
+        # This is the inverse of the test above. A flag with a team-wide "none"
+        # default and an explicit viewer grant for this member must round-trip.
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
             {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
@@ -9738,13 +9738,10 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         self.assertEqual(response.json()["keys"].get(str(flag.id)), "default-none-flag")
 
     def test_member_blocked_from_bulk_keys_via_explicit_deny_on_individual_flag(self) -> None:
-        # Exercises the exclude() branch of filter_queryset_by_access_level
-        # (user_access_control.py line 937): the team-wide default is permissive
-        # (no resource-level "none" row), but this flag carries an explicit
+        # The team-wide default is permissive, but this flag carries an explicit
         # "none" ACL for the caller's membership. bulk_keys must still drop it.
-        # The existing IDOR tests all hit the filter() branch (line 931) via a
-        # team-wide deny; without this case, a regression that only handled
-        # team-wide denies would ship clean.
+        # The other IDOR tests deny the flag team-wide, so only this case catches
+        # a filter that ignores per-member denies.
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
             {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
@@ -9778,10 +9775,8 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         self.assertNotIn(str(flag.id), response.json()["keys"])
 
     def test_creator_still_sees_denied_flag_in_bulk_keys(self) -> None:
-        # filter_queryset_by_access_level deliberately preserves
-        # Q(created_by=self._user) in both branches (user_access_control.py
-        # lines 931 and 937), so creators retain visibility of their own flags
-        # even with a deny ACL. This mirrors the list endpoint's contract.
+        # The list filter keeps a creator's own flags visible even under a deny ACL,
+        # and bulk_keys uses the same filter.
         # Pinning it so a future "harden the IDOR fix" patch can't silently
         # strip the creator clause and diverge bulk_keys from list.
         self.organization.available_product_features = [
@@ -18378,6 +18373,7 @@ class TestFeatureFlagEvaluationReasons(APIBaseTest, ClickhouseTestMixin):
         # rows appended afterwards, otherwise the response still lists every flag in the project.
         # MCP clients JSON-stringify array query params into a single value, so that encoding
         # must scope the response exactly like repeated query params do.
+        FeatureFlag.objects.create(team=self.team, key="wanted-active")
         FeatureFlag.objects.create(team=self.team, key="wanted-disabled", active=False)
         FeatureFlag.objects.create(team=self.team, key="other-disabled", active=False)
         mock_get_flags.return_value = {
@@ -18446,6 +18442,28 @@ class TestFeatureFlagEvaluationReasons(APIBaseTest, ClickhouseTestMixin):
         self.assertEqual(response.status_code, status.HTTP_502_BAD_GATEWAY)
         self.assertIn("error", response.json())
 
+    @patch("products.feature_flags.backend.api.feature_flag.get_flags_from_service")
+    def test_evaluation_reasons_omits_flags_the_user_cannot_access(self, mock_get_flags):
+        enable_access_control(self.organization, role_based=True)
+        FeatureFlag.objects.create(team=self.team, created_by=self.user, key="open")
+        FeatureFlag.objects.create(team=self.team, created_by=self.user, key="open-off", active=False)
+        FeatureFlag.objects.create(team=self.team, created_by=self.user, key="gone-off", active=False, deleted=True)
+        for key, active in (("denied", True), ("denied-off", False)):
+            flag = FeatureFlag.objects.create(team=self.team, created_by=self.user, key=key, active=active)
+            AccessControl.objects.create(
+                resource="feature_flag", resource_id=flag.id, team=self.team, access_level="none"
+            )
+        mock_get_flags.return_value = {"flags": {key: {"enabled": True} for key in ("open", "denied")}}
+
+        self.client.force_login(self._create_user("caller@posthog.com", level=OrganizationMembership.Level.MEMBER))
+        response = self.client.get(
+            f"/api/projects/{self.team.pk}/feature_flags/evaluation_reasons/",
+            {"distinct_id": "user-1"},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(set(response.json()), {"open", "open-off"})
+
 
 class TestFeatureFlagMyFlags(APIBaseTest, ClickhouseTestMixin):
     @parameterized.expand(
@@ -18476,6 +18494,35 @@ class TestFeatureFlagMyFlags(APIBaseTest, ClickhouseTestMixin):
         self.assertEqual(mock_get_flags.call_args.kwargs["evaluation_runtime"], "all")
         returned_keys = {item["feature_flag"]["key"] for item in response.json()}
         self.assertEqual(returned_keys, {"wanted"})
+
+    @parameterized.expand(
+        [
+            ("member", OrganizationMembership.Level.MEMBER, False, {"open"}),
+            ("creator", OrganizationMembership.Level.MEMBER, True, {"open", "denied"}),
+            ("org_admin", OrganizationMembership.Level.ADMIN, False, {"open", "denied"}),
+        ]
+    )
+    @patch("products.feature_flags.backend.api.feature_flag.get_flags_from_service")
+    def test_my_flags_returns_only_flags_the_list_shows(self, _name, level, is_creator, expected_keys, mock_get):
+        enable_access_control(self.organization, role_based=True)
+        FeatureFlag.objects.create(team=self.team, created_by=self.user, key="open")
+        denied = FeatureFlag.objects.create(team=self.team, created_by=self.user, key="denied")
+        FeatureFlag.objects.create(team=self.team, created_by=self.user, key="soft-deleted", deleted=True)
+        other_project = Team.objects.create(organization=self.organization, name="Other project")
+        FeatureFlag.objects.create(team=other_project, created_by=self.user, key="other-project")
+        AccessControl.objects.create(
+            resource="feature_flag", resource_id=denied.id, team=self.team, access_level="none"
+        )
+        mock_get.return_value = {
+            "flags": {key: {"enabled": True} for key in ("open", "denied", "soft-deleted", "other-project")}
+        }
+
+        user = self.user if is_creator else self._create_user("caller@posthog.com", level=level)
+        self.client.force_login(user)
+        response = self.client.get(f"/api/projects/{self.team.pk}/feature_flags/my_flags/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual({item["feature_flag"]["key"] for item in response.json()}, expected_keys)
 
 
 class TestFeatureFlagFiltersMetrics(APIBaseTest):
