@@ -29,14 +29,16 @@ rules:
                 regex: >-
                     (?is).*://(api\.notion\.com|api\.dataforseo\.com|slack\.com\.?(?::\d+)?/api|api\.firecrawl\.dev|api\.typesafe\.ai|api\.harmonic\.ai|api\.logo\.dev|img\.logo\.dev|api\.vercel\.com|api\.workos\.com\.?(?::\d+)?/radar|api\.pwnedpasswords\.com|auth\.openai\.com\.?(?::\d+)?/oauth|gmail\.googleapis\.com\.?(?::\d+)?/gmail|www\.googleapis\.com\.?(?::\d+)?/calendar)\.?(?=[/:?#"'{\s]|$)
       paths:
+          # The same trees the per-vendor rules covered: the Django app and its products.
+          include:
+              - /common/**
+              - /ee/**
+              - /posthog/**
+              - /products/**
           exclude:
               - /posthog/egress/**
-              # Dev tooling and CI scripts run outside the Django app, so they cannot import posthog.egress.
-              - /tools/**
-              - /.github/**
-              # bin/ also holds production launchers, so only the standalone hobby CI script is exempt.
-              - /bin/hobby-ci.py
               # Warehouse sources run on the customer's own credentials and keep their own clients.
+              # GitHub is the exception: github-api-hosts-in-warehouse-sources-go-through-egress covers it there.
               - /products/warehouse_sources/sources/**
               - '**/test/**'
               - '**/tests/**'
