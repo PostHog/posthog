@@ -1422,7 +1422,9 @@ class TestSessionRecordingPlaylist(APIBaseTest, QueryMatchingTest):
                 [f"session_{i}" for i in range(21)],
                 "Cannot process more than 20 recordings at once",
             ],
-            ["non_string_entry", ["session_1", {"id": "session_2"}], "must contain only non-empty strings"],
+            ["non_string_entry", ["session_1", {"id": "session_2"}], "must contain only session ids"],
+            ["entry_with_a_nul_character", ["session_1", "session\x002"], "must contain only session ids"],
+            ["entry_too_long", ["session_1", "s" * 201], "must contain only session ids"],
         ]
     )
     def test_bulk_add_validation_errors(

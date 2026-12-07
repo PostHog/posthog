@@ -201,8 +201,12 @@ def _session_recording_ids(request: Request) -> list[str]:
     if len(session_recording_ids) > 20:
         raise ValidationError("Cannot process more than 20 recordings at once")
 
-    if not all(isinstance(session_id, str) and session_id for session_id in session_recording_ids):
-        raise ValidationError("session_recording_ids must contain only non-empty strings")
+    # The ids reach one Postgres query together, so a single id Postgres can't store would fail the whole batch.
+    if not all(
+        isinstance(session_id, str) and 0 < len(session_id) <= 200 and "\x00" not in session_id
+        for session_id in session_recording_ids
+    ):
+        raise ValidationError("session_recording_ids must contain only session ids")
 
     return session_recording_ids
 
