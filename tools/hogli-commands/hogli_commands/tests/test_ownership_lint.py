@@ -47,6 +47,7 @@ class TestLintTestOwners:
         [
             pytest.param("gap/test_new.py", "", "gap/test_new.py", id="pytest_file_with_no_owner"),
             pytest.param("gap/New.test.tsx", "", "gap/New.test.tsx", id="jest_file_with_no_owner"),
+            pytest.param("gap/New.stories.tsx", "", "gap/New.stories.tsx", id="story_file_with_no_owner"),
             pytest.param("person/test_new.py", "", "person/test_new.py", id="test_that_only_a_person_owns"),
             pytest.param("owners.yaml", "version: 1\nowners: []\n", "owned/test_old.py", id="rule_removed"),
             pytest.param("exempt/test_new.py", "", None, id="test_under_owners_null"),

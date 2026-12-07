@@ -185,7 +185,7 @@ DIFF_CHECKS: list[DiffCheck] = [
     ),
     DiffCheck(
         key="test-owners",
-        label="test ownership (a test file left with no team owner)",
+        label="test ownership (a test or story file left with no team owner)",
         triggers=["*"],
         verify=None,
         run=check_test_owners,

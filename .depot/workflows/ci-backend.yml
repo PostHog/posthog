@@ -649,13 +649,14 @@ jobs:
                         - 'frontend/src/taxonomy/core-filter-definitions-by-group.json'
                         - 'products/aeo/mcp/tools.yaml'
                         - 'products/ai_observability/fixtures/sample_traces/**'
-                        # repo-checks fails a test file that a pull request leaves with no team owner,
-                        # Jest included, and no other filter matches a new frontend test. The filter
-                        # reports a moved file as added. Keep in step with runner_for_path in
-                        # packages/owners-yaml/owners_yaml/census.py.
+                        # repo-checks fails a test or story file that a pull request leaves with no team
+                        # owner, and no other filter matches a new frontend test or story. The filter
+                        # reports a moved file as added. Keep in step with _fails_in_ci in
+                        # tools/hogli-commands/hogli_commands/ownership_lint.py.
                         - added: '**/test_*.py'
                         - added: '**/*_test.py'
                         - added: '**/*.{test,spec}.{js,jsx,ts,tsx}'
+                        - added: '**/*.stories.{js,jsx,ts,tsx}'
                         # That check and the other hogli commands in repo-checks import modules from
                         # this tree, and the backend filter matches only the ones the test setup imports.
                         - 'tools/hogli-commands/**'
@@ -2258,7 +2259,7 @@ jobs:
                   startsWith(github.head_ref, 'trunk-merge/')) &&
                   !contains(github.event.pull_request.labels.*.name, 'posthog-cli-maintenance')
               run: python .github/scripts/check-posthog-cli-frozen.py --against HEAD^1 --committed
-            - name: Check for test files left with no team owner
+            - name: Check for test or story files left with no team owner
               if: github.event_name == 'pull_request'
               run: ./bin/hogli lint:test-owners --against HEAD^1 --committed
             # A module that gains a schema branch needs its importing tests on the events_json
