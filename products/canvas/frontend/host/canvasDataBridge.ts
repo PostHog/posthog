@@ -38,6 +38,20 @@ const CANVAS_QUERY_TAGS = { productKey: 'canvas', scene: 'Canvas' }
 // pinned: `$lib` value on events a canvas captures, shared with PostHog Desktop
 const CANVAS_CAPTURE_LIB = 'posthog-canvas'
 
+// Capture answers with one result per event, so no ok or warning result means delivery is unconfirmed.
+async function assertCaptureStored(response: Response, uuid: string): Promise<void> {
+    if (!response.ok) {
+        throw new Error(`Capture failed (${response.status})`)
+    }
+    const outcome = ((await response.json()) as { results?: Record<string, { result: string; details?: string }> })
+        .results?.[uuid]
+    if (outcome?.result !== 'ok' && outcome?.result !== 'warning') {
+        throw new Error(
+            `Capture did not store the event (${outcome ? (outcome.details ?? outcome.result) : 'no result'})`
+        )
+    }
+}
+
 export interface CanvasConnectorPermissionRequest {
     provider: string
     tool: string
@@ -329,17 +343,7 @@ export class CanvasDataBridge {
                 ],
             }),
         })
-        if (!response.ok) {
-            throw new Error(`Capture failed (${response.status})`)
-        }
-        const outcome = ((await response.json()) as { results?: Record<string, { result: string; details?: string }> })
-            .results?.[uuid]
-        // Capture answers with one result per event, so no ok or warning result means delivery is unconfirmed.
-        if (outcome?.result !== 'ok' && outcome?.result !== 'warning') {
-            throw new Error(
-                `Capture did not store the event (${outcome ? (outcome.details ?? outcome.result) : 'no result'})`
-            )
-        }
+        await assertCaptureStored(response, uuid)
         return { ok: true }
     }
 
