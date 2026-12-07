@@ -411,9 +411,7 @@ class SharingConfigurationSerializer(UserAccessControlSerializerMixin, serialize
         return SharePasswordSerializer(obj.share_passwords.filter(is_active=True), many=True).data
 
 
-def _publish_access_error(
-    user: User, team: Team, config: SharingConfiguration, user_access_control: UserAccessControl
-) -> str | None:
+def _publish_access_error(user: User, team: Team, config: SharingConfiguration) -> str | None:
     """Why the user may not enable this share, or None when they may. The link serves the shared
     queries and every insight a shared dashboard or notebook shows, so the publisher must be able
     to run and view all of them."""
@@ -423,11 +421,11 @@ def _publish_access_error(
             f"Can't enable sharing: you don't have access to {denied_names}, "
             "which the shared queries use. Ask an admin for access, or remove those queries first."
         )
-    if hidden_insights := insights_hidden_in_share(user, team, config, user_access_control):
+    if hidden_insights := insights_hidden_in_share(user, team, config):
         shared_kind = "dashboard" if config.dashboard_id else "notebook"
         hidden_names = ", ".join(f"`{name}`" for name in hidden_insights)
         return (
-            f"Can't enable sharing: you don't have access to {hidden_names}, "
+            f"Can't enable sharing: you don't have access to the insights {hidden_names}, "
             f"which this {shared_kind} shows. Ask an admin for access, or remove those insights first."
         )
     return None
@@ -586,9 +584,7 @@ class SharingConfigurationViewSet(
             and self.team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL)
             and not self.user_access_control.is_organization_admin
         ):
-            publish_error = _publish_access_error(
-                cast(User, request.user), self.team, instance, self.user_access_control
-            )
+            publish_error = _publish_access_error(cast(User, request.user), self.team, instance)
         serializer = self.get_serializer(instance, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
 

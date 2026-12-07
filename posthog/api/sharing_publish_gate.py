@@ -22,10 +22,11 @@ from posthog.constants import AvailableFeature
 from posthog.models import Team, User
 from posthog.models.sharing_configuration import SharingConfiguration
 
-from products.access_control.backend.facade.user_access_control import (
-    UserAccessControl,
-    access_level_satisfied_for_resource,
-)
+from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Subject
+from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.notebooks.backend.facade.content import extract_inline_query_nodes, extract_referenced_insight_short_ids
 from products.notebooks.backend.models import Notebook
 from products.product_analytics.backend.facade.models import Insight
@@ -117,8 +118,7 @@ def check_can_add_insight_to_dashboard(
 ) -> None:
     """Raise if binding an insight with this query to the dashboard would expose, through the
     dashboard's public link or a subscription that delivers it in full, a query the editor can't
-    run themselves. With `insight_id`, also raise if the dashboard is publicly shared and the
-    editor can't view that insight. No-op when the dashboard reaches no such reader, the org
+    run themselves. With `insight_id`, also raise if the editor can't view that insight. No-op when the dashboard reaches no such reader, the org
     lacks the access control entitlement, or the editor is an org admin."""
     if not isinstance(query, dict) and insight_id is None:
         return
@@ -132,13 +132,9 @@ def check_can_add_insight_to_dashboard(
     exposure = dashboard_shared_or_subscribed(dashboard)
     if exposure is None:
         return
-    if (
-        insight_id is not None
-        and exposure == "publicly shared"
-        and insights_user_cannot_view(user, team, [insight_id], uac)
-    ):
+    if insight_id is not None and insights_user_cannot_view(user, team, [insight_id]):
         raise serializers.ValidationError(
-            "Can't add this insight: you don't have access to it, and this dashboard is publicly shared."
+            f"Can't add this insight: you don't have access to it, and this dashboard is {exposure}."
         )
     if not isinstance(query, dict):
         return
@@ -169,43 +165,52 @@ def denied_resources_in_share(user: User, team: Team, config: SharingConfigurati
     return denied_resources
 
 
-def insights_user_cannot_view(
-    user: User,
-    team: Team,
-    insight_ids: Iterable[int | None],
-    user_access_control: UserAccessControl | None = None,
-) -> list[str]:
-    """The names of the insights the user can't view, sorted. Each insight is resolved under the
-    rules of its own environment, because a dashboard tile can show an insight of a sibling one."""
+def insights_user_cannot_view(user: User, team: Team, insight_ids: Iterable[int | None]) -> list[str]:
+    """The short ids of the insights the user can't view, sorted. Each insight is resolved under the
+    rules of its own environment, because a dashboard tile can show an insight of a sibling one.
+    Short ids, not names, because the user may not read the name of an insight they can't view."""
     insights = list(
         Insight.objects_including_soft_deleted.filter(
             team__project_id=team.project_id, id__in={insight_id for insight_id in insight_ids if insight_id}
-        ).only("id", "team_id", "created_by_id", "short_id", "name", "derived_name")
+        )
     )
     if not insights:
         return []
-    uac = user_access_control or UserAccessControl(user=user, team=team)
-    hidden: list[str] = []
-    for team_id, team_access in uac.for_team_ids({insight.team_id for insight in insights}).items():
-        team_insights = [insight for insight in insights if insight.team_id == team_id]
-        levels = team_access.bulk_object_access_levels(
-            "insight", [(str(insight.id), insight.created_by_id) for insight in team_insights]
-        )
-        for insight in team_insights:
-            level = levels.get(str(insight.id))
-            if not level or not access_level_satisfied_for_resource("insight", level, "viewer"):
-                hidden.append(insight.name or insight.derived_name or insight.short_id)
-    return sorted(hidden)
+    subject = Subject(user_id=user.pk)
+    can_view = authorization.check(
+        [
+            CheckRequest(resource=resource_for_object(insight), action=Action.VIEW, subject=subject)
+            for insight in insights
+        ]
+    )
+    return sorted(insight.short_id for insight, allowed in zip(insights, can_view) if not allowed)
 
 
-def insights_hidden_in_share(
-    user: User, team: Team, config: SharingConfiguration, user_access_control: UserAccessControl | None = None
-) -> list[str]:
-    """The names of the insights a shared dashboard or notebook shows that the publisher can't view.
+def insights_hidden_in_share(user: User, team: Team, config: SharingConfiguration) -> list[str]:
+    """The short ids of the insights a shared dashboard or notebook shows that the publisher can't view.
     A shared insight needs no check here, because sharing it already requires access to it."""
     if config.dashboard is None and config.notebook is None:
         return []
-    return insights_user_cannot_view(user, team, config.get_connected_insight_ids(), user_access_control)
+    return insights_user_cannot_view(user, team, _insight_ids_shown_by(config))
+
+
+def _insight_ids_shown_by(config: SharingConfiguration) -> list[int]:
+    """The insights the share's link shows. Unlike `get_connected_insight_ids`, this includes the
+    insights of a deleted dashboard or notebook, because restoring it puts them back on the link
+    without another check."""
+    if config.dashboard is not None:
+        tile_insight_ids = config.dashboard.tiles.exclude(insight__deleted=True).values_list("insight_id", flat=True)
+        return [insight_id for insight_id in tile_insight_ids if insight_id is not None]
+    if config.notebook is not None:
+        short_ids = extract_referenced_insight_short_ids(config.notebook.content)
+        if not short_ids:
+            return []
+        return list(
+            Insight.objects.filter(team_id=config.team_id, short_id__in=short_ids, deleted=False).values_list(
+                "id", flat=True
+            )
+        )
+    return config.get_connected_insight_ids()
 
 
 def dashboard_filter_leaves(filters: Any) -> list[dict[str, Any]]:
@@ -257,11 +262,14 @@ def _breakdown_as_hogql(breakdown_type: str, key: str) -> str | None:
 
 def _queries_exposed_by(config: SharingConfiguration) -> list[dict[str, Any]]:
     queries: list[dict[str, Any]] = []
-    insight_ids = config.get_connected_insight_ids()
+    insight_ids = _insight_ids_shown_by(config)
     if insight_ids:
         queries.extend(
             q
-            for q in Insight.objects.filter(team_id=config.team_id, id__in=insight_ids).values_list("query", flat=True)
+            # A dashboard tile can show an insight of a sibling environment, and the share runs its query too.
+            for q in Insight.objects.filter(team__project_id=config.team.project_id, id__in=insight_ids).values_list(
+                "query", flat=True
+            )
             if isinstance(q, dict)
         )
     if config.notebook:
@@ -323,5 +331,7 @@ def denied_resources_in_notebook_edit(user: User, notebook: Any, new_content: di
                 changed_queries.append(q)
     # The share link serves every insight the notebook embeds, so an embed the editor can't view
     # blocks the save the same way a table they can't read does.
-    hidden_insights = insights_user_cannot_view(user, notebook.team, added_insight_ids)
+    hidden_insights = [
+        f"insight {short_id}" for short_id in insights_user_cannot_view(user, notebook.team, added_insight_ids)
+    ]
     return [*denied_query_resources(user, notebook.team, changed_queries), *hidden_insights]

@@ -2429,9 +2429,13 @@ class TestSharingPublishGate(APIBaseTest):
     def _enable_sharing(self, kind: str):
         if kind == "insight":
             url = f"/api/projects/{self.team.id}/insights/{self.insight.id}/sharing"
-        elif kind == "dashboard":
+        elif kind in ("dashboard", "sibling_dashboard"):
+            insight = self.insight
+            if kind == "sibling_dashboard":
+                sibling = Team.objects.create(organization=self.organization, project=self.team.project, name="Staging")
+                insight = Insight.objects.create(team=sibling, query=self.insight.query, created_by=self.user)
             dashboard = Dashboard.objects.create(team=self.team, created_by=self.user)
-            DashboardTile.objects.create(dashboard=dashboard, insight=self.insight)
+            DashboardTile.objects.create(dashboard=dashboard, insight=insight)
             url = f"/api/projects/{self.team.id}/dashboards/{dashboard.id}/sharing"
         else:
             notebook = Notebook.objects.create(
@@ -2456,7 +2460,7 @@ class TestSharingPublishGate(APIBaseTest):
             url = f"/api/projects/{self.team.id}/notebooks/{notebook.short_id}/sharing"
         return self.client.patch(url, {"enabled": True})
 
-    @parameterized.expand([("insight",), ("dashboard",), ("notebook",)])
+    @parameterized.expand([("insight",), ("dashboard",), ("sibling_dashboard",), ("notebook",)])
     def test_denied_publisher_cannot_enable_sharing(self, kind: str):
         self._deny_warehouse()
 
@@ -3221,9 +3225,13 @@ class TestSharedPagesNeedAccessToTheirInsights(APIBaseTest):
 
     @parameterized.expand(
         [
-            (kind, publisher, blocked)
-            for kind in ("dashboard", "notebook")
-            for publisher, blocked in (("member_without_access", True), ("creator", False))
+            *(
+                (kind, publisher, blocked)
+                for kind in ("dashboard", "notebook")
+                for publisher, blocked in (("member_without_access", True), ("creator", False))
+            ),
+            # Restoring a deleted notebook puts its embeds back on the link without another check.
+            ("deleted_notebook", "member_without_access", True),
         ]
     )
     def test_enabling_a_share_needs_access_to_every_insight_it_shows(self, kind: str, publisher: str, blocked: bool):
@@ -3236,13 +3244,19 @@ class TestSharedPagesNeedAccessToTheirInsights(APIBaseTest):
             url = f"/api/projects/{self.team.id}/dashboards/{dashboard.id}/sharing"
         else:
             notebook = self._notebook([self.restricted, self.open])
+            if kind == "deleted_notebook":
+                notebook.deleted = True
+                notebook.save()
             url = f"/api/projects/{self.team.id}/notebooks/{notebook.short_id}/sharing"
 
         response = self.client.patch(url, {"enabled": True})
 
         if blocked:
             assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
-            assert f"you don't have access to `Restricted`, which this {kind} shows" in str(response.json())
+            shared_kind = "dashboard" if kind == "dashboard" else "notebook"
+            message = str(response.json())
+            assert f"the insights `{self.restricted.short_id}`, which this {shared_kind} shows" in message
+            assert "Restricted" not in message
             assert not SharingConfiguration.objects.filter(team=self.team, enabled=True).exists()
         else:
             assert response.status_code == status.HTTP_200_OK, response.content
@@ -3251,6 +3265,7 @@ class TestSharedPagesNeedAccessToTheirInsights(APIBaseTest):
     @parameterized.expand(
         [
             ("dashboard", "restricted", True),
+            ("subscribed_dashboard", "restricted", True),
             # The restricted insight is already live on the share, which keeps the rest of it editable.
             ("dashboard", "open", False),
             ("notebook", "restricted", True),
@@ -3261,11 +3276,14 @@ class TestSharedPagesNeedAccessToTheirInsights(APIBaseTest):
         added_insight, other_insight = (
             (self.restricted, self.open) if added == "restricted" else (self.open, self.restricted)
         )
-        if kind == "dashboard":
+        if kind in ("dashboard", "subscribed_dashboard"):
             dashboard = Dashboard.objects.create(team=self.team, created_by=self.owner)
             DashboardTile.objects.create(dashboard=dashboard, insight=other_insight)
             tile = DashboardTile.objects.create(dashboard=dashboard, insight=added_insight, deleted=True)
-            SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+            if kind == "dashboard":
+                SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+            else:
+                create_subscription(team_id=self.team.id, dashboard_id=dashboard.id)
             response = self.client.patch(
                 f"/api/projects/{self.team.id}/dashboards/{dashboard.id}",
                 {"tiles": [{"id": tile.id, "deleted": False}]},
@@ -3279,7 +3297,8 @@ class TestSharedPagesNeedAccessToTheirInsights(APIBaseTest):
             )
 
         if blocked:
+            exposure = "delivered by a subscription" if kind == "subscribed_dashboard" else "publicly shared"
             assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
-            assert f"this {kind} is publicly shared" in str(response.json())
+            assert exposure in str(response.json())
         else:
             assert response.status_code == status.HTTP_200_OK, response.content
