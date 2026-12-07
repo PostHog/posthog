@@ -2279,6 +2279,7 @@ class PostgresSource(
                     source_catalog=discovered_schema.source_catalog,
                     source_schema=discovered_schema.source_schema,
                     source_table_name=discovered_schema.source_table_name,
+                    table_type=discovered_schema.table_type,
                     detected_primary_keys=resolve_detected_primary_keys(
                         pk_columns_by_table.get(table_name),
                         discovered_schema.columns,

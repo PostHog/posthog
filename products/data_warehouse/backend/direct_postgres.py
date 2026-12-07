@@ -18,10 +18,15 @@ DIRECT_POSTGRES_URL_PATTERN = "direct://postgres"
 DIRECT_POSTGRES_CATALOG_OPTION = "direct_postgres_catalog"
 DIRECT_POSTGRES_SCHEMA_OPTION = "direct_postgres_schema"
 DIRECT_POSTGRES_TABLE_OPTION = "direct_postgres_table"
+DIRECT_POSTGRES_TABLE_TYPE_OPTION = "direct_postgres_table_type"
 
 
 def get_direct_postgres_table_options(
-    *, source_catalog: str | None = None, source_schema: str, source_table_name: str
+    *,
+    source_catalog: str | None = None,
+    source_schema: str,
+    source_table_name: str,
+    table_type: str | None = None,
 ) -> dict[str, str]:
     options = {
         DIRECT_POSTGRES_SCHEMA_OPTION: source_schema,
@@ -29,6 +34,8 @@ def get_direct_postgres_table_options(
     }
     if source_catalog:
         options[DIRECT_POSTGRES_CATALOG_OPTION] = source_catalog
+    if table_type:
+        options[DIRECT_POSTGRES_TABLE_TYPE_OPTION] = table_type
     return options
 
 
@@ -41,6 +48,7 @@ def upsert_direct_postgres_table(
     source_catalog: str | None = None,
     source_schema: str,
     source_table_name: str,
+    table_type: str | None = None,
 ) -> DataWarehouseTable:
     from products.warehouse_sources.backend.facade.models import DataWarehouseTable
 
@@ -50,6 +58,7 @@ def upsert_direct_postgres_table(
             source_catalog=source_catalog,
             source_schema=source_schema,
             source_table_name=source_table_name,
+            table_type=table_type,
         ),
     }
 

@@ -6439,7 +6439,7 @@ class TestValidateCredentialsErrorMapping:
 class TestPostgresSchemaDiscovery:
     def _mock_connection(self, *fetchall_results: list[tuple[object, ...]]):
         cursor = mock.MagicMock()
-        cursor.fetchall.side_effect = list(fetchall_results)
+        cursor.fetchall.side_effect = [*fetchall_results, []]
         cursor.fetchone.return_value = ("PostgreSQL 15.0",)
 
         cursor_context = mock.MagicMock()
@@ -9792,6 +9792,25 @@ class TestGetTable:
             )
             table = _get_table(cast(Any, dj_cursor), "public", "test_get_table_matview", logger)
             assert table.type == "materialized_view"
+
+    @pytest.mark.django_db
+    def test_schemas_from_conn_reads_the_table_type(self):
+        with django_connection.cursor() as dj_cursor:
+            dj_cursor.execute("CREATE TABLE test_table_type_base (id INTEGER)")
+            dj_cursor.execute("CREATE VIEW test_table_type_view AS SELECT * FROM test_table_type_base")
+            dj_cursor.execute("CREATE MATERIALIZED VIEW test_table_type_matview AS SELECT * FROM test_table_type_base")
+
+        discovered = _schemas_from_conn(
+            cast(Any, django_connection),
+            "public",
+            ["test_table_type_base", "test_table_type_view", "test_table_type_matview"],
+        )
+
+        assert {name: schema.table_type for name, schema in discovered.items()} == {
+            "test_table_type_base": "table",
+            "test_table_type_view": "view",
+            "test_table_type_matview": "materialized_view",
+        }
 
     @pytest.mark.django_db
     def test_unconstrained_numeric_probe_gated_off_uses_default_scale(self):

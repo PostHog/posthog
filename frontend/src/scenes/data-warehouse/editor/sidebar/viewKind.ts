@@ -34,3 +34,12 @@ export function getTableKindLabel(record: Record<string, any> | undefined): stri
             return null
     }
 }
+
+const DATABASE_VIEW_DESCRIPTIONS: Record<string, string> = {
+    view: "View in your database. PostHog doesn't manage it.",
+    materialized_view: "Materialized view in your database. PostHog doesn't manage it.",
+}
+
+export function getDatabaseViewDescription(tableType: string | undefined): string | undefined {
+    return tableType ? DATABASE_VIEW_DESCRIPTIONS[tableType] : undefined
+}

@@ -1,9 +1,14 @@
 import uuid
+from typing import cast
 
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
 from parameterized import parameterized
+
+from posthog.schema import DatabaseSchemaDataWarehouseTable, DatabaseSchemaQuery, DatabaseSchemaQueryResponse
+
+from posthog.api.services.query import process_query_model
 
 from products.data_warehouse.backend.postgres_helpers import get_postgres_source_location, reconcile_postgres_schemas
 from products.warehouse_sources.backend.facade.models import ExternalDataSchema, ExternalDataSource
@@ -129,3 +134,48 @@ class TestReconcilePostgresSchemasLockOrder(APIBaseTest):
             reconcile_postgres_schemas(source=source, source_schemas=source_schemas, team_id=self.team.pk)
 
         assert saved_names == ["table_a", "table_b"]
+
+
+class TestReconcileDirectPostgresSchemas(APIBaseTest):
+    def test_a_database_view_is_marked_as_a_view_in_the_connection_schema(self) -> None:
+        source = ExternalDataSource.objects.create(
+            team_id=self.team.pk,
+            source_id=str(uuid.uuid4()),
+            connection_id=str(uuid.uuid4()),
+            destination_id=str(uuid.uuid4()),
+            source_type="Postgres",
+            created_by=self.user,
+            status=ExternalDataSource.Status.COMPLETED,
+            access_method=ExternalDataSource.AccessMethod.DIRECT,
+            job_inputs={"host": "localhost", "port": 5432, "schema": "shop"},
+        )
+        for name in ("orders", "paid_orders"):
+            ExternalDataSchema.objects.create(team_id=self.team.pk, source_id=source.pk, name=name, should_sync=True)
+
+        reconcile_postgres_schemas(
+            source=source,
+            source_schemas=[
+                SourceSchema(
+                    name="orders", supports_incremental=False, supports_append=False, columns=[("id", "integer", False)]
+                ),
+                SourceSchema(
+                    name="paid_orders",
+                    supports_incremental=False,
+                    supports_append=False,
+                    columns=[("id", "integer", False)],
+                    table_type="view",
+                ),
+            ],
+            team_id=self.team.pk,
+        )
+
+        schema = cast(
+            DatabaseSchemaQueryResponse,
+            process_query_model(self.team, DatabaseSchemaQuery(connectionId=str(source.pk))),
+        )
+        table_types = {
+            table.name: table.table_type
+            for table in schema.tables.values()
+            if isinstance(table, DatabaseSchemaDataWarehouseTable)
+        }
+        assert table_types == {"orders": None, "paid_orders": "view"}

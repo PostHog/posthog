@@ -46,6 +46,11 @@ describe('QueryDatabase', () => {
             ['a view with an empty description shows none', { type: 'view', view: { description: '' } }, undefined],
             ['a table shows its description', { type: 'table', table: { description: 'All events' } }, 'All events'],
             [
+                "a view in the connected database says PostHog doesn't manage it",
+                { type: 'table', table: { table_type: 'view', description: 'Paid orders' } },
+                "View in your database. PostHog doesn't manage it. Paid orders",
+            ],
+            [
                 'a column shows its description',
                 { type: 'column', field: { description: 'The user id' } },
                 'The user id',

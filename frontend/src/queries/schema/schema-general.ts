@@ -7675,6 +7675,8 @@ export interface DatabaseSchemaDataWarehouseTable extends DatabaseSchemaTableCom
     source?: DatabaseSchemaSource
     /** Alternate names the table is queryable by (e.g. the flat underscore form), in addition to `name`. */
     search_aliases?: string[]
+    /** The kind of relation in the connected database, for a direct Postgres table. */
+    table_type?: 'table' | 'view' | 'materialized_view'
 }
 
 export interface DatabaseSchemaBatchExportTable extends DatabaseSchemaTableCommon {

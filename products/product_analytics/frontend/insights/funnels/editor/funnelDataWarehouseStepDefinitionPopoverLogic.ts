@@ -95,6 +95,7 @@ export interface funnelDataWarehouseStepDefinitionPopoverLogicValues {
         schema?: DatabaseSchemaSchema
         search_aliases?: string[]
         source?: DatabaseSchemaSource
+        table_type?: 'materialized_view' | 'table' | 'view'
         timestamp_field?: string
         type: 'data_warehouse'
         url_pattern?: string
@@ -164,6 +165,7 @@ export interface funnelDataWarehouseStepDefinitionPopoverLogicMeta {
             schema?: DatabaseSchemaSchema
             search_aliases?: string[]
             source?: DatabaseSchemaSource
+            table_type?: 'materialized_view' | 'table' | 'view'
             timestamp_field?: string
             type: 'data_warehouse'
             url_pattern?: string

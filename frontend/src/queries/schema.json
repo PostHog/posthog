@@ -24710,6 +24710,11 @@
                 "source": {
                     "$ref": "#/definitions/DatabaseSchemaSource"
                 },
+                "table_type": {
+                    "description": "The kind of relation in the connected database, for a direct Postgres table.",
+                    "enum": ["table", "view", "materialized_view"],
+                    "type": "string"
+                },
                 "type": {
                     "const": "data_warehouse",
                     "type": "string"

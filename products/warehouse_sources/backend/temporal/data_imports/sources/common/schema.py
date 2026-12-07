@@ -1,6 +1,6 @@
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 from products.warehouse_sources.backend.types import IncrementalField, IncrementalFieldType
 
@@ -58,6 +58,7 @@ class SourceSchema:
     source_catalog: str | None = None
     source_schema: str | None = None
     source_table_name: str | None = None
+    table_type: Literal["table", "view", "materialized_view"] | None = None
     should_sync_default: bool = True
     label: str | None = None
     detected_primary_keys: list[str] | None = None

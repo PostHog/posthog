@@ -206,6 +206,7 @@ if TYPE_CHECKING:
         DatabaseSchemaViewTable,
         DataWarehouseSyncWarning,
         HogQLQueryModifiers,
+        TableType,
     )
 
     from posthog.models import User
@@ -2141,6 +2142,7 @@ class Database(BaseModel):
                         source=source,
                         row_count=warehouse_table.row_count,
                         certification=certifications_by_table_id.get(str(warehouse_table.id)),
+                        table_type=_direct_table_type(warehouse_table),
                     )
                 except (QueryError, ResolutionError) as e:
                     logger.warning(
@@ -4200,6 +4202,16 @@ def _hide_introspected_functions_from_a_restricted_caller(sources: HogQLDatabase
     ):
         return sources
     return dataclasses.replace(sources, direct_connection_metadata=_without_introspected_functions(metadata))
+
+
+def _direct_table_type(warehouse_table: DataWarehouseTable) -> TableType | None:
+    from posthog.schema import TableType  # noqa: PLC0415
+
+    from products.data_warehouse.backend.facade.sources import DIRECT_POSTGRES_TABLE_TYPE_OPTION  # noqa: PLC0415
+
+    options = warehouse_table.options if isinstance(warehouse_table.options, dict) else {}
+    table_type = options.get(DIRECT_POSTGRES_TABLE_TYPE_OPTION)
+    return TableType(table_type) if table_type else None
 
 
 def _should_include_connection_table(

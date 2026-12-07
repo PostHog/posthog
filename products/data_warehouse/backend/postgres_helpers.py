@@ -260,6 +260,7 @@ def reconcile_postgres_schemas(
             source_catalog=resolved_catalog,
             source_schema=resolved_schema,
             source_table_name=resolved_table,
+            table_type=source_schema.table_type,
         )
         if matched.table_id != table_model.id:
             matched.table = table_model

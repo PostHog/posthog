@@ -1159,6 +1159,17 @@ const createTableLookup = ({
     )
 }
 
+const getTableIcon = (table: DatabaseSchemaTable | DatabaseSchemaDataWarehouseTable): JSX.Element => {
+    const databaseTableType = table.type === 'data_warehouse' ? table.table_type : undefined
+    if (table.type === 'materialized_view' || databaseTableType === 'materialized_view') {
+        return <MaterializedViewIcon />
+    }
+    if (databaseTableType === 'view') {
+        return <IconDocument />
+    }
+    return <IconDatabase />
+}
+
 const createTableNode = (
     table: DatabaseSchemaTable | DatabaseSchemaDataWarehouseTable,
     matches: FuseSearchMatch[] | null = null,
@@ -1197,7 +1208,7 @@ const createTableNode = (
         id: tableId,
         name: table.name,
         type: 'node',
-        icon: table.type === 'materialized_view' ? <MaterializedViewIcon /> : <IconDatabase />,
+        icon: getTableIcon(table),
         record: {
             type: 'table',
             table: table,

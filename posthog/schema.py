@@ -344,6 +344,7 @@ from posthog.schema_enums import (
     SurveyType as SurveyType,
     SurveyWidgetType as SurveyWidgetType,
     SymbolStatsGranularity as SymbolStatsGranularity,
+    TableType as TableType,
     Tag as Tag,
     TaskExecutionStatus as TaskExecutionStatus,
     TaxonomicFilterGroupType as TaxonomicFilterGroupType,
@@ -19485,6 +19486,10 @@ class DatabaseSchemaDataWarehouseTable(BaseModel):
         ),
     )
     source: DatabaseSchemaSource | None = None
+    table_type: TableType | None = Field(
+        default=None,
+        description=("The kind of relation in the connected database, for a direct Postgres table."),
+    )
     type: Literal["data_warehouse"] = "data_warehouse"
     url_pattern: str | None = Field(
         default=None,

@@ -75,7 +75,7 @@ import { PropertyDefinitionFilter } from './PropertyDefinitionFilter'
 import { isJoined, queryDatabaseLogic } from './queryDatabaseLogic'
 import { LineageTarget, SeeLineageMenuItem } from './SeeLineageMenuItem'
 import { TreeRowOverflowText } from './TreeRowOverflowText'
-import { getTableKindLabel } from './viewKind'
+import { getDatabaseViewDescription, getTableKindLabel } from './viewKind'
 
 export function getSidebarAddJoinSourceTableName(
     recordType: string | undefined,
@@ -115,7 +115,11 @@ export function getTooltipDescription(record: Record<string, any> | undefined): 
         case 'column':
             return record.field?.description || undefined
         case 'table':
-            return record.table?.description || undefined
+            return (
+                [getDatabaseViewDescription(record.table?.table_type), record.table?.description]
+                    .filter(Boolean)
+                    .join(' ') || undefined
+            )
         case 'view':
             return record.view?.description || undefined
         default:

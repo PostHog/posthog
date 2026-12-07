@@ -1000,12 +1000,18 @@ def _pk_uniqueness_probe_timeout_error() -> QueryTimeoutException:
     )
 
 
+PostgresTableType = Literal["table", "view", "materialized_view"]
+
+_VIEW_TABLE_TYPE_BY_RELKIND: dict[str, PostgresTableType] = {"v": "view", "m": "materialized_view"}
+
+
 @dataclasses.dataclass(frozen=True)
 class PostgresDiscoveredSchema:
     source_catalog: str | None
     source_schema: str
     source_table_name: str
     columns: list[tuple[str, str, bool]]
+    table_type: PostgresTableType = "table"
 
 
 def _is_duckdb_connection(cursor: psycopg.Cursor) -> bool:
@@ -1913,15 +1919,46 @@ def _schemas_from_conn(
 
             columns_by_table[display_name].append((column_name, data_type, is_nullable == "YES"))
 
+        table_types = _view_table_types(
+            cursor,
+            discovered_pairs_by_schema_and_table,
+            schema_placeholders=schema_placeholders,
+            schema_params=schema_params,
+        )
         return {
             display_name: PostgresDiscoveredSchema(
                 source_catalog=source_catalog,
                 source_schema=schema_name,
                 source_table_name=table_name,
                 columns=columns_by_table.get(display_name, []),
+                table_type=table_types.get(display_name, "table"),
             )
             for display_name, (source_catalog, schema_name, table_name) in discovered_tables.items()
         }
+
+
+def _view_table_types(
+    cursor: psycopg.Cursor,
+    display_name_by_location: dict[tuple[str, str], str],
+    *,
+    schema_placeholders: str,
+    schema_params: dict[str, str],
+) -> dict[str, PostgresTableType]:
+    cursor.execute(
+        f"""
+        SELECT n.nspname, c.relname, c.relkind
+        FROM pg_class c
+        JOIN pg_namespace n ON c.relnamespace = n.oid
+        WHERE c.relkind IN ('v', 'm')
+          AND n.nspname IN ({schema_placeholders})
+        """,
+        schema_params,
+    )
+    return {
+        display_name_by_location[(schema_name, table_name)]: _VIEW_TABLE_TYPE_BY_RELKIND[relkind]
+        for schema_name, table_name, relkind in cursor.fetchall()
+        if (schema_name, table_name) in display_name_by_location
+    }
 
 
 def get_schemas(
