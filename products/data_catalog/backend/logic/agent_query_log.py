@@ -73,6 +73,8 @@ MAX_AGENT_ROWS = 200_000
 _MAX_SQL_BYTES = 64 * 1024
 # Each row holds a whole query text, so the row cap alone allows a result of many gigabytes.
 _MAX_RESULT_BYTES = 256 * 1024 * 1024
+# The GROUP BY keys hold whole query texts, so the aggregation needs its own memory cap. It spills to disk at half.
+_READ_MEMORY_BYTES = 4 * 1024 * 1024 * 1024
 # The archive keeps `log_comment`, which holds the `source` tag, for one month (`_V3_TTL_1_MONTH` in
 # posthog/clickhouse/query_log_archive.py), and the shortest month has 28 days. Past that, the filter drops every agent
 # row, while the human read keeps its rows, because the `lc_*` columns stay longer.
@@ -155,6 +157,8 @@ def fetch_agent_runs(
                     "max_execution_time": _READ_SECONDS,
                     "max_result_bytes": _MAX_RESULT_BYTES,
                     "result_overflow_mode": "throw",
+                    "max_memory_usage": _READ_MEMORY_BYTES,
+                    "max_bytes_before_external_group_by": _READ_MEMORY_BYTES // 2,
                 },
                 team_id=team.id,
                 workload=Workload.OFFLINE,

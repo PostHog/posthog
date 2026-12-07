@@ -4,6 +4,7 @@ Two gates hold the flow. The compute gate decides who gets a run, and the UI fla
 list. Only the compute gate is here, so a team can get proposals before anyone sees them.
 """
 
+import json
 from uuid import UUID
 
 from django.conf import settings
@@ -18,8 +19,6 @@ from ..facade.enums import PROPOSED_METRICS_COMPUTE_FLAG_KEY
 
 logger = structlog.get_logger(__name__)
 
-# The flag releases to everyone, and its payload holds the list, so this stand-in id always matches.
-_LIST_DISTINCT_ID = "data_catalog_proposed_metrics_compute_list"
 _PAYLOAD_KEY = "organization_ids"
 
 
@@ -29,6 +28,11 @@ class ComputeListUnavailable(Exception):
 
 def parse_compute_list(payload: object) -> frozenset[UUID]:
     """The organization ids in the flag payload. An empty list is valid and stops every run."""
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError as error:
+            raise ComputeListUnavailable("The payload is not JSON.") from error
     if not isinstance(payload, dict) or not isinstance(ids := payload.get(_PAYLOAD_KEY), list):
         raise ComputeListUnavailable(f"The payload is not an object with an {_PAYLOAD_KEY} list.")
     try:
@@ -41,13 +45,12 @@ def compute_list() -> frozenset[UUID]:
     """The organizations on the compute list. Raises ComputeListUnavailable instead of returning a guess.
 
     Outside Cloud the list is empty, because only Cloud defines the flag. So a self-hosted install gets no run and no
-    error.
+    error. The flag is a remote config flag with an encrypted payload, so `/flags` does not return the list.
     """
     if not is_cloud() and not settings.DEBUG:
         return frozenset()
     try:
-        flags = posthoganalytics.evaluate_flags(_LIST_DISTINCT_ID, flag_keys=[PROPOSED_METRICS_COMPUTE_FLAG_KEY])
-        payload = flags.get_flag_payload(PROPOSED_METRICS_COMPUTE_FLAG_KEY)
+        payload = posthoganalytics.get_remote_config_payload(PROPOSED_METRICS_COMPUTE_FLAG_KEY)
     except Exception as error:
         raise ComputeListUnavailable("The compute flag could not be read.") from error
     # A local stack has no flag definitions, so every local organization is on the list there.
@@ -72,7 +75,25 @@ def teams_due_for_proposed_metrics() -> list[int]:
     )
 
 
-def team_may_compute(team_id: int) -> bool:
-    """The consent check that every run repeats for each team, because the setting can change after the list was read."""
-    # A team deleted after the list was read gets no run, so its step ends without a retry.
+def team_consents(team_id: int) -> bool:
+    """Whether the team's organization approves AI data processing. A deleted team does not."""
     return Team.objects.filter(id=team_id, organization__is_ai_data_processing_approved=True).exists()
+
+
+def team_may_compute(team_id: int) -> bool:
+    """The gate that every run repeats for each team, because the consent and the list can change during a run.
+
+    An unreadable list fails closed, and a team deleted after the list was read gets no run.
+    """
+    organization_id = (
+        Team.objects.filter(id=team_id, organization__is_ai_data_processing_approved=True)
+        .values_list("organization_id", flat=True)
+        .first()
+    )
+    if organization_id is None:
+        return False
+    try:
+        return organization_id in compute_list()
+    except ComputeListUnavailable:
+        logger.warning("data_catalog_proposed_metrics_compute_list_unavailable", team_id=team_id, exc_info=True)
+        return False
