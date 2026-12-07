@@ -75,7 +75,7 @@ Users rarely know which sources to name, so find the work that people come back 
 
    ```sql
    SELECT name, status, substringUTF8(description, 1, 200) AS description,
-       substringUTF8(definition, 1, 400) AS definition_head
+       substringUTF8(definition, 1, 800) AS definition_head
    FROM system.information_schema.metrics
    ORDER BY name
    LIMIT 500
@@ -102,7 +102,10 @@ more than 50 KB. Do not call `posthog:notebooks-get` to scan a notebook; use the
       coalesce(nullIf(JSONExtractString(i.query, 'source', 'kind'), ''), JSONExtractString(i.query, 'kind')) AS query_kind,
       i.id IN (SELECT insight_id FROM system.alerts WHERE enabled) AS has_alert,
       substringUTF8(coalesce(nullIf(JSONExtractString(i.query, 'source', 'query'), ''),
-          nullIf(JSONExtractRaw(i.query, 'source', 'series'), ''), i.query), 1, 600) AS query_head
+          nullIf(JSONExtractRaw(i.query, 'source', 'series'), ''), i.query), 1, 600) AS query_head,
+      JSONExtractBool(i.query, 'source', 'filterTestAccounts') AS excludes_test_accounts,
+      substringUTF8(JSONExtractRaw(i.query, 'source', 'properties'), 1, 300) AS filters,
+      JSONExtractString(i.query, 'source', 'interval') AS grain
   FROM system.dashboard_tiles AS t
   JOIN system.insights AS i ON i.id = t.insight_id
   JOIN system.dashboards AS d ON d.id = t.dashboard_id
@@ -123,6 +126,8 @@ more than 50 KB. Do not call `posthog:notebooks-get` to scan a notebook; use the
 
 - **Canvases.** Call `posthog:canvas-source-retrieve` for each one. Its queries are SQL strings in the source, often
   passed to `ph.query`. A query built from what the viewer selects is a template: take the measure, not one selection.
+
+These reads hold what steps 2 and 3 need. Do not read an insight or a metric again unless one of its values is cut off.
 
 ### 2. Find what each source defines
 
