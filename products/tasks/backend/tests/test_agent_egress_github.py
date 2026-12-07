@@ -16,7 +16,7 @@ from posthog.integrations import IntegrationManager, IntegrationRecord
 from posthog.models import Organization, OrganizationMembership, Team, User
 
 from products.tasks.backend.logic.services.agent_egress import AgentEgressRegistry
-from products.tasks.backend.logic.services.agent_egress_git import AgentEgressGitGrants, GitReadCredential
+from products.tasks.backend.logic.services.agent_egress_git import AgentEgressGitGrants, GitReadCredential, GitReadGrant
 from products.tasks.backend.logic.services.agent_egress_github import (
     AgentEgressGitHubGrants,
     GitHubApiReadCredential,
@@ -86,6 +86,10 @@ class TestAgentEgressGitHubGrants(TestCase):
         return self.grants.lookup(
             **self.scope, repository="example/repo", operation=GitHubReadOperation.PULL_REQUEST_GET
         )
+
+    def test_api_credential_cannot_be_published_as_a_git_grant(self) -> None:
+        with self.assertRaises(ValidationError):
+            GitReadGrant.model_validate({"credentials": [self.credential]})
 
     @parameterized.expand(
         [("git_only",), ("repository",), ("operation",), ("team",), ("run",), ("execution",), ("region",)]
@@ -176,7 +180,17 @@ class TestAgentEgressGitHubGrants(TestCase):
                 self.publish()
 
     @parameterized.expand(
-        [("revoked",), ("replacement",), ("sandbox",), ("cancelled",), ("terminal",), ("actor",), ("lease",)]
+        [
+            ("revoked",),
+            ("replacement",),
+            ("sandbox",),
+            ("cancelled",),
+            ("terminal",),
+            ("actor",),
+            ("lease",),
+            ("organization_inactive",),
+            ("organization_deleting",),
+        ]
     )
     def test_grants_follow_execution_authority(self, change: str) -> None:
         self.publish()
@@ -201,6 +215,10 @@ class TestAgentEgressGitHubGrants(TestCase):
             TaskRun.objects.filter(id=self.task_run.id, team_id=self.team.id).update(status=TaskRun.Status.COMPLETED)
         elif change == "actor":
             User.objects.filter(id=self.actor.id).update(is_active=False)
+        elif change.startswith("organization_"):
+            Organization.objects.filter(id=self.team.organization_id).update(
+                is_active=change != "organization_inactive", is_pending_deletion=change == "organization_deleting"
+            )
         else:
             AgentEgressRegistration.objects.for_team(self.team.id).filter(id=self.registration.id).update(
                 lease_expires_at=timezone.now()
@@ -214,7 +232,7 @@ class TestAgentEgressGitHubGrants(TestCase):
             self.registration.refresh_from_db()
             self.assertIsNone(self.registration.github_api_read_grant)
 
-    @parameterized.expand([("cancelled",), ("terminal",)])
+    @parameterized.expand([("cancelled",), ("terminal",), ("deleted",), ("actor",)])
     def test_authority_loss_during_grant_read_is_denied(self, change: str) -> None:
         self.publish()
 
@@ -225,6 +243,10 @@ class TestAgentEgressGitHubGrants(TestCase):
                 runs = TaskRun.objects.filter(id=self.task_run.id, team_id=self.team.id)
                 if change == "cancelled":
                     runs.update(state={**self.task_run.state, "cancel_requested_at": timezone.now().isoformat()})
+                elif change == "deleted":
+                    Task.objects.filter(id=self.task_run.task_id).update(deleted=True)
+                elif change == "actor":
+                    User.objects.filter(id=self.actor.id).update(is_active=False)
                 else:
                     runs.update(status=TaskRun.Status.COMPLETED)
             return execute(sql, params, many, context)
@@ -276,7 +298,7 @@ class TestAgentEgressGitHubGrants(TestCase):
                     **self.scope, credentials=(self.credential,), version=uuid4(), previous_version=self.version
                 )
 
-    @parameterized.expand([("empty",), ("duplicate",), ("oversized",), ("long_lived",)])
+    @parameterized.expand([("empty",), ("duplicate",), ("oversized",), ("long_lived",), ("copied",)])
     def test_invalid_replacement_preserves_the_grant(self, invalid: str) -> None:
         self.publish()
         credentials: tuple[GitHubApiReadCredential, ...] = (self.credential,)
@@ -288,6 +310,8 @@ class TestAgentEgressGitHubGrants(TestCase):
             credentials = tuple(
                 self.credential.model_copy(update={"repository": f"example/repo-{index}"}) for index in range(11)
             )
+        elif invalid == "copied":
+            credentials = (self.credential.model_copy(update={"repository": "Example/Repo"}),)
         else:
             credentials = (self.credential.model_copy(update={"expires_at": timezone.now() + timedelta(hours=2)}),)
         with self.assertRaises(GitHubGrantInvalidCredential):
@@ -295,6 +319,27 @@ class TestAgentEgressGitHubGrants(TestCase):
         current = self.lookup()
         assert current is not None
         self.assertEqual(current[1], self.credential)
+
+    @parameterized.expand([("registry",), ("run",)])
+    def test_cleanup_retry_erases_old_worker_payload_without_rewriting_audit(self, caller: str) -> None:
+        self.publish()
+        self.registration.refresh_from_db()
+        payload = self.registration.github_api_read_grant
+        self.registry.revoke(**self.scope, revoked_by="first-worker", reason="cancelled")
+        self.registration.refresh_from_db()
+        audit = (self.registration.revoked_at, self.registration.revoked_by, self.registration.revocation_reason)
+        AgentEgressRegistration.objects.for_team(self.team.id).filter(id=self.registration.id).update(
+            github_api_read_grant=payload
+        )
+        if caller == "registry":
+            self.assertFalse(self.registry.revoke(**self.scope, revoked_by="retry-worker", reason="cleanup"))
+        else:
+            self.assertEqual(TaskRun.revoke_agent_egress_registrations(self.task_run.id, reason="cleanup"), 0)
+        self.registration.refresh_from_db()
+        self.assertIsNone(self.registration.github_api_read_grant)
+        self.assertEqual(
+            (self.registration.revoked_at, self.registration.revoked_by, self.registration.revocation_reason), audit
+        )
 
     def test_grants_are_encrypted_and_not_loaded_by_registry_reads(self) -> None:
         self.publish()

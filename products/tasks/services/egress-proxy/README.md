@@ -625,7 +625,33 @@ Withdrawal advances the version even before the first publication, so an in-flig
 Revocation, execution replacement and sandbox cleanup clear both grant payloads.
 Credential expiry stays independent of lease renewal.
 
-This is the storage contract only. There is no API read endpoint, worker publisher or sandbox client yet.
+The private executor accepts `POST /api/projects/<team>/internal/agent_egress/runs/<run>/executions/<execution>/github_read/`.
+It is absent from the shared API router. Run `products.tasks.backend.agent_egress_github_asgi:application` in a dedicated ASGI process, bound to loopback behind the private TLS forwarder. The listener accepts only the canonical path and local clients; environment aliases and other paths are refused before Django receives a body.
+The listener admits at most four requests per process without queueing and limits uploads to three seconds and 4 KiB, including chunked uploads without Content-Length. Slots cover the complete Django response and are released on error or disconnect. Extra requests return 503. Keep this process separate from the public web pool.
+After authentication, each team can have one GitHub read in flight per process. Additional reads return 429 with a one-second retry delay. This does not reserve pre-authentication or response-delivery capacity for other teams; the trusted forwarder must enforce per-team admission through response completion before rollout.
+It requires HTTPS from the local TLS forwarder and a separate `posthog:agent_egress_github` service JWT.
+Configure `AGENT_EGRESS_GITHUB_JWT_SECRETS` independently, newest first; an empty key list disables authentication.
+The JWT binds `team_id`, `sub` (run), `execution_id`, `region`, `repository`, `operation` and `body_sha256` (SHA-256 of the exact JSON request bytes). Include integer `iat` and `exp`, at most 30 seconds apart.
+Registry and Git credential-read tokens cannot authorize execution. A token can repeat only its signed request during that window, subject to the live grant and installation budget.
+
+Each request names one repository and one of the five operations above. List accepts `state`; search requires an ordered `merged_after`/`merged_before` date range and accepts a literal `title` containing ASCII letters, numbers, spaces, underscores, dots or hyphens.
+Get, files and reviews require `pull_number`. Paginated operations accept `page` (1–100) and `per_page` (1–100, default 30).
+Search builds its own repository-qualified PR query. Unknown fields, raw queries, caller-supplied URLs and redirects are refused.
+Responses return `repository`, `operation`, `credential_version`, `items`, `next_page` and `incomplete`. Items contain only approved PR, file, review, user and repository metadata fields; temporary clone credentials and unknown fields are omitted. Each page is a new authorized request; upstream Link URLs are never followed.
+Search exposes at most 1,000 results, files at most 3,000, and all operations stop at page 100. Final partial pages remain accessible. `incomplete` flags these caps and GitHub's incomplete search results.
+
+Before reading grants, the executor charges a shared per-team/execution bucket: burst 60, refilling at two requests per second, unchanged by service-token rotation. Exhaustion returns 429; an unavailable bucket store returns 503.
+The executor charges a separate shared agent allowance per installation/resource before using the installation's existing `BATCH` budget through `github_request`, with source `agent_egress_github`. The allowance is one tenth of each shared window, rounded down with a minimum of one, with the default priority reserve. Unknown core tiers use 5,000/hour. New teams, runs and token versions do not reset it. Successful core responses update the shared observed installation tier.
+It inherits that limiter's reduced per-process fallback during Redis outages. Budget or upstream throttling returns 429 with `Retry-After`, without retrying inline.
+Requests are capped at 4 KiB and decompressed upstream responses at 2 MiB. Connect and idle-read timeouts are three seconds, with a ten-second read budget checked between chunks. This is not a hard transport deadline: a blocked header or body read can exceed it. A cancellable total deadline and a slow-upstream test remain rollout gates.
+The executor validates repository identity in returned PR objects and applies the actor's integration access, account-block and verified-domain policies before dispatch and after acquiring the release locks. Account-block decisions inherit the security facade's availability policy: evaluation errors allow access, and a cold process without a rule snapshot has no blocks. This is not a fail-closed account-policy guarantee; changing that contract needs the security service's strict decision API before restricted rollout.
+Grant reads load the credential with the run and task authority snapshot. The dedicated GitHub listener omits authorization session middleware, so each explicit actor check loads current rules before and after the upstream call. Private-channel membership is rechecked too. Inactive organizations and organizations pending deletion cannot publish or resolve API grants.
+API credentials are revalidated on publication and cannot be passed as Git transport credentials. Cleanup retries erase payloads left by older workers without replacing the original revocation audit fields.
+After preparing the result and checking the connection, a short transaction locks the task, then the run, matching task completion's lock order. It reads the current grant version and rechecks the actor, task deletion, credential expiry and lease expiry. Withdrawal or rotation committed before that release decision discards the result. An already-authorized response cannot be recalled after release. No lock spans GitHub I/O, and no broader token is substituted.
+Explicit request authentication prevents ambient `.netrc` credentials from replacing the grant token. A response hook rejects redirects before Requests can buffer their bodies.
+
+There is no worker publisher, proxy API route or sandbox client yet. Deployment still needs a private TLS path for this endpoint and the executor's outbound network policy.
+Before enabling it, deploy the dedicated private listener, verify its network isolation, and prove that public ingress cannot reach it. No current deployment or sandbox client uses this entrypoint.
 Deploy the new cleanup code everywhere before enabling API grant publication; older workers only clear Git credentials.
 
 ## Registration and time

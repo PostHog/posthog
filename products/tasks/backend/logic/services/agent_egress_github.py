@@ -5,13 +5,22 @@ from uuid import UUID, uuid4
 from django.db import transaction
 from django.utils import timezone
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
 
 from posthog.integrations import IntegrationManager, IntegrationNotFound, IntegrationReference
+from posthog.models.organization_domain import OrganizationDomain
+from posthog.models.team import Team
+from posthog.models.user import User
 
-from products.tasks.backend.logic.services.agent_egress import _TERMINAL_STATUSES, AgentEgressRegistry
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
+from products.security.backend.facade.api import access_refused
+from products.security.backend.facade.contracts import SubjectInput
+from products.security.backend.facade.enums import Surface
+from products.tasks.backend.logic.services.agent_egress import AgentEgressRegistry
 from products.tasks.backend.logic.services.agent_egress_git import MAX_GIT_READ_REPOSITORIES, GitReadCredential
-from products.tasks.backend.models import AgentEgressRegistration, TaskRun
+from products.tasks.backend.models import AgentEgressRegistration, Channel, Task, TaskRun
 
 
 class GitHubReadOperation(StrEnum):
@@ -22,10 +31,25 @@ class GitHubReadOperation(StrEnum):
     PULL_REQUEST_REVIEWS = "pull_request_reviews"
 
 
-class GitHubApiReadCredential(GitReadCredential):
+class GitHubApiReadCredential(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True, revalidate_instances="always")
+
+    repository: str
+    token: SecretStr = Field(repr=False, min_length=1, max_length=8192)
+    expires_at: AwareDatetime
     integration_ref: str = Field(max_length=36)
     installation_id: int = Field(strict=True, gt=0, lt=2**63)
     operations: tuple[GitHubReadOperation, ...] = Field(min_length=1, max_length=len(GitHubReadOperation))
+
+    @field_validator("repository")
+    @classmethod
+    def validate_repository(cls, value: str) -> str:
+        return GitReadCredential.validate_repository(value)
+
+    @field_validator("token")
+    @classmethod
+    def validate_token(cls, value: SecretStr) -> SecretStr:
+        return GitReadCredential.validate_token(value)
 
     @field_validator("integration_ref")
     @classmethod
@@ -76,11 +100,43 @@ class GitHubGrantUnavailable(RuntimeError):
     pass
 
 
+def github_integration_access(run: TaskRun, actor_id: int, integration_ref: str) -> bool:
+    reference = IntegrationReference.parse(integration_ref)
+    actor = User.objects.filter(id=actor_id).first()
+    if actor is None or reference.legacy_id is None:
+        return False
+    if (
+        run.task.channel_id is not None
+        and not Task.objects.filter(id=run.task_id, team_id=run.team_id)
+        .filter(Channel.visible_to_q(actor_id, relation="channel"))
+        .exists()
+    ):
+        return False
+    try:
+        integration = IntegrationManager.github.oauth.get(run.team_id, reference.legacy_id)
+    except IntegrationNotFound:
+        return False
+    return authorization.check(
+        resource=Resource(
+            type=ResourceType.INTEGRATION,
+            id=str(integration.id),
+            project_id=integration.team_id,
+            created_by_id=integration.created_by_id,
+        ),
+        action=Action.VIEW,
+        subject=Subject(user_id=actor_id),
+    )
+
+
 class AgentEgressGitHubGrants:
     def __init__(self, *, region: str) -> None:
         self.registry = AgentEgressRegistry(region=region)
 
     def _connection_matches(self, team_id: int, credential: GitHubApiReadCredential) -> bool:
+        if not Team.objects.filter(
+            id=team_id, organization__is_active=True, organization__is_pending_deletion=False
+        ).exists():
+            return False
         reference = IntegrationReference.parse(credential.integration_ref)
         if reference.legacy_id is None:
             return False
@@ -134,24 +190,28 @@ class AgentEgressGitHubGrants:
         repository: str,
         operation: GitHubReadOperation,
     ) -> tuple[AgentEgressRegistration, GitHubApiReadCredential] | None:
-        registration = self.registry.lookup(team_id=team_id, run_id=run_id, execution_id=execution_id)
+        registration = self.registry.lookup(
+            team_id=team_id, run_id=run_id, execution_id=execution_id, include_github_api_grant=True
+        )
         if registration is None:
             return None
-        stored = (
-            AgentEgressRegistration.objects.for_team(team_id)
-            .filter(id=registration.id, task_run_id=run_id, revoked=False, lease_expires_at__gt=timezone.now())
-            .values_list(
-                "github_api_read_grant_version",
-                "github_api_read_grant",
-                "task_run__state__cancel_requested_at",
-                "task_run__status",
-            )
-            .first()
-        )
-        if stored is None or stored[0] is None or stored[1] is None:
+        actor = User.objects.filter(id=registration.actor_id).only("email", "uuid").first()
+        if actor is not None and OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(
+            actor, registration.task_run.task.team.organization
+        ):
             return None
-        version, payload, cancel_requested_at, status = stored
-        if cancel_requested_at or status in _TERMINAL_STATUSES:
+        if actor is None or access_refused(
+            SubjectInput(
+                email=actor.email,
+                user_uuid=str(actor.uuid),
+                organization_ids=(str(registration.task_run.task.team.organization_id),),
+            ),
+            Surface.APP,
+            call_site="agent_egress_github",
+        ):
+            return None
+        version, payload = registration.github_api_read_grant_version, registration.github_api_read_grant
+        if version is None or payload is None:
             return None
         try:
             grant = GitHubApiReadGrant.model_validate(payload)
@@ -161,7 +221,11 @@ class AgentEgressGitHubGrants:
             (entry for entry in grant.credentials if entry.repository == repository and operation in entry.operations),
             None,
         )
-        if credential is None or not self._connection_matches(team_id, credential):
+        if (
+            credential is None
+            or not self._connection_matches(team_id, credential)
+            or not github_integration_access(registration.task_run, registration.actor_id, credential.integration_ref)
+        ):
             return None
         if min(credential.expires_at, registration.lease_expires_at) <= timezone.now():
             return None
