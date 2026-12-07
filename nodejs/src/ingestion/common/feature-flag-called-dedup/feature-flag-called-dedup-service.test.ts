@@ -121,7 +121,6 @@ describe('RedisFeatureFlagCalledDedupService', () => {
             ['team2', true],
             [null, true],
             ['historical', false],
-            ['async', false],
         ])('lane %s yields a service: %s', (lane, expectService) => {
             const { pool } = createMockRedisPool([])
 

@@ -68,7 +68,7 @@ Table `tophog` (Distributed over `sharded_tophog`), ordered by
 | `value`     | Float64                | The aggregated value for this flush window                                                           |
 | `count`     | UInt64                 | Observations in the window                                                                           |
 | `pipeline`  | LowCardinality(String) | e.g. `analytics`                                                                                     |
-| `lane`      | LowCardinality(String) | `main`, `overflow`, `historical`, `async`, `turbo`                                                   |
+| `lane`      | LowCardinality(String) | `main`, `overflow`, `historical`, `turbo`, `team2`                                                   |
 | `labels`    | Map(String, String)    | Extra non-key labels                                                                                 |
 
 One row is one worker's flush window for one (metric, key) — always aggregate
