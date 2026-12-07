@@ -193,3 +193,17 @@ def test_send_reports_an_event_capture_did_not_confirm(isolated_config: None, re
 
     assert not ok
     assert err == f"capture did not store it: {expected}"
+
+
+def test_send_masks_control_characters_in_the_capture_reply(isolated_config: None) -> None:
+    with patch("hogli.telemetry.requests.post") as post:
+        post.return_value.raise_for_status.return_value = None
+        post.return_value.json.side_effect = lambda: {
+            "results": {
+                post.call_args.kwargs["json"]["batch"][0]["uuid"]: {"result": "drop", "details": "x\x1b[2J\nok"}
+            }
+        }
+        ok, err = feedback._send("reset was slow", None, {})
+
+    assert not ok
+    assert err == "capture did not store it: drop (x?[2J?ok)"

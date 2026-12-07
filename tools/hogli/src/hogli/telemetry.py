@@ -290,7 +290,9 @@ def not_stored(response: requests.Response, uuids: list[str]) -> list[str]:
         if not isinstance(outcome, dict):
             rejected.append("unconfirmed (no result for the event)")
         elif outcome.get("result") not in ("ok", "warning"):
-            rejected.append(f"{outcome.get('result')} ({outcome.get('details') or 'no details'})")
+            message = f"{outcome.get('result')} ({outcome.get('details') or 'no details'})"
+            # The host is configurable, so the reply is untrusted text that reaches the terminal.
+            rejected.append("".join(c if c.isprintable() else "?" for c in message))
     return rejected
 
 
