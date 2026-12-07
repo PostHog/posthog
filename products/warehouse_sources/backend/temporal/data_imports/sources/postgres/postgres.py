@@ -1112,20 +1112,18 @@ def _open_connection(
     # that passes `cursor_factory=None` asks for the default cursor, which must be the guarded one.
     connect_kwargs["cursor_factory"] = connect_kwargs.get("cursor_factory") or UserServerCursor
     try:
-        return _connect_with_guarded_server_cursors(**connect_kwargs)
+        return _guard_server_cursors(psycopg.connect(**connect_kwargs))
     except psycopg.OperationalError as e:
         if not (connect_kwargs.get("options") and _is_options_startup_param_unsupported(e)):
             raise
     # Retry outside the `except` block: a genuine failure on the options-less connect (bad
     # password, tenant not found) must propagate on its own, not chained to the benign — and now
     # recovered — "options unsupported" error, which otherwise masks the real cause in error tracking.
-    return _connect_with_guarded_server_cursors(**{k: v for k, v in connect_kwargs.items() if k != "options"})
+    return _guard_server_cursors(psycopg.connect(**{k: v for k, v in connect_kwargs.items() if k != "options"}))
 
 
-def _connect_with_guarded_server_cursors(**connect_kwargs: Any) -> psycopg.Connection:
-    connection = psycopg.connect(**connect_kwargs)
-    # `psycopg.connect` takes no server cursor factory, and named cursors such as the CDC stream
-    # and the partition reads use this one. A caller can still replace it after the connect.
+def _guard_server_cursors(connection: psycopg.Connection) -> psycopg.Connection:
+    # `psycopg.connect` has no server cursor argument, and the CDC stream and partition reads use named cursors.
     connection.server_cursor_factory = UserServerServerCursor
     return connection
 
