@@ -447,9 +447,15 @@ class TestProposalDrafts(SimpleTestCase):
 
 
 class TestDraftConsent(SimpleTestCase):
-    @parameterized.expand([("approved", True, "revenue"), ("not_approved", False, None)])
+    @parameterized.expand(
+        [
+            ("approved", True, True, "revenue"),
+            ("not_approved", False, False, None),
+            ("approval_withdrawn_after_the_fold", True, False, None),
+        ]
+    )
     def test_drafts_only_when_the_organization_approved_ai(
-        self, _name: str, may_draft: bool, expected_draft: str | None
+        self, _name: str, may_draft: bool, approved_at_draft: bool, expected_draft: str | None
     ) -> None:
         group = UncoveredGroup(
             fingerprint_digest="a",
@@ -471,6 +477,7 @@ class TestDraftConsent(SimpleTestCase):
             patch.object(usage_uncovered, "write_uncovered_sections") as write,
             patch.object(usage_uncovered, "build_async_anthropic_client") as build_client,
             patch.object(usage_uncovered, "draft_proposal", AsyncMock(return_value=draft)),
+            patch.object(usage_uncovered, "_ai_consent_given", return_value=approved_at_draft),
         ):
             asyncio.run(
                 find_uncovered_into_snapshot(
@@ -479,6 +486,7 @@ class TestDraftConsent(SimpleTestCase):
             )
 
         assert build_client.called == may_draft
+        assert all(call.kwargs["privacy_mode"] for call in build_client.call_args_list)
         assert [written.draft_name for written in write.call_args.kwargs["uncovered"]] == [expected_draft]
         assert [(row.key, row.name) for row in write.call_args.kwargs["suggested_metrics"]] == [("a", expected_draft)]
 
@@ -623,6 +631,7 @@ class TestDraftConsent(SimpleTestCase):
             patch.object(usage_uncovered, "write_uncovered_sections") as write,
             patch.object(usage_uncovered, "build_async_anthropic_client"),
             patch.object(usage_uncovered, "draft_proposal", AsyncMock(side_effect=draft_or_fail)),
+            patch.object(usage_uncovered, "_ai_consent_given", return_value=True),
             patch.object(usage_uncovered, "readable_sql", lambda sql: f"readable {sql}"),
         ):
             asyncio.run(

@@ -901,16 +901,28 @@ async def draft_and_merge(
     return DraftRound(drafts=drafts, merges=merges, failed=failed, stopped=stopped)
 
 
+def _ai_consent_given(team_id: int) -> bool:
+    return Team.objects.filter(id=team_id, organization__is_ai_data_processing_approved=True).exists()
+
+
 async def _draft_all(
     *, team_id: int, snapshot_id: UUID, candidates: list[UncoveredGroup], heartbeat: Callable[[], None]
 ) -> DraftRound:
+    async def may_continue() -> bool:
+        # An organization can withdraw consent while the round runs, so each call and retry checks it again.
+        return await database_sync_to_async(_ai_consent_given, thread_sensitive=False)(team_id)
+
     async with build_async_anthropic_client(
         ai_product="data_catalog_usage_drafts",
         trace_id=f"data-catalog-usage-{snapshot_id}",
         properties={"team_id": str(team_id)},
         distinct_id=team_distinct_id(team_id),
+        # The prompts hold the team's SQL, so the generation that the gateway captures leaves them out.
+        privacy_mode=True,
     ) as client:
-        return await draft_and_merge(client, candidates=candidates, stored={}, heartbeat=heartbeat)
+        return await draft_and_merge(
+            client, candidates=candidates, stored={}, heartbeat=heartbeat, may_continue=may_continue
+        )
 
 
 async def find_uncovered_into_snapshot(
