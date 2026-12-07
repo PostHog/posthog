@@ -238,7 +238,8 @@ class _SyncEgressTransport(_EgressHooks):
             )
             if kwargs.get("allow_redirects") is False and response.status_code in _REDIRECT_STATUSES:
                 # A streamed body is never read, so close it here; the headers stay readable.
-                response.close()
+                if response.raw is not None:
+                    response.close()
                 refused = _redirect_refused(self.egress_domain, response)
                 self._mark_span_exception(span, refused)
                 raise refused
