@@ -422,7 +422,8 @@ def actions_using_event(*, project_id: int, event: str) -> list[ReferencingResou
 def find_action_references(*, team_id: int, project_id: int, action_id: int) -> list[ResourceReference]:
     """The insights, experiments, cohorts and hog functions that use the action, 50 at most.
 
-    Deleted resources are left out. Cohorts are read across the project, the other resources in the team.
+    Deleted resources are left out, and so are the ones the request's user cannot view, so call this only inside a
+    request. Cohorts are read across the project, the other resources in the team.
     """
     # Those products' facades import this one, and every caller of this module would load them.
     from products.actions.backend.logic import references  # noqa: PLC0415
@@ -431,7 +432,7 @@ def find_action_references(*, team_id: int, project_id: int, action_id: int) -> 
 
 
 def count_action_references(*, team_id: int, project_id: int, action_ids: Sequence[int]) -> dict[int, int]:
-    """For each action, how many resources `find_action_references` would count, without its cap.
+    """For each action, how many resources `find_action_references` would count, without its cap or access check.
 
     An action without a reference is absent from the result.
     """

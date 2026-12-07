@@ -15,11 +15,10 @@ from posthog.resource_references.contracts import (
     ResourceReferenceType,
 )
 from posthog.resource_references.creators import resource_creators
+from posthog.resource_references.visibility import visible_to_viewer
 
 from products.actions.backend.facade import api as actions_api
-from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import CheckRequest, Resource
-from products.authorization.backend.facade.enums import Action, ResourceType
+from products.authorization.backend.facade.enums import ResourceType
 from products.cdp.backend.facade import api as cdp_api
 from products.cohorts.backend.facade import api as cohorts_api
 from products.experiments.backend.facade import api as experiments_api
@@ -188,40 +187,6 @@ def _lookup_all(
     return found
 
 
-def _visible(found: Mapping[ResourceReferenceType, list[ReferencingResource]]) -> list[list[ReferencingResource]]:
-    """The resources of each kind, in `_KINDS` order, that the request's user may view. One batched check."""
-    # The lookups cover every environment of the project, and a check on an object does not check its
-    # environment, so a resource in an environment the user is denied must fail a check on the environment.
-    team_ids = sorted({resource.team_id for kind in _KINDS for resource in found[kind.type]})
-    team_requests = [
-        CheckRequest(resource=Resource(type=ResourceType.PROJECT, id=str(team_id)), action=Action.VIEW)
-        for team_id in team_ids
-    ]
-    resource_requests = [
-        CheckRequest(
-            resource=Resource(
-                type=kind.access_type,
-                id=resource.id,
-                # Access rules are scoped to a team, so the project id carries the resource's own team.
-                project_id=resource.team_id,
-                created_by_id=resource.created_by_id,
-            ),
-            action=Action.VIEW,
-        )
-        for kind in _KINDS
-        for resource in found[kind.type]
-    ]
-    if not resource_requests:
-        return [[] for _ in _KINDS]
-    results = authorization.check([*team_requests, *resource_requests])
-    visible_teams = {team_id for team_id, allowed in zip(team_ids, results) if allowed}
-    allowed = iter(results[len(team_requests) :])
-    return [
-        [resource for resource in found[kind.type] if next(allowed) and resource.team_id in visible_teams]
-        for kind in _KINDS
-    ]
-
-
 def find_event_references(
     *, team: Team, event: str, types: Collection[ResourceReferenceType] = frozenset(ResourceReferenceType)
 ) -> list[ResourceReference]:
@@ -231,7 +196,8 @@ def find_event_references(
     looked up. When more than 50 match, each type keeps a share of the 50.
     """
     found = _lookup_all(team, event, types)
-    picked = take_round_robin(_visible(found), REFERENCE_CAP)
+    visible = visible_to_viewer([(kind.access_type, found[kind.type]) for kind in _KINDS])
+    picked = take_round_robin(visible, REFERENCE_CAP)
     creators = resource_creators(
         {resource.created_by_id for group in picked for resource in group if resource.created_by_id is not None}
     )
