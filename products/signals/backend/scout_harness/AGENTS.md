@@ -138,7 +138,7 @@ In production it is driven by `SignalsScoutCoordinatorWorkflow` (periodic tick e
   `seed_config_layers_for_team()` lets the on-demand `sync` endpoint seed the same launch posture.
   `setup_default_skills` (a list of canonical scout names, resolved like `withheld_skills`) picks the scouts Inbox quick setup enables. `setup_default_skills_for_team` serves it to the onboarding state endpoint, always with `signals-scout-general` first, because quick activation is refused without it. It drops unknown, system, withheld and retiring names, and cuts the list to the draft's suggestion limit and the enabled-scout cap. Without the key, quick setup enables general only. The list shapes the setup draft and nothing else: it never enables a scout outside setup, and activation still starts a first run for general only.
 - `withheld_release_exposure.py`
-  Sends `$experiment_exposure` for the percentage release of a fleet-withheld scout that `withheld_release_experiments` marks as an experiment. The coordinator resolves each project's arm with `team_limits.withheld_release_arms` and passes the projects that run another scout. A cache marker per project, flag key and variant stops repeats. Read the release experiments section of `../../ARCHITECTURE.md` before you change who is exposed or when.
+  Sends `$experiment_exposure` for each project enrolled in a fleet-withheld scout's `withheld_release_experiments` entry. The coordinator resolves each project's arm with `team_limits.withheld_release_arms` and passes the projects that run another scout. A cache marker per project, flag key and variant stops repeats. Read the release experiments section of `../../ARCHITECTURE.md` before you change who is exposed or when.
 - `derived_metadata.py`
   Computes the `metadata["derived"]` region on the run row at finalize: booleans the harness reads back off the run's own settled output (`has_emit_report`, `has_edit_report`, `has_self_improvement`, `has_chart`, `has_self_validation`, `has_structured_output`, `has_not_in_use_closeout`). Deliberately server-derived rather than scout-reported, so a flag can't be omitted or contradicted by the model, and computed in one place at finalize rather than stamped incrementally at each emit/edit site.
   `has_self_improvement` classifies authored report titles through `tools/report.is_self_improvement_title`, the same predicate the lifecycle events use, so the run row and the event stream can never disagree. `has_self_validation` reads both follow-up mechanisms: a report check the run's task created or recorded a verdict on, or the run window against the skill-namespaced `followup:` scratchpad keys, since working that queue means writing to it. Creating a check counts where creating a queue entry does not, because a check is the validation being scheduled rather than a note asking a future run to do it. The field name stays put while scouts move from the queue onto checks, so dashboards built on it keep meaning "a run that checked whether a past fix held".
@@ -283,3 +283,15 @@ In production it is driven by `SignalsScoutCoordinatorWorkflow` (periodic tick e
 ### Narrowed scout API writes
 
 `tool_policy.py` checks held tools at the API boundary, including soft-delete payloads on shared PATCH endpoints. Harness and scout run writes must target the token-bound task’s current run; report artefacts are not a harness bypass. `test_scout_tool_policy.py` covers these boundaries and nested skill file paths.
+
+### Adding a scout experiment
+
+`../scout_experiments.py` holds the registry (`SCOUT_EXPERIMENTS`) and the resolver for experiments on harness changes.
+The Experiments product owns each experiment: its flag, rollout, metrics and stop decision. A person creates them there. Code never creates them.
+
+- Use one multivariate flag per experiment, with a `control` variant. The resolver evaluates it on the project group, so each project stays in one arm.
+- Add one `ScoutExperiment` entry with the flag key, the variant names, the unit, what it varies, and `scouts` when only named scouts take part. An entry with no `control`, one variant, or a flag key that another entry uses fails at import.
+- `resolve_scout_experiments(team, skill_name=...)` returns one frozen `ScoutExperimentResolution` for a run. It never raises. A flag it cannot read, a project outside the rollout, and an undeclared variant all resolve to `control` with `exposed=False`, and no exposure goes out for them.
+- The resolver sends no `$feature_flag_called` and no `$experiment_exposure`. The caller sends the exposure only when a run really starts, because the Experiments product counts an exposed unit with no metric events as 0.
+- Only the project unit exists. A run-level experiment needs a run-id mode first.
+- The withheld scout release experiments (`withheld_release_exposure.py`) assign by hash bucket and stay outside this registry.

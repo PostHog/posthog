@@ -8,6 +8,7 @@ from posthog.paging import Page, PageRequest
 from posthog.queryset_paging import select_page
 
 from products.workflows.backend.facade.contracts import (
+    BroadcastLocked,
     WorkflowDraftChanged,
     WorkflowDraftExists,
     WorkflowRevision,
@@ -17,6 +18,7 @@ from products.workflows.backend.facade.contracts import (
 )
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
+from products.workflows.backend.services.batch_jobs import broadcast_is_locked
 from products.workflows.backend.services.broadcast_shape import require_broadcast_shape
 from products.workflows.backend.services.hog_flow_content import snapshot_flow_content
 from products.workflows.backend.services.hog_flow_writes import field_values
@@ -54,6 +56,8 @@ def restore_revision(
     with transaction.atomic():
         # nosemgrep: idor-lookup-without-team (re-fetch of already-authorized instance, locked for update)
         locked = HogFlow.objects.select_for_update().get(pk=hog_flow_id)
+        if broadcast_is_locked(locked):
+            raise BroadcastLocked()
         previous = field_values(locked)
         try:
             revision = HogFlowRevision.objects.get(hog_flow_id=locked.pk, version=version)

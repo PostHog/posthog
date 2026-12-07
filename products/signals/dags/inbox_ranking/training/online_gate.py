@@ -14,8 +14,9 @@ passed only when the `inbox-ranking-auto-promotion` flag lists it (`recipe_switc
 - **Fixed-age outcomes.** A head is graded on "outcome within N days of birth", read from the dt=B+N
   labels of births at least N days old, for every N in `head_ages`. Every report then gets the same
   observation time, so an early read is final and two days' reads are comparable.
-- **Metric.** The team-macro within-team AUC, challenger minus served, with a team-bootstrap interval
-  (`team_interval`, fixed seed), next to each side's AUC and online calibration error.
+- **Metric.** The team-macro within-team AUC, challenger minus served, with an 80% and a 95%
+  team-bootstrap interval (`team_interval`, fixed seed), next to each side's AUC and online
+  calibration error. The bar reads the 80% interval; the 95% one is recorded for comparison.
 - **The bar.** The constants below. A change to the bar is a change to this file, so it is reviewed.
 
 Pure functions over frames, so they are testable without S3. The asset at the bottom owns the S3 and
@@ -81,7 +82,10 @@ READ_AGE_DAYS: Mapping[str, int] = {"open": 3, "action": 7, "fixed": 7}
 FALLBACK_AGE_DAYS = 3
 MIN_BIRTH_DAYS = 7
 MIN_GRADED_TEAMS = 100
-MIN_POSITIVES = 500
+MIN_POSITIVES = 300
+# The win and flat rules read the lower bound of this 80% team-bootstrap interval. One-sided, a lower
+# bound above zero is about 90% confidence that the challenger is better.
+BAR_INTERVAL_PERCENTILES = (10.0, 90.0)
 WIN_MIN_DELTA = 0.015
 FLAT_MIN_DELTA = -0.01
 FLAT_MIN_INTERVAL_LOW = -0.03
@@ -110,8 +114,11 @@ class AgeRead:
     challenger_auc: float | None
     served_auc: float | None
     delta: float | None
+    # The 95% interval, recorded next to the 80% one the bar reads.
     interval_low: float | None
     interval_high: float | None
+    bar_interval_low: float | None
+    bar_interval_high: float | None
     challenger_ece: float | None
     served_ece: float | None
 
@@ -135,6 +142,8 @@ class AgeRead:
             "delta": self.delta,
             "interval_low": self.interval_low,
             "interval_high": self.interval_high,
+            "bar_interval_low": self.bar_interval_low,
+            "bar_interval_high": self.bar_interval_high,
             "challenger_ece": self.challenger_ece,
             "served_ece": self.served_ece,
             "meets_floors": self.meets_floors(),
@@ -247,11 +256,16 @@ def age_read(paired: pd.DataFrame, head: str, age_days: int) -> AgeRead:
     served = summarize_groups(served_groups)
     delta = None
     interval: dict[str, Any] = {"low": None, "high": None}
+    bar_interval: dict[str, Any] = {"low": None, "high": None}
     if challenger_groups is not None and served_groups is not None and not challenger_groups.empty:
         per_team = challenger_groups["u"] / challenger_groups["pairs"] - served_groups["u"] / served_groups["pairs"]
         delta = float(per_team.mean())
         team_ids = challenger_groups.index
-        interval = team_interval([challenger_groups], [served_groups], pd.Series(team_ids, index=team_ids))
+        group_teams = pd.Series(team_ids, index=team_ids)
+        interval = team_interval([challenger_groups], [served_groups], group_teams)
+        bar_interval = team_interval(
+            [challenger_groups], [served_groups], group_teams, percentiles=BAR_INTERVAL_PERCENTILES
+        )
     return AgeRead(
         head=head,
         age_days=age_days,
@@ -264,6 +278,8 @@ def age_read(paired: pd.DataFrame, head: str, age_days: int) -> AgeRead:
         delta=delta,
         interval_low=interval["low"],
         interval_high=interval["high"],
+        bar_interval_low=bar_interval["low"],
+        bar_interval_high=bar_interval["high"],
         challenger_ece=expected_calibration_error(calibration_buckets(outcomes, challenger_scores)),
         served_ece=expected_calibration_error(calibration_buckets(outcomes, served_scores)),
     )
@@ -302,18 +318,18 @@ def decide_bar(reads: Mapping[str, Mapping[int, AgeRead]]) -> BarResult:
         for name, read in at_read_age.items()
         if read is not None
         and read.delta is not None
-        and read.interval_low is not None
+        and read.bar_interval_low is not None
         and read.delta >= WIN_MIN_DELTA
-        and read.interval_low > 0
+        and read.bar_interval_low > 0
     )
     reasons_list: list[str] = [] if winning else ["no head wins at its read age"]
     judged = {name: read for name, read in decided.items() if read is not None}
     for name, read in judged.items():
         if read.delta is None or read.delta < FLAT_MIN_DELTA:
             reasons_list.append(f"{name}: delta {read.delta} below {FLAT_MIN_DELTA} at {read.age_days} days")
-        if read.interval_low is None or read.interval_low < FLAT_MIN_INTERVAL_LOW:
+        if read.bar_interval_low is None or read.bar_interval_low < FLAT_MIN_INTERVAL_LOW:
             reasons_list.append(
-                f"{name}: interval low {read.interval_low} below {FLAT_MIN_INTERVAL_LOW} at {read.age_days} days"
+                f"{name}: interval low {read.bar_interval_low} below {FLAT_MIN_INTERVAL_LOW} at {read.age_days} days"
             )
         if (
             read.challenger_ece is None
@@ -379,6 +395,7 @@ def bar_constants() -> dict[str, object]:
         "min_birth_days": MIN_BIRTH_DAYS,
         "min_graded_teams": MIN_GRADED_TEAMS,
         "min_positives": MIN_POSITIVES,
+        "bar_interval_percentiles": list(BAR_INTERVAL_PERCENTILES),
         "win_min_delta": WIN_MIN_DELTA,
         "flat_min_delta": FLAT_MIN_DELTA,
         "flat_min_interval_low": FLAT_MIN_INTERVAL_LOW,

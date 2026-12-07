@@ -47,7 +47,12 @@ ECE_TOLERANCE = 0.02
 
 # A recipe switch waits this many calendar days after the served recipe started to serve, so that
 # the served recipe cannot alternate between two recipes whose online reads sit near the bar.
-RECIPE_SWITCH_COOLDOWN_DAYS = 14
+RECIPE_SWITCH_COOLDOWN_DAYS = 7
+# `served.json` records `recipe_since` from the release merged at this moment (#148623). That release
+# filled the field of a pointer written without it from the pointer's `promoted_at`, which is the
+# last promotion within the recipe and not the moment `model_name` changed. Every `model_name` change
+# that the release recorded happened after this moment, so an earlier value is such a copy.
+RECIPE_SINCE_RECORDED_FROM = datetime.datetime(2026, 12, 6, 13, 7, 10, tzinfo=datetime.UTC)
 # The largest share of the newborn reports the served recipe scored that a recipe may leave unscored,
 # over the last `SKIP_RATE_WINDOW_DAYS` days, and still be switched to. A report the served recipe
 # skips gets no score in the inbox.
@@ -243,6 +248,20 @@ class RecipeGatePass:
     consecutive_days_met: int
 
 
+def recipe_start(pointer: Mapping[str, Any]) -> str | None:
+    """The `recipe_since` of `served.json`, or None when the pointer does not know when its recipe
+    started to serve.
+
+    The pointer does not know when it has no `recipe_since`, or when its value is earlier than
+    `RECIPE_SINCE_RECORDED_FROM`. Its recipe then has served since before `served.json` recorded the
+    start. `promoted_at` is never a substitute: every promotion within the recipe moves it.
+    """
+    since = pointer.get("recipe_since")
+    if not since or datetime.datetime.fromisoformat(since) < RECIPE_SINCE_RECORDED_FROM:
+        return None
+    return since
+
+
 def recipe_switch_refusal(
     pointer: Mapping[str, Any],
     *,
@@ -253,9 +272,9 @@ def recipe_switch_refusal(
 ) -> str | None:
     """Why the daily publish must not switch recipe today, or None when it may.
 
-    The cooldown counts from `recipe_since`, the moment the served recipe started to serve. A pointer
-    written before that field existed falls back to `promoted_at`, which is never earlier than the
-    recipe's start, so the fallback can only make the wait longer.
+    The cooldown counts from `recipe_start`, the moment the served recipe started to serve. When the
+    pointer does not know that moment, the recipe has served since before `served.json` recorded it,
+    so no `model_name` change is recent enough to start a cooldown.
     """
     if interval_days <= 0:
         return "auto promotion is off (interval 0)"
@@ -263,9 +282,9 @@ def recipe_switch_refusal(
         return "auto promotion is held by the overrides payload"
     if served_override is not None:
         return f"a served override names {served_override}; auto promotion waits for it"
-    since = pointer.get("recipe_since") or pointer.get("promoted_at")
-    if not since:
-        return "served.json does not say when its recipe started to serve"
+    since = recipe_start(pointer)
+    if since is None:
+        return None
     elapsed = (today - datetime.datetime.fromisoformat(since).date()).days
     if elapsed < RECIPE_SWITCH_COOLDOWN_DAYS:
         return f"{pointer['model_name']} has served for {elapsed}d, cooldown {RECIPE_SWITCH_COOLDOWN_DAYS}d"

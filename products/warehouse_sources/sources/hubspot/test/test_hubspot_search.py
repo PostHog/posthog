@@ -705,7 +705,8 @@ class TestHubspotSourceRouting:
 
         assert resp.name == endpoint
         assert resp.primary_keys == HUBSPOT_METADATA_ENDPOINTS[endpoint].primary_keys
-        assert resp.partition_mode is None
+        partition_key = HUBSPOT_METADATA_ENDPOINTS[endpoint].partition_key
+        assert resp.partition_keys == ([partition_key] if partition_key else None)
 
 
 class TestGetRowsFullRefresh:

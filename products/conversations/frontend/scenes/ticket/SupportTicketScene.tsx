@@ -162,8 +162,7 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
     const simplifiedReplies = !!featureFlags[FEATURE_FLAGS.PRODUCT_SUPPORT_SIMPLIFIED_REPLIES]
     const todayRailNav = !!featureFlags[FEATURE_FLAGS.TODAY_RAIL_NAV]
     const layout = todayRailNav ? QUILL_LAYOUT : LEMON_LAYOUT
-    // Widget tickets stay images only until the widget can render file links.
-    const canAttachFiles = !!ticket && ticket.channel_source !== 'widget'
+    const canAttachFiles = !!ticket
     const { currentTeam } = useValues(teamLogic)
     const aiSuggestionsEnabled = !!currentTeam?.conversations_settings?.ai_suggestions_enabled
 
