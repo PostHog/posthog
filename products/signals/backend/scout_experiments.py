@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import posthoganalytics
 
@@ -24,6 +24,9 @@ if TYPE_CHECKING:
     from posthog.models.team.team import Team
 
 CONTROL_VARIANT = "control"
+# The run metadata and event key that maps each flag key to the variant the run was exposed to.
+EXPERIMENTS_PROPERTY = "experiments"
+FEATURE_PROPERTY_PREFIX = "$feature/"
 
 
 class ExperimentUnit(StrEnum):
@@ -86,6 +89,21 @@ class ScoutExperimentResolution:
     def exposed(self) -> tuple[ScoutExperimentAssignment, ...]:
         return tuple(assignment for assignment in self.assignments if assignment.exposed)
 
+    def run_properties(self) -> dict[str, Any]:
+        """The keys a run stamps on its metadata and on both lifecycle events.
+
+        Only exposed arms are stamped. A project outside the rollout behaves as control but is not in
+        the experiment, so stamping it as control would mix it into the control arm of a readout.
+        Empty when no experiment exposed the run.
+        """
+        variants = {assignment.flag_key: assignment.variant for assignment in self.exposed}
+        if not variants:
+            return {}
+        return {
+            **{f"{FEATURE_PROPERTY_PREFIX}{flag_key}": variant for flag_key, variant in variants.items()},
+            EXPERIMENTS_PROPERTY: variants,
+        }
+
 
 def validated_registry(*experiments: ScoutExperiment) -> tuple[ScoutExperiment, ...]:
     flag_keys = [experiment.flag_key for experiment in experiments]
@@ -108,15 +126,17 @@ def resolve_scout_experiments(
     team: Team,
     *,
     skill_name: str,
-    experiments: Sequence[ScoutExperiment] = SCOUT_EXPERIMENTS,
+    experiments: Sequence[ScoutExperiment] | None = None,
 ) -> ScoutExperimentResolution:
     """Resolve the arm of each experiment that applies to one run of `skill_name`.
 
-    This never raises. An experiment whose flag cannot be read resolves to control with no exposure.
+    `experiments` defaults to `SCOUT_EXPERIMENTS`, read at call time. This never raises. An experiment
+    whose flag cannot be read resolves to control with no exposure.
     """
+    registry = SCOUT_EXPERIMENTS if experiments is None else experiments
     return ScoutExperimentResolution(
         assignments=tuple(
-            _resolve_assignment(team, experiment) for experiment in experiments if experiment.applies_to(skill_name)
+            _resolve_assignment(team, experiment) for experiment in registry if experiment.applies_to(skill_name)
         )
     )
 
