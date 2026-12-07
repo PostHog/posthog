@@ -154,6 +154,36 @@ describe('telemetry', () => {
         expect(detectCi(env)).toEqual({ provider, runner })
     })
 
+    test("events leave out the user's app release and trace ids that posthog-node reads from the environment", async () => {
+        const previous = process.env.POSTHOG_RELEASE_ID
+        process.env.POSTHOG_RELEASE_ID = 'users-app-release'
+        try {
+            const result = await runHog(['endpoints', 'run', 'by-type'], {
+                ...ON,
+                env: AGENT,
+                respond: (url) =>
+                    url === TELEMETRY
+                        ? { status: 200, body: { results: {} } }
+                        : { status: 200, body: { columns: ['n'], results: [[1]] } },
+            })
+            const sent = events(result)
+            expect(sent.length).toBeGreaterThan(0)
+            expect(
+                sent.map((event) =>
+                    Object.keys(event.properties).filter(
+                        (key) => key.startsWith('$release') || key.startsWith('$trace') || key.startsWith('$span')
+                    )
+                )
+            ).toEqual(sent.map(() => []))
+        } finally {
+            if (previous === undefined) {
+                delete process.env.POSTHOG_RELEASE_ID
+            } else {
+                process.env.POSTHOG_RELEASE_ID = previous
+            }
+        }
+    })
+
     test('the install ID stays the same across runs', async () => {
         const first = await runHog(['commands'], { ...ON, env: AGENT })
         const second = await runHog(['commands'], { ...ON, env: AGENT, files: first.files })

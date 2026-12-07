@@ -20,6 +20,9 @@ export const DEFAULT_TELEMETRY_TOKEN = 'sTMFPsFhdP1Ssg'
 // posthog-cli's timeout. A CLI must not hang on its own analytics.
 export const SEND_TIMEOUT_MS = 5000
 const ID_FILE = 'hog-telemetry-id'
+// posthog-node fills these from the user's environment (POSTHOG_RELEASE_ID) and OpenTelemetry context, which describe
+// whatever app the user runs, not hog.
+const SDK_ENVIRONMENT_PROPERTIES = ['$release_id', '$trace_id', '$span_id']
 
 export const TelemetryEvent = z.object({
     event: z.string(),
@@ -57,6 +60,12 @@ export async function sendTelemetry(
         // hog runs on a person's machine, so keep the GeoIP lookup and leave out $is_server, as before.
         disableGeoip: false,
         isServer: false,
+        beforeSend: (message) => ({
+            ...message,
+            properties: Object.fromEntries(
+                Object.entries(message.properties ?? {}).filter(([key]) => !SDK_ENVIRONMENT_PROPERTIES.includes(key))
+            ),
+        }),
     })
     client.on('error', (cause: unknown) => {
         error ??= cause instanceof Error ? cause.message : String(cause)
