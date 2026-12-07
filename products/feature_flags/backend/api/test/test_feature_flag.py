@@ -17866,10 +17866,14 @@ class TestFeatureFlagMyFlags(APIBaseTest, ClickhouseTestMixin):
         FeatureFlag.objects.create(team=self.team, created_by=self.user, key="open")
         denied = FeatureFlag.objects.create(team=self.team, created_by=self.user, key="denied")
         FeatureFlag.objects.create(team=self.team, created_by=self.user, key="soft-deleted", deleted=True)
+        other_project = Team.objects.create(organization=self.organization, name="Other project")
+        FeatureFlag.objects.create(team=other_project, created_by=self.user, key="other-project")
         AccessControl.objects.create(
             resource="feature_flag", resource_id=denied.id, team=self.team, access_level="none"
         )
-        mock_get.return_value = {"flags": {key: {"enabled": True} for key in ("open", "denied", "soft-deleted")}}
+        mock_get.return_value = {
+            "flags": {key: {"enabled": True} for key in ("open", "denied", "soft-deleted", "other-project")}
+        }
 
         user = self.user if is_creator else self._create_user("caller@posthog.com", level=level)
         self.client.force_login(user)

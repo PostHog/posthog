@@ -605,16 +605,19 @@ class TeamAndOrgViewSetMixin(_GenericViewSet):
             # NOTE: If we are getting an individual object then we don't filter it out here - this is handled by the permission logic
             # The reason being, that if we filter out here already, we can't load the object which is required for checking access controls for it
             return queryset
-        return self.filter_queryset_as_list(queryset)
+        return self._filter_queryset_by_list_access(queryset)
 
     def filter_queryset_as_list(self, queryset: QuerySet) -> QuerySet:
-        """Keep the rows that the list action's access filter lets this user see.
+        """Keep the rows of this route's team or organization that the list action shows this user.
 
-        get_queryset() applies this filter only to the list action. A detail=False action that returns
-        many rows must call it, or it returns objects the user has no access to.
+        get_queryset() applies the access filter only to the list action. A detail=False action that returns
+        many rows must call this method, or it returns objects the user has no access to.
         This method does not apply a viewset's override of _filter_queryset_by_access_level.
         A viewset with such an override must apply the override's extra rules itself.
         """
+        return self._filter_queryset_by_list_access(self._filter_queryset_by_parents_lookups(queryset))
+
+    def _filter_queryset_by_list_access(self, queryset: QuerySet) -> QuerySet:
         # Service credentials (TST, PSAK) authenticate as synthetic users UserAccessControl
         # can't evaluate (a `created_by=<synthetic user>` filter would raise). They're gated
         # by API scope + project membership, and their scopes grant project-wide access —
