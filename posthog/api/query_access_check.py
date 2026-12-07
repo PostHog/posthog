@@ -26,15 +26,27 @@ def denied_query_resources(
     queries read. Each query is compiled (resolved, not executed) as the user, the same resolution
     the read path uses. Non-access compile errors don't gate. Set check_table_access=False
     to check runner access without compiling tables when table ACLs are unavailable."""
-    if not queries:
-        return []
+    return sorted(
+        {
+            resource
+            for resource in denied_resource_per_query(user, team, queries, check_table_access=check_table_access)
+            if resource
+        }
+    )
 
+
+def denied_resource_per_query(
+    user: User, team: Team, queries: list[dict[str, Any]], *, check_table_access: bool = True
+) -> list[str | None]:
+    """For each query, in order, the first resource the user is denied when the query compiles, or
+    None. The compile is the one `denied_query_resources` describes."""
     # One context per distinct modifier set: the schema is built on first prepare and reused. The
     # query's own modifiers must shape it, because a warehouse events mapping can put an expression
     # into the schema, and the run would compile that expression against the same modifiers.
     contexts: dict[str, HogQLContext] = {}
-    denied_resources: set[str] = set()
+    denied_resources: list[str | None] = []
     for query in queries:
+        denied_resources.append(None)
         try:
             # get_query_runner unwraps container nodes (DataTableNode, InsightVizNode, ...) itself.
             runner = get_query_runner_or_none(query, team, user=user)
@@ -53,12 +65,12 @@ def denied_query_resources(
                 )
             prepare_ast_for_printing(runner.to_query(), context=context, dialect="clickhouse")
         except UserAccessControlError as e:
-            denied_resources.add(e.resource)
+            denied_resources[-1] = e.resource
         except TableAccessDeniedError as e:
-            denied_resources.add(e.table_name)
+            denied_resources[-1] = e.table_name
         except DatabaseError:
             raise
         except Exception:
             # Only access denials gate publishing; anything else is the query's own problem.
             continue
-    return sorted(denied_resources)
+    return denied_resources

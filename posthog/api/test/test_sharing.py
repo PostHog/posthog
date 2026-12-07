@@ -1900,6 +1900,21 @@ class TestSharedAdhocQueryExport(APIBaseTest):
         assert response.status_code == 404
 
 
+# `shown` is an alias that only the insight below defines, so this filter does not compile on its own.
+INSIGHT_SCOPED_DENIED_FILTER = {
+    "type": "hogql",
+    "key": "shown != '' AND distinct_id IN (SELECT id FROM denied_warehouse_table)",
+}
+
+
+def insight_with_alias_query(*, reads_denied_table: bool = False) -> dict[str, Any]:
+    where = "{filters}" + (" AND distinct_id IN (SELECT id FROM denied_warehouse_table)" if reads_denied_table else "")
+    return {
+        "kind": "DataTableNode",
+        "source": {"kind": "HogQLQuery", "query": f"SELECT event AS shown FROM events WHERE {where}"},
+    }
+
+
 class TestExportRendererTokenFlow(APIBaseTest):
     @parameterized.expand(
         [
@@ -2511,19 +2526,21 @@ class TestSharingPublishGate(APIBaseTest):
 
         assert leaves == ([{"type": "hogql", "key": expected}] if expected else [])
 
-    @parameterized.expand([("dashboard_filters",), ("tile_overrides",)])
+    @parameterized.expand([("dashboard_filters",), ("tile_overrides",), ("insight_scoped_tile_overrides",)])
     @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
     def test_denied_dashboard_filters_saved_before_sharing_block_enabling(self, target: str, _flag):
         # Saved while unshared, so the save-time check did not run. Enabling the share must catch them.
         denied_filter = deny_warehouse_table_to_member(self.organization, self.team, self.user)
-        filters = {"properties": [denied_filter]}
+        filters = {
+            "properties": [INSIGHT_SCOPED_DENIED_FILTER if target.startswith("insight_scoped") else denied_filter]
+        }
         dashboard = Dashboard.objects.create(
             team=self.team, created_by=self.user, filters=filters if target == "dashboard_filters" else {}
         )
         DashboardTile.objects.create(
             dashboard=dashboard,
-            insight=Insight.objects.create(team=self.team, created_by=self.user),
-            filters_overrides=filters if target == "tile_overrides" else {},
+            insight=Insight.objects.create(team=self.team, created_by=self.user, query=insight_with_alias_query()),
+            filters_overrides=filters if target.endswith("tile_overrides") else {},
         )
 
         response = self.client.patch(
@@ -3227,6 +3244,44 @@ class TestSaveTimeAccessBlock(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
         assert DashboardTile.objects_including_soft_deleted.get(pk=tile.pk).deleted
+
+    @parameterized.expand(
+        [
+            ("tile_overrides", False, status.HTTP_400_BAD_REQUEST),
+            ("dashboard_filters", False, status.HTTP_400_BAD_REQUEST),
+            # The insight reads the table without the filter, so the filter adds nothing.
+            ("tile_overrides", True, status.HTTP_200_OK),
+        ]
+    )
+    @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
+    def test_filter_that_compiles_only_inside_the_insight_on_shared_dashboard(
+        self, target: str, insight_reads_denied_table: bool, expected: int, _flag: Mock
+    ) -> None:
+        deny_warehouse_table_to_member(self.organization, self.team, self.user)
+        dashboard = Dashboard.objects.create(team=self.team, created_by=self.user)
+        insight = Insight.objects.create(
+            team=self.team,
+            created_by=self.user,
+            query=insight_with_alias_query(reads_denied_table=insight_reads_denied_table),
+        )
+        tile = DashboardTile.objects.create(dashboard=dashboard, insight=insight)
+        SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+        filters = {
+            "properties": [
+                {"type": "hogql", "key": "shown != ''"} if insight_reads_denied_table else INSIGHT_SCOPED_DENIED_FILTER
+            ]
+        }
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/dashboards/{dashboard.id}",
+            {"filters": filters}
+            if target == "dashboard_filters"
+            else {"tiles": [{"id": tile.id, "filters_overrides": filters}]},
+        )
+
+        assert response.status_code == expected, response.content
+        if expected == status.HTTP_400_BAD_REQUEST:
+            assert "denied_warehouse_table" in str(response.json())
 
     @parameterized.expand([("shared", "widget"), ("subscription", "widget"), ("shared", "text")])
     @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)

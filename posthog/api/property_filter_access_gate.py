@@ -26,6 +26,10 @@ from posthog.models.user import User
 _WAREHOUSE_REACHING_TYPES = frozenset({"behavioral", "data_warehouse", "data_warehouse_person_property", "hogql"})
 
 
+def reaches_warehouse(filters: list[dict[str, Any]]) -> bool:
+    return any(f.get("type") in _WAREHOUSE_REACHING_TYPES for f in filters)
+
+
 def table_blocking_property_filters(user: User, team: Team, filters: list[dict[str, Any]]) -> str | None:
     """The first warehouse table the user cannot read among those the filters reach, or None
     when the filters pass the check."""

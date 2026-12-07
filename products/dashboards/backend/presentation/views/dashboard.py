@@ -70,10 +70,12 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.services.query import PlannedQuery
 from posthog.api.shared import SearchMatchTypeSerializerMixin, UserBasicSerializer
 from posthog.api.sharing_publish_gate import (
+    FilterLayers,
     check_can_add_insight_to_dashboard,
     dashboard_filter_leaves,
     dashboard_shared_or_subscribed,
     is_publicly_shared,
+    table_reached_through_dashboard_filters,
 )
 from posthog.api.streaming import sse_streaming_response
 from posthog.api.tagged_item import TaggedItemSerializerMixin, TaggedItemViewSetMixin
@@ -2685,6 +2687,49 @@ class DashboardSerializer(DashboardMetadataSerializer):
             raise serializers.ValidationError(
                 f"Can't save these filters: you don't have access to `{table}`, and this dashboard is {exposure}."
             )
+        request_filters = request_data.get("filters")
+        overrides = {
+            tile["id"]: DashboardSerializer._validated_filters(tile["filters_overrides"])
+            for tile in (tiles if isinstance(tiles, list) else [])
+            if isinstance(tile, dict) and tile.get("id") is not None and isinstance(tile.get("filters_overrides"), dict)
+        }
+        stored_tiles = DashboardTile.objects.filter(dashboard=dashboard, insight__deleted=False)
+        if not isinstance(request_filters, dict):
+            stored_tiles = stored_tiles.filter(id__in=overrides)
+        dashboard_filters = (
+            DashboardSerializer._validated_filters(request_filters)
+            if isinstance(request_filters, dict)
+            else dashboard.filters
+        )
+        DashboardSerializer._check_filters_in_tile_queries(
+            user,
+            dashboard,
+            [
+                (
+                    query,
+                    (dashboard.filters, stored_overrides),
+                    (dashboard_filters, overrides.get(tile_id, stored_overrides)),
+                )
+                for tile_id, stored_overrides, query in stored_tiles.values_list(
+                    "id", "filters_overrides", "insight__query"
+                )
+                if isinstance(query, dict)
+            ],
+        )
+
+    @staticmethod
+    def _check_filters_in_tile_queries(
+        user: User, dashboard: Dashboard, tiles: list[tuple[dict[str, Any], FilterLayers, FilterLayers]]
+    ) -> None:
+        if not tiles:
+            return
+        exposure = DashboardSerializer._delivery_exposure(dashboard)
+        if exposure is None:
+            return
+        if table := table_reached_through_dashboard_filters(user, dashboard.team, tiles):
+            raise serializers.ValidationError(
+                f"Can't save these filters: you don't have access to `{table}`, and this dashboard is {exposure}."
+            )
 
     @staticmethod
     def _delivery_exposure(dashboard: Dashboard) -> str | None:
@@ -3342,6 +3387,12 @@ def _can_view_insight(insight: Insight) -> bool:
     return authorization.check(resource=resource, action=Action.VIEW)
 
 
+def _incoming_tile(tile: DashboardTile, destination: Dashboard) -> tuple[dict[str, Any], FilterLayers, FilterLayers]:
+    insight = cast(Insight, tile.insight)
+    query = insight.query if isinstance(insight.query, dict) else {}
+    return (query, (destination.filters, None), (destination.filters, tile.filters_overrides))
+
+
 def _lock_insight_query(insight: Insight) -> None:
     # An insight save takes this lock before it checks its query, so the query checked after
     # this call is the query the tile shows once the transfer commits.
@@ -3986,6 +4037,9 @@ class DashboardsViewSet(
                     check_can_add_insight_to_dashboard(
                         request_user, to_dashboard_obj, tile.insight.query, user_access_control
                     )
+                    DashboardSerializer._check_filters_in_tile_queries(
+                        request_user, to_dashboard_obj, [_incoming_tile(tile, to_dashboard_obj)]
+                    )
                 tile.prepare_move_to_dashboard(to_dashboard)
                 tile.dashboard_id = to_dashboard
                 # Destination is scoped to the current project; align team_id when moving within it.
@@ -4087,6 +4141,7 @@ class DashboardsViewSet(
             _lock_insight_query(tile.insight)
             # The destination's public link must not expose a query the editor can't run.
             check_can_add_insight_to_dashboard(user, destination, tile.insight.query, user_access_control)
+            DashboardSerializer._check_filters_in_tile_queries(user, destination, [_incoming_tile(tile, destination)])
         elif tile.text is not None:
             if DashboardTile.objects.filter(dashboard=destination, text=tile.text).exists():
                 raise exceptions.ValidationError("This text card is already on the destination dashboard.")
@@ -4153,6 +4208,9 @@ class DashboardsViewSet(
                             )
                         _lock_insight_query(insight)
                         check_can_add_insight_to_dashboard(cast(User, request.user), destination, insight.query, access)
+                        DashboardSerializer._check_filters_in_tile_queries(
+                            cast(User, request.user), destination, [_incoming_tile(tile, destination)]
+                        )
                     elif tile.text_id:
                         if DashboardTile.objects.filter(dashboard=destination, text_id=tile.text_id).exists():
                             raise exceptions.ValidationError(

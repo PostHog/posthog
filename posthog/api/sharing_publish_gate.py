@@ -15,9 +15,13 @@ from rest_framework import serializers
 
 from posthog.hogql.escape_sql import backquote_escape_chars_map
 
-from posthog.api.property_filter_access_gate import table_blocking_property_filters
-from posthog.api.query_access_check import denied_query_resources
+from posthog.api.property_filter_access_gate import reaches_warehouse, table_blocking_property_filters
+from posthog.api.query_access_check import denied_query_resources, denied_resource_per_query
 from posthog.constants import AvailableFeature
+from posthog.hogql_queries.apply_dashboard_filters import (
+    apply_dashboard_filters_to_dict,
+    resolve_effective_dashboard_filters,
+)
 from posthog.models import Team, User
 from posthog.models.sharing_configuration import SharingConfiguration
 
@@ -154,7 +158,63 @@ def denied_resources_in_share(user: User, team: Team, config: SharingConfigurati
             leaves += dashboard_filter_leaves(overrides)
         if (table := table_blocking_property_filters(user, team, leaves)) and table not in denied_resources:
             denied_resources = sorted([*denied_resources, table])
+        filtered_tiles = [
+            (query, (None, None), (config.dashboard.filters, overrides))
+            for overrides, query in config.dashboard.tiles.filter(insight__deleted=False).values_list(
+                "filters_overrides", "insight__query"
+            )
+            if isinstance(query, dict)
+        ]
+        if (table := table_reached_through_dashboard_filters(user, team, filtered_tiles)) and (
+            table not in denied_resources
+        ):
+            denied_resources = sorted([*denied_resources, table])
     return denied_resources
+
+
+FilterLayers = tuple[dict[str, Any] | None, dict[str, Any] | None]
+
+
+def table_reached_through_dashboard_filters(
+    user: User, team: Team, tiles: list[tuple[dict[str, Any], FilterLayers, FilterLayers]]
+) -> str | None:
+    """A table the user cannot read that a tile's query reaches only under its new filters, or
+    None. Each tile is (insight query, filters before, filters after), and each filters value is
+    (dashboard filters, tile overrides).
+
+    `table_blocking_property_filters` compiles a filter against a bare `events` query. A filter
+    can name a column or an alias that only the insight defines, so that compile fails before it
+    reaches the table, and the filter passes. This check compiles the query the dashboard renders.
+    A table the query already reaches under the filters before does not count, because the change
+    did not add it.
+    """
+    if not team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
+        return None
+    if UserAccessControl(user=user, team=team).is_organization_admin:
+        return None
+
+    def rendered(query: dict[str, Any], layers: FilterLayers, *, only_if_reaching: bool) -> dict[str, Any] | None:
+        try:
+            effective = resolve_effective_dashboard_filters(query, *layers)
+            if only_if_reaching and not reaches_warehouse(dashboard_filter_leaves(effective.filters)):
+                return None
+            # An empty property list still makes the runner fill a `{filters}` placeholder, as a render does.
+            return apply_dashboard_filters_to_dict(effective.query, effective.filters or {"properties": []}, team)
+        except Exception:
+            # The render applies the filters the same way, so filters that fail here fail there too.
+            return None
+
+    before: list[dict[str, Any]] = []
+    after: list[dict[str, Any]] = []
+    for query, layers_before, layers_after in tiles:
+        if (query_after := rendered(query, layers_after, only_if_reaching=True)) is not None:
+            before.append(rendered(query, layers_before, only_if_reaching=False) or query)
+            after.append(query_after)
+    denied = denied_resource_per_query(user, team, [*before, *after])
+    for denied_before, denied_after in zip(denied[: len(before)], denied[len(before) :]):
+        if denied_after is not None and denied_after != denied_before:
+            return denied_after
+    return None
 
 
 def dashboard_filter_leaves(filters: Any) -> list[dict[str, Any]]:
