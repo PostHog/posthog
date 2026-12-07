@@ -25,13 +25,11 @@ import {
 } from 'lib/ui/DropdownMenu/DropdownMenu'
 import { cn } from 'lib/utils/css-classes'
 import { newInternalTab } from 'lib/utils/newInternalTab'
-import { PropertyDefinitionEditModal } from 'scenes/data-management/properties/PropertyDefinitionEditModal'
 
 import { SearchHighlightMultiple } from '~/layout/navigation-3000/components/SearchHighlight'
 import { DatabaseSerializedFieldType } from '~/queries/schema/schema-general'
 
 import { MaterializationStatusIcon } from 'products/data_modeling/frontend/MaterializationStatusIcon'
-import { RenameViewModal } from 'products/data_warehouse/frontend/shared/components/RenameViewModal'
 import { TableCertificationIcon } from 'products/data_warehouse/frontend/shared/components/TableCertificationBadge'
 import { expressionModalLogic } from 'products/data_warehouse/frontend/shared/logics/expressionModalLogic'
 
@@ -41,6 +39,7 @@ import { PropertyDefinitionFilter } from './PropertyDefinitionFilter'
 import { queryDatabaseLogic } from './queryDatabaseLogic'
 import { getFieldTypeIconClassName, getFieldTypeIconComponent } from './schemaFieldTypeIcons'
 import { SchemaItemAction } from './schemaItemActions'
+import { SchemaItemDialogs } from './SchemaItemDialogs'
 import { formatTraversalChain, getSchemaItemTooltip } from './schemaTreeData'
 import { TreeRowOverflowText } from './TreeRowOverflowText'
 import { useSchemaTreeBehavior } from './useSchemaTreeBehavior'
@@ -67,10 +66,8 @@ export const QueryDatabase = ({
         activeDraggedViewId,
         highlightedDropFolderId,
         highlightViewsSectionDrop,
-        editingPropertyDefinition,
         materializationStatusFilters,
         dataWarehouseSavedQueriesLoading,
-        renameView,
     } = useValues(queryDatabaseLogic)
     const {
         setExpandedFolders,
@@ -84,24 +81,11 @@ export const QueryDatabase = ({
         setEditingDraft,
         renameDraft,
         setPropertyDefinitionSearch,
-        closePropertyDefinitionEditor,
-        updatePropertyDefinition,
-        closeRenameView,
-        setRenameViewName,
-        submitRenameView,
     } = useActions(queryDatabaseLogic)
-    const { dataWarehouseSavedQueriesLoaded, dataWarehouseSavedQueryDownstreamReferences } =
-        useValues(dataWarehouseViewsLogic)
+    const { dataWarehouseSavedQueriesLoaded } = useValues(dataWarehouseViewsLogic)
     const { expressionsByFieldName } = useValues(expressionModalLogic)
-    const {
-        treeData,
-        renameSavedViewEnabled,
-        isPreviewableViewItem,
-        previewItem,
-        activateItem,
-        getActionGroups,
-        addSource,
-    } = useSchemaTreeBehavior(extraTreeSections)
+    const { treeData, isPreviewableViewItem, previewItem, activateItem, getActionGroups, addSource } =
+        useSchemaTreeBehavior(extraTreeSections)
 
     const getFieldTypeIcon = (fieldType?: DatabaseSerializedFieldType): JSX.Element | null => {
         const Icon = getFieldTypeIconComponent(fieldType)
@@ -480,30 +464,7 @@ export const QueryDatabase = ({
                     <p className="px-3 py-2 text-muted text-sm">No materialized views match your filters.</p>
                 )}
             {tree}
-            {editingPropertyDefinition ? (
-                <PropertyDefinitionEditModal
-                    propertyDefinition={editingPropertyDefinition}
-                    onClose={closePropertyDefinitionEditor}
-                    onSave={updatePropertyDefinition}
-                />
-            ) : null}
-            {renameSavedViewEnabled && renameView ? (
-                <RenameViewModal
-                    key={renameView.id}
-                    viewName={renameView.originalName}
-                    name={renameView.name}
-                    nameError={renameView.nameError}
-                    submitError={renameView.submitError}
-                    isSaving={renameView.isSaving}
-                    references={dataWarehouseSavedQueryDownstreamReferences[renameView.id]?.references ?? []}
-                    referencesLoading={dataWarehouseSavedQueryDownstreamReferences[renameView.id]?.loading ?? true}
-                    referencesError={dataWarehouseSavedQueryDownstreamReferences[renameView.id]?.error ?? false}
-                    plan={renameView.plan}
-                    onNameChange={setRenameViewName}
-                    onClose={closeRenameView}
-                    onSubmit={submitRenameView}
-                />
-            ) : null}
+            <SchemaItemDialogs />
         </>
     )
 }

@@ -51,7 +51,8 @@ function findOption(options: ConnectionSelectOption[], value: string | null): Co
 }
 
 export function QuillConnectionMenu({ tabId, className }: { tabId: string; className?: string }): JSX.Element {
-    const { value, groups, showManagedTrino, managedTrinoDisabledReason, select } = useConnectionSelectorState(tabId)
+    const { value, groups, showManagedTrino, managedTrinoDisabledReason, select, loadConnectionOptions } =
+        useConnectionSelectorState(tabId)
 
     const allOptions = groups.flatMap((group) => group.options)
     const posthogOption = findOption(allOptions, POSTHOG_WAREHOUSE)
@@ -69,7 +70,7 @@ export function QuillConnectionMenu({ tabId, className }: { tabId: string; class
     )
 
     return (
-        <DropdownMenu>
+        <DropdownMenu onOpenChange={(open) => open && loadConnectionOptions()}>
             <DropdownMenuTrigger
                 render={
                     <Button

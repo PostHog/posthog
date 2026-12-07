@@ -27,7 +27,6 @@ import { getColumnInsertText, getQueryDatabaseTreeData } from './schemaTreeData'
 
 export interface SchemaTreeBehavior {
     treeData: TreeDataItem[]
-    renameSavedViewEnabled: boolean
     isPreviewableViewItem: (item: TreeDataItem) => boolean
     previewItem: (item: TreeDataItem) => void
     /** What clicking a row does: insert a column, open a draft, a metric or an unsaved query. */
@@ -140,7 +139,6 @@ export function useSchemaTreeBehavior(extraTreeSections?: TreeDataItem[]): Schem
             posthog.capture('sql-editor-add-source-clicked', { source_type: null, location: 'sources_header' })
             newInternalTab(urls.dataWarehouseSourceNew())
         },
-        renameSavedViewEnabled,
         isPreviewableViewItem,
         previewItem,
         activateItem: (item) => {

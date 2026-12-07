@@ -9,21 +9,7 @@ import { TestAccountFilters } from '~/queries/nodes/DataNode/TestAccountFilters'
 import { EventPropertyFilters } from '~/queries/nodes/EventsNode/EventPropertyFilters'
 import { isHogQLQuery } from '~/queries/schema/node-guards'
 
-// The date range and property filters inside are Lemon components that open their own popovers in a
-// portal. Pressing or focusing inside one is outside this popover as far as Base UI can tell, so
-// those dismissals are cancelled here, the way the Lemon menu used CLICK_OUTSIDE_BLOCK_CLASS.
-type PopoverChangeDetails = Parameters<NonNullable<React.ComponentProps<typeof Popover>['onOpenChange']>>[1]
-
-function keepOpenForNestedPopovers(open: boolean, details: PopoverChangeDetails): void {
-    if (open || (details.reason !== 'outside-press' && details.reason !== 'focus-out')) {
-        return
-    }
-    const event = details.event as (Event & { relatedTarget?: EventTarget | null }) | undefined
-    const target = details.reason === 'focus-out' ? event?.relatedTarget : event?.target
-    if (target instanceof Element && target.closest('.Popover, .LemonModal__layout')) {
-        details.cancel()
-    }
-}
+import { keepOpenForNestedPopovers } from './keepOpenForNestedPopovers'
 
 const FILTERS_DOCS_URL = 'https://posthog.com/docs/data-warehouse/sql/variables#applying-dashboard-filters'
 

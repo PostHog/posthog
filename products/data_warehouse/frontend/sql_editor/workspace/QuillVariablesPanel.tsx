@@ -37,6 +37,8 @@ import { urls } from 'scenes/urls'
 import { VariableInput } from '~/queries/nodes/DataVisualization/Components/Variables/Variables'
 import { Variable } from '~/queries/nodes/DataVisualization/types'
 
+import { keepOpenForNestedPopovers } from './keepOpenForNestedPopovers'
+
 function formatVariableValue(variable: Variable): string {
     if (variable.isNull) {
         return 'null'
@@ -105,7 +107,15 @@ function VariableValueRow({
 
     return (
         <div className="group/variable flex items-center gap-1 rounded-sm pe-1 hover:bg-fill-hover has-[[data-popup-open]]:bg-fill-hover">
-            <Popover open={open} onOpenChange={setOpen}>
+            <Popover
+                open={open}
+                onOpenChange={(next, details) => {
+                    keepOpenForNestedPopovers(next, details)
+                    if (!details.isCanceled) {
+                        setOpen(next)
+                    }
+                }}
+            >
                 <PopoverTrigger
                     render={
                         <button

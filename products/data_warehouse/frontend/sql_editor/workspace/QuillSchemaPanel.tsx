@@ -21,6 +21,7 @@ import {
 import { TreeDataItem } from 'lib/lemon-ui/LemonTree/LemonTree'
 import { queryDatabaseLogic } from 'scenes/data-warehouse/editor/sidebar/queryDatabaseLogic'
 import { QuillSchemaItemMenuItems } from 'scenes/data-warehouse/editor/sidebar/QuillSchemaItemMenuItems'
+import { SchemaItemDialogs } from 'scenes/data-warehouse/editor/sidebar/SchemaItemDialogs'
 import { getSchemaItemTooltip } from 'scenes/data-warehouse/editor/sidebar/schemaTreeData'
 import { useSchemaTreeBehavior } from 'scenes/data-warehouse/editor/sidebar/useSchemaTreeBehavior'
 
@@ -207,6 +208,7 @@ export function QuillSchemaPanel({ tabId }: { tabId: string }): JSX.Element {
                 )}
             />
             <QuillConnectSourcesRow />
+            <SchemaItemDialogs />
         </div>
     )
 }

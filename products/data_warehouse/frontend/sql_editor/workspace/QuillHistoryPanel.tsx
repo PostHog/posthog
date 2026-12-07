@@ -1,7 +1,7 @@
 import { useActions, useValues } from 'kea'
 import { useState } from 'react'
 
-import { IconClock, IconCode, IconRevert } from '@posthog/icons'
+import { IconChevronLeft, IconChevronRight, IconClock, IconCode, IconRevert } from '@posthog/icons'
 import {
     Avatar,
     AvatarFallback,
@@ -17,6 +17,7 @@ import {
 
 import { HumanizedActivityLogItem } from 'lib/components/ActivityLog/humanizeActivity'
 import { TZLabel } from 'lib/components/TZLabel'
+import { getPaginationNavigation, usePagination } from 'lib/lemon-ui/PaginationControl'
 import { QueryDiffViewer } from 'scenes/data-warehouse/editor/components/QueryDiffViewer'
 import { InsightHistory } from 'scenes/data-warehouse/editor/InsightHistory'
 import { queryHistoryLogic } from 'scenes/data-warehouse/editor/queryHistoryLogic'
@@ -91,7 +92,9 @@ function ViewHistoryEntry({
 }
 
 function ViewHistory({ viewId, currentQuery }: { viewId: string; currentQuery: string }): JSX.Element {
-    const { humanizedActivity, activityLoading } = useValues(queryHistoryLogic({ id: viewId }))
+    const { humanizedActivity, activityLoading, pagination } = useValues(queryHistoryLogic({ id: viewId }))
+    const { showPagination, isPreviousAvailable, isNextAvailable, goToPrevious, goToNext, summary } =
+        getPaginationNavigation(usePagination(humanizedActivity, pagination), ['change', 'changes'])
 
     if (activityLoading) {
         return (
@@ -115,11 +118,38 @@ function ViewHistory({ viewId, currentQuery }: { viewId: string; currentQuery: s
         )
     }
     return (
-        <ul className="m-0 flex list-none flex-col gap-1 p-0">
-            {humanizedActivity.map((item, index) => (
-                <ViewHistoryEntry key={index} item={item} currentQuery={currentQuery} />
-            ))}
-        </ul>
+        <div className="flex flex-col gap-2">
+            <ul className="m-0 flex list-none flex-col gap-1 p-0">
+                {humanizedActivity.map((item, index) => (
+                    <ViewHistoryEntry key={index} item={item} currentQuery={currentQuery} />
+                ))}
+            </ul>
+            {showPagination ? (
+                <div className="flex items-center gap-1 ps-2">
+                    <Text size="xs" className="m-0 me-auto text-muted-foreground">
+                        {summary}
+                    </Text>
+                    <Button
+                        size="icon-sm"
+                        aria-label="Previous page"
+                        disabledReason={isPreviousAvailable ? undefined : 'No newer changes'}
+                        onClick={goToPrevious}
+                        data-attr="sql-editor-view-history-previous-page"
+                    >
+                        <IconChevronLeft />
+                    </Button>
+                    <Button
+                        size="icon-sm"
+                        aria-label="Next page"
+                        disabledReason={isNextAvailable ? undefined : 'No older changes'}
+                        onClick={goToNext}
+                        data-attr="sql-editor-view-history-next-page"
+                    >
+                        <IconChevronRight />
+                    </Button>
+                </div>
+            ) : null}
+        </div>
     )
 }
 
