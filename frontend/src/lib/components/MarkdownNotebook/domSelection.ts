@@ -165,6 +165,51 @@ export function scrollNotebookElementIntoView(element: HTMLElement): void {
     element.scrollIntoView({ block: 'nearest', inline: 'nearest' })
 }
 
+function scrollNotebookRangeWithinElement(range: Range, element: HTMLElement, ownerWindow: Window): void {
+    const rect = getSelectionClientRect(range)
+    if (!rect) {
+        return
+    }
+
+    const ownerDocument = element.ownerDocument
+    const isViewport = element === (ownerDocument.scrollingElement ?? ownerDocument.documentElement)
+    const style = ownerWindow.getComputedStyle(element)
+    const elementBounds = element.getBoundingClientRect()
+    const bounds = isViewport
+        ? new DOMRect(0, 0, ownerWindow.innerWidth, ownerWindow.innerHeight)
+        : new DOMRect(
+              elementBounds.left + element.clientLeft,
+              elementBounds.top + element.clientTop,
+              element.clientWidth,
+              element.clientHeight
+          )
+
+    if (isViewport || /auto|scroll/.test(style.overflowY)) {
+        element.scrollTop += Math.min(0, rect.top - bounds.top) || Math.max(0, rect.bottom - bounds.bottom)
+    }
+    if (isViewport || /auto|scroll/.test(style.overflowX)) {
+        element.scrollLeft += Math.min(0, rect.left - bounds.left) || Math.max(0, rect.right - bounds.right)
+    }
+}
+
+export function scrollNotebookSelectionIntoView(element: HTMLElement): void {
+    const selection = element.ownerDocument.getSelection()
+    const range = selection?.rangeCount ? selection.getRangeAt(0) : null
+    if (!range || !element.contains(range.startContainer) || !getSelectionClientRect(range)) {
+        scrollNotebookElementIntoView(element)
+        return
+    }
+
+    const ownerWindow = element.ownerDocument.defaultView
+    if (!ownerWindow) {
+        return
+    }
+
+    for (let parent: HTMLElement | null = element; parent; parent = parent.parentElement) {
+        scrollNotebookRangeWithinElement(range, parent, ownerWindow)
+    }
+}
+
 export function setNotebookSelectionStart(range: Range, node: NotebookBlockNode, element: HTMLElement): void {
     if (isTextBlockNode(node)) {
         const startPosition = findTextPosition(element, 0)

@@ -124,6 +124,7 @@ import {
     restoreSelection,
     restoreTextSelectionRanges,
     scrollNotebookElementIntoView,
+    scrollNotebookSelectionIntoView,
     selectionMatchesRange,
     setNotebookSelectionEnd,
     setNotebookSelectionStart,
@@ -1246,11 +1247,15 @@ function MarkdownNotebookEditor({
                             : listItemRefs.current[getListItemRefKey(request.nodeId, request.listItemIndex)]))
             if (element) {
                 if (!request.preserveViewport) {
-                    element.focus()
+                    element.focus({ preventScroll: request.scrollToSelection })
                 }
                 restoreSelection(element, request.start, request.end)
                 if (!request.preserveViewport) {
-                    scrollNotebookElementIntoView(element)
+                    if (request.scrollToSelection) {
+                        scrollNotebookSelectionIntoView(element)
+                    } else {
+                        scrollNotebookElementIntoView(element)
+                    }
                 }
             }
             return
@@ -1546,7 +1551,8 @@ function MarkdownNotebookEditor({
                 selection && 'nodeId' in selection && nextDocument.nodes.some((node) => node.id === selection.nodeId)
                     ? selection
                     : null
-            restoreSelectionRef.current = entrySelection ?? getHistoryRestoreSelection(nextDocument)
+            const restoreRequest = entrySelection ?? getHistoryRestoreSelection(nextDocument)
+            restoreSelectionRef.current = restoreRequest ? { ...restoreRequest, scrollToSelection: true } : null
         },
         []
     )
@@ -1574,6 +1580,7 @@ function MarkdownNotebookEditor({
         }
         applyHistoryEntrySelection(entry, result.document)
         commitDocument(result.document, { addToHistory: false })
+        posthog.capture('notebook history changed', { action: 'undo' })
         return true
     }, [applyHistoryEntrySelection, captureHistorySelection, commitDocument])
 
@@ -1598,6 +1605,7 @@ function MarkdownNotebookEditor({
         }
         applyHistoryEntrySelection(entry, result.document)
         commitDocument(result.document, { addToHistory: false })
+        posthog.capture('notebook history changed', { action: 'redo' })
         return true
     }, [applyHistoryEntrySelection, captureHistorySelection, commitDocument])
 
