@@ -2044,6 +2044,22 @@
         },
         "feature_flag": "autoresearch"
     },
+    "autoresearch-limits-partial-update": {
+        "description": "Set or clear the project's monthly training budget in whole US dollars, with max_training_spend_usd_per_month. The budget covers sandbox training runs only, the token and compute cost of every pipeline's runs in the project. When this month's training spend reaches the budget, a new training run is refused, a run in progress finishes, and scoring and validation continue, so live models keep writing predictions. The month is the UTC calendar month: spend resets to 0 at the start of the next month, at training_spend_resets_at. The budget cannot be above training_spend_ceiling_usd_per_month, which only staff can change; a higher value is refused with a 400 that names the ceiling. 0 turns training off. Null clears the project's budget, so the ceiling applies and training can spend up to it. This tool takes only the training budget: the daily run limit, the iteration limit and the live pipeline limit are staff-only, so when the user also asks to change one of those, tell them it needs staff before you change the budget. A request from inside a sandbox, the training agent included, is refused with a 403. Returns every limit with current usage, including training_spend_usd and the effective max_training_spend_usd_per_month. The change is recorded in the activity log.",
+        "category": "Autoresearch",
+        "feature": "autoresearch",
+        "summary": "Change the project training budget",
+        "title": "Change the project training budget",
+        "required_scopes": ["autoresearch:write"],
+        "api_operations": ["PATCH /api/projects/{project_id}/autoresearch/limits/"],
+        "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "autoresearch"
+    },
     "autoresearch-list": {
         "description": "List autoresearch prediction pipelines for the current project. Archived pipelines are excluded. Each pipeline entry includes its status (draft, bootstrapping, running, converged, paused), target event, horizon, research_mode (search, refresh, waiting_for_outcomes or needs_attention: what the next scheduled research run is), and timestamps. A pipeline in needs_attention has no scheduled research until a person looks, and its scores may not be trustworthy. Use autoresearch-retrieve to get full details including population definitions and why the research mode was set.",
         "category": "Autoresearch",
