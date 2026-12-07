@@ -22,7 +22,7 @@ from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 from posthog.temporal.common.heartbeat import Heartbeater
 
 from products.tasks.backend.logic.services.agent_egress import AGENT_EGRESS_LEASE_DURATION
-from products.tasks.backend.temporal.agent_egress import AgentEgressProbeWorkflow
+from products.tasks.backend.temporal.agent_egress import RENEWAL_INTERVAL_SECONDS, AgentEgressProbeWorkflow
 from products.tasks.backend.temporal.process_task.activities.agent_egress import (
     AgentEgressCleanupInput,
     AgentEgressExecutionInput,
@@ -154,7 +154,17 @@ class EgressActivities:
         "authority_lost",
     ],
 )
-async def test_delayed_git_publication_keeps_lease_live_and_obeys_termination(outcome: str) -> None:
+async def test_delayed_git_publication_keeps_lease_live_and_obeys_termination(
+    outcome: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lease_duration = AGENT_EGRESS_LEASE_DURATION
+    if outcome == "slow_publication":
+        # Temporal cannot skip time with a running activity. Scale the renewal
+        # interval and fake lease together, preserving their production ratio.
+        monkeypatch.setattr(
+            "products.tasks.backend.temporal.agent_egress.RENEWAL_INTERVAL_SECONDS", RENEWAL_INTERVAL_SECONDS / 5
+        )
+        lease_duration /= 5
     activities = EgressActivities("completed", cleanup_fails=False)
     publishing = asyncio.Event()
     release_publication = asyncio.Event()
@@ -166,7 +176,7 @@ async def test_delayed_git_publication_keeps_lease_live_and_obeys_termination(ou
     @activity.defn(name="prepare_agent_egress")
     async def prepare(input: AgentEgressExecutionInput) -> AgentEgressPrepared:
         nonlocal lease_expires_at, first_lease_expires_at
-        lease_expires_at = (await environment.get_current_time() + AGENT_EGRESS_LEASE_DURATION).timestamp()
+        lease_expires_at = (await environment.get_current_time() + lease_duration).timestamp()
         first_lease_expires_at = lease_expires_at
         return replace(await activities.prepare(input), publish_git_read_grant=True)
 
@@ -176,7 +186,9 @@ async def test_delayed_git_publication_keeps_lease_live_and_obeys_termination(ou
         now = (await environment.get_current_time()).timestamp()
         assert now < lease_expires_at
         await activities.renew(input)
-        lease_expires_at = now + AGENT_EGRESS_LEASE_DURATION.total_seconds()
+        lease_expires_at = now + lease_duration.total_seconds()
+        if outcome == "slow_publication" and now > first_lease_expires_at:
+            release_publication.set()
 
     @activity.defn(name="initialize_agent_egress_git_grant")
     async def publish(input: AgentEgressExecutionInput) -> None:
@@ -228,10 +240,6 @@ async def test_delayed_git_publication_keeps_lease_live_and_obeys_termination(ou
             )
             await asyncio.wait_for(publishing.wait(), timeout=15)
             assert not activities.probing.is_set()
-            if outcome == "slow_publication":
-                for _ in range(10):
-                    await environment.sleep(7)
-                release_publication.set()
             if outcome in (
                 "completed",
                 "slow_publication",

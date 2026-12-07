@@ -170,6 +170,7 @@ async def test_workflow_runs_every_shard_and_cleans_up(
     caplog.set_level(logging.INFO, logger="temporalio.workflow")
     caplog.set_level(logging.INFO, logger="temporalio.activity")
     fakes = _FakeActivities(shard_count=4, failing_shard=failing_shard, select_fails=select_fails)
+    invalid_mode = str(inputs.mode) == "bogus"
     task_queue = str(uuid.uuid4())
     async with await WorkflowEnvironment.start_time_skipping() as env:
         async with Worker(
@@ -178,6 +179,8 @@ async def test_workflow_runs_every_shard_and_cleans_up(
             workflows=[WebAnalyticsCacheWarmingWorkflow],
             activities=fakes.activities(),
             workflow_runner=UnsandboxedWorkflowRunner(),
+            # The payload converter rejects invalid Literal values before workflow code runs.
+            workflow_failure_exception_types=[TypeError] if invalid_mode else [],
         ):
             run = env.client.execute_workflow(
                 WebAnalyticsCacheWarmingWorkflow.run,
@@ -187,8 +190,12 @@ async def test_workflow_runs_every_shard_and_cleans_up(
                 execution_timeout=timedelta(minutes=1),
             )
             if expected_result is None:
-                with pytest.raises(WorkflowFailureError):
+                with pytest.raises(WorkflowFailureError) as raised:
                     await run
+                if invalid_mode:
+                    assert isinstance(raised.value.cause, ApplicationError)
+                    assert raised.value.cause.type == "TypeError"
+                    assert "Failed converting field mode" in raised.value.cause.message
             else:
                 assert await run == expected_result
     assert fakes.calls == expected_calls

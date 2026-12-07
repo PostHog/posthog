@@ -10,6 +10,7 @@ from uuid import uuid4
 from posthog.test.base import APIBaseTest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from django.conf import settings
 from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
 
@@ -131,7 +132,7 @@ class TestRubricValidation(SimpleTestCase):
         self.assertIn("criteria", serializer.errors)
 
 
-@override_settings(CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}})
+@override_settings(CACHES={**settings.CACHES, "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}})
 class TestScoutRubricsAPI(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()

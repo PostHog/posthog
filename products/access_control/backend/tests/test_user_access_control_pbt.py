@@ -534,6 +534,7 @@ class BaseAccessControlPropertyTest(HypothesisDjangoTestCase, BaseTest):
 
     def _materialize(self, specs: list[RowSpec], resource: APIScopeObject, obj: Optional[models.Model]) -> None:
         parent = RESOURCE_INHERITANCE_MAP.get(resource, resource)
+        rows = []
         for spec in specs:
             if spec.scope == "object":
                 assert obj is not None
@@ -541,13 +542,17 @@ class BaseAccessControlPropertyTest(HypothesisDjangoTestCase, BaseTest):
             else:
                 # Resource-level rows only take effect on the inheritance parent
                 row_resource, resource_id = parent, None
-            AccessControl.objects.create(
-                team=self.team,
-                resource=row_resource,
-                resource_id=resource_id,
-                access_level=spec.level,
-                **self._row_kwargs(spec.target),
+            rows.append(
+                AccessControl(
+                    team=self.team,
+                    resource=row_resource,
+                    resource_id=resource_id,
+                    access_level=spec.level,
+                    **self._row_kwargs(spec.target),
+                )
             )
+        # Permission resolution reads persisted rules; fixture creation need not emit an audit log per row.
+        AccessControl.objects.bulk_create(rows)
 
     def _materialize_project_rows(self, project_rows: list[RowSpec]) -> None:
         for spec in project_rows:

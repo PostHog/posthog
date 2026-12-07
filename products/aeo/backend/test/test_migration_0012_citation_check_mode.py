@@ -1,19 +1,31 @@
 import uuid
-from typing import Any
 
-from posthog.test.base import NonAtomicTestMigrations
+from posthog.test.base import BaseTest
+
+from django.db import connection
+from django.db.migrations.loader import MigrationLoader
 
 
-class TestCitationCheckMode(NonAtomicTestMigrations):
-    app = "aeo"
-    migrate_from = "0011_keyword"
-    migrate_to = "0012_citation_check_mode"
+class TestCitationCheckMode(BaseTest):
+    def test_existing_checks_read_as_web_search_with_no_config(self) -> None:
+        loader = MigrationLoader(connection)
+        state = loader.project_state([("aeo", "0011_keyword")])
+        migration = loader.get_migration("aeo", "0012_citation_check_mode")
 
-    def setUpBeforeMigration(self, apps: Any) -> None:
-        AEOPrompt = apps.get_model("aeo", "AEOPrompt")
-        AEOCitationCheck = apps.get_model("aeo", "AEOCitationCheck")
+        # Recreate only the historical tables in a rollback-isolated schema rather
+        # than reversing unrelated later migrations in the shared test database.
+        with connection.cursor() as cursor:
+            cursor.execute("CREATE SCHEMA test_aeo_citation_check_mode")
+            cursor.execute("SET LOCAL search_path TO test_aeo_citation_check_mode, public")
+
+        AEOPrompt = state.apps.get_model("aeo", "AEOPrompt")
+        AEOCitationCheck = state.apps.get_model("aeo", "AEOCitationCheck")
+        with connection.schema_editor() as editor:
+            editor.create_model(AEOPrompt)
+            editor.create_model(AEOCitationCheck)
+
         prompt = AEOPrompt.objects.create(team_id=self.team.id, prompt="q?", prompt_hash="q", prompt_source="manual")
-        self.check_id = AEOCitationCheck.objects.create(
+        check_id = AEOCitationCheck.objects.create(
             team_id=self.team.id,
             prompt=prompt,
             run_id=uuid.uuid4(),
@@ -24,10 +36,13 @@ class TestCitationCheckMode(NonAtomicTestMigrations):
             model="claude",
         ).id
 
-    def test_existing_checks_read_as_web_search_with_no_config(self) -> None:
-        AEOCitationCheck = self.apps.get_model("aeo", "AEOCitationCheck")  # type: ignore[union-attr]
+        with connection.cursor() as cursor:
+            cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
+        with connection.schema_editor() as editor:
+            state = migration.apply(state, editor)
 
-        assert AEOCitationCheck.objects.filter(id=self.check_id).values_list("mode", "mode_config").get() == (
+        AEOCitationCheck = state.apps.get_model("aeo", "AEOCitationCheck")
+        assert AEOCitationCheck.objects.filter(id=check_id).values_list("mode", "mode_config").get() == (
             "web_search",
             {},
         )

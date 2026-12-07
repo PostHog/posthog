@@ -25,6 +25,8 @@ from products.tasks.backend.temporal.process_task.activities.agent_egress import
     renew_agent_egress,
 )
 
+RENEWAL_INTERVAL_SECONDS = 10
+
 
 @workflow.defn(name="agent-egress-probe")
 class AgentEgressProbeWorkflow(PostHogWorkflow):
@@ -38,7 +40,9 @@ class AgentEgressProbeWorkflow(PostHogWorkflow):
             remaining = None if expires_at is None else expires_at - workflow.now().timestamp()
             if remaining is not None and remaining <= 0:
                 return
-            await workflow.sleep(10 if remaining is None else min(10, remaining))
+            await workflow.sleep(
+                RENEWAL_INTERVAL_SECONDS if remaining is None else min(RENEWAL_INTERVAL_SECONDS, remaining)
+            )
             if expires_at is not None and workflow.now().timestamp() >= expires_at:
                 return
             await workflow.execute_activity(

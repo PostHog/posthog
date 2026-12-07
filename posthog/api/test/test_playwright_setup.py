@@ -1,6 +1,8 @@
 import json
+from typing import Any
 
 from posthog.test.base import APIBaseTest
+from unittest.mock import patch
 
 from django.test import override_settings
 
@@ -11,6 +13,8 @@ from posthog.schema import PersonsOnEventsMode
 from posthog.clickhouse.client import sync_execute
 from posthog.models import Organization, PersonalAPIKey, Team, User
 from posthog.models.instance_setting import override_instance_config
+
+from products.demo.backend.facade.api import HedgeboxMatrix
 
 
 @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=True)
@@ -148,7 +152,12 @@ class TestPlaywrightSetup(APIBaseTest):
     @override_settings(TEST=True)
     def test_setup_with_defaults(self):
         """Test setup function with default parameters (empty payload)"""
-        response = self.client.post("/api/setup_test/organization_with_team/", {}, format="json")
+
+        def small_matrix(seed: str, **kwargs: Any) -> HedgeboxMatrix:
+            return HedgeboxMatrix(seed, **{**kwargs, "days_past": 2, "n_clusters": 1})
+
+        with patch("posthog.management.commands.generate_demo_data.HedgeboxMatrix", side_effect=small_matrix):
+            response = self.client.post("/api/setup_test/organization_with_team/", {}, format="json")
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         data = response.json()
@@ -156,3 +165,4 @@ class TestPlaywrightSetup(APIBaseTest):
 
         # Should use default values
         self.assertEqual(result["organization_name"], "Hedgebox Inc.")
+        self.assertEqual(result["team_name"], "Hedgebox")
