@@ -136,8 +136,7 @@ def _reachable_teams_or_new_project(user: User, memberships: list[OrganizationMe
 
     Raises ProjectCreationRefusedError when a new project is needed and the user may not create it.
     """
-    # Serializes one user's authorize requests until the caller's transaction ends, so two
-    # concurrent requests cannot both find no team and each create a project.
+    # Serializes a user's concurrent requests, so two cannot both find no team and each create a project.
     locked_user = User.objects.select_for_update(no_key=True).get(pk=user.pk)
     # Only teams the user can actually reach are eligible: the auto-approve path
     # mints a code for the first one without further checks.
