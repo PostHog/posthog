@@ -5672,7 +5672,7 @@ Note: Featurebase has grown well past the feedback board: the reference now span
 
 ## FieldPulse — **thin**
 
-Today (15): `customers`, `estimates`, `invoices`, `items`, `job_status_workflow_statuses`, `job_status_workflows`, `jobs`, `lead_sources`, `payments`, `pipeline_statuses`, `projects`, `tags`, `teams`, `timesheets`, `users`
+Today (17): `comments`, `customers`, `estimates`, `invoices`, `items`, `job_status_workflow_statuses`, `job_status_workflows`, `jobs`, `lead_sources`, `payments`, `pipeline_statuses`, `projects`, `purchase_orders`, `tags`, `teams`, `timesheets`, `users`
 
 Diffed against: <https://help.fieldpulse.com/openapi/fieldpulse-api.json>
 
@@ -5684,8 +5684,8 @@ Diffed against: <https://help.fieldpulse.com/openapi/fieldpulse-api.json>
 - [x] `Invoice items (GET /items)` — resolve item references and compare products, costs, and billed quantities across invoices (high)
 - [x] `Tags (GET /tags)` — resolve customer tag IDs into named segments for conversion and revenue analysis (high)
 - [x] `Timesheets (GET /timesheets)` — measure labor hours, technician utilization, and labor costs alongside job revenue (high)
-- [ ] `Purchase orders (GET /purchase-orders)` — compare material spending and procurement status with job and project revenue (medium)
-- [ ] `Comments (GET /comments)` — analyze internal communication and follow-up activity on jobs, customers, estimates, and invoices (medium)
+- [x] `Purchase orders (GET /purchase-orders)` — compare material spending and procurement status with job and project revenue (medium)
+- [x] `Comments (GET /comments)` — analyze internal communication and follow-up activity on jobs, customers, estimates, and invoices (medium)
 
 Note: The official OpenAPI spec supplied collection GET paths; request schemas confirmed status, assignee, source, and tag references. The glossary distinguishes invoice items, labor timesheets, teams, and comments from the six existing tables. Collection paging fits the current source pattern; customer contacts also require nested customer reads. Version checks, webhooks, display settings, and write operations are excluded.
 
