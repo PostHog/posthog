@@ -8950,7 +8950,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
 
         assert response.status_code == status.HTTP_200_OK
         run.refresh_from_db()
-        assert not run.state["pending_user_message_id"].startswith("thread-forward:")
+        assert run.state.get("pending_user_message_id") != "thread-forward:taken"
 
     @patch("products.tasks.backend.models.TaskRun.publish_stream_state_event")
     def test_patch_cannot_mutate_protected_credential_state_keys(self, _mock_publish):

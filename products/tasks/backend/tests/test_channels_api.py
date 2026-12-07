@@ -1040,7 +1040,7 @@ class ThreadMessagesAPITestCase(ChannelTaskAPITestCase):
 
     def test_send_to_agent_recovers_a_warm_claim_left_by_a_dead_forward(self):
         message_id = self.peer_client.post(self._thread_url(), {"content": "try X"}).json()["id"]
-        TaskRun.objects.create(
+        run = TaskRun.objects.create(
             task=self.task,
             team=self.team,
             status=TaskRun.Status.IN_PROGRESS,
@@ -1053,7 +1053,7 @@ class ThreadMessagesAPITestCase(ChannelTaskAPITestCase):
         TaskThreadMessage.objects.unscoped().filter(id=message_id).update(
             forwarded_to_agent_at=django_timezone.now() - timedelta(minutes=10),
             forwarded_by=self.author,
-            payload={"forward_signal_id": "thread-forward:dead-forward"},
+            payload={"forward_signal_id": "thread-forward:dead-forward", "forward_signal_run_id": str(run.id)},
         )
 
         with patch("products.tasks.backend.temporal.client.signal_task_followup_message"):

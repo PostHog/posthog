@@ -196,7 +196,8 @@ from products.tasks.backend.logic.services.space_setup import (
 from products.tasks.backend.logic.services.thread_forwarding import (
     claim_thread_message_forward,
     confirm_thread_message_forward,
-    release_thread_message_forward,
+    is_reserved_signal_id as is_reserved_signal_id,
+    release_failed_thread_forward,
     release_warm_activation_claim,
     visible_thread_message_payload,
 )
@@ -4214,7 +4215,9 @@ def update_task_run(
     has_state_merge = "state" in validated_data and isinstance(validated_data["state"], dict)
     if has_state_merge:
         validated_data["state"] = {
-            k: v for k, v in validated_data["state"].items() if k not in _PROTECTED_RUN_STATE_KEYS
+            k: v
+            for k, v in validated_data["state"].items()
+            if k not in _PROTECTED_RUN_STATE_KEYS and not (k == "pending_user_message_id" and is_reserved_signal_id(v))
         }
     state_remove_keys = [
         k for k in (validated_data.get("state_remove_keys") or []) if k not in _PROTECTED_RUN_STATE_KEYS
@@ -13365,6 +13368,7 @@ def forward_thread_message(
     content = f"[Thread comment from {author_name}] {message.content}"
     # Signal outside the claim's transaction: a warm run's claim locks the task and run rows until commit.
     outcome = "signal_failed"
+    confirmed = False
     try:
         if signal_task_run_user_message(
             run.id,
@@ -13380,13 +13384,21 @@ def forward_thread_message(
         outcome = "no_run"
     finally:
         if outcome == "ok":
-            confirm_thread_message_forward(message, run)
+            confirmed = confirm_thread_message_forward(message, run)
         else:
-            if release_thread_message_forward(message):
-                release_warm_activation_claim(run.id, team_id, forward_id)
+            release_failed_thread_forward(message, run.id, forward_id)
     if outcome != "ok":
         return outcome, None
-    return "ok", _thread_message_to_dto(message)
+    if confirmed:
+        return "ok", _thread_message_to_dto(message)
+    current = (
+        TaskThreadMessage.objects.select_related("author", "forwarded_by")
+        .filter(id=message.id, task_id=task.id, team_id=team_id)
+        .first()
+    )
+    if current is None:
+        return "not_found", None
+    return ("ok" if current.forwarded_run_id else "already_forwarded"), _thread_message_to_dto(current)
 
 
 # Threads are a Channels (project-bluebird) surface, so agent-authored thread

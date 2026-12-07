@@ -198,7 +198,9 @@ def _parse_entry_timestamp(value: Any) -> datetime | None:
 
 
 PENDING_FOLLOWUP_MESSAGES_STATE_KEY = "pending_followup_messages"
+ECHOED_FOLLOWUP_MESSAGE_IDS_STATE_KEY = "echoed_followup_message_ids"
 MAX_PENDING_FOLLOWUP_MESSAGES = 20
+MAX_ECHOED_FOLLOWUP_MESSAGE_IDS = 50
 MEMORY_READ_METHOD = "_posthog/memory_read"
 MAX_MEMORY_READ_FIELD_CHARS = 200
 MAX_MEMORY_READS_PER_APPEND = 50
@@ -3479,6 +3481,10 @@ class TaskRun(models.Model):
         }
 
         def _mutator(state: dict[str, Any]) -> None:
+            # The workflow drops a retried id it already delivered, so no new echo would retire it.
+            echoed_ids = state.get(ECHOED_FOLLOWUP_MESSAGE_IDS_STATE_KEY)
+            if isinstance(echoed_ids, list) and record["id"] in echoed_ids:
+                return
             entries = [entry for entry in _read_pending_followup_messages(state) if entry.get("id") != record["id"]]
             entries.append(record)
             state[PENDING_FOLLOWUP_MESSAGES_STATE_KEY] = entries[-MAX_PENDING_FOLLOWUP_MESSAGES:]
@@ -3495,6 +3501,7 @@ class TaskRun(models.Model):
         def _mutator(state: dict[str, Any]) -> None:
             unclaimed = list(echoed)
             remaining = []
+            echoed_ids = []
             for entry in _read_pending_followup_messages(state):
                 content = entry["content"].strip()
                 claimed = next(
@@ -3505,6 +3512,12 @@ class TaskRun(models.Model):
                     remaining.append(entry)
                 else:
                     unclaimed.pop(claimed)
+                    if isinstance(entry.get("id"), str):
+                        echoed_ids.append(entry["id"])
+            if echoed_ids:
+                previous = state.get(ECHOED_FOLLOWUP_MESSAGE_IDS_STATE_KEY)
+                kept = previous if isinstance(previous, list) else []
+                state[ECHOED_FOLLOWUP_MESSAGE_IDS_STATE_KEY] = [*kept, *echoed_ids][-MAX_ECHOED_FOLLOWUP_MESSAGE_IDS:]
             if remaining:
                 state[PENDING_FOLLOWUP_MESSAGES_STATE_KEY] = remaining
             else:

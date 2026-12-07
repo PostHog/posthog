@@ -18,6 +18,7 @@ ClaimOutcome = Literal["claimed", "not_found", "already_forwarded", "no_run"]
 UNCONFIRMED_CLAIM_TIMEOUT = timedelta(minutes=5)
 THREAD_FORWARD_ID_PREFIX = "thread-forward:"
 FORWARD_SIGNAL_ID_KEY = "forward_signal_id"
+FORWARD_SIGNAL_RUN_KEY = "forward_signal_run_id"
 
 
 @frozen
@@ -56,29 +57,38 @@ def claim_thread_message_forward(message_id: str | UUID, task: Task, team_id: in
         message.forwarded_by_id = user_id
         message.forwarded_run = None
         update_fields = ["forwarded_to_agent_at", "forwarded_by", "forwarded_run"]
-        signal_id = (message.payload or {}).get(FORWARD_SIGNAL_ID_KEY)
-        if not isinstance(signal_id, str) or not signal_id:
+        payload = message.payload or {}
+        signal_id = payload.get(FORWARD_SIGNAL_ID_KEY)
+        if not isinstance(signal_id, str) or not signal_id or payload.get(FORWARD_SIGNAL_RUN_KEY) != str(run.id):
             # Random and never serialized, so a caller can't pre-deliver the id and have the agent drop this forward.
             signal_id = f"{THREAD_FORWARD_ID_PREFIX}{uuid4()}"
-            message.payload = {**(message.payload or {}), FORWARD_SIGNAL_ID_KEY: signal_id}
+            message.payload = {**payload, FORWARD_SIGNAL_ID_KEY: signal_id, FORWARD_SIGNAL_RUN_KEY: str(run.id)}
             update_fields.append("payload")
         message.save(update_fields=update_fields)
     return ForwardClaim(outcome="claimed", message=message, run=run, signal_id=signal_id)
 
 
-def confirm_thread_message_forward(message: TaskThreadMessage, run: TaskRun) -> None:
+def confirm_thread_message_forward(message: TaskThreadMessage, run: TaskRun) -> bool:
     if TaskThreadMessage.objects.filter(
         id=message.id, team_id=message.team_id, forwarded_to_agent_at=message.forwarded_to_agent_at
     ).update(forwarded_run=run):
         message.forwarded_run = run
+        return True
+    return False
 
 
-def release_thread_message_forward(message: TaskThreadMessage) -> bool:
-    return bool(
-        TaskThreadMessage.objects.filter(
-            id=message.id, team_id=message.team_id, forwarded_to_agent_at=message.forwarded_to_agent_at
-        ).update(forwarded_to_agent_at=None, forwarded_by=None, forwarded_run=None)
-    )
+def release_failed_thread_forward(message: TaskThreadMessage, run_id: UUID, signal_id: str) -> None:
+    with transaction.atomic():
+        current = TaskThreadMessage.objects.select_for_update().filter(id=message.id, team_id=message.team_id).first()
+        # A newer attempt owns the claim and may be using the warm reservation under the same signal id.
+        if current is not None and current.forwarded_to_agent_at != message.forwarded_to_agent_at:
+            return
+        release_warm_activation_claim(run_id, message.team_id, signal_id)
+        if current is not None:
+            current.forwarded_to_agent_at = None
+            current.forwarded_by = None
+            current.forwarded_run = None
+            current.save(update_fields=["forwarded_to_agent_at", "forwarded_by", "forwarded_run"])
 
 
 def release_warm_activation_claim(run_id: UUID, team_id: int, message_id: str) -> None:
@@ -94,4 +104,9 @@ def release_warm_activation_claim(run_id: UUID, team_id: int, message_id: str) -
 
 
 def visible_thread_message_payload(message: TaskThreadMessage) -> dict:
-    return {key: value for key, value in (message.payload or {}).items() if key != FORWARD_SIGNAL_ID_KEY}
+    hidden = {FORWARD_SIGNAL_ID_KEY, FORWARD_SIGNAL_RUN_KEY}
+    return {key: value for key, value in (message.payload or {}).items() if key not in hidden}
+
+
+def is_reserved_signal_id(value: str | int | float | None) -> bool:
+    return isinstance(value, str) and value.startswith(THREAD_FORWARD_ID_PREFIX)
