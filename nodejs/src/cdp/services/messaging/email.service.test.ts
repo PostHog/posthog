@@ -2004,11 +2004,29 @@ describe('EmailService', () => {
                     expect(await testSendTokens('charged')).toBe(before)
                 })
 
+                it('refuses a send to more recipients than the bucket holds', async () => {
+                    invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc: copies(10) })
+
+                    const result = await createService({}, { sesTestSendBucket: bucket }).executeSendEmail(
+                        invocation,
+                        true
+                    )
+
+                    expect(ses.sent).toHaveLength(0)
+                    expect(result.error).toBeDefined()
+                    expect(await tokensLeft()).toBe(10)
+                })
+
                 it('takes nothing for more recipients than SES takes in one send', async () => {
+                    ses.failWith({ status: 400, type: 'MessageRejected', message: 'Recipient count exceeds 50.' })
                     invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc: copies(50) })
 
-                    await createService({}, { sesTestSendBucket: bucket }).executeSendEmail(invocation, true)
+                    const result = await createService({}, { sesTestSendBucket: bucket }).executeSendEmail(
+                        invocation,
+                        true
+                    )
 
+                    expect(result.error).toBeDefined()
                     expect(await tokensLeft()).toBe(10)
                 })
             })

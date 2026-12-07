@@ -1098,10 +1098,14 @@ export class EmailService {
             return
         }
         const { limiter, key, capacity, refillPerSecond } = this.sesTestSendBucket
-        const requested = Math.min(recipients, capacity)
-        const claim = await limiter.claimAllOrNothingUnreserved({ key, requested, capacity, refillPerSecond })
+        const claim = await limiter.claimAllOrNothingUnreserved({
+            key,
+            requested: recipients,
+            capacity,
+            refillPerSecond,
+        })
         const outcome = { granted: 'charged', denied: 'rejected', unavailable: 'error' }[claim]
-        sesTestSendTokensTotal.inc({ outcome }, requested)
+        sesTestSendTokensTotal.inc({ outcome }, recipients)
         if (claim === 'denied') {
             throw new TestSendRateLimitedError()
         }

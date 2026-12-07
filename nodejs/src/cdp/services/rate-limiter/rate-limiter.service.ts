@@ -312,10 +312,6 @@ export class RateLimiterService {
         return { granted: granted >= req.requested, retryAfterMs, reserved }
     }
 
-    /**
-     * Like claimAllOrNothing, but it tells a denial from a failed limiter without writing a reservation
-     * slot into the bucket, so a caller can claim from a bucket whose other callers never reserve.
-     */
     public async claimAllOrNothingUnreserved(req: ClaimRequest): Promise<'granted' | 'denied' | 'unavailable'> {
         const { granted, failed } = await this.evalClaim(req, 0, 'allOrNothing')
         if (failed) {
