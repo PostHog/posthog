@@ -48,6 +48,7 @@ from posthog.hogql.escape_sql import (
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
+from posthog.dataclasses import frozen
 from posthog.errors import (
     CORRUPTED_PARQUET_METADATA_MESSAGE,
     INTERNAL_CH_ERROR_USER_MESSAGES,
@@ -471,6 +472,12 @@ def hogql_fields_and_structure_for_columns(
         fields[column] = get_hogql_field_for_column(column, type, clickhouse_type, is_nullable)
 
     return fields, structure
+
+
+@frozen
+class _TableMaskState:
+    masked: set[str]
+    pending_masked: set[str]
 
 
 class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, DeletedMetaFields):
@@ -1114,31 +1121,42 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
             raise
         return s3_table_func, placeholder_context
 
-    def _masked_column_names(self) -> set[str]:
-        """Folded raw column names masked on this table's active schema(s)."""
+    def _table_mask_state(self) -> _TableMaskState:
+        """Folded raw column names masked (and newly masked while a rebuild is pending) on active schema(s)."""
         schema_rows = self.__dict__.get("_active_external_data_schemas")
         if schema_rows is None:
             if self.external_data_source_id is None:
-                return set()
-            masked_lists = (
+                return _TableMaskState(masked=set(), pending_masked=set())
+            rows: Iterable[tuple[Any, Any]] = (
                 ExternalDataSchema.objects.filter(team_id=self.team_id, table_id=self.id)
                 .exclude(deleted=True)
-                .values_list("masked_columns", flat=True)
+                .values_list("masked_columns", "sync_type_config")
             )
-            return {
-                fold_column_name(column)
-                for masked in masked_lists
-                if isinstance(masked, list)
-                for column in masked
-                if isinstance(column, str)
-            }
-        return {
-            fold_column_name(column)
-            for row in schema_rows
-            if isinstance(row.masked_columns, list)
-            for column in row.masked_columns
-            if isinstance(column, str)
-        }
+        else:
+            rows = [(row.masked_columns, row.sync_type_config) for row in schema_rows]
+
+        masked: set[str] = set()
+        pending_masked: set[str] = set()
+        for masked_list, sync_type_config in rows:
+            row_masked = (
+                {fold_column_name(column) for column in masked_list if isinstance(column, str)}
+                if isinstance(masked_list, list)
+                else set()
+            )
+            masked.update(row_masked)
+            if isinstance(sync_type_config, dict) and sync_type_config.get("mask_rebuild_pending") is True:
+                pending_list = sync_type_config.get("pending_masked_columns")
+                if isinstance(pending_list, list):
+                    pending_masked.update(
+                        fold_column_name(column) for column in pending_list if isinstance(column, str)
+                    )
+                else:
+                    pending_masked.update(row_masked)
+        return _TableMaskState(masked=masked, pending_masked=pending_masked)
+
+    def _masked_column_names(self) -> set[str]:
+        """Folded raw column names masked on this table's active schema(s)."""
+        return self._table_mask_state().masked
 
     def _direct_columns_are_complete(self) -> bool:
         """Whether this direct table's stored columns are the complete physical schema — i.e. no
@@ -1202,7 +1220,15 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
             SourceInputsStore,
         )
 
+        is_direct = self.external_data_source is not None and self.external_data_source.is_direct_query
+        mask_state = _TableMaskState(masked=set(), pending_masked=set()) if is_direct else self._table_mask_state()
         columns = self.columns or {}
+        if mask_state.pending_masked:
+            columns = {
+                name: definition
+                for name, definition in columns.items()
+                if fold_column_name(name) not in mask_state.pending_masked
+            }
 
         fields, structure = hogql_fields_and_structure_for_columns(
             columns,
@@ -1435,7 +1461,7 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
             external_table_fields = resolve_external_table_fields(
                 table_name_without_prefix,
                 columns.keys(),
-                masked_columns=self._masked_column_names(),
+                masked_columns=mask_state.masked,
             )
         else:
             external_table_fields = None

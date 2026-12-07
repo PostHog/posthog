@@ -7068,6 +7068,112 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
             is False
         )
 
+    def test_newly_masked_columns_are_hidden_until_matching_rebuild_generation_finishes(self) -> None:
+        from products.warehouse_sources.backend.temporal.data_imports.pipelines.common.load import (
+            _invalidate_masked_materializations_for_schema,
+        )
+
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.STRIPE)
+        source_table = DataWarehouseTable.objects.create(
+            name="stripe_customer",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/customer/*",
+            external_data_source=source,
+            columns={
+                "id": {"clickhouse": "String"},
+                "created": {"clickhouse": "Int64"},
+                "email": {"clickhouse": "Nullable(String)"},
+                "phone": {"clickhouse": "Nullable(String)"},
+            },
+        )
+        schema = ExternalDataSchema.objects.create(
+            name="Customer",
+            team=self.team,
+            source=source,
+            table=source_table,
+            should_sync=False,
+            sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
+            sync_type_config={
+                "schema_metadata": {
+                    "columns": [
+                        {"name": "id", "data_type": "string", "is_nullable": False},
+                        {"name": "created", "data_type": "int64", "is_nullable": False},
+                        {"name": "email", "data_type": "string", "is_nullable": True},
+                        {"name": "phone", "data_type": "string", "is_nullable": True},
+                    ]
+                }
+            },
+        )
+
+        assert "email" in source_table.hogql_definition().fields
+        assert "phone" in source_table.hogql_definition().fields
+
+        with mock.patch(
+            "products.warehouse_sources.backend.presentation.views.external_data_schema.trigger_external_data_workflow"
+        ):
+            response = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+                data={"masked_columns": ["email"]},
+            )
+        assert response.status_code == 200, response.json()
+        schema.refresh_from_db()
+        assert schema.sync_type_config.get("mask_rebuild_pending") is True
+        assert schema.sync_type_config.get("pending_masked_columns") == ["email"]
+
+        paused_def = source_table.hogql_definition()
+        assert "email" not in paused_def.fields
+        assert "email" not in paused_def.structure
+        assert "id" in paused_def.fields
+        assert "phone" in paused_def.fields
+        assert "email" in {col["name"] for col in source_table.get_user_facing_columns(raw_names=True)}
+
+        # A stale rebuild generation must not expose the newly masked column.
+        _invalidate_masked_materializations_for_schema(schema, expected_mask_generation=999)
+        schema.refresh_from_db()
+        assert "email" not in source_table.hogql_definition().fields
+
+        # Completing the matching rebuild generation exposes the now-masked column again.
+        _invalidate_masked_materializations_for_schema(
+            schema, expected_mask_generation=schema.sync_type_config.get("mask_rebuild_generation")
+        )
+        schema.refresh_from_db()
+        assert "pending_masked_columns" not in (schema.sync_type_config or {})
+        assert "email" in source_table.hogql_definition().fields
+
+        # Masking a second column hides only the newly masked column; already-rebuilt email stays readable.
+        with mock.patch(
+            "products.warehouse_sources.backend.presentation.views.external_data_schema.trigger_external_data_workflow"
+        ):
+            second_response = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+                data={"masked_columns": ["email", "phone"]},
+            )
+        assert second_response.status_code == 200, second_response.json()
+        schema.refresh_from_db()
+        assert schema.sync_type_config.get("pending_masked_columns") == ["phone"]
+        second_def = source_table.hogql_definition()
+        assert "email" in second_def.fields
+        assert "phone" not in second_def.fields
+
+        # Removing masks keeps already-masked columns readable while waiting for the plaintext rebuild.
+        _invalidate_masked_materializations_for_schema(
+            schema, expected_mask_generation=schema.sync_type_config.get("mask_rebuild_generation")
+        )
+        with mock.patch(
+            "products.warehouse_sources.backend.presentation.views.external_data_schema.trigger_external_data_workflow"
+        ):
+            unmask_response = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+                data={"masked_columns": []},
+            )
+        assert unmask_response.status_code == 200, unmask_response.json()
+        schema.refresh_from_db()
+        assert schema.sync_type_config.get("pending_masked_columns") == []
+        unmask_def = source_table.hogql_definition()
+        assert "email" in unmask_def.fields
+        assert "phone" in unmask_def.fields
+
 
 class TestExternalDataSchemaRetrieveSource(APIBaseTest):
     def _create(

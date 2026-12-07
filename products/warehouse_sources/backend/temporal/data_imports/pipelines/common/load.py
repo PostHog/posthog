@@ -644,6 +644,7 @@ def _invalidate_masked_materializations_for_schema(
             return
         data_modeling_api.invalidate_materializations_for_warehouse_table(locked.team_id, locked.table_id)
         config.pop("mask_rebuild_pending", None)
+        config.pop("pending_masked_columns", None)
         config["last_mask_rebuild_at"] = rebuilt_at
         config["materialization_invalidated_at"] = rebuilt_at
         locked.sync_type_config = config
@@ -722,6 +723,7 @@ def retire_table_for_empty_mask_rebuild(
             table.size_in_s3_mib = None
             table.save(update_fields=["queryable_folder", "row_count", "size_in_s3_mib", "updated_at"])
         config.pop("mask_rebuild_pending", None)
+        config.pop("pending_masked_columns", None)
         config["last_mask_rebuild_at"] = rebuilt_at
         config["materialization_invalidated_at"] = rebuilt_at
         states = config.get(QUERY_FOLDER_STATE_KEY)

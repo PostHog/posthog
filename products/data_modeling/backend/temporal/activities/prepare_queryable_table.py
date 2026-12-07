@@ -80,26 +80,30 @@ def _reject_if_blocked_by_mask_rebuild(saved_query: DataWarehouseSavedQuery, job
 def _link_or_discard_table(
     saved_query: DataWarehouseSavedQuery, saved_query_table: DataWarehouseTable, *, job_id: str | None = None
 ) -> bool:
+    rejected_for_mask_rebuild = False
     with transaction.atomic():
         if saved_query_blocked_by_mask_rebuild(saved_query.team_id, saved_query.id, job_id):
             clear_incremental_state(saved_query)
             unlink_table(saved_query.team_id, saved_query.id, saved_query_table.id)
             discard_backing_table(saved_query.team_id, saved_query_table.id)
-            LOGGER.info(
-                "discarded_table_published_during_mask_rebuild",
-                team_id=saved_query.team_id,
-                saved_query_id=str(saved_query.id),
-                table_id=str(saved_query_table.id),
-            )
-            raise ApplicationError(
-                "Upstream warehouse table was invalidated by a mask or column selection change",
-                type="StaleMaskRebuildError",
-                non_retryable=True,
-            )
-        if link_table_if_materializing(saved_query.team_id, saved_query.id, saved_query_table.id):
+            rejected_for_mask_rebuild = True
+        elif link_table_if_materializing(saved_query.team_id, saved_query.id, saved_query_table.id):
             return True
-        unlink_table(saved_query.team_id, saved_query.id, saved_query_table.id)
-        discard_backing_table(saved_query.team_id, saved_query_table.id)
+        else:
+            unlink_table(saved_query.team_id, saved_query.id, saved_query_table.id)
+            discard_backing_table(saved_query.team_id, saved_query_table.id)
+    if rejected_for_mask_rebuild:
+        LOGGER.info(
+            "discarded_table_published_during_mask_rebuild",
+            team_id=saved_query.team_id,
+            saved_query_id=str(saved_query.id),
+            table_id=str(saved_query_table.id),
+        )
+        raise ApplicationError(
+            "Upstream warehouse table was invalidated by a mask or column selection change",
+            type="StaleMaskRebuildError",
+            non_retryable=True,
+        )
     LOGGER.info(
         "discarded_table_published_after_revert",
         team_id=saved_query.team_id,

@@ -939,29 +939,65 @@ def canonical_masked_columns(masked_columns: list[str], source_columns: Iterable
     return list(dict.fromkeys(by_folded.get(fold_column_name(column), column) for column in masked_columns))
 
 
-def _bump_mask_rebuild_generation(config: dict[str, Any]) -> None:
+def _bump_mask_rebuild_generation(
+    config: dict[str, Any],
+    *,
+    previous_masked_columns: Iterable[str] | None = None,
+    new_masked_columns: Iterable[str] | None = None,
+) -> None:
     current = config.get("mask_rebuild_generation")
     config["mask_rebuild_generation"] = (current if isinstance(current, int) else 0) + 1
+    raw_prior_pending = config.get("pending_masked_columns")
+    prior_pending = (
+        raw_prior_pending if config.get("mask_rebuild_pending") is True and isinstance(raw_prior_pending, list) else []
+    )
+    previous_folded = {fold_column_name(c) for c in (previous_masked_columns or []) if isinstance(c, str)}
+    new_list = [c for c in (new_masked_columns or []) if isinstance(c, str)]
+    new_folded = {fold_column_name(c) for c in new_list}
+    pending_folded = {fold_column_name(c) for c in prior_pending if isinstance(c, str)} & new_folded
+    pending_folded |= new_folded - previous_folded
+    config["pending_masked_columns"] = [c for c in new_list if fold_column_name(c) in pending_folded]
     config["mask_rebuild_pending"] = True
     config["materialization_invalidated_at"] = dt.datetime.now(dt.UTC).isoformat()
 
 
-def _stage_mask_rebuild(config: dict[str, Any]) -> None:
+def _stage_mask_rebuild(
+    config: dict[str, Any],
+    *,
+    previous_masked_columns: Iterable[str] | None = None,
+    new_masked_columns: Iterable[str] | None = None,
+) -> None:
     config["reset_pipeline"] = True
-    _bump_mask_rebuild_generation(config)
+    _bump_mask_rebuild_generation(
+        config, previous_masked_columns=previous_masked_columns, new_masked_columns=new_masked_columns
+    )
 
 
-def _stage_disabled_cdc_mask_snapshot(config: dict[str, Any]) -> None:
+def _stage_disabled_cdc_mask_snapshot(
+    config: dict[str, Any],
+    *,
+    previous_masked_columns: Iterable[str] | None = None,
+    new_masked_columns: Iterable[str] | None = None,
+) -> None:
     config["cdc_mode"] = "snapshot"
     config["reset_pipeline"] = True
-    _bump_mask_rebuild_generation(config)
+    _bump_mask_rebuild_generation(
+        config, previous_masked_columns=previous_masked_columns, new_masked_columns=new_masked_columns
+    )
     config.pop(CDC_SNAPSHOT_LANE_KEY, None)
     config.pop(CDC_RESET_PENDING_KEY, None)
 
 
-def _stage_handed_over_mask_reset(config: dict[str, Any]) -> None:
+def _stage_handed_over_mask_reset(
+    config: dict[str, Any],
+    *,
+    previous_masked_columns: Iterable[str] | None = None,
+    new_masked_columns: Iterable[str] | None = None,
+) -> None:
     stage_handed_over_reset(config)
-    _bump_mask_rebuild_generation(config)
+    _bump_mask_rebuild_generation(
+        config, previous_masked_columns=previous_masked_columns, new_masked_columns=new_masked_columns
+    )
 
 
 def _validate_masked_columns(
@@ -1803,7 +1839,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         instance: ExternalDataSchema,
         validated_data: dict[str, Any],
         original_sync_type_config: dict[str, Any],
-        mutate_locked_config: Callable[[dict[str, Any]], None] | None = None,
+        mutate_locked_config: Callable[[dict[str, Any], ExternalDataSchema], None] | None = None,
     ) -> ExternalDataSchema:
         """Persist the update onto a freshly-locked row, writing only the fields this request changed.
 
@@ -1838,7 +1874,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             for key in removed:
                 merged.pop(key, None)
             if mutate_locked_config is not None:
-                mutate_locked_config(merged)
+                mutate_locked_config(merged, locked)
             validated_data["sync_type_config"] = merged
             # Apply to the locked row rather than the request's copy. The copy still holds whatever
             # the other writer replaced, and activity logging diffs the stored row against the
@@ -2476,21 +2512,34 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         # type and text, so a mask change rebuilds the table. CDC takes a new snapshot further down.
         # The rebuild is staged on the locked row: a run can clear an earlier reset, or repair can stage
         # one, between this request's read and its save.
-        stage_locked_config: Callable[[dict[str, Any]], None] | None = None
+        stage_locked_config: Callable[[dict[str, Any], ExternalDataSchema], None] | None = None
         if masked_columns_changed:
             will_sync = should_sync if should_sync is not None else instance.should_sync
+            requested_masked_columns = validated_data.get("masked_columns")
             if not is_cdc:
                 validated_data.setdefault("sync_type_config", instance.sync_type_config)
-                stage_locked_config = _stage_mask_rebuild
+                stage_locked_config = lambda config, locked: _stage_mask_rebuild(
+                    config,
+                    previous_masked_columns=locked.masked_columns,
+                    new_masked_columns=requested_masked_columns,
+                )
                 if will_sync:
                     trigger_refresh = True
             elif will_sync:
                 # Staged in this save, so capture still finishes the reset if the hand-over after it fails.
-                stage_locked_config = _stage_handed_over_mask_reset
+                stage_locked_config = lambda config, locked: _stage_handed_over_mask_reset(
+                    config,
+                    previous_masked_columns=locked.masked_columns,
+                    new_masked_columns=requested_masked_columns,
+                )
             else:
                 # Capture does not read a table that does not sync, so the new snapshot is staged in this
                 # save. A self-managed publication takes no snapshot of its own when the table is turned on.
-                stage_locked_config = _stage_disabled_cdc_mask_snapshot
+                stage_locked_config = lambda config, locked: _stage_disabled_cdc_mask_snapshot(
+                    config,
+                    previous_masked_columns=locked.masked_columns,
+                    new_masked_columns=requested_masked_columns,
+                )
                 instance.initial_sync_complete = False
                 validated_data["initial_sync_complete"] = False
 

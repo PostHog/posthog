@@ -2085,6 +2085,65 @@ class TestPrepareQueryableTableActivity:
         await database_sync_to_async(asaved_query.refresh_from_db)()
         assert get_incremental_state(asaved_query).watermark is None
 
+    async def test_commits_unlink_and_discard_when_mask_changes_after_table_creation(
+        self, activity_environment, ateam, ajob, asaved_query
+    ):
+        from temporalio.exceptions import ApplicationError
+
+        from products.warehouse_sources.backend.facade.hogql import DataWarehouseTable
+
+        asaved_query.is_materialized = True
+        asaved_query.incremental_state = {"watermark": "2026-01-01T00:00:00+00:00"}
+        await database_sync_to_async(asaved_query.save)(update_fields=["is_materialized", "incremental_state"])
+
+        replacement_table = await database_sync_to_async(DataWarehouseTable.objects.create)(
+            name="replacement_matview_table",
+            format="DeltaS3Wrapper",
+            team=ateam,
+            url_pattern="https://bucket.s3/replacement/*",
+            columns={"id": {"clickhouse": "String"}},
+        )
+
+        async def link_replacement_table(*_args, **_kwargs):
+            asaved_query.table = replacement_table
+            await database_sync_to_async(asaved_query.save)(update_fields=["table"])
+            return CreateTableResult(
+                table=replacement_table, published=True, storage_delta_mib=None, total_storage_mib=None
+            )
+
+        inputs = PrepareQueryableTableInputs(
+            team_id=ateam.pk,
+            job_id=str(ajob.id),
+            saved_query_id=str(asaved_query.id),
+            table_uri="s3://test-bucket/test_table",
+            file_uris=["s3://test-bucket/test_file.parquet"],
+            row_count=10,
+        )
+
+        with (
+            unittest.mock.patch(
+                "products.data_modeling.backend.temporal.activities.prepare_queryable_table.prepare_s3_files_for_querying",
+                return_value="test-bucket/queryable_folder",
+            ),
+            unittest.mock.patch(
+                "products.data_modeling.backend.temporal.activities.prepare_queryable_table.create_table_from_saved_query",
+                side_effect=link_replacement_table,
+            ),
+            unittest.mock.patch(
+                "products.data_modeling.backend.temporal.activities.prepare_queryable_table.saved_query_blocked_by_mask_rebuild",
+                side_effect=[False, True],
+            ),
+            pytest.raises(ApplicationError) as exc_info,
+        ):
+            await activity_environment.run(prepare_queryable_table_activity, inputs)
+
+        assert exc_info.value.non_retryable is True
+        await database_sync_to_async(asaved_query.refresh_from_db)()
+        await database_sync_to_async(replacement_table.refresh_from_db)()
+        assert asaved_query.table_id is None
+        assert get_incremental_state(asaved_query).watermark is None
+        assert replacement_table.deleted is True
+
 
 class TestMaterializeViewActivity:
     async def test_rejects_table_node_type(self, activity_environment, ateam, ajob, adag):
