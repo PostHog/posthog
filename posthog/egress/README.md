@@ -168,13 +168,13 @@ A domain whose callers go through a vendor SDK hooks the SDK instead (see `slack
 Every client is token-agnostic: the caller passes its own credentials.
 Response handling, such as what to do on a 403 or 429, stays with the caller.
 
-The `vendor-api-hosts-go-through-egress` semgrep rule in `.semgrep/rules/devex/` fails CI on any string outside `posthog/egress/` that names the API host of a domain, whatever client would send it.
+The `vendor-api-hosts-go-through-egress` semgrep rule in `.semgrep/rules/devex/` fails CI on any string in `common/`, `ee/`, `posthog/` or `products/`, outside `posthog/egress/`, that names the API host of a domain, whatever client would send it.
 So the host lives only in a private constant in the domain's `transport.py`, such as `_API_URL`, and a `<domain>_request` helper takes a path, such as `/v1/search`.
 The helper joins the two with `api_url` from `transport/transport.py`, which refuses a path that does not start with `/` or that names a host.
 Tests and `products/warehouse_sources/sources/**` are excluded, because standalone warehouse sources run on the customer's credentials and keep their own clients.
+GitHub is the exception: warehouse sources call it on PostHog's App installations, so `github-api-hosts-in-warehouse-sources-go-through-egress` covers GitHub hosts there.
 `test/test_domains.py` fails a domain whose host constant the rule does not match.
 The rule leaves out `raw.githubusercontent.com`, because the Content Security Policy and public asset links name it; `test/test_domains.py` exempts that one constant.
-Dev tooling under `tools/` and `bin/` is excluded too, because it runs outside the Django app and cannot import `posthog.egress`.
 `slack-api-calls-go-through-egress` also fails a plain Slack SDK `WebClient`, because the SDK builds the URL itself.
 No rule covers another language.
 
