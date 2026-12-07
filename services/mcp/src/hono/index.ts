@@ -10,8 +10,10 @@ import { installHttpDispatcher } from './http-dispatcher'
 import { redisOperationsTotal } from './metrics'
 import { connectRedis } from './redis-connection'
 import { registerShutdownHandlers } from './shutdown'
+import { initTracing } from './tracing'
 
 installHttpDispatcher()
+const tracing = initTracing()
 
 const PORT = parseInt(process.env.PORT || '3001', 10)
 const HOST = process.env.HOST || '0.0.0.0'
@@ -73,7 +75,7 @@ async function main(): Promise<void> {
         }
     })
 
-    registerShutdownHandlers({ server, lifecycle, redis })
+    registerShutdownHandlers({ server, lifecycle, redis, tracing })
 }
 
 main().catch((err) => {

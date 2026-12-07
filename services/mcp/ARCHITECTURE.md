@@ -155,7 +155,22 @@ On the Django side, `per_request_logging_context_middleware` reads both headers 
 
 The headers are caller-asserted — anyone can spoof them on a request — so backend consumers should treat them as correlation hints, not authoritative identifiers.
 
-This is **attribute-based correlation, not distributed-trace span linkage** — the Worker emits no OTLP itself and forwards no `traceparent`, so the Django-rooted span is not a child of any Worker-side span. Tracing backends can correlate after the fact by querying on the attribute, but won't render a cross-service trace tree until Worker-side OTLP export ships.
+These attributes correlate every request, including the ones that tracing does not sample.
+
+#### Distributed tracing
+
+The Hono runtime exports OpenTelemetry traces when `OTEL_EXPORTER_OTLP_ENDPOINT` is set (`src/hono/tracing.ts`).
+Without that variable, or with `OTEL_SDK_DISABLED=true`, it creates no spans and sends no trace headers.
+
+- `tracingMiddleware` starts one `SERVER` span for each request and continues the trace of a caller that sends `traceparent`. Health and metrics routes get no span.
+- Outbound `fetch` calls get a `CLIENT` span and carry `traceparent`, so the Django span for an API call is a child of the request span.
+- `OTEL_TRACES_SAMPLER_ARG` sets the share of requests that are traced, from `0` to `1`. The default is `0`. A caller's sampled flag does not raise that share, because any client can send it. A caller that did not sample its trace gets no span.
+- The PostHog API follows the sampling decision it receives, so it exports a span for an MCP call only when the Hono runtime sampled that request. Before tracing was on here, the API sampled those calls at its own rate. A sample ratio below the API's rate therefore lowers the number of API spans for MCP traffic.
+- `OTEL_SERVICE_NAME` sets the service name on the spans. The default is `posthog-mcp`.
+
+The Cloudflare Worker emits no spans and passes request headers through, so a caller's `traceparent` reaches the Hono runtime unchanged.
+The server is one esbuild bundle, so instrumentations that patch modules when they load do not work here.
+Add spans through the OpenTelemetry API, or through an instrumentation that reads diagnostics channels, as the undici one does.
 
 ## OAuth Flow
 

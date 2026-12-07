@@ -380,9 +380,9 @@ export class ApiClient {
                 'x-posthog-mcp-oauth-client-name': this.config.oauthClientName,
                 // Forward MCP session and conversation ids so backend logs and OTLP
                 // spans for downstream API hops can correlate with the same MCP context
-                // the events carry. This is attribute-based correlation only — we do
-                // not forward `traceparent` (the Worker emits no OTLP today), so the
-                // Django-rooted span is not a child of any Worker-side span.
+                // the events carry. These attributes still correlate the unsampled
+                // requests, for which the Hono runtime exports no span. The runtime's
+                // undici instrumentation adds `traceparent` to the request itself.
                 'x-posthog-mcp-session-id': this.config.mcpSessionId,
                 'x-posthog-mcp-conversation-id': this.config.mcpConversationId,
                 // Forward the sandbox task id so API writes are attributed to the agent's task.

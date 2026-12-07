@@ -3,6 +3,7 @@ import type Redis from 'ioredis'
 
 import type { Lifecycle } from './app'
 import { shuttingDown as shuttingDownMetric } from './metrics'
+import type { Tracing } from './tracing'
 
 const SHUTDOWN_GRACE_MS = parseInt(process.env.SHUTDOWN_GRACE_MS || '300000', 10)
 const SHUTDOWN_PRESTOP_DELAY_MS = parseInt(process.env.SHUTDOWN_PRESTOP_DELAY_MS || '0', 10)
@@ -13,8 +14,9 @@ export function registerShutdownHandlers(opts: {
     server: ServerType
     lifecycle: Lifecycle
     redis: InstanceType<typeof Redis>
+    tracing: Tracing | null
 }): void {
-    const { server, lifecycle, redis } = opts
+    const { server, lifecycle, redis, tracing } = opts
     let shuttingDown = false
 
     const shutdown = async (signal: string): Promise<void> => {
@@ -40,6 +42,12 @@ export function registerShutdownHandlers(opts: {
             await redis.quit()
         } catch (err) {
             console.error('[MCP] Redis quit failed:', err)
+        }
+
+        try {
+            await tracing?.shutdown()
+        } catch (err) {
+            console.error('[MCP] Tracing shutdown failed:', err)
         }
 
         process.exit(0)
