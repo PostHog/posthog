@@ -6093,13 +6093,15 @@ Note: The product-templates list pages by a 1-based path segment and returns onl
 
 Re-audited 2026-11-19 against: <https://docs.fourthwall.com/llms.txt>
 
-- [ ] `Membership posts (GET /open-api/v1.1/memberships/posts)` — Creator posts published to members, for content and engagement analysis (medium)
-- [ ] `Giveaway packages (GET /open-api/v1.0/giveaway-links/packages)` — Giveaway packages a shop created, tied to gifting activity (low)
-- [ ] `Thank-you contributions (GET /open-api/v1.0/thank-you-contributions)` — Contributions awaiting a thank you, useful for supporter follow-up (low)
-- [ ] `Post tags (GET /open-api/v1.1/memberships/tags/posts)` — Tag lookup for membership posts (low)
+- [x] `Membership posts (GET /open-api/v1.1/memberships/posts)` — Creator posts published to members, for content and engagement analysis (medium)
+- [x] `Giveaway packages (GET /open-api/v1.0/giveaway-links/packages)` — Giveaway packages a shop created, tied to gifting activity (low)
+- [x] `Thank-you contributions (GET /open-api/v1.0/thank-you-contributions)` — Contributions awaiting a thank you, useful for supporter follow-up (low)
+- [x] `Post tags (GET /open-api/v1.1/memberships/tags/posts)` — Tag lookup for membership posts (low)
 - [ ] `Post series (GET /open-api/v1.1/memberships/series/posts)` — Series lookup grouping membership posts (low)
 
 Note (2026-11-19): Read llms.txt and confirmed each path on its reference page. Membership posts, tags and series use a v1.1 path; our source pins v1.0, so the version pin needs a check. Excluded webhooks, media library uploads, streaming, carts, and single-record gets.
+
+Note (2026-12-06): Added `membership_posts`, `membership_post_tags`, `giveaway_packages` and `thank_you_contributions` as full-refresh tables. The v1.0 memberships paths return 404, so the two membership tables call v1.1 while the rest of the source stays on v1.0. The memberships API does not document its page base, so its paginator follows the page number each response reports.
 
 ## Framer — gaps
 
