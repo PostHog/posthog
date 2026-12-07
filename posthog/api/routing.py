@@ -612,6 +612,8 @@ class TeamAndOrgViewSetMixin(_GenericViewSet):
 
         get_queryset() applies this filter only to the list action. A detail=False action that returns
         many rows must call it, or it returns objects the user has no access to.
+        This method does not apply a viewset's override of _filter_queryset_by_access_level.
+        A viewset with such an override must apply the override's extra rules itself.
         """
         # Service credentials (TST, PSAK) authenticate as synthetic users UserAccessControl
         # can't evaluate (a `created_by=<synthetic user>` filter would raise). They're gated

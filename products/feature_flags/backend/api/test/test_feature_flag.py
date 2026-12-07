@@ -9056,9 +9056,8 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         self.assertNotIn(str(blocked_flag.id), keys)
 
     def test_member_with_explicit_viewer_grant_can_bulk_keys_default_none_flag(self) -> None:
-        # Inverse of the test above — exercises the allowed_resource_ids branch
-        # of filter_queryset_by_access_level: a flag with a team-wide "none"
-        # default plus an explicit viewer grant for this member must round-trip.
+        # This is the inverse of the test above. A flag with a team-wide "none"
+        # default and an explicit viewer grant for this member must round-trip.
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
             {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
@@ -9123,13 +9122,10 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         self.assertEqual(response.json()["keys"].get(str(flag.id)), "default-none-flag")
 
     def test_member_blocked_from_bulk_keys_via_explicit_deny_on_individual_flag(self) -> None:
-        # Exercises the exclude() branch of filter_queryset_by_access_level
-        # (user_access_control.py line 937): the team-wide default is permissive
-        # (no resource-level "none" row), but this flag carries an explicit
+        # The team-wide default is permissive, but this flag carries an explicit
         # "none" ACL for the caller's membership. bulk_keys must still drop it.
-        # The existing IDOR tests all hit the filter() branch (line 931) via a
-        # team-wide deny; without this case, a regression that only handled
-        # team-wide denies would ship clean.
+        # The other IDOR tests deny the flag team-wide, so only this case catches
+        # a filter that ignores per-member denies.
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
             {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
@@ -9163,10 +9159,8 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         self.assertNotIn(str(flag.id), response.json()["keys"])
 
     def test_creator_still_sees_denied_flag_in_bulk_keys(self) -> None:
-        # filter_queryset_by_access_level deliberately preserves
-        # Q(created_by=self._user) in both branches (user_access_control.py
-        # lines 931 and 937), so creators retain visibility of their own flags
-        # even with a deny ACL. This mirrors the list endpoint's contract.
+        # The list filter keeps a creator's own flags visible even under a deny ACL,
+        # and bulk_keys uses the same filter.
         # Pinning it so a future "harden the IDOR fix" patch can't silently
         # strip the creator clause and diverge bulk_keys from list.
         self.organization.available_product_features = [
