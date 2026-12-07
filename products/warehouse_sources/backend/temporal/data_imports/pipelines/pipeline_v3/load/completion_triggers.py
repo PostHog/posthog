@@ -1,6 +1,7 @@
 """Fire-and-forget Temporal starts after a run completes: DuckLake registration, post-import and the schedule resume."""
 
 import uuid
+import functools
 from typing import Literal
 
 from django.conf import settings
@@ -79,17 +80,27 @@ def resume_schedule_after_run(export_signal: ExportSignalMessage) -> None:
         capture_exception(e)
 
 
-def _ducklake_registration_allowed(team_id: int) -> bool | None:
-    """Shadow of the registration gate's first condition, logged with the start. None when it cannot answer."""
+def _organization_id_for_team(team_id: int) -> str | None:
+    """The team's organization id, or None when the lookup fails."""
     try:
         from posthog.models import Team
 
+        return str(Team.objects.only("organization_id").get(id=team_id).organization_id)
+    except Exception:
+        logger.warning("registration_organization_lookup_failed", team_id=team_id, exc_info=True)
+        return None
+
+
+def _ducklake_registration_allowed(organization_id: str | None) -> bool | None:
+    """Shadow of the registration gate's first condition, logged with the start. None when it cannot answer."""
+    if organization_id is None:
+        return None
+    try:
         from products.managed_warehouse.backend.facade.access import data_imports_registration_allowed
 
-        organization_id = Team.objects.only("organization_id").get(id=team_id).organization_id
-        return data_imports_registration_allowed(str(organization_id))
+        return data_imports_registration_allowed(organization_id)
     except Exception:
-        logger.warning("ducklake_registration_precheck_failed", team_id=team_id, exc_info=True)
+        logger.warning("ducklake_registration_precheck_failed", organization_id=organization_id, exc_info=True)
         return None
 
 
@@ -135,24 +146,29 @@ def _start_register_workflow(
     async_to_sync(_start)()
 
 
-def _gigahog_shadow_enabled(team_id: int) -> bool:
-    """Whether the team's organization has the Gigahog shadow registration flag on. A missing answer counts as off."""
-    from posthog.models import Team
+def _gigahog_shadow_enabled(organization_id: str | None) -> bool:
+    """Whether the flag answers that the organization has the Gigahog shadow registration. A missing answer counts as off.
 
+    Starting a run on a missing answer would double the workflow starts of every import whenever a process has no
+    flag answer. A skipped shadow run is not lost, because the next sync registers the current generation.
+    """
+    if organization_id is None:
+        return False
     from products.managed_warehouse.backend.facade.access import data_imports_gigahog_shadow_enabled
 
-    organization_id = Team.objects.only("organization_id").get(id=team_id).organization_id
-    return data_imports_gigahog_shadow_enabled(str(organization_id)) is True
+    return data_imports_gigahog_shadow_enabled(organization_id) is True
 
 
-def _trigger_gigahog_shadow_registration(export_signal: ExportSignalMessage, prepared_queryable_folder: str) -> None:
+def _trigger_gigahog_shadow_registration(
+    export_signal: ExportSignalMessage, prepared_queryable_folder: str, organization_id: str | None
+) -> None:
     """Start a second registration run that writes the import to Gigahog next to the primary one.
 
     The run has its own workflow id, so it cannot collide with the primary run, and it never raises, so it cannot
     affect the primary trigger or the sync. The workflow decides from the organization's backend whether it applies.
     """
     try:
-        if not _gigahog_shadow_enabled(export_signal.team_id):
+        if not _gigahog_shadow_enabled(organization_id):
             return
         _start_register_workflow(export_signal, prepared_queryable_folder, destination="gigahog")
         logger.info(
@@ -197,10 +213,13 @@ def trigger_ducklake_register_data_imports(export_signal: ExportSignalMessage, p
         # check discards anyway.
         return
 
+    # One lookup, made only when the primary check or the shadow check needs it, and shared by both.
+    organization_id = functools.cache(lambda: _organization_id_for_team(export_signal.team_id))
+
     try:
         _start_register_workflow(export_signal, prepared_queryable_folder, destination=None)
         # After the start, so a deployment that cannot start workflows pays nothing for the shadow.
-        registration_allowed = _ducklake_registration_allowed(export_signal.team_id)
+        registration_allowed = _ducklake_registration_allowed(organization_id())
         logger.info(
             "ducklake_registration_workflow_started",
             team_id=export_signal.team_id,
@@ -227,7 +246,7 @@ def trigger_ducklake_register_data_imports(export_signal: ExportSignalMessage, p
         )
         capture_exception(e)
 
-    _trigger_gigahog_shadow_registration(export_signal, prepared_queryable_folder)
+    _trigger_gigahog_shadow_registration(export_signal, prepared_queryable_folder, organization_id())
 
 
 def trigger_post_import_workflow(export_signal: ExportSignalMessage, table_size_written: bool = False) -> None:

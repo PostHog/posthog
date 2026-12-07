@@ -1834,7 +1834,7 @@ class TestDuckLakeRegistrationTrigger:
         shadow_error: Exception | None,
         expected_starts: list[str],
         mock_connect: AsyncMock,
-        _mock_teams: MagicMock,
+        mock_teams: MagicMock,
         _mock_capture: MagicMock,
     ) -> None:
         async def start_workflow(_run: Any, inputs: Any, **kwargs: Any) -> None:
@@ -1865,6 +1865,7 @@ class TestDuckLakeRegistrationTrigger:
             for call in client.start_workflow.call_args_list
         ]
         assert [kind for kind, _ in starts] == expected_starts
+        mock_teams.only.assert_called_once()
         primary_id = f"ducklake-register-data-imports-1-{signal.schema_id}"
         assert [workflow_id for _, workflow_id in starts] == [primary_id, f"{primary_id}-gigahog"][: len(starts)]
 
