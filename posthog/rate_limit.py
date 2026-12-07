@@ -953,6 +953,11 @@ class MetricSuggestionListSustainedRateThrottle(_UserBucketRateThrottle):
     rate = "300/hour"
 
 
+class MetricSuggestionRefreshRateThrottle(_UserBucketRateThrottle):
+    scope = "metric_suggestion_refresh"
+    rate = "20/hour"
+
+
 # A metric write that changes its name, description or unit schedules an embedding call, so writes get
 # the same kind of team bucket. Setting up a catalog creates a few dozen metrics at a time.
 class MetricWriteBurstRateThrottle(_TeamBucketRateThrottle):

@@ -117,6 +117,7 @@ _AUTHORING_PRODUCTS = (
     Product.TODAY.value,
     "",
 )
+_NOTEBOOK_CHART = f"{Product.NOTEBOOKS.value}-"
 # Background reads, and the built-in scenes that product analytics tags as its own.
 _EXCLUDED_FEATURES = (
     "cache_warmup",
@@ -400,11 +401,15 @@ class MeasureFolder:
         return self._measures_by_sql[key]
 
     def sample_insights(self, digest: str) -> frozenset[int] | None:
-        """The saved insights that ran the measure's example query, when no other surface ran it. Else None."""
+        """The saved insights that ran the measure's example query, when only insights and notebooks ran it. Else None.
+
+        A notebook can be private, and the query log holds no notebook id, so a notebook query counts as a saved surface
+        that no reader can open. A query that only notebooks ran gives an empty set, and every reader is then denied.
+        """
         charts = self._groups[digest].sample_charts
-        if not charts or any(not chart.startswith("insight-") for chart in charts):
+        if not charts or any(not chart.startswith(("insight-", _NOTEBOOK_CHART)) for chart in charts):
             return None
-        return frozenset(int(chart.removeprefix("insight-")) for chart in charts)
+        return frozenset(int(chart.removeprefix("insight-")) for chart in charts if chart.startswith("insight-"))
 
     def _group(self, measure: MeasureFingerprint, sql: str, charts: frozenset[str] = frozenset()) -> _Accumulator:
         if measure.digest not in self._groups:

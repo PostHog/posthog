@@ -157,12 +157,14 @@ class TestMeasureFolder(SimpleTestCase):
     @parameterized.expand(
         [
             ("only_saved_insights", frozenset({"insight-7", "insight-9"}), False, frozenset({7, 9})),
-            ("an_insight_and_a_notebook", frozenset({"insight-7", "notebook-3"}), False, None),
+            ("an_insight_and_a_notebook", frozenset({"insight-7", "notebooks-3"}), False, frozenset({7})),
+            ("only_a_notebook", frozenset({"notebooks-3"}), False, frozenset()),
+            ("an_insight_and_the_sql_editor", frozenset({"insight-7", "sql_editor-3"}), False, None),
             ("no_saved_surface", frozenset(), False, None),
             ("an_agent_query_first", frozenset({"insight-7"}), True, None),
         ]
     )
-    def test_a_sample_is_limited_to_insights_only_when_saved_insights_alone_ran_it(
+    def test_a_sample_is_limited_to_insights_only_when_insights_and_notebooks_alone_ran_it(
         self, _name: str, charts: frozenset[str], agent_first: bool, expected: frozenset[int] | None
     ) -> None:
         folder = MeasureFolder()

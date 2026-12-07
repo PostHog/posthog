@@ -176,12 +176,15 @@ def store_suggestions(
 
     A reader sees the whole old list or the whole new list. A row from an earlier run keeps its draft for reuse.
     ``samples`` holds an example query of each measure. Each measure of a proposal stores the tables and the insights
-    of its query, not the query, because a read of the list checks them against the reader's access.
+    of its query, not the query, because a read of the list checks them against the reader's access. A new draft
+    stores the tables of the query it came from, also when it makes no proposal, so a later run that reuses it keeps them.
     """
     canonical_team_id = resolve_effective_team_id(team_id)
     digests = {digest for proposal in proposals for digest in proposal.fingerprint_digests}
     # A missing sample reads as a query that did not parse, so the read fails closed.
-    tables = {digest: _tables_of(samples[digest].sql) if digest in samples else None for digest in digests}
+    tables = {
+        digest: _tables_of(samples[digest].sql) if digest in samples else None for digest in digests | set(drafted)
+    }
     insights = _sample_insights(canonical_team_id, {digest: samples[digest] for digest in digests if digest in samples})
     rows = MetricSuggestion.objects.for_team(canonical_team_id, canonical=True)
     new_rows = [
@@ -194,6 +197,7 @@ def store_suggestions(
             definition=draft.definition if draft else "",
             merge_key=draft.merge_key if draft else "",
             draft_model=DRAFT_MODEL,
+            sample_tables=tables[digest],
         )
         for digest, draft in drafted.items()
     ]
@@ -219,9 +223,12 @@ def store_suggestions(
             digest = row.fingerprint_digest
             if lead := leads.get(digest):
                 row.proposal = _PROPOSAL_ADAPTER.dump_python(lead, mode="json")
-            # A reused draft came from an earlier example query, so the row keeps the tables of every query it saw.
+            # A reused draft came from an earlier example query, so the row keeps the tables of every query it saw. When
+            # one of those queries did not parse, the tables that informed the draft stay unknown.
             known = tables[digest]
-            row.sample_tables = None if known is None else sorted(set(known) | set(row.sample_tables or ()))
+            row.sample_tables = (
+                None if known is None or row.sample_tables is None else sorted(set(known) | set(row.sample_tables))
+            )
             row.sample_insights = insights.get(digest)
         rows.bulk_update(changed, ["proposal", "sample_tables", "sample_insights"])
 
@@ -543,17 +550,18 @@ def start_proposed_metrics_run(team_id: int, user_id: int) -> None:
     )
 
     canonical_team_id = resolve_effective_team_id(team_id)
+    cooldown_key = _manual_run_cooldown_key(canonical_team_id)
+    # The eligibility check reads the compute list over the network, so a start that the cooldown refuses stops first.
+    if get_client().exists(cooldown_key):
+        raise ProposedMetricsCooldown()
+    # The weekly run has its own workflow id, so the workflow id check misses it. A start while it holds the project
+    # would run nothing and still use the cooldown.
+    if get_client().exists(_run_reservation_key(canonical_team_id)):
+        raise ProposedMetricsRunInFlight()
     if not project_is_eligible(canonical_team_id):
         raise ProjectNotEligible()
     # One id per project, so a second start while a manual run is in flight fails instead of drafting twice.
     workflow_id = f"{PROPOSED_METRICS_WORKFLOW_NAME}-team-{canonical_team_id}"
-    # Temporal accepts the workflow id again once the earlier run closes, so the id alone does not limit how often
-    # runs start. Session requests skip the default API throttles, so the cooldown is the only limit for them.
-    # The weekly run has its own workflow id, so the id check misses it. A start while it holds the project would run
-    # nothing and still use the cooldown.
-    if get_client().exists(_run_reservation_key(canonical_team_id)):
-        raise ProposedMetricsRunInFlight()
-    cooldown_key = _manual_run_cooldown_key(canonical_team_id)
     if not get_client().set(cooldown_key, user_id, nx=True, ex=int(MANUAL_RUN_COOLDOWN.total_seconds())):
         raise ProposedMetricsCooldown()
     try:

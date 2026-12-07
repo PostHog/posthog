@@ -428,7 +428,7 @@ class TestMetricSuggestionAPI(APIBaseTest):
         }
         store_suggestions(self.team.id, drafts, list(proposals), samples)
 
-    def _deny_query_access(self) -> None:
+    def _deny_query_access(self, resource: str = "query") -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
@@ -437,7 +437,7 @@ class TestMetricSuggestionAPI(APIBaseTest):
         self.organization_membership.save(update_fields=["level"])
         create_access_control(
             team_id=self.team.id,
-            resource="query",
+            resource=resource,
             access_level="none",
             organization_member_id=self.organization_membership.id,
         )
@@ -509,8 +509,9 @@ class TestMetricSuggestionAPI(APIBaseTest):
                 "select count() from events",
                 True,
                 None,
+                True,
             ),
-            ("an_empty_definition", ["a"], {"a": "select count() from events"}, "", True, None),
+            ("an_empty_definition", ["a"], {"a": "select count() from events"}, "", True, None, True),
             (
                 "a_later_measure_reads_a_denied_table",
                 ["a", "b"],
@@ -518,6 +519,7 @@ class TestMetricSuggestionAPI(APIBaseTest):
                 "select count() from events",
                 False,
                 None,
+                True,
             ),
             (
                 "a_long_sample_that_reads_a_denied_table_at_its_end",
@@ -526,8 +528,9 @@ class TestMetricSuggestionAPI(APIBaseTest):
                 "select count() from events",
                 False,
                 None,
+                True,
             ),
-            ("a_measure_with_no_stored_row", ["a", "b"], {"a": "select count() from events"}, "", False, None),
+            ("a_measure_with_no_stored_row", ["a", "b"], {"a": "select count() from events"}, "", False, None, True),
             # The draft is reused, so it can still hold what the earlier query read.
             (
                 "an_earlier_sample_read_a_denied_table",
@@ -536,6 +539,16 @@ class TestMetricSuggestionAPI(APIBaseTest):
                 "select count() from events",
                 False,
                 {"a": "select sum(amount) from billing"},
+                True,
+            ),
+            (
+                "an_earlier_sample_off_the_list_read_a_denied_table",
+                ["a"],
+                {"a": "select count() from events"},
+                "select count() from events",
+                False,
+                {"a": "select sum(amount) from billing"},
+                False,
             ),
         ]
     )
@@ -548,6 +561,7 @@ class TestMetricSuggestionAPI(APIBaseTest):
         definition: str,
         shown: bool,
         earlier_samples: dict[str, str] | None,
+        listed_earlier: bool,
         create_database: MagicMock,
     ) -> None:
         create_database.return_value = MagicMock(_denied_tables={"billing"}, get_view_names=MagicMock(return_value=[]))
@@ -556,10 +570,11 @@ class TestMetricSuggestionAPI(APIBaseTest):
             digest: ProposalDraft(name="paidRevenue", description="d", definition=definition, merge_key="paid revenue")
             for digest in samples
         }
-        for run_samples in [earlier_samples, samples]:
-            if run_samples is not None:
-                stored = {digest: StoredSample(sql=sql, insight_ids=None) for digest, sql in run_samples.items()}
-                store_suggestions(self.team.id, drafts, [proposal], stored)
+        if earlier_samples is not None:
+            earlier = {digest: StoredSample(sql=sql, insight_ids=None) for digest, sql in earlier_samples.items()}
+            store_suggestions(self.team.id, drafts, [proposal] if listed_earlier else [], earlier)
+        current = {digest: StoredSample(sql=sql, insight_ids=None) for digest, sql in samples.items()}
+        store_suggestions(self.team.id, {} if earlier_samples is not None else drafts, [proposal], current)
 
         with patch(_UI_FLAG, return_value=True):
             response = self.client.get(self.url)
@@ -700,6 +715,20 @@ class TestMetricSuggestionAPI(APIBaseTest):
         [_refused, accepted] = self.temporal.start_workflow.await_args_list
         assert accepted.args == ("data-catalog-proposed-metrics", ProposedMetricsInput(team_ids=[self.team.id]))
         assert accepted.kwargs["id"] == f"data-catalog-proposed-metrics-team-{self.team.id}"
+
+    @parameterized.expand([("no_catalog_access", "data_catalog"), ("no_query_access", "query")])
+    def test_a_refresh_from_an_environment_needs_access_in_the_main_environment(
+        self, _name: str, resource: str
+    ) -> None:
+        environment = Team.objects.create(organization=self.organization, name="Staging", parent_team=self.team)
+        self._deny_query_access(resource)
+        ui_flag, compute_flags, temporal = self._flags()
+
+        with ui_flag, compute_flags, temporal:
+            response = self.client.post(f"/api/projects/{environment.id}/data_catalog/metric_suggestions/refresh/")
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+        assert self.temporal.start_workflow.await_count == 0
 
     def test_a_person_without_query_access_sees_no_suggestions(self) -> None:
         self._store(_proposal("paidRevenue"))

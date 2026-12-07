@@ -41,6 +41,7 @@ from posthog.rate_limit import (
     MetricSearchSustainedRateThrottle,
     MetricSuggestionListBurstRateThrottle,
     MetricSuggestionListSustainedRateThrottle,
+    MetricSuggestionRefreshRateThrottle,
     MetricWriteBurstRateThrottle,
     MetricWriteSustainedRateThrottle,
 )
@@ -751,6 +752,8 @@ class MetricSuggestionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 MetricSuggestionListBurstRateThrottle(),
                 MetricSuggestionListSustainedRateThrottle(),
             ]
+        if getattr(self, "action", None) == "refresh":
+            return [*super().get_throttles(), MetricSuggestionRefreshRateThrottle()]
         return super().get_throttles()
 
     def _require_enabled(self, request: Request) -> None:
@@ -758,13 +761,24 @@ class MetricSuggestionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if not api.proposed_metrics_enabled(cast(User, request.user), self.team):
             raise NotFound()
 
-    def _may_query(self, request: Request) -> bool:
+    def _may_query(self, request: Request, team_id: int | None = None) -> bool:
         # Session users carry no scopes, and AccessControlPermission checks only the data_catalog resource, so
         # check query RBAC here. Each suggestion comes from the project's queries and holds a query of its own.
         return authorization.check(
-            resource=Resource(type=ResourceType.QUERY, project_id=self.team.pk),
+            resource=Resource(type=ResourceType.QUERY, project_id=team_id or self.team.pk),
             action=Action.VIEW,
             subject=request_subject(request),
+        )
+
+    def _may_refresh_main_environment(self, request: Request) -> bool:
+        """A run replaces the suggestions of the project's main environment, so a start from another environment needs
+        the same access in the main environment. AccessControlPermission checked only the environment in the URL."""
+        main_id = self.team.parent_team_id
+        if main_id is None:
+            return True
+        main_access = self.user_access_control.for_team_ids([main_id])[main_id]
+        return main_access.check_access_level_for_resource("data_catalog", "editor") and self._may_query(
+            request, main_id
         )
 
     @extend_schema(responses={200: MetricSuggestionListSerializer})
@@ -803,6 +817,11 @@ class MetricSuggestionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         self._require_enabled(request)
         if not self._may_query(request):
             raise PermissionDenied("You need query access to refresh suggested metrics.")
+        if not self._may_refresh_main_environment(request):
+            raise PermissionDenied(
+                "You need edit access to the data catalog and query access in this project's main environment to "
+                "refresh suggested metrics."
+            )
         try:
             api.start_proposed_metrics_run(self.team_id, cast(User, request.user).id)
         except api.ProjectNotEligible:
