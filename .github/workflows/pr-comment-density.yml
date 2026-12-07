@@ -22,9 +22,13 @@ jobs:
         steps:
             - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
+                  # The size check diffs the PR merge commit against its first
+                  # parent, the base branch head.
+                  fetch-depth: 2
                   sparse-checkout: |
                       .github/scripts/check_comment_density.py
                       .github/scripts/check_call_assertions.py
+                      .github/scripts/check_size_ratchet.py
                       .github/scripts/post-diff-check-section.mjs
                       .github/scripts/post-required-reviewers-section.mjs
                       frontend/bin/ci-report
@@ -73,6 +77,29 @@ jobs:
                   STATUS: ${{ steps.call-assertions.outputs.status }}
                   SUMMARY: ${{ steps.call-assertions.outputs.summary }}
                   BODY: ${{ steps.call-assertions.outputs.body }}
+              run: node .github/scripts/post-diff-check-section.mjs
+
+            # Reads blobs with git, so it also runs when the API diff is too large.
+            # A sparse checkout fetches no blobs outside it, and the script would
+            # fetch each one on its own; one diff fetches them all in a batch.
+            - name: Measure file and function size
+              id: size-ratchet
+              if: ${{ !cancelled() }}
+              continue-on-error: true
+              run: |
+                  timeout 60 git diff --numstat HEAD^1 HEAD -- products/workflows products/messaging products/cdp nodejs/src/cdp > /dev/null \
+                      || echo "::notice::Could not prefetch the changed files; reading them one by one."
+                  python3 .github/scripts/check_size_ratchet.py --base HEAD^1
+
+            - name: Post file and function size to the CI report
+              if: ${{ !cancelled() }}
+              env:
+                  GITHUB_TOKEN: ${{ github.token }}
+                  SECTION_ID: size-ratchet
+                  AVAILABLE: ${{ steps.size-ratchet.outcome == 'success' }}
+                  STATUS: ${{ steps.size-ratchet.outputs.status }}
+                  SUMMARY: ${{ steps.size-ratchet.outputs.summary }}
+                  BODY: ${{ steps.size-ratchet.outputs.body }}
               run: node .github/scripts/post-diff-check-section.mjs
 
             - name: Post ruleset required reviewers to the CI report
