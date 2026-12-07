@@ -1,3 +1,4 @@
+import re
 from collections.abc import Callable
 from time import perf_counter
 from typing import Any, Optional
@@ -46,9 +47,13 @@ EXPORT_TIMER = Histogram(
 )
 
 
+_RENDER_TOKEN = re.compile(r"(token=)[^&\s\"']+")
+
+
 def _record_export_failure(exported_asset: ExportedAsset, e: Exception) -> None:
     failure_type = classify_failure_type(e)
-    exported_asset.exception = str(e)
+    # A browser error names the page it loaded, and that address carries the render token.
+    exported_asset.exception = _RENDER_TOKEN.sub(r"\1***", str(e))
     exported_asset.exception_type = type(e).__name__
     exported_asset.failure_type = failure_type
     exported_asset.save(update_fields=["exception", "exception_type", "failure_type"])

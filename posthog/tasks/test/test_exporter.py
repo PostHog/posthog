@@ -399,6 +399,23 @@ class TestExportAssetFailureRecording(APIBaseTest):
         assert asset.exception_type == "QueryError"
         assert asset.failure_type == "user"
 
+    @patch("posthog.tasks.exporter.posthoganalytics.capture")
+    @patch("products.exports.backend.tasks.image_exporter.export_image")
+    def test_stored_error_leaves_out_the_render_token(
+        self, mock_export_direct: MagicMock, mock_capture: MagicMock
+    ) -> None:
+        mock_export_direct.side_effect = Exception(
+            "Page.goto: net::ERR_ABORTED at https://app.example.com/exporter?token=abc.def&legend=true"
+        )
+        asset = ExportedAsset.objects.create(team=self.team, export_format=ExportedAsset.ExportFormat.PNG)
+
+        exporter.export_asset(asset.id)
+
+        asset.refresh_from_db()
+        assert asset.exception == (
+            "Page.goto: net::ERR_ABORTED at https://app.example.com/exporter?token=***&legend=true"
+        )
+
     @parameterized.expand(
         [
             (ClickHouseAtCapacity(),),
