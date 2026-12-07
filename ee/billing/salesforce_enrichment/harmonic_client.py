@@ -58,9 +58,8 @@ class AsyncHarmonicClient:
     - Domain variation fallbacks (www., non-www)
     - Automatic session management via context manager
 
-    ``priority`` has no default, so every caller picks its egress lane. Signup enrichment and the
-    ICP re-enrichment sweep pass CRITICAL. Background work passes BATCH and must handle
-    ``HarmonicEgressBudgetExhausted``, because the limiter sheds BATCH calls when the budget is tight.
+    ``priority`` has no default, so every caller picks its egress lane. A caller on a sheddable lane
+    must handle ``HarmonicEgressBudgetExhausted``, because the limiter sheds those calls when the budget is tight.
 
     ``query`` is the GraphQL document for the company lookups. A caller that needs more company fields than
     the default passes its own document, so that the payload of the other callers does not grow.
