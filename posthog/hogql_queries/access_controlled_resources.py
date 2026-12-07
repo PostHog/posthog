@@ -120,6 +120,9 @@ class _WarehouseCatalog:
     view_queries: dict[str, object] = field(default_factory=dict)
     looked_up_names: set[str] = field(default_factory=set)
     walked_views: set[str] = field(default_factory=set)
+    # The names this walk's own definitions read. Lookups are shared across walks, so a check on one
+    # materialized view must not see the names another view's walk looked up.
+    read_names: set[str] = field(default_factory=set)
 
     def for_next_fingerprint(self) -> "_WarehouseCatalog":
         """A catalog that reuses these name lookups but walks views afresh. Walked views must not carry
@@ -174,6 +177,7 @@ class _WarehouseCatalog:
 
         from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
 
+        self.read_names |= names
         unknown_names = names - self.looked_up_names
         if unknown_names:
             # An authored model is also queryable as `models.<stored name>` (see the schema build in
@@ -222,6 +226,11 @@ def shared_warehouse_lookups() -> Iterator[None]:
         yield
     finally:
         _shared_catalogs.reset(token)
+
+
+def warehouse_lookups(team_id: int) -> _WarehouseCatalog:
+    """Name lookups to pass as `_catalog.for_next_fingerprint()` to several walks in one query."""
+    return _WarehouseCatalog(team_id=team_id)
 
 
 def preload_warehouse_lookups(team_id: int, hogql_queries: Iterable[str]) -> None:
@@ -371,7 +380,7 @@ def queried_access_controlled_resources(
         ):
             scopes.add("ticket")
 
-        for name in table_names:
+        for name in collector.table_names:
             scopes |= _TRANSITIVE_SYSTEM_TABLE_SCOPES.get(name, frozenset())
 
         # The catalog-enriched information_schema tables aren't PostgresTables, so they're absent from
@@ -415,7 +424,7 @@ def queried_access_controlled_resources(
         # fingerprint runs before any database), so resolve referenced warehouse objects with a light
         # name lookup. We only add the scope here; the specific denied object IDs are folded into the
         # cache key by AnalyticsQueryRunner._get_object_access_restrictions.
-        non_system_names = table_names - set(system_scopes)
+        non_system_names = collector.table_names - set(system_scopes)
         if non_system_names:
             views = catalog.get_views(non_system_names)
             # Inside a view walk the parent view already added warehouse_table, so skip the table lookup.

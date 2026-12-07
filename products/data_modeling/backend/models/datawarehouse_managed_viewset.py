@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID
 
 from django.db import connection, models, transaction
+from django.utils import timezone
 
 import structlog
 
@@ -208,6 +209,8 @@ class DataWarehouseManagedViewSet(CreatedMetaFields, UpdatedMetaFields, UUIDTMod
                     saved_query = stored_view
                     if saved_query.query != view.query:
                         redefined_ids.add(saved_query.id)
+                        # The materialized-view access gate reads this to tell a stored copy from a newer definition.
+                        saved_query.query_updated_at = timezone.now()
 
                 # Do NOT use get_columns because it runs the query, and these are possibly heavy
                 saved_query.query = view.query
@@ -232,6 +235,7 @@ class DataWarehouseManagedViewSet(CreatedMetaFields, UpdatedMetaFields, UUIDTMod
                             "is_materialized",
                             "sync_frequency_interval",
                             "incremental_config",
+                            "query_updated_at",
                             "updated_at",
                         ]
                     )
