@@ -18,6 +18,9 @@ import { usePresence } from './usePresence'
 import { bottomOffset, useScreenInsets } from './useScreenInsets'
 import { useSheetDrag } from './useSheetDrag'
 
+// Glass sheets float over the content, so a lighter dim keeps the screen behind them readable.
+const GLASS_SCRIM = { light: 'rgba(28,24,12,0.30)', dark: 'rgba(0,0,0,0.52)' } as const
+
 interface BottomSheetProps {
     visible: boolean
     onClose: () => void
@@ -50,7 +53,7 @@ export function BottomSheet({
     accessibilityLabel,
     testID,
 }: BottomSheetProps): ReactElement | null {
-    const { colors, shadows } = useTheme()
+    const { colors, shadows, scheme } = useTheme()
     const styles = useStyles()
     const insets = useScreenInsets()
     const pane = useOverlayPane()
@@ -60,7 +63,8 @@ export function BottomSheet({
     const width = pane.width
     const topInset = pane.y === 0 ? insets.top : 0
     const bottomMargin = width >= 600 ? insets.bottom + 16 : glass ? 8 : 0
-    const bottomPadding = bottomOffset(insets, 40)
+    // A floating glass sheet already clears the screen edge by its margin, so its content sits lower.
+    const bottomPadding = bottomOffset(insets, glass ? 16 : 40)
     const { mounted, progress } = usePresence(visible, motion.sheet)
     const [height, setHeight] = useState(480)
     const { drag, pan } = useSheetDrag(visible, dismissible ? onClose : undefined, scrollGesture, dragResetKey)
@@ -90,7 +94,11 @@ export function BottomSheet({
     return (
         <OverlayPortal>
             <View style={styles.overlay} testID={testID}>
-                <Scrim color={colors.scrimDark} progress={progress} onPress={dismissible ? onClose : undefined} />
+                <Scrim
+                    color={glass ? GLASS_SCRIM[scheme] : colors.scrimDark}
+                    progress={progress}
+                    onPress={dismissible ? onClose : undefined}
+                />
                 <View
                     style={{
                         position: 'absolute',
@@ -109,7 +117,7 @@ export function BottomSheet({
                             onLayout={onLayout}
                             style={[
                                 styles.sheet,
-                                !glass && shadows.bottomSheet,
+                                glass ? styles.glassSheet : shadows.bottomSheet,
                                 {
                                     paddingHorizontal,
                                     width: glass ? Math.max(0, width - 16) : '100%',
@@ -136,7 +144,7 @@ export function BottomSheet({
                                     />
                                 </View>
                             ) : null}
-                            <View style={styles.grabber} />
+                            <View style={[styles.grabber, glass && styles.glassGrabber]} />
                             <SceneDimensionsContext.Provider
                                 value={{ width: Math.min(width, 600), height: sceneHeight }}
                             >
@@ -165,6 +173,7 @@ const useStyles = createStyles(({ colors }) => ({
         borderTopRightRadius: radii.sheet,
         paddingTop: 10,
     },
+    glassSheet: { paddingTop: 7 },
     grabber: {
         width: 40,
         height: 5,
@@ -172,4 +181,5 @@ const useStyles = createStyles(({ colors }) => ({
         backgroundColor: colors.border,
         alignSelf: 'center',
     },
+    glassGrabber: { width: 38, backgroundColor: `${colors.ink}38` },
 }))

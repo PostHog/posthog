@@ -6,6 +6,7 @@ import { useMobileLiquidGlass } from '@/lib/featureFlags'
 import { BlurEdge } from '@/ui/BlurEdge'
 import { FadeEdge } from '@/ui/FadeEdge'
 import { GlassGroup, GlassSurface } from '@/ui/GlassSurface'
+import { glassSelectionInk } from '@/ui/glassMaterial'
 import { ComposeIcon } from '@/ui/icons/ComposeIcon'
 import { ErrorTriangleIcon } from '@/ui/icons/ErrorTriangleIcon'
 import { FlaskIcon } from '@/ui/icons/FlaskIcon'
@@ -18,6 +19,7 @@ import type { IconProps } from '@/ui/icons/types'
 import { ViewsIcon } from '@/ui/icons/ViewsIcon'
 import { Pressable44 } from '@/ui/Pressable44'
 import { useScreenBlurTarget } from '@/ui/ScreenBlur'
+import { ScrollEdgeBlur } from '@/ui/ScrollEdgeBlur'
 import { createStyles, useTheme } from '@/ui/theme'
 import { iconSizes, layout, radii, type } from '@/ui/tokens'
 import { useAppLayout } from '@/ui/useAppLayout'
@@ -46,11 +48,12 @@ const BAR_GUTTER = 20
 const BAR_GAP = 10
 const SLOT_MIN = 44
 const UNREAD_DOT = 8
+const GLASS_UNREAD_DOT = 12
 const BAR_HEIGHT = 64
 const GLASS_SLOT_HEIGHT = 50
 const GLASS_CHAT_HEIGHT = 58
-const GLASS_SCROLL_BLUR = 26
-const GLASS_SCROLL_WASH = 0.22
+// Glass chrome sits closer to the home indicator, like the system tab bar it imitates.
+const GLASS_DESIGN_BOTTOM = 30
 
 function ErrorsNavIcon(props: IconProps): ReactElement {
     return <ErrorTriangleIcon strokeWidth={2} {...props} />
@@ -114,10 +117,7 @@ function NavSlot({ label, Icon, onPress, selected, rail, glass, unread = false, 
                 </View>
             ) : null}
             <View>
-                <Icon
-                    size={iconSizes.navigation}
-                    color={tinted ? (scheme === 'dark' ? colors.accent : '#AA310D') : undefined}
-                />
+                <Icon size={iconSizes.navigation} color={tinted ? glassSelectionInk(scheme) : undefined} />
                 {unread ? (
                     <View style={[styles.unreadDot, glass && styles.glassUnreadDot]} testID={`${testID}-unread`} />
                 ) : null}
@@ -171,6 +171,7 @@ export function BottomBar({
                 styles.chat,
                 glass ? styles.glassChat : [styles.solidChat, shadows.fab],
                 compactChat && styles.compactChat,
+                compactChat && glass && styles.glassCompactChat,
             ]}
             haptic="selection"
             testID="inbox-chat"
@@ -183,7 +184,7 @@ export function BottomBar({
         <View
             style={[
                 styles.bar,
-                { paddingBottom: bottomOffset(insets, 34) },
+                { paddingBottom: bottomOffset(insets, glass ? GLASS_DESIGN_BOTTOM : 34) },
                 rail && {
                     top: insets.top + 24,
                     bottom: insets.bottom + 16,
@@ -198,20 +199,12 @@ export function BottomBar({
                 },
             ]}
         >
-            {rail ? null : (
+            {rail ? null : glass ? (
+                <ScrollEdgeBlur direction="up" blurTarget={blurTarget ?? screenTarget} />
+            ) : (
                 <>
-                    <BlurEdge
-                        direction="up"
-                        solid={glass ? 0 : 0.6}
-                        curve={glass ? 'smooth' : 'linear'}
-                        intensity={glass ? GLASS_SCROLL_BLUR : undefined}
-                        blurTarget={glass ? (blurTarget ?? screenTarget) : undefined}
-                    />
-                    <FadeEdge
-                        direction="up"
-                        solid={glass ? 0 : 0.6}
-                        opacity={glass ? GLASS_SCROLL_WASH : layout.chromeTint}
-                    />
+                    <BlurEdge direction="up" solid={0.6} />
+                    <FadeEdge direction="up" solid={0.6} opacity={layout.chromeTint} />
                 </>
             )}
             {glass ? (
@@ -256,7 +249,7 @@ export function BottomBar({
     )
 }
 
-const useStyles = createStyles(({ colors }) => ({
+const useStyles = createStyles(({ colors, scheme }) => ({
     bar: {
         position: 'absolute',
         left: 0,
@@ -324,7 +317,8 @@ const useStyles = createStyles(({ colors }) => ({
         backgroundColor: colors.sunken,
     },
     railSlot: { flexBasis: 'auto', flexShrink: 0, width: 46 },
-    glassSlot: { height: GLASS_SLOT_HEIGHT, borderRadius: GLASS_SLOT_HEIGHT / 2 },
+    // Glass slots share the capsule evenly, so the selected platter keeps the bar's 7pt inset at either end.
+    glassSlot: { flexGrow: 1, flexBasis: 0, height: GLASS_SLOT_HEIGHT, borderRadius: GLASS_SLOT_HEIGHT / 2 },
     glassPressed: { opacity: 0.8 },
     unreadDot: {
         position: 'absolute',
@@ -335,12 +329,15 @@ const useStyles = createStyles(({ colors }) => ({
         borderRadius: UNREAD_DOT / 2,
         backgroundColor: colors.blue,
     },
+    // The ring in the page color keeps the dot apart from the selected tint under it.
     glassUnreadDot: {
-        width: UNREAD_DOT + 3,
-        height: UNREAD_DOT + 3,
-        borderRadius: (UNREAD_DOT + 3) / 2,
+        top: -3.5,
+        right: -4.5,
+        width: GLASS_UNREAD_DOT,
+        height: GLASS_UNREAD_DOT,
+        borderRadius: GLASS_UNREAD_DOT / 2,
         borderWidth: 1.5,
-        borderColor: colors.surface,
+        borderColor: scheme === 'dark' ? colors.background : colors.surface,
     },
     chat: {
         height: 56,
@@ -356,8 +353,9 @@ const useStyles = createStyles(({ colors }) => ({
         borderWidth: 1,
         borderColor: colors.ink,
     },
-    glassChat: { height: GLASS_CHAT_HEIGHT, borderRadius: GLASS_CHAT_HEIGHT / 2 },
+    glassChat: { height: GLASS_CHAT_HEIGHT, borderRadius: GLASS_CHAT_HEIGHT / 2, gap: 9, paddingRight: 22 },
     compactChat: { width: 56, paddingLeft: 0, paddingRight: 0, justifyContent: 'center' },
+    glassCompactChat: { width: GLASS_CHAT_HEIGHT },
     glassChatText: { color: colors.onAccent },
     chatText: {
         ...type.button,

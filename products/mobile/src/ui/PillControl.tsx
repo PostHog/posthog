@@ -37,5 +37,5 @@ const useStyles = createStyles(({ colors }) => ({
         paddingVertical: 4,
         paddingHorizontal: 6,
     },
-    glass: { paddingVertical: 4, paddingHorizontal: 7 },
+    glass: { paddingVertical: 4, paddingHorizontal: 4 },
 }))

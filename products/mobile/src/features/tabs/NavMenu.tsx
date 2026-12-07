@@ -59,10 +59,11 @@ interface MenuRowProps {
     Icon: ComponentType<IconProps>
     disabled?: boolean
     onPress: () => void
+    glass: boolean
     testID: string
 }
 
-function MenuRow({ label, Icon, disabled = false, onPress, testID }: MenuRowProps): ReactElement {
+function MenuRow({ label, Icon, disabled = false, onPress, glass, testID }: MenuRowProps): ReactElement {
     const colors = useColors()
     const styles = useStyles()
     return (
@@ -71,8 +72,8 @@ function MenuRow({ label, Icon, disabled = false, onPress, testID }: MenuRowProp
             disabled={disabled}
             accessibilityLabel={label}
             accessibilityState={{ disabled }}
-            pressedBackground={colors.sunken}
-            style={styles.row}
+            pressedBackground={glass ? colors.pressOverlay : colors.sunken}
+            style={[styles.row, glass && styles.glassRow]}
             testID={testID}
         >
             <Icon size={iconSizes.control} color={disabled ? colors.disabled : undefined} />
@@ -104,8 +105,9 @@ export function NavMenu({
     const insets = useScreenInsets()
     const blurTarget = useScreenBlurTarget()
     const { width: windowWidth } = useSceneDimensions()
+    const pressed = glass ? colors.pressOverlay : colors.sunken
     const width = glass
-        ? Math.min(360, Math.max(250, Math.round(windowWidth * 0.65)))
+        ? Math.min(320, Math.max(254, Math.round(windowWidth * 0.65)))
         : Math.min(400, Math.round(windowWidth * 0.75) + 22)
     const cardStyle = useFloatingMenuStyle(topOffset(insets, glass ? TABS_MENU_TOP : 60), width)
     const [pickingProject, setPickingProject] = useState(false)
@@ -161,8 +163,8 @@ export function NavMenu({
                             .filter(Boolean)
                             .join(', ')}
                         accessibilityHint="Switch project"
-                        pressedBackground={colors.sunken}
-                        style={styles.header}
+                        pressedBackground={pressed}
+                        style={[styles.header, glass && styles.glassRow]}
                         testID="nav-project"
                     >
                         <View style={styles.labels}>
@@ -178,7 +180,7 @@ export function NavMenu({
 
                         <ChevronUpDownIcon size={iconSizes.small} color={colors.tertiary} />
                     </Pressable44>
-                    <View style={styles.divider} />
+                    <View style={[styles.divider, glass && styles.glassDivider]} />
                     {confirmingSignOut ? (
                         <SignOutConfirm
                             from="nav_menu"
@@ -186,7 +188,7 @@ export function NavMenu({
                             error={signOutError}
                             onCancel={onCancelSignOut}
                             onConfirm={onConfirmSignOut}
-                            style={styles.confirm}
+                            style={[styles.confirm, glass && styles.glassConfirm]}
                             testIDPrefix="nav"
                         />
                     ) : (
@@ -200,8 +202,8 @@ export function NavMenu({
                                           ? 'PostHog status: All systems operational'
                                           : 'PostHog status'
                                 }
-                                pressedBackground={colors.sunken}
-                                style={styles.row}
+                                pressedBackground={pressed}
+                                style={[styles.row, glass && styles.glassRow]}
                                 onPress={onOpenStatus}
                                 testID="nav-status"
                             >
@@ -222,7 +224,7 @@ export function NavMenu({
                                 </View>
                                 <ExternalLinkIcon size={iconSizes.small} color={colors.tertiary} />
                             </Pressable44>
-                            <View style={[styles.divider, styles.sectionDivider]} />
+                            <View style={[styles.divider, styles.sectionDivider, glass && styles.glassDivider]} />
                             {navList ? (
                                 <>
                                     {navList.showInternalUsersToggle ? (
@@ -233,6 +235,7 @@ export function NavMenu({
                                             label={navList.pin.pinned ? 'Unpin from navigation' : 'Pin to navigation'}
                                             Icon={PinIcon}
                                             onPress={navList.pin.onToggle}
+                                            glass={glass}
                                             testID={navList.pin.pinned ? 'nav-list-unpin' : 'nav-list-pin'}
                                         />
                                     ) : null}
@@ -241,10 +244,13 @@ export function NavMenu({
                                             label="Open on web"
                                             Icon={ExternalLinkIcon}
                                             onPress={navList.onOpenWeb}
+                                            glass={glass}
                                             testID="nav-list-open-web"
                                         />
                                     ) : null}
-                                    <View style={[styles.divider, styles.sectionDivider]} />
+                                    <View
+                                        style={[styles.divider, styles.sectionDivider, glass && styles.glassDivider]}
+                                    />
                                 </>
                             ) : null}
                             {editPins ? (
@@ -254,18 +260,28 @@ export function NavMenu({
                                         Icon={GripIcon}
                                         onPress={editPins.onPress}
                                         disabled={editPins.disabled}
+                                        glass={glass}
                                         testID="views-edit-pins"
                                     />
-                                    <View style={[styles.divider, styles.sectionDivider]} />
+                                    <View
+                                        style={[styles.divider, styles.sectionDivider, glass && styles.glassDivider]}
+                                    />
                                 </>
                             ) : null}
                             <MenuRow
                                 label="Settings"
                                 Icon={SettingsIcon}
                                 onPress={openSettings}
+                                glass={glass}
                                 testID="nav-settings"
                             />
-                            <MenuRow label="Sign out" Icon={SignOutIcon} onPress={onSignOut} testID="nav-sign-out" />
+                            <MenuRow
+                                label="Sign out"
+                                Icon={SignOutIcon}
+                                onPress={onSignOut}
+                                glass={glass}
+                                testID="nav-sign-out"
+                            />
                         </>
                     )}
                 </ScrollView>
@@ -284,7 +300,7 @@ const useStyles = createStyles(({ colors }) => ({
         paddingHorizontal: 10,
         paddingBottom: 12,
     },
-    glassCard: { borderWidth: 0, borderRadius: 28 },
+    glassCard: { borderWidth: 0, borderRadius: 28, paddingHorizontal: 0, paddingBottom: 8 },
     header: {
         minHeight: 52,
         paddingVertical: 12,
@@ -332,8 +348,23 @@ const useStyles = createStyles(({ colors }) => ({
     rowLabelDisabled: {
         color: colors.disabled,
     },
+    // An inset platter keeps the pressed row inside the rounded corners of the card.
+    glassRow: {
+        minHeight: 46,
+        paddingVertical: 11,
+        marginHorizontal: 6,
+        paddingHorizontal: 12,
+        gap: 13,
+    },
+    glassDivider: {
+        marginHorizontal: 18,
+        marginTop: 6,
+        marginBottom: 6,
+        backgroundColor: `${colors.ink}1F`,
+    },
     confirm: {
         paddingHorizontal: 14,
         paddingTop: 8,
     },
+    glassConfirm: { paddingHorizontal: 18 },
 }))

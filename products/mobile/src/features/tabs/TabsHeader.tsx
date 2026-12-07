@@ -26,11 +26,11 @@ const STATUS_TOP = (HEADER_ROW_HEIGHT + TITLE_HEIGHT) / 2
 const STATUS_BOTTOM = HEADER_TOP + STATUS_TOP + STATUS_HEIGHT
 /** Design-frame offset where a tab's content starts at rest, with or without a status line. */
 export const TABS_HEADER_BOTTOM = HEADER_ROW_BOTTOM + 12
-export const TABS_MENU_TOP = HEADER_TOP + HEADER_ROW_HEIGHT / 2 + 4
+/** The glass menu grows out of the capsule, so its top edge covers the capsule's lower half. */
+export const TABS_MENU_TOP = HEADER_TOP + 32
 const STATUS_PADDING = STATUS_BOTTOM - HEADER_ROW_BOTTOM + HEADER_FADE
 
 const FILTER_DOT = 8
-
 // Home keeps the screen's own name as its title.
 const TITLES: Record<TabKey, string> = {
     live: 'Live',
@@ -72,6 +72,10 @@ export function TabsHeader({
     const styles = useStyles()
     const insets = useScreenInsets()
     const { paired, inboxExtent, paneAxis } = useAppLayout()
+    // The open menu covers the capsule's lower half, so the capsule stays behind it as a dimmed ghost.
+    const ghost = glass && menuOpen
+    // A translucent press fill keeps the glass material visible under the pressed button.
+    const pressedBackground = glass ? colors.pressOverlay : colors.background
     const editing = slot?.editing ?? null
     const status = slot?.status ?? null
     const hint = editing ? null : (slot?.hint ?? null)
@@ -125,15 +129,34 @@ export function TabsHeader({
                 </Pressable44>
             ) : (
                 <PillControl height={HEADER_ROW_HEIGHT} glass={glass}>
-                    {filter?.count !== undefined ? (
+                    {filter?.count !== undefined && !glass ? (
                         <LiveFilterButton count={filter.count} onPress={filter.onPress} />
+                    ) : filter?.count !== undefined ? (
+                        <Pressable44
+                            onPress={filter.onPress}
+                            accessibilityLabel={filter.count ? `Live filters, ${filter.count} active` : 'Live filters'}
+                            pressedBackground={pressedBackground}
+                            style={[styles.button, ghost && styles.ghost]}
+                            testID="live-filter-button"
+                        >
+                            <View>
+                                <FilterIcon size={22} />
+                                {filter.count ? (
+                                    <View style={styles.filterCount}>
+                                        <Text style={styles.filterCountText} numberOfLines={1}>
+                                            {filter.count}
+                                        </Text>
+                                    </View>
+                                ) : null}
+                            </View>
+                        </Pressable44>
                     ) : filter ? (
                         <Pressable44
                             onPress={filter.onPress}
                             accessibilityLabel="Filter and sort"
                             accessibilityValue={filter.active ? { text: 'Filters on' } : undefined}
-                            pressedBackground={colors.background}
-                            style={styles.button}
+                            pressedBackground={pressedBackground}
+                            style={[styles.button, ghost && styles.ghost]}
                             testID="inbox-filter"
                         >
                             <View>
@@ -148,9 +171,9 @@ export function TabsHeader({
                         accessibilityValue={
                             statusUpdate ? { text: `PostHog status update: ${statusUpdate}` } : undefined
                         }
-                        pressedBackground={colors.background}
+                        pressedBackground={pressedBackground}
                         accessibilityState={glass ? { expanded: menuOpen } : undefined}
-                        style={[styles.button, glass && menuOpen && styles.openMenuButton]}
+                        style={[styles.button, ghost && [styles.ghost, styles.openMenuButton]]}
                         testID="tabs-more"
                     >
                         <View>
@@ -219,7 +242,9 @@ const useStyles = createStyles(({ colors }) => ({
         alignItems: 'center',
         justifyContent: 'center',
     },
-    openMenuButton: { backgroundColor: colors.pressed },
+    // Dims the buttons rather than the capsule, because native glass renders wrong at partial opacity.
+    ghost: { opacity: 0.55 },
+    openMenuButton: { backgroundColor: colors.pressOverlay },
     filterDot: {
         position: 'absolute',
         top: -1,
@@ -228,6 +253,25 @@ const useStyles = createStyles(({ colors }) => ({
         height: FILTER_DOT,
         borderRadius: FILTER_DOT / 2,
         backgroundColor: colors.blue,
+    },
+    filterCount: {
+        position: 'absolute',
+        top: -6,
+        right: -9,
+        minWidth: 16,
+        height: 16,
+        paddingHorizontal: 4,
+        borderRadius: 8,
+        backgroundColor: colors.blue,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    filterCountText: {
+        fontSize: 11,
+        lineHeight: 16,
+        fontWeight: '700',
+        color: colors.white,
+        fontVariant: ['tabular-nums'],
     },
     done: {
         height: 46,

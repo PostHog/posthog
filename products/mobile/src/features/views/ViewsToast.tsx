@@ -5,18 +5,28 @@ import { NavToastsContext } from '@/features/tabs/navToasts'
 import { useMobileLiquidGlass } from '@/lib/featureFlags'
 import { GlassSurface } from '@/ui/GlassSurface'
 import type { IconProps } from '@/ui/icons/types'
+import { UndoIcon } from '@/ui/icons/UndoIcon'
 import { OverlayPortal } from '@/ui/OverlayPortal'
 import { Pressable44 } from '@/ui/Pressable44'
 import { useScreenBlurTarget } from '@/ui/ScreenBlur'
-import { createStyles, useTheme } from '@/ui/theme'
+import { type ColorScheme, createStyles, useTheme } from '@/ui/theme'
 import { radii } from '@/ui/tokens'
 import { useAppLayout } from '@/ui/useAppLayout'
 import { useOverlayPane } from '@/ui/useOverlayPane'
-import { bottomOffset, tabBottomOffset, useScreenInsets } from '@/ui/useScreenInsets'
+import { bottomOffset, useScreenInsets } from '@/ui/useScreenInsets'
 
 const SHOW_MS = 2600
 /** Long enough to reach Undo after reading the message. */
 const SHOW_WITH_UNDO_MS = 4500
+/** Design-frame distance from the bottom edge that leaves a 14pt gap above the bottom bar. */
+const ABOVE_BAR_BOTTOM = 128
+const GLASS_HEIGHT = 52
+const GLASS_INSET = 20
+
+// The light accent is too pale for 16pt text on glass, so Undo uses a deeper shade of it.
+function undoInk(scheme: ColorScheme, accent: string): string {
+    return scheme === 'dark' ? accent : '#D23700'
+}
 
 export interface ToastMessage {
     id: number
@@ -63,7 +73,7 @@ interface ViewsToastProps {
  * a view's header still sits at the bottom of the screen, above the tab bar and any open sheet.
  */
 export function ViewsToast({ toast, onHide, bottom }: ViewsToastProps): ReactElement | null {
-    const { colors, shadows } = useTheme()
+    const { colors, shadows, scheme } = useTheme()
     const styles = useStyles()
     const insets = useScreenInsets()
     const pane = useOverlayPane()
@@ -77,7 +87,7 @@ export function ViewsToast({ toast, onHide, bottom }: ViewsToastProps): ReactEle
     const { Icon, undo } = toast
     const aboveBar = glass && tabToasts !== null && !rail && bottom === undefined
     const bottomPosition = aboveBar
-        ? tabBottomOffset(insets)
+        ? bottomOffset(insets, ABOVE_BAR_BOTTOM)
         : bottomOffset(insets, bottom ?? (Platform.OS === 'ios' ? 50 : 114))
     const contents = (
         <>
@@ -96,16 +106,19 @@ export function ViewsToast({ toast, onHide, bottom }: ViewsToastProps): ReactEle
                         undo()
                     }}
                     accessibilityLabel="Undo"
-                    pressedBackground={glass ? colors.pressed : colors.inkHover}
+                    pressedBackground={glass ? `${colors.accent}40` : colors.inkHover}
                     style={[styles.undo, glass && styles.glassUndo]}
                     testID="views-toast-undo"
                 >
+                    {glass ? <UndoIcon size={17} color={undoInk(scheme, colors.accent)} /> : null}
                     <Text style={[styles.undoText, glass && styles.glassUndoText]}>Undo</Text>
                 </Pressable44>
             ) : null}
         </>
     )
-    const contentStyle = [styles.toast, !undo && styles.solo, glass && !!Icon && styles.withIcon]
+    const contentStyle = glass
+        ? [styles.toast, styles.glassToast, !!Icon && styles.withIcon, !!undo && styles.glassWithAction]
+        : [styles.toast, !undo && styles.solo]
     return (
         <OverlayPortal>
             <View
@@ -120,13 +133,19 @@ export function ViewsToast({ toast, onHide, bottom }: ViewsToastProps): ReactEle
                         styles.position,
                         !glass && shadows.card,
                         { bottom: bottomPosition },
-                        glass && !!undo && styles.actionToast,
+                        glass && { maxWidth: pane.width - GLASS_INSET * 2 },
+                        glass && !!undo && { width: Math.min(pane.width - GLASS_INSET * 2, 480) },
                     ]}
                     accessibilityLiveRegion="polite"
                     testID="views-toast"
                 >
                     {glass ? (
-                        <GlassSurface radius={28} variant="thick" style={contentStyle} blurTarget={blurTarget}>
+                        <GlassSurface
+                            radius={GLASS_HEIGHT / 2}
+                            variant="thick"
+                            style={contentStyle}
+                            blurTarget={blurTarget}
+                        >
                             {contents}
                         </GlassSurface>
                     ) : (
@@ -146,7 +165,6 @@ const useStyles = createStyles(({ colors, scheme }) => ({
         borderRadius: radii.pill,
         zIndex: 25,
     },
-    actionToast: { width: '90%', maxWidth: 480 },
     toast: {
         minHeight: 44,
         flexDirection: 'row',
@@ -160,12 +178,14 @@ const useStyles = createStyles(({ colors, scheme }) => ({
         backgroundColor: colors.ink,
         borderRadius: radii.pill,
     },
+    glassToast: { minHeight: GLASS_HEIGHT, gap: 10, paddingVertical: 6, paddingLeft: 20, paddingRight: 20 },
     withIcon: { paddingLeft: 8 },
+    glassWithAction: { paddingRight: 6 },
     icon: {
-        width: 34,
-        height: 34,
-        borderRadius: 17,
-        backgroundColor: colors.sunken,
+        width: 36,
+        height: 36,
+        borderRadius: 18,
+        backgroundColor: `${colors.ink}12`,
         alignItems: 'center',
         justifyContent: 'center',
     },
@@ -179,7 +199,7 @@ const useStyles = createStyles(({ colors, scheme }) => ({
         fontWeight: '600',
         color: colors.onInk,
     },
-    glassText: { color: colors.ink },
+    glassText: { fontSize: 16, lineHeight: 21, color: colors.ink },
     actionText: { flex: 1 },
     undo: {
         height: 30,
@@ -194,6 +214,13 @@ const useStyles = createStyles(({ colors, scheme }) => ({
         fontWeight: '600',
         color: colors.onInk,
     },
-    glassUndo: { minHeight: 34, height: 'auto', paddingVertical: 6, backgroundColor: `${colors.accent}26` },
-    glassUndoText: { color: scheme === 'dark' ? colors.accent : '#9E3000' },
+    glassUndo: {
+        height: 40,
+        flexDirection: 'row',
+        gap: 6,
+        paddingLeft: 13,
+        paddingRight: 16,
+        backgroundColor: `${colors.accent}24`,
+    },
+    glassUndoText: { fontSize: 16, color: undoInk(scheme, colors.accent) },
 }))
