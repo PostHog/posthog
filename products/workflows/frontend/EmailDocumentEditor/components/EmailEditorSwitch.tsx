@@ -132,6 +132,7 @@ function ConvertedNotice(): JSX.Element | null {
                         <iframe
                             title="Current email"
                             sandbox=""
+                            referrerPolicy="no-referrer"
                             srcDoc={currentPreview}
                             className="w-full h-[60vh] border bg-white"
                         />
@@ -141,6 +142,7 @@ function ConvertedNotice(): JSX.Element | null {
                         <iframe
                             title="Converted email"
                             sandbox=""
+                            referrerPolicy="no-referrer"
                             srcDoc={convertedPreview}
                             className="w-full h-[60vh] border bg-white"
                             data-attr="email-editor-convert-preview"

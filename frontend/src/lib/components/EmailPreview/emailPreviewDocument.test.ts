@@ -39,6 +39,7 @@ describe('emailPreviewDocument', () => {
             'an embedded object',
             '<object data="https://attacker.example/x"></object><embed src="https://attacker.example/y">',
         ],
+        ['a referrer policy of its own', '<meta name="referrer" content="unsafe-url">'],
         [
             'a connection hint',
             '<link rel="preconnect" href="https://attacker.example"><link rel="DNS-Prefetch" href="//attacker.example">',
@@ -48,6 +49,7 @@ describe('emailPreviewDocument', () => {
 
         expect(doc.querySelectorAll('meta[http-equiv]')).toHaveLength(1)
         expect(doc.querySelectorAll('base, iframe, object, embed, link')).toHaveLength(0)
+        expect(doc.querySelectorAll('meta[name="referrer"]')).toHaveLength(1)
         expect(policyOf(doc)).toContain('img-src data: https:')
     })
 

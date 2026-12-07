@@ -53,8 +53,8 @@ export function BroadcastEmailPreview({
 
     const hasContent = !!(email.html || email.text)
     // An image URL can carry the person's values, so images load only for the person the viewer loaded them for.
-    const [imagesLoadedFor, setImagesLoadedFor] = useState<{ person: typeof previewPerson } | null>(null)
-    const loadRemote = imagesLoadedFor?.person === previewPerson
+    const [imagesLoadedFor, setImagesLoadedFor] = useState<{ personId: string | null } | null>(null)
+    const loadRemote = imagesLoadedFor?.personId === (previewPerson?.id ?? null)
     const previewDocument = useMemo(() => emailPreviewDocument(previewHtml, { loadRemote }), [previewHtml, loadRemote])
 
     return (
@@ -115,7 +115,9 @@ export function BroadcastEmailPreview({
                     <PreviewRow label="Images">
                         <RemoteImagesButton
                             loadRemote={loadRemote}
-                            onChange={(load) => setImagesLoadedFor(load ? { person: previewPerson } : null)}
+                            onChange={(load) =>
+                                setImagesLoadedFor(load ? { personId: previewPerson?.id ?? null } : null)
+                            }
                             dataAttr="broadcast-preview-load-images"
                         />
                     </PreviewRow>

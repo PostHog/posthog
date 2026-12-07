@@ -1,8 +1,9 @@
-import { render } from '@testing-library/react'
+import { fireEvent, render } from '@testing-library/react'
 
 import { EmailDocumentPreview } from './EmailDocumentPreview'
 
 const ADA = { id: 'ada', displayName: 'Ada', properties: { first_name: 'Ada', plan: 'pro' } }
+const GRACE = { id: 'grace', displayName: 'Grace', properties: { first_name: 'Grace', plan: 'free' } }
 const HTML =
     '<p>{{ person.properties.first_name | upcase }}</p>{% if person.properties.plan == "pro" %}<p>Pro</p>{% else %}<p>Free</p>{% endif %}'
 
@@ -21,5 +22,36 @@ describe('EmailDocumentPreview', () => {
         ['an email that is not Liquid ignores the picked person', false, ADA, HTML.replace(/<[^>]+>/g, '')],
     ])('%s', (_, liquid, person, expected) => {
         expect(previewText(HTML, liquid, person)).toBe(expected)
+    })
+
+    it("loads images only for the person they were loaded for, since an image URL can carry that person's values", () => {
+        const html = '<img src="https://images.example.com/p.png?email={{ person.properties.first_name }}">'
+        const preview = (person: typeof ADA): JSX.Element => (
+            <EmailDocumentPreview html={html} liquid person={person} onPersonChange={() => {}} />
+        )
+        const { container, rerender } = render(preview(ADA))
+        const imagePolicy = (): string | undefined =>
+            new DOMParser()
+                .parseFromString(
+                    container.querySelector('[data-attr="email-editor-preview-frame"]')?.getAttribute('srcdoc') ?? '',
+                    'text/html'
+                )
+                .querySelector('meta[http-equiv="Content-Security-Policy"]')
+                ?.getAttribute('content')
+                ?.match(/img-src [^;]*/)?.[0]
+
+        const blocked = imagePolicy()
+        fireEvent.click(container.querySelector('[data-attr="email-editor-preview-load-images"]')!)
+        const loaded = imagePolicy()
+        rerender(preview({ ...ADA }))
+        const sameIdAgain = imagePolicy()
+        rerender(preview(GRACE))
+
+        expect([blocked, loaded, sameIdAgain, imagePolicy()]).toEqual([
+            'img-src data:',
+            'img-src data: https:',
+            'img-src data: https:',
+            'img-src data:',
+        ])
     })
 })

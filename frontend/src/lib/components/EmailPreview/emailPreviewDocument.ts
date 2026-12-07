@@ -8,9 +8,9 @@ const REMOTE_POLICY =
 
 // A refresh navigates the frame itself, which no policy directive stops, and a base can repoint links. A nested frame
 // or plugin carries its own document, out of reach of this cleanup, and has no place in an email. Connection hints
-// open a connection to their host whatever the policy says.
+// open a connection to their host whatever the policy says, and the email's own referrer policy would replace ours.
 const DROPPED =
-    'meta[http-equiv], base, iframe, frame, frameset, object, embed, link[rel~="preconnect" i], link[rel~="dns-prefetch" i]'
+    'meta[http-equiv], meta[name="referrer" i], base, iframe, frame, frameset, object, embed, link[rel~="preconnect" i], link[rel~="dns-prefetch" i]'
 
 function doctypeOf(doc: Document): string {
     const { doctype } = doc

@@ -27,8 +27,8 @@ export function EmailPersonPreview({
     // A text-only email sends without html escaping, so it previews that way too.
     const rendered = renderEmailPreviewMarked(html || text || '', previewPerson, !html)
     // An image URL can carry the person's values, so images load only for the person the viewer loaded them for.
-    const [imagesLoadedFor, setImagesLoadedFor] = useState<{ person: typeof previewPerson } | null>(null)
-    const loadRemote = imagesLoadedFor?.person === previewPerson
+    const [imagesLoadedFor, setImagesLoadedFor] = useState<{ personId: string | null } | null>(null)
+    const loadRemote = imagesLoadedFor?.personId === (previewPerson?.id ?? null)
 
     return (
         <div className="flex flex-col flex-1">
@@ -40,7 +40,9 @@ export function EmailPersonPreview({
                         {html ? (
                             <RemoteImagesButton
                                 loadRemote={loadRemote}
-                                onChange={(load) => setImagesLoadedFor(load ? { person: previewPerson } : null)}
+                                onChange={(load) =>
+                                    setImagesLoadedFor(load ? { personId: previewPerson?.id ?? null } : null)
+                                }
                                 dataAttr="email-preview-load-images"
                             />
                         ) : null}
