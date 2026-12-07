@@ -77,6 +77,11 @@ def _similarity(brand: str, compact_term: str) -> float:
     return SequenceMatcher(None, brand, compact_term).ratio()
 
 
+EDGE_PUNCTUATION = re.compile(r"^\W+|\W+$")
+# Google Ads rejects keywords holding these, so such a search falls back to its normalized spelling.
+INVALID_KEYWORD_CHARACTER = re.compile(r"[^\w\s'&.+-]")
+
+
 class BrandMatcher:
     def __init__(self, brands: Iterable[Brand]) -> None:
         self.brands = tuple(sorted({brand.name: brand for brand in brands}.values(), key=lambda brand: brand.name))
@@ -98,7 +103,23 @@ class BrandMatcher:
         return _span(brand, words) is not None
 
     def span_of(self, brand: Brand, term: str) -> str | None:
-        return None if brand.origin == BrandOrigin.SITE else _span(brand, _normalize(term).split())
+        if brand.origin == BrandOrigin.SITE:
+            return None
+        # The span is pasted as a negative keyword, which must keep the search's own apostrophes and accents.
+        tokens = [token for raw in term.casefold().split() if (token := EDGE_PUNCTUATION.sub("", raw))]
+        compacts = ["".join(_normalize(token).split()) for token in tokens]
+        searched = next(
+            (
+                " ".join(tokens[start:end])
+                for start in range(len(tokens))
+                for end in range(start + 1, len(tokens) + 1)
+                if "".join(compacts[start:end]) == brand.compact
+            ),
+            None,
+        )
+        if searched and not INVALID_KEYWORD_CHARACTER.search(searched):
+            return searched
+        return _span(brand, _normalize(term).split())
 
     def named_in(self, term: str) -> Brand | None:
         return self._named_in(term, _normalize(term).split())

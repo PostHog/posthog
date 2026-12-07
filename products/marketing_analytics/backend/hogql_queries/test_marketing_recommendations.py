@@ -648,6 +648,41 @@ class TestMarketingRecommendations(SimpleTestCase):
                 'Add "McDonald\'s" as a negative keyword',
                 '"McDonald\'s"\n"mcdonalds"',
             ),
+            (
+                "punctuated_search_of_a_plain_name",
+                ("Mcdonalds",),
+                "mcdonald's menu",
+                'Add "Mcdonalds" as a negative keyword',
+                '"Mcdonalds"\n"mcdonald\'s"',
+            ),
+            (
+                "bracketed_search_of_a_plain_name",
+                ("Mcdonalds",),
+                "(mcdonald's) menu",
+                'Add "Mcdonalds" as a negative keyword',
+                '"Mcdonalds"\n"mcdonald\'s"',
+            ),
+            (
+                "separator_before_the_brand",
+                ("Mcdonalds",),
+                "burger king vs - mcdonald's",
+                'Add "Mcdonalds" as a negative keyword',
+                '"Mcdonalds"\n"mcdonald\'s"',
+            ),
+            (
+                "invalid_keyword_character_falls_back",
+                ("Mcdonalds",),
+                "mc*donalds menu",
+                'Add "Mcdonalds" as a negative keyword',
+                '"Mcdonalds"\n"mc donalds"',
+            ),
+            (
+                "accented_search_of_a_plain_name",
+                ("Cafe",),
+                "café pricing",
+                'Add "Cafe" as a negative keyword',
+                '"Cafe"\n"café"',
+            ),
         ]
     )
     def test_saved_brand_names_decide_which_searches_leak_brand(
