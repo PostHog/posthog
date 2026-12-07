@@ -28,7 +28,6 @@ class WorkerSettings:
     http_port: int = DEFAULT_HTTP_PORT
     # The number of calls that run at the same time. A call over the limit gets a `busy` error at once.
     capacity: int = DEFAULT_CAPACITY
-    # How long a draining worker waits for the calls in flight before it stops.
     drain_seconds: float = DEFAULT_DRAIN_SECONDS
     jwt_keys: list[str] = field(repr=False)
     # PEM files for the Flight listener. Calls carry resolved credentials, so the worker serves TLS only,

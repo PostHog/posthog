@@ -101,7 +101,6 @@ class _HeadersMiddlewareFactory(flight.ServerMiddlewareFactory):
 class TlsMaterial:
     cert_pem: str
     key_pem: str = field(repr=False)
-    # When set, the server requires a client certificate signed by this CA.
     client_ca_pem: str | None = None
 
     @classmethod
@@ -342,7 +341,6 @@ def _elapsed_ms(started: float) -> int:
 def main() -> None:
     settings = WorkerSettings.from_env()
     state = WorkerState(settings.capacity)
-    # PR 12 replaces this with the forkserver dispatcher, which runs each call in its own child process.
     dispatcher = InlineDispatcher(REGISTRY, setup_django=True)
     tls = TlsMaterial.from_settings(settings)
     server = ConnectorGatewayServer(
