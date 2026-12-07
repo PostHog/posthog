@@ -61,6 +61,7 @@ from ..property_access_control import (
     get_restricted_properties_with_group_type_index_for_team as _get_restricted_properties_with_group_type_index_for_team,
     has_restricted_properties_in_organization as _has_restricted_properties_in_organization,
     is_property_access_control_enabled,
+    shared_property_access_scope as shared_property_access_scope,
 )
 from . import contracts
 from .contracts import PropertyAccessLevel

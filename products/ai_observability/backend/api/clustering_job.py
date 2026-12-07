@@ -2,7 +2,9 @@ from typing import Any
 
 from django.db import IntegrityError, transaction
 
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import serializers, status, viewsets
+from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -18,7 +20,7 @@ from products.cohorts.backend.models.cohort import Cohort
 from ..facade.api import validate_clustering_filters
 from ..logic.clustering.constants import MAX_JOBS_PER_TEAM
 from ..models.clustering_config import ClusteringConfig
-from ..models.clustering_job import ClusteringJob
+from ..models.clustering_job import ClusteringJob, PatternFocusSnapshot
 from .metrics import llma_track_latency
 
 _COHORT_FILTER_TYPES = ("cohort", "static-cohort", "precalculated-cohort")
@@ -104,6 +106,10 @@ class ClusteringJobSerializer(serializers.ModelSerializer):
         return value
 
 
+class PatternRunFocusSerializer(serializers.Serializer):
+    focus = serializers.CharField(allow_null=True)
+
+
 class ClusteringJobViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewsets.ModelViewSet):
     """CRUD for clustering job configurations (max 10 per team)."""
 
@@ -114,6 +120,20 @@ class ClusteringJobViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
 
     def safely_get_queryset(self, queryset):
         return queryset.filter(team_id=self.team_id).order_by("created_at")
+
+    @extend_schema(
+        parameters=[OpenApiParameter("scope", str, required=True)],
+        responses=PatternRunFocusSerializer,
+    )
+    @action(detail=False, methods=["get"], required_scopes=["ai_observability_clusters:read"], pagination_class=None)
+    def run_focus(self, request: Request, **kwargs) -> Response:
+        focus = (
+            PatternFocusSnapshot.objects.for_team(self.team_id)
+            .filter(scope=request.query_params.get("scope", ""))
+            .values_list("focus", flat=True)
+            .first()
+        )
+        return Response({"focus": focus})
 
     @llma_track_latency("llma_clustering_job_list")
     @monitor(feature=None, endpoint="llma_clustering_job_list", method="GET")

@@ -42,6 +42,18 @@ from products.access_control.backend.models.role import RoleMembership
 _restriction_cache_var: ContextVar[dict[tuple[int, int | None], set[RestrictedProperty]] | None] = ContextVar(
     "property_access_restriction_cache", default=None
 )
+_shared_audience_team: ContextVar[int | None] = ContextVar("shared_property_audience_team", default=None)
+
+
+@contextlib.contextmanager
+def shared_property_access_scope(team_id: int) -> Iterator[None]:
+    """Apply every read restriction when a userless query produces a project-wide result."""
+    token = _shared_audience_team.set(team_id)
+    try:
+        with restriction_cache_scope():
+            yield
+    finally:
+        _shared_audience_team.reset(token)
 
 
 @contextlib.contextmanager
@@ -406,7 +418,12 @@ def get_restricted_properties_with_group_type_index_for_team(
             membership=membership,
             user_role_ids=user_role_ids,
         )
-        if prop_def is not None and not level.grants_access():
+        shared_denial = (
+            user is None
+            and _shared_audience_team.get() == team_id
+            and any(rule.access_level == PropertyAccessLevel.NONE for rule in prop_rules)
+        )
+        if prop_def is not None and (shared_denial or not level.grants_access()):
             restricted.add(
                 RestrictedProperty(
                     name=prop_def.name,

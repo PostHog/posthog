@@ -873,6 +873,7 @@ class TestAIObservabilityAccessControl(APIBaseTest):
     @parameterized.expand(
         [
             ("llm_analytics/clustering_jobs",),
+            ("llm_analytics/clustering_jobs/run_focus",),
             ("llm_analytics/clustering_config",),
         ]
     )

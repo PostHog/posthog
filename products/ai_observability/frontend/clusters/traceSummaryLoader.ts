@@ -21,7 +21,7 @@ export async function loadTraceSummaries(
 ): Promise<Record<string, TraceSummary>> {
     const missingItemIds = itemIds.filter((id) => !existingSummaries[id])
 
-    if (missingItemIds.length === 0) {
+    if (missingItemIds.length === 0 || typeof focusScope !== 'string') {
         return {}
     }
 

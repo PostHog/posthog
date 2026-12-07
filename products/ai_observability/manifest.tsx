@@ -475,7 +475,8 @@ export const manifest: ProductManifest = {
             sceneKey: 'AIObservabilityPlayground',
         },
         {
-            path: 'Patterns',
+            path: 'Clusters',
+            displayLabel: 'Patterns',
             intents: [ProductKey.LLM_CLUSTERS],
             category: ProductItemCategory.AI_ENGINEERING,
             type: 'llm_clusters',

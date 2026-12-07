@@ -28,6 +28,7 @@ from posthog.temporal.ai_observability.trace_summarization.utils import format_d
 from posthog.temporal.common.heartbeat import Heartbeater
 from posthog.temporal.common.utils import on_asyncify_pool
 
+from products.access_control.backend.facade.api import shared_property_access_scope
 from products.ai_observability.backend.text_repr.formatters import (
     FormatterOptions,
     format_trace_text_repr,
@@ -330,6 +331,27 @@ def _format_generation_text_repr(generation_data: dict, max_length: int | None =
     return assemble(sections.input_block, sections.output_block)
 
 
+def _fetch_shared_summary_input(input: FetchAndFormatInput) -> FetchResult | None:
+    with shared_property_access_scope(input.team_id):
+        if input.generation_id:
+            return _fetch_and_format_generation(
+                input.generation_id,
+                input.trace_id,
+                input.team_id,
+                input.window_start,
+                input.window_end,
+                input.max_length,
+            )
+        return _fetch_and_format_trace(
+            input.trace_id,
+            input.team_id,
+            input.window_start,
+            input.window_end,
+            input.max_length,
+            max_raw_trace_size=MAX_TRACE_PROPERTIES_SIZE,
+        )
+
+
 @temporalio.activity.defn
 async def fetch_and_format_activity(input: FetchAndFormatInput) -> FetchAndFormatResult:
     """Fetch trace or generation data, format text representation, and store in Redis."""
@@ -340,24 +362,7 @@ async def fetch_and_format_activity(input: FetchAndFormatInput) -> FetchAndForma
     async with Heartbeater():
         t0 = time.monotonic()
 
-        if input.generation_id:
-            result = await on_asyncify_pool(_fetch_and_format_generation)(
-                input.generation_id,
-                input.trace_id,
-                input.team_id,
-                input.window_start,
-                input.window_end,
-                input.max_length,
-            )
-        else:
-            result = await on_asyncify_pool(_fetch_and_format_trace)(
-                input.trace_id,
-                input.team_id,
-                input.window_start,
-                input.window_end,
-                input.max_length,
-                max_raw_trace_size=MAX_TRACE_PROPERTIES_SIZE,
-            )
+        result = await on_asyncify_pool(_fetch_shared_summary_input)(input)
 
         fetch_duration_s = time.monotonic() - t0
 

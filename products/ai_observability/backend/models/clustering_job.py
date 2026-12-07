@@ -1,5 +1,6 @@
 from django.db import models
 
+from posthog.models.scoping.manager import EnvironmentScopedManager
 from posthog.models.utils import UUIDModel
 
 
@@ -49,6 +50,16 @@ class ClusteringJob(UUIDModel):
 
     def __str__(self) -> str:
         return f"ClusteringJob(team={self.team_id}, name={self.name!r}, level={self.analysis_level})"
+
+
+class PatternFocusSnapshot(UUIDModel):
+    team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
+    scope = models.CharField(max_length=38)
+    focus = models.CharField(max_length=2000)
+    objects = EnvironmentScopedManager()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["team", "scope"], name="unique_pattern_focus_scope_per_team")]
 
 
 DEFAULT_LEVEL_SPECS = (

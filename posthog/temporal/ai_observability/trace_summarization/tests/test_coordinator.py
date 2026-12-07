@@ -46,6 +46,7 @@ DISCOVERED_TEAM_IDS = [SLOW_TEAM_ID, 2, 3, 4, 5]
 
 child_runs: list[dict[str, Any]] = []
 discovery_inputs: list[TeamDiscoveryInput | None] = []
+job_lookups: list[list[int]] = []
 
 
 @workflow.defn(name=WORKFLOW_NAME)
@@ -79,6 +80,7 @@ async def fake_team_discovery(inputs: TeamDiscoveryInput | None = None) -> list[
 
 @activity.defn(name="fetch_all_clustering_jobs_activity")
 async def fake_fetch_jobs(inputs: FetchAllClusteringJobsInput) -> dict[int, list[JobConfig]]:
+    job_lookups.append(inputs.team_ids)
     return {
         team_id: [JobConfig(job_id=f"job-{team_id}", name="Traces", analysis_level="trace", event_filters=[])]
         for team_id in inputs.team_ids
@@ -310,7 +312,9 @@ class TestBatchTraceSummarizationCoordinatorWorkflow:
     )
     async def test_continue_as_new_carries_remaining_teams_results_and_window(self, inputs):
         child_runs.clear()
+        job_lookups.clear()
         result = await _run_coordinator(inputs)
+        assert job_lookups == [[team_id] for team_id in DISCOVERED_TEAM_IDS]
 
         assert len({run["coordinator_run_id"] for run in child_runs}) > 1
         assert sorted(run["team_id"] for run in child_runs) == sorted(DISCOVERED_TEAM_IDS)

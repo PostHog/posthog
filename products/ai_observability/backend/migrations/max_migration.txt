@@ -1,1 +1,1 @@
-0096_clustering_job_focus
+0097_pattern_focus_snapshot

@@ -15,7 +15,7 @@ import { ClusteringJobsPanel } from './ClusteringJobsPanel'
 import { ClusterScatterPlot } from './ClusterScatterPlot'
 import { clustersLogic } from './clustersLogic'
 import { ClustersTable } from './ClustersTable'
-import { CLUSTERED_ITEM_LABELS } from './constants'
+import { ALL_PATTERN_RUNS, CLUSTERED_ITEM_LABELS } from './constants'
 import { EvaluationFilterBar } from './EvaluationFilterBar'
 import { PatternConfigurationPicker } from './PatternConfigurationPicker'
 import { PatternSummaryCards } from './PatternSummaryCards'
@@ -41,9 +41,9 @@ export function ClustersView(): JSX.Element {
         <footer aria-label="Run summary" className="border-t px-3 py-2 text-xs text-muted">
             {currentRun.totalItemsAnalyzed.toLocaleString()} {CLUSTERED_ITEM_LABELS[clusteringLevel]} analyzed ·{' '}
             {dayjs(currentRun.windowStart).format('MMM D')}–{dayjs(currentRun.windowEnd).format('MMM D, YYYY')}
-            {currentRun.clusteringParams?.focus && (
+            {currentRun.focus && (
                 <div className="mt-1 break-words whitespace-pre-wrap">
-                    <strong>Focus</strong> {currentRun.clusteringParams.focus}
+                    <strong>Focus</strong> {currentRun.focus}
                 </div>
             )}
         </footer>
@@ -73,7 +73,7 @@ export function ClustersView(): JSX.Element {
                                   ? clusteringLevel === 'evaluation'
                                       ? 'No patterns match the current filters.'
                                       : 'No patterns found in this run.'
-                                  : configurationId
+                                  : configurationId && configurationId !== ALL_PATTERN_RUNS
                                     ? 'No runs yet for this configuration.'
                                     : config.enabled
                                       ? 'No pattern runs yet. Scheduled analysis needs at least 10 eligible items. Check your configurations and their filters to see what’s included.'

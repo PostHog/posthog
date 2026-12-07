@@ -12,7 +12,7 @@ from redis import asyncio as aioredis
 
 logger = structlog.get_logger(__name__)
 
-REDIS_KEY_PREFIX = "llma:summarization"
+REDIS_KEY_PREFIX = "llma:summarization:shared"
 REDIS_TTL_SECONDS = 12_000  # ~200 min, exceeds 180-min workflow timeout
 
 

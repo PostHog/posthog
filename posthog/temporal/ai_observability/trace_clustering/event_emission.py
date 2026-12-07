@@ -147,7 +147,13 @@ def emit_cluster_events(
 
     # Add clustering params if provided
     if clustering_params:
-        properties["$ai_clustering_params"] = dataclasses.asdict(clustering_params)
+        from products.ai_observability.backend.facade.clustering_runtime import save_pattern_focus_snapshot
+
+        params = dataclasses.asdict(clustering_params)
+        focus = params.pop("focus")
+        if focus and clustering_params.focus_scope:
+            save_pattern_focus_snapshot(team_id, clustering_params.focus_scope, focus)
+        properties["$ai_clustering_params"] = params
 
     create_generated_ai_event(
         event_uuid=event_uuid,

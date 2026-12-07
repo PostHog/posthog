@@ -124,6 +124,7 @@ import type {
     LLMProxyModelInfoApi,
     LatestClusterRunApi,
     LlmAnalyticsClusteringJobsListParams,
+    LlmAnalyticsClusteringJobsRunFocusRetrieveParams,
     LlmAnalyticsEvaluationReportsListParams,
     LlmAnalyticsEvaluationReportsRunsListParams,
     LlmAnalyticsModelsRetrieveParams,
@@ -185,6 +186,7 @@ import type {
     PatchedReviewQueueUpdateApi,
     PatchedScoreDefinitionMetadataApi,
     PatchedTraceReviewUpdateApi,
+    PatternRunFocusApi,
     PeopleFirstSeenRequestApi,
     PeopleNewCountApi,
     PersonFirstSeenListApi,
@@ -3576,6 +3578,39 @@ export const llmAnalyticsClusteringJobsDestroy = async (
     return apiMutator<void>(getLlmAnalyticsClusteringJobsDestroyUrl(projectId, id), {
         ...options,
         method: 'DELETE',
+    })
+}
+
+export const getLlmAnalyticsClusteringJobsRunFocusRetrieveUrl = (
+    projectId: string,
+    params: LlmAnalyticsClusteringJobsRunFocusRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/llm_analytics/clustering_jobs/run_focus/?${stringifiedParams}`
+        : `/api/projects/${projectId}/llm_analytics/clustering_jobs/run_focus/`
+}
+
+/**
+ * CRUD for clustering job configurations (max 10 per team).
+ */
+export const llmAnalyticsClusteringJobsRunFocusRetrieve = async (
+    projectId: string,
+    params: LlmAnalyticsClusteringJobsRunFocusRetrieveParams,
+    options?: RequestInit
+): Promise<PatternRunFocusApi> => {
+    return apiMutator<PatternRunFocusApi>(getLlmAnalyticsClusteringJobsRunFocusRetrieveUrl(projectId, params), {
+        ...options,
+        method: 'GET',
     })
 }
 

@@ -14,8 +14,9 @@ import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 import { clusteringJobsLogic } from './clusteringJobsLogic'
 import { clustersLogic } from './clustersLogic'
+import { ALL_PATTERN_RUNS } from './constants'
 import { NewPatternConfigurationButton } from './NewPatternConfigurationButton'
-import { getJobIdFromRunId } from './types'
+import { getJobIdFromRunId, getLevelFromRunId } from './types'
 
 export function PatternConfigurationPicker(): JSX.Element {
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
@@ -27,11 +28,17 @@ export function PatternConfigurationPicker(): JSX.Element {
     const selectedRun = visibleRuns.find((run) => run.runId === effectiveRunId)
     const activeId = configurationId || selectedRun?.jobId || (effectiveRunId && getJobIdFromRunId(effectiveRunId))
     const selectedJob = jobs.find((job) => job.id === activeId)
-    const options = visibleRuns.map((run) => ({ value: run.runId, label: run.label }))
+    const allRuns = configurationId === ALL_PATTERN_RUNS
+    const options = visibleRuns.map((run) => ({
+        value: run.runId,
+        label: allRuns
+            ? `${run.label} · ${run.jobName || jobs.find((job) => job.id === run.jobId)?.name || (run.jobId ? 'Archived configuration' : 'Unassigned')} (${getLevelFromRunId(run.runId)})`
+            : run.label,
+    }))
     const selectRun = (runId: string | null): void => {
         const run = visibleRuns.find((item) => item.runId === runId)
         if (run) {
-            setSelectedRunId(run.runId, run.jobId ?? null)
+            setSelectedRunId(run.runId)
         }
     }
     const date = selectedRun
@@ -110,33 +117,46 @@ export function PatternConfigurationPicker(): JSX.Element {
                 {(clusteringRunsLoading || currentRunLoading) && <Spinner className="text-xs" captureTime />}
             </div>
             <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Pattern configurations">
-                {jobs.map((job) => {
-                    const props = {
-                        'aria-label': job.name,
-                        'aria-pressed': job.id === activeId,
+                {[
+                    ...jobs.map((job) => ({
+                        id: job.id,
+                        name: job.name,
+                        level: job.analysis_level,
                         tooltip: `${job.analysis_level === 'trace' ? 'Traces' : 'Generations'}${job.enabled ? '' : ' · Disabled'}`,
-                        onClick: () => setClusteringLevel(job.analysis_level, job.id),
+                    })),
+                    {
+                        id: ALL_PATTERN_RUNS,
+                        name: 'All runs',
+                        level: clusteringLevel === 'generation' ? ('generation' as const) : ('trace' as const),
+                        tooltip: 'Includes runs from deleted configurations and unassigned runs',
+                    },
+                ].map((choice) => {
+                    const props = {
+                        'aria-label': choice.name,
+                        'aria-pressed': choice.id === activeId,
+                        tooltip: choice.tooltip,
+                        onClick: () => setClusteringLevel(choice.level, choice.id),
                     }
                     return todayRailNav ? (
                         <Button
-                            key={job.id}
+                            key={choice.id}
                             size="xs"
                             variant="outline"
                             className="pattern-configuration-pill max-w-full"
                             {...props}
                         >
-                            <span className="truncate">{job.name}</span>
+                            <span className="truncate">{choice.name}</span>
                         </Button>
                     ) : (
                         <LemonButton
-                            key={job.id}
+                            key={choice.id}
                             size="xxsmall"
                             type="tertiary"
                             className="pattern-configuration-pill max-w-full"
                             truncate
                             {...props}
                         >
-                            {job.name}
+                            {choice.name}
                         </LemonButton>
                     )
                 })}

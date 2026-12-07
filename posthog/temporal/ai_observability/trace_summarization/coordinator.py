@@ -65,13 +65,10 @@ with temporalio.workflow.unsafe.imports_passed_through():
         record_teams_discovered,
     )
     from posthog.temporal.ai_observability.shared_activities import (
-        CLUSTERING_OPT_IN_PATCH_ID,
-        FetchAllClusteringFiltersInput,
-        FetchAllClusteringJobsInput,
+        PER_TEAM_JOBS_PATCH_ID,
         JobConfig,
-        fetch_all_clustering_filters_activity,
-        fetch_all_clustering_jobs_activity,
-        resolve_level_jobs_for_team,
+        coordinator_level_jobs,
+        legacy_job_snapshot,
     )
     from posthog.temporal.ai_observability.team_discovery import (
         DISCOVERY_ACTIVITY_RETRY_POLICY,
@@ -209,31 +206,13 @@ class BatchTraceSummarizationCoordinatorWorkflow(PostHogWorkflow):
             logger.info("Processing discovered teams", team_count=len(team_ids), team_ids=team_ids)
             record_teams_discovered(len(team_ids), "summarization", inputs.analysis_level)
 
-            # Fetch clustering jobs for all teams
-            per_team_jobs = {}
-            try:
-                per_team_jobs = await temporalio.workflow.execute_activity(
-                    fetch_all_clustering_jobs_activity,
-                    FetchAllClusteringJobsInput(team_ids=team_ids),
-                    start_to_close_timeout=timedelta(seconds=30),
-                    retry_policy=temporalio.common.RetryPolicy(maximum_attempts=2),
-                )
-            except Exception:
-                logger.warning("Failed to fetch clustering jobs, falling back to filters", exc_info=True)
-
-            # Always fetch legacy filters — used for teams without jobs
-            per_team_filters = {}
-            try:
-                per_team_filters = await temporalio.workflow.execute_activity(
-                    fetch_all_clustering_filters_activity,
-                    FetchAllClusteringFiltersInput(team_ids=team_ids),
-                    start_to_close_timeout=timedelta(seconds=30),
-                    retry_policy=temporalio.common.RetryPolicy(maximum_attempts=2),
-                )
-            except Exception:
-                logger.warning("Failed to fetch clustering filters, proceeding without filters", exc_info=True)
+            per_team_jobs, per_team_filters = await legacy_job_snapshot(team_ids)
 
             results_so_far = _empty_summarization_results()
+
+        if temporalio.workflow.patched(PER_TEAM_JOBS_PATCH_ID):
+            per_team_jobs.clear()
+            per_team_filters.clear()
 
         # Phase B: dispatch the teams, using continue_as_new to keep the
         # workflow history bounded.
@@ -329,7 +308,14 @@ class BatchTraceSummarizationCoordinatorWorkflow(PostHogWorkflow):
                 )
                 self._continue_as_new(inputs, team_ids[index:], per_team_jobs, per_team_filters, results_so_far)
 
-            level_jobs = self._level_jobs(inputs, team_id, per_team_jobs, per_team_filters)
+            level_jobs = await coordinator_level_jobs(
+                team_id,
+                inputs.analysis_level,
+                per_team_jobs,
+                per_team_filters,
+                results_so_far,
+                "summarization",
+            )
             for job in level_jobs:
                 await temporalio.workflow.wait_condition(has_free_slot)
                 handle = await self._start_child(inputs, team_id, job, child_id_prefix)
@@ -358,7 +344,14 @@ class BatchTraceSummarizationCoordinatorWorkflow(PostHogWorkflow):
                 tuple[int, ChildWorkflowHandle[BatchTraceSummarizationWorkflow, BatchSummarizationResult]]
             ] = []
             for team_id in batch:
-                for job in self._level_jobs(inputs, team_id, per_team_jobs, per_team_filters):
+                for job in await coordinator_level_jobs(
+                    team_id,
+                    inputs.analysis_level,
+                    per_team_jobs,
+                    per_team_filters,
+                    results_so_far,
+                    "summarization",
+                ):
                     handle = await self._start_child(inputs, team_id, job, child_id_prefix)
                     workflow_handles.append((team_id, handle))
 
@@ -379,27 +372,6 @@ class BatchTraceSummarizationCoordinatorWorkflow(PostHogWorkflow):
                     teams_processed_this_leg=batch_start + len(batch),
                 )
                 self._continue_as_new(inputs, remaining, per_team_jobs, per_team_filters, results_so_far)
-
-    @staticmethod
-    def _level_jobs(
-        inputs: BatchTraceSummarizationCoordinatorInputs,
-        team_id: int,
-        per_team_jobs: dict[int, list[JobConfig]],
-        per_team_filters: dict[int, list[dict[str, Any]]],
-    ) -> list[JobConfig]:
-        level_jobs = resolve_level_jobs_for_team(
-            team_jobs=per_team_jobs.get(team_id, []),
-            analysis_level=inputs.analysis_level,
-            legacy_event_filters=per_team_filters.get(team_id, []),
-            allow_legacy_fallback=not temporalio.workflow.patched(CLUSTERING_OPT_IN_PATCH_ID),
-        )
-        if not level_jobs:
-            logger.info(
-                "Skipping team for analysis level with no matching summarization jobs",
-                team_id=team_id,
-                analysis_level=inputs.analysis_level,
-            )
-        return level_jobs
 
     @staticmethod
     async def _start_child(

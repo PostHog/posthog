@@ -181,8 +181,12 @@ describe('cluster setup and jobs', () => {
             await userEvent.click(await screen.findByLabelText('Run date, Jan 7, 2026'))
             expect(await screen.findAllByRole(optionRole)).toHaveLength(2)
             expect(screen.getByText(/^Jan 7, 2026 \d+:\d{2} [AP]M$/)).toBeVisible()
+            const historyQueries = (): number =>
+                query.mock.calls.filter(([sql]) => String(sql).includes('ORDER BY timestamp DESC')).length
+            const beforeDateChange = historyQueries()
             await userEvent.click(screen.getByText(/^Jan 6, 2026 \d+:\d{2} [AP]M$/))
             expect(await screen.findByLabelText('Run date, Jan 6, 2026')).toBeVisible()
+            expect(historyQueries()).toBe(beforeDateChange)
             expect(screen.queryByText('Filter generations')).not.toBeInTheDocument()
             expect(screen.queryByText('Filter out internal and test users')).not.toBeInTheDocument()
             expect(router.values.searchParams.configuration).toBe(generationId)
@@ -192,6 +196,12 @@ describe('cluster setup and jobs', () => {
                         String(sql).includes('$ai_trace_clusters') && String(sql).includes('$ai_generation_clusters')
                 )
             ).toBe(true)
+            await userEvent.click(screen.getByLabelText('All runs'))
+            await userEvent.click(await screen.findByLabelText(/Run date, Jan 7/))
+            expect(await screen.findAllByRole(optionRole)).toHaveLength(5)
+            expect(screen.getByText(/Archived configuration \(trace\)/)).toBeVisible()
+            await userEvent.click(screen.getByText(/Unassigned \(generation\)/))
+            expect(await screen.findByLabelText('Run date, Jan 4, 2026')).toBeVisible()
         }
     )
 

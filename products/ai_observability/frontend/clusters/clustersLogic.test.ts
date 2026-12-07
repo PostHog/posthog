@@ -13,6 +13,38 @@ import { EvaluationItemAttributes } from './traceSummaryLoader'
 import { Cluster, ClusterMetrics, ClusteringLevel, ClusteringRun } from './types'
 
 describe('cluster level navigation', () => {
+    it('restores the newest run when navigating back to the configuration landing page', async () => {
+        initKeaTests()
+        const jobId = '019cb7f3-a126-7809-bffc-7f13bffe1325'
+        const newest = `1_trace_20260107_120000_${jobId}`
+        const older = `1_trace_20260106_120000_${jobId}`
+        const query = jest.spyOn(api, 'queryHogQL').mockImplementation(async (sql) => {
+            const selected = String(sql).includes(older) ? older : newest
+            return {
+                results: String(sql).includes('ORDER BY timestamp DESC')
+                    ? [newest, older].map((id) => [id, '2026-01-07', '2026-01-07', jobId])
+                    : [[selected, '2026-01-01', '2026-01-07', 0, '[]', '2026-01-07', 123, 'trace', jobId]],
+            }
+        })
+        const logic = clustersLogic()
+        logic.mount()
+        try {
+            logic.actions.setClusteringLevel('trace', jobId)
+            await expectLogic(logic).toFinishAllListeners()
+            logic.actions.setSelectedRunId(older)
+            await expectLogic(logic).toFinishAllListeners()
+            expect(logic.values.currentRun?.runId).toBe(older)
+            router.actions.push(urls.aiObservabilityClusters(), { configuration: jobId, scope: 'trace' })
+            await expectLogic(logic).toFinishAllListeners()
+            expect(logic.values.currentRun?.runId).toBe(newest)
+            expect(logic.values.currentRun?.focusScope).toBeUndefined()
+            expect(logic.values.currentRunMatchesLevel).toBe(true)
+        } finally {
+            logic.unmount()
+            query.mockRestore()
+        }
+    })
+
     it('opens historical evaluation links and returns to traces on the clusters landing page', async () => {
         initKeaTests()
         const evaluationRunId = '1_evaluation_20260107_120000'
@@ -452,7 +484,6 @@ describe('clustersLogic', () => {
                     totalItemsAnalyzed: 30,
                     clusters: [mockCluster1, mockCluster2],
                     timestamp: '2025-01-08T00:00:00Z',
-                    clusteringParams: undefined,
                 }
 
                 // Set the current run via loader success action
@@ -483,7 +514,6 @@ describe('clustersLogic', () => {
                     totalItemsAnalyzed: 15,
                     clusters: [mockCluster1, mockCluster2],
                     timestamp: '2025-01-08T00:00:00Z',
-                    clusteringParams: undefined,
                 }
 
                 logic.actions.loadClusteringRunSuccess(mockRun)
@@ -504,7 +534,6 @@ describe('clustersLogic', () => {
                     totalItemsAnalyzed: 15,
                     clusters: [mockCluster1, mockNoiseCluster],
                     timestamp: '2025-01-08T00:00:00Z',
-                    clusteringParams: undefined,
                 }
 
                 logic.actions.loadClusteringRunSuccess(mockRun)
@@ -523,7 +552,6 @@ describe('clustersLogic', () => {
                     totalItemsAnalyzed: 15,
                     clusters: [mockCluster1, mockNoiseCluster],
                     timestamp: '2025-01-08T00:00:00Z',
-                    clusteringParams: undefined,
                 }
 
                 logic.actions.loadClusteringRunSuccess(mockRun)
@@ -542,7 +570,6 @@ describe('clustersLogic', () => {
                     totalItemsAnalyzed: 10,
                     clusters: [mockCluster1],
                     timestamp: '2025-01-08T00:00:00Z',
-                    clusteringParams: undefined,
                 }
 
                 logic.actions.loadClusteringRunSuccess(mockRun)

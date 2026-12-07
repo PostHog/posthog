@@ -106893,6 +106893,11 @@ export namespace Schemas {
       funnels_query: unknown;
     }
 
+    export interface PatternRunFocus {
+      /** @nullable */
+      focus: string | null;
+    }
+
     /**
      * * `stored_patterns` - Stored Patterns
      * * `body_mining` - Body Mining
@@ -157381,6 +157386,10 @@ export namespace Schemas {
      * The initial index from which to return the results.
      */
     offset?: number;
+    };
+
+    export type LlmAnalyticsClusteringJobsRunFocusRetrieveParams = {
+    scope: string;
     };
 
     export type LlmAnalyticsEvaluationReportsListParams = {

@@ -2,17 +2,22 @@
 
 import asyncio
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any, Literal, cast
 
-from temporalio import activity
+from temporalio import activity, workflow
+from temporalio.common import RetryPolicy
+from temporalio.exceptions import ActivityError
 
 from posthog.dataclasses import frozen
 from posthog.sync import database_sync_to_async_pool
+from posthog.temporal.ai_observability.coordinator_metrics import increment_team_failed
 
 from products.ai_observability.backend.facade.evaluation_runtime import consented_team_ids
 
 AnalysisLevel = Literal["trace", "generation", "evaluation"]
 CLUSTERING_OPT_IN_PATCH_ID = "ai-observability-clustering-opt-in"
+PER_TEAM_JOBS_PATCH_ID = "patterns-per-team-job-dispatch"
 
 
 def enabled_clustering_team_ids(team_ids: list[int] | None = None) -> set[int]:
@@ -125,3 +130,59 @@ def resolve_level_jobs_for_team(
         return []
 
     return [JobConfig(job_id="", name="", analysis_level=analysis_level, event_filters=legacy_event_filters)]
+
+
+async def legacy_job_snapshot(
+    team_ids: list[int],
+) -> tuple[dict[int, list[JobConfig]], dict[int, list[dict[str, Any]]]]:
+    if workflow.patched(PER_TEAM_JOBS_PATCH_ID):
+        return {}, {}
+    try:
+        jobs = await workflow.execute_activity(
+            fetch_all_clustering_jobs_activity,
+            FetchAllClusteringJobsInput(team_ids),
+            start_to_close_timeout=timedelta(seconds=30),
+            retry_policy=RetryPolicy(maximum_attempts=2),
+        )
+    except ActivityError:
+        jobs = {}
+    try:
+        filters = await workflow.execute_activity(
+            fetch_all_clustering_filters_activity,
+            FetchAllClusteringFiltersInput(team_ids),
+            start_to_close_timeout=timedelta(seconds=30),
+            retry_policy=RetryPolicy(maximum_attempts=2),
+        )
+    except ActivityError:
+        filters = {}
+    return jobs, filters
+
+
+async def coordinator_level_jobs(
+    team_id: int,
+    analysis_level: AnalysisLevel,
+    jobs: dict[int, list[JobConfig]],
+    filters: dict[int, list[dict[str, Any]]],
+    results: dict[str, Any],
+    coordinator: str,
+) -> list[JobConfig]:
+    if workflow.patched(PER_TEAM_JOBS_PATCH_ID):
+        try:
+            jobs = await workflow.execute_activity(
+                fetch_all_clustering_jobs_activity,
+                FetchAllClusteringJobsInput([team_id]),
+                start_to_close_timeout=timedelta(seconds=30),
+                retry_policy=RetryPolicy(maximum_attempts=2),
+            )
+        except ActivityError:
+            workflow.logger.exception("Failed to load pattern configurations for team %s", team_id)
+            results["teams_failed"] += 1
+            results["failed_team_ids"].append(team_id)
+            increment_team_failed(coordinator, analysis_level)
+            return []
+    return resolve_level_jobs_for_team(
+        jobs.get(team_id, []),
+        analysis_level,
+        filters.get(team_id, []),
+        allow_legacy_fallback=not workflow.patched(CLUSTERING_OPT_IN_PATCH_ID),
+    )

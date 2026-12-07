@@ -2614,6 +2614,7 @@ export type ProductTreePath =
     | 'Broadcasts'
     | 'Business intelligence'
     | 'Business knowledge'
+    | 'Clusters'
     | 'Code review'
     | 'Customer analytics'
     | 'Dashboards'
@@ -2637,7 +2638,6 @@ export type ProductTreePath =
     | 'MCP servers'
     | 'Metrics'
     | 'Notebooks'
-    | 'Patterns'
     | 'Platform alerts'
     | 'Playground'
     | 'Product analytics'
@@ -2766,6 +2766,39 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             'BusinessKnowledgeLibraries',
             'BusinessKnowledgeLibrary',
             'BusinessKnowledgeSource',
+        ],
+    },
+    {
+        path: 'Clusters',
+        displayLabel: 'Patterns',
+        intents: [ProductKey.LLM_CLUSTERS],
+        category: ProductItemCategory.AI_ENGINEERING,
+        type: 'llm_clusters',
+        iconType: 'llm_clusters' as FileSystemIconType,
+        iconColor: ['var(--color-product-llm-clusters-light)', 'var(--color-product-llm-clusters-dark)'],
+        href: urls.aiObservabilityClusters(),
+        searchKeywords: ['topics', 'clusters'],
+        sceneKey: 'AIObservabilityClusters',
+        sceneKeys: [
+            'AIObservability',
+            'AIObservabilityTrace',
+            'AIObservabilitySession',
+            'AIObservabilityUsers',
+            'AIObservabilityPlayground',
+            'AIObservabilityDatasets',
+            'AIObservabilityDataset',
+            'AIObservabilityEvaluations',
+            'AIObservabilityScorers',
+            'AIObservabilityScorer',
+            'AIObservabilityOfflineExperiments',
+            'AIObservabilityOfflineExperiment',
+            'AIObservabilityOfflineScorerHistory',
+            'AIObservabilityEvaluation',
+            'AIObservabilityEvaluationTemplates',
+            'AIObservabilityPrompts',
+            'AIObservabilityPrompt',
+            'AIObservabilityClusters',
+            'AIObservabilityCluster',
         ],
     },
     {
@@ -3288,38 +3321,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         searchTabs: [{ name: 'Reusable widgets', href: urls.notebooks('widgets') }],
         sceneKey: 'Notebooks',
         sceneKeys: ['Notebook', 'Notebooks'],
-    },
-    {
-        path: 'Patterns',
-        intents: [ProductKey.LLM_CLUSTERS],
-        category: ProductItemCategory.AI_ENGINEERING,
-        type: 'llm_clusters',
-        iconType: 'llm_clusters' as FileSystemIconType,
-        iconColor: ['var(--color-product-llm-clusters-light)', 'var(--color-product-llm-clusters-dark)'],
-        href: urls.aiObservabilityClusters(),
-        searchKeywords: ['topics', 'clusters'],
-        sceneKey: 'AIObservabilityClusters',
-        sceneKeys: [
-            'AIObservability',
-            'AIObservabilityTrace',
-            'AIObservabilitySession',
-            'AIObservabilityUsers',
-            'AIObservabilityPlayground',
-            'AIObservabilityDatasets',
-            'AIObservabilityDataset',
-            'AIObservabilityEvaluations',
-            'AIObservabilityScorers',
-            'AIObservabilityScorer',
-            'AIObservabilityOfflineExperiments',
-            'AIObservabilityOfflineExperiment',
-            'AIObservabilityOfflineScorerHistory',
-            'AIObservabilityEvaluation',
-            'AIObservabilityEvaluationTemplates',
-            'AIObservabilityPrompts',
-            'AIObservabilityPrompt',
-            'AIObservabilityClusters',
-            'AIObservabilityCluster',
-        ],
     },
     {
         path: 'Platform alerts',

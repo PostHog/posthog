@@ -9,7 +9,7 @@ from parameterized import parameterized
 from rest_framework import status
 
 from products.ai_observability.backend.api.clustering_job import ClusteringJobSerializer
-from products.ai_observability.backend.models.clustering_job import ClusteringJob
+from products.ai_observability.backend.models.clustering_job import ClusteringJob, PatternFocusSnapshot
 
 
 class TestClusteringJobViewSet(APIBaseTest):
@@ -81,6 +81,13 @@ class TestClusteringJobViewSet(APIBaseTest):
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {api_key}")
         response = self.client.get(self._url())
         self.assertEqual(response.status_code, expected_status)
+        PatternFocusSnapshot.objects.for_team(self.team.pk).create(
+            team=self.team, scope="historical", focus="Original focus"
+        )
+        response = self.client.get(self._url("run_focus/"), {"scope": "historical"})
+        self.assertEqual(response.status_code, expected_status)
+        if expected_status == status.HTTP_200_OK:
+            self.assertEqual(response.json(), {"focus": "Original focus"})
 
     @parameterized.expand(
         [
@@ -180,6 +187,8 @@ class TestClusteringJobViewSet(APIBaseTest):
         other_project = Project.objects.create(id=Team.objects.increment_id_sequence(), organization=other_org)
         other_team = Team.objects.create(id=other_project.id, project=other_project, organization=other_org)
         ClusteringJob.objects.create(team=other_team, name="Other Team Job", analysis_level="trace")
+        PatternFocusSnapshot.objects.for_team(other_team.pk).create(team=other_team, scope="other", focus="Other focus")
+        self.assertEqual(self.client.get(self._url("run_focus/"), {"scope": "other"}).json(), {"focus": None})
 
         response = self.client.get(self._url())
         self.assertEqual(response.json()["results"], [])

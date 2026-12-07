@@ -9,12 +9,14 @@ from parameterized import parameterized
 from posthog.temporal.ai_observability.trace_clustering.event_emission import _build_cluster_data, emit_cluster_events
 from posthog.temporal.ai_observability.trace_clustering.models import (
     ClusterData,
+    ClusteringParams,
     ClusterItem,
     ClusterLabel,
     TraceClusterMetadata,
 )
 
 from products.ai_observability.backend.facade.clustering_runtime import NOISE_CLUSTER_ID
+from products.ai_observability.backend.models.clustering_job import PatternFocusSnapshot
 
 
 @pytest.fixture
@@ -290,6 +292,9 @@ class TestEmitClusterEvents:
             centroid_coords_2d=np.array([[0.05, 0.05]]),
             job_id="123",
             job_name="OpenAI traces",
+            clustering_params=ClusteringParams(
+                "hdbscan", {}, "none", "umap", 2, "umap", 100, "User intent", "focus-test"
+            ),
         )
 
         mock_create_event.assert_called_once()
@@ -300,6 +305,11 @@ class TestEmitClusterEvents:
         assert call_kwargs["properties"]["$ai_clustering_run_id"] == "test_run_123"
         assert call_kwargs["properties"]["$ai_clustering_job_id"] == "123"
         assert call_kwargs["properties"]["$ai_clustering_job_name"] == "OpenAI traces"
+        params = call_kwargs["properties"]["$ai_clustering_params"]
+        assert "focus" not in params
+        assert (
+            PatternFocusSnapshot.objects.for_team(mock_team.pk).get(scope=params["focus_scope"]).focus == "User intent"
+        )
 
     @patch("posthog.temporal.ai_observability.generated_event_usage.create_event")
     @patch("posthog.temporal.ai_observability.trace_clustering.event_emission.fetch_item_summaries")

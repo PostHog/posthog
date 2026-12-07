@@ -5611,6 +5611,11 @@ export interface PatchedClusteringJobApi {
     readonly updated_at?: string
 }
 
+export interface PatternRunFocusApi {
+    /** @nullable */
+    focus: string | null
+}
+
 export type ClusteringRunRequestApiEventFiltersItem = { [key: string]: unknown }
 
 /**
@@ -9087,6 +9092,10 @@ export type LlmAnalyticsClusteringJobsListParams = {
      * The initial index from which to return the results.
      */
     offset?: number
+}
+
+export type LlmAnalyticsClusteringJobsRunFocusRetrieveParams = {
+    scope: string
 }
 
 export type LlmAnalyticsEvaluationReportsListParams = {

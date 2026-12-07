@@ -14,6 +14,7 @@ from posthog.constants import AvailableFeature
 from posthog.models.ai_events.test_util import bulk_create_ai_events
 from posthog.temporal.ai_observability.trace_summarization.fetch_and_format import (
     _fetch_and_format_trace,
+    _fetch_shared_summary_input,
     _format_generation_text_repr,
     fetch_and_format_activity,
 )
@@ -143,6 +144,53 @@ class TestFetchAndFormatTrace:
 
 
 class TestFetchAndFormatTraceSizePreflight(ClickhouseTestMixin, BaseTest):
+    @parameterized.expand([("trace",), ("generation",)])
+    def test_shared_summary_omits_member_restricted_input(self, level: str) -> None:
+        self.organization.available_product_features = [
+            {"name": AvailableFeature.PROPERTY_ACCESS_CONTROL, "key": AvailableFeature.PROPERTY_ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        definition = PropertyDefinition.objects.create(
+            team=self.team, name="$ai_input", type=PropertyDefinition.Type.EVENT
+        )
+        PropertyAccessControl.objects.create(
+            team=self.team,
+            property_definition=definition,
+            access_level="none",
+            organization_member=self.organization_membership,
+        )
+        trace_id, generation_id = str(uuid.uuid4()), str(uuid.uuid4())
+        now = datetime.now(UTC)
+        bulk_create_ai_events(
+            [
+                {
+                    "event": "$ai_generation",
+                    "event_uuid": generation_id,
+                    "team": self.team,
+                    "distinct_id": "test-user",
+                    "timestamp": now,
+                    "properties": {
+                        "$ai_trace_id": trace_id,
+                        "$ai_input": [{"role": "user", "content": "Hidden input"}],
+                        "$ai_output": "Visible output",
+                    },
+                }
+            ]
+        )
+        result = _fetch_shared_summary_input(
+            FetchAndFormatInput(
+                trace_id=trace_id,
+                trace_first_timestamp=now.isoformat(),
+                team_id=self.team.pk,
+                window_start=(now - timedelta(minutes=5)).isoformat(),
+                window_end=(now + timedelta(minutes=5)).isoformat(),
+                generation_id=generation_id if level == "generation" else None,
+            )
+        )
+        assert result is not None and result.text_repr is not None
+        assert "Visible output" in result.text_repr
+        assert "Hidden input" not in result.text_repr
+
     @parameterized.expand(
         [
             ("heavy_content_outside_window", 5_000, None, True, False),

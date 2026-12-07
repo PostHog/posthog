@@ -34,10 +34,11 @@ describe('sidebarPinsLogic', () => {
             { id: 'star', path: 'Notebooks', type: 'notebook', href: '/notebooks' },
             // The backend stars a product with the `product` type and no link, so it matches by name.
             { id: 'backend-star', path: 'Session replay', type: 'product' },
+            { id: 'patterns-star', path: 'Clusters', type: 'product' },
         ]
         const { starred, pinned } = partitionShortcuts(shortcuts)
         expect({ starred: starred.map((s) => s.id), pinned: pinned.map((s) => s.id) }).toEqual({
-            starred: ['moved-star', 'star', 'backend-star'],
+            starred: ['moved-star', 'star', 'backend-star', 'patterns-star'],
             pinned: ['pin', 'person', 'same-name'],
         })
     })

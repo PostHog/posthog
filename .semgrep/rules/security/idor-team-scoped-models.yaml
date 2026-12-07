@@ -383,6 +383,7 @@ rules:
                               |OfflineExperimentItem
                               |OfflineExperimentItemPayload
                               |ParserRecipe
+                              |PatternFocusSnapshot
                               |PendingSourceCredential
                               |PluginConfig
                               |ProductBrief
@@ -952,6 +953,7 @@ rules:
                         |OfflineExperimentItem
                         |OfflineExperimentItemPayload
                         |ParserRecipe
+                        |PatternFocusSnapshot
                         |PendingSourceCredential
                         |PluginConfig
                         |ProductBrief
@@ -1381,6 +1383,7 @@ rules:
                         |OfflineExperimentItem
                         |OfflineExperimentItemPayload
                         |OptOutSyncConfig
+                        |PatternFocusSnapshot
                         |PendingPersonOverride
                         |Person
                         |PersonalAPIKey

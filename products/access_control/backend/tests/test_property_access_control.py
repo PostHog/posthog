@@ -18,6 +18,7 @@ from products.access_control.backend.property_access_control import (
     get_property_access_level,
     get_restricted_properties_for_team,
     restriction_cache_scope,
+    shared_property_access_scope,
 )
 from products.event_definitions.backend.models import PropertyDefinition
 
@@ -416,6 +417,26 @@ class TestGetRestrictedPropertiesForTeam(BaseTest):
         )
         restricted = get_restricted_properties_for_team(team_id=self.team.pk, user=self.user)
         assert restricted == {("secret_event_prop", PropertyDefinition.Type.EVENT)}
+
+    def test_shared_results_exclude_member_and_role_denials(self):
+        role = Role.objects.create(name="Viewer", organization=self.organization)
+        PropertyAccessControl.objects.create(
+            team=self.team,
+            property_definition=self.event_prop,
+            access_level=PropertyAccessLevel.NONE.value,
+            organization_member=self.organization_membership,
+        )
+        PropertyAccessControl.objects.create(
+            team=self.team, property_definition=self.person_prop, access_level=PropertyAccessLevel.NONE.value, role=role
+        )
+        with restriction_cache_scope():
+            assert get_restricted_properties_for_team(team_id=self.team.pk, user=None) == set()
+            with shared_property_access_scope(self.team.pk):
+                assert get_restricted_properties_for_team(team_id=self.team.pk, user=None) == {
+                    ("secret_event_prop", PropertyDefinition.Type.EVENT),
+                    ("secret_person_prop", PropertyDefinition.Type.PERSON),
+                }
+            assert get_restricted_properties_for_team(team_id=self.team.pk, user=None) == set()
 
     def test_denied_person_property(self):
         PropertyAccessControl.objects.create(

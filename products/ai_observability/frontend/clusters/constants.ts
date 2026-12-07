@@ -22,6 +22,8 @@ export const MAX_CLUSTERING_RUNS = 20
 // the moment the last run ages past a day or two. MAX_CLUSTERING_RUNS still bounds the result.
 export const CLUSTERING_RUNS_LOOKBACK_DAYS = 90
 
+export const ALL_PATTERN_RUNS = 'all'
+
 // Cluster detail URL pattern. Mirrored in `manifest.tsx`'s route registration so any
 // `urlToAction` matcher (e.g. `clusterDetailLogic`, `aiObservabilitySharedLogic`)
 // stays in lockstep with the actual route.

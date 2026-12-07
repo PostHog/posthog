@@ -268,6 +268,9 @@ are suppressed when the project has an event-property denial or a denial of acce
 See [evaluation access configuration](../../docs/internal/ai-observability-judge-inputs.md#run-history-and-reports).
 
 Summary caches use the caller's current property restrictions, including cached titles and summaries read by PostHog AI.
+Scheduled Patterns summaries are shared across the project. The worker reads each trace or generation inside
+`shared_property_access_scope(team_id)`, which masks properties with a configured default, member, or role read denial
+before the model receives the data.
 When the caller has event-property restrictions, summaries generated from client-supplied data refetch the source with the caller's permissions.
 For client-supplied events, omitted lookup dates use a window from one day before to one day after the event's `timestamp`.
 Explicit `date_from` and `date_to` values take precedence; events without a valid timestamp keep the default lookup dates.
