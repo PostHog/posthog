@@ -22,12 +22,12 @@ import csv
 import sys
 import json
 import logging
-import zipfile
 import resource
+from collections.abc import Iterator
 from typing import TypedDict
 
 from docx import Document
-from docx.opc.exceptions import PackageNotFoundError
+from docx.document import Document as DocxDocument
 from docx.table import Table as DocxTable
 from pypdf import PdfReader
 from pypdf.errors import LimitReachedError
@@ -95,46 +95,40 @@ def extract_pdf_pages(data: bytes, max_text_bytes: int) -> ExtractResult:
     return {"page_count": page_count, "pages": pages, "skipped_pages": skipped_pages}
 
 
-def extract_docx_text(data: bytes, max_text_bytes: int) -> ExtractResult:
-    try:
-        doc = Document(io.BytesIO(data))
-    except MemoryError:
-        return {"error": ERROR_LIMIT_REACHED}
-    except (PackageNotFoundError, KeyError, ValueError, zipfile.BadZipFile) as exc:
-        return {"error": ERROR_UNREADABLE, "detail": str(exc)}
+def _docx_heading_level(style_name: str) -> int:
+    for ch in style_name:
+        if ch.isdigit():
+            return int(ch)
+    return 1
 
+
+def _docx_parts(doc: DocxDocument) -> Iterator[str]:
+    for block in doc.iter_inner_content():
+        if isinstance(block, DocxTable):
+            for row in block.rows:
+                cells = [cell.text.strip() for cell in row.cells]
+                if any(cells):
+                    yield " | ".join(cells)
+            continue
+        text = block.text.strip()
+        if not text:
+            continue
+        style_name = (block.style.name or "").lower() if block.style else ""
+        if "heading" in style_name:
+            yield f"{'#' * _docx_heading_level(style_name)} {text}"
+        else:
+            yield text
+
+
+def extract_docx_text(data: bytes, max_text_bytes: int) -> ExtractResult:
     parts: list[str] = []
     text_bytes = 0
     try:
-        for block in doc.iter_inner_content():
-            if isinstance(block, DocxTable):
-                for row in block.rows:
-                    cells = [cell.text.strip() for cell in row.cells]
-                    if not any(cells):
-                        continue
-                    part = " | ".join(cells)
-                    text_bytes += len(part.encode("utf-8", "replace"))
-                    if text_bytes > max_text_bytes:
-                        return {"error": ERROR_TEXT_TOO_LARGE}
-                    parts.append(part)
-            else:
-                text = block.text.strip()
-                if not text:
-                    continue
-                style_name = (block.style.name or "").lower() if block.style else ""
-                if "heading" in style_name:
-                    level = 1
-                    for ch in style_name:
-                        if ch.isdigit():
-                            level = int(ch)
-                            break
-                    part = f"{'#' * level} {text}"
-                else:
-                    part = text
-                text_bytes += len(part.encode("utf-8", "replace"))
-                if text_bytes > max_text_bytes:
-                    return {"error": ERROR_TEXT_TOO_LARGE}
-                parts.append(part)
+        for part in _docx_parts(Document(io.BytesIO(data))):
+            text_bytes += len(part.encode("utf-8", "replace"))
+            if text_bytes > max_text_bytes:
+                return {"error": ERROR_TEXT_TOO_LARGE}
+            parts.append(part)
     except MemoryError:
         return {"error": ERROR_LIMIT_REACHED}
     except Exception as exc:
