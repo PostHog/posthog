@@ -425,6 +425,7 @@ Eloqua,,,,,,eloqua
 EmailOctopus,api_key,,,,,email-octopus
 Emarsys,,,,,,emarsys
 Embrace,api_token app_id region,,,,,embrace
+Emergent,,,,,,emergent
 Emplifi,,,,,,emplifi
 EmploymentHero,,,,,,employment-hero
 Encharge,,,,,,encharge
@@ -462,9 +463,9 @@ Fillout,api_key api_base_url,,,,,fillout
 Finage,api_key,,,symbols forex_symbols crypto_symbols start_date,,finage
 FinancialModelling,api_key,,,symbols,,financial-modelling
 Finnhub,api_key,,,symbols indices exchange,,finnhub
-Finnworlds,api_key,,,tickers countries currencies,,finnworlds
+Finnworlds,api_key,,,tickers countries currencies etf_tickers mutual_fund_tickers,,finnworlds
 Finout,,,,,,finout
-Fintoc,api_key link_tokens,,,,,fintoc
+Fintoc,api_key link_tokens fiscal_link_tokens,,,,,fintoc
 FireHydrant,api_key region,,,,,fire-hydrant
 Firebase,key_file database_id realtime_database_url realtime_database_paths,,,,,firebase
 Firebolt,,,,,,firebolt
