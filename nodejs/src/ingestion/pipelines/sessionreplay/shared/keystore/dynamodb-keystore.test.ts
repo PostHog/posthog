@@ -141,6 +141,7 @@ describe('DynamoDBKeyStore', () => {
             const result = await keyStore.getKey('session-123', 1)
 
             expect(mockDynamoDBClient.send).toHaveBeenCalledTimes(1)
+            expect((mockDynamoDBClient.send.mock.calls[0][0] as any).input).toMatchObject({ ConsistentRead: true })
             expect(mockKMSClient.send).toHaveBeenCalledTimes(1)
 
             expect(result.plaintextKey).toEqual(Buffer.from(mockPlaintextKey))

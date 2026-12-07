@@ -51,6 +51,11 @@ export class MemoryCachedKeyStore implements KeyStore {
     }
 
     private store(sessionId: string, teamId: number, key: SessionKey): SessionKey {
+        // A cleartext answer means no key was found. Caching it would keep the session unencrypted for the
+        // cache lifetime even after its key becomes readable, so the next lookup asks the delegate again.
+        if (key.sessionState === 'cleartext') {
+            return key
+        }
         const retained: SessionKey = {
             ...key,
             plaintextKey: copyToOwnMemory(key.plaintextKey),

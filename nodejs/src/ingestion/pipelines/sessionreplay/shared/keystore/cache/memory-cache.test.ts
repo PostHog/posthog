@@ -94,6 +94,20 @@ describe('MemoryCachedKeyStore', () => {
             expect(result).toEqual(mockSessionKey)
         })
 
+        it('asks the delegate again after a cleartext answer, so a key written later is used', async () => {
+            const cleartext: SessionKey = {
+                plaintextKey: Buffer.alloc(0),
+                encryptedKey: Buffer.alloc(0),
+                sessionState: 'cleartext',
+            }
+            mockDelegate.getKey.mockResolvedValueOnce(cleartext).mockResolvedValueOnce(mockSessionKey)
+
+            expect(await cachedKeyStore.getKey('session-123', 1)).toEqual(cleartext)
+            expect(await cachedKeyStore.getKey('session-123', 1)).toEqual(mockSessionKey)
+            expect(await cachedKeyStore.getKey('session-123', 1)).toEqual(mockSessionKey)
+            expect(mockDelegate.getKey).toHaveBeenCalledTimes(2)
+        })
+
         it('should propagate delegate getKey error', async () => {
             mockDelegate.getKey.mockRejectedValue(new Error('Get failed'))
 
