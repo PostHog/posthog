@@ -12,7 +12,7 @@ from parameterized import parameterized
 
 from posthog.models import Organization, Team
 
-from products.replay_vision.backend.highlight_rank import ANCHOR_VERSION
+from products.replay_vision.backend.highlight_rank.taxonomy import ANCHOR_VERSION
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
@@ -733,10 +733,11 @@ class TestReplayObservationViewSet(_VisionAPITestCase):
                     "signals_count": 0,
                 },
             )
-        resp = self.client.get(f"{self.observations_url(str(classifier.id))}?tags=onboarding,surprise")
-        self.assertEqual(resp.status_code, 200)
-        sessions = sorted(r["session_id"] for r in resp.json()["results"])
-        self.assertEqual(sessions, ["sess-0", "sess-2"])
+        for query in ("onboarding,surprise", "Onboarding,SURPRISE"):
+            resp = self.client.get(f"{self.observations_url(str(classifier.id))}?tags={query}")
+            self.assertEqual(resp.status_code, 200)
+            sessions = sorted(r["session_id"] for r in resp.json()["results"])
+            self.assertEqual(sessions, ["sess-0", "sess-2"])
 
     def test_stats_scorer_summary_and_histogram(self) -> None:
         scorer = self._create_scanner(

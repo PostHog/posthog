@@ -27,11 +27,13 @@ function numberColumn(key: string, header: string, format: Intl.NumberFormat): C
     }
 }
 
-function tableFromFrames(frames: DataFrame[]): { columns: ColumnDef<Row>[]; rows: Row[] } {
+export function tableFromFrames(frames: DataFrame[]): { columns: ColumnDef<Row>[]; rows: Row[] } {
     const first = frames[0]
     const hasField = (type: string): boolean => !!first?.fields.some((field) => field.type === type)
+    // A series has a name or labels. A SQL result is one unnamed frame, even with a time column.
+    const isSeries = !!first && (frames.length > 1 || (hasField('time') && (!!first.name || !!first.labels)))
     // Series results are summed per series. A query's own table, even one of only numbers, keeps its columns.
-    if (!first || (!hasField('string') && (hasField('time') || frames.length > 1))) {
+    if (!first || (!hasField('string') && isSeries)) {
         // Every category, not only the largest a chart draws, so the shares add up to the whole.
         const categories = largestFirst(categoriesFromFrames(frames, Infinity))
         const total = categories.reduce((sum, category) => sum + category.data[0], 0)
@@ -87,7 +89,8 @@ export function TableViz({ frames }: { frames: DataFrame[]; options: NoOptions }
             fullWidth
             stickyHeader
             pageSize={PAGE_SIZE}
-            className="TableViz"
+            // SQL rows can be customer data, so they stay out of app replay like the v1 SQL table.
+            className="TableViz ph-no-capture"
         />
     )
 }

@@ -125,6 +125,7 @@ class TestPagination:
             ("activities", "/activities/", {"SortBy": "CreatedDate ASC"}),
             ("orders", "/orders/", {"SortBy": "CreatedDate ASC"}),
             ("quotes", "/quotes/", {"SortBy": "CreatedDate ASC"}),
+            ("documents", "/documents/", {"SortBy": "CreatedDate ASC"}),
             # These endpoints document neither SortBy nor Include* params, so none are sent.
             ("prospects", "/prospects/", {}),
             ("opportunities", "/opportunities/", {}),
@@ -189,6 +190,11 @@ class TestBareArrayEndpoints:
             ("account_growth_processes", "/accountGrowthProcesses/"),
             ("sales_teams", "/salesTeams/"),
             ("flow_processes", "/flowProcesses/"),
+            ("document_types", "/documentTypes/"),
+            ("attitudes", "/attitudes/"),
+            ("influences", "/influences/"),
+            ("custom_metrics", "/customMetrics/"),
+            ("custom_metric_datas", "/customMetricDatas/"),
         ]
     )
     def test_yields_rows_from_a_single_unpaged_request(self, endpoint: str, path: str) -> None:

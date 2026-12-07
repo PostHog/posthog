@@ -8,8 +8,10 @@ from rest_framework.response import Response
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.pagination import FacadeLimitOffsetPagination, facade_page_response
 from posthog.api.routing import PathParameter, TeamAndOrgViewSetMixin
+from posthog.api.shared import UserBasicSerializer
 from posthog.api.utils import action
 from posthog.exceptions import Conflict
+from posthog.models.file_system.file_system_view_log import FileSystemViewLog
 from posthog.models.user import User
 from posthog.permissions import dashboard_v2_enabled, is_service_auth
 
@@ -44,6 +46,32 @@ class BoardSpecField(serializers.JSONField):
         return super().to_internal_value(data)
 
 
+BOARD_VIEW_TYPE = "dashboard_v2"
+
+
+def _last_viewed(context: dict[str, Any], board_ids: list[Any]) -> dict[str, Any]:
+    request = context.get("request")
+    if request is None or not isinstance(request.user, User) or not board_ids:
+        return {}
+    views = FileSystemViewLog.objects.filter(
+        team_id=context["team_id"],
+        user_id=request.user.id,
+        type=BOARD_VIEW_TYPE,
+        ref__in=[str(board_id) for board_id in board_ids],
+    )
+    return dict(views.values_list("ref", "viewed_at"))
+
+
+class _BoardListSerializer(serializers.ListSerializer):
+    def to_representation(self, data: Any) -> list[Any]:
+        rows = list(data)
+        # One query for the page's creators, not one per row.
+        creator_ids = {row.created_by_id for row in rows if row.created_by_id is not None}
+        self.context["creators"] = {user.id: user for user in User.objects.filter(id__in=creator_ids)}
+        self.context["last_viewed"] = _last_viewed(self.context, [row.id for row in rows])
+        return super().to_representation(rows)
+
+
 class BoardSummarySerializer(serializers.Serializer):
     id = serializers.UUIDField(help_text="The board's row id. Object access rules on the `dashboard` resource use it.")
     uid = serializers.CharField(help_text="Identifier of the board in URLs. Unique among the project's live boards.")
@@ -74,6 +102,26 @@ class BoardSummarySerializer(serializers.Serializer):
     last_modified_by_id = serializers.IntegerField(
         allow_null=True, help_text="ID of the user who last saved the board."
     )
+
+
+class BoardListItemSerializer(BoardSummarySerializer):
+    created_by = serializers.SerializerMethodField(help_text="The user who created the board, or null.")
+    last_viewed_at = serializers.SerializerMethodField(
+        help_text="When the requesting user last opened the board, or null if never."
+    )
+
+    class Meta:
+        list_serializer_class = _BoardListSerializer
+
+    @extend_schema_field(UserBasicSerializer(allow_null=True))
+    def get_created_by(self, board: BoardSummary) -> dict[str, Any] | None:
+        user = self.context.get("creators", {}).get(board.created_by_id)
+        return UserBasicSerializer(user).data if user else None
+
+    @extend_schema_field(serializers.DateTimeField(allow_null=True))
+    def get_last_viewed_at(self, board: BoardSummary) -> str | None:
+        viewed_at = self.context.get("last_viewed", {}).get(str(board.id))
+        return serializers.DateTimeField().to_representation(viewed_at) if viewed_at else None
 
 
 class BoardDetailSerializer(BoardSummarySerializer):
@@ -184,13 +232,13 @@ class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             blocked_ids=access.blocked_ids,
         )
 
-    @extend_schema(responses={200: BoardSummarySerializer(many=True), 404: _NOT_FOUND})
+    @extend_schema(responses={200: BoardListItemSerializer(many=True), 404: _NOT_FOUND})
     def list(self, request: Request, **kwargs: Any) -> Response:
         """List the project's boards, the most recently saved first. Rows leave out the document."""
         return facade_page_response(
             self,
             lambda page: api.list_boards(self.team_id, page, self._list_access()),
-            serializer_class=BoardSummarySerializer,
+            serializer_class=BoardListItemSerializer,
         )
 
     @validated_request(

@@ -9,7 +9,12 @@ import requests
 from structlog.types import FilteringBoundLogger
 from tenacity import retry_if_exception_type, stop_after_attempt, wait_exponential_jitter
 
-from products.warehouse_sources.sources.dixa.settings import DIXA_ENDPOINTS, DixaEndpointConfig, DixaFanoutConfig
+from products.warehouse_sources.sources.dixa.settings import (
+    DIXA_ENDPOINTS,
+    DIXA_PARENT_ONLY_ENDPOINTS,
+    DixaEndpointConfig,
+    DixaFanoutConfig,
+)
 from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     SourceResponse,
@@ -100,6 +105,23 @@ def _normalize_datetime_fields(items: list[dict[str, Any]], fields: tuple[str, .
     return items
 
 
+def _select_rows(data: Any, selector: tuple[str, ...]) -> list[dict[str, Any]]:
+    for key in selector:
+        data = data.get(key) if isinstance(data, dict) else None
+    if isinstance(data, dict):
+        return [data]
+    return data if isinstance(data, list) else []
+
+
+def _fill_missing_ids(items: list[dict[str, Any]], source_fields: tuple[str, ...]) -> list[dict[str, Any]]:
+    if not source_fields:
+        return items
+    for item in items:
+        if item.get("id") is None:
+            item["id"] = next((item[field] for field in source_fields if item.get(field) is not None), None)
+    return items
+
+
 def _to_iso8601_ms(value: Any) -> Optional[str]:
     """Render an incremental cursor value in the `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'` form Dixa's
     date-time query params take."""
@@ -167,9 +189,10 @@ def _iter_export_windows(
     The Exports API takes a mandatory time window (max 31 days) and returns the whole window
     as one JSON array.
     """
+    export_end = _now_ms()
     is_first_window = True
-    while window_start < _now_ms():
-        window_end = min(window_start + EXPORT_WINDOW_MS, _now_ms())
+    while window_start < export_end:
+        window_end = min(window_start + EXPORT_WINDOW_MS, export_end)
         params = {"updated_after": window_start, "updated_before": window_end}
         # conversation_export is rate limited to 10 req/min — space requests
         # out, but don't penalise the first request of the run (the limit
@@ -183,13 +206,16 @@ def _iter_export_windows(
 
 
 def _iter_main_pages(
-    fetch: Callable[..., Any], logger: FilteringBoundLogger, start_url: str
+    fetch: Callable[..., Any],
+    logger: FilteringBoundLogger,
+    start_url: str,
+    data_selector: tuple[str, ...] = ("data",),
 ) -> Iterator[tuple[list[dict[str, Any]], Optional[str]]]:
     """Follow `meta.next` from the main API, yielding each page and the URL after it."""
     url = start_url
     while True:
         data = fetch(url)
-        items = (data.get("data", []) if isinstance(data, dict) else []) or []
+        items = _select_rows(data, data_selector)
         next_link = (data.get("meta") or {}).get("next") if isinstance(data, dict) else None
 
         next_url: Optional[str] = None
@@ -230,6 +256,37 @@ def _main_start_url(
     return url
 
 
+def _iter_main_rows(
+    fetch: Callable[..., Any],
+    config: DixaEndpointConfig,
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[DixaResumeConfig],
+    resume_config: Optional[DixaResumeConfig],
+    should_use_incremental_field: bool,
+    db_incremental_field_last_value: object,
+) -> Iterator[list[dict[str, Any]]]:
+    if config.channels:
+        # Each channel returns one page, so a retry can replay the whole lookup.
+        url = f"{DIXA_MAIN_BASE_URL}{config.path}"
+        for channel in config.channels:
+            channel_url = f"{url}?{urlencode({'channel': channel})}"
+            for items, _ in _iter_main_pages(fetch, logger, channel_url):
+                if items:
+                    yield items
+                else:
+                    resumable_source_manager.safe_point()
+        return
+
+    start_url = _main_start_url(
+        config, resume_config, logger, should_use_incremental_field, db_incremental_field_last_value
+    )
+    for items, next_url in _iter_main_pages(fetch, logger, start_url, config.data_selector):
+        if next_url is not None:
+            resumable_source_manager.save_state(DixaResumeConfig(next_url=next_url))
+        if items:
+            yield _normalize_datetime_fields(_fill_missing_ids(items, config.id_source_fields), config.datetime_fields)
+
+
 def _iter_fanout_parents(
     fetch: Callable[..., Any],
     parent: DixaEndpointConfig,
@@ -250,7 +307,7 @@ def _iter_fanout_parents(
     # A main-surface parent has no time filter of its own, so its walk is never windowed by the
     # child's watermark — only the Exports API can bound the parent set server-side.
     start_url = _main_start_url(parent, resume_config, logger, False, None)
-    for items, next_url in _iter_main_pages(fetch, logger, start_url):
+    for items, next_url in _iter_main_pages(fetch, logger, start_url, parent.data_selector):
         yield items, DixaResumeConfig(next_url=next_url) if next_url else None
 
 
@@ -265,7 +322,7 @@ def _fan_out_rows(
     should_use_incremental_field: bool,
     db_incremental_field_last_value: Any,
 ) -> Iterator[list[dict[str, Any]]]:
-    parent = DIXA_ENDPOINTS[fanout.parent]
+    parent = DIXA_ENDPOINTS.get(fanout.parent) or DIXA_PARENT_ONLY_ENDPOINTS[fanout.parent]
 
     for parent_rows, next_state in _iter_fanout_parents(
         fetch, parent, resume_config, logger, should_use_incremental_field, db_incremental_field_last_value
@@ -275,13 +332,14 @@ def _fan_out_rows(
             if parent_id is None:
                 continue
 
-            injected: dict[str, Any] = {fanout.child_key: parent_id}
+            injected: dict[str, Any] = {fanout.child_key: parent_id} if fanout.child_key else {}
             if fanout.parent_cursor_field and fanout.child_cursor_key:
                 injected[fanout.child_cursor_key] = parent_row.get(fanout.parent_cursor_field)
 
             child_url = f"{DIXA_MAIN_BASE_URL}{config.path.format(quote(str(parent_id), safe=''))}"
-            for items, _ in _iter_main_pages(fetch_child, logger, child_url):
+            for items, _ in _iter_main_pages(fetch_child, logger, child_url, config.data_selector):
                 if not items:
+                    resumable_source_manager.safe_point()
                     continue
                 rows = [{**item, **injected} for item in items]
                 yield _normalize_datetime_fields(rows, config.datetime_fields)
@@ -360,14 +418,15 @@ def get_rows(
                 resumable_source_manager.safe_point()
         return
 
-    start_url = _main_start_url(
-        config, resume_config, logger, should_use_incremental_field, db_incremental_field_last_value
+    yield from _iter_main_rows(
+        fetch,
+        config,
+        logger,
+        resumable_source_manager,
+        resume_config,
+        should_use_incremental_field,
+        db_incremental_field_last_value,
     )
-    for items, next_url in _iter_main_pages(fetch, logger, start_url):
-        if items:
-            yield _normalize_datetime_fields(items, config.datetime_fields)
-        if next_url is not None:
-            resumable_source_manager.save_state(DixaResumeConfig(next_url=next_url))
 
 
 def dixa_source(

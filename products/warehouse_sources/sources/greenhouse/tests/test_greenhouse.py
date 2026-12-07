@@ -216,6 +216,32 @@ class TestGreenhousePaginationAndResume:
         assert result.requests[0].param("per_page") == str(PAGE_SIZE)
         assert result.requests[0].param("updated_after") == "2026-03-04T02:58:14.000Z"
 
+    @pytest.mark.parametrize(
+        "endpoint, expected_path",
+        [
+            # v3 renamed or flattened each of these v1 routes (`/tags/candidate`,
+            # `/demographics/answers`, `/candidates/{id}/activity_feed`).
+            ("candidate_tags", "/v3/candidate_tags"),
+            ("demographic_answers", "/v3/demographic_answers"),
+            ("eeoc", "/v3/eeoc"),
+            ("notes", "/v3/notes"),
+        ],
+    )
+    def test_v3_only_endpoint_syncs_incrementally_from_its_v3_path(self, endpoint: str, expected_path: str) -> None:
+        result = _driver().run(
+            endpoint,
+            [_token(), _page([{"id": 1}])],
+            api_version=GREENHOUSE_V3,
+            should_use_incremental_field=True,
+            db_incremental_field_last_value=WATERMARK,
+            incremental_field="updated_at",
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/token", expected_path]
+        assert result.requests[1].param("updated_at") == "gte|2026-03-04T02:58:14.000Z"
+        assert result.rows == [{"id": 1}]
+
     def test_resume_seeds_first_request_with_saved_next_url(self) -> None:
         saved_url = "https://harvest.greenhouse.io/v1/candidates?per_page=500&page=5"
         result = _driver().run(

@@ -11,6 +11,7 @@ from asgiref.sync import async_to_sync
 from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_field, extend_schema_view
 from rest_framework import filters, serializers, status, viewsets
 from rest_framework.exceptions import MethodNotAllowed, PermissionDenied, ValidationError
+from rest_framework.permissions import SAFE_METHODS
 from rest_framework.request import Request
 from rest_framework.response import Response
 
@@ -106,6 +107,7 @@ from products.warehouse_sources.backend.facade.source_management import (
     hand_reset_to_capture,
     hand_reset_to_capture_if_sync_running,
     history_columns,
+    history_destinations_refusal,
     history_naming_unless_taken,
     history_table_name,
     incremental_history_naming_unless_taken,
@@ -455,6 +457,8 @@ def _apply_incremental_history_mode(
             )
         _refuse_a_legacy_history_table(instance)
         _refuse_ineligible_incremental_history(payload)
+        if refusal := history_destinations_refusal(instance.team_id, instance.id, history_only=mode == "cdc_only"):
+            raise ValidationError(refusal)
         payload[INCREMENTAL_HISTORY_KEY] = True
     payload["cdc_table_mode"] = mode
     if instance.table is None or not _cdc_table_mode_change_needs_resnapshot(
@@ -3321,6 +3325,9 @@ class WarehouseTableAccessPermission(AccessControlPermission):
         return True
 
 
+_LOCAL_ONLY_SCHEMA_ACTIONS = frozenset({"cancel", "delete_history_table"})
+
+
 @extend_schema(extensions={"x-product": "warehouse_sources"})
 @extend_schema_view(list=extend_schema(parameters=[ExternalDataSchemaListQuerySerializer]))
 class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
@@ -3351,6 +3358,15 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         if self.action == "destinations" and request.method == "GET":
             return ["external_data_source:read"]
         return None
+
+    def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
+        super().initial(request, *args, **kwargs)
+        # Every change to a schema of a paused source type is refused, so no action can reach its source.
+        # Cancelling a run and deleting the history table stay available because they do not connect to it.
+        if request.method in SAFE_METHODS or "pk" not in kwargs or self.action in _LOCAL_ONLY_SCHEMA_ACTIONS:
+            return
+        # The normal lookup, so a missing or restricted schema still answers 404 or 403.
+        source_helpers.refuse_if_source_type_paused(self.team_id, self.get_object().source.source_type)
 
     def check_object_permissions(self, request: Request, obj: Any) -> None:
         super().check_object_permissions(request, obj)
@@ -3928,6 +3944,13 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             "xmin_available": xmin_available,
             "incremental_history_available": is_incremental_history_enabled_for_team(self.team)
             and source_impl.supports_incremental_history,
+            # The form shows these on the history options, so a choice the next sync would refuse isn't offered.
+            "incremental_history_unavailable_reason": history_destinations_refusal(
+                instance.team_id, instance.id, history_only=False
+            ),
+            "history_only_unavailable_reason": history_destinations_refusal(
+                instance.team_id, instance.id, history_only=True
+            ),
             "full_refresh_available": not schema.webhook_only,
             "supports_webhooks": schema.supports_webhooks,
             "webhook_only": schema.webhook_only,

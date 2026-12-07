@@ -444,12 +444,16 @@ def _query_search_analytics(
         _throttle(site_url)
         try:
             response = session.post(url, json=body)
-        except (requests.ConnectionError, requests.Timeout) as e:
-            # A dropped connection (RemoteDisconnected / connection reset) or a read timeout is
-            # raised before any response, so the quota/5xx handling below never sees it, and the
-            # tracked adapter's retry skips it because searchAnalytics.query is a POST. `Timeout`
-            # covers `ReadTimeout`, which isn't a `ConnectionError` subclass. Both are transient,
-            # so retry inline like a 5xx; once the inline budget is spent, raise it marked so
+        except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as e:
+            # A dropped connection (RemoteDisconnected / connection reset), a read timeout, or a
+            # chunked response body cut off mid-read are all raised directly from `session.post`
+            # itself: `stream=True` is never passed, so `requests` reads the whole body before
+            # `post` returns, and a truncated chunked transfer surfaces here rather than later on
+            # `response.json()`. None of the three is a `ConnectionError` subclass (`Timeout`
+            # covers `ReadTimeout`; `ChunkedEncodingError` is a bare `RequestException`), so the
+            # quota/5xx handling below never sees any of them, and the tracked adapter's retry
+            # skips them because searchAnalytics.query is a POST. All three are transient, so
+            # retry inline like a 5xx; once the inline budget is spent, raise it marked so
             # Temporal retries the activity (resuming from the last saved date).
             if attempt == QUOTA_MAX_RETRIES:
                 raise _network_retries_exhausted(site_url, e) from e
@@ -503,11 +507,9 @@ def _query_search_analytics(
             try:
                 return response.json().get("rows", [])
             except requests.exceptions.ChunkedEncodingError as e:
-                # The body streams via chunked transfer-encoding and can still be cut off
-                # mid-read after a 200 with a good `response` object — a dropped connection
-                # after headers rather than before, so it lands here instead of the
-                # ConnectionError/Timeout handling above. Same transient class; retry inline,
-                # then let Temporal retry the activity once the inline budget is spent.
+                # Normally `post()` has read the body already, so a truncated body raises above.
+                # This covers a lazily read body. Same transient class; retry inline, then let
+                # Temporal retry the activity once the inline budget is spent.
                 if attempt == QUOTA_MAX_RETRIES:
                     raise _network_retries_exhausted(site_url, e) from e
                 wait = QUOTA_BACKOFF_BASE_SECONDS * (2**attempt)
