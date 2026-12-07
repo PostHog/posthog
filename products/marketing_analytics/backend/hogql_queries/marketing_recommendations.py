@@ -3,7 +3,8 @@ import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from difflib import SequenceMatcher
-from itertools import groupby
+from itertools import combinations, groupby
+from math import comb
 from typing import Literal
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
@@ -2818,13 +2819,17 @@ def _negative_blocks(blocking: tuple[str, ...], match_type: str, words: tuple[st
     return set(blocking) <= set(words)
 
 
+# Subset lookups allowed per search for broad negatives; a search of 12 distinct words needs at most 4,095.
+BROAD_NEGATIVE_LOOKUPS = 4096
+
+
 class _CampaignNegatives:
     # Indexed so the cost per search does not grow with the number of negatives, which a synced table sets.
     def __init__(self, negatives: Iterable[tuple[tuple[str, ...], str]]) -> None:
         self.exact: set[tuple[str, ...]] = set()
         self.phrase: set[tuple[str, ...]] = set()
         self.phrase_lengths: set[int] = set()
-        broad: set[frozenset[str]] = set()
+        self.broad: set[frozenset[str]] = set()
         for blocking, match_type in negatives:
             if match_type == "EXACT":
                 self.exact.add(blocking)
@@ -2832,12 +2837,8 @@ class _CampaignNegatives:
                 self.phrase.add(blocking)
                 self.phrase_lengths.add(len(blocking))
             else:
-                broad.add(frozenset(blocking))
-        # A broad negative needs all its words in the search, so filing it under its rarest word keeps buckets small.
-        frequency = Counter(word for words in broad for word in words)
-        self.broad: dict[str, list[frozenset[str]]] = defaultdict(list)
-        for words in broad:
-            self.broad[min(words, key=lambda word: (frequency[word], word))].append(words)
+                self.broad.add(frozenset(blocking))
+        self.broad_size = max((len(words) for words in self.broad), default=0)
 
     def blocks(self, words: tuple[str, ...]) -> bool:
         if words in self.exact:
@@ -2849,8 +2850,15 @@ class _CampaignNegatives:
             for i in range(len(words) - length + 1)
         ):
             return True
+        if not self.broad:
+            return False
+        # A broad negative blocks when its words are a subset of the search, so the search's own word subsets are
+        # looked up. Past the budget the search counts as blocked, which only withholds a suggestion.
         distinct = set(words)
-        return any(negative <= distinct for word in distinct for negative in self.broad.get(word, ()))
+        sizes = range(1, min(self.broad_size, len(distinct)) + 1)
+        if sum(comb(len(distinct), size) for size in sizes) > BROAD_NEGATIVE_LOOKUPS:
+            return True
+        return any(frozenset(subset) in self.broad for size in sizes for subset in combinations(distinct, size))
 
 
 def _match_words(text: str) -> tuple[str, ...]:

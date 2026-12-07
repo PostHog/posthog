@@ -1056,6 +1056,8 @@ class TestMarketingRecommendations(SimpleTestCase):
     @parameterized.expand(
         [
             ("broad_negative_of_the_campaign", "c1", None, "tool", "BROAD", False),
+            ("broad_negative_in_another_order", "c1", None, "tool funnel", "BROAD", False),
+            ("broad_negative_with_a_missing_word", "c1", None, "tool pricing", "BROAD", True),
             ("phrase_negative_of_the_campaign", "c1", None, "tracking tool", "PHRASE", False),
             ("exact_negative_of_the_whole_search", "c1", None, "funnel tracking tool", "EXACT", False),
             ("exact_negative_of_a_shorter_search", "c1", None, "tracking tool", "EXACT", True),
