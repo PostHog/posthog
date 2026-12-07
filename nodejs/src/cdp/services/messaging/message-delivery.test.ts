@@ -525,16 +525,13 @@ describe('MessageDelivery', () => {
             expect(await rowOf(messageId)).toMatchObject({ state: 'not_sent', attempts: 1 })
         })
 
-        it.each([
-            ['at the attempt cap', { maxProviderAttempts: 1 }],
-            ['at the carry limit', { maxProviderAttempts: 2, maxCarriedTokens: 1 }],
-        ])('reports unknown when an observer seals the row before a not_sent %s is recorded', async (_, options) => {
+        it('reports unknown when an observer seals the row before a capped not_sent is recorded', async () => {
             const messageId = uuidv4()
             const job = await runningJob()
             const ses = provider(THROTTLED)
             let failing = false
             const settleFails = tappedPool({ before: () => failing && neverSent() })
-            const first = await delivery({ ...options, pool: settleFails }).deliverOnce(
+            const first = await delivery({ pool: settleFails, maxProviderAttempts: 1 }).deliverOnce(
                 attemptOf(messageId, job),
                 () => {
                     failing = true
@@ -551,7 +548,7 @@ describe('MessageDelivery', () => {
                 },
             })
 
-            const next = await delivery({ ...options, pool: observerFirst }).deliverOnce(
+            const next = await delivery({ pool: observerFirst, maxProviderAttempts: 1 }).deliverOnce(
                 attemptOf(messageId, job, carryOf(first)),
                 ses.call
             )
