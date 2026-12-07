@@ -80,6 +80,7 @@ function renderedBlocks(doc: Document, columns: DesignContent[][]): Element[][] 
         return null
     }
     const blocks = renderedColumns.map((column) => Array.from(column.querySelectorAll(':scope > div > div > table')))
+    // oxlint-disable-next-line react-doctor/js-length-check-first
     return blocks.every((rendered, index) => rendered.length === columns[index].length) ? blocks : null
 }
 
@@ -97,6 +98,7 @@ export function applyEmailBrand(
     if (draftParagraphs.length === 0 || typeof DOMParser === 'undefined') {
         return null
     }
+    // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
     const design = JSON.parse(JSON.stringify(brand.design))
     const columns = designContents(design)
     if (!columns) {

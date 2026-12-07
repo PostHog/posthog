@@ -5117,6 +5117,7 @@ export namespace Schemas {
         scatter: ScatterChartSettings | null;
         seriesBreakdownColumn: string | null;
         showAnnotations: boolean | null;
+        showLastPointAsIncomplete: boolean | null;
         showLegend: boolean | null;
         showMovingAverage: boolean | null;
         showNullsAsZero: boolean | null;

@@ -305,6 +305,7 @@ export function LemonInputSelect<T = string>({
     )
 
     const fuseRef = useRef<Fuse<LemonInputSelectOption<T>>>(
+        // oxlint-disable-next-line react-doctor/rerender-lazy-ref-init
         createFuse(options, {
             keys: ['label', 'key'],
         })
