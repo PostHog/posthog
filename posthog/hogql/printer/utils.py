@@ -32,6 +32,7 @@ from posthog.hogql.printer.postgres import PostgresPrinter
 from posthog.hogql.printer.redshift import RedshiftPrinter
 from posthog.hogql.printer.snowflake import SnowflakePrinter
 from posthog.hogql.resolver import ResolverFactory, resolve_types, swapping_flag_calls_in_views
+from posthog.hogql.transforms.bot_classification_out_of_prewhere import keep_bot_classification_out_of_prewhere
 from posthog.hogql.transforms.cross_join import DirectEqualities, optimize_cross_joins
 from posthog.hogql.transforms.events_predicate_pushdown import apply_events_predicate_pushdown, events_pushdown_enabled
 from posthog.hogql.transforms.events_read_in_order import order_events_reads_by_sort_key
@@ -483,6 +484,11 @@ def prepare_ast_for_printing(
             # Before property resolution, while a property read is still a PropertyAccess that carries its key path.
             with context.timings.measure("fast_property_filters_first"):
                 node = put_fast_property_filters_first(node, context)
+
+        if context.modifiers.keepBotClassificationOutOfPrewhere:
+            # Before property resolution, while a property read is still a PropertyAccess that carries its key path.
+            with context.timings.measure("bot_classification_out_of_prewhere"):
+                node = keep_bot_classification_out_of_prewhere(node, context)
 
         with context.timings.measure("clickhouse_property_resolution"):
             # Deferred to break the module-level cycle cpr → printer.base → printer package init →
