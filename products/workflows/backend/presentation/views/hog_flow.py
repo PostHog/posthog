@@ -601,7 +601,9 @@ def _actions_reference_cohorts(actions: Any) -> bool:
     for flow_action in actions:
         if not isinstance(flow_action, dict) or flow_action.get("type") != "conditional_branch":
             continue
-        for condition in (flow_action.get("config") or {}).get("conditions") or []:
+        config = flow_action.get("config")
+        conditions = config.get("conditions") if isinstance(config, dict) else None
+        for condition in conditions if isinstance(conditions, list) else []:
             filters = condition.get("filters") if isinstance(condition, dict) else None
             if isinstance(filters, dict) and (filter_cohort_ids(filters) or filter_action_ids(filters)):
                 return True
@@ -8203,6 +8205,10 @@ class HogFlowViewSet(
                 encrypted_inputs=hog_flow.encrypted_inputs if hog_flow and "actions" not in configuration else None,
             )
 
+        if hog_flow is not None and "actions" not in configuration and isinstance(hog_flow.actions, list):
+            # The worker's cached copy can lag a save, so send the stored actions the scope check read.
+            secrets = hog_flow.encrypted_inputs or {}
+            payload["configuration"] = {**configuration, "actions": rehydrate_flow_secrets(hog_flow.actions, secrets)}
         res = create_hog_flow_invocation_test(
             team_id=self.team_id,
             hog_flow_id=str(hog_flow.id) if hog_flow else "new",

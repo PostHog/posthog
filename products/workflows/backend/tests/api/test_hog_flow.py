@@ -4679,6 +4679,87 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.status_code == expected_status, response.json()
         if expected_status == 403:
             assert "person:read" in response.json()["detail"]
+        else:
+            # The worker runs the stored actions the scope check read, not its cached copy.
+            sent = mock_invoke.call_args.kwargs["payload"]["configuration"]["actions"]
+            assert [a["id"] for a in sent] == [a["id"] for a in created.json()["actions"]]
+
+    @parameterized.expand(
+        [
+            ("inline_cohort_branch", "inline", 403),
+            ("staged_draft_cohort_branch", "draft", 403),
+            ("malformed_inline_conditions", "malformed", 400),
+        ]
+    )
+    def test_test_invocation_checks_inline_and_draft_actions_for_cohorts(self, _name, source, expected_status):
+        cohort = self._create_behavioral_cohort(CohortType.REALTIME, backfilled=True)
+        cohort_flow = self._hog_flow_with_condition_filters(
+            "conditional_branch", {"properties": [{"key": "id", "type": "cohort", "value": cohort.id}]}
+        )
+        plain_filters = {
+            "properties": [{"key": "email", "type": "person", "value": "a@example.com", "operator": "exact"}]
+        }
+        with override_settings(REALTIME_COHORT_TEAM_ALLOWLIST="all"):
+            created = self.client.post(
+                f"/api/projects/{self.team.id}/hog_flows",
+                self._hog_flow_with_condition_filters("conditional_branch", plain_filters),
+            )
+            assert created.status_code == 201, created.json()
+            flow_id = created.json()["id"]
+            body: dict[str, Any] = {"globals": {"event": {"event": "$pageview", "distinct_id": "d"}}}
+            if source == "draft":
+                staged = self.client.patch(
+                    f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
+                    {"actions": cohort_flow["actions"], "stage_draft": True},
+                    format="json",
+                )
+                assert staged.status_code == 200, staged.json()
+                body["use_draft"] = True
+            elif source == "inline":
+                body["configuration"] = {"actions": cohort_flow["actions"]}
+            else:
+                malformed = {
+                    "id": "cond_1",
+                    "name": "cond_1",
+                    "type": "conditional_branch",
+                    "config": {"conditions": 5},
+                }
+                body["configuration"] = {"actions": [cohort_flow["actions"][0], malformed]}
+            key = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                label="test", user=self.user, secure_value=hash_key_value(key), scopes=["hog_flow:write", "group:read"]
+            )
+            with patch(
+                "products.workflows.backend.presentation.views.hog_flow.create_hog_flow_invocation_test"
+            ) as invoke:
+                invoke.return_value = MagicMock(status_code=200, json=lambda: {"status": "success"})
+                response = self.client.post(
+                    f"/api/projects/{self.team.id}/hog_flows/{flow_id}/invocations/",
+                    {**body, "mock_async_functions": True},
+                    format="json",
+                    headers={"authorization": f"Bearer {key}"},
+                )
+
+        assert response.status_code == expected_status, response.json()
+
+    def test_hog_flow_refuses_cohort_trigger_when_only_remote_flag_evaluation_grants_the_beta(self):
+        cohort = self._create_behavioral_cohort(CohortType.REALTIME, backfilled=True)
+        with (
+            override_settings(REALTIME_COHORT_TEAM_ALLOWLIST="all"),
+            patch(
+                "products.feature_flags.backend.realtime_targeting.feature_enabled_or_false",
+                side_effect=lambda *args, only_evaluate_locally=False, **kwargs: not only_evaluate_locally,
+            ),
+        ):
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_flows",
+                self._cohort_trigger_flow({"transition": "entered", "cohort_id": cohort.id}),
+            )
+            team = self.client.get(f"/api/environments/{self.team.id}/")
+
+        assert response.status_code == 400, response.json()
+        assert "Cohort triggers aren't available" in response.json()["detail"]
+        assert team.json()["realtime_cohorts"]["access"] == "off"
 
     def test_hog_flow_conditional_event_filter_rejected(self):
         conditional_action = {
