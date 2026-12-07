@@ -44,6 +44,7 @@ import {
     transactionalEmailBatchRequestsTotal,
 } from './services/hogflows/transactional-email-batch'
 import { TransactionalEmailBodySizing } from './services/hogflows/transactional-email-body-sizing'
+import { sendsOnlyPush } from './services/hogflows/transactional-push'
 import {
     KeyedTransactionalEmailRequest,
     ScheduledTransactionalSends,
@@ -330,7 +331,7 @@ export class TransactionalEmailRouter {
                 if (!hogFlow || hogFlow.team_id !== team.id) {
                     return reply('not_found', 404, { error: 'Workflow not found' })
                 }
-                if (hogFlow.trigger?.type !== 'api') {
+                if (hogFlow.trigger?.type !== 'api' || sendsOnlyPush(hogFlow)) {
                     return reply('not_sendable', 400, { error: 'not_sendable' })
                 }
                 const sender = send ? senderOfCodeSend(team.id, send, await senderLookup) : undefined
@@ -423,7 +424,12 @@ export class TransactionalEmailRouter {
                 }
                 // A single send answers 404 here, which Django retries. A batch refuses for good: the workflow is gone
                 // for every recipient.
-                if (!hogFlow || hogFlow.team_id !== team.id || hogFlow.trigger?.type !== 'api') {
+                if (
+                    !hogFlow ||
+                    hogFlow.team_id !== team.id ||
+                    hogFlow.trigger?.type !== 'api' ||
+                    sendsOnlyPush(hogFlow)
+                ) {
                     return refuse('not_sendable', 400, { error: 'not_sendable' })
                 }
                 if (hogFlow.status === 'active' && !slot.claimFor(team.organization_id)) {

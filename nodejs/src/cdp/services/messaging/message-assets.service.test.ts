@@ -261,9 +261,18 @@ describe('MessageAssetsService', () => {
             expect(row!.html).toContain('&lt;img src=x')
         })
 
-        it('keeps a placeholder instead of the content when the step is marked sensitive', () => {
+        it.each([
+            [
+                'the step is marked sensitive',
+                (invocation: any) => (invocation.hogFunction.metadata = { sensitive: true }),
+            ],
+            [
+                'the run came from the transactional push API',
+                (invocation: any) => (invocation.state.transactionalPush = true),
+            ],
+        ])('keeps a placeholder instead of the content when %s', (_name, protect) => {
             const invocation = invocationWithAction('flow-1')
-            invocation.hogFunction.metadata = { sensitive: true }
+            protect(invocation)
             invocation.hogFunction.inputs = { title: { value: 'New message from {person.properties.name}' } }
 
             const row = service.buildRowForPush(

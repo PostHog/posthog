@@ -185,6 +185,7 @@ export type CdpCoreServicesConfig = Pick<
         | 'CDP_VALKEY_READ_FEATURES'
         | 'CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN'
         | 'CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_BODIES'
+        | 'WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRET'
         | 'CYCLOTRON_NODE_DATABASE_URL'
         | 'CYCLOTRON_NODE_MAX_CONNECTIONS'
         | 'CDP_WATCHER_HOG_COST_TIMING_LOWER_MS'
@@ -266,6 +267,7 @@ export type CdpCoreServicesConfig = Pick<
         | 'CDP_INTAKE_DLQ_TOPIC'
         | 'CDP_INTAKE_TRANSACTIONAL_EMAIL_TOPIC'
         | 'CDP_INTAKE_WORKFLOW_WEBHOOK_TOPIC'
+        | 'CDP_INTAKE_TRANSACTIONAL_PUSH_TOPIC'
         | 'CDP_INTAKE_MSK_PRODUCER'
         | 'CDP_INTAKE_DLQ_PRODUCER'
         | 'CDP_SES_WEBHOOKS_TOPIC'
@@ -666,7 +668,8 @@ export function createCdpCoreServices(
         valkeyShadow.writer,
         personsManager,
         workflowsActivationReporter,
-        messageAssetsService
+        messageAssetsService,
+        config.WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRET
     )
 
     const hogExecutorAsync = new HogExecutorAsyncService(

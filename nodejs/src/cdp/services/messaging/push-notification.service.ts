@@ -23,6 +23,7 @@ import {
     NATIVE_PUSH_TEMPLATE_ID,
     deviceBindingKey,
     getDevicePushSubscriptions,
+    getVerifiedDevicePushSubscriptions,
     pushRecipientOtherThanRunPerson,
     runDistinctIdMatching,
 } from '../../utils/push-subscription-utils'
@@ -80,6 +81,16 @@ const pushNotificationRescheduledCounter = new Counter({
     help: 'Push sends rescheduled after a transient provider failure (throttle / 5xx / network) instead of being dropped. A sustained rate for one platform means that provider is rate-limiting the sending project.',
     labelNames: ['platform'],
 })
+
+const pushNotificationRecipientWaitCounter = new Counter({
+    name: 'push_notification_recipient_wait_total',
+    help: 'Transactional push sends rescheduled because the recipient had no person or no device token yet, by reason. Each wait is counted, so one send can add up to one per wait.',
+    labelNames: ['reason'],
+})
+
+// A transactional push is often sent right after signup, before ingestion has created the person or stored
+// their device token. These waits add up to about five minutes after the first attempt.
+const RECIPIENT_WAIT_DELAYS_MS = [10_000, 20_000, 40_000, 80_000, 160_000]
 
 // Apple rate-limits new APNs provider tokens (returns 429 TooManyProviderTokenUpdates if refreshed more
 // than once every ~20 min per key) and accepts a token for up to 1 hour. Cache the signed JWT in Valkey
@@ -219,7 +230,11 @@ function retriableTokenRejection(error: PushSendError): PushSendError {
 }
 
 // apnsAcceptedKeys holds a short prefix of each key fingerprint, never key material.
-type PushQueueMetadata = { tries?: number; apnsAcceptedKeys?: string[] }
+// recipientWaits is kept apart from tries, so waiting for a device does not use up the retry budget for provider
+// failures.
+type PushQueueMetadata = { tries?: number; recipientWaits?: number; apnsAcceptedKeys?: string[] }
+
+type ChannelOutcome = 'delivered' | 'no_token' | 'unregistered'
 
 // Whose devices a send goes to. `properties` is the person snapshot the tokens are read from, and
 // `isRunPerson` says it is the run's own person, so a pruned token has to leave the invocation's
@@ -245,6 +260,10 @@ export type PushNotificationFetchUtils = {
     backoffMaxMs: number
 }
 
+// A transactional push can carry a sign-in code whatever the step says, so its content stays out of logs like a protected step's.
+const keepsContentOutOfLogs = (invocation: CyclotronJobInvocationHogFunction): boolean =>
+    invocation.hogFunction.metadata?.sensitive === true || invocation.state.transactionalPush === true
+
 export class PushNotificationService {
     constructor(
         private integrationManager: IntegrationManagerService,
@@ -253,7 +272,8 @@ export class PushNotificationService {
         private valkey: RedisV2,
         private personsManager: PersonsManagerService,
         private workflowsActivationReporter: Pick<WorkflowsActivationReporter, 'reportPushSent'>,
-        private messageAssetsService?: MessageAssetsService
+        private messageAssetsService?: MessageAssetsService,
+        private deviceBindingKeys = ''
     ) {}
 
     // Both Valkey calls for the APNs token are failOpen, so an outage turns every send into a fresh mint —
@@ -292,6 +312,7 @@ export class PushNotificationService {
         // invocation's queue metadata across reschedules.
         const metadata = (invocation.queueMetadata as PushQueueMetadata) || {}
         const tries = metadata.tries ?? 0
+        const recipientWaits = metadata.recipientWaits ?? 0
 
         // Business metrics are emitted once, at the terminal outcome below, rather than per channel — a
         // rescheduled attempt must not re-count the same notification's skips or failures on every retry.
@@ -337,10 +358,16 @@ export class PushNotificationService {
         const deliveredPlatforms = new Set<string>()
         // Filled before device failures collapse into one error per channel, so a retry carries every key that works.
         const apnsAcceptedKeys = new Set(metadata.apnsAcceptedKeys ?? [])
+        // A transactional push token is for the run's person, so its step never reaches anyone else, also after an edit.
+        const pushesSomeoneElse =
+            invocation.state.transactionalPush === true &&
+            !!invocation.state.actionId &&
+            invocation.hogFunction.template_id === NATIVE_PUSH_TEMPLATE_ID &&
+            !!pushRecipientOtherThanRunPerson(params.distinctId, invocation.state.globals)
         // Resolved once for the send: every channel reads the same person's tokens.
         let recipient: PushRecipient | null
         try {
-            recipient = await this.resolveRecipient(invocation, params)
+            recipient = pushesSomeoneElse ? null : await this.resolveRecipient(invocation, params, recipientWaits > 0)
         } catch (error) {
             // The person service is down or slow. Nothing was sent yet, so retry later instead of dropping the push.
             if (tries >= this.fetchUtils.maxRetries) {
@@ -362,10 +389,8 @@ export class PushNotificationService {
             )
             return result
         }
-        if (!recipient) {
-            addLog('warn', `No person found for distinct_id: ${params.distinctId.trim()}; push notification skipped.`)
-            pushNotificationSkippedCounter.labels({ platform: 'unknown', reason: 'no_person' }).inc()
-        }
+        const noTokenPlatforms: PushPlatform[] = []
+        let unregisteredCount = 0
         for (const integrationId of integrationIds) {
             // Nobody to read tokens from, so every channel is skipped the way a person with no device is.
             if (!recipient) {
@@ -384,11 +409,11 @@ export class PushNotificationService {
                     )
                 }
 
-                let sent: boolean
+                let outcome: ChannelOutcome
                 if (integration.kind === 'firebase') {
-                    sent = await this.executeFcm(result, params, integration, invocation, recipient, skipMessages)
+                    outcome = await this.executeFcm(result, params, integration, invocation, recipient, skipMessages)
                 } else if (integration.kind === 'apns') {
-                    sent = await this.executeApns(
+                    outcome = await this.executeApns(
                         result,
                         params,
                         integration,
@@ -401,12 +426,17 @@ export class PushNotificationService {
                     throw new Error(`Unsupported push integration kind: ${integration.kind}`)
                 }
 
-                if (sent) {
+                if (outcome === 'delivered') {
                     successCount++
                     deliveredPlatforms.add(integration.kind === 'firebase' ? 'Firebase' : 'APNs')
                 } else {
                     // A channel with no registered device token for this recipient is skipped, not failed.
                     skippedCount++
+                    if (outcome === 'no_token') {
+                        noTokenPlatforms.push(integration.kind === 'firebase' ? 'fcm' : 'apns')
+                    } else {
+                        unregisteredCount++
+                    }
                 }
             } catch (error) {
                 firstError = firstError ?? error.message
@@ -422,13 +452,50 @@ export class PushNotificationService {
             }
         }
 
+        const errorCount = errors.length + otherErrorCount
+
+        // Only an API send waits: a workflow triggered by an event already has its person, and a test send
+        // should answer right away. A token the provider called dead won't come back by waiting.
+        const recipientMissing = successCount === 0 && errorCount === 0 && skippedCount > 0 && unregisteredCount === 0
+        if (
+            recipientMissing &&
+            !pushesSomeoneElse &&
+            !isTest &&
+            invocation.state.transactionalPush === true &&
+            recipientWaits < RECIPIENT_WAIT_DELAYS_MS.length
+        ) {
+            const nextWaits = recipientWaits + 1
+            const delayMs = RECIPIENT_WAIT_DELAYS_MS[recipientWaits]
+            // An API run's own snapshot has no person id when the distinct id had no person at the send.
+            const reason = recipient?.personId ? 'no_token' : 'no_person'
+            // Restore queueParameters, which createInvocationResult cleared: see the reschedule below.
+            result.invocation.queueParameters = invocation.queueParameters
+            result.invocation.queueMetadata = { ...metadata, recipientWaits: nextWaits }
+            result.invocation.queueScheduledAt = DateTime.utc().plus({ milliseconds: delayMs })
+            result.finished = false
+            pushNotificationRecipientWaitCounter.labels({ reason }).inc()
+            addLog(
+                'info',
+                `${reason === 'no_person' ? 'No person found' : 'No device registered'} for distinct_id ${params.distinctId.trim()} yet; retrying in ${delayMs / 1000}s (attempt ${nextWaits}/${RECIPIENT_WAIT_DELAYS_MS.length}).`
+            )
+            return result
+        }
+
+        if (pushesSomeoneElse) {
+            addLog('warn', 'This push names someone other than the person its request named, so it was not sent.')
+            pushNotificationSkippedCounter.labels({ platform: 'unknown', reason: 'other_person' }).inc()
+        } else if (!recipient) {
+            addLog('warn', `No person found for distinct_id: ${params.distinctId.trim()}; push notification skipped.`)
+            pushNotificationSkippedCounter.labels({ platform: 'unknown', reason: 'no_person' }).inc()
+        }
+        for (const platform of noTokenPlatforms) {
+            pushNotificationSkippedCounter.labels({ platform, reason: 'no_token' }).inc()
+        }
         // Most recipients have a device on one platform only, so a skip next to a delivery is expected.
         const skipLogLevel = successCount > 0 ? 'info' : 'warn'
         for (const message of skipMessages) {
             addLog(skipLogLevel, message)
         }
-
-        const errorCount = errors.length + otherErrorCount
         const success = successCount > 0 || errorCount === 0
         const retriableErrors = errors.filter((e) => e.retriable)
 
@@ -538,7 +605,8 @@ export class PushNotificationService {
     // notify someone the step did not name.
     private async resolveRecipient(
         invocation: CyclotronJobInvocationHogFunction,
-        params: CyclotronInvocationQueueParametersSendPushNotificationType
+        params: CyclotronInvocationQueueParametersSendPushNotificationType,
+        afterRecipientWait: boolean
     ): Promise<PushRecipient | null> {
         const { event, person } = invocation.state.globals
         // Only a workflow push step may name another person: the opt-out and frequency cap checks run there
@@ -548,6 +616,21 @@ export class PushNotificationService {
         const distinctId = isWorkflowPushStep
             ? pushRecipientOtherThanRunPerson(params.distinctId, invocation.state.globals)
             : null
+        // The run's person was loaded before the wait and may be cached, so after a wait look the person up fresh. A
+        // transactional push always reads it fresh, so a retry never reaches a device that logged out since the last try.
+        if (!distinctId && (afterRecipientWait || invocation.state.transactionalPush === true)) {
+            const runDistinctId =
+                runDistinctIdMatching(params.distinctId, invocation.state.globals) ??
+                (event.distinct_id || person?.distinct_id || '')
+            const fresh = runDistinctId
+                ? await this.personsManager.getCyclotronPerson(invocation.teamId, runDistinctId, 'distinct_id', {
+                      forceFresh: true,
+                  })
+                : null
+            return fresh
+                ? { distinctId: runDistinctId, personId: fresh.id, properties: fresh.properties, isRunPerson: false }
+                : null
+        }
         if (!distinctId) {
             return {
                 distinctId:
@@ -567,7 +650,28 @@ export class PushNotificationService {
         return { distinctId, personId: named.id, properties: named.properties, isRunPerson: false }
     }
 
-    /** Returns true if a notification was handed off to FCM, false if skipped (no device token). */
+    // A transactional push can carry a sign-in code, so it reaches only devices whose owner proved who they are when
+    // registering for this exact project, app and distinct ID. A workflow push reads every registered device.
+    private devicesFor(
+        invocation: CyclotronJobInvocationHogFunction,
+        recipient: PushRecipient,
+        appIdentifier: string
+    ): DeviceSubscription[] {
+        if (invocation.state.transactionalPush !== true) {
+            return getDevicePushSubscriptions(recipient.properties, appIdentifier, this.encryptedFields)
+        }
+        return getVerifiedDevicePushSubscriptions(
+            recipient.properties,
+            { teamId: invocation.teamId, appIdentifier, distinctId: recipient.distinctId },
+            this.encryptedFields,
+            this.deviceBindingKeys
+        )
+    }
+
+    private deviceKind(invocation: CyclotronJobInvocationHogFunction): string {
+        return invocation.state.transactionalPush === true ? 'verified ' : 'active '
+    }
+
     private async executeFcm(
         result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>,
         params: CyclotronInvocationQueueParametersSendPushNotificationType,
@@ -575,7 +679,7 @@ export class PushNotificationService {
         invocation: CyclotronJobInvocationHogFunction,
         recipient: PushRecipient,
         skipMessages: string[]
-    ): Promise<boolean> {
+    ): Promise<ChannelOutcome> {
         const addLog = createAddLogFunction(result.logs)
 
         const projectId = integration.config.project_id
@@ -584,12 +688,13 @@ export class PushNotificationService {
             throw new Error('Firebase integration is missing project_id or access_token')
         }
 
-        const subscriptions = getDevicePushSubscriptions(recipient.properties, projectId, this.encryptedFields)
+        const subscriptions = this.devicesFor(invocation, recipient, projectId)
 
         if (subscriptions.length === 0) {
-            skipMessages.push(`No active FCM device token found for distinct_id: ${recipient.distinctId}`)
-            pushNotificationSkippedCounter.labels({ platform: 'fcm', reason: 'no_token' }).inc()
-            return false
+            skipMessages.push(
+                `No ${this.deviceKind(invocation)}FCM device token found for distinct_id: ${recipient.distinctId}`
+            )
+            return 'no_token'
         }
 
         const url = `https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`
@@ -620,7 +725,7 @@ export class PushNotificationService {
             // A throw here would re-run the step and push again to every device already delivered to.
             // A device that failed retryably loses this one notification instead, which is the better
             // of the two: a missed push on one device rather than a duplicate on the others.
-            return true
+            return 'delivered'
         }
 
         const failure = retriableFailure ?? failures.at(-1)
@@ -628,7 +733,7 @@ export class PushNotificationService {
             throw failure
         }
 
-        return false
+        return 'unregistered'
     }
 
     /** One FCM send. Reports the outcome rather than throwing, so the caller can weigh it against the
@@ -689,7 +794,7 @@ export class PushNotificationService {
             // Keep the raw provider response available for deep debugging, at debug level so it doesn't
             // clutter the workflow log — the user-facing explanation is the normalized message below.
             // FCM can quote the rejected message back, so a protected push never logs it.
-            if (result.invocation.hogFunction.metadata?.sensitive !== true) {
+            if (!keepsContentOutOfLogs(result.invocation)) {
                 addLog('debug', `FCM response ${status ?? '(none)'}: ${stringifyBody(body)}`)
             }
             if (err.unregistered) {
@@ -702,7 +807,6 @@ export class PushNotificationService {
         return { sent: true }
     }
 
-    /** Returns true if a notification was handed off to APNS, false if skipped (no device token). */
     private async executeApns(
         result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>,
         params: CyclotronInvocationQueueParametersSendPushNotificationType,
@@ -711,7 +815,7 @@ export class PushNotificationService {
         recipient: PushRecipient,
         apnsAcceptedKeys: Set<string>,
         skipMessages: string[]
-    ): Promise<boolean> {
+    ): Promise<ChannelOutcome> {
         const addLog = createAddLogFunction(result.logs)
 
         const signingKey = integration.sensitive_config.signing_key
@@ -722,12 +826,13 @@ export class PushNotificationService {
             throw new Error('APNS integration is missing required fields: signing_key, key_id, team_id, or bundle_id')
         }
 
-        const subscriptions = getDevicePushSubscriptions(recipient.properties, bundleId, this.encryptedFields)
+        const subscriptions = this.devicesFor(invocation, recipient, bundleId)
 
         if (subscriptions.length === 0) {
-            skipMessages.push(`No active APNS device token found for distinct_id: ${recipient.distinctId}`)
-            pushNotificationSkippedCounter.labels({ platform: 'apns', reason: 'no_token' }).inc()
-            return false
+            skipMessages.push(
+                `No ${this.deviceKind(invocation)}APNS device token found for distinct_id: ${recipient.distinctId}`
+            )
+            return 'no_token'
         }
 
         let jwt = await this.generateApnsJwt(appleTeamId, keyId, signingKey)
@@ -800,7 +905,7 @@ export class PushNotificationService {
             reportPartialDeviceFailures(failures, addLog)
             // See executeFcm: retrying after a partial success would push again to the devices already
             // delivered to.
-            return true
+            return 'delivered'
         }
 
         const failure = retriableFailure ?? failures.at(-1)
@@ -808,7 +913,7 @@ export class PushNotificationService {
             throw failure
         }
 
-        return false
+        return 'unregistered'
     }
 
     /** One APNs send. Reports the outcome rather than throwing, so the caller can weigh it against the
@@ -885,7 +990,7 @@ export class PushNotificationService {
 
         if (!fetchResponse || (status && status >= 400)) {
             const err = normalizeApnsError(status, body, fetchError)
-            if (result.invocation.hogFunction.metadata?.sensitive !== true) {
+            if (!keepsContentOutOfLogs(result.invocation)) {
                 addLog('debug', `APNs response ${status ?? '(none)'}: ${stringifyBody(body)}`)
             }
             // Apple signals a dead token with 410 / reason "Unregistered". Prune it and skip rather than

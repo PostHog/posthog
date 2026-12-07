@@ -77,6 +77,7 @@ import { SegmentDestinationExecutorService } from './services/segment-destinatio
 import { CdpUsageReporterService } from './services/usage/cdp-usage-reporter.service'
 import { HOG_FUNCTION_TEMPLATES } from './templates'
 import { TransactionalEmailRouter } from './transactional-email.router'
+import { TransactionalPushRouter } from './transactional-push.router'
 import { HogFunctionInvocationGlobals, HogFunctionType, MinimalLogEntry } from './types'
 import {
     convertToHogFunctionInvocationGlobals,
@@ -231,6 +232,7 @@ export class CdpApi {
     private liquidValidateJwt: ScopedServiceJwt
     private resumeBatchJwt: ScopedServiceJwt
     private transactionalEmail: TransactionalEmailRouter
+    private transactionalPush: TransactionalPushRouter
 
     constructor(
         private config: PluginsServerConfig,
@@ -323,6 +325,10 @@ export class CdpApi {
             batchResolverProducer: this.batchResolverProducer,
             groupsManager: this.groupsManager,
         })
+        this.transactionalPush = new TransactionalPushRouter(config, deps, {
+            ...services,
+            hogflowQueue: this.hogflowQueue,
+        })
     }
 
     public get service(): PluginServerService {
@@ -412,6 +418,7 @@ export class CdpApi {
         )
         router.post('/api/projects/:team_id/workflow_steps/resume', asyncHandler(this.postWorkflowStepResume))
         this.transactionalEmail.mount(router)
+        this.transactionalPush.mount(router)
         router.get('/api/projects/:team_id/hog_functions/:id/status', asyncHandler(this.getFunctionStatus()))
         router.patch('/api/projects/:team_id/hog_functions/:id/status', asyncHandler(this.patchFunctionStatus()))
         router.get('/api/hog_functions/states', asyncHandler(this.getFunctionStates()))

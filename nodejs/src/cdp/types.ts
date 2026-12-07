@@ -503,6 +503,8 @@ export type CyclotronJobInvocationHogFunctionContext = {
     // version (a retry's scheduled time) and lose the original.
     firstScheduledAt?: string
     actionId?: string // The hogflow action node ID, used for metrics instance_id when executing within a workflow
+    // Carried from the workflow run, so a push step knows its run came from the transactional push API.
+    transactionalPush?: true
     // Set when a protected workflow step pauses mid-send, so its retries stay protected.
     sensitive?: boolean
     trackingEnabled?: boolean
@@ -591,6 +593,11 @@ export type HogFlowInvocationContext = {
     // Set by the transactional email API, which skips the trigger pipeline. The email worker counts the run as
     // `triggered` and clears this flag, so a rescheduled run does not count again.
     triggerMetricPending?: boolean
+    // Set by the transactional push API. A captured event can carry the push event's name, so the name alone doesn't
+    // tell the worker that the run came from the API.
+    transactionalPush?: true
+    // The push step's channels when the API accepted the send. A run whose step was moved to other channels is canceled.
+    transactionalPushChannels?: string
     // ISO time the API accepted a transactional email send. It lives in the state so that it travels with the job
     // through Kafka, the queue and every reschedule, and the send's wait counts from it.
     acceptedAt?: string

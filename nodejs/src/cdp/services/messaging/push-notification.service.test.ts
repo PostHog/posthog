@@ -6,7 +6,12 @@ import { FakePostHog, startFakePostHog } from '~/cdp/_tests/fake-posthog'
 import { createExampleInvocation, createHogFunction } from '~/cdp/_tests/fixtures'
 import { CyclotronJobInvocationHogFunction } from '~/cdp/types'
 import { EncryptedFields } from '~/cdp/utils/encryption-utils'
-import { deviceBindingKey, deviceSubscriptionKey } from '~/cdp/utils/push-subscription-utils'
+import {
+    DeviceBinding,
+    deviceBindingKey,
+    deviceSubscriptionKey,
+    encodeDeviceBinding,
+} from '~/cdp/utils/push-subscription-utils'
 import { PostgresRouter } from '~/common/utils/db/postgres'
 import { parseJSON } from '~/common/utils/json-parse'
 import { waitForExpect } from '~/tests/helpers/expectations'
@@ -69,6 +74,8 @@ const createSendPushNotificationInvocation = (
     return invocation
 }
 
+const DEVICE_BINDING_KEYS = 'binding-key'
+
 describe('PushNotificationService', () => {
     let service: PushNotificationService
     let integrationManager: IntegrationManagerService
@@ -96,7 +103,9 @@ describe('PushNotificationService', () => {
             fetchUtils,
             mockValkey,
             personsManager as any,
-            workflowsActivationReporter
+            workflowsActivationReporter,
+            undefined,
+            DEVICE_BINDING_KEYS
         )
 
     const firebaseIntegration = {
@@ -915,6 +924,34 @@ describe('PushNotificationService', () => {
             expect(sentTokens()).toEqual(['run-person-token'])
         })
 
+        it('reaches no device of a named person from a transactional push run', async () => {
+            personsManager.getCyclotronPerson.mockResolvedValue(
+                namedPerson({ [namedPersonKey]: encryptedFields.encrypt('named-person-token') })
+            )
+            mockTrackedFetch.mockResolvedValue(ok())
+            const invocation = invocationNaming('named-user')
+            invocation.state.globals.event.event = '$transactional_push'
+            invocation.state.transactionalPush = true
+
+            const result = await service.executeSendPushNotification(invocation)
+
+            expect(sentTokens()).toEqual([])
+            expect(result.metrics).toContainEqual(expect.objectContaining({ metric_name: 'push_skipped', count: 1 }))
+        })
+
+        it('reaches a named person from an event run that only carries the transactional push name', async () => {
+            personsManager.getCyclotronPerson.mockResolvedValue(
+                namedPerson({ [namedPersonKey]: encryptedFields.encrypt('named-person-token') })
+            )
+            mockTrackedFetch.mockResolvedValue(ok())
+            const invocation = invocationNaming('named-user')
+            invocation.state.globals.event.event = '$transactional_push'
+
+            await service.executeSendPushNotification(invocation)
+
+            expect(sentTokens()).toEqual(['named-person-token'])
+        })
+
         it('skips with a warning naming the input when it matches no person', async () => {
             // Falling back to the run person here would notify someone the step did not name.
             const result = await service.executeSendPushNotification(invocationNaming('nobody'))
@@ -973,6 +1010,147 @@ describe('PushNotificationService', () => {
 
             invocation.queueMetadata = { tries: 3 } // == maxRetries
             await expect(service.executeSendPushNotification(invocation)).rejects.toThrow('personhog unavailable')
+        })
+
+        describe('transactional push sent before the recipient registered a device', () => {
+            const transactionalSend = (distinctId = 'test-distinct-id'): CyclotronJobInvocationHogFunction => {
+                const invocation = invocationNaming(distinctId)
+                invocation.state.globals.person!.properties = {}
+                invocation.state.globals.event.event = '$transactional_push'
+                invocation.state.transactionalPush = true
+                personsManager.getCyclotronPerson.mockResolvedValue({ ...namedPerson({}), distinct_id: distinctId })
+                return invocation
+            }
+
+            const verifiedDevice = (token: string, binding: Partial<DeviceBinding> = {}): Record<string, string> => ({
+                [deviceSubscriptionKey('test-project', token)]: encryptedFields.encrypt(token),
+                [deviceBindingKey('test-project', token)]: encodeDeviceBinding(
+                    { teamId: 1, appIdentifier: 'test-project', distinctId: 'test-distinct-id', token, ...binding },
+                    DEVICE_BINDING_KEYS
+                )!,
+            })
+
+            const personWith = (properties: Record<string, any>) =>
+                personsManager.getCyclotronPerson.mockResolvedValue({
+                    ...namedPerson(properties),
+                    distinct_id: 'test-distinct-id',
+                })
+
+            it('sends only to devices verified for the person the request named', async () => {
+                mockTrackedFetch.mockResolvedValue(ok())
+                const invocation = transactionalSend()
+                personWith({
+                    ...verifiedDevice('verified'),
+                    [deviceSubscriptionKey('test-project', 'unverified')]: encryptedFields.encrypt('unverified'),
+                    ...verifiedDevice('merged-in', { distinctId: 'someone-else' }),
+                    ...verifiedDevice('other-project', { teamId: 2 }),
+                })
+
+                const result = await service.executeSendPushNotification(invocation)
+
+                expect(sentTokens()).toEqual(['verified'])
+                expect(result.metrics).toEqual([expect.objectContaining({ metric_name: 'push_sent', count: 1 })])
+            })
+
+            it('reads the devices again on a retry, so a device that logged out in between is skipped', async () => {
+                mockTrackedFetch.mockResolvedValueOnce({
+                    fetchError: null,
+                    fetchResponse: { status: 503, text: () => Promise.resolve('{}'), dump: () => Promise.resolve() },
+                    fetchDuration: 10,
+                })
+                personWith({ ...verifiedDevice('phone'), ...verifiedDevice('tablet') })
+                const first = await service.executeSendPushNotification(transactionalSend())
+                expect(first.finished).toBe(false)
+
+                mockTrackedFetch.mockClear()
+                mockTrackedFetch.mockResolvedValue(ok())
+                personWith(verifiedDevice('tablet'))
+                await service.executeSendPushNotification(first.invocation)
+
+                expect(sentTokens()).toEqual(['tablet'])
+            })
+
+            it('waits for the device token and delivers once it is registered', async () => {
+                const invocation = transactionalSend()
+                const before = Date.now()
+
+                const first = await service.executeSendPushNotification(invocation)
+
+                expect(first.finished).toBe(false)
+                expect(first.invocation.queueParameters).toEqual(invocation.queueParameters)
+                expect(first.invocation.queueMetadata).toEqual({ recipientWaits: 1 })
+                expect(first.invocation.queueScheduledAt!.toMillis() - before).toBeGreaterThanOrEqual(10_000)
+                expect(first.metrics).toEqual([])
+                expect(first.logs.map((log) => log.message)).toEqual([
+                    'No device registered for distinct_id test-distinct-id yet; retrying in 10s (attempt 1/5).',
+                ])
+
+                personWith(verifiedDevice('named-person-token'))
+                mockTrackedFetch.mockResolvedValue(ok())
+
+                const second = await service.executeSendPushNotification(first.invocation)
+
+                expect(personsManager.getCyclotronPerson).toHaveBeenCalledWith(1, 'test-distinct-id', 'distinct_id', {
+                    forceFresh: true,
+                })
+                expect(sentTokens()).toEqual(['named-person-token'])
+                expect(second.finished).toBe(true)
+                expect(second.metrics).toEqual([expect.objectContaining({ metric_name: 'push_sent', count: 1 })])
+            })
+
+            it('waits for a person that does not exist yet when the run has no person', async () => {
+                const distinctId = 'test-distinct-id'
+                const invocation = transactionalSend(distinctId)
+                invocation.state.globals.person = undefined
+                personsManager.getCyclotronPerson.mockResolvedValue(null)
+
+                const result = await service.executeSendPushNotification(invocation)
+
+                expect(result.finished).toBe(false)
+                expect(result.logs.map((log) => log.message)).toEqual([
+                    `No person found for distinct_id ${distinctId} yet; retrying in 10s (attempt 1/5).`,
+                ])
+            })
+
+            it.each([
+                [
+                    'the wait is over',
+                    (invocation: CyclotronJobInvocationHogFunction) =>
+                        (invocation.queueMetadata = { recipientWaits: 5 }),
+                    false,
+                ],
+                [
+                    'the run was not started by the API, even with the push event name',
+                    (invocation: CyclotronJobInvocationHogFunction) => delete invocation.state.transactionalPush,
+                    false,
+                ],
+                ['it is a test send', () => {}, true],
+            ])('skips without waiting when %s', async (_, adjust, isTest) => {
+                const invocation = transactionalSend()
+                adjust(invocation)
+
+                const result = await service.executeSendPushNotification(invocation, isTest)
+
+                expect(result.finished).toBe(true)
+                expect(result.invocation.queueScheduledAt).toBeUndefined()
+                expect(result.logs.map((log) => log.level)).toContain('warn')
+                expect(result.metrics).toEqual(
+                    isTest ? [] : [expect.objectContaining({ metric_name: 'push_skipped', count: 1 })]
+                )
+            })
+
+            it('skips without waiting when the provider says the only token is dead', async () => {
+                mockTrackedFetch.mockResolvedValue(unregistered())
+                const invocation = transactionalSend()
+                personWith(verifiedDevice('run-person-token'))
+
+                const result = await service.executeSendPushNotification(invocation)
+
+                expect(result.finished).toBe(true)
+                expect(result.metrics).toContainEqual(
+                    expect.objectContaining({ metric_name: 'push_skipped', count: 1 })
+                )
+            })
         })
     })
 

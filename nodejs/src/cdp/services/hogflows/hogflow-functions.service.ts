@@ -180,6 +180,7 @@ export class HogFlowFunctionsService {
                 ...(invocation.state.send && { send: invocation.state.send }),
                 ...(invocation.state.scheduledAt && { scheduledAt: invocation.state.scheduledAt }),
                 ...(invocation.state.acceptedAt && { acceptedAt: invocation.state.acceptedAt }),
+                ...(invocation.state.transactionalPush && { transactionalPush: true }),
             },
         }
 
