@@ -2969,6 +2969,12 @@ describe("CodexAppServerAgent", () => {
       let agent: CodexAppServerAgent | undefined;
       const stub = makeStubRpc({
         "thread/start": { thread: { id: threadId, path: rolloutPath } },
+        "thread/goal/get": (params: { threadId: string }) => ({
+          goal:
+            params.threadId === threadId
+              ? { objective: "Ship the fix", status: "active" }
+              : null,
+        }),
         "turn/start": async () => {
           const id = `turn_${++turns}`;
           if (fork === "cancelled at start" && turns === 2) {
@@ -3092,6 +3098,17 @@ describe("CodexAppServerAgent", () => {
         expect(
           stub.requests.find((r) => r.method === "thread/fork")?.params,
         ).toMatchObject({ excludeTurns: true });
+        const goalSet = stub.requests.findIndex(
+          (r) => r.method === "thread/goal/set",
+        );
+        expect(stub.requests[goalSet]?.params).toEqual({
+          threadId: forkId,
+          objective: "Ship the fix",
+          status: "active",
+        });
+        expect(goalSet).toBeGreaterThan(
+          stub.requests.findLastIndex((r) => r.method === "turn/start"),
+        );
       }
     },
   );
@@ -5402,11 +5419,13 @@ describe("CodexAppServerAgent", () => {
     options: {
       rejectPlanToolUpdates?: boolean;
       stallPlanToolUpdates?: boolean;
+      rpc?: Record<string, unknown>;
     } = {},
   ) {
     const stub = makeStubRpc({
       "thread/start": { thread: { id: "t" } },
       "turn/start": { turn: { id: "turn_1" } },
+      ...options.rpc,
     });
     const sessionUpdates: Array<{ update?: Record<string, unknown> }> = [];
     const extNotifications: Array<{ method: string; params: unknown }> = [];
@@ -5688,6 +5707,43 @@ describe("CodexAppServerAgent", () => {
     };
     expect(renderedPlans.every((plan) => plan.length <= 100_000)).toBe(true);
     expect(approvalPlan.plan).toHaveLength(100_000);
+  });
+
+  it("recovers a rejected reasoning item in the plan implementation turn", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-home-"));
+    const rolloutPath = path.join(dir, "rollout-2026-01-01T00-00-00-t.jsonl");
+    fs.writeFileSync(
+      rolloutPath,
+      `${JSON.stringify({ type: "session_meta", payload: { id: "t" } })}\n`,
+    );
+    let turns = 0;
+    const { agent, stub } = makePlanAgent(
+      { outcome: { outcome: "selected", optionId: "auto" } },
+      {
+        rpc: {
+          "thread/start": { thread: { id: "t", path: rolloutPath } },
+          "turn/start": () => ({ turn: { id: `turn_${++turns}` } }),
+          "thread/fork": { thread: { id: "t-fork" } },
+        },
+      },
+    );
+    const { done } = await startPlanTurn(agent, stub);
+    stub.emit("item/plan/delta", { itemId: "p1", delta: "# The plan" });
+    stub.emit("turn/completed", {
+      turn: { id: "turn_1", status: "completed" },
+    });
+    await vi.waitFor(() => expect(turns).toBe(2));
+
+    stub.emit("error", rejectedReasoningError);
+    await vi.waitFor(() => expect(turns).toBe(3));
+    stub.emit("turn/completed", {
+      turn: { id: "turn_3", status: "completed" },
+    });
+
+    await expect(done).resolves.toMatchObject({ stopReason: "end_turn" });
+    expect(
+      stub.requests.filter((r) => r.method === "turn/start").at(-1)?.params,
+    ).toMatchObject({ threadId: "t-fork" });
   });
 
   it("stays in plan mode when the handoff is rejected without feedback", async () => {
