@@ -3,7 +3,6 @@ from unittest.mock import MagicMock, patch
 
 from django.core.cache import cache
 
-from parameterized import parameterized
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
@@ -206,20 +205,22 @@ class TestRefreshSandboxMcp:
             "headers": [{"name": "Authorization", "value": "Bearer x"}],
         }
 
-    @parameterized.expand(
-        [
-            ("one_failed_try", [_SANDBOX_UNREACHABLE]),
-            ("outage_spanning_several_tries", [_SANDBOX_UNREACHABLE] * 6),
-        ]
-    )
-    def test_rebinds_once_a_transient_failure_clears(
-        self, mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh, _sleep, _name, failures
+    def test_rebinds_once_a_minute_long_outage_clears(
+        self, mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh, mock_sleep
     ):
         _arm_success(mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh)
-        mock_send_refresh.side_effect = [*failures, CommandResult(success=True, status_code=200)]
+        clock = [0.0]
+        mock_sleep.side_effect = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+        mock_send_refresh.side_effect = lambda *args, **kwargs: (
+            _SANDBOX_UNREACHABLE if clock[0] < 60 else CommandResult(success=True, status_code=200)
+        )
 
         actor = MagicMock(id=42)
-        failure = _refresh_sandbox_mcp(_make_task_run_mock(), "read_only", None, actor_user=actor, state=None)
+        with patch(
+            "products.tasks.backend.temporal.process_task.activities.send_followup_to_sandbox.time.monotonic",
+            side_effect=lambda: clock[0],
+        ):
+            failure = _refresh_sandbox_mcp(_make_task_run_mock(), "read_only", None, actor_user=actor, state=None)
 
         assert failure is None
         assert get_sandbox_mcp_session_user("run-1") == 42

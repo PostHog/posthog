@@ -84,7 +84,7 @@ class SandboxRebindFailure(StrEnum):
 
 REFRESH_RETRY_DELAY_SECONDS = 0.5
 REFRESH_RETRY_MAX_DELAY_SECONDS = 8.0
-# Each activity attempt starts retries for this long, so the attempts together ride out a few minutes' outage.
+# Each activity attempt starts new refresh tries for this long, then fails closed.
 REFRESH_RETRY_WINDOW_SECONDS = 90
 
 SANDBOX_STOPPED_MESSAGE = (
@@ -602,7 +602,7 @@ def _refresh_sandbox_mcp(
     including an *unknown* binding: the marker self-expires at half the token
     lifetime, so an absent marker can mean the previous actor's session is still
     live, not that the sandbox is fresh. Retries a transient refresh failure with
-    backoff for up to ``REFRESH_RETRY_WINDOW_SECONDS`` before giving up.
+    backoff, starting no new try after ``REFRESH_RETRY_WINDOW_SECONDS``.
     """
     run_id = str(task_run.id)
     if actor_user is None:
