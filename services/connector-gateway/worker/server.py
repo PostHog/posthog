@@ -140,10 +140,13 @@ class ConnectorGatewayServer(flight.FlightServerBase):
         self._jwt_keys = jwt_keys
         metrics.CAPACITY.set(state.capacity)
 
-    def list_actions(self, context: flight.ServerCallContext) -> list[tuple[str, str]]:
+    def list_actions(self, context: flight.ServerCallContext) -> list[flight.ActionType]:
         return [
-            (HEALTH_ACTION, "Report whether the worker takes calls."),
-            *((str(action), "Run a connector action.") for action in self._dispatcher.actions()),
+            flight.ActionType(type=HEALTH_ACTION, description="Report whether the worker takes calls."),
+            *(
+                flight.ActionType(type=str(action), description="Run a connector action.")
+                for action in self._dispatcher.actions()
+            ),
         ]
 
     def do_action(self, context: flight.ServerCallContext, action: flight.Action) -> Iterator[flight.Result]:
