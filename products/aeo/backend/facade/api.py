@@ -80,7 +80,12 @@ from products.aeo.backend.brand import (
 )
 from products.aeo.backend.check_brands import catalog_identities, identity_of, mark_brands_stale, overlapping_brands
 from products.aeo.backend.credits import raise_if_out_of_ai_credits
-from products.aeo.backend.engines import MAX_PROMPT_LENGTH, is_target_host, top_domains
+from products.aeo.backend.engines import (
+    MAX_PROMPT_LENGTH,
+    engine_notice as spec_engine_notice,
+    is_target_host,
+    top_domains,
+)
 from products.aeo.backend.facade.contracts import (
     ANSWER_SNIPPET_CHARS,
     DEFAULT_DATE_FROM,
@@ -1452,6 +1457,11 @@ def import_prompts(team_id: int, prompts: list[PromptImport]) -> PromptImportRes
 
 def sync_brands_from_run(team_id: int, run_id: str) -> BrandSyncResult:
     return catalog.sync_brands_from_run(team_id, run_id)
+
+
+def engine_notice(engine: str) -> str | None:
+    """What a reader of the engine's setting or answers must be told, such as the third-party provider behind it."""
+    return spec_engine_notice(engine)
 
 
 def list_engine_settings(team_id: int) -> list[EngineSetting]:
