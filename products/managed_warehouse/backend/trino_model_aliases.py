@@ -10,6 +10,8 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, cast
 from uuid import UUID
 
+from trino.exceptions import TrinoQueryError
+
 from posthog.hogql.escape_sql import escape_trino_identifier
 
 from posthog.dataclasses import frozen
@@ -41,6 +43,18 @@ class ModelAliasReconciliation:
     unchanged: int = 0
     errors: tuple[str, ...] = ()
     active: bool = True
+
+
+_TRINO_IDENTIFIER = r'(?:"(?:[^"]|"")*"|[^\s".]+)'
+# SHOW CREATE VIEW prints "CREATE VIEW <name> COMMENT '<comment>' SECURITY ... AS" with '' escapes in the comment.
+_SHOW_CREATE_VIEW_COMMENT = re.compile(
+    rf"CREATE (?:OR REPLACE )?VIEW {_TRINO_IDENTIFIER}(?:\.{_TRINO_IDENTIFIER})* COMMENT '((?:[^']|'')*)'"
+)
+
+
+def _parse_view_comment(create_view_sql: str) -> str | None:
+    match = _SHOW_CREATE_VIEW_COMMENT.match(create_view_sql)
+    return match.group(1).replace("''", "'") if match else None
 
 
 def _load_models(team_id: int, saved_query_ids: tuple[str, ...] | None = None) -> list[ModelAlias]:
@@ -78,26 +92,23 @@ class ModelAliasPublisher:
         self.cursor.execute(sql, parameters)
         return cast(list[tuple[str, ...]], self.cursor.fetchall())
 
-    def _owned_views(self, names: set[str] | None) -> dict[str, str]:
+    def _view_comment(self, name: str) -> str | None:
+        try:
+            rows = self._execute(f"SHOW CREATE VIEW {self.schema}.{escape_trino_identifier(name)}")
+        except TrinoQueryError as error:
+            # The view can disappear between the information_schema listing and this read.
+            if error.error_name == "TABLE_NOT_FOUND":
+                return None
+            raise
+        return _parse_view_comment(rows[0][0]) if rows else None
+
+    def _owned_views(self, names: list[str]) -> dict[str, str]:
+        # The service credential has no grant on the system catalog, so read each view's own DDL.
         owned: dict[str, str] = {}
-        if names is None:
-            return {
-                name: comment
-                for name, comment in self._execute(
-                    "SELECT table_name, comment FROM system.metadata.table_comments WHERE catalog_name = ? AND schema_name = ?",
-                    [self.catalog, self.schema_name],
-                )
-                if comment and comment.startswith(self.owner_prefix)
-            }
-        # Exact table predicates use Trino's point lookup; a schema-wide comments query loads every table's metadata.
-        for name in sorted(names):
-            for view_name, comment in self._execute(
-                "SELECT table_name, comment FROM system.metadata.table_comments "
-                "WHERE catalog_name = ? AND schema_name = ? AND table_name = ?",
-                [self.catalog, self.schema_name, name],
-            ):
-                if comment and comment.startswith(self.owner_prefix):
-                    owned[view_name] = comment
+        for name in names:
+            comment = self._view_comment(name)
+            if comment and comment.startswith(self.owner_prefix):
+                owned[name] = comment
         return owned
 
     def reconcile(
@@ -125,13 +136,7 @@ class ModelAliasPublisher:
         if not relations:
             return ModelAliasReconciliation()
 
-        owned = {
-            name: comment
-            for name, comment in self._owned_views(
-                None if saved_query_ids is None else {name for name, kind in relations.items() if kind == "VIEW"}
-            ).items()
-            if relations.get(name) == "VIEW"
-        }
+        owned = self._owned_views(sorted(name for name, kind in relations.items() if kind == "VIEW"))
         columns: dict[str, list[tuple[str, str]]] = {}
         if saved_query_ids is None:
             for table, column, data_type in self._execute(

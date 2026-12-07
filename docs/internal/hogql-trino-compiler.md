@@ -322,6 +322,7 @@ Names that collide after lowercasing, with another model's physical destination,
 The `model_<32 hexadecimal characters>` namespace is reserved for physical destinations.
 
 Generated view comments record the team, saved-query ID, and a fingerprint of the destination and output columns.
+Reconciliation reads each view's comment from `SHOW CREATE VIEW`, because the per-organization service credential has no grant on the `system` catalog.
 Reconciliation refreshes views when their destination or columns change and removes only marked views that are no longer desired.
 It leaves physical tables and unmarked relations intact.
 Renames and deletions are eventually reflected by the next successful full audit; alias cleanup does not delete backing data.
