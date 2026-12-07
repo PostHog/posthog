@@ -1337,7 +1337,7 @@ export namespace Schemas {
       topics: AEOPromptSetTopicCounts[];
       /** The current window split per answer engine and topic, ordered by engine, then topic. An engine and topic pair without an answered check is left out, so a missing pair means no data, not a rate of zero. */
       engine_topics: AEOPromptSetEngineTopicCounts[];
-      /** The 20 domains the engines cited most across all answers in the current window, most cited first, with the project's own domains flagged. */
+      /** The 20 registrable domains the engines cited most across all answers in the current window, most cited first, with the project's own domains flagged. A page on docs.example.com counts for example.com, so these rows match the rankings' top_domains. */
       top_domains: AEOPromptSetDomain[];
       /** The 20 web searches the engines ran most while answering in the current window, ranked by how many prompts triggered them, with how often those answers cited the project. */
       top_searches: AEOPromptSetSearch[];
@@ -147564,7 +147564,7 @@ export namespace Schemas {
      */
     date_to?: string | null;
     /**
-     * List the answers that cited a page on this domain or one of its subdomains, case ignored. Takes a host from the overview's top_domains (docs.example.com) or a domain from the rankings (example.com).
+     * List the answers that cited a page on this domain or one of its subdomains, case ignored. Takes a domain from top_domains in the overview or the rankings (example.com), or a host such as docs.example.com.
      * @minLength 1
      * @maxLength 253
      */
