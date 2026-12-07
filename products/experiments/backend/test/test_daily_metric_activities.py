@@ -1,6 +1,6 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -14,9 +14,7 @@ from rest_framework.exceptions import ValidationError
 
 from posthog.schema import EventsNode, ExperimentMeanMetric
 
-from posthog.hogql_queries.query_failure_handling import build_failure_exception
 from posthog.models.team.extensions import get_or_create_team_extension
-from posthog.query_cache.failures import QueryFailureRecord
 
 from products.experiments.backend.facade.enums import ExperimentResultConfigurationStatus
 from products.experiments.backend.facade.timeseries import metric_calculation_keys
@@ -36,6 +34,7 @@ from products.experiments.backend.temporal.timeseries.activities import (
     _calculate_experiment_saved_metric_sync,
 )
 from products.experiments.backend.temporal.timeseries.models import TIMESERIES_METRIC_MAX_ATTEMPTS
+from products.experiments.backend.test.utils import query_failure_replay
 
 _ACTIVITIES_MODULE = "products.experiments.backend.temporal.timeseries.activities"
 _UTILS_MODULE = "products.experiments.backend.temporal.timeseries.utils"
@@ -45,22 +44,10 @@ _UTILS_MODULE = "products.experiments.backend.temporal.timeseries.utils"
 _WINDOW_HOLDERS = [("free_window", None), ("window_held_by_another_fingerprint", "recalculation-fingerprint")]
 
 
-def _byte_limit_replay() -> Exception:
-    now = datetime.now(UTC)
-    return build_failure_exception(
-        QueryFailureRecord(
-            kind="too_many_bytes",
-            detail="The query read too much data.",
-            consecutive_failures=1,
-            last_failed_at=now,
-            open_until=now + timedelta(hours=1),
-        )
-    )
-
-
 _PERMANENT_FAILURES = [
     ("validation_error", ValidationError("compound expressions not supported")),
-    ("byte_limit_breaker_replay", _byte_limit_replay()),
+    ("byte_limit_breaker_replay", query_failure_replay("too_many_bytes")),
+    ("timeout_breaker_replay", query_failure_replay("timeout")),
 ]
 
 

@@ -48,7 +48,7 @@ from products.experiments.backend.temporal.recalculation.calculation import (
     _cancel_metric_query_sync,
     _record_metric_out_of_time_failure_sync,
 )
-from products.experiments.backend.test.utils import patch_calculation_key_version
+from products.experiments.backend.test.utils import patch_calculation_key_version, query_failure_replay
 from products.experiments.stats.shared.statistics import StatisticError
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
@@ -468,19 +468,31 @@ class TestCalculateActivity(BaseTest):
 
     @parameterized.expand(
         [
-            ("capacity", ClickHouseAtCapacity(), CAPACITY_MAX_METRIC_ATTEMPTS, "rate_limited"),
-            ("timeout", ClickHouseQueryTimeOut(), TIMEOUT_MAX_METRIC_ATTEMPTS, "timeout"),
+            # (name, exc, cap, expected_error_type, captured, non_reportable)
+            ("capacity", ClickHouseAtCapacity(), CAPACITY_MAX_METRIC_ATTEMPTS, "rate_limited", False, False),
+            ("timeout", ClickHouseQueryTimeOut(), TIMEOUT_MAX_METRIC_ATTEMPTS, "timeout", True, False),
+            (
+                "timeout_breaker_replay",
+                query_failure_replay("timeout"),
+                TIMEOUT_MAX_METRIC_ATTEMPTS,
+                "timeout",
+                False,
+                True,
+            ),
         ]
     )
     def test_error_class_cap_fails_the_metric_before_the_policy_limit(
-        self, name: str, exc: Exception, cap: int, expected_error_type: str
+        self, name: str, exc: Exception, cap: int, expected_error_type: str, captured: bool, non_reportable: bool
     ):
         exp = self._experiment(flag_key=f"calc-class-cap-{name}", metrics=[test_helpers._mean_metric("m1")])
         recalc = self._recalc(exp, metric_uuids=["m1"])
 
-        with test_helpers._patched_runner() as mock_runner:
+        with (
+            test_helpers._patched_runner() as mock_runner,
+            patch("products.experiments.backend.temporal.recalculation.calculation.capture_exception") as mock_capture,
+        ):
             mock_runner.return_value.run.side_effect = exc
-            with pytest.raises((type(exc), ApplicationError)):
+            with pytest.raises((type(exc), ApplicationError)) as retry_info:
                 test_helpers._calculate(
                     exp.id, "m1", str(recalc.id), test_helpers._QUERY_TO, is_final_attempt=False, attempt=cap - 1
                 )
@@ -493,7 +505,11 @@ class TestCalculateActivity(BaseTest):
                     exp.id, "m1", str(recalc.id), test_helpers._QUERY_TO, is_final_attempt=False, attempt=cap
                 )
 
+        assert getattr(retry_info.value, "non_retryable", False) is False
         assert exc_info.value.non_retryable is True
+        assert isinstance(retry_info.value, NonReportableError) is non_reportable
+        assert isinstance(exc_info.value, NonReportableError) is non_reportable
+        assert mock_capture.called is captured
         recalc.refresh_from_db()
         assert recalc.metric_retries == {}
         assert recalc.metric_errors["m1"]["error_type"] == expected_error_type
@@ -503,14 +519,15 @@ class TestCalculateActivity(BaseTest):
 
     @parameterized.expand(
         [
-            ("out_of_memory", ClickHouseQueryMemoryLimitExceeded(), "out_of_memory"),
-            ("byte_limit", ServerException("too many bytes", code=307), "byte_limit"),
-            ("validation_error", ValidationError("bad metric config"), "validation_error"),
-            ("config_value_error", ValueError("Multiple control variants found"), "server_error"),
+            ("out_of_memory", ClickHouseQueryMemoryLimitExceeded(), "out_of_memory", True),
+            ("byte_limit", ServerException("too many bytes", code=307), "byte_limit", True),
+            ("validation_error", ValidationError("bad metric config"), "validation_error", False),
+            ("config_value_error", ValueError("Multiple control variants found"), "server_error", True),
+            ("byte_limit_breaker_replay", query_failure_replay("too_many_bytes"), "byte_limit", False),
         ]
     )
     def test_permanent_error_fails_non_retryable_and_persists_on_first_attempt(
-        self, name: str, exc: Exception, expected_type: str
+        self, name: str, exc: Exception, expected_type: str, reported: bool
     ):
         # Deterministic failures (out-of-memory, byte limits, invalid config) can't succeed on retry, so
         # even a NON-final attempt must persist the FAILED row immediately and raise non_retryable — every
@@ -518,7 +535,10 @@ class TestCalculateActivity(BaseTest):
         exp = self._experiment(flag_key=f"calc-permanent-{name}", metrics=[test_helpers._mean_metric("m1")])
         recalc = self._recalc(exp, metric_uuids=["m1"])
 
-        with test_helpers._patched_runner() as mock_runner:
+        with (
+            test_helpers._patched_runner() as mock_runner,
+            patch("products.experiments.backend.temporal.recalculation.calculation.capture_exception") as mock_capture,
+        ):
             mock_runner.return_value.run.side_effect = exc
 
             with pytest.raises(ApplicationError) as exc_info:
@@ -526,9 +546,10 @@ class TestCalculateActivity(BaseTest):
 
         assert exc_info.value.non_retryable is True
         assert exc_info.value.type == expected_type
-        # Validation errors are user config, not defects: the raised error must carry the
-        # non-reportable marker so the activity interceptor doesn't send it to error tracking.
-        assert isinstance(exc_info.value, NonReportableError) == (expected_type == "validation_error")
+        # Validation errors are user config, not defects, and a breaker replay ran no query. Neither goes to error
+        # tracking: the activity skips its capture, and the non-reportable marker makes the interceptor skip it too.
+        assert isinstance(exc_info.value, NonReportableError) is not reported
+        assert mock_capture.called is reported
         recalc.refresh_from_db()
         assert "m1" in recalc.metric_errors
         row = ExperimentMetricResult.objects.get(experiment=exp, metric_uuid="m1")
