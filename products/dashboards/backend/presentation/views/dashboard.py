@@ -104,7 +104,6 @@ from posthog.models.group_type_mapping import (
     get_group_type_mapping_dashboard_ids,
 )
 from posthog.models.quick_filter import QuickFilter
-from posthog.models.sharing_configuration import withheld_shared_insight
 from posthog.models.tag import tagify_filter
 from posthog.models.tagged_item import TaggedItem
 from posthog.models.user import User
@@ -1233,9 +1232,7 @@ class DashboardTileErrorSerializer(DashboardTileSerializer):
         representation = super().to_representation(instance)
 
         insight = instance.insight
-        if insight is not None and (withheld := withheld_shared_insight(self.context, insight)) is not None:
-            representation["insight"] = withheld
-        elif insight is not None and self.context.get("dashboard"):
+        if insight is not None and self.context.get("dashboard"):
             insight_representation = representation.get("insight") or {}
             user_access_level = insight_representation.get("user_access_level")
             if user_access_level and not access_level_satisfied_for_resource("insight", user_access_level, "viewer"):
@@ -2832,7 +2829,7 @@ class DashboardSerializer(DashboardMetadataSerializer):
         # Un-deleting a tile re-exposes its insight on the dashboard's public link.
         insight = existing.insight
         if became_live and insight is not None:
-            check_can_add_insight_to_dashboard(user, instance, insight.query)
+            check_can_add_insight_to_dashboard(user, instance, insight.query, insight_id=insight.id)
 
         marking_changed = any(
             getattr(existing, field) != tile_defaults[field]
@@ -3898,7 +3895,11 @@ class DashboardsViewSet(
         if tile.insight is not None:
             # The destination's public link must not expose a query the editor can't run.
             check_can_add_insight_to_dashboard(
-                cast(User, request.user), to_dashboard_obj, tile.insight.query, self.user_access_control
+                cast(User, request.user),
+                to_dashboard_obj,
+                tile.insight.query,
+                self.user_access_control,
+                insight_id=tile.insight.id,
             )
         try:
             with transaction.atomic():
@@ -3978,7 +3979,11 @@ class DashboardsViewSet(
 
             # The destination's public link must not expose a query the editor can't run.
             check_can_add_insight_to_dashboard(
-                cast(User, request.user), destination, tile.insight.query, user_access_control
+                cast(User, request.user),
+                destination,
+                tile.insight.query,
+                user_access_control,
+                insight_id=tile.insight.id,
             )
         elif tile.text is not None:
             if DashboardTile.objects.filter(dashboard=destination, text=tile.text).exists():
@@ -4034,7 +4039,9 @@ class DashboardsViewSet(
                     raise exceptions.ValidationError(
                         "An insight in this group is already on the destination dashboard."
                     )
-                check_can_add_insight_to_dashboard(cast(User, request.user), destination, insight.query, access)
+                check_can_add_insight_to_dashboard(
+                    cast(User, request.user), destination, insight.query, access, insight_id=insight.id
+                )
             elif tile.text_id:
                 if DashboardTile.objects.filter(dashboard=destination, text_id=tile.text_id).exists():
                     raise exceptions.ValidationError(

@@ -3189,7 +3189,7 @@ class TestSaveTimeAccessBlock(APIBaseTest):
             assert dashboard.filters == sent_filters
 
 
-class TestSharedInsightsFollowPublisherAccess(APIBaseTest):
+class TestSharedPagesNeedAccessToTheirInsights(APIBaseTest):
     def setUp(self):
         super().setUp()
         self.organization.available_product_features = [
@@ -3207,72 +3207,79 @@ class TestSharedInsightsFollowPublisherAccess(APIBaseTest):
             team=self.team, resource="insight", resource_id=str(self.restricted.id), access_level="none"
         )
 
-    def _share(self, kind: str, publisher: str) -> SharingConfiguration:
-        shared_by = {"member_without_access": self.user, "creator": self.owner, "none": None}[publisher]
+    def _notebook(self, insights: list[Insight]) -> Notebook:
+        return Notebook.objects.create(team=self.team, created_by=self.owner, content=self._embeds(insights))
+
+    def _embeds(self, insights: list[Insight]) -> dict[str, Any]:
+        return {
+            "type": "doc",
+            "content": [
+                {"type": "ph-query", "attrs": {"query": {"kind": "SavedInsightNode", "shortId": insight.short_id}}}
+                for insight in insights
+            ],
+        }
+
+    @parameterized.expand(
+        [
+            (kind, publisher, blocked)
+            for kind in ("dashboard", "notebook")
+            for publisher, blocked in (("member_without_access", True), ("creator", False))
+        ]
+    )
+    def test_enabling_a_share_needs_access_to_every_insight_it_shows(self, kind: str, publisher: str, blocked: bool):
+        if publisher == "creator":
+            self.client.force_login(self.owner)
         if kind == "dashboard":
             dashboard = Dashboard.objects.create(team=self.team, created_by=self.owner)
             for insight in (self.restricted, self.open):
                 DashboardTile.objects.create(dashboard=dashboard, insight=insight)
-            return SharingConfiguration.objects.create(
-                team=self.team, dashboard=dashboard, enabled=True, shared_by=shared_by
-            )
-        notebook = Notebook.objects.create(
-            team=self.team,
-            created_by=self.owner,
-            content={
-                "type": "doc",
-                "content": [
-                    {"type": "ph-query", "attrs": {"query": {"kind": "SavedInsightNode", "shortId": insight.short_id}}}
-                    for insight in (self.restricted, self.open)
-                ],
-            },
-        )
-        return SharingConfiguration.objects.create(team=self.team, notebook=notebook, enabled=True, shared_by=shared_by)
+            url = f"/api/projects/{self.team.id}/dashboards/{dashboard.id}/sharing"
+        else:
+            notebook = self._notebook([self.restricted, self.open])
+            url = f"/api/projects/{self.team.id}/notebooks/{notebook.short_id}/sharing"
 
-    def _served_insights(self, config: SharingConfiguration) -> dict[str, dict[str, Any]]:
-        self.client.logout()
-        response = self.client.get(f"/shared/{config.access_token}.json")
-        assert response.status_code == status.HTTP_200_OK, response.content
-        body = response.json()
-        if config.dashboard:
-            return {tile["insight"]["short_id"]: tile["insight"] for tile in body["dashboard"]["tiles"]}
-        return body["insights"]
+        response = self.client.patch(url, {"enabled": True})
+
+        if blocked:
+            assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+            assert f"you don't have access to `Restricted`, which this {kind} shows" in str(response.json())
+            assert not SharingConfiguration.objects.filter(team=self.team, enabled=True).exists()
+        else:
+            assert response.status_code == status.HTTP_200_OK, response.content
+            assert SharingConfiguration.objects.filter(team=self.team, enabled=True).exists()
 
     @parameterized.expand(
         [
-            (kind, publisher, restricted_served)
-            for kind in ("dashboard", "notebook")
-            for publisher, restricted_served in (
-                ("member_without_access", False),
-                ("creator", True),
-                ("none", False),
-            )
+            ("dashboard", "restricted", True),
+            # The restricted insight is already live on the share, which keeps the rest of it editable.
+            ("dashboard", "open", False),
+            ("notebook", "restricted", True),
+            ("notebook", "open", False),
         ]
     )
-    def test_shared_page_serves_only_insights_the_publisher_can_view(
-        self, kind: str, publisher: str, restricted_served: bool
-    ):
-        served = self._served_insights(self._share(kind, publisher))
+    def test_shared_page_save_cannot_add_an_insight_the_editor_cannot_view(self, kind: str, added: str, blocked: bool):
+        added_insight, other_insight = (
+            (self.restricted, self.open) if added == "restricted" else (self.open, self.restricted)
+        )
+        if kind == "dashboard":
+            dashboard = Dashboard.objects.create(team=self.team, created_by=self.owner)
+            DashboardTile.objects.create(dashboard=dashboard, insight=other_insight)
+            tile = DashboardTile.objects.create(dashboard=dashboard, insight=added_insight, deleted=True)
+            SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/dashboards/{dashboard.id}",
+                {"tiles": [{"id": tile.id, "deleted": False}]},
+            )
+        else:
+            notebook = self._notebook([other_insight])
+            SharingConfiguration.objects.create(team=self.team, notebook=notebook, enabled=True)
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/notebooks/{notebook.short_id}",
+                {"content": self._embeds([other_insight, added_insight]), "version": notebook.version},
+            )
 
-        assert "query" in served[self.open.short_id]
-        assert ("query" in served.get(self.restricted.short_id, {})) is restricted_served
-        if not restricted_served and kind == "dashboard":
-            assert served[self.restricted.short_id] == {
-                "id": self.restricted.id,
-                "short_id": self.restricted.short_id,
-                "user_access_level": "none",
-            }
-
-    @parameterized.expand([("dashboard",), ("notebook",)])
-    def test_insight_api_under_share_token_skips_insights_the_publisher_cannot_view(self, kind: str):
-        config = self._share(kind, "member_without_access")
-        self.client.logout()
-        assert config.access_token is not None
-        token = {"sharing_access_token": config.access_token}
-
-        restricted = self.client.get(f"/api/environments/{self.team.id}/insights/{self.restricted.id}/", token)
-        listed = self.client.get(f"/api/environments/{self.team.id}/insights/", token)
-
-        assert restricted.status_code in (status.HTTP_403_FORBIDDEN, status.HTTP_404_NOT_FOUND), restricted.content
-        assert listed.status_code == status.HTTP_200_OK, listed.content
-        assert [insight["id"] for insight in listed.json()["results"]] == [self.open.id]
+        if blocked:
+            assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+            assert f"this {kind} is publicly shared" in str(response.json())
+        else:
+            assert response.status_code == status.HTTP_200_OK, response.content
