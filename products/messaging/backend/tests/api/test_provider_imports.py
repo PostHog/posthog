@@ -650,7 +650,16 @@ class TestProviderImportOptions(APIBaseTest):
 
         providers = {row["key"]: row for row in self.client.get(f"{url}providers/").json()}
 
-        assert sorted(providers) == ["brevo", "customerio", "loops", "mailchimp", "mailgun", "postmark", "resend", "sendgrid"]
+        assert sorted(providers) == [
+            "brevo",
+            "customerio",
+            "loops",
+            "mailchimp",
+            "mailgun",
+            "postmark",
+            "resend",
+            "sendgrid",
+        ]
         for key in ("brevo", "customerio", "mailgun", "sendgrid"):
             assert {"contacts", "new_people"} <= {step["key"] for step in providers[key]["steps"]}, key
 
