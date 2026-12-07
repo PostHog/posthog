@@ -221,17 +221,15 @@ describe('cluster setup and jobs', () => {
             expect(await screen.findByText('Create configuration')).toBeVisible()
             const editor = within(screen.getByRole('dialog'))
             expect(editor.getByText('Traces')).toBeVisible()
-            const focus = editor.getByLabelText('What should each trace summary focus on?')
-            expect(focus).toHaveAccessibleDescription(
-                'We group traces with similar summaries into patterns. Leave blank to use the default summary.'
-            )
+            const focus = editor.getByLabelText('What would you like to group traces by?')
+            expect(focus).toHaveAccessibleDescription('Leave blank to group traces by overall similarity.')
             expect(editor.getByLabelText('Name')).toHaveValue(page === 'cluster list' ? 'Intent' : '')
             expect((focus as HTMLTextAreaElement).value).toEqual(
                 page === 'cluster list' ? expect.stringContaining('task the user') : ''
             )
             fireEvent.change(focus, { target: { value: 'Identify timeouts.' } })
             fireEvent.click(editor.getByText('Generations'))
-            expect(editor.getByLabelText('What should each generation summary focus on?')).toHaveValue(
+            expect(editor.getByLabelText('What would you like to group generations by?')).toHaveValue(
                 'Identify timeouts.'
             )
             expect(editor.queryByText('Evaluations')).not.toBeInTheDocument()
@@ -261,7 +259,7 @@ describe('cluster setup and jobs', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Edit Issues' }))
         const editor = within(await screen.findByRole('dialog'))
         expect(editor.getByLabelText('Name')).toHaveValue('Issues')
-        expect(editor.getByLabelText('What should each generation summary focus on?')).toBeVisible()
+        expect(editor.getByLabelText('What would you like to group generations by?')).toBeVisible()
     })
 
     it('shows the project limit and keeps disabled configurations available to edit', async () => {

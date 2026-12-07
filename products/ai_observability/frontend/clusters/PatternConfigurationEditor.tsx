@@ -20,25 +20,25 @@ const templates = [
         name: 'Intent',
         icon: IconTarget,
         description: 'What are users trying to do?',
-        focus: 'Describe the task the user wanted to accomplish. Use similar wording for similar requests, even when users phrase them differently.',
+        focus: 'The task the user wanted help with, such as fixing a bug, finding information, or drafting a message.',
     },
     {
         name: 'Outcome',
         icon: IconFlag,
         description: 'Did users get what they needed?',
-        focus: 'Describe what the user asked for and what they received. If the available evidence leaves the outcome unclear, say so.',
+        focus: 'Whether the user got what they needed, including partial results and unclear outcomes.',
     },
     {
         name: 'Issues',
         icon: IconWarning,
         description: 'Where did things go wrong?',
-        focus: 'Identify the step that went wrong, what happened, and whether the AI recovered. Only name a cause when the evidence supports it.',
+        focus: 'Where the AI went wrong, what happened, and whether it recovered.',
     },
     {
         name: 'Capability gaps',
         icon: IconPuzzle,
         description: 'What couldn’t the AI do for users?',
-        focus: 'Identify the capability the user needed and what shows it was unavailable. If the request was fulfilled or the evidence is unclear, say so.',
+        focus: 'The capability the user needed but the AI lacked, such as access to a file or the ability to take an action in another app.',
     },
 ]
 
@@ -157,19 +157,19 @@ export function PatternConfigurationEditor({
             </div>
             <div>
                 <label htmlFor="pattern-configuration-focus" className="font-semibold text-sm mb-1 block">
-                    What should each {analysisLevel} summary focus on?
+                    What would you like to group {items} by?
                 </label>
                 <LemonTextArea
                     id="pattern-configuration-focus"
                     aria-describedby="pattern-configuration-focus-hint"
-                    placeholder="For example, describe the task the user wanted to complete."
+                    placeholder="For example, the product feature the user asked about."
                     value={focus}
                     onChange={setFocus}
                     maxLength={2000}
                     rows={4}
                 />
                 <p id="pattern-configuration-focus-hint" className="text-xs text-muted mt-1">
-                    We group {items} with similar summaries into patterns. Leave blank to use the default summary.
+                    Leave blank to group {items} by overall similarity.
                 </p>
                 {job.id && focus.trim() !== (job.focus ?? '') && (
                     <p className="text-xs text-muted mt-1">
