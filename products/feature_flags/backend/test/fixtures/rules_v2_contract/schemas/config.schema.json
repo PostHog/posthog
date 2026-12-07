@@ -23,7 +23,7 @@
       ]
     },
     "default_value": {
-      "description": "Flag default for a normal result with no assigned value. Null delegates to the caller default. OpenFeature uses the caller default on abnormal execution regardless of this setting."
+      "description": "Flag default for a normal result with no assigned value. A boolean flag's default is true or false. A string, number or object flag may have a null default, which delegates to the caller default. OpenFeature uses the caller default on abnormal execution regardless of this setting."
     },
     "rules": {
       "type": "array",
@@ -52,10 +52,7 @@
       "then": {
         "properties": {
           "default_value": {
-            "type": [
-              "boolean",
-              "null"
-            ]
+            "type": "boolean"
           },
           "rules": {
             "items": {
@@ -326,6 +323,32 @@
       "additionalProperties": false,
       "allOf": [
         {
+          "description": "A person predicate reads a person property. It does not use in or not_in, which cohort predicates use, or flag_evaluates_to, which flag predicates use, and it has no group type index, which names a group predicate's group type. A null group_type_index means none.",
+          "if": {
+            "properties": {
+              "type": {
+                "const": "person"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "operator": {
+                "not": {
+                  "enum": [
+                    "in",
+                    "not_in",
+                    "flag_evaluates_to"
+                  ]
+                }
+              },
+              "group_type_index": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
           "description": "exact and is_not compare text, and an absent or null operator means exact: a string, a boolean, or a non-empty list of strings and booleans.",
           "if": {
             "properties": {
@@ -458,7 +481,7 @@
           }
         },
         {
-          "description": "gt, gte, lt and lte read a number, or a string that the evaluator reads as one.",
+          "description": "gt, gte, lt and lte read a number, or a string that holds a finite decimal number: an optional sign, then digits with an optional point and fraction digits, or a point and digits, then an optional exponent. Every evaluator reads this syntax as a number when it compares, so +5, .5, 5. and 07 are numbers; text, spaces and hexadecimal are not, and neither are Infinity and NaN. The pattern is ECMA-262, where $ matches only at the end of the string. No pattern can check that the number is finite: 1e999 matches but reads as infinity, so it is invalid (semantic constraint numeric_string_finite).",
           "if": {
             "properties": {
               "type": {
@@ -489,7 +512,8 @@
                 "type": [
                   "number",
                   "string"
-                ]
+                ],
+                "pattern": "^[+-]?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?$"
               }
             }
           }
