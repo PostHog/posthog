@@ -3,14 +3,14 @@
 PostHog's canvas-based charting library, used for trends, dashboards, and any in-app chart that needs to render thousands of points smoothly. D3 powers the scales; the canvas does the drawing; React handles overlays.
 
 ```tsx
-import { LineChart } from "@posthog/quill-charts";
-import type { ChartTheme, Series } from "@posthog/quill-charts";
+import { LineChart } from '@posthog/quill-charts'
+import type { ChartTheme, Series } from '@posthog/quill-charts'
 
-const SERIES: Series[] = [{ key: "a", label: "A", data: [10, 20, 30] }];
-const LABELS = ["Mon", "Tue", "Wed"];
-const THEME: ChartTheme = { colors: ["#1f77b4"], backgroundColor: "#ffffff" };
+const SERIES: Series[] = [{ key: 'a', label: 'A', data: [10, 20, 30] }]
+const LABELS = ['Mon', 'Tue', 'Wed']
+const THEME: ChartTheme = { colors: ['#1f77b4'], backgroundColor: '#ffffff' }
 
-<LineChart series={SERIES} labels={LABELS} theme={THEME} />;
+;<LineChart series={SERIES} labels={LABELS} theme={THEME} />
 ```
 
 ## Setup
@@ -35,11 +35,11 @@ you like, but the intended source is quill's design tokens.
 built-in helpers instead of hand-rolling per consumer:
 
 ```tsx
-import { useChartTheme, BarChart } from "@posthog/quill-charts";
+import { useChartTheme, BarChart } from '@posthog/quill-charts'
 
 function MyChart() {
-  const theme = useChartTheme(); // re-reads on light/dark toggle
-  return <BarChart series={SERIES} labels={LABELS} theme={theme} />;
+  const theme = useChartTheme() // re-reads on light/dark toggle
+  return <BarChart series={SERIES} labels={LABELS} theme={theme} />
 }
 ```
 
@@ -47,10 +47,10 @@ function MyChart() {
 without a provider it reads the vars itself. Set the theme once near the app root:
 
 ```tsx
-import { ChartThemeProvider, useChartTheme } from "@posthog/quill-charts";
+import { ChartThemeProvider, useChartTheme } from '@posthog/quill-charts'
 
 function App() {
-  return <ChartThemeProvider value={useChartTheme()}>{/* … */}</ChartThemeProvider>;
+  return <ChartThemeProvider value={useChartTheme()}>{/* … */}</ChartThemeProvider>
 }
 ```
 
@@ -121,16 +121,14 @@ Render any React component as a child of the chart and read layout / hover state
 
 ```tsx
 function GoalLine() {
-  const { scales } = useChartLayout();
-  const y = scales.y(100);
-  return (
-    <div style={{ position: "absolute", top: y, left: 0, right: 0, borderTop: "1px dashed" }} />
-  );
+  const { scales } = useChartLayout()
+  const y = scales.y(100)
+  return <div style={{ position: 'absolute', top: y, left: 0, right: 0, borderTop: '1px dashed' }} />
 }
 
-<LineChart series={SERIES} labels={LABELS} theme={THEME}>
+;<LineChart series={SERIES} labels={LABELS} theme={THEME}>
   <GoalLine />
-</LineChart>;
+</LineChart>
 ```
 
 ## Sparkline
@@ -142,8 +140,8 @@ tooltip, draws the area with a vertical gradient fill, and exposes
 without subscribing to `useChartHover` directly.
 
 ```tsx
-import { Sparkline } from "@posthog/quill-charts";
-<Sparkline data={[4200, 5100, 4700, /* … */ 8800]} theme={THEME} />;
+import { Sparkline } from '@posthog/quill-charts'
+;<Sparkline data={[4200, 5100, 4700, /* … */ 8800]} theme={THEME} />
 ```
 
 ## More
