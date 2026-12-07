@@ -73,8 +73,8 @@ from products.messaging.backend.services.brevo_client import (
     BrevoFeatureOff,
     BrevoKeyCannotRead,
     BrevoKeyRejected,
-    BrevoPage,
     BrevoRateLimited,
+    BrevoResponseTooLarge,
 )
 from products.messaging.backend.services.imported_data import (
     ImportedCategory,
@@ -281,6 +281,7 @@ class BrevoImportProvider(ImportProvider):
             ),
             count_labels=CONTACT_COUNT_LABELS,
             requires=("blocked_contacts", "opt_outs"),
+            requires_fresh=True,
             needs=("blocked_contacts", "opt_outs"),
             counts_as_events=True,
         ),
@@ -362,6 +363,8 @@ def _translated_errors() -> Iterator[None]:
         raise ImportCredentialsInvalid(TOO_LITTLE_ACCESS_MESSAGE) from e
     except BrevoRateLimited as e:
         raise ImportProviderUnavailable(RATE_LIMITED_MESSAGE) from e
+    except BrevoResponseTooLarge as e:
+        raise ImportTooLarge(str(e)) from e
     except BrevoAPIError as e:
         raise ImportProviderUnavailable(str(e)) from e
 
@@ -532,10 +535,6 @@ def _save_blocked_contacts(context: ImportContext, entries: list[_BlockedAddress
     )
 
 
-def _contact_pages(client: BrevoClient, offset: int = 0) -> Iterator[BrevoPage]:
-    return client.pages("/contacts", "contacts", limit=CONTACTS_PAGE_SIZE, offset=offset)
-
-
 def _fetch_opt_outs(
     client: BrevoClient, context: ImportContext, checkpoint: StepCheckpoint | None
 ) -> Iterator[ImportPage]:
@@ -544,12 +543,71 @@ def _fetch_opt_outs(
     groups = (
         None if listed is None else {str(group.get("id")): group for group in listed if group.get("id") is not None}
     )
-    for page in _contact_pages(client, _offset(checkpoint)):
+    last_id = checkpoint.get("last_id") if checkpoint else None
+    for page in _contact_pages_after(client, _offset(checkpoint), None if last_id is None else str(last_id)):
         yield ImportPage(
-            processed=len(page.items),
-            save=partial(_save_opt_outs, context, page.items, groups),
-            checkpoint=_next_checkpoint(page.next_offset),
+            processed=len(page.contacts),
+            save=partial(_save_opt_outs, context, page.contacts, groups),
+            checkpoint=page.checkpoint,
         )
+
+
+@frozen
+class _ContactsPage:
+    contacts: list[dict[str, Any]]
+    checkpoint: StepCheckpoint | None
+
+
+def _contact_id(contact: Any) -> str | None:
+    return str(contact["id"]) if isinstance(contact, dict) and contact.get("id") is not None else None
+
+
+def _contacts_at(client: BrevoClient, offset: int) -> list[dict[str, Any]]:
+    body = client.get("/contacts", {"sort": "asc", "limit": CONTACTS_PAGE_SIZE, "offset": offset})
+    contacts = body.get("contacts") or []
+    if not isinstance(contacts, list):
+        raise BrevoAPIError("Brevo sent an unexpected response for /contacts.")
+    return contacts
+
+
+def _offset_after(client: BrevoClient, position: int, last_id: str) -> tuple[int, str | None]:
+    # A deleted contact only moves later ones back, so the last contact read is somewhere before where it was.
+    while position > 0:
+        start = max(position - CONTACTS_PAGE_SIZE, 0)
+        for index, contact in enumerate(_contacts_at(client, start)[: position - start]):
+            if _contact_id(contact) == last_id:
+                return start + index + 1, last_id
+        position = start
+    # It was deleted too. Saving an opt-out twice changes nothing, so the scan starts over.
+    return 0, None
+
+
+def _contact_pages_after(client: BrevoClient, offset: int, last_id: str | None) -> Iterator[_ContactsPage]:
+    """Contacts from `offset` on, oldest first, with where to continue after each page.
+
+    Brevo pages contacts by offset only, and deleting a contact already read moves every later one back. So each page
+    starts at the last contact read, to check it's still there."""
+    while True:
+        start = offset - 1 if last_id is not None and offset > 0 else offset
+        contacts = _contacts_at(client, start)
+        if start < offset:
+            if not contacts or _contact_id(contacts[0]) != last_id:
+                offset, last_id = _offset_after(client, start, last_id or "")
+                continue
+            fresh = contacts[1:]
+        else:
+            fresh = contacts
+        done = len(contacts) < CONTACTS_PAGE_SIZE
+        if fresh:
+            offset += len(fresh)
+            last_id = _contact_id(fresh[-1])
+        if fresh or done:
+            checkpoint: StepCheckpoint | None = None
+            if not done:
+                checkpoint = {"offset": offset} if last_id is None else {"offset": offset, "last_id": last_id}
+            yield _ContactsPage(contacts=fresh, checkpoint=checkpoint)
+        if done:
+            return
 
 
 def _left_groups(contact: Mapping[str, Any]) -> list[str]:
@@ -669,7 +727,7 @@ def _fetch_contacts(client: BrevoClient, context: ImportContext) -> Iterator[Imp
     blocklisted: set[str] = set()
     memberships = 0
     read = 0
-    for page in _contact_pages(client):
+    for page in client.pages("/contacts", "contacts", limit=CONTACTS_PAGE_SIZE):
         read += len(page.items)
         for contact in page.items:
             row = contacts.add(contact.get("email"), _properties(contact, attributes))
@@ -678,33 +736,40 @@ def _fetch_contacts(client: BrevoClient, context: ImportContext) -> Iterator[Imp
             address = row["email"].lower()
             if contact.get("emailBlacklisted") is True:
                 blocklisted.add(address)
-            for list_id in _list_ids(contact, "listUnsubscribed") & left_list.keys():
-                left_list[list_id].add(address)
+            left = _list_ids(contact, "listUnsubscribed")
             for list_id in _list_ids(contact, "listIds") & members.keys():
                 memberships += 1
                 if memberships > MAX_CONTACT_MEMBERSHIPS:
                     raise ImportTooLarge(TOO_MANY_CONTACTS_MESSAGE)
                 members[list_id].append(row)
-    # One shared set, so a large blocklist isn't copied once per list.
-    non_members = frozenset(blocklisted)
-    contact_lists = [
-        ContactList(
-            cohort_name=f"{(name or list_id)[:MAX_SOURCE_NAME_LENGTH]} (from Brevo)",
-            # Finds the cohort again on a rerun, so it must not change.
-            cohort_description=f"Imported from Brevo list {list_id}.",
-            source=f'the Brevo list "{name or list_id}"',
-            # A contact listed twice in one list would count twice.
-            rows=tuple({id(row): row for row in members[list_id]}.values()),
-            non_members=(non_members | left_list[list_id]) if left_list[list_id] else non_members,
+                # Only a list's own rows can leave its cohort, which keeps this within the memberships limit.
+                if list_id in left:
+                    left_list[list_id].add(address)
+    contact_lists = []
+    for list_id, name in list_names.items():
+        # A contact listed twice in one list would count twice.
+        rows = tuple({id(row): row for row in members[list_id]}.values())
+        contact_lists.append(
+            ContactList(
+                cohort_name=f"{(name or list_id)[:MAX_SOURCE_NAME_LENGTH]} (from Brevo)",
+                # Finds the cohort again on a rerun, so it must not change.
+                cohort_description=f"Imported from Brevo list {list_id}.",
+                source=f'the Brevo list "{name or list_id}"',
+                rows=rows,
+                # Only the list's own rows, so the blocklist isn't copied into every list.
+                non_members=frozenset(
+                    address
+                    for row in rows
+                    if (address := row["email"].lower()) in blocklisted or address in left_list[list_id]
+                ),
+            )
         )
-        for list_id, name in list_names.items()
-    ]
     everyone = ContactList(
         cohort_name="Brevo contacts",
         cohort_description="Imported from Brevo contacts.",
         source="your Brevo contacts",
         rows=contacts.everyone,
-        non_members=non_members,
+        non_members=frozenset(blocklisted),
         repeats_merged=contacts.repeats_merged,
         invalid_skipped=contacts.invalid_skipped,
     )

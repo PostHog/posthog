@@ -4,7 +4,8 @@ Written from https://developers.brevo.com/reference: the account, sender domains
 campaigns, contacts, attributes, lists, consent groups and blocked contacts pages, and the limits and rate limit
 headers on https://developers.brevo.com/docs/api-limits. Nothing here has been compared with a real account.
 
-Tests start it in a thread. To drive the import by hand, run it on its own and point `MESSAGING_BREVO_API_URL` at it:
+Tests start it in a thread and point `posthog.egress.brevo.transport._API_URL` at it. To drive the import by hand, run
+it on its own and patch that constant the same way in the worker:
 
     python products/messaging/backend/tests/brevo_fake_server.py --port 18960 --contacts 2500
 

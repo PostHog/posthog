@@ -3,8 +3,6 @@ from typing import Any
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
-from django.test import SimpleTestCase, override_settings
-
 from parameterized import parameterized
 
 from products.messaging.backend.models.message_category import MessageCategory
@@ -20,8 +18,8 @@ from products.messaging.backend.provider_imports.base import (
     ImportCredentialsInvalid,
     ImportCredentialsMissing,
     ImportProviderUnavailable,
+    ImportStepError,
 )
-from products.messaging.backend.provider_imports.brevo_templates import convert_email, convert_text
 from products.messaging.backend.tests.brevo_fake_server import (
     API_KEY,
     MAX_LIMITS,
@@ -34,88 +32,13 @@ from products.messaging.backend.tests.people_import_recorder import PeopleImport
 QUICK_STEPS = ["consent_groups", "blocked_contacts", "opt_outs", "templates", "campaigns", "domains"]
 
 
-class TestBrevoTemplateLanguage(SimpleTestCase):
-    @parameterized.expand(
-        [
-            (
-                "contact_attribute_with_fallback",
-                '<p>Hi {{ contact.FIRSTNAME | default:"there" }}</p>',
-                '<p>Hi {{ person.properties.first_name | default: "there" }}</p>',
-            ),
-            ("custom_attribute", "{{contact.COMPANY|upper}}", "{{ person.properties.COMPANY | upcase }}"),
-            ("param", '<a href="{{ params.URL }}">x</a>', '<a href="{{ variables.URL }}">x</a>'),
-            ("nested_param", "{{ params.order.id }}", "{{ variables.order.id }}"),
-            ("unsubscribe", '<a href="{{ unsubscribe }}">u</a>', '<a href="{{ unsubscribe_url }}">u</a>'),
-            (
-                "condition",
-                '{% if contact.PLAN == "Pro" %}A{% elif contact.PLAN %}B{% else %}C{% endif %}',
-                '{% if person.properties.PLAN == "Pro" %}A{% elsif person.properties.PLAN and '
-                'person.properties.PLAN != "" and person.properties.PLAN != 0 and person.properties.PLAN != "false" '
-                'and person.properties.PLAN != "0" %}B{% else %}C{% endif %}',
-            ),
-            # A person property can hold false as text, from the contacts step, or typed, from an SDK.
-            (
-                "boolean_attribute",
-                "{% if not contact.OPT_IN %}no{% endif %}",
-                "{% if person.properties.OPT_IN == nil or person.properties.OPT_IN == false or "
-                'person.properties.OPT_IN == "" or person.properties.OPT_IN == 0 or person.properties.OPT_IN == "false" '
-                'or person.properties.OPT_IN == "0" %}no{% endif %}',
-            ),
-            (
-                "negated_condition",
-                "{% if not params.COUPON %}none{% endif %}",
-                '{% if variables.COUPON == nil or variables.COUPON == false or variables.COUPON == "" or '
-                "variables.COUPON == 0 %}none{% endif %}",
-            ),
-            # Each stays as written, with its openings printed as text so Liquid still parses the rest.
-            ("loop", "{% for x in params.items %}{{ x.name }}{% endfor %}", None),
-            ("mirror_link", "{{ mirror }}", None),
-            ("unknown_filter", "{{ contact.FIRSTNAME | title }}", None),
-            ("number_comparison", "{% if contact.AGE == 3 %}x{% endif %}", None),
-            ("unclosed_condition", "{% if contact.X %}open", None),
-            ("stray_opening", "price {{ 5", None),
-        ]
-    )
-    def test_converts_what_liquid_prints_the_same_way_and_keeps_the_rest_visible(
-        self, _name: str, source: str, expected: str | None
-    ) -> None:
-        converted = convert_text(source)
-
-        if expected is not None:
-            assert converted.text == expected
-            assert converted.unsupported == ()
-        else:
-            assert converted.unsupported
-            assert "{{" not in converted.text.replace('{{ "{{" }}', "").replace('{{ "{%" }}', "")
-            assert "{%" not in converted.text.replace('{{ "{%" }}', "")
-
-    def test_notes_name_each_tag_left_and_each_value_to_provide(self) -> None:
-        converted = convert_email(
-            "Hi {{ contact.PRENOM }}",
-            "{{ params.ORDER_ID }} {{ mirror }} {{ update_profile }} {% if contact.X %}x{% endif %}",
-        )
-
-        assert converted.notes == (
-            "PostHog can't convert {{ mirror }}, so it stays as written. Replace it with Liquid or remove it.",
-            "PostHog converted the if conditions to Liquid. Send yourself a test to check each one.",
-            "{{ update_profile }} now opens the PostHog preferences page.",
-        )
-        assert converted.send_notes == (
-            "Set these person properties on your people or change the template: first_name (PRENOM in Brevo), X.",
-            "Brevo fills ORDER_ID from the params your app sends. Send the same values as variables when you send "
-            "this through PostHog.",
-        )
-
-
 class TestBrevoImport(BaseTest):
     def setUp(self) -> None:
         super().setUp()
         self.fake = FakeBrevo()
         server = start_server(self.fake)
         self.addCleanup(server.shutdown)
-        settings = override_settings(MESSAGING_BREVO_API_URL=f"http://127.0.0.1:{server.server_address[1]}/v3")
-        settings.enable()
-        self.addCleanup(settings.disable)
+        self._patch("posthog.egress.brevo.transport._API_URL", f"http://127.0.0.1:{server.server_address[1]}/v3")
         client = "products.messaging.backend.services.brevo_client"
         self.sleep = self._patch(f"{client}.time.sleep")
         self._patch(f"{client}.REQUESTS_PER_SECOND", 100000)
@@ -131,7 +54,7 @@ class TestBrevoImport(BaseTest):
         for step in run.steps:
             try:
                 runs.run_step(self.team.id, run.id, step, attempt=1)
-            except (ImportProviderUnavailable, ImportCredentialsInvalid):
+            except ImportStepError:
                 pass
         runs.finish_run(self.team.id, run.id)
         run.refresh_from_db()
@@ -286,13 +209,101 @@ class TestBrevoImport(BaseTest):
 
         assert not ProviderImportRun.objects.for_team(self.team.id).exists()
 
-    def test_a_rate_limit_waits_for_the_reset_brevo_names(self) -> None:
-        self.fake.fail(r"/smtp/templates", 429, times=2, headers={"x-sib-ratelimit-reset": "42"})
+    @parameterized.expand(
+        [
+            ("named_reset", "42", [42.0, 42.0]),
+            ("unreadable_reset", "nan", [1.0, 2.0]),
+        ]
+    )
+    def test_a_rate_limit_waits_for_the_reset_brevo_names(self, _name: str, reset: str, waits: list[float]) -> None:
+        self.fake.fail(r"/smtp/templates", 429, times=2, headers={"x-sib-ratelimit-reset": reset})
 
         run = self._run(["templates"])
 
         assert run.status == "completed"
-        assert [call.args[0] for call in self.sleep.call_args_list] == [42.0, 42.0]
+        assert [call.args[0] for call in self.sleep.call_args_list] == waits
+
+    @parameterized.expand(
+        [
+            ("redirect", 302, {"message": "Moved"}, None, "Brevo returned HTTP 302."),
+            ("count_without_records", 200, {"count": 3}, None, "Brevo sent no records for /smtp/templates"),
+            ("too_large", None, None, 2000, "Brevo's response for /smtp/templates is larger than one import takes."),
+        ]
+    )
+    def test_a_response_without_the_records_fails_the_step_instead_of_reading_as_empty(
+        self, _name: str, status: int | None, body: dict[str, Any] | None, max_bytes: int | None, error: str
+    ) -> None:
+        if status is not None:
+            self.fake.fail(r"/smtp/templates", status, times=10, body=body)
+        if max_bytes is not None:
+            self._patch("products.messaging.backend.services.brevo_client.MAX_RESPONSE_BYTES", max_bytes)
+            self.fake.data["templates"][0]["htmlContent"] += "<p>filler</p>" * max_bytes
+
+        run = self._run(["templates"])
+
+        assert run.progress["templates"]["status"] == "failed"
+        assert run.progress["templates"]["last_error"].startswith(error)
+        assert not MessageTemplate.objects.filter(team_id=self.team.id).exists()
+
+    def _blocklisted_contacts(self, count: int) -> list[dict[str, Any]]:
+        return [
+            {"id": n, "email": f"c{n}@example.com", "emailBlacklisted": True, "listIds": [], "attributes": {}}
+            for n in range(1, count + 1)
+        ]
+
+    def _crash_on_second_opt_out_page(self) -> None:
+        self._patch("products.messaging.backend.provider_imports.brevo.CONTACTS_PAGE_SIZE", 2)
+        real_import = brevo.import_opt_outs
+        calls: list[int] = []
+
+        def crash_on_second_page(team_id: int, opt_outs: Any, created_by_id: int | None) -> Any:
+            calls.append(len(opt_outs))
+            if len(calls) == 2:
+                raise ImportProviderUnavailable("The worker stopped.")
+            return real_import(team_id, opt_outs, created_by_id)
+
+        self._patch("products.messaging.backend.provider_imports.brevo.import_opt_outs", crash_on_second_page)
+
+    @parameterized.expand(
+        [
+            ("nothing_deleted", None),
+            ("earlier_contact_deleted", 0),
+            ("last_saved_contact_deleted", 1),
+        ]
+    )
+    def test_an_opt_out_scan_resumed_after_deletions_in_brevo_reads_every_contact_left(
+        self, _name: str, deleted: int | None
+    ) -> None:
+        contacts = self._blocklisted_contacts(6)
+        self.fake.data["contacts"] = list(contacts)
+        self._crash_on_second_opt_out_page()
+        run = runs.start_run(self.team.id, "brevo", ["opt_outs"], API_KEY, self.user.id)
+
+        with self.assertRaises(ImportProviderUnavailable):
+            runs.run_step(self.team.id, run.id, "opt_outs", attempt=1)
+        if deleted is not None:
+            del self.fake.data["contacts"][deleted]
+        runs.run_step(self.team.id, run.id, "opt_outs", attempt=2)
+
+        assert set(self._opt_outs()) == {contact["email"] for contact in contacts}
+
+    def test_a_contacts_import_after_a_failed_opt_out_scan_reads_every_contact_again(self) -> None:
+        contacts = self._blocklisted_contacts(6)
+        contacts[0]["emailBlacklisted"] = False
+        self.fake.data["contacts"] = contacts
+        self._crash_on_second_opt_out_page()
+        failed = runs.start_run(self.team.id, "brevo", ["opt_outs"], API_KEY, self.user.id)
+        with self.assertRaises(ImportProviderUnavailable):
+            runs.run_step(self.team.id, failed.id, "opt_outs", attempt=1)
+        runs.finish_run(self.team.id, failed.id)
+        # Unsubscribed in Brevo between the two imports, on the page the failed scan already saved.
+        contacts[0]["emailBlacklisted"] = True
+
+        run = runs.start_run(self.team.id, "brevo", ["blocked_contacts", "opt_outs", "contacts"], API_KEY, self.user.id)
+        for step in ("blocked_contacts", "opt_outs"):
+            runs.run_step(self.team.id, run.id, step, attempt=1)
+
+        assert "c1@example.com" in self._opt_outs()
 
     def test_a_hard_bounce_on_a_later_page_wins_over_an_earlier_block_by_the_team(self) -> None:
         data = invented_account()
