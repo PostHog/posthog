@@ -170,7 +170,15 @@ class FakeGit:
             head_sha=self.pull_requests[number].head_sha,
         )
 
-    def merge(self, number: int, sha: str, *, squash: bool = False, shown_as_merged: bool = True) -> str:
+    def merge(
+        self,
+        number: int,
+        sha: str,
+        *,
+        squash: bool = False,
+        shown_as_merged: bool = True,
+        merged_at: datetime | None = None,
+    ) -> str:
         head_sha = self.pull_requests[number].head_sha
         assert head_sha is not None
         # A squash commit does not contain the pull request's commits, so a branch stacked on them still
@@ -179,16 +187,17 @@ class FakeGit:
         self.commit(sha, *parents, subject=f"feat: change (#{number})")
         self.head = sha
         if shown_as_merged:
-            self.show_as_merged(number, sha)
+            self.show_as_merged(number, sha, merged_at=merged_at)
         return sha
 
-    def show_as_merged(self, number: int, sha: str) -> None:
+    def show_as_merged(self, number: int, sha: str, *, merged_at: datetime | None = None) -> None:
         self.pull_requests[number] = github_api.PullRequestState(
             state="closed",
             merged=True,
             merge_commit_sha=sha,
             base_ref=DEFAULT_BRANCH,
             head_sha=self.pull_requests[number].head_sha,
+            merged_at=merged_at,
         )
 
     def ancestors(self, sha: str) -> set[str]:

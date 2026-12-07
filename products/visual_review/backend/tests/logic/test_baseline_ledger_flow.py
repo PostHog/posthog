@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 import pytest
 
 from products.visual_review.backend.db import WRITER_DB
@@ -618,6 +620,36 @@ class TestReopen:
         finalize(run)
         assert _last_status(flow, "p1a")[0] == "success"
         assert _stale(run) == (0, False)
+
+    @pytest.mark.parametrize(
+        ("merged_after_reopen", "finalized_again", "ledger_button", "states"),
+        [
+            (False, False, "b1", [BaselineApprovalState.PROMOTED]),
+            (True, False, "b0", [BaselineApprovalState.SUPERSEDED]),
+            (True, True, "b1", [BaselineApprovalState.SUPERSEDED, BaselineApprovalState.PROMOTED]),
+        ],
+        ids=["reopen_committed_after_the_merge", "reopened_before_the_merge", "reopened_and_finalized_again"],
+    )
+    def test_a_merge_lands_the_approvals_that_were_valid_when_it_merged(
+        self, repo, git, flow, finalize, reopen, merged_after_reopen, finalized_again, ledger_button, states
+    ) -> None:
+        git.open_pull_request(1, git.commit("p1a", SEED))
+        run = flow.run("p1a", {"Button": "b1", "Card": "c0"}, branch="feat-1", pr_number=1)
+        finalize(run)
+        reopen(run)
+        if finalized_again:
+            finalize(run)
+        reopened_at = BaselineApproval.objects.get(repo=repo, detail=baseline_approvals.DETAIL_REOPENED).resolved_at
+
+        offset = timedelta(minutes=5) if merged_after_reopen else -timedelta(seconds=1)
+        git.merge(1, "m1", merged_at=reopened_at + offset)
+        ledger_advance.advance(repo)
+
+        assert _ledger(repo)["Button"] == ledger_button
+        assert (
+            list(BaselineApproval.objects.filter(repo=repo).order_by("approved_at").values_list("state", flat=True))
+            == states
+        )
 
     @pytest.mark.parametrize(
         ("setup", "code"),
