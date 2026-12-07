@@ -3697,7 +3697,16 @@ class TestDatabase(BaseTest, QueryMatchingTest):
                 dialect="postgres",
             )
 
-    def test_direct_postgres_foreign_key_join_allows_user_traversal(self):
+    @parameterized.expand(
+        [
+            ("snake_case_columns", "user_id", "id", "user", "ON (t.user_id = "),
+            ("hyphenated_source_column", "added-by_id", "id", "`added-by`", 'ON (t."added-by_id" = '),
+            ("hyphenated_target_column", "user_id", "user-key", "user", 'posthog_user."user-key" AS'),
+        ]
+    )
+    def test_direct_postgres_foreign_key_join_allows_user_traversal(
+        self, _name: str, column: str, target_column: str, join_field: str, expected_sql: str
+    ):
         credentials = DataWarehouseCredential.objects.create(
             access_key="test_key", access_secret="test_secret", team=self.team
         )
@@ -3717,7 +3726,7 @@ class TestDatabase(BaseTest, QueryMatchingTest):
             external_data_source=source,
             url_pattern="direct://postgres",
             columns={
-                "id": {"hogql": "integer", "clickhouse": "Int64", "schema_valid": True},
+                target_column: {"hogql": "integer", "clickhouse": "Int64", "schema_valid": True},
                 "email": {"hogql": "string", "clickhouse": "String", "schema_valid": True},
             },
         )
@@ -3730,7 +3739,7 @@ class TestDatabase(BaseTest, QueryMatchingTest):
             url_pattern="direct://postgres",
             columns={
                 "id": {"hogql": "integer", "clickhouse": "Int64", "schema_valid": True},
-                "user_id": {"hogql": "integer", "clickhouse": "Int64", "schema_valid": True},
+                column: {"hogql": "integer", "clickhouse": "Int64", "schema_valid": True},
             },
         )
 
@@ -3744,9 +3753,9 @@ class TestDatabase(BaseTest, QueryMatchingTest):
                 "schema_metadata": {
                     "foreign_keys": [
                         {
-                            "column": "user_id",
+                            "column": column,
                             "target_table": "posthog_user",
-                            "target_column": "id",
+                            "target_column": target_column,
                         }
                     ]
                 }
@@ -3756,7 +3765,11 @@ class TestDatabase(BaseTest, QueryMatchingTest):
         db = Database.create_for(team=self.team, connection_id=str(source.id))
         context = HogQLContext(team_id=self.team.pk, enable_select_queries=True, database=db)
 
-        prepare_and_print_ast(parse_select("SELECT t.user.email FROM posthog_team t"), context, dialect="postgres")
+        query, _ = prepare_and_print_ast(
+            parse_select(f"SELECT t.{join_field}.email FROM posthog_team t"), context, dialect="postgres"
+        )
+
+        assert expected_sql in query
 
     def test_adds_foreign_key_joins_for_non_direct_postgres_tables(self):
         credentials = DataWarehouseCredential.objects.create(
