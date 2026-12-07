@@ -1334,6 +1334,7 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
                         }
                     } catch (error: any) {
                         for (const failedUpdate of batchSchemaUpdates) {
+                            // oxlint-disable-next-line react-doctor/js-cache-property-access
                             delete schemaUpdateCache.inFlightSchemaUpdates[failedUpdate.schema.id]
 
                             // If a newer edit for this schema is queued, fold the failed fields into it
@@ -1561,6 +1562,7 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
             reloadSchema: async ({ schema }) => {
                 const runReload = async (): Promise<void> => {
                     // Optimistic UI updates before sending updates to the backend
+                    // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
                     const clonedSource = JSON.parse(JSON.stringify(values.source)) as ExternalDataSource
                     const schemaIndex = clonedSource.schemas.findIndex((n) => n.id === schema.id)
                     clonedSource.status = ExternalDataJobStatus.Running
@@ -1588,6 +1590,7 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
             },
             resyncSchema: async ({ schema }) => {
                 // Optimistic UI updates before sending updates to the backend
+                // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
                 const clonedSource = JSON.parse(JSON.stringify(values.source)) as ExternalDataSource
                 const schemaIndex = clonedSource.schemas.findIndex((n) => n.id === schema.id)
                 clonedSource.status = ExternalDataJobStatus.Running
@@ -1624,6 +1627,7 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
             },
             deleteTable: async ({ schema }) => {
                 // Optimistic UI updates before sending updates to the backend
+                // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
                 const clonedSource = JSON.parse(JSON.stringify(values.source)) as ExternalDataSource
                 const schemaIndex = clonedSource.schemas.findIndex((n) => n.id === schema.id)
                 if (schemaIndex === -1) {

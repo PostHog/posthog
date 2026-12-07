@@ -17,6 +17,9 @@ FINANCIAL_MODELLING_MAX_LIMIT = "1000"
 # past what a small key can afford.
 FINANCIAL_MODELLING_QUARTERS_LOOKBACK = 8
 
+# Paged endpoints stop at the first short page. FMP refuses pages past 100, so the walk stops there.
+FINANCIAL_MODELLING_MAX_PAGES = 100
+
 
 @frozen
 class FinancialModellingEndpointConfig:
@@ -45,6 +48,12 @@ class FinancialModellingEndpointConfig:
     # Set on endpoints that only answer for one calendar quarter at a time: the fan-out issues one
     # request per symbol per quarter, walking back this many completed quarters.
     quarters_lookback: Optional[int] = None
+    # Set on endpoints that page with `page`/`limit`: the fan-out walks pages of this size until one
+    # comes back short.
+    page_size: Optional[int] = None
+    # Set on endpoints whose rows carry no identifier: the column gets a hash of the row's fields and
+    # its position among identical rows of the symbol.
+    row_hash_key: Optional[str] = None
     should_sync_default: bool = True
 
 
@@ -253,6 +262,70 @@ FINANCIAL_MODELLING_ENDPOINTS: dict[str, FinancialModellingEndpointConfig] = {
         partition_key="date",
         quarters_lookback=FINANCIAL_MODELLING_QUARTERS_LOOKBACK,
         should_sync_default=False,
+    ),
+    # Insider transactions (Forms 3, 4 and 5) per symbol, newest filing first. Takes `page`/`limit`
+    # but no `from`/`to`, so it is full refresh. Rows carry no transaction id, and one filing can list
+    # identical transactions, so `trade_key` identifies each row. Off by default because a busy symbol
+    # takes several pages.
+    "insider_trades": FinancialModellingEndpointConfig(
+        name="insider_trades",
+        path="insider-trading/search",
+        primary_keys=["symbol", "trade_key"],
+        fan_out_over_symbols=True,
+        partition_key="filingDate",
+        page_size=int(FINANCIAL_MODELLING_MAX_LIMIT),
+        row_hash_key="trade_key",
+        should_sync_default=False,
+    ),
+    # Insider buying and selling summarized per symbol and calendar quarter.
+    "insider_trade_statistics": FinancialModellingEndpointConfig(
+        name="insider_trade_statistics",
+        path="insider-trading/statistics",
+        primary_keys=["symbol", "year", "quarter"],
+        fan_out_over_symbols=True,
+    ),
+    # Revenue per product line per fiscal period. The breakdown sits in one `data` object keyed by
+    # product, because each company reports its own set of lines.
+    "revenue_product_segmentation": FinancialModellingEndpointConfig(
+        name="revenue_product_segmentation",
+        path="revenue-product-segmentation",
+        primary_keys=["symbol", "date", "period"],
+        fan_out_over_symbols=True,
+        partition_key="date",
+        extra_params={"period": "annual", "structure": "flat"},
+    ),
+    # Revenue per region per fiscal period, in the same shape as revenue_product_segmentation.
+    "revenue_geographic_segmentation": FinancialModellingEndpointConfig(
+        name="revenue_geographic_segmentation",
+        path="revenue-geographic-segmentation",
+        primary_keys=["symbol", "date", "period"],
+        fan_out_over_symbols=True,
+        partition_key="date",
+        extra_params={"period": "annual", "structure": "flat"},
+    ),
+    # Analyst consensus estimates (revenue, EBITDA, net income, EPS) per fiscal year, past and
+    # forward. Rows carry no period, so the request pins annual. Takes `limit` but no `from`/`to`.
+    "analyst_estimates": FinancialModellingEndpointConfig(
+        name="analyst_estimates",
+        path="analyst-estimates",
+        primary_keys=["symbol", "date"],
+        fan_out_over_symbols=True,
+        partition_key="date",
+        extra_params={"period": "annual", "limit": FINANCIAL_MODELLING_MAX_LIMIT},
+    ),
+    # Current analyst price target consensus: one always-current row per symbol.
+    "price_target_consensus": FinancialModellingEndpointConfig(
+        name="price_target_consensus",
+        path="price-target-consensus",
+        primary_keys=["symbol"],
+        fan_out_over_symbols=True,
+    ),
+    # Current price snapshot: one always-current row per symbol, replaced on every sync.
+    "quotes": FinancialModellingEndpointConfig(
+        name="quotes",
+        path="quote",
+        primary_keys=["symbol"],
+        fan_out_over_symbols=True,
     ),
 }
 

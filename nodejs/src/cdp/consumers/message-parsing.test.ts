@@ -1,6 +1,8 @@
 import { Message } from 'node-rdkafka'
 
-import { assertTeamId, readTeamIdHeader, skipIfMalformed } from './message-parsing'
+import { createTestTeam } from '../../../tests/helpers/team'
+import { createKafkaMessage } from '../_tests/fixtures'
+import { assertTeamId, parseBatch, readTeamIdHeader, skipIfMalformed } from './message-parsing'
 
 describe('message-parsing', () => {
     describe('assertTeamId', () => {
@@ -31,6 +33,35 @@ describe('message-parsing', () => {
             expect(onError).toHaveBeenCalledWith('kaboom')
         })
     })
+    describe('parseBatch', () => {
+        it('fails the batch only after every other message reported its own parse error', async () => {
+            const outage = Object.assign(new Error('query_wait_timeout'), { isRetriable: true })
+            const onError = jest.fn()
+
+            const messages = [createKafkaMessage({}, { offset: 0 }), createKafkaMessage({}, { offset: 1 })]
+            const parsing = parseBatch(messages, {
+                errorLog: 'parse error',
+                parse: (message) => ({
+                    teamId: message.offset + 1,
+                    toGlobals: () => {
+                        throw new Error('properties are not JSON')
+                    },
+                }),
+                loadTeam: async (teamId) => {
+                    if (teamId === 1) {
+                        throw outage
+                    }
+                    await new Promise((resolve) => setImmediate(resolve))
+                    return createTestTeam({ id: teamId })
+                },
+                onError,
+            })
+
+            await expect(parsing).rejects.toBe(outage)
+            expect(onError).toHaveBeenCalledWith(messages[1], 'properties are not JSON')
+        })
+    })
+
     describe('readTeamIdHeader', () => {
         function withHeaders(headers?: { [key: string]: string | Buffer }[]): Message {
             return { headers } as unknown as Message

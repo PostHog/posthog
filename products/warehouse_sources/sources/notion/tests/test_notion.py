@@ -226,6 +226,7 @@ class TestNotion:
         [
             ("permission_groups", "/admin/v1/spaces/ws-1/groups"),
             ("user_credit_usage", "/admin/v1/spaces/ws-1/users/credit_usage"),
+            ("credit_access_policies", "/admin/v1/spaces/ws-1/policies/credit_access"),
         ]
     )
     def test_admin_list_stream_pages_through_the_workspace_list(self, endpoint: str, admin_path: str) -> None:
@@ -282,6 +283,98 @@ class TestNotion:
             "/admin/v1/spaces/ws-1/groups/g3/members",
         ]
         assert result.params("start_cursor") == [None, None, "gc1", None, "mc1", None, None]
+
+    def test_credit_access_policy_assignments_fan_out_over_every_policy_and_skip_a_deleted_policy(self) -> None:
+        def assignment(assignment_id: str, policy_id: str, selector: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "object": "credit_access_policy_assignment",
+                "id": assignment_id,
+                "policy_id": policy_id,
+                "selector": selector,
+            }
+
+        policies_path = "/admin/v1/spaces/ws-1/policies/credit_access"
+        result = self._driver("adm").run(
+            "credit_access_policy_assignments",
+            [
+                ScriptedResponse(json={"object": "user", "bot": {"workspace_id": "ws-1"}}),
+                _scripted_list([{"id": "pol1"}, {"id": "pol2"}], True, "pc1"),
+                _scripted_list([{"id": "pol3"}]),
+                _scripted_list([assignment("as1", "pol1", {"type": "all_space_members"})], True, "ac1"),
+                _scripted_list([assignment("as2", "pol1", {"type": "user", "user_id": "u1"})]),
+                ScriptedResponse(status=404, json={"object": "error", "code": "object_not_found"}),
+                _scripted_list([assignment("as3", "pol3", {"type": "space_permission_group", "group_id": "g1"})]),
+            ],
+        )
+
+        assert result.raised is None
+        rows = [row for table in result.items for row in table.to_pylist()]
+        assert [(row["id"], row["policy_id"]) for row in rows] == [("as1", "pol1"), ("as2", "pol1"), ("as3", "pol3")]
+        assert result.paths == [
+            "/v1/users/me",
+            policies_path,
+            policies_path,
+            f"{policies_path}/pol1/assignments",
+            f"{policies_path}/pol1/assignments",
+            f"{policies_path}/pol2/assignments",
+            f"{policies_path}/pol3/assignments",
+        ]
+        assert result.params("start_cursor") == [None, None, "pc1", None, "ac1", None, None]
+
+    def test_views_fan_out_over_each_database_once_and_skip_missing_views_and_databases(self) -> None:
+        def data_source(data_source_id: str, database_id: str) -> dict[str, Any]:
+            return {
+                "object": "data_source",
+                "id": data_source_id,
+                "parent": {"type": "database_id", "database_id": database_id},
+            }
+
+        def view(view_id: str, database_id: str) -> ScriptedResponse:
+            return ScriptedResponse(
+                json={
+                    "object": "view",
+                    "id": view_id,
+                    "parent": {"type": "database_id", "database_id": database_id},
+                    "type": "table",
+                    "created_time": "2026-01-02T03:04:05.000Z",
+                }
+            )
+
+        not_found = ScriptedResponse(status=404, json={"object": "error", "code": "object_not_found"})
+        result = self._driver().run(
+            "views",
+            [
+                # Two data sources share db1, so db1's views are read once.
+                _scripted_list([data_source("ds1", "db1"), data_source("ds2", "db1")], True, "sc1"),
+                _scripted_list([data_source("ds3", "db2"), data_source("ds4", "db3")]),
+                _scripted_list([{"object": "view", "id": "v1"}, {"object": "view", "id": "v2"}], True, "vc1"),
+                view("v1", "db1"),
+                not_found,
+                _scripted_list([{"object": "view", "id": "v3"}]),
+                view("v3", "db1"),
+                not_found,
+                _scripted_list([{"object": "view", "id": "v4"}]),
+                view("v4", "db3"),
+            ],
+        )
+
+        assert result.raised is None
+        rows = [row for table in result.items for row in table.to_pylist()]
+        assert [row["id"] for row in rows] == ["v1", "v3", "v4"]
+        assert result.paths == [
+            "/v1/search",
+            "/v1/search",
+            "/v1/views",
+            "/v1/views/v1",
+            "/v1/views/v2",
+            "/v1/views",
+            "/v1/views/v3",
+            "/v1/views",
+            "/v1/views",
+            "/v1/views/v4",
+        ]
+        assert result.params("database_id") == [None, None, "db1", None, None, "db1", None, "db2", "db3", None]
+        assert result.params("start_cursor") == [None, None, None, None, None, "vc1", None, None, None, None]
 
     def test_agent_credit_usage_reads_every_billing_period_of_each_agent(self) -> None:
         def period(start_ms: int, credits: float) -> dict[str, Any]:
@@ -756,13 +849,21 @@ class TestNotion:
                 ScriptedResponse(json={"results": []}),
                 ScriptedResponse(status=403, json={"object": "error", "code": "restricted_resource"}),
                 ScriptedResponse(json={"results": []}),
+                ScriptedResponse(status=403, json={"object": "error", "code": "restricted_resource"}),
             ]
         ) as network:
             access = check_admin_endpoints_access(
                 "tok",
                 "adm",
                 NOTION_VERSION_2026_03_11,
-                ["permission_groups", "permission_group_members", "user_credit_usage", "agent_credit_usage"],
+                [
+                    "permission_groups",
+                    "permission_group_members",
+                    "user_credit_usage",
+                    "agent_credit_usage",
+                    "credit_access_policies",
+                    "credit_access_policy_assignments",
+                ],
             )
 
         assert access == {
@@ -770,10 +871,13 @@ class TestNotion:
             "permission_group_members": None,
             "user_credit_usage": admin_scope_missing_error("user:read"),
             "agent_credit_usage": None,
+            "credit_access_policies": admin_scope_missing_error("credit-limit-policy:read"),
+            "credit_access_policy_assignments": admin_scope_missing_error("credit-limit-policy:read"),
         }
         assert [request.path for request in network.requests_log] == [
             "/v1/users/me",
             "/admin/v1/spaces/ws-1/groups",
             "/admin/v1/spaces/ws-1/users/credit_usage",
             "/admin/v1/spaces/ws-1/agents/credit_usage",
+            "/admin/v1/spaces/ws-1/policies/credit_access",
         ]
