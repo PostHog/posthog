@@ -1,6 +1,7 @@
 import os
 import sys
 import json
+import threading
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -68,8 +69,9 @@ def _request(**overrides: Any) -> ActionRequest:
             api_version="2024-01",
         ),
         "args": {"schemas": ["public"], "limit": 10},
-        "deadline_seconds": 30.0,
     }
+    action = overrides.get("action", values["action"])
+    values["deadline_seconds"] = ACTIONS[action].timeout_seconds if action in ACTIONS else 30.0
     return ActionRequest(**{**values, **overrides})
 
 
@@ -154,6 +156,9 @@ def test_response_round_trip(response: ActionResponse) -> None:
         _integration(),
         _request().config,
         _request(),
+        _request(action=ConnectorAction.WEBHOOK_INPUTS_UPDATED, args={"signing_secret": SECRET_TOKEN}),
+        _ok_response({"extra_inputs": {"signing_secret": SECRET_TOKEN}}),
+        _ok_response([{"password": SECRET_PASSWORD}]),
     ],
 )
 def test_repr_hides_secrets(value: object) -> None:
@@ -173,6 +178,9 @@ def test_repr_hides_secrets(value: object) -> None:
         ("é" * MAX_ERROR_MESSAGE_BYTES, "é" * (MAX_ERROR_MESSAGE_BYTES // 2)),
         # One byte of padding pushes every four-byte character off the boundary, so the split one is dropped.
         ("a" + "😀" * MAX_ERROR_MESSAGE_BYTES, "a" + "😀" * ((MAX_ERROR_MESSAGE_BYTES - 1) // 4)),
+        # An unpaired surrogate cannot encode as UTF-8, so the encoder replaces it with "?".
+        ("\ud800" + "a" * MAX_ERROR_MESSAGE_BYTES, "?" + "a" * (MAX_ERROR_MESSAGE_BYTES - 1)),
+        ("\ud800 short", "? short"),
     ],
 )
 def test_error_message_is_truncated_on_encode(message: str, expected: str) -> None:
@@ -361,10 +369,46 @@ def test_decode_response_rejects_malformed_payload(payload: dict[str, Any]) -> N
         decode_response(_bytes(payload))
 
 
-@pytest.mark.parametrize("deadline_seconds", [0.0, -1.0, float("inf"), float("nan")])
+def _with_raw_value(payload: dict[str, Any], key: str, raw: str) -> bytes:
+    return _bytes({**payload, key: "__raw__"}).replace(b'"__raw__"', raw.encode())
+
+
+@pytest.mark.parametrize(
+    "decode, data",
+    [
+        (decode_request, _with_raw_value(_request_payload(), "args", '{"ratio": NaN}')),
+        (decode_request, _with_raw_value(_request_payload(), "args", '{"limit": -Infinity}')),
+        (
+            decode_request,
+            _with_raw_value(_request_payload(), "args", '{"nested": ' + "[" * 100_000 + "]" * 100_000 + "}"),
+        ),
+        (decode_request, _with_raw_value(_request_payload(), "args", '{"count": ' + "9" * 5000 + "}")),
+        (decode_request, _with_raw_value(_request_payload(), "deadline_seconds", "1" + "0" * 400)),
+        (decode_response, _with_raw_value(_response_payload(ok=True, error=None), "result", "Infinity")),
+        (
+            decode_response,
+            _with_raw_value(_response_payload(ok=True, error=None), "result", "[" * 100_000 + "]" * 100_000),
+        ),
+    ],
+    ids=[
+        "nan",
+        "infinity",
+        "deep_nesting",
+        "too_many_digits",
+        "deadline_overflow",
+        "response_infinity",
+        "response_deep_nesting",
+    ],
+)
+def test_decode_rejects_values_the_parser_cannot_hold(decode: Any, data: bytes) -> None:
+    with pytest.raises(MalformedPayload):
+        decode(data)
+
+
+@pytest.mark.parametrize("deadline_seconds", [0.0, -1.0, 30.001, 3600.0, float("inf"), float("nan")])
 def test_request_rejects_invalid_deadline(deadline_seconds: float) -> None:
     with pytest.raises(MalformedPayload):
-        _request(deadline_seconds=deadline_seconds)
+        _request(action=ConnectorAction.SOURCE_VALIDATE_CREDENTIALS, deadline_seconds=deadline_seconds)
 
 
 @pytest.mark.parametrize(
@@ -384,9 +428,10 @@ def test_response_requires_error_exactly_when_not_ok(ok: bool, error: GatewayErr
     [
         lambda: encode_request(_request(args={"when": object()})),
         lambda: encode_request(_request(args={"ratio": float("nan")})),
+        lambda: encode_request(_request(config=replace(_request().config, job_inputs={"lock": threading.Lock()}))),
         lambda: encode_response(_ok_response({"rows": {1, 2}})),
     ],
-    ids=["request_object", "request_nan", "response_set"],
+    ids=["request_object", "request_nan", "request_not_copyable", "response_set"],
 )
 def test_encode_rejects_values_that_are_not_json(encode: Any) -> None:
     with pytest.raises(MalformedPayload):

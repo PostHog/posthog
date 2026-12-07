@@ -2,7 +2,12 @@
 
 Django resolves the source config and sends it in each call, so the service needs no database access.
 The body is JSON. Routing metadata goes in headers, because the router in front of the service reads
-only headers and token claims, never the body.
+only headers and token claims, never the body. So the receiver must reject a body whose `action` differs
+from the `x-connector-action` header, or whose team differs from the token claims, before it dispatches.
+Retry decisions come from `ACTIONS[action].idempotent`, never from the header alone.
+
+The encoded request holds `job_inputs` and `sensitive_config` in plaintext. Never put the encoded bytes
+in a log line, a span attribute or an error report. `repr=False` hides them only in the dataclasses.
 
 This module must not import Django, directly or through `posthog`, because the service imports it
 without Django settings. That is why it does not use `posthog.dataclasses.frozen` or
@@ -17,6 +22,9 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Any
 
+# The service and Django must run the same version, because each side rejects any other version. Deploy
+# the service before Django when the version changes. Bump it for a removed, renamed or retyped field.
+# A new optional field needs no bump, because the decoders ignore unknown fields.
 CONTRACT_VERSION = 1
 
 MAX_REQUEST_BYTES = 1024 * 1024
@@ -166,14 +174,20 @@ class ActionRequest:
     action: ConnectorAction
     team: TeamContext
     config: ResolvedConfig
-    args: dict[str, Any]
+    # Some actions take secrets or customer data as arguments, for example a webhook signing secret.
+    args: dict[str, Any] = field(repr=False)
+    # A caller can shorten the action's timeout, but it cannot extend it.
     deadline_seconds: float
 
     def __post_init__(self) -> None:
         _check_version(self.contract_version)
         _check_action(self.action)
-        if not math.isfinite(self.deadline_seconds) or self.deadline_seconds <= 0:
-            raise MalformedPayload(f"deadline_seconds must be a positive number, got {self.deadline_seconds!r}")
+        timeout_seconds = ACTIONS[self.action].timeout_seconds
+        if not math.isfinite(self.deadline_seconds) or not 0 < self.deadline_seconds <= timeout_seconds:
+            raise MalformedPayload(
+                f"deadline_seconds must be above 0 and at most {timeout_seconds} for {self.action}, "
+                f"got {self.deadline_seconds!r}"
+            )
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -192,7 +206,8 @@ class GatewayError:
 class ActionResponse:
     contract_version: int = CONTRACT_VERSION
     ok: bool
-    result: Any | None
+    # A result can hold secrets or customer rows, for example a webhook signing secret or preview rows.
+    result: Any | None = field(repr=False)
     error: GatewayError | None
     duration_ms: int
 
@@ -205,7 +220,7 @@ class ActionResponse:
 
 
 def encode_request(request: ActionRequest) -> bytes:
-    return _dump(asdict(request), limit=MAX_REQUEST_BYTES, what="request")
+    return _dump(_as_payload(request, what="request"), limit=MAX_REQUEST_BYTES, what="request")
 
 
 def decode_request(data: bytes) -> ActionRequest:
@@ -234,7 +249,7 @@ def decode_request(data: bytes) -> ActionRequest:
 
 
 def encode_response(response: ActionResponse) -> bytes:
-    payload = asdict(response)
+    payload = _as_payload(response, what="response")
     if response.error is not None:
         payload["error"]["message"] = _truncate_utf8(response.error.message, MAX_ERROR_MESSAGE_BYTES)
     return _dump(payload, limit=MAX_RESPONSE_BYTES, what="response")
@@ -267,11 +282,21 @@ def _action(name: str) -> ConnectorAction:
 
 
 def _truncate_utf8(text: str, max_bytes: int) -> str:
-    encoded = text.encode("utf-8")
-    if len(encoded) <= max_bytes:
-        return text
-    # "ignore" drops a multi-byte character that the cut splits, so the result stays valid UTF-8.
-    return encoded[:max_bytes].decode("utf-8", errors="ignore")
+    # "replace" turns an unpaired surrogate into "?", so the message is always valid UTF-8 for the reader.
+    # "ignore" drops a multi-byte character that the cut splits.
+    return text.encode("utf-8", errors="replace")[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def _as_payload(value: ActionRequest | ActionResponse, *, what: str) -> dict[str, Any]:
+    # `asdict` deep-copies every value, and a value that cannot be copied raises `TypeError`.
+    try:
+        return asdict(value)
+    except (TypeError, RecursionError) as error:
+        raise MalformedPayload(f"{what} is not JSON serializable: {error}") from error
+
+
+def _reject_constant(name: str) -> None:
+    raise MalformedPayload(f"{name} is not valid JSON")
 
 
 def _dump(payload: dict[str, Any], *, limit: int, what: str) -> bytes:
@@ -288,8 +313,12 @@ def _load(data: bytes, *, limit: int, what: str) -> dict[str, Any]:
     if len(data) > limit:
         raise PayloadTooLarge(f"{what} is {len(data)} bytes, the limit is {limit}")
     try:
-        payload = json.loads(data)
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        payload = json.loads(data, parse_constant=_reject_constant)
+    # `ValueError` covers syntax errors, bad UTF-8 and integers above the interpreter's digit limit.
+    # `RecursionError` comes from deep nesting that still fits in the byte limit.
+    except (ValueError, RecursionError) as error:
+        if isinstance(error, MalformedPayload):
+            raise
         raise MalformedPayload(f"{what} is not valid JSON: {error}") from error
     if not isinstance(payload, dict):
         raise MalformedPayload(f"{what} must be a JSON object")
@@ -329,7 +358,10 @@ def _number(payload: Mapping[str, Any], key: str) -> float:
     value = payload.get(key)
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise MalformedPayload(f"field {key!r} must be a number, got {type(value).__name__}")
-    return float(value)
+    try:
+        return float(value)
+    except OverflowError as error:
+        raise MalformedPayload(f"field {key!r} is out of range") from error
 
 
 def _integration(item: Any) -> IntegrationSnapshot:
