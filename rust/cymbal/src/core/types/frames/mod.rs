@@ -212,41 +212,39 @@ impl Frame {
     }
 }
 
+// We limit context line length to 300 chars
+const MAX_CONTEXT_LINE_CHARS: usize = 300;
+
+// Cuts the borrowed line before it copies anything, so a line of several megabytes costs no more
+// than a short one.
+fn constrained_context_line(line: &str) -> String {
+    let constrained = match line.char_indices().nth(MAX_CONTEXT_LINE_CHARS) {
+        Some((cut, _)) => format!("{}...✂️", &line[..cut]),
+        None => line.to_string(),
+    };
+    // Use sanitize_source_line, not sanitize_string: source code indentation
+    // (spaces, tabs) is meaningful and must not be collapsed.
+    sanitize_source_line(constrained)
+}
+
 impl ContextLine {
-    pub fn new(number: u32, line: impl ToString) -> Self {
-        let line = line.to_string();
-        // We limit context line length to 300 chars
-        let mut constrained: String = line.to_string().chars().take(300).collect();
-        if line.len() > constrained.len() {
-            constrained.push_str("...✂️");
-        }
-        // Use sanitize_source_line, not sanitize_string: source code indentation
-        // (spaces, tabs) is meaningful and must not be collapsed.
+    pub fn new(number: u32, line: impl AsRef<str>) -> Self {
         Self {
             number,
-            line: sanitize_source_line(constrained),
+            line: constrained_context_line(line.as_ref()),
         }
     }
 
-    pub fn new_rel(baseline: u32, offset: i32, line: impl ToString) -> Self {
-        let line = line.to_string();
-        // We limit context line length to 300 chars
-        let mut constrained: String = line.to_string().chars().take(300).collect();
-        if line.len() > constrained.len() {
-            constrained.push_str("...✂️");
-        }
-
+    pub fn new_rel(baseline: u32, offset: i32, line: impl AsRef<str>) -> Self {
         let number = if offset >= 0 {
             baseline.saturating_add(offset as u32)
         } else {
             baseline.saturating_sub((-offset) as u32)
         };
 
-        // Use sanitize_source_line, not sanitize_string: source code indentation
-        // (spaces, tabs) is meaningful and must not be collapsed.
         Self {
             number,
-            line: sanitize_source_line(constrained),
+            line: constrained_context_line(line.as_ref()),
         }
     }
 }
@@ -337,7 +335,24 @@ impl From<Frame> for FrameData {
 
 #[cfg(test)]
 mod test {
-    use crate::frames::{Frame, RawFrame};
+    use crate::frames::{ContextLine, Frame, RawFrame};
+
+    #[test]
+    fn context_lines_keep_300_characters() {
+        let kept = "é".repeat(300);
+        let cut = format!("{kept}...✂️");
+        for (case, line, expected) in [
+            ("300 characters", kept.clone(), &kept),
+            ("301 characters", "é".repeat(301), &cut),
+        ] {
+            assert_eq!(&ContextLine::new(7, line.as_str()).line, expected, "{case}");
+            assert_eq!(
+                &ContextLine::new_rel(7, -1, line.as_str()).line,
+                expected,
+                "{case}"
+            );
+        }
+    }
 
     #[test]
     fn ensure_custom_frames_work() {

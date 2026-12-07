@@ -22,6 +22,8 @@ const MAX_IDENTIFIER_BYTES: usize = 256;
 const SCAN_BYTES_PER_TOKEN: usize = 64;
 const MIN_SCAN_BYTES: usize = 1024 * 1024;
 const MAX_NAME_BYTES: usize = 16 * 1024 * 1024;
+// `SourceView::get_line` keeps an 8-byte line end for every line up to the one it returns.
+const LINE_INDEX_BYTES: usize = 8;
 // ECMAScript also allows these two in an identifier after its first character.
 const ZERO_WIDTH_NON_JOINER: char = '\u{200C}';
 const ZERO_WIDTH_JOINER: char = '\u{200D}';
@@ -186,6 +188,8 @@ fn original_name<'a>(
 struct Columns<'a> {
     view: &'a SourceView,
     lines: HashMap<u32, Option<Vec<u32>>>,
+    // `get_line` has indexed every line below this one.
+    indexed_lines: u32,
 }
 
 impl<'a> Columns<'a> {
@@ -193,6 +197,7 @@ impl<'a> Columns<'a> {
         Self {
             view,
             lines: HashMap::new(),
+            indexed_lines: 0,
         }
     }
 
@@ -202,6 +207,16 @@ impl<'a> Columns<'a> {
         col: u32,
         scan_budget: &mut usize,
     ) -> Result<Option<&'a str>, OutOfBudget> {
+        // A token can name any line, even one past the end of the source, and `get_line` indexes
+        // every line up to it first. So the lines it has not indexed yet count against the scan
+        // budget before it runs.
+        if line >= self.indexed_lines {
+            let new_lines = (line - self.indexed_lines) as usize + 1;
+            *scan_budget = scan_budget
+                .checked_sub(new_lines.saturating_mul(LINE_INDEX_BYTES))
+                .ok_or(OutOfBudget)?;
+            self.indexed_lines = line.saturating_add(1);
+        }
         let Some(text) = self.view.get_line(line) else {
             return Ok(None);
         };
@@ -355,20 +370,34 @@ function n(r){if(!r)throw Error("\uD83D\uDC4B");return r}console.log(n(""));expo
     }
 
     #[test]
-    fn a_long_non_ascii_line_counts_against_the_scan_budget() {
-        // One token, so the budget is its 1 MiB floor, into a 2 MiB line with one non-ASCII character.
-        let source = format!("longName({}é);", "x".repeat(2 * 1024 * 1024));
-        let mut builder = SourceMapBuilder::new(None);
-        let src = builder.add_source("src.js");
-        builder.set_source_contents(src, Some(source.as_str()));
-        builder.add_raw(0, 0, 0, 0, Some(src), None, false);
-        let mut map = Vec::new();
-        builder.into_sourcemap().to_writer(&mut map).unwrap();
+    fn indexing_past_the_scan_budget_leaves_the_map_alone() {
+        // One token, so the budget is its 1 MiB floor. The UTF-16 index of a 2 MiB line with one
+        // non-ASCII character overruns it, and so does the line index of 200,001 lines.
+        for (case, source, src_line) in [
+            (
+                "long non-ASCII line",
+                format!("longName({}é);", "x".repeat(2 * 1024 * 1024)),
+                0,
+            ),
+            (
+                "token past many lines",
+                format!("{}longName();", "\n".repeat(200_000)),
+                200_000,
+            ),
+        ] {
+            let mut builder = SourceMapBuilder::new(None);
+            let src = builder.add_source("src.js");
+            builder.set_source_contents(src, Some(source.as_str()));
+            builder.add_raw(0, 0, src_line, 0, Some(src), None, false);
+            let mut map = Vec::new();
+            builder.into_sourcemap().to_writer(&mut map).unwrap();
 
-        assert_eq!(
-            add_names_from_sources("a();", &String::from_utf8(map).unwrap()),
-            None
-        );
+            assert_eq!(
+                add_names_from_sources("a();", &String::from_utf8(map).unwrap()),
+                None,
+                "{case}"
+            );
+        }
     }
 
     #[test]
