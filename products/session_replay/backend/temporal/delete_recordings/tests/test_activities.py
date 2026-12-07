@@ -9,7 +9,7 @@ import httpx
 
 from posthog.jwt import PosthogJwtAudience, decode_jwt
 
-from products.session_replay.backend.recordings.errors import RecordingApiConfigurationError
+from products.session_replay.backend.facade.contracts import RecordingApiConfigurationError
 from products.session_replay.backend.temporal.delete_recordings.activities import (
     _parse_session_recording_list_response,
     delete_recordings,

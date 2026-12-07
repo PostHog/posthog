@@ -10,6 +10,11 @@ Projects with a connected warehouse source or warehouse table use ordinary empty
 
 Onboarding only checks warehouse setup for non-demo projects without events. Source detection returns an existence flag without serializing schemas, and table detection omits columns. Navigation refreshes an empty result so returning after source creation opens the Sources list.
 
+Self-managed table URLs must not contain user information or ambiguous host syntax.
+Supply storage credentials in the separate credential fields.
+URL validation and ClickHouse query construction enforce this rule, including for stored URLs.
+Encoded characters in object paths remain supported.
+
 ## Warehouse CDP producer
 
 Each team is limited to `ROWS_PER_SECOND` (2,000 rows per second) in `cdp_producer_rate.py`.
@@ -486,14 +491,6 @@ To verify everything is working as expected:
 3. Once the source is created, click on the "MySQL" item. In the schemas table, click on the triple dot menu and select the "Reload" option.
 
 After the job runs, clicking on the synced table name should take you to your data.
-
-## Working with a MS SQL source
-
-You'll need to install MS SQL drivers for the PostHog app to connect to a MS SQL database. Learn the entire process in [posthog/warehouse/README.md](https://github.com/PostHog/posthog/blob/master/posthog/warehouse/README.md). Without the drivers, you'll get the following error when connecting a SQL database to data warehouse:
-
-```text
-symbol not found in flat namespace '_bcp_batch'
-```
 
 Scatter area selection follows legend visibility. Changing axes resets zoom, and numeric detail dimensions are available in the axis pickers. Charts with more than 100 color series, or more than one million point/series combinations, show a message asking you to reduce color cardinality or narrow filters. Pending worksheet edits must be run before drilling, and newly added scatter axes take effect after Run. Closing source preview cancels its query.
 

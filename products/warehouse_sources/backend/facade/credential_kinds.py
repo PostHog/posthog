@@ -707,6 +707,7 @@ CREDENTIAL_KINDS: Mapping[str, str] = {
     "Kickstarter": "kickstarter",
     "Kinde": "kinde",
     "Kion": "kion",
+    "Kirora": "kirora",
     "Kisi": "kisi",
     "Kissmetrics": "kissmetrics",
     "Klar": "klar",

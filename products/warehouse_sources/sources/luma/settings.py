@@ -29,6 +29,10 @@ TICKET_TYPES_PATH = "/v1/events/ticket-types/list"
 EVENT_COUPONS_PATH = "/v1/events/coupons/list"
 EVENT_TAGS_PATH = "/v1/calendars/event-tags/list"
 CALENDARS_PATH = "/v1/organizations/calendars/list"
+CALENDAR_COUPONS_PATH = "/v1/calendars/coupons/list"
+CALENDAR_ADMINS_PATH = "/v1/calendars/admins/list"
+MEMBERSHIP_TIERS_PATH = "/v1/memberships/tiers/list"
+ORGANIZATION_EVENTS_PATH = "/v1/organizations/events/list"
 
 # Luma public API list endpoints. All are full refresh only: pagination is cursor-based
 # (`pagination_cursor` + `has_more`/`next_cursor`) and there is no server-side updated-since filter.
@@ -74,6 +78,18 @@ LUMA_ENDPOINTS: dict[str, LumaEndpointConfig] = {
     "event_tags": LumaEndpointConfig(name="event_tags", path=EVENT_TAGS_PATH, primary_keys=["id"], paginated=False),
     "calendars": LumaEndpointConfig(
         name="calendars", path=CALENDARS_PATH, primary_keys=["id"], requires_organization_key=True
+    ),
+    "calendar_coupons": LumaEndpointConfig(name="calendar_coupons", path=CALENDAR_COUPONS_PATH, primary_keys=["id"]),
+    "calendar_admins": LumaEndpointConfig(
+        name="calendar_admins", path=CALENDAR_ADMINS_PATH, primary_keys=["id"], paginated=False
+    ),
+    "membership_tiers": LumaEndpointConfig(name="membership_tiers", path=MEMBERSHIP_TIERS_PATH, primary_keys=["id"]),
+    # Unlike list-events, rows are flat (no envelope) and deduplicated across the organization's calendars.
+    "organization_events": LumaEndpointConfig(
+        name="organization_events",
+        path=ORGANIZATION_EVENTS_PATH,
+        primary_keys=["id"],
+        requires_organization_key=True,
     ),
     "people": LumaEndpointConfig(name="people", path="/public/v1/calendar/list-people"),
     "person_tags": LumaEndpointConfig(name="person_tags", path="/public/v1/calendar/list-person-tags"),

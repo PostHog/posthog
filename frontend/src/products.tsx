@@ -5,7 +5,7 @@ import { combineUrl, router } from 'kea-router'
 import posthog from 'posthog-js'
 
 import type { ProductSetupProbe } from 'lib/components/ProductEmptyState/setupProbes'
-import { FEATURE_FLAGS, INSIGHT_VISUAL_ORDER } from 'lib/constants'
+import { AI_VISIBILITY_STAGE, FEATURE_FLAGS, INSIGHT_VISUAL_ORDER } from 'lib/constants'
 import { toParams } from 'lib/utils/url'
 import type { Params } from 'scenes/sceneTypes'
 import type { SurveysTabs } from 'scenes/surveys/surveysLogic'
@@ -176,7 +176,6 @@ export const productRoutes: Record<string, [string, string]> = {
     '/data-catalog': ['DataCatalog', 'dataCatalog'],
     '/data-catalog/metrics/:name': ['DataCatalogMetric', 'dataCatalogMetric'],
     '/data-catalog/new-metric': ['DataCatalogNewMetric', 'dataCatalogNewMetric'],
-    '/models': ['Models', 'models'],
     '/models/:id': ['NodeDetail', 'nodeDetail'],
     '/models/:id/:tab': ['NodeDetail', 'nodeDetail'],
     '/warehouse': ['Warehouse', 'warehouse'],
@@ -575,6 +574,21 @@ export const productRedirects: Record<
             : '/customer_analytics/dashboard'
         return combineUrl(defaultTab, searchParams, hashParams).url
     },
+    '/models': (_params, searchParams, hashParams): string => {
+        const catalogTabs: Record<string, string> = {
+            models: 'tables',
+            'data-quality': 'data-quality',
+            lineage: 'lineage',
+            usage: 'usage',
+        }
+        const { tab, ...otherParams } = searchParams
+        const catalogTab = Object.hasOwn(catalogTabs, tab) ? catalogTabs[tab] : undefined
+        return combineUrl(
+            urls.dataCatalog(),
+            catalogTab ? { ...otherParams, tab: catalogTab } : otherParams,
+            hashParams
+        ).url
+    },
     '/data-warehouse': () => urls.sources(),
     '/data-warehouse/new': () => urls.dataWarehouseSourceNew(),
     '/data-management/sources/new': () => urls.dataWarehouseSourceNew(),
@@ -675,6 +689,7 @@ export const productRedirects: Record<
         return urls.workflows()
     },
     '/messaging/broadcasts/:id': ({ id }) => urls.broadcast(id ?? ''),
+    '/workflows/library/templates': () => urls.workflows('library'),
 }
 
 /** This const is auto-generated, as is the whole file */
@@ -963,12 +978,6 @@ export const productConfiguration: Record<string, any> = {
     },
     DataCatalogMetric: { projectBased: true, name: 'Metric' },
     DataCatalogNewMetric: { projectBased: true, name: 'New metric' },
-    Models: {
-        name: 'Models',
-        projectBased: true,
-        description: 'Create and manage views and materialized views for transforming and organizing your data.',
-        iconType: 'data_modeling',
-    },
     NodeDetail: { name: 'Model detail', projectBased: true },
     DataOps: {
         name: 'Data ops',
@@ -1051,7 +1060,7 @@ export const productConfiguration: Record<string, any> = {
     WarehouseAccess: {
         name: 'Access',
         projectBased: true,
-        description: 'See the login that connects tools to your warehouse and reset its password.',
+        description: 'See and manage the logins that connect tools to your warehouse.',
         iconType: 'data_warehouse',
     },
     WarehouseConnect: {
@@ -2598,6 +2607,7 @@ export const getTreeItemsNew = (): FileSystemImport[] => [
 
 /** This const is auto-generated, as is the whole file */
 export type ProductTreePath =
+    | 'AI visibility'
     | 'Application observability'
     | 'Apps'
     | 'Autoresearch'
@@ -2652,6 +2662,17 @@ export type ProductTreePath =
 
 /** This const is auto-generated, as is the whole file */
 export const getTreeItemsProducts = (): FileSystemImport[] => [
+    {
+        path: 'AI visibility',
+        intents: [ProductKey.WEB_ANALYTICS],
+        category: ProductItemCategory.ANALYTICS,
+        href: urls.webAnalyticsContentAutopilot(),
+        searchKeywords: ['aeo', 'llm citations', 'chatgpt', 'answer engine optimization'],
+        iconType: 'ai_visibility',
+        tags: [AI_VISIBILITY_STAGE],
+        flag: FEATURE_FLAGS.WEB_ANALYTICS_CONTENT_AUTOPILOT,
+        sceneKeys: [],
+    },
     {
         path: 'Application observability',
         intents: [ProductKey.TRACING],
@@ -2870,7 +2891,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             {
                 name: 'Tables & views',
                 href: urls.dataCatalog('tables'),
-                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
                 searchKeywords: [
                     'models',
                     'materialized views',
@@ -2880,28 +2900,22 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
                     'saved queries',
                 ],
             },
-            {
-                name: 'Lineage',
-                href: urls.dataCatalog('lineage'),
-                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
-                searchKeywords: ['dag', 'dependencies'],
-            },
+            { name: 'Lineage', href: urls.dataCatalog('lineage'), searchKeywords: ['dag', 'dependencies'] },
             {
                 name: 'Data quality',
                 href: urls.dataCatalog('data-quality'),
-                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
                 searchKeywords: ['data tests', 'checks', 'freshness'],
             },
             {
                 name: 'Usage',
                 href: urls.dataCatalog('usage'),
-                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE, FEATURE_FLAGS.DATA_MODELING_USAGE],
+                requiredFlags: [FEATURE_FLAGS.DATA_MODELING_USAGE],
                 searchKeywords: ['bytes read', 'cpu'],
             },
             {
                 name: 'Governance',
                 href: urls.dataCatalog('governance'),
-                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE, FEATURE_FLAGS.DATA_CATALOG_USAGE],
+                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_USAGE],
                 searchKeywords: ['agent topics', 'proposed metrics', 'metric usage'],
             },
             { name: 'Relationships', href: urls.dataCatalog('relationships') },
@@ -2926,7 +2940,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         sceneKey: 'DataOps',
         sceneKeys: [
             'DataOps',
-            'Models',
             'NodeDetail',
             'SQLEditor',
             'Sources',
@@ -3632,11 +3645,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             { name: 'Live', href: urls.webAnalyticsLive() },
             { name: 'Installation health', href: urls.webAnalyticsHealth() },
             {
-                name: 'AI visibility',
-                href: urls.webAnalyticsContentAutopilot(),
-                flag: FEATURE_FLAGS.WEB_ANALYTICS_CONTENT_AUTOPILOT,
-            },
-            {
                 name: 'AI traffic',
                 href: urls.webAnalyticsPagePerformance(),
                 flag: FEATURE_FLAGS.WEB_ANALYTICS_PAGE_PERFORMANCE,
@@ -3807,7 +3815,6 @@ export const getTreeItemsMetadata = (): FileSystemImport[] => [
         flag: FEATURE_FLAGS.MANAGED_VIEWSETS,
         sceneKeys: [
             'DataOps',
-            'Models',
             'NodeDetail',
             'SQLEditor',
             'Sources',
@@ -3819,32 +3826,6 @@ export const getTreeItemsMetadata = (): FileSystemImport[] => [
             'WarehouseDestinations',
             'WarehouseDestinationConnect',
         ],
-    },
-    {
-        path: 'Models',
-        category: 'Data',
-        type: 'sql',
-        iconType: 'data_modeling',
-        iconColor: ['var(--color-product-models-light)', 'var(--color-product-models-dark)'],
-        href: urls.models(),
-        searchKeywords: ['materialized views', 'materialization', 'data modeling', 'sql views', 'saved queries'],
-        searchTabs: [
-            {
-                name: 'Usage',
-                href: urls.models('usage'),
-                flag: FEATURE_FLAGS.DATA_MODELING_USAGE,
-                searchKeywords: ['bytes read', 'cpu'],
-            },
-            { name: 'Lineage', href: urls.models('lineage'), searchKeywords: ['dag', 'dependencies'] },
-            {
-                name: 'Data quality',
-                href: urls.models('data-quality'),
-                searchKeywords: ['data tests', 'checks', 'freshness'],
-            },
-        ],
-        sceneKey: 'Models',
-        sceneKeys: ['Models'],
-        hiddenWhenFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
     },
     {
         path: 'Property definitions',

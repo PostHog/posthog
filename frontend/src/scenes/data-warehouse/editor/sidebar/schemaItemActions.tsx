@@ -359,7 +359,7 @@ export function getSchemaItemActions(item: TreeDataItem, deps: SchemaItemActionD
                     kind: 'item',
                     key: 'manage-views',
                     label: 'Manage views',
-                    onSelect: () => newInternalTab(urls.models()),
+                    onSelect: () => newInternalTab(urls.dataCatalog('tables')),
                 },
                 {
                     kind: 'item',

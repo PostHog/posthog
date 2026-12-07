@@ -120,13 +120,19 @@ type LayoutProps = Omit<SessionRecordingsPlaylistProps, 'picksInList' | 'watchLa
 
 function PlaylistColumn({ picksInList, ...props }: LayoutProps): JSX.Element {
     const { isPlaylistCollapsed, replayLayout } = useValues(playerSettingsLogic)
+    const { setPlaylistCollapsed } = useActions(playerSettingsLogic)
     if (props.watchLayout && isNewReplayLayout(replayLayout)) {
         return <WatchPlaylistColumn {...props} picksInList={picksInList} />
     }
     if (isPlaylistCollapsed || !picksInList) {
         return <Playlist {...props} />
     }
-    return <HighlightPicksListColumn recordingsList={<Playlist {...props} />} />
+    return (
+        <HighlightPicksListColumn
+            recordingsList={<Playlist {...props} />}
+            onCollapse={() => setPlaylistCollapsed(true)}
+        />
+    )
 }
 
 // Owns the column logic, so the chosen segment survives the column unmounting when the list collapses, and only
