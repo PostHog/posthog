@@ -73,6 +73,26 @@ class TestRequestLogSignalHandlers(SimpleTestCase):
             ("repeated_param", "GET /e/?token=phc_a&token=phc_b", "GET /e/?token=<redacted>&token=<redacted>"),
             ("similar_name_kept", "GET /e/?token_type=bearer&tokens=3", "GET /e/?token_type=bearer&tokens=3"),
             ("name_without_value_kept", "GET /e/?token&limit=1", "GET /e/?token&limit=1"),
+            (
+                "ai_visibility_search_detail",
+                "GET /api/projects/1/aeo_prompts/search_detail/?search=unreleased+widget&topic=pricing",
+                "GET /api/projects/1/aeo_prompts/search_detail/?search=<redacted>&topic=<redacted>",
+            ),
+            (
+                "ai_visibility_keyword_modifiers",
+                "GET /api/projects/1/aeo_keywords/modifiers/?keyword=unreleased+widget",
+                "GET /api/projects/1/aeo_keywords/modifiers/?keyword=<redacted>",
+            ),
+            (
+                "ai_visibility_citations",
+                "GET /api/projects/1/aeo_prompts/citations/?domain=rival.example.org&url=https%3A%2F%2Frival.example.org%2Fa",
+                "GET /api/projects/1/aeo_prompts/citations/?domain=<redacted>&url=<redacted>",
+            ),
+            (
+                "same_params_kept_elsewhere",
+                "GET /api/projects/1/insights/?search=funnel",
+                "GET /api/projects/1/insights/?search=funnel",
+            ),
         ]
     )
     def test_redact_credential_query_params(self, _name: str, request_line: str, expected: str) -> None:

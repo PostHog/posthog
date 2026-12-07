@@ -110,8 +110,8 @@ describe('searchLogic', () => {
     })
 
     it.each([
-        ['materialized views', 'productsItems', 'Models'],
-        ['data modeling', 'productsItems', 'Models'],
+        ['materialized views', 'productsItems', 'Data catalog Tables & views'],
+        ['data modeling', 'productsItems', 'Data catalog Tables & views'],
         ['batch exports', 'productsItems', 'Destinations Batch exports'],
         ['insights', 'productsItems', 'Product analytics'],
         ['semantic layer', 'productsItems', 'Data catalog'],
@@ -129,16 +129,15 @@ describe('searchLogic', () => {
         ['data quality', true],
         ['dataquality', true],
         ['Data-Quality', true],
-        ['models data quality', true],
         ['', false],
-    ])('lists the Models data quality tab for search %j: %s', async (search, listed) => {
+    ])('lists the Data catalog data quality section for search %j: %s', async (search, listed) => {
         await searchOnceProductsLoad(search)
 
         const rows = logic.values.allCategories.flatMap((category) =>
-            category.items.filter((item) => item.href === urls.models('data-quality'))
+            category.items.filter((item) => item.href === urls.dataCatalog('data-quality'))
         )
         expect(rows.map((row) => ({ displayName: row.displayName, parentName: row.parentName }))).toEqual(
-            listed ? [{ displayName: 'Data quality', parentName: 'Models' }] : []
+            listed ? [{ displayName: 'Data quality', parentName: 'Data catalog' }] : []
         )
     })
 

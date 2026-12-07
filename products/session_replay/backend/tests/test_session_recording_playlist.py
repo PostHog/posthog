@@ -22,7 +22,6 @@ from posthog.models import Organization, PersonalAPIKey, Team
 from posthog.models.file_system.file_system import FileSystem
 from posthog.models.user import User
 from posthog.models.utils import generate_random_token_personal, hash_key_value
-from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 from posthog.settings import (
     OBJECT_STORAGE_ACCESS_KEY_ID,
     OBJECT_STORAGE_BUCKET,
@@ -42,6 +41,7 @@ from products.session_replay.backend.api.session_recording_playlist_api import (
     precompute_recordings_counts,
 )
 from products.session_replay.backend.facade.contracts import PLAYLIST_COUNT_REDIS_PREFIX
+from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.models import SessionRecording, SessionRecordingPlaylistItem
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
 from products.session_replay.backend.models.session_recording_playlist import (

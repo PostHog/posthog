@@ -1,6 +1,6 @@
 """Exported enums for feature_flags."""
 
-from posthog.enums import LabeledIntEnum
+from posthog.enums import LabeledIntEnum, LabeledStrEnum
 
 
 class FlagEvaluationsMode(LabeledIntEnum):
@@ -45,3 +45,10 @@ SCHEDULED_CHANGE_JOB_TYPE = "scheduled_change"
 # The activity log trigger `job_type` of a flag save that restores a past version. Its `payload` carries
 # `restored_from_version`, the version the flag was set back to.
 VERSION_RESTORE_JOB_TYPE = "version_restore"
+
+
+class FeatureFlagReplicatedPart(LabeledStrEnum):
+    """A part of a flag that its replicas can keep in sync with the source, or keep per project."""
+
+    CONDITIONS = "conditions", "Release conditions"
+    PAYLOADS = "payloads", "Payloads"
