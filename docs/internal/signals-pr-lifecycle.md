@@ -298,7 +298,7 @@ With `signals-default-owner-fallback` enabled, a report that still has no review
 
 ## Writing-style prompt variants
 
-Scout report authoring, report research, and automatic implementation prompts can render writing instructions from a resolved scout experiment. Define the text for each named section in the experiment registry. A section uses its standard instruction when the assignment has no override. An empty override omits that instruction. Variant text goes near the end of the prompt to preserve the shared prefix for caching.
+Scout report authoring, report research, and automatic implementation prompts can render writing instructions from a resolved scout experiment. Define the text for each named section in the experiment registry. A section uses its standard instruction when the assignment has no override. An empty override omits that instruction. Every exposed arm renders its selected instruction near the end so control and treatment share the cached prefix.
 
 ## Repository selection
 

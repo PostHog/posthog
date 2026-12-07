@@ -129,18 +129,20 @@ def validated_registry(*experiments: ScoutExperiment) -> tuple[ScoutExperiment, 
 SCOUT_EXPERIMENTS: tuple[ScoutExperiment, ...] = validated_registry()
 
 
-def prompt_section_override(
+def experiment_prompt_text(
     resolution: ScoutExperimentResolution | None,
     section: ScoutPromptSection,
+    *,
+    default: str,
 ) -> str | None:
-    """Return None to keep the default instruction, or an empty string to remove it."""
+    """Return late text for an exposed arm, or None to keep the default in place."""
     if resolution is None:
         return None
 
     exposed_variants = {assignment.flag_key: assignment.variant for assignment in resolution.exposed}
     for experiment in SCOUT_EXPERIMENTS:
         if section in experiment.prompt_sections and experiment.flag_key in exposed_variants:
-            return experiment.prompt_sections[section].get(exposed_variants[experiment.flag_key])
+            return experiment.prompt_sections[section].get(exposed_variants[experiment.flag_key], default)
     return None
 
 

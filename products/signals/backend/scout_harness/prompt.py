@@ -25,7 +25,7 @@ from products.signals.backend.report_metrics import (
     MAX_REPORT_METRICS,
 )
 from products.signals.backend.report_prompts import suggested_prompts_guidance
-from products.signals.backend.scout_experiments import SCOUT_EXPERIMENTS, ScoutPromptSection, prompt_section_override
+from products.signals.backend.scout_experiments import SCOUT_EXPERIMENTS, ScoutPromptSection, experiment_prompt_text
 from products.signals.backend.scout_harness.limits import (
     MAX_PRECHECK_ROWS_BYTES,
     QUEUED_TRIGGER_NO_NOTE_LINE,
@@ -2065,7 +2065,9 @@ def build_run_prompt(
     write_access_section = _write_access_section(write_scopes or [])
     checkout_section = _checkout_section(repositories or [])
     writing_style = (
-        prompt_section_override(scout_experiments, ScoutPromptSection.REPORT_WRITING_STYLE)
+        experiment_prompt_text(
+            scout_experiments, ScoutPromptSection.REPORT_WRITING_STYLE, default=_REPORT_WRITING_STYLE.rstrip("\n")
+        )
         if can_emit_report and not is_private_trial
         else None
     )

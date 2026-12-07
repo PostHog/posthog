@@ -86,7 +86,7 @@ from products.signals.backend.report_steering import NO_STEERING, ReportSteering
 from products.signals.backend.report_urls import ReportLinkSource, build_report_url
 from products.signals.backend.reviewer_rules import ReviewerRules, contains_reviewer
 from products.signals.backend.scout_authorship import report_is_from_background_scout, resolve_touching_scout_skills
-from products.signals.backend.scout_experiments import ScoutPromptSection, prompt_section_override
+from products.signals.backend.scout_experiments import ScoutPromptSection, experiment_prompt_text
 from products.signals.backend.scout_harness.skill_loader import resolve_skill_owner_user_uuids
 from products.signals.backend.signal_metadata import (
     SignalSourceReference,
@@ -413,7 +413,11 @@ def _build_autostart_task_description(
     )
     footer_source_refs = f", addressing {source_links}" if source_links else ""
     steering_section = f"{steering.section}\n\n" if steering.section else ""
-    writing_style = prompt_section_override(scout_experiments, ScoutPromptSection.IMPLEMENTATION_WRITING_STYLE)
+    writing_style = experiment_prompt_text(
+        scout_experiments,
+        ScoutPromptSection.IMPLEMENTATION_WRITING_STYLE,
+        default=_IMPLEMENTATION_WRITING_STYLE.rstrip("\n"),
+    )
     default_style = _IMPLEMENTATION_WRITING_STYLE if writing_style is None else ""
     variant_style_block = f"\n\n{writing_style}" if writing_style else ""
     return (

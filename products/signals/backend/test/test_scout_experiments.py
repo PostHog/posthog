@@ -21,6 +21,8 @@ from products.signals.backend.scout_experiments import (
     resolve_scout_experiments,
     validated_registry,
 )
+from products.signals.backend.scout_harness.prompt import build_run_prompt
+from products.signals.backend.scout_harness.skill_loader import LoadedSkill
 from products.signals.backend.scout_harness.tools.report_author import ScoutRunReportAuthor
 from products.signals.backend.temporal.types import SignalData
 
@@ -138,7 +140,7 @@ class TestReportCarriesRunExperiments(SimpleTestCase):
         }
 
 
-class TestDownstreamPromptVariants(SimpleTestCase):
+class TestPromptVariants(SimpleTestCase):
     @parameterized.expand(
         [
             ("control", "control", True),
@@ -147,7 +149,8 @@ class TestDownstreamPromptVariants(SimpleTestCase):
             ("remove_style", "omit", True),
         ]
     )
-    def test_downstream_prompts_render_their_own_section(self, _name: str, variant: str, exposed: bool) -> None:
+    def test_exposed_arms_render_their_writing_style_at_the_end(self, _name: str, variant: str, exposed: bool) -> None:
+        report_style = "Use concrete examples in the report."
         research_style = "State the evidence in {count} sentences."
         implementation_style = "Give one example in the pull request."
         experiment = ScoutExperiment(
@@ -157,6 +160,7 @@ class TestDownstreamPromptVariants(SimpleTestCase):
             varies=ExperimentVaries.PROMPT_SECTION,
             description="Example prompt section override",
             prompt_sections={
+                ScoutPromptSection.REPORT_WRITING_STYLE: {"short": report_style, "omit": ""},
                 ScoutPromptSection.RESEARCH_WRITING_STYLE: {"short": research_style, "omit": ""},
                 ScoutPromptSection.IMPLEMENTATION_WRITING_STYLE: {"short": implementation_style, "omit": ""},
             },
@@ -175,6 +179,23 @@ class TestDownstreamPromptVariants(SimpleTestCase):
         )
 
         with patch("products.signals.backend.scout_experiments.SCOUT_EXPERIMENTS", (experiment,)):
+            report = build_run_prompt(
+                LoadedSkill(
+                    name="example-scout",
+                    version=1,
+                    body="Watch settings.",
+                    description="Example",
+                    files=[],
+                    skill_id="skill-1",
+                    origin="canonical",
+                    authors=[],
+                    allowed_tools=["emit_report"],
+                ),
+                run_id="run-1",
+                team_id=1,
+                started_at=signal.timestamp,
+                scout_experiments=resolution,
+            )
             research = build_initial_research_prompt(signal, 1, scout_experiments=resolution)
             implementation = _build_autostart_task_description(
                 report_id="report-1",
@@ -185,10 +206,14 @@ class TestDownstreamPromptVariants(SimpleTestCase):
                 scout_experiments=resolution,
             )
 
-        for prompt, style, other_style in (
-            (research, research_style, implementation_style),
-            (implementation, implementation_style, research_style),
+        for prompt, style in (
+            (report, report_style),
+            (research, research_style),
+            (implementation, implementation_style),
         ):
-            assert ("Write everything you produce in Simplified Technical English" in prompt) == (variant == "control")
+            prefix, last_section = prompt.rsplit("\n\n", 1)
+            assert ("Simplified Technical English" in prefix) == (variant == "control" and not exposed)
+            assert ("Simplified Technical English" in last_section) == (variant == "control" and exposed)
             assert prompt.endswith(style) == (variant == "short")
-            assert other_style not in prompt
+            for other_style in {report_style, research_style, implementation_style} - {style}:
+                assert other_style not in prompt

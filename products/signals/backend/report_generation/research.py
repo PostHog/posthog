@@ -50,7 +50,7 @@ from products.signals.backend.report_metrics import (
 )
 from products.signals.backend.report_prompts import MAX_SUGGESTED_PROMPTS, suggested_prompts_guidance
 from products.signals.backend.report_tags import coerce_report_tags
-from products.signals.backend.scout_experiments import ScoutPromptSection, prompt_section_override
+from products.signals.backend.scout_experiments import ScoutPromptSection, experiment_prompt_text
 from products.signals.backend.supersession import NO_IMPLEMENTATION_CONTEXT, ImplementationResearchContext
 from products.signals.backend.task_profiles import RESEARCH, RESEARCH_WITHOUT_REPORT
 
@@ -1348,7 +1348,9 @@ def build_initial_research_prompt(
     # Rendered by `report_steering.load_research_steering`, which reads the notes the team left the
     # scout fleet. Empty for a team that left none, so a quiet project pays nothing for the section.
     steering_block = f"\n{steering_section}\n" if steering_section else ""
-    writing_style = prompt_section_override(scout_experiments, ScoutPromptSection.RESEARCH_WRITING_STYLE)
+    writing_style = experiment_prompt_text(
+        scout_experiments, ScoutPromptSection.RESEARCH_WRITING_STYLE, default=_RESEARCH_WRITING_STYLE.rstrip("\n")
+    )
     preamble = _research_preamble(
         code_available, writing_style=_RESEARCH_WRITING_STYLE if writing_style is None else ""
     )
