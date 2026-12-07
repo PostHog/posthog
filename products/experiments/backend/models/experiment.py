@@ -470,6 +470,7 @@ class Experiment(Taggable, FileSystemSyncMixin, ModelActivityMixin, RootTeamMixi
             "has_description": bool(self.description),
             "has_conclusion_comment": bool(self.conclusion_comment),
             "variant_count": len(variants),
+            "flag_config_version": 2 if self.is_rule_linked else 1,
             "created_at": self.created_at,
         }
 
