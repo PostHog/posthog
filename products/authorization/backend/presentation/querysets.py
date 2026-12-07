@@ -64,6 +64,7 @@ def filter_queryset(
         raise ValueError(f"Rows of {queryset.model.__name__} have no team, so pass `team_lookup`.")
     if resource.project_id is None:
         raise ValueError(f"A {resource.type} list needs project_id.")
+    # nosemgrep: orm-field-injection the lookup comes from the calling code or the model's _meta, never from a request
     queryset = queryset.filter(**{f"{lookup}__in": _project_team_ids(resource.project_id)})
     # QUERY is the list filter with every row for an org admin, which is what `include_all_if_admin` asks for.
     result = api.list_objects(
