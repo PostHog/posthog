@@ -8,7 +8,7 @@ import requests
 from parameterized import parameterized
 from rest_framework import status
 
-from products.warehouse_sources.backend.connector_gateway.executor import ConnectorExecutor
+from products.warehouse_sources.backend.facade.connector_executor import ConnectorExecutor
 from products.warehouse_sources.backend.facade.models import ExternalDataSchema, ExternalDataSource
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import SourceSchema
 

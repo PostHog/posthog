@@ -26,10 +26,10 @@ from posthog.permissions import is_service_auth
 from products.access_control.backend.facade.user_access_control import access_level_satisfied_for_resource
 from products.data_modeling.backend.facade import api as data_modeling_api
 from products.data_warehouse.backend.facade.api import get_direct_query_engine, get_namespaced_resource_adapter
-from products.warehouse_sources.backend.connector_gateway.executor import ConnectorExecutor, get_executor
 from products.warehouse_sources.backend.facade.added_tables import added_table_access_refusal
 from products.warehouse_sources.backend.facade.api import webhook_issues
 from products.warehouse_sources.backend.facade.column_sensitivity import classify_column_sensitivity
+from products.warehouse_sources.backend.facade.connector_executor import ConnectorExecutor, get_executor
 from products.warehouse_sources.backend.facade.contracts import AddedTableLocationError
 from products.warehouse_sources.backend.facade.incremental_field_model import (
     MAX_COLUMNS_PER_CALL,

@@ -21,7 +21,7 @@ from products.data_warehouse.backend.facade.api import (
     is_multi_schema_capable_sql_source,
     source_namespace_is_blank,
 )
-from products.warehouse_sources.backend.connector_gateway.executor import ConnectorExecutor
+from products.warehouse_sources.backend.facade.connector_executor import ConnectorExecutor
 from products.warehouse_sources.backend.facade.contracts import (
     UNREADABLE_WAREHOUSE_SOURCE_USAGE_TYPE,
     UPDATE_SHARED_CREDENTIALS_PARAM,
