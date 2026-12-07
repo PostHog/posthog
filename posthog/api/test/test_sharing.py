@@ -2957,7 +2957,7 @@ class TestSaveTimeAccessBlock(APIBaseTest):
             dashboard=dashboard,
             insight=self.insight,
             deleted=True,
-            filters_overrides={"properties": {"type": "AND", "values": [{"type": "OR", "values": [denied_filter]}]}},
+            filters_overrides={"properties": {"type": "AND", "values": [{"values": [denied_filter]}]}},
         )
         Insight.objects.filter(pk=self.insight.pk).update(deleted=True)
         SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)

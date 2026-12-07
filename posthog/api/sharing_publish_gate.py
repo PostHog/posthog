@@ -189,11 +189,12 @@ def _property_leaves(properties: Any) -> list[dict[str, Any]]:
         return _property_leaves(properties.get("values"))
     leaves: list[dict[str, Any]] = []
     for leaf in properties if isinstance(properties, list) else []:
-        if not isinstance(leaf, dict) or not isinstance(leaf.get("type"), str):
+        if not isinstance(leaf, dict):
             continue
-        if leaf["type"] in ("AND", "OR"):
+        # Old rows can store a group without a type, and rendering still applies its values.
+        if leaf.get("type") in ("AND", "OR") or isinstance(leaf.get("values"), list):
             leaves += _property_leaves(leaf.get("values"))
-        else:
+        elif isinstance(leaf.get("type"), str):
             leaves.append(leaf)
     return leaves
 
