@@ -372,7 +372,7 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if unknown := sorted(set(data["steps"]) - {step.key for step in provider.steps}):
             raise ValidationError(f"{provider.label} has no step named {', '.join(unknown)}.")
         try:
-            with project_key_check(self.team_id, provider_not_reached=_provider_not_reached):
+            with project_key_check(self.team_id, "start", provider_not_reached=_provider_not_reached):
                 run = start_provider_import(
                     self.team_id,
                     data["provider"],
@@ -438,7 +438,7 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if data["provider"] not in {provider.key for provider in self._providers()}:
             raise ValidationError(f"Unknown import provider: {data['provider']}.")
         try:
-            with project_key_check(self.team_id, provider_not_reached=_provider_not_reached):
+            with project_key_check(self.team_id, "domain_check", provider_not_reached=_provider_not_reached):
                 check = check_domain_setup(
                     self.team_id,
                     str(self.team.organization_id),

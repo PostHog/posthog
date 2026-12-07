@@ -199,6 +199,7 @@ class MessageCategoryViewSet(
         try:
             with project_key_check(
                 self.team_id,
+                "start",
                 provider_not_reached=lambda e: isinstance(e, CustomerIOConfigIncomplete | CustomerIOConfigConflict),
             ):
                 result = import_from_customerio(self.team_id, request.data.get("app_api_key"), request.user.id)

@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from typing import Literal
 
 import structlog
 from rest_framework.exceptions import Throttled
@@ -21,10 +22,15 @@ def spend_person_key_check(user_id: int | None) -> None:
 
 
 @contextmanager
-def project_key_check(team_id: int, provider_not_reached: Callable[[Exception], bool]) -> Iterator[None]:
+def project_key_check(
+    team_id: int, purpose: Literal["domain_check", "start"], provider_not_reached: Callable[[Exception], bool]
+) -> Iterator[None]:
     """Charge the project for one provider call. When `provider_not_reached` says an error stopped the request on a
-    local check, before the provider saw the key, the charge is given back."""
-    key = f"messaging_provider_key_check_rate:team:{team_id}"
+    local check, before the provider saw the key, the charge is given back.
+
+    Domain checks and import starts each have their own budget, because a domain check only needs read access, and
+    a token with read access must not be able to stop the project's editors from starting imports."""
+    key = f"messaging_provider_key_check_rate:team:{team_id}:{purpose}"
     _spend(key, PROJECT_BUDGET)
     try:
         yield

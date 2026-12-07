@@ -11,6 +11,7 @@ from posthog.token_bucket import Budget
 
 from products.access_control.backend.facade.testing import PropertyAccess, set_member_property_access
 from products.access_control.backend.models.access_control import AccessControl
+from products.messaging.backend.facade.provider_imports import ProviderImportRejected
 from products.messaging.backend.models.provider_import_run import ProviderImportRun
 from products.messaging.backend.presentation import provider_key_budget
 from products.messaging.backend.services.customerio_client import CustomerIOAPIError
@@ -355,6 +356,26 @@ class TestProviderImportsAPI(APIBaseTest):
         assert [response.status_code for response in rejected_locally] == [400] * 4
         assert reached_customerio == [400, 400, 400, 429]
         assert teammate.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+
+    @patch.object(provider_key_budget, "PROJECT_BUDGET", Budget(burst=1, per_hour=1))
+    def test_domain_checks_cannot_use_up_the_budget_for_starting_imports(
+        self, mock_client_class: MagicMock, _start_workflow: MagicMock
+    ) -> None:
+        mock_client_class.return_value.get_subscription_topics.side_effect = CustomerIOAPIError(
+            "Customer.io API error", status_code=401
+        )
+        check = {"provider": "resend", "api_key": "re_rejected"}
+        url = f"{self._url()}domain_setup_check/"
+
+        with patch(
+            "products.messaging.backend.presentation.views.provider_imports.check_domain_setup",
+            side_effect=ProviderImportRejected("Resend rejected this API key.", "invalid_credentials"),
+        ):
+            checks = [self.client.post(url, check).status_code for _ in range(2)]
+        start = self.client.post(self._url(), {"provider": "customerio", "steps": ["suppressions"], "api_key": "key"})
+
+        assert checks == [400, 429]
+        assert start.status_code == status.HTTP_400_BAD_REQUEST, start.json()
 
     @patch.object(provider_key_budget, "PROJECT_BUDGET", Budget(burst=1, per_hour=1))
     def test_a_start_that_loses_the_race_to_another_start_keeps_its_charge(
