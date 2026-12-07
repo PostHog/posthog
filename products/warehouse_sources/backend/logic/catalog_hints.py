@@ -57,6 +57,8 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(_START + r"AIza[0-9A-Za-z_-]{35}"),
     re.compile(_START + r"xox[abposr]-[A-Za-z0-9-]{10,}"),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    # An HTTP authorization header with its credentials, such as `Authorization: Basic dXNlcjpwYXNz`.
+    re.compile(r"(?i)\bauthorization\b[\"']?\s*[:=]\s*[\"']?(?:basic|bearer|token|digest)\s+[A-Za-z0-9+/=._~-]{8,}"),
     re.compile(_START + r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),
     # Credentials in a URL, such as `postgres://user:password@host/db` or `postgres://:password@host`.
     re.compile(r"://[^/\s:@]*:[^/\s@]+@"),
