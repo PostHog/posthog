@@ -182,7 +182,7 @@ def _seed_in_flight_observations(scanner: ReplayScanner, *, count: int) -> None:
 class TestFindScannerCandidatesActivity:
     def test_returns_empty_when_scanner_missing(self) -> None:
         result = find_scanner_candidates(FindScannerCandidatesInputs(scanner_id=uuid.uuid4(), team_id=999))
-        assert result == FindScannerCandidatesOutput(candidates=[])
+        assert result == FindScannerCandidatesOutput(candidates=[], saturated=False)
 
     def test_an_experiment_scanner_without_a_creator_skips_before_any_read(self) -> None:
         # Every exposure read and every scan's variant lookup refuse a userless principal, so a tick
@@ -333,12 +333,12 @@ class TestFindScannerCandidatesActivity:
         result = find_scanner_candidates(
             FindScannerCandidatesInputs(scanner_id=scanner.id, team_id=scanner.team_id + 1)
         )
-        assert result == FindScannerCandidatesOutput(candidates=[])
+        assert result == FindScannerCandidatesOutput(candidates=[], saturated=False)
 
     def test_returns_empty_when_scanner_is_disabled(self) -> None:
         scanner = _make_scanner(enabled=False)
         result = find_scanner_candidates(FindScannerCandidatesInputs(scanner_id=scanner.id, team_id=scanner.team_id))
-        assert result == FindScannerCandidatesOutput(candidates=[])
+        assert result == FindScannerCandidatesOutput(candidates=[], saturated=False)
 
     @parameterized.expand([("creator_left_org",), ("creator_deactivated",), ("no_ai_consent",)])
     def test_a_scanner_that_cannot_spend_is_turned_off_before_any_read(self, case: str) -> None:
@@ -358,7 +358,7 @@ class TestFindScannerCandidatesActivity:
                 FindScannerCandidatesInputs(scanner_id=scanner.id, team_id=scanner.team_id)
             )
 
-        assert result == FindScannerCandidatesOutput(candidates=[])
+        assert result == FindScannerCandidatesOutput(candidates=[], saturated=False)
         assert not fast_query.called and not deep_query.called
         scanner.refresh_from_db()
         assert not scanner.enabled
@@ -374,7 +374,7 @@ class TestFindScannerCandidatesActivity:
         # watermark still, so access restored later resumes from where scanning stopped.
         scanner = _make_scanner(created_by=None, experiment_targeting={"experiment_id": 12345})
         result = find_scanner_candidates(FindScannerCandidatesInputs(scanner_id=scanner.id, team_id=scanner.team_id))
-        assert result == FindScannerCandidatesOutput(candidates=[])
+        assert result == FindScannerCandidatesOutput(candidates=[], saturated=False)
 
     def test_proceeds_when_created_by_is_null(self) -> None:
         scanner = _make_scanner(created_by=None)
@@ -383,7 +383,10 @@ class TestFindScannerCandidatesActivity:
         ) as MockQuery:
             _wire_batch(MockQuery)
             MockQuery.return_value.run.return_value = []
-            find_scanner_candidates(FindScannerCandidatesInputs(scanner_id=scanner.id, team_id=scanner.team_id))
+            result = find_scanner_candidates(
+                FindScannerCandidatesInputs(scanner_id=scanner.id, team_id=scanner.team_id)
+            )
+        assert result.saturated is False
         MockQuery.return_value.run.assert_called_once()
 
     def test_runs_candidate_query_and_returns_results(self) -> None:
@@ -405,6 +408,7 @@ class TestFindScannerCandidatesActivity:
                 FindScannerCandidatesInputs(scanner_id=scanner.id, team_id=scanner.team_id)
             )
 
+        assert result.saturated is False
         assert [(c.session_id, c.session_end) for c in result.candidates] == [
             ("sess-a", candidate_a.session_end),
             ("sess-b", candidate_b.session_end),
@@ -454,7 +458,7 @@ class TestFindScannerCandidatesActivity:
         _, query_kwargs = MockQuery.call_args
         assert query_kwargs["last_seen_session_id"] == "prev-id"
 
-    def test_returns_a_full_page_at_the_candidate_limit(self) -> None:
+    def test_marks_saturated_when_at_candidate_limit(self) -> None:
         scanner = _make_scanner()
         candidates = [
             CandidateSession(
@@ -473,6 +477,7 @@ class TestFindScannerCandidatesActivity:
                 FindScannerCandidatesInputs(scanner_id=scanner.id, team_id=scanner.team_id)
             )
 
+        assert result.saturated is True
         assert len(result.candidates) == DEFAULT_CANDIDATE_LIMIT
 
     @parameterized.expand(
@@ -1898,6 +1903,7 @@ def test_sweep_tick_stops_the_deep_watermark_at_the_admitted_prefix(
     ]
     found = FindScannerCandidatesOutput(
         candidates=fast,
+        saturated=False,
         keyset_end=fast[-1].session_end,
         keyset_session_id=fast[-1].session_id,
         deep_candidates=deep,
@@ -1999,7 +2005,7 @@ async def test_batch_dispatches_and_advances_to_the_keyset_end() -> None:
     mocks = _SweepMocks(
         activity_results={
             sweep_scanner_tick_activity: _tick(
-                candidates=candidates, keyset_end=keyset_end, keyset_session_id="sess-c"
+                candidates=candidates, saturated=False, keyset_end=keyset_end, keyset_session_id="sess-c"
             ),
         }
     )
@@ -2026,6 +2032,7 @@ async def test_deep_candidates_dispatch_alongside_fast_and_forward_deep_watermar
         activity_results={
             sweep_scanner_tick_activity: _tick(
                 candidates=fast,
+                saturated=False,
                 keyset_end=fast[-1].session_end,
                 keyset_session_id=fast[-1].session_id,
                 deep_candidates=deep,
@@ -2057,6 +2064,7 @@ async def test_deep_candidates_dispatch_even_when_fast_batch_is_empty() -> None:
         activity_results={
             sweep_scanner_tick_activity: _tick(
                 candidates=[],
+                saturated=False,
                 swept_through=horizon,
                 deep_candidates=deep,
                 deep_swept_through=deep_horizon,
@@ -2085,6 +2093,7 @@ async def test_already_started_child_is_silently_skipped() -> None:
         activity_results={
             sweep_scanner_tick_activity: _tick(
                 candidates=candidates,
+                saturated=False,
                 keyset_end=candidates[-1].session_end,
                 keyset_session_id=candidates[-1].session_id,
             ),
@@ -2107,7 +2116,7 @@ async def test_child_start_failure_propagates_and_skips_advance() -> None:
     failed_id = f"replay-vision-apply-scanner-{inputs.scanner_id}-sess-a"
     mocks = _SweepMocks(
         activity_results={
-            sweep_scanner_tick_activity: _tick(candidates=candidates),
+            sweep_scanner_tick_activity: _tick(candidates=candidates, saturated=False),
         },
         child_errors_for_ids={failed_id: RuntimeError("temporal outage")},
     )
@@ -2124,6 +2133,7 @@ async def test_single_activity_tick_dispatches_only_what_the_activity_hands_back
     keyset_end = dt.datetime(2026, 5, 1, 10, 0, 0, tzinfo=dt.UTC)
     dispatch = FindScannerCandidatesOutput(
         candidates=[_build_payload("sess-a", keyset_end)],
+        saturated=False,
         keyset_end=keyset_end,
         keyset_session_id="sess-a",
     )

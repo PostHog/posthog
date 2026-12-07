@@ -174,11 +174,11 @@ def _turn_off_unrunnable_scanner(scanner: ReplayScanner, reason: ScannerDisabled
     """
     if experiment_id_of(scanner) is not None and not stop_variant_analysis(scanner):
         record_sweep_outcome(f"{reason}_pause_failed")
-        return FindScannerCandidatesOutput(candidates=[])
+        return FindScannerCandidatesOutput(candidates=[], saturated=False)
     scanner.turn_off(reason)
     record_sweep_outcome(reason)
     activity.logger.info("replay_vision.sweep.disabled_unrunnable_scanner scanner_id=%s reason=%s", scanner.id, reason)
-    return FindScannerCandidatesOutput(candidates=[])
+    return FindScannerCandidatesOutput(candidates=[], saturated=False)
 
 
 def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerCandidatesOutput:
@@ -189,7 +189,7 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
         .first()
     )
     if scanner is None:
-        return FindScannerCandidatesOutput(candidates=[])
+        return FindScannerCandidatesOutput(candidates=[], saturated=False)
 
     # Without AI consent or the creator's recording access a scanner can never spend, so turn it off instead of leaving it silently idle.
     if reason := unrunnable_reason(scanner):
@@ -220,7 +220,9 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
             record_sweep_outcome("experiment_over")
             pause_sweep(scanner, SweepPauseReason.EXPERIMENT_NOT_RUNNING, timezone.now() + recheck)
             horizon = initial_watermark()
-            return FindScannerCandidatesOutput(candidates=[], swept_through=horizon, deep_swept_through=horizon)
+            return FindScannerCandidatesOutput(
+                candidates=[], saturated=False, swept_through=horizon, deep_swept_through=horizon
+            )
         # Ended, but its last sessions and the deep pass's late arrivals are not swept yet. Keep
         # sweeping with the horizon capped at the end, so the readout gets the whole run.
         sweep_until = end
@@ -232,7 +234,7 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
         # scanner narrowed only by the `scope` column now carries an exposure filter too.
         record_sweep_outcome("no_principal")
         pause_sweep(scanner, SweepPauseReason.NO_PRINCIPAL, timezone.now() + SWEEP_PAUSE_RECHECK)
-        return FindScannerCandidatesOutput(candidates=[])
+        return FindScannerCandidatesOutput(candidates=[], saturated=False)
 
     if filter_error_pending(scanner):
         # The filter failed recently and fails the same way until someone edits it, so skip the
@@ -240,7 +242,7 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
         record_sweep_outcome("filter_error")
         assert scanner.sweep_state.filter_error_at is not None
         pause_sweep(scanner, SweepPauseReason.FILTER_ERROR, scanner.sweep_state.filter_error_at + FILTER_ERROR_RECHECK)
-        return FindScannerCandidatesOutput(candidates=[])
+        return FindScannerCandidatesOutput(candidates=[], saturated=False)
 
     try:
         query = scanner.targeted_recordings_query()
@@ -289,7 +291,7 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
         # A draft heals itself at launch and none of the rest are the sweep's to repair, so skip the
         # tick (no watermark advance) instead of failing it on every fire.
         record_sweep_outcome("experiment_linkage_unresolved")
-        return FindScannerCandidatesOutput(candidates=[])
+        return FindScannerCandidatesOutput(candidates=[], saturated=False)
     except Exception as exc:
         _fail_on_filter_error(scanner, exc)
         raise
@@ -382,6 +384,7 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
     )
     return FindScannerCandidatesOutput(
         candidates=[CandidateSessionPayload(session_id=c.session_id, session_end=c.session_end) for c in candidates],
+        saturated=batch.saturated,
         # Held at the fast watermark once the walk reached the end, so the advance never moves it back.
         swept_through=scanner.sweep_state.last_swept_at if fast_done else candidate_query.settle_cutoff,
         keyset_end=batch.keyset_end,

@@ -27,6 +27,7 @@ class CandidateSessionPayload(BaseModel, frozen=True):
 
 class FindScannerCandidatesOutput(BaseModel, frozen=True):
     candidates: list[CandidateSessionPayload]
+    saturated: bool
     # Settle horizon the query covered; None on short-circuit paths, which skips the empty-sweep advance.
     swept_through: dt.datetime | None = None
     # Stragglers from the periodic full-events-lookback catch-up pass; dispatch-only, never drive
