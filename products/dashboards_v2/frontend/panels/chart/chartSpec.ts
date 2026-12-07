@@ -82,9 +82,12 @@ function withLegacyTime(config: unknown): unknown {
     }
     const { timeOverride, time, ...rest } = config as Record<string, unknown> & PanelFiltersConfig
     const legacy = timeOverride ?? time
-    const own = rest.filterOverrides as { values?: unknown } | undefined
     // A malformed override is left for the schema to reject rather than throwing here.
-    if (!legacy || typeof legacy !== 'object' || (own && !Array.isArray(own.values))) {
+    if (
+        !legacy ||
+        typeof legacy !== 'object' ||
+        !panelFiltersConfigShape.filterOverrides.safeParse(rest.filterOverrides).success
+    ) {
         return rest
     }
     return { ...rest, filterOverrides: withOwnTime(rest.filterOverrides, legacy as TimeRange) }

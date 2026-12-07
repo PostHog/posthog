@@ -15,12 +15,12 @@ describe('chartSpec', () => {
         })
     })
 
-    it('rejects a legacy range next to malformed overrides instead of throwing', () => {
+    it.each([[{}], [[null]]])('rejects a legacy range next to malformed overrides %j instead of throwing', (values) => {
         const result = chartSpec([lineSpec]).configSchema.safeParse({
             query,
             viz: { type: 'line' },
             time: range,
-            filterOverrides: { values: {} },
+            filterOverrides: { values },
         })
 
         expect(result.success).toBe(false)
