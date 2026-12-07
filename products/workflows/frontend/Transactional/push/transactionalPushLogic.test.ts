@@ -4,6 +4,7 @@ import { expectLogic } from 'kea-test-utils'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
+import { pushDigest } from './pushContent'
 import { transactionalPushLogic } from './transactionalPushLogic'
 
 const ID = '0190f1d2-3c4b-7a5e-9f00-112233445566'
@@ -13,17 +14,20 @@ describe('transactionalPushLogic', () => {
     let template: Record<string, any>
     let sendStatuses: number[]
     let sentKeys: (string | null)[]
+    let sentDigests: unknown[]
     const originalCrypto = globalThis.crypto
 
     beforeEach(() => {
         template = { id: ID, name: 'Sign-in code', type: 'push', content: { push: PUBLISHED }, draft_content: null }
         sendStatuses = []
         sentKeys = []
+        sentDigests = []
         useMocks({
             get: { '/api/projects/:team_id/messaging_templates/:id/': () => [200, template] },
             post: {
-                '/api/projects/:team_id/messaging/send/push/': ({ request }) => {
+                '/api/projects/:team_id/messaging/send/push/': async ({ request }) => {
                     sentKeys.push(request.headers.get('Idempotency-Key'))
+                    sentDigests.push((await request.json()).confirmed_digest)
                     const status = sendStatuses.shift() ?? 200
                     return status === 200
                         ? [200, { message_id: `m-${sentKeys.length}` }]
@@ -31,7 +35,7 @@ describe('transactionalPushLogic', () => {
                 },
             },
         })
-        // jsdom has no SubtleCrypto, which the test send uses to check the template didn't change.
+        // jsdom has no SubtleCrypto, which the test send uses to digest the template it shows.
         Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true })
         initKeaTests()
     })
@@ -73,6 +77,7 @@ describe('transactionalPushLogic', () => {
         expect(sentKeys[0]).toBeTruthy()
         expect(sentKeys[1]).toEqual(sentKeys[0])
         expect(sentKeys[2]).not.toEqual(sentKeys[0])
+        expect(sentDigests).toEqual(Array(3).fill(await pushDigest(template as any)))
     })
 
     it('uses a new key when the test changed after a failed send', async () => {

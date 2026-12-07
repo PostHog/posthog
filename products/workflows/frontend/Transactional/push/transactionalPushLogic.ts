@@ -301,13 +301,7 @@ export const transactionalPushLogic = kea<transactionalPushLogicType>([
             {
                 sendTest: async () => {
                     try {
-                        // A test goes out with the published channels, so refuse one if someone changed them since this
-                        // page loaded, rather than send the test values to apps the sender hasn't seen.
-                        const live = await messagingTemplatesRetrieve(String(values.currentTeamIdStrict), props.id)
-                        if (!values.template || (await pushDigest(live)) !== (await pushDigest(values.template))) {
-                            lemonToast.error(
-                                'This notification changed since you opened it. Refresh to review it first.'
-                            )
+                        if (!values.template) {
                             return values.lastTestSend
                         }
                         const request = {
@@ -320,6 +314,9 @@ export const transactionalPushLogic = kea<transactionalPushLogicType>([
                                     .filter((name) => Object.hasOwn(values.testVariables, name))
                                     .map((name) => [name, values.testVariables[name]])
                             ),
+                            // The API refuses the test if the notification changed since this page loaded, so the test
+                            // values never go to apps the sender hasn't reviewed.
+                            confirmed_digest: await pushDigest(values.template),
                         }
                         // A failed attempt may still have been queued, so sending the same test again reuses its key
                         // and goes out once. The API refuses a key reused for a different request.
