@@ -174,8 +174,12 @@ export interface messagingOverviewLogicActions {
         edit: TagEdit
         key: string
     }
-    reconcileConfirmedTags: (answeredSeq: number) => {
+    reconcileConfirmedTags: (
+        answeredSeq: number,
+        returnedKeys: string[]
+    ) => {
         answeredSeq: number
+        returnedKeys: string[]
     }
     refreshOverview: () => {
         value: true
@@ -307,7 +311,7 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
         queueTagEdit: (key: string, edit: TagEdit) => ({ key, edit }),
         confirmTagEdit: (key: string, editId: number, confirmed: ConfirmedTags) => ({ key, editId, confirmed }),
         dropTagEdit: (key: string, editId: number) => ({ key, editId }),
-        reconcileConfirmedTags: (answeredSeq: number) => ({ answeredSeq }),
+        reconcileConfirmedTags: (answeredSeq: number, returnedKeys: string[]) => ({ answeredSeq, returnedKeys }),
         openNeedsAttention: true,
         teamChanged: true,
     }),
@@ -323,6 +327,7 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
                     const response = await hogFlowsMessagingOverviewRetrieve(String(teamId), request)
                     breakpoint()
                     cache.overviewAnsweredSeq = seq
+                    cache.overviewAnsweredTeamId = teamId
                     return response
                 },
             },
@@ -376,18 +381,19 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
             teamChanged: () => null,
         },
         // Tags a save returned, by team and workflow. An overview request that started before the save answered can
-        // still hold the earlier tags, so these show until a later request answers.
+        // still hold the earlier tags, so these show until a later request answers with the workflow in it.
+        // The keys hold the team, so a project switch hides the entries of the last project without losing them.
         confirmedMessageTags: [
             {} as Record<string, ConfirmedTags>,
             {
                 confirmTagEdit: (state, { key, confirmed }) => ({ ...state, [key]: confirmed }),
-                reconcileConfirmedTags: (state, { answeredSeq }) => {
+                reconcileConfirmedTags: (state, { answeredSeq, returnedKeys }) => {
+                    const returned = new Set(returnedKeys)
                     const kept = Object.entries(state).filter(
-                        ([, { afterOverviewSeq }]) => answeredSeq <= afterOverviewSeq
+                        ([key, { afterOverviewSeq }]) => answeredSeq <= afterOverviewSeq || !returned.has(key)
                     )
                     return kept.length === Object.keys(state).length ? state : Object.fromEntries(kept)
                 },
-                teamChanged: () => ({}),
             },
         ],
         // Tag edits whose save has not answered, by team and workflow, in the order the person made them.
@@ -397,7 +403,6 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
                 queueTagEdit: (state, { key, edit }) => ({ ...state, [key]: [...(state[key] ?? []), edit] }),
                 confirmTagEdit: (state, { key, editId }) => withoutTagEdit(state, key, editId),
                 dropTagEdit: (state, { key, editId }) => withoutTagEdit(state, key, editId),
-                teamChanged: () => ({}),
             },
         ],
         overviewRequestKey: [
@@ -519,28 +524,36 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
                 delete restored[table]
             }
         }
-        // The tags of a workflow as the server last returned them, for a saved edit to apply to.
-        const savedTags = (key: string, workflowId: string, fallback: string[]): string[] =>
-            values.confirmedMessageTags[key]?.tags ??
-            values.overview?.messages.find((message) => message.workflow_id === workflowId)?.tags ??
-            fallback
-        // Applies the edit to the tags saved when its turn comes, so an earlier edit that failed is not sent again.
-        const saveTagEdit = async (teamId: number, workflowId: string, key: string, edit: TagEdit): Promise<void> => {
-            if (values.currentTeamId !== teamId) {
-                actions.dropTagEdit(key, edit.id)
-                return
+        // The tags of a workflow as the server last returned them, for a saved edit to apply to. Only the overview of
+        // the edit's own project holds its workflow. After an unmount the logic has no values, so the last save counts.
+        const savedTags = (teamId: number, key: string, workflowId: string, fallback: string[]): string[] => {
+            if (cache.disposables.isDisposed) {
+                return cache.lastSavedTags?.[key] ?? fallback
             }
-            const base = savedTags(key, workflowId, edit.base)
+            const shown =
+                values.currentTeamId === teamId
+                    ? values.overview?.messages.find((message) => message.workflow_id === workflowId)?.tags
+                    : undefined
+            return values.confirmedMessageTags[key]?.tags ?? shown ?? fallback
+        }
+        // Applies the edit to the tags saved when its turn comes, so an earlier edit that failed is not sent again.
+        // An edit the picker accepted saves to its own project, even after the person switches to another one.
+        const saveTagEdit = async (teamId: number, workflowId: string, key: string, edit: TagEdit): Promise<void> => {
+            const base = savedTags(teamId, key, workflowId, edit.base)
             const tags = applyTagEdit(base, edit)
             if (sameTags(tags, base)) {
-                actions.dropTagEdit(key, edit.id)
+                if (!cache.disposables.isDisposed) {
+                    actions.dropTagEdit(key, edit.id)
+                }
                 return
             }
             const saved = await hogFlowsPartialUpdate(String(teamId), workflowId, { tags })
             posthog.capture('workflow tags updated', { source: 'messaging_hub', tags_count: tags.length })
-            if (values.currentTeamId === teamId) {
+            const confirmed = saved.tags ? [...saved.tags] : tags
+            cache.lastSavedTags = { ...cache.lastSavedTags, [key]: confirmed }
+            if (!cache.disposables.isDisposed) {
                 actions.confirmTagEdit(key, edit.id, {
-                    tags: saved.tags ? [...saved.tags] : tags,
+                    tags: confirmed,
                     afterOverviewSeq: cache.overviewRequestSeq ?? 0,
                 })
             }
@@ -573,7 +586,13 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
             teamChanged: () => {
                 cache.restoredViews = {}
             },
-            loadOverviewSuccess: () => actions.reconcileConfirmedTags(cache.overviewAnsweredSeq ?? 0),
+            loadOverviewSuccess: ({ overview }) => {
+                const teamId = cache.overviewAnsweredTeamId
+                actions.reconcileConfirmedTags(
+                    cache.overviewAnsweredSeq ?? 0,
+                    (overview?.messages ?? []).map((message) => `${teamId}:${message.workflow_id}`)
+                )
+            },
             refreshOverview: () => {
                 if (values.overviewEnabled && values.load) {
                     actions.loadOverview(values.load)
@@ -615,10 +634,14 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
             [savedViewsLogic({ table: 'messages' }).actionTypes.setStored]: () => restoreSavedViewQuery('messages'),
             [savedViewsLogic({ table: 'activity' }).actionTypes.setStored]: () => restoreSavedViewQuery('activity'),
             openNeedsAttention: () => {
+                markViewChosen('messages', null)
                 posthog.capture('messaging hub section viewed', { section: 'messages', sub: null })
                 actions.ensureOverviewFresh()
             },
-            setSection: ({ section, sub }) => {
+            setSection: ({ section, sub, messagesView }) => {
+                if (messagesView !== undefined) {
+                    markViewChosen('messages', messagesView)
+                }
                 posthog.capture('messaging hub section viewed', { section, sub })
                 actions.ensureOverviewFresh()
             },
@@ -636,7 +659,7 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
                 const edit: TagEdit = {
                     id: (cache.tagEditSeq = (cache.tagEditSeq ?? 0) + 1),
                     ...change,
-                    base: savedTags(key, workflowId, []),
+                    base: savedTags(teamId, key, workflowId, []),
                 }
                 actions.queueTagEdit(key, edit)
                 // A workflow's edits save one at a time, so each one applies to the tags the one before it saved.
@@ -648,11 +671,13 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
                     await save
                 } catch (error: any) {
                     lemonToast.error(`Couldn't save the tags: ${error?.detail || error?.message || 'unknown error'}`)
-                    actions.dropTagEdit(key, edit.id)
+                    if (!cache.disposables.isDisposed) {
+                        actions.dropTagEdit(key, edit.id)
+                    }
                 }
                 if (queue[key] === settled) {
                     delete queue[key]
-                    if (values.currentTeamId === teamId) {
+                    if (!cache.disposables.isDisposed && values.currentTeamId === teamId) {
                         actions.refreshOverview()
                     }
                 }

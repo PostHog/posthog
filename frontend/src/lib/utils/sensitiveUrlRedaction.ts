@@ -89,12 +89,21 @@ function trailingSlashesStart(token: string, end: number): number {
     return start
 }
 
+/** An escape of an escape decodes to a slash only after the raw scan, so the decoded window loses its slashes too. */
+function withoutTrailingSlashes(path: string): string {
+    let end = path.length
+    while (end > 0 && path[end - 1] === '/') {
+        end -= 1
+    }
+    return path.slice(0, end)
+}
+
 function redactMessagingSearch(token: string): string {
     for (const separator of token.matchAll(QUERY_OR_FRAGMENT)) {
         const end = separator.index ?? 0
         const pathEnd = trailingSlashesStart(token, end)
         const start = Math.max(0, pathEnd - PATH_WINDOW)
-        const path = decodePath(token.slice(start, pathEnd))
+        const path = withoutTrailingSlashes(decodePath(token.slice(start, pathEnd)))
         // A window that starts inside the token may start inside a segment, so it needs the slash before `messaging`.
         if (start === 0 ? MESSAGING_PATH.test(path) || MESSAGING_PATH_END.test(path) : MESSAGING_PATH_END.test(path)) {
             const fragment = !/\?|3f$/i.test(separator[0])
