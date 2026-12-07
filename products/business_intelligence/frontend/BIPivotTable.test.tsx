@@ -74,9 +74,13 @@ describe('BIPivotTable', () => {
         expect(screen.queryByText('Q1')).not.toBeInTheDocument()
     })
 
-    it.each(['rows', 'columns'] as const)(
-        'places measures on %s without row dimensions and preserves drill-down',
-        (shelf) => {
+    it.each([
+        { shelf: 'rows', longLabel: false },
+        { shelf: 'columns', longLabel: false },
+        { shelf: 'columns', longLabel: true },
+    ] as const)(
+        'places measures on $shelf without row dimensions and preserves drill-down (long label: $longLabel)',
+        ({ shelf, longLabel }) => {
             jest.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(400)
             jest.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(800)
             const config: BIConfig = {
@@ -96,18 +100,20 @@ describe('BIPivotTable', () => {
                 ],
             }
             const onInspect = jest.fn()
+            const columnLabel = longLabel ? 'segment-'.repeat(150000) : 'Search'
             const { container } = render(
                 <BIPivotTable
                     config={config}
                     columns={['bi_column_channel', 'sum_amount', 'count_orders_2']}
                     results={[
                         [null, 12, 3],
-                        ['Search', 8, 2],
+                        [columnLabel, 8, 2],
                     ]}
                     onInspect={onInspect}
                     cellBackground={(_, column) => (column === 'sum_amount' ? '#FFADAD' : undefined)}
                 />
             )
+            expect(container.querySelector('thead')).toHaveTextContent(columnLabel)
             const body = container.querySelector('tbody')!
             expect(
                 Array.from(body.querySelectorAll('tr')).map((row) =>

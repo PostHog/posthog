@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 
 import { IconChevronDown, IconChevronRight } from '@posthog/icons'
-import { LemonBanner, LemonButton, LemonTable } from '@posthog/lemon-ui'
+import { LemonBanner, LemonButton, LemonTable, Tooltip } from '@posthog/lemon-ui'
 
 import { getContrastingTextClass } from '~/queries/nodes/DataVisualization/colorUtils'
 import { estimateColumnWidths } from '~/queries/nodes/DataVisualization/Components/Table'
@@ -23,6 +23,7 @@ import { formatBIMeasure, getBIResultMeasures } from './biResultPresentation'
 // Virtualization still needs a full-size scroll area, which browsers cap even with only a few cells mounted.
 const MAX_PIVOT_MEASURE_COLUMNS = 10000
 const MAX_PIVOT_ROWS = 100000
+const MAX_WIDTH_ESTIMATE_TITLE_LENGTH = 1024
 
 interface BIPivotTableRow {
     key: string
@@ -114,7 +115,7 @@ export function BIPivotTable({
                           [column.label, measure?.label].filter(Boolean).join(' / ')
                       )
                   )),
-        ]
+        ].map((title) => title.slice(0, MAX_WIDTH_ESTIMATE_TITLE_LENGTH))
         // Sample the result, not mounted cells, so scrolling cannot change the layout.
         return estimateColumnWidths(titles, tableRows.length, (rowIndex, columnIndex) => {
             const row = tableRows[rowIndex]
@@ -185,9 +186,9 @@ export function BIPivotTable({
                 {member.label}
             </LemonButton>
         ) : (
-            <span className="truncate" title={member.label}>
-                {member.label}
-            </span>
+            <Tooltip title={member.label}>
+                <span className="truncate">{member.label}</span>
+            </Tooltip>
         )
     }
     const headerRows = Array.from({ length: config.columns.length }, (_, depth) => {
@@ -266,9 +267,9 @@ export function BIPivotTable({
                                 ))}
                                 {header(member, 'rows')}
                                 {measure && (
-                                    <span className="truncate" title={measure.label}>
-                                        {measure.label}
-                                    </span>
+                                    <Tooltip title={measure.label}>
+                                        <span className="truncate">{measure.label}</span>
+                                    </Tooltip>
                                 )}
                             </div>
                         ),
