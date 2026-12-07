@@ -889,3 +889,10 @@ class SchemaReenableResult:
 class DestinationReferencingIntegration:
     id: UUID
     name: str
+
+
+@frozen
+class TableMaskRebuildState:
+    table_id: UUID
+    pending: bool
+    rebuilt_at: datetime | None

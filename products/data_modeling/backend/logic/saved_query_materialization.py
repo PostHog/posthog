@@ -453,9 +453,11 @@ def saved_query_blocked_by_mask_rebuild(team_id: int, saved_query_id: UUID, job_
                 .first()
             )
 
-    for table_id, pending, rebuilt_at in mask_states:
-        if not pending and not (job_created_at is not None and rebuilt_at is not None and rebuilt_at > job_created_at):
+    for state in mask_states:
+        if not state.pending and not (
+            job_created_at is not None and state.rebuilt_at is not None and state.rebuilt_at > job_created_at
+        ):
             continue
-        if saved_query_id in _downstream_saved_queries_for_warehouse_table(team_id, table_id):
+        if saved_query_id in _downstream_saved_queries_for_warehouse_table(team_id, state.table_id):
             return True
     return False

@@ -1214,7 +1214,7 @@ def warehouse_table_lookup_names(team_id: int, table_id: UUID) -> set[str]:
     return {table.name, get_data_warehouse_table_name(table.external_data_source, table.name)}
 
 
-def warehouse_table_ids_with_mask_rebuild_state(team_id: int) -> list[tuple[UUID, bool, datetime | None]]:
+def warehouse_table_ids_with_mask_rebuild_state(team_id: int) -> list[contracts.TableMaskRebuildState]:
     """Tables with a pending mask rebuild or a recorded mask rebuild completion timestamp."""
     rows = _ExternalDataSchema.objects.filter(
         team_id=team_id,
@@ -1223,7 +1223,7 @@ def warehouse_table_ids_with_mask_rebuild_state(team_id: int) -> list[tuple[UUID
         sync_type_config__has_any_keys=["mask_rebuild_pending", "last_mask_rebuild_at"],
     ).values_list("table_id", "sync_type_config")
 
-    result: list[tuple[UUID, bool, datetime | None]] = []
+    result: list[contracts.TableMaskRebuildState] = []
     for table_id, config in rows:
         if table_id is None or not isinstance(config, dict):
             continue
@@ -1236,5 +1236,5 @@ def warehouse_table_ids_with_mask_rebuild_state(team_id: int) -> list[tuple[UUID
             except ValueError:
                 rebuilt_at = None
         if pending or rebuilt_at is not None:
-            result.append((table_id, pending, rebuilt_at))
+            result.append(contracts.TableMaskRebuildState(table_id=table_id, pending=pending, rebuilt_at=rebuilt_at))
     return result
