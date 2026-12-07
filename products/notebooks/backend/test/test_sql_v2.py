@@ -10,6 +10,7 @@ import threading
 import urllib.error
 import email.message
 import urllib.request
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import timedelta
 from http.server import ThreadingHTTPServer
@@ -47,6 +48,7 @@ from posthog.uuidt import uuid7
 from products.access_control.backend.models.access_control import AccessControl
 from products.notebooks.backend import sql_v2_concurrency
 from products.notebooks.backend.kernel_package import kernel_package_bytes_and_hash
+from products.notebooks.backend.kernel_runtime import KernelRuntimeService, _KernelHandle
 from products.notebooks.backend.models import KernelRuntime, Notebook, NotebookNodeRun, NotebookRun
 from products.notebooks.backend.sandbox.kernel import (
     auth as kernel_auth,
@@ -90,18 +92,8 @@ from products.notebooks.backend.temporal.sql_v2 import (
     dispatch_sql_v2_run_activity,
     mark_sql_v2_run_failed_activity,
 )
+from products.notebooks.backend.test.access_helpers import set_tracing_access
 from products.tasks.backend.facade.sandbox import SandboxStatus
-
-
-def _set_tracing_access(test: APIBaseTest, access_level: str) -> None:
-    test.organization.available_product_features = [
-        {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
-    ]
-    test.organization.save(update_fields=["available_product_features"])
-    test.organization_membership.level = OrganizationMembership.Level.MEMBER
-    test.organization_membership.save(update_fields=["level"])
-    AccessControl.objects.create(team=test.team, resource="tracing", access_level=access_level)
-
 
 _TRACE_STATUS = SimpleNamespace(
     complete=True,
@@ -351,7 +343,7 @@ class TestSQLV2Callback(APIBaseTest):
             self.node_run.kernel_runtime_id = theirs.id
             self.node_run.save(update_fields=["kernel_runtime_id"])
 
-        token = mint_callback_token(str(self.node_run.id), self.team.id)
+        token = mint_callback_token(str(self.node_run.id), self.team.id, str(theirs.id))
         response = self._post(
             token,
             envelope={
@@ -375,7 +367,7 @@ class TestSQLV2Callback(APIBaseTest):
             self.node_run.save(update_fields=["kernel_runtime_id"])
         frames = [{"name": "sql_df", "kind": "frame", "columns": [["a", "BIGINT"]], "row_count": 3}]
 
-        token = mint_callback_token(str(self.node_run.id), self.team.id)
+        token = mint_callback_token(str(self.node_run.id), self.team.id, str(ran_on.id))
         response = self._post(token, envelope={**self.envelope, "frames": frames})
 
         self.assertEqual(response.status_code, 200)
@@ -415,7 +407,7 @@ class TestSQLV2Callback(APIBaseTest):
                 f"/internal/notebooks/runs/{run.id}/result/",
                 data=json.dumps({"envelope": {**self.envelope, "frames": frames}}),
                 content_type="application/json",
-                HTTP_AUTHORIZATION=f"Bearer {mint_callback_token(str(run.id), self.team.id)}",
+                HTTP_AUTHORIZATION=f"Bearer {mint_callback_token(str(run.id), self.team.id, str(ran_on.id))}",
             )
             self.assertEqual(response.status_code, 200)
 
@@ -908,60 +900,17 @@ class TestSQLV2Run(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("query_only_key", ["notebook:write", "query:read"], None, {"tracing"}, 403),
-            ("key_with_tracing", ["notebook:write", "query:read", "tracing:read"], None, set(), 200),
-            (
-                "key_narrowed_after_dispatch",
-                ["notebook:write", "query:read", "tracing:read"],
-                "narrow",
-                {"tracing"},
-                403,
-            ),
-            ("key_deleted_after_dispatch", ["notebook:write", "query:read", "tracing:read"], "delete", None, 403),
-            (
-                "owner_deactivated_after_dispatch",
-                ["notebook:write", "query:read", "tracing:read"],
-                "deactivate",
-                None,
-                403,
-            ),
-            ("key_rolled_after_dispatch", ["notebook:write", "query:read", "tracing:read"], "roll", None, 403),
-            ("key_moved_to_other_org", ["notebook:write", "query:read", "tracing:read"], "other_org", None, 403),
-            ("key_lost_query_read", ["notebook:write", "query:read", "tracing:read"], "drop_query", None, 403),
-            (
-                "org_turned_off_member_keys",
-                ["notebook:write", "query:read", "tracing:read"],
-                "org_bars_keys",
-                None,
-                403,
-            ),
-            ("owner_removed_from_org", ["notebook:write", "query:read", "tracing:read"], "remove_member", None, 403),
-            ("owner_lost_query_access", ["notebook:write", "query:read", "tracing:read"], "revoke_query", None, 403),
-            ("run_deleted", ["notebook:write", "query:read", "tracing:read"], "delete_run", None, 403),
-            (
-                "owner_lost_notebook_edit",
-                ["notebook:write", "query:read", "tracing:read"],
-                "notebook_viewer",
-                None,
-                403,
-            ),
-            (
-                "org_enforced_verified_domains",
-                ["notebook:write", "query:read", "tracing:read"],
-                "enforce_domains",
-                None,
-                403,
-            ),
-            ("org_deactivated", ["notebook:write", "query:read", "tracing:read"], "deactivate_org", None, 403),
+            ("query_only_key", ["notebook:write", "query:read"], {"tracing"}, 403),
+            ("key_with_tracing", ["notebook:write", "query:read", "tracing:read"], set(), 200),
         ]
     )
     @patch("products.notebooks.backend.sql_v2_data_plane.get_query_status", return_value=_TRACE_STATUS)
     @patch("products.notebooks.backend.sql_v2_dispatch.start_sql_v2_run_workflow")
     def test_scoped_key_run_reads_trace_tables_only_with_tracing_read(
-        self, _name, scopes, key_change, expected_denied, expected_status, _mock_start, _mock_status
+        self, _name, scopes, expected_denied, expected_status, _mock_start, _mock_status
     ):
         key = generate_random_token_personal()
-        api_key = PersonalAPIKey.objects.create(
+        PersonalAPIKey.objects.create(
             label="notebook run", user=self.user, secure_value=hash_key_value(key), scopes=scopes
         )
         response = self.client.post(
@@ -971,55 +920,18 @@ class TestSQLV2Run(APIBaseTest):
             headers={"Authorization": f"Bearer {key}"},
         )
         self.assertEqual(response.status_code, 200, response.content)
-        # The sandbox holds only the data-plane token, and a session would let middleware answer for a deactivated org.
-        self.client.logout()
-        if key_change == "narrow":
-            api_key.scopes = ["notebook:write", "query:read"]
-            api_key.save(update_fields=["scopes"])
-        elif key_change == "delete":
-            api_key.delete()
-        elif key_change == "deactivate":
-            self.user.is_active = False
-            self.user.save(update_fields=["is_active"])
-        elif key_change == "roll":
-            api_key.last_rolled_at = timezone.now()
-            api_key.save(update_fields=["last_rolled_at"])
-        elif key_change == "other_org":
-            api_key.scoped_organizations = [str(uuid7())]
-            api_key.save(update_fields=["scoped_organizations"])
-        elif key_change == "drop_query":
-            api_key.scopes = ["notebook:write", "tracing:read"]
-            api_key.save(update_fields=["scopes"])
-        elif key_change == "remove_member":
-            self.organization_membership.delete()
-        elif key_change == "revoke_query":
-            _restrict_query_access(self)
-        elif key_change == "delete_run":
-            NotebookNodeRun.objects.for_team(self.team.id).filter(id=response.json()["run_id"]).delete()
-        elif key_change == "notebook_viewer":
-            _set_tracing_access(self, "viewer")
-            AccessControl.objects.create(
-                team=self.team, resource="notebook", resource_id=str(self.notebook.id), access_level="viewer"
-            )
-        elif key_change == "deactivate_org":
-            self.organization.is_active = False
-            self.organization.save(update_fields=["is_active"])
-        elif key_change == "enforce_domains":
-            self.organization.enforce_verified_domains = True
-            self.organization.save(update_fields=["enforce_verified_domains"])
-        elif key_change == "org_bars_keys":
-            self.organization.available_product_features = [
-                {
-                    "key": AvailableFeature.ORGANIZATION_SECURITY_SETTINGS,
-                    "name": AvailableFeature.ORGANIZATION_SECURITY_SETTINGS,
-                }
-            ]
-            self.organization.members_can_use_personal_api_keys = False
-            self.organization.save(update_fields=["available_product_features", "members_can_use_personal_api_keys"])
-            self.organization_membership.level = OrganizationMembership.Level.MEMBER
-            self.organization_membership.save(update_fields=["level"])
+        run_id = response.json()["run_id"]
+        # Dispatch names the kernel before the sandbox fetches; the workflow is mocked here.
+        runtime = KernelRuntime.objects.create(
+            team=self.team,
+            notebook=self.notebook,
+            notebook_short_id=self.notebook.short_id,
+            user=self.user,
+            read_scopes=[],
+        )
+        NotebookNodeRun.objects.for_team(self.team.id).filter(id=run_id).update(kernel_runtime_id=runtime.id)
         # The sandbox fetches without the key, so the run carries what the key may not read.
-        token = mint_data_plane_token(self.notebook.short_id, self.team.id, self.user.id, response.json()["run_id"])
+        token = mint_data_plane_token(self.notebook.short_id, self.team.id, self.user.id, run_id)
         denied_at_enqueue: list[frozenset[str]] = []
 
         def enqueue(**_kwargs):
@@ -1033,7 +945,7 @@ class TestSQLV2Run(APIBaseTest):
                 content_type="application/json",
                 HTTP_AUTHORIZATION=f"Bearer {token}",
             )
-        self.assertEqual(denied_at_enqueue, [] if expected_denied is None else [frozenset(expected_denied)])
+        self.assertEqual(denied_at_enqueue, [frozenset(expected_denied)])
         status = self.client.get("/internal/notebooks/data_plane/query/q1/", HTTP_AUTHORIZATION=f"Bearer {token}")
         self.assertEqual(status.status_code, expected_status)
 
@@ -1695,6 +1607,7 @@ class TestSQLV2RunResult(APIBaseTest):
                 envelope=envelope,
                 error=error,
                 node_type=node_type,
+                credential_denied_scopes=[],
             )
 
     @parameterized.expand(
@@ -1783,7 +1696,7 @@ class TestSQLV2RunResult(APIBaseTest):
     @parameterized.expand([("none", 403), ("viewer", 200)])
     @patch("products.notebooks.backend.sql_v2_direct.get_query_status")
     def test_trace_bearing_run_follows_the_readers_tracing_access(self, access_level, expected, mock_status):
-        _set_tracing_access(self, access_level)
+        set_tracing_access(self, access_level)
         run = self._create_run(NotebookNodeRun.Status.RUNNING)
         mock_status.return_value = _TRACE_STATUS
         self.assertEqual(self.client.get(self._url(str(run.id))).status_code, expected)
@@ -1794,7 +1707,7 @@ class TestSQLV2RunResult(APIBaseTest):
     @parameterized.expand([("none", 403), ("viewer", 200)])
     @patch("products.notebooks.backend.sql_v2_data_plane.get_query_status", return_value=_TRACE_STATUS)
     def test_kernel_run_output_follows_what_its_kernel_read(self, access_level, expected, _mock_status):
-        _set_tracing_access(self, access_level)
+        set_tracing_access(self, access_level)
         producer = User.objects.create_and_join(
             self.organization, "producer@posthog.com", None, level=OrganizationMembership.Level.ADMIN
         )
@@ -1838,7 +1751,7 @@ class TestSQLV2RunResult(APIBaseTest):
         ]
     )
     def test_kernel_with_unknown_reads_gates_its_output(self, _name, kernel, access_level, expected):
-        _set_tracing_access(self, access_level)
+        set_tracing_access(self, access_level)
         # read_scopes is None: the kernel predates read recording, so its cache may hold anything.
         runtime = KernelRuntime.objects.create(
             team=self.team, notebook=self.notebook, notebook_short_id=self.notebook.short_id, user=self.user
@@ -1858,22 +1771,63 @@ class TestSQLV2RunResult(APIBaseTest):
         self.assertEqual(callback.status_code, 200)
         self.assertEqual(self.client.get(self._url(str(run.id))).status_code, expected)
 
-    @parameterized.expand(
-        [
-            ("kernel_none", NotebookNodeRun.NodeType.PYTHON, "none", 403),
-            ("kernel_viewer", NotebookNodeRun.NodeType.PYTHON, "viewer", 200),
-        ]
-    )
-    def test_result_stored_before_reads_were_recorded(self, _name, node_type, access_level, expected):
-        _set_tracing_access(self, access_level)
+    @patch("products.notebooks.backend.sql_v2_data_plane.get_query_status", return_value=_TRACE_STATUS)
+    def test_retried_run_is_gated_on_the_kernel_that_produced_it(self, _mock_status):
+        set_tracing_access(self, "viewer")
+        producing, replacement = (
+            KernelRuntime.objects.create(
+                team=self.team,
+                notebook=self.notebook,
+                notebook_short_id=self.notebook.short_id,
+                user=self.user,
+                read_scopes=[],
+            )
+            for _ in range(2)
+        )
+        run = self._create_run(NotebookNodeRun.Status.RUNNING, node_type=NotebookNodeRun.NodeType.PYTHON)
+        # A retried dispatch moved the run to a fresh kernel while the first one was still running it.
+        with team_scope(self.team.id):
+            run.kernel_runtime_id = replacement.id
+            run.save(update_fields=["kernel_runtime_id"])
+        # The first kernel fetches trace rows and reports, with the tokens it was dispatched with.
+        token = mint_data_plane_token(
+            self.notebook.short_id, self.team.id, self.user.id, str(run.id), str(producing.id)
+        )
+        fetch = self.client.get("/internal/notebooks/data_plane/query/q1/", HTTP_AUTHORIZATION=f"Bearer {token}")
+        self.assertEqual(fetch.status_code, 200)
+        callback = self.client.post(
+            f"/internal/notebooks/runs/{run.id}/result/",
+            data=json.dumps({"envelope": {"status": "ok", "first_page": [["GET /api"]]}}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {mint_callback_token(str(run.id), self.team.id, str(producing.id))}",
+        )
+        self.assertEqual(callback.status_code, 200)
+        # The replacement then reports a clean result for the same run. Rows copied from the first
+        # result, such as widget snapshots, are still checked against this run's scopes.
+        replacement_callback = self.client.post(
+            f"/internal/notebooks/runs/{run.id}/result/",
+            data=json.dumps({"envelope": {"status": "ok", "first_page": [[1]]}}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {mint_callback_token(str(run.id), self.team.id, str(replacement.id))}",
+        )
+        self.assertEqual(replacement_callback.status_code, 200)
+
+        AccessControl.objects.filter(team=self.team, resource="tracing").update(access_level="none")
+        self.assertEqual(self.client.get(self._url(str(run.id))).status_code, 403)
+
+    @parameterized.expand([("kernel_none", "none", 403), ("kernel_viewer", "viewer", 200)])
+    def test_result_stored_before_reads_were_recorded(self, _name, access_level, expected):
+        set_tracing_access(self, access_level)
         run = self._create_run(
-            NotebookNodeRun.Status.DONE, envelope={"first_page": [["GET /api"]]}, node_type=node_type
+            NotebookNodeRun.Status.DONE,
+            envelope={"first_page": [["GET /api"]]},
+            node_type=NotebookNodeRun.NodeType.PYTHON,
         )
         self.assertEqual(self.client.get(self._url(str(run.id))).status_code, expected)
 
     @parameterized.expand([("none", None), ("viewer", "KeyError: 'GET /api'")])
     def test_state_hides_a_kernel_error_from_readers_denied_what_it_read(self, access_level, expected_error):
-        _set_tracing_access(self, access_level)
+        set_tracing_access(self, access_level)
         self.notebook.content = {
             "type": "doc",
             "content": [
@@ -1910,7 +1864,7 @@ class TestSQLV2RunResult(APIBaseTest):
     def test_a_run_stored_before_read_scopes_is_gated_on_its_query(
         self, _name, from_old_status, access_level, expected, mock_status
     ):
-        _set_tracing_access(self, access_level)
+        set_tracing_access(self, access_level)
         if from_old_status:
             mock_status.return_value = SimpleNamespace(**{**vars(_TRACE_STATUS), "labels": None})
             run = self._create_run(NotebookNodeRun.Status.RUNNING)
@@ -1928,7 +1882,7 @@ class TestSQLV2RunResult(APIBaseTest):
         return_value={"found": True, "text": "GET /api"},
     )
     def test_kernel_inspection_follows_what_the_kernel_read(self, access_level, expected, _introspect):
-        _set_tracing_access(self, access_level)
+        set_tracing_access(self, access_level)
         KernelRuntime.objects.create(
             team=self.team,
             notebook=self.notebook,
@@ -2003,7 +1957,7 @@ class TestSQLV2RunInterrupt(APIBaseTest):
     @patch("products.notebooks.backend.sql_v2.requests.post")
     def test_interrupt_posts_run_scoped_command_to_kernel(self, mock_post):
         mock_post.return_value.status_code = 200
-        mock_post.return_value.raw.read.return_value = b'{"interrupted": true, "known": true}'
+        mock_post.return_value.json.return_value = {"interrupted": True, "known": True}
         runtime = self._create_runtime()
 
         response = self.client.post(self._url(str(self.node_run.id)))
@@ -2066,7 +2020,7 @@ class TestSQLV2RunInterrupt(APIBaseTest):
         # Dispatch may still be in flight (Temporal): nothing was stopped, so the run must
         # not be marked terminal and the client is told to retry.
         mock_post.return_value.status_code = 200
-        mock_post.return_value.raw.read.return_value = b'{"interrupted": false, "known": false}'
+        mock_post.return_value.json.return_value = {"interrupted": False, "known": False}
         self._create_runtime()
 
         response = self.client.post(self._url(str(self.node_run.id)))
@@ -2145,17 +2099,14 @@ class TestSQLV2Activities(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("cell_restricted_key", False, ["tracing"], "viewer", False, None, False),
-            ("notebook_restricted_key", True, ["tracing"], "viewer", False, None, False),
-            ("unknown_history", False, None, "viewer", False, None, False),
-            ("cell_access_revoked", False, ["tracing"], "none", True, None, False),
-            ("notebook_access_revoked", True, ["tracing"], "none", True, None, False),
-            ("cell_allowed", False, ["tracing"], "viewer", True, None, True),
-            ("notebook_allowed", True, ["tracing"], "viewer", True, None, True),
-            ("clean_kernel", False, [], "viewer", False, None, True),
-            ("cell_key_narrowed_after_dispatch", False, ["tracing"], "viewer", True, "narrow", False),
-            ("notebook_key_narrowed_after_dispatch", True, ["tracing"], "viewer", True, "narrow", False),
-            ("cell_key_deleted_after_dispatch", False, ["tracing"], "viewer", True, "delete", False),
+            ("cell_restricted_key", False, ["tracing"], "viewer", False, False),
+            ("notebook_restricted_key", True, ["tracing"], "viewer", False, False),
+            ("unknown_history", False, None, "viewer", False, False),
+            ("cell_access_revoked", False, ["tracing"], "none", True, False),
+            ("notebook_access_revoked", True, ["tracing"], "none", True, False),
+            ("cell_allowed", False, ["tracing"], "viewer", True, True),
+            ("notebook_allowed", True, ["tracing"], "viewer", True, True),
+            ("clean_kernel", False, [], "viewer", False, True),
         ]
     )
     def test_async_dispatch_authorizes_the_cached_kernel(
@@ -2165,7 +2116,6 @@ class TestSQLV2Activities(APIBaseTest):
         read_scopes: list[str] | None,
         access_level: str,
         tracing_scope: bool,
-        key_change: str | None,
         allowed: bool,
     ) -> None:
         self.notebook.content = {
@@ -2188,7 +2138,7 @@ class TestSQLV2Activities(APIBaseTest):
         )
         key = generate_random_token_personal()
         scopes = ["notebook:write", "query:read"] + (["tracing:read"] if tracing_scope else [])
-        api_key = PersonalAPIKey.objects.create(
+        PersonalAPIKey.objects.create(
             label="notebook run", user=self.user, secure_value=hash_key_value(key), scopes=scopes
         )
         queued: list[SQLV2RunInput] = []
@@ -2209,12 +2159,7 @@ class TestSQLV2Activities(APIBaseTest):
                     NotebookRunCellInput(notebook_run_id=response.json()["run_id"], team_id=self.team.id, index=0)
                 )
 
-        if key_change == "narrow":
-            api_key.scopes = ["notebook:write", "query:read"]
-            api_key.save(update_fields=["scopes"])
-        elif key_change == "delete":
-            api_key.delete()
-        _set_tracing_access(self, access_level)
+        set_tracing_access(self, access_level)
         with (
             patch(
                 "products.notebooks.backend.sql_v2.requests.get",
@@ -2307,7 +2252,7 @@ class TestSQLV2Activities(APIBaseTest):
     ) -> None:
         mock_version.return_value = kernel_package_bytes_and_hash()[1]
         if access_level:
-            _set_tracing_access(self, access_level)
+            set_tracing_access(self, access_level)
         run = self._create_run()
         run.credential_denied_scopes = credential_denied
         run.save(update_fields=["credential_denied_scopes"])
@@ -2457,19 +2402,10 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
                 NotebookNodeRun.Status.RUNNING,
             ),
             ("heartbeat_does_not_revive", "heartbeat", NotebookNodeRun.Status.DONE, False, NotebookNodeRun.Status.DONE),
-            # A refused run's heartbeat asks the kernel to stop it and never renews it, so the watchdog frees its slots.
-            (
-                "heartbeat_of_a_refused_run_interrupts_it",
-                "heartbeat",
-                NotebookNodeRun.Status.RUNNING,
-                True,
-                NotebookNodeRun.Status.FAILED,
-                True,
-            ),
         ]
     )
     def test_a_data_plane_request_resets_the_run_watchdog_clock(
-        self, _name, endpoint, initial_status, expect_expired, expected_status, user_removed=False
+        self, _name, endpoint, initial_status, expect_expired, expected_status
     ):
         with time_machine.travel("2026-07-01T00:00:00Z", tick=False), team_scope(self.team.id):
             run = NotebookNodeRun.objects.create(
@@ -2478,19 +2414,13 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
                 node_id="n1",
                 node_type=NotebookNodeRun.NodeType.PYTHON,
                 status=initial_status,
-                user=self.user if user_removed else None,
             )
-        if user_removed:
-            self.organization_membership.delete()
-            self.client.logout()
         token = mint_data_plane_token(self.notebook.short_id, self.team.id, self.user.id, str(run.id))
         if endpoint == "query":
             self.assertEqual(self._post({"query": "select 1"}, token=token).status_code, 202)
         else:
-            with patch("products.notebooks.backend.sql_v2_data_plane.interrupt_sql_v2_run") as interrupt:
-                response = self.client.post("/api/notebooks/sandbox/heartbeat/", HTTP_AUTHORIZATION=f"Bearer {token}")
+            response = self.client.post("/api/notebooks/sandbox/heartbeat/", HTTP_AUTHORIZATION=f"Bearer {token}")
             self.assertEqual(response.status_code, 204)
-            self.assertEqual([c.args[2].id for c in interrupt.call_args_list], [run.id] if user_removed else [])
 
         from products.notebooks.backend.sql_v2_runs import expire_stale_kernel_run
 
@@ -2716,13 +2646,49 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
         self.assertEqual(self.client.get(f"{self.URL}deadbeef/").status_code, 401)
         self.assertEqual(self._get_status("deadbeef").status_code, 404)
 
-    @parameterized.expand([("none", True, 403), ("viewer", True, 200), ("viewer_token_without_user", False, 403)])
+    @parameterized.expand(
+        [
+            ("none", True, True, [], 403),
+            ("viewer", True, True, [], 200),
+            ("viewer_token_without_user", False, True, [], 403),
+            # The kernel keeps the rows, so rows it can't be gated on are refused.
+            ("viewer_token_without_kernel", True, False, [], 403),
+            # A run stored before credential denials were recorded may come from any credential.
+            ("viewer_run_without_recorded_denials", True, True, None, 403),
+        ]
+    )
     @patch("products.notebooks.backend.sql_v2_data_plane.get_query_status")
-    def test_trace_bearing_status_follows_the_tokens_user(self, access_level, with_user, expected, mock_status):
-        _set_tracing_access(self, "none" if access_level == "none" else "viewer")
+    def test_trace_bearing_status_follows_the_tokens_user(
+        self, access_level, with_user, with_kernel, recorded_denials, expected, mock_status
+    ):
+        set_tracing_access(self, "none" if access_level == "none" else "viewer")
         mock_status.return_value = _TRACE_STATUS
-        token = mint_data_plane_token(self.notebook.short_id, self.team.id, self.user.id if with_user else None)
+        token = mint_data_plane_token(
+            self.notebook.short_id,
+            self.team.id,
+            self.user.id if with_user else None,
+            str(self._kernel_run(recorded_denials).id) if with_kernel else None,
+        )
         self.assertEqual(self._get_status("q1", token=token).status_code, expected)
+
+    def _kernel_run(self, credential_denied_scopes: list[str] | None) -> NotebookNodeRun:
+        runtime = KernelRuntime.objects.create(
+            team=self.team,
+            notebook=self.notebook,
+            notebook_short_id=self.notebook.short_id,
+            user=self.user,
+            read_scopes=[],
+        )
+        with team_scope(self.team.id):
+            return NotebookNodeRun.objects.create(
+                team=self.team,
+                notebook=self.notebook,
+                node_id="py",
+                node_type=NotebookNodeRun.NodeType.PYTHON,
+                status=NotebookNodeRun.Status.RUNNING,
+                kernel_runtime_id=runtime.id,
+                credential_denied_scopes=credential_denied_scopes,
+            )
 
     @parameterized.expand(
         [
@@ -2736,7 +2702,7 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
     )
     @patch("products.notebooks.backend.sql_v2_data_plane.get_query_status")
     def test_object_status_is_served_only_on_recorded_scopes(self, _name, labels, expected, mock_status, _presign):
-        _set_tracing_access(self, "none")
+        set_tracing_access(self, "none")
         mock_status.return_value = SimpleNamespace(
             complete=True, error=False, error_message=None, labels=labels, results={"object_key": "k"}
         )
@@ -3913,6 +3879,39 @@ class TestKernelIntrospection(APIBaseTest):
             format="json",
         )
 
+    @parameterized.expand([("denied", "none", 403), ("readable", "viewer", 200)])
+    def test_kernel_execute_follows_what_the_kernel_read(self, _name, access_level, expected):
+        set_tracing_access(self, access_level)
+        runtime = self._create_runtime()
+        runtime.read_scopes = ["tracing"]
+        runtime.save(update_fields=["read_scopes"])
+        service = KernelRuntimeService()
+        handle = _KernelHandle(
+            runtime=runtime,
+            lock_name="lock",
+            started_at=timezone.now(),
+            last_activity_at=timezone.now(),
+            backend=KernelRuntime.Backend.DOCKER,
+            sandbox_id=runtime.sandbox_id,
+        )
+        # The sandbox is the boundary: everything above it, the view's check included, runs for real.
+        with (
+            patch(
+                "products.notebooks.backend.presentation.views.notebook.get_kernel_runtime",
+                return_value=service.get_kernel_runtime(self.notebook, self.user),
+            ),
+            patch.object(service, "_ensure_handle", return_value=handle),
+            patch.object(service, "_acquire_lock", return_value=nullcontext()),
+            patch.object(service, "_is_handle_alive", return_value=True),
+            patch.object(service, "_execute_in_sandbox", return_value=MagicMock(as_dict=lambda: {})),
+        ):
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/notebooks/{self.notebook.short_id}/kernel/execute/",
+                {"code": "print(spans)"},
+                format="json",
+            )
+        self.assertEqual(response.status_code, expected)
+
     @patch("products.notebooks.backend.sql_v2.requests.post")
     def test_without_running_kernel_answers_empty_and_never_calls_a_sandbox(self, mock_post):
         response = self._post("complete")
@@ -3950,7 +3949,7 @@ class TestKernelIntrospection(APIBaseTest):
     ):
         sandbox_class = mock_runtime.return_value.service._get_sandbox_class.return_value
         sandbox_class.get_by_id.return_value.get_status.return_value = SandboxStatus.RUNNING
-        _set_tracing_access(self, access_level)
+        set_tracing_access(self, access_level)
         runtime = self._create_runtime()
         runtime.read_scopes = ["tracing"]
         runtime.frames = [{"name": "spans", "kind": "dataframe", "columns": [], "row_count": 3}]

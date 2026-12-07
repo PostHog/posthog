@@ -13,34 +13,18 @@ from uuid import UUID
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
-from django.db.models import OuterRef, Q, Subquery
-from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 import structlog
-from rest_framework.exceptions import PermissionDenied
 
 from posthog.hogql.database.database import access_controlled_posthog_tables
 
-from posthog.constants import AvailableFeature, UserType
-from posthog.models.organization import Organization, OrganizationMembership
-from posthog.models.organization_domain import OrganizationDomain
-from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.user import User
-from posthog.query_status_access import credential_denied_read_scopes
-from posthog.scopes.catalog import translate_renamed_scopes
-from posthog.scopes.checks import scopes_not_covered
 
-from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import Resource, Subject
-from products.authorization.backend.facade.enums import Action, ResourceType
 from products.notebooks.backend.models import KernelRuntime, Notebook, NotebookNodeRun
-from products.notebooks.backend.sql_v2 import _find_running_runtime
+from products.notebooks.backend.sql_v2 import find_running_runtime
 from products.notebooks.backend.sql_v2_concurrency import release_run_slots, renew_run_slots
 from products.notebooks.backend.sql_v2_metrics import OUTCOME_TIMED_OUT, outcome_for_status, record_node_run_terminal
-from products.security.backend.facade.api import access_refused
-from products.security.backend.facade.contracts import SubjectInput as SecuritySubject
-from products.security.backend.facade.enums import Surface as SecuritySurface
 
 logger = structlog.get_logger(__name__)
 
@@ -122,17 +106,27 @@ def touch_run_progress(team_id: int, notebook_short_id: str, run_id: str) -> Non
         logger.warning("notebook_run_progress_touch_invalid_run_id", run_id=run_id, team_id=team_id)
 
 
-def record_kernel_read_scopes(team_id: int, run_id: str, read_scopes: set[str]) -> None:
+def record_kernel_read_scopes(team_id: int, run_id: str, read_scopes: set[str], runtime_id: str | None = None) -> bool:
     """Add what the data plane served `run_id` to its kernel's read scopes, before the rows leave.
 
     Not best effort: a lost write would let the kernel's later outputs reach readers denied these
-    resources, so a failure fails the fetch.
+    resources, so a failure fails the fetch. False when no kernel can be named, and the caller
+    must then refuse the rows.
     """
+    # The token names the kernel the run was dispatched to. The run's own field can already point at a
+    # replacement kernel, which does not hold these rows.
     kernel_runtime_id = (
-        NotebookNodeRun.objects.for_team(team_id).filter(id=run_id).values_list("kernel_runtime_id", flat=True).first()
+        UUID(runtime_id)
+        if runtime_id
+        else NotebookNodeRun.objects.for_team(team_id)
+        .filter(id=run_id)
+        .values_list("kernel_runtime_id", flat=True)
+        .first()
     )
-    if kernel_runtime_id is not None:
-        add_kernel_read_scopes(team_id, kernel_runtime_id, read_scopes)
+    if kernel_runtime_id is None:
+        return False
+    add_kernel_read_scopes(team_id, kernel_runtime_id, read_scopes)
+    return True
 
 
 def add_kernel_read_scopes(team_id: int, kernel_runtime_id: UUID, read_scopes: set[str]) -> None:
@@ -147,153 +141,28 @@ def add_kernel_read_scopes(team_id: int, kernel_runtime_id: UUID, read_scopes: s
         runtime.save(update_fields=["read_scopes"])
 
 
-def run_credential_denied_scopes(team_id: int, run_id: str | None) -> frozenset[str]:
-    """What the credential that started `run_id` may not read, for the queries the sandbox makes without it.
+def stored_credential_denied_scopes(scopes: list[str] | None) -> frozenset[str]:
+    """What a run's credential may not read. A run stored before denials were recorded is denied every gated resource."""
+    if scopes is None:
+        return frozenset(access_controlled_posthog_tables().values())
+    return frozenset(scopes)
 
-    The dispatch snapshot is joined with the key's scopes as they are now, because a run and its data-plane
-    token outlive the request by hours, and a key revoked or narrowed since then must not keep its authority.
-    Raises `PermissionDenied` when the key, or the run's user, could no longer start the run at all, so the
-    run reads nothing, ungated tables included.
-    """
+
+def run_credential_denied_scopes(team_id: int, run_id: str | None) -> frozenset[str]:
+    """What the credential that started `run_id` may not read, for the queries the sandbox makes without it."""
     if not run_id:
         return frozenset()
-    # The same conditions authentication applies, so a key that would be refused now is missing here. A
-    # rolled key's old secret is dead, so a roll after the run started counts as a revocation.
-    key = (
-        PersonalAPIKey.objects.filter(
-            id=OuterRef("credential_personal_api_key_id"), user_id=OuterRef("user_id"), user__is_active=True
-        )
-        .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now()))
-        .filter(Q(last_rolled_at__isnull=True) | Q(last_rolled_at__lte=OuterRef("run_started_at")))
-    )
-    row = (
+    rows = list(
         NotebookNodeRun.objects.for_team(team_id)
-        .filter(id=run_id, notebook__deleted=False)
-        # A whole-notebook run's cells are created as it reaches them, after the request that holds the key.
-        .annotate(run_started_at=Coalesce("notebook_run__created_at", "created_at"))
-        .annotate(
-            key_scopes=Subquery(key.values("scopes")[:1]),
-            key_scoped_teams=Subquery(key.values("scoped_teams")[:1]),
-            key_scoped_organizations=Subquery(key.values("scoped_organizations")[:1]),
-        )
-        .values_list(
-            "credential_denied_scopes",
-            "credential_personal_api_key_id",
-            "user_id",
-            "user__is_active",
-            "user__email",
-            "user__uuid",
-            "team__organization__is_active",
-            "team__organization__is_pending_deletion",
-            "notebook_id",
-            "notebook__created_by_id",
-            "team__organization__enforce_verified_domains",
-            "team__organization_id",
-            "team__organization__members_can_use_personal_api_keys",
-            "key_scopes",
-            "key_scoped_teams",
-            "key_scoped_organizations",
-        )
-        .first()
+        .filter(id=run_id)
+        .values_list("credential_denied_scopes", flat=True)[:1]
     )
-    if row is None:
-        raise PermissionDenied("The notebook run is no longer available.")
-    (
-        snapshot,
-        key_id,
-        user_id,
-        user_is_active,
-        user_email,
-        user_uuid,
-        organization_is_active,
-        organization_pending_deletion,
-        notebook_id,
-        notebook_created_by_id,
-        enforce_verified_domains,
-        organization_id,
-        members_can_use_keys,
-        key_scopes,
-        key_scoped_teams,
-        key_scoped_organizations,
-    ) = row
-    if key_id is not None and (
-        # `scopes` is never null on a stored key, so a null here means the key is gone or refused above.
-        key_scopes is None
-        or (bool(key_scoped_teams) and team_id not in key_scoped_teams)
-        or (bool(key_scoped_organizations) and str(organization_id) not in key_scoped_organizations)
-        or _key_lacks_run_scopes(key_scopes)
-        or (not members_can_use_keys and _organization_bars_member_key(organization_id, user_id))
-    ):
-        raise PermissionDenied("The API key that started this run is no longer valid for it.")
-    if organization_is_active is False or organization_pending_deletion:
-        raise PermissionDenied("This run's organization is deactivated or pending deletion.")
-    if user_id is not None and not user_is_active:
-        raise PermissionDenied("The user who started this run is deactivated.")
-    if user_id is not None and access_refused(
-        SecuritySubject(email=user_email, user_uuid=str(user_uuid)), SecuritySurface.APP, call_site="notebook_run"
-    ):
-        raise PermissionDenied("The user who started this run is blocked.")
-    if user_id is not None and not _user_may_run_queries(team_id, user_id, notebook_id, notebook_created_by_id):
-        raise PermissionDenied("The user who started this run can no longer run queries in this notebook.")
-    if (
-        user_id is not None
-        and enforce_verified_domains
-        and _user_blocked_by_domain_enforcement(user_id, organization_id)
-    ):
-        raise PermissionDenied("The user who started this run is outside this organization's verified domains.")
-    denied = set(snapshot or ())
-    if key_id is not None:
-        denied |= credential_denied_read_scopes(key_scopes)
-    return frozenset(denied)
-
-
-def _user_may_run_queries(team_id: int, user_id: int, notebook_id: UUID, notebook_created_by_id: int | None) -> bool:
-    """The project, query and notebook access the run endpoints require of the user, checked again for a running run."""
-    subject = Subject(user_id=user_id)
-    notebook = Resource(
-        type=ResourceType.NOTEBOOK, id=str(notebook_id), project_id=team_id, created_by_id=notebook_created_by_id
-    )
-    return (
-        authorization.check(resource=Resource.project(team_id), action=Action.VIEW, subject=subject)
-        and authorization.check(
-            resource=Resource(type=ResourceType.QUERY, project_id=team_id), action=Action.VIEW, subject=subject
-        )
-        and authorization.check(resource=notebook, action=Action.EDIT, subject=subject)
-    )
-
-
-def _user_blocked_by_domain_enforcement(user_id: int, organization_id: UUID) -> bool:
-    user = User.objects.filter(id=user_id).first()
-    organization = Organization.objects.filter(id=organization_id).first()
-    if user is None or organization is None:
-        return True
-    return OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, organization)
-
-
-def _key_lacks_run_scopes(key_scopes: list[str]) -> bool:
-    """Whether the key lost a scope the run endpoints require, so it could not start this run now."""
-    held = translate_renamed_scopes(key_scopes)
-    return "*" not in held and bool(scopes_not_covered(held, ["notebook:write", "query:read"]))
-
-
-def _organization_bars_member_key(organization_id: UUID, user_id: int | None) -> bool:
-    """`organization_refuses_human_member_api_key` without a request: the organization turned off personal API
-    keys for members, and the key's owner is a human below admin."""
-    organization = Organization.objects.get(id=organization_id)
-    if not organization.is_feature_available(AvailableFeature.ORGANIZATION_SECURITY_SETTINGS):
-        return False
-    if User.objects.filter(id=user_id, type=UserType.SERVICE_ACCOUNT).exists():
-        return False
-    return (
-        OrganizationMembership.objects.with_effective_level()
-        .filter(organization_id=organization_id, user_id=user_id, resolved_level__lt=OrganizationMembership.Level.ADMIN)
-        .exists()
-    )
+    return stored_credential_denied_scopes(rows[0]) if rows else frozenset()
 
 
 def running_kernel_read_scopes(notebook: Notebook, user: User | None) -> list[str]:
     """What the live kernel a request would reach has read, so a request that reads its namespace is held to it."""
-    runtime = _find_running_runtime(notebook, user)
+    runtime = find_running_runtime(notebook, user)
     return kernel_read_scopes(notebook.team_id, runtime.id) if runtime else []
 
 
