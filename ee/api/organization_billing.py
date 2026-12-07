@@ -529,6 +529,26 @@ class SelfBuildCostThrottle(SimpleRateThrottle):
 
     scope = "billing_self_build_cost"
     rate = "20/minute"
+    # Assigned by SimpleRateThrottle.__init__ from the parsed rate; the stubs don't declare them.
+    num_requests: int
+    duration: int
+
+    def allow_request(self, request: Request, view: Any) -> bool:
+        # A counter incremented in place, because SimpleRateThrottle reads the history, appends and writes it
+        # back: requests that arrive together each see a history under the limit, and all of them reach billing.
+        self.key = self.get_cache_key(request, view)
+        self.cache.add(self.key, 0, self.duration)
+        try:
+            count = self.cache.incr(self.key)
+        except ValueError:
+            # The window expired between the add and the incr, so this request starts the next one.
+            self.cache.set(self.key, 1, self.duration)
+            count = 1
+        return count <= self.num_requests
+
+    def wait(self) -> float:
+        # The counter keeps no timestamps for SimpleRateThrottle.wait to read, so retry after the whole window.
+        return float(self.duration)
 
     def get_cache_key(self, request: Request, view: Any) -> str:
         return self.cache_format % {"scope": self.scope, "ident": str(view.organization.id)}

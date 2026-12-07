@@ -1,10 +1,14 @@
 import json
+import threading
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any, cast
+from uuid import uuid4
 
 import time_machine
 from unittest.mock import MagicMock, patch
 
+from django.core.cache.backends.base import BaseCache
 from django.db import models
 from django.test import SimpleTestCase
 from django.utils import timezone
@@ -1318,6 +1322,44 @@ class TestOrganizationBillingSelfBuildCost(OrganizationBillingTestMixin, APILice
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         mock_get.assert_not_called()
+
+
+class _Lockstep:
+    """Makes two callers take turns on every cache operation, the way two requests interleave on one Redis."""
+
+    def __init__(self, cache: Any, turn: threading.Barrier) -> None:
+        self._cache = cache
+        self._turn = turn
+
+    def __getattr__(self, name: str) -> Any:
+        operation = getattr(self._cache, name)
+
+        def in_turn(*args: Any, **kwargs: Any) -> Any:
+            self._turn.wait()
+            return operation(*args, **kwargs)
+
+        return in_turn
+
+
+class TestSelfBuildCostThrottle(SimpleTestCase):
+    @patch.object(SelfBuildCostThrottle, "rate", "1/minute")
+    def test_simultaneous_estimates_get_one_slot(self) -> None:
+        view = SimpleNamespace(organization=SimpleNamespace(id=uuid4()))
+        turn = threading.Barrier(2, timeout=5)
+        allowed: list[bool] = []
+
+        def estimate() -> None:
+            throttle = SelfBuildCostThrottle()
+            throttle.cache = cast(BaseCache, _Lockstep(SelfBuildCostThrottle.cache, turn))
+            allowed.append(throttle.allow_request(cast(Any, None), view))
+
+        threads = [threading.Thread(target=estimate) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        self.assertEqual(sorted(allowed), [False, True])
 
 
 class TestSelfBuildCostRequestValidation(SimpleTestCase):
