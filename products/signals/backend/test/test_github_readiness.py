@@ -171,6 +171,13 @@ class TestGitHubReadiness(BaseTest):
         with (
             patch.object(sweep_github_outage_reports, "delay", side_effect=sweep_github_outage_reports.run),
             patch.object(resume_github_blocked_reports, "delay", side_effect=resume_github_blocked_reports.run),
+            patch.object(
+                resume_github_blocked_reports,
+                "apply_async",
+                side_effect=lambda args=(), kwargs=None, **_: resume_github_blocked_reports.run(
+                    *args, **(kwargs or {})
+                ),
+            ),
             patch("products.signals.backend.github_readiness_tasks.async_connect", new=AsyncMock(return_value=client)),
             patch("products.signals.backend.github_optional.get_feature_flag_or_none", return_value=False),
             patch(
@@ -208,6 +215,13 @@ class TestGitHubReadiness(BaseTest):
             patch("products.signals.backend.github_readiness_tasks.SWEEP_TEAM_BATCH_SIZE", 1),
             patch.object(sweep_github_outage_reports, "delay", side_effect=sweep_github_outage_reports.run),
             patch.object(resume_github_blocked_reports, "delay", side_effect=resume_github_blocked_reports.run),
+            patch.object(
+                resume_github_blocked_reports,
+                "apply_async",
+                side_effect=lambda args=(), kwargs=None, **_: resume_github_blocked_reports.run(
+                    *args, **(kwargs or {})
+                ),
+            ),
             patch("products.signals.backend.github_readiness_tasks.async_connect", new=AsyncMock(return_value=client)),
             patch("products.signals.backend.github_optional.get_feature_flag_or_none", return_value=True),
         ):
