@@ -73,6 +73,17 @@ def _leave_an_orphan(args: dict[str, Any]) -> JsonValue:
     return {"orphan": pid}
 
 
+def _claim_done_and_wait(args: dict[str, Any]) -> JsonValue:
+    # Handler code can find the status pipe and claim that the call is done.
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            if os.readlink(f"/proc/self/fd/{fd}").startswith("pipe:") and int(fd) > 2:
+                os.write(int(fd), b"!")
+        except OSError:
+            continue
+    return _wait_for_release(args)
+
+
 def _log() -> JsonValue:
     structlog.get_logger("connector_gateway_test").warning("connector_gateway_test_structlog")
     logging.getLogger("connector_gateway_test").warning("connector_gateway_test_stdlib")
@@ -108,6 +119,8 @@ def handle(request: ActionRequest, deadline: Deadline) -> JsonValue:
             return None
         case "wait":
             return _wait_for_release(args)
+        case "claim_done":
+            return _claim_done_and_wait(args)
         case "deadline":
             return deadline.expires_at
         case "orphan":

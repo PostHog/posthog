@@ -177,12 +177,13 @@ def test_call_past_its_deadline_never_starts_a_child(dispatcher: ForkserverDispa
     assert _exits("timeout") == before
 
 
-def test_child_past_its_deadline_is_killed(dispatcher: ForkserverDispatcher, tmp_path: Path) -> None:
+@pytest.mark.parametrize("behaviour", ["wait", "claim_done"], ids=["waits", "claims to be done and waits"])
+def test_child_past_its_deadline_is_killed(dispatcher: ForkserverDispatcher, tmp_path: Path, behaviour: str) -> None:
     pid_file = tmp_path / "pid"
     before = _exits("timeout")
     started = time.monotonic()
 
-    response = _run(dispatcher, "wait", seconds=0.5, pid_file=str(pid_file))
+    response = _run(dispatcher, behaviour, seconds=0.5, pid_file=str(pid_file))
 
     assert time.monotonic() - started < 3
     assert response.error is not None

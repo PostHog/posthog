@@ -326,7 +326,8 @@ class Forkserver:
 
     @staticmethod
     def _killable(child: _Child) -> bool:
-        return not (child.timed_out or child.cancelled or child.done)
+        # Handler code runs in the child and can write to the status pipe, so `done` never stops a kill.
+        return not (child.timed_out or child.cancelled)
 
     def _accept(self) -> None:
         assert self._listener is not None
