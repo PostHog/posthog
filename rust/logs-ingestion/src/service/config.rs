@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
+use crate::internal_logs_producer::InternalLogsProducerConfig;
 use crate::js::{JsObject, JsValue};
+use crate::otel_metrics::OtelMetricsConfig;
 use crate::pipeline::LogsIngestionConsumerConfig;
 use crate::transformations::{LogsTransformerConfig, LOG_ENTRIES_OUTPUT};
 
@@ -23,6 +25,8 @@ pub const SHADOW_GROUP_SUFFIX: &str = "-rust-shadow";
 pub const NODE_DEFAULT_CONFIG_CONSUMER_KEYS: &[&str] = &[];
 pub const SHADOW_MODE_KEY: &str = "LOGS_RUST_SHADOW_MODE";
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(60);
+/// The `CDP_INTERNAL_LOGS_SOURCES` token that sends hog transformation logs to the logs product.
+pub const HOG_FUNCTION_TRANSFORMATIONS_SWITCH: &str = "hog_function_transformations";
 
 const PRODUCER_KEYS: &[(&str, &str)] = &[
     ("client.id", "CLIENT_ID"),
@@ -161,6 +165,9 @@ pub struct ServiceConfig {
     pub http_port: u16,
     pub shutdown_timeout: Duration,
     pub transformations: TransformationsConfig,
+    /// Set when the logs consumer sends function logs to the logs product.
+    pub internal_logs: Option<InternalLogsProducerConfig>,
+    pub otel_metrics: OtelMetricsConfig,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -225,11 +232,26 @@ fn node_defaults(env: &Env) -> Vec<(String, JsValue)> {
         ("LOGS_METRICS_RULES_KILLSWITCH", b(false)),
         ("LOGS_METRICS_RULES_EXPORT_URL", s("")),
         ("LOGS_DEFAULT_METRIC_RULES_ENABLED_TEAMS", s("")),
+        ("LOGS_METRICS_RULES_WINDOW_TEAMS", s("")),
+        ("LOGS_METRICS_RULES_WINDOW_MS", n(60000.0)),
         ("LOGS_RETENTION_ENABLED_TEAMS", off_in_prod(())),
         ("LOGS_BACKFILL_ENABLED_TEAMS", off_in_prod(())),
         ("LOGS_RETENTION_KILLSWITCH", b(false)),
         ("LOGS_INTERNAL_INGESTION_ENABLED_TEAMS", s("")),
         ("LOGS_INTERNAL_INGESTION_SIGNING_KEYS", s("")),
+        ("LOGS_INTERNAL_PRODUCER_URL", s("")),
+        ("LOGS_INTERNAL_PRODUCER_TEAMS", s("")),
+        ("LOGS_INTERNAL_PRODUCER_MAX_IN_FLIGHT", n(20.0)),
+        (
+            "LOGS_INTERNAL_PRODUCER_MAX_BUFFERED_BYTES",
+            n(64.0 * 1024.0 * 1024.0),
+        ),
+        ("LOGS_INTERNAL_PRODUCER_RETRY_TIMEOUT_MS", n(300000.0)),
+        ("CDP_INTERNAL_LOGS_SOURCES", s("")),
+        ("OTEL_METRICS_EXPORT_URL", s("")),
+        ("OTEL_METRICS_EXPORT_TOKEN", s("")),
+        ("OTEL_METRICS_EXPORT_INTERVAL_MS", n(15000.0)),
+        ("OTEL_SERVICE_NAME", JsValue::Null),
         ("LOGS_PATTERN_MASKING_ENABLED_TEAMS", s("")),
         ("LOGS_JSON_ATTRIBUTE_PARSING_ENABLED_TEAMS", s("")),
         ("LOGS_JSON_ATTRIBUTE_EXTRACTION_ENABLED_TEAMS", s("")),
@@ -600,7 +622,45 @@ impl ServiceConfig {
                 .max(0.0) as usize,
             },
         };
+        let internal_logs = (kind == ConsumerKind::Logs
+            && get_string(&node, "CDP_INTERNAL_LOGS_SOURCES")
+                .split(',')
+                .any(|source| source.trim() == HOG_FUNCTION_TRANSFORMATIONS_SWITCH))
+        .then(|| InternalLogsProducerConfig {
+            url: get_string(&node, "LOGS_INTERNAL_PRODUCER_URL"),
+            signing_keys: get_string(&node, "LOGS_INTERNAL_INGESTION_SIGNING_KEYS"),
+            teams: get_string(&node, "LOGS_INTERNAL_PRODUCER_TEAMS"),
+            max_in_flight: get_number(&node, "LOGS_INTERNAL_PRODUCER_MAX_IN_FLIGHT").max(0.0)
+                as usize,
+            max_buffered_bytes: get_number(&node, "LOGS_INTERNAL_PRODUCER_MAX_BUFFERED_BYTES")
+                .max(0.0) as usize,
+            retry_timeout: Duration::from_millis(
+                get_number(&node, "LOGS_INTERNAL_PRODUCER_RETRY_TIMEOUT_MS").max(0.0) as u64,
+            ),
+        });
+        let otel_metrics = OtelMetricsConfig {
+            url: get_string(&node, "OTEL_METRICS_EXPORT_URL"),
+            token: get_string(&node, "OTEL_METRICS_EXPORT_TOKEN"),
+            service_name: match node.get("OTEL_SERVICE_NAME") {
+                Some(JsValue::String(name)) => name.to_utf8_lossy().into_owned(),
+                _ => format!(
+                    "node-{}",
+                    env.get("PLUGIN_SERVER_MODE")
+                        .map_or("nodejs", String::as_str)
+                ),
+            },
+            service_version: env
+                .get("COMMIT_SHA")
+                .cloned()
+                .unwrap_or_else(|| "dev".to_string()),
+            instance_id: super::kafka_outputs::hostname(),
+            interval: Duration::from_millis(
+                positive(&node, "OTEL_METRICS_EXPORT_INTERVAL_MS")? as u64
+            ),
+        };
         Ok(Self {
+            internal_logs,
+            otel_metrics,
             kind,
             mode,
             node_env,
@@ -876,5 +936,39 @@ mod tests {
             ),
             (true, 0, vec![true])
         );
+    }
+
+    #[test]
+    fn internal_logs_and_otel_push_follow_the_node_switches() {
+        let c = ServiceConfig::from_env(&node_env(&[])).unwrap();
+        assert_eq!(c.internal_logs, None);
+        assert!(!c.otel_metrics.enabled());
+        assert_eq!(c.otel_metrics.interval, Duration::from_millis(15000));
+        assert_eq!(c.otel_metrics.service_name, "node-ingestion-logs");
+
+        let c = ServiceConfig::from_env(&node_env(&[
+            (
+                "CDP_INTERNAL_LOGS_SOURCES",
+                "hog_function, hog_function_transformations",
+            ),
+            (
+                "LOGS_INTERNAL_PRODUCER_URL",
+                "http://capture-logs/i/v1/logs",
+            ),
+            ("LOGS_INTERNAL_PRODUCER_TEAMS", "2"),
+            ("OTEL_METRICS_EXPORT_URL", "http://capture-logs/v1/metrics"),
+            ("OTEL_METRICS_EXPORT_TOKEN", "phc_x"),
+            ("OTEL_SERVICE_NAME", "logs-rust"),
+            ("LOGS_METRICS_RULES_WINDOW_TEAMS", "2"),
+        ]))
+        .unwrap();
+        let producer = c.internal_logs.unwrap();
+        assert_eq!(producer.teams, "2");
+        assert_eq!(producer.max_in_flight, 20);
+        assert_eq!(producer.retry_timeout, Duration::from_millis(300_000));
+        assert!(c.otel_metrics.enabled());
+        assert_eq!(c.otel_metrics.service_name, "logs-rust");
+        assert_eq!(c.consumer.metrics_rules_window_teams, "2");
+        assert_eq!(c.consumer.metrics_rules_window_ms, 60000.0);
     }
 }

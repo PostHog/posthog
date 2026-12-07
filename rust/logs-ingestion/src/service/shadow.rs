@@ -54,6 +54,22 @@ impl MetricsEmitter for SuppressedMetricsEmitter {
     }
 }
 
+/// Internal logs and the OTLP metrics push post to capture-logs, which writes them to the production logs and metrics products.
+pub struct SuppressedOtlpTransport(pub &'static str);
+
+#[async_trait]
+impl OtlpTransport for SuppressedOtlpTransport {
+    async fn post(
+        &self,
+        _url: &str,
+        _headers: &[(&str, String)],
+        _body: &str,
+    ) -> anyhow::Result<u16> {
+        suppressed(self.0, 1);
+        Ok(200)
+    }
+}
+
 /// `internalFetch` reaches capture-logs without a proxy, so this client opts out instead of a process-wide `NO_PROXY` entry.
 pub struct ReqwestOtlpTransport {
     client: reqwest::Client,
@@ -61,10 +77,14 @@ pub struct ReqwestOtlpTransport {
 
 impl ReqwestOtlpTransport {
     pub fn new() -> anyhow::Result<Self> {
+        Self::with_timeout(std::time::Duration::from_millis(3000))
+    }
+
+    pub fn with_timeout(timeout: std::time::Duration) -> anyhow::Result<Self> {
         Ok(Self {
             client: reqwest::Client::builder()
                 .no_proxy()
-                .timeout(std::time::Duration::from_millis(3000))
+                .timeout(timeout)
                 .build()?,
         })
     }

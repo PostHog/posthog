@@ -31,33 +31,46 @@ pub struct InternalLogs {
     pub team_rules: bool,
 }
 
+/// The sources of the Node `INTERNAL_SOURCE_POLICIES`, with the `service.name` a producer stamps on their logs.
+pub const INTERNAL_SOURCE_SERVICE_NAMES: &[(&str, &str)] = &[
+    ("hog_flow", "posthog-internal-workflows"),
+    ("hog_function", "posthog-internal-hog-functions"),
+    ("external_data_jobs", "posthog-internal-data-imports"),
+    ("data_modeling_run", "posthog-internal-data-modeling"),
+    ("batch_exports", "posthog-internal-batch-exports"),
+    ("batch_exports_backfill", "posthog-internal-batch-exports"),
+    ("dwh_cdp_producer_job", "posthog-internal-warehouse-cdp"),
+    ("temporal_workflow", "posthog-internal-temporal"),
+    ("endpoints", "posthog-internal-endpoints"),
+    ("alert_destination", "posthog-internal-alerts"),
+    ("session_replay", "posthog-internal-session-replay"),
+    (
+        "warehouse_property_run",
+        "posthog-internal-warehouse-properties",
+    ),
+];
+
+pub fn internal_source_service_name(source: &str) -> Option<&'static str> {
+    INTERNAL_SOURCE_SERVICE_NAMES
+        .iter()
+        .find(|(s, _)| *s == source)
+        .map(|(_, name)| *name)
+}
+
 /// Mirrors the Node `INTERNAL_SOURCE_POLICIES`.
 pub fn default_internal_source_policies() -> HashMap<String, InternalSourcePolicy> {
-    [
-        "hog_flow",
-        "hog_function",
-        "external_data_jobs",
-        "data_modeling_run",
-        "batch_exports",
-        "batch_exports_backfill",
-        "dwh_cdp_producer_job",
-        "temporal_workflow",
-        "endpoints",
-        "alert_destination",
-        "session_replay",
-        "warehouse_property_run",
-    ]
-    .into_iter()
-    .map(|source| {
-        (
-            source.to_string(),
-            InternalSourcePolicy {
-                billed: false,
-                team_rules: false,
-            },
-        )
-    })
-    .collect()
+    INTERNAL_SOURCE_SERVICE_NAMES
+        .iter()
+        .map(|(source, _)| {
+            (
+                source.to_string(),
+                InternalSourcePolicy {
+                    billed: false,
+                    team_rules: false,
+                },
+            )
+        })
+        .collect()
 }
 
 fn is_valid_source(source: &str) -> bool {
@@ -168,15 +181,16 @@ impl NotInternalReason {
     }
 }
 
+/// `buildIntegerMatcher(config, true)`.
 #[derive(Debug, Clone)]
-enum TeamMatcher {
+pub(crate) enum TeamMatcher {
     None,
     All,
     Teams(Vec<f64>),
 }
 
 impl TeamMatcher {
-    fn build(config: &str) -> TeamMatcher {
+    pub(crate) fn build(config: &str) -> TeamMatcher {
         if js_trim(config).is_empty() {
             TeamMatcher::None
         } else if config == "*" {
@@ -193,7 +207,7 @@ impl TeamMatcher {
         }
     }
 
-    fn matches(&self, team_id: i64) -> bool {
+    pub(crate) fn matches(&self, team_id: i64) -> bool {
         match self {
             TeamMatcher::None => false,
             TeamMatcher::All => true,

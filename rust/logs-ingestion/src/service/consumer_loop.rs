@@ -27,17 +27,25 @@ pub trait BatchSource: Send {
     }
     fn store_offsets(&mut self, offsets: &OffsetsToStore, epochs: &[u64]) -> anyhow::Result<()>;
     fn commit(&mut self) -> anyhow::Result<()>;
+    /// True once after each revoke.
+    fn take_revoked(&mut self) -> bool {
+        false
+    }
 }
 
 #[async_trait]
 pub trait BatchProcessor: Send + Sync {
     async fn process(&self, messages: Vec<KafkaMessage>) -> anyhow::Result<Option<BackgroundTask>>;
+    async fn on_revoke(&self) {}
 }
 
 #[async_trait]
 impl BatchProcessor for crate::pipeline::LogsIngestionConsumer {
     async fn process(&self, messages: Vec<KafkaMessage>) -> anyhow::Result<Option<BackgroundTask>> {
         Ok(self.process_kafka_batch(messages).await?.background_task)
+    }
+    async fn on_revoke(&self) {
+        self.flush_metric_rule_window().await;
     }
 }
 
@@ -123,6 +131,9 @@ pub async fn run_consumer_loop(
                 break;
             }
         };
+        if source.take_revoked() {
+            processor.on_revoke().await;
+        }
         telemetry.poll(&messages, config.batch_size);
         if messages.is_empty() {
             continue;

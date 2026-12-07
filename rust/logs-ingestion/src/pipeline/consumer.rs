@@ -6,8 +6,8 @@ use ingestion_framework_node_port::KafkaMessage;
 
 use crate::internal_logs::{default_internal_source_policies, InternalLogsVerifier};
 use crate::metric_rules::{
-    MetricSeriesAdmission, MAX_ADMITTED_LABEL_SETS, MAX_ADMITTED_LABEL_SETS_PER_TEAM,
-    MAX_LABEL_SETS_PER_RULE,
+    MetricRulesEmission, MetricSeriesAdmission, MAX_ADMITTED_LABEL_SETS,
+    MAX_ADMITTED_LABEL_SETS_PER_TEAM, MAX_LABEL_SETS_PER_RULE,
 };
 use crate::rate_limiter::{LogsRateLimiter, LogsRateLimiterConfig};
 use crate::sampling::LogsSamplingService;
@@ -16,7 +16,8 @@ use super::admission::{report_dropped_usage, LogsAdmissionInput, LogsBatchUsage}
 use super::app_metrics::{AppMetricsAggregator, LogsUsageMetricsQueue};
 use super::config::LogsIngestionConsumerConfig;
 use super::context::{
-    is_unbilled_internal, LogsConsumerIdentity, LogsFeatureGates, LogsPipelineContext,
+    is_unbilled_internal, team_id_matches_csv, LogsConsumerIdentity, LogsFeatureGates,
+    LogsPipelineContext,
 };
 use super::deps::LogsIngestionConsumerDeps;
 use super::finalize::{emit_metric_rule_tallies, emit_usage_metrics, queue_internal_logs_usage};
@@ -83,6 +84,13 @@ impl LogsIngestionConsumer {
             identity.app_source.as_str(),
             deps.clock.clone(),
         );
+        let window_teams = config.metrics_rules_window_teams.clone();
+        let metric_rules_emission = MetricRulesEmission::new(
+            deps.metrics_emitter.clone(),
+            move |team_id| team_id_matches_csv(&window_teams, team_id),
+            config.metrics_rules_window_ms,
+            deps.clock.clone(),
+        );
         let gates = LogsFeatureGates {
             backfill_enabled_teams: config.backfill_enabled_teams,
             sampling_enabled_teams: config.sampling_enabled_teams,
@@ -112,6 +120,7 @@ impl LogsIngestionConsumer {
                 MAX_ADMITTED_LABEL_SETS_PER_TEAM,
                 MAX_ADMITTED_LABEL_SETS,
             )),
+            metric_rules_emission,
         };
         Self {
             context: Arc::new(context),
@@ -120,6 +129,16 @@ impl LogsIngestionConsumer {
 
     pub fn context(&self) -> &Arc<LogsPipelineContext> {
         &self.context
+    }
+
+    /// On a revoke: sends the open metric-rule window, so its counts leave with the partitions.
+    pub async fn flush_metric_rule_window(&self) {
+        self.context.metric_rules_emission.flush_open().await;
+    }
+
+    /// On shutdown, once the last batch has finished: the open window holds every count still unsent.
+    pub async fn stop(&self) {
+        self.context.metric_rules_emission.flush_all().await;
     }
 
     pub async fn parse_kafka_batch(
