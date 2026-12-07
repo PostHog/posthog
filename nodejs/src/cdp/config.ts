@@ -286,6 +286,8 @@ export type CdpConfig = ClickhouseConfig & {
     CDP_EMAIL_TEMPLATE_TAGS_TEAMS: string
     // Comma-separated team ids, or "*", whose sends without text get a text/plain part made from their html.
     CDP_EMAIL_TEXT_PART_TEAMS: string
+    // Comma-separated team ids, or "*", whose sends get Unlayer columns that shrink to the screen without a media query.
+    CDP_EMAIL_FLUID_COLUMNS_TEAMS: string
     CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS: string
     CDP_EMAIL_ATTACHMENTS_S3_BUCKET: string
     CDP_EMAIL_ATTACHMENTS_S3_REGION: string
@@ -598,6 +600,7 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_EMAIL_WORKFLOW_RUN_LINK_TAG_TEAMS: '',
         CDP_EMAIL_TEMPLATE_TAGS_TEAMS: '',
         CDP_EMAIL_TEXT_PART_TEAMS: '',
+        CDP_EMAIL_FLUID_COLUMNS_TEAMS: '*',
         CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS: '',
         CDP_EMAIL_ATTACHMENTS_S3_BUCKET: isDevEnv() || isTestEnv() ? 'email-attachments' : '',
         CDP_EMAIL_ATTACHMENTS_S3_REGION: 'us-east-1',

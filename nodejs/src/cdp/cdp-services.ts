@@ -221,6 +221,7 @@ export type CdpCoreServicesConfig = Pick<
         | 'CDP_EMAIL_WORKFLOW_RUN_LINK_TAG_TEAMS'
         | 'CDP_EMAIL_TEMPLATE_TAGS_TEAMS'
         | 'CDP_EMAIL_TEXT_PART_TEAMS'
+        | 'CDP_EMAIL_FLUID_COLUMNS_TEAMS'
         | 'CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS'
         | 'CDP_SES_RATE_LIMIT_CHARGE_COPIES'
         | 'CDP_SES_RATE_LIMIT_CAPACITY'
@@ -606,6 +607,7 @@ export function createCdpCoreServices(
             workflowRunLinkTagTeams: config.CDP_EMAIL_WORKFLOW_RUN_LINK_TAG_TEAMS,
             templateTagsTeams: config.CDP_EMAIL_TEMPLATE_TAGS_TEAMS,
             textPartTeams: config.CDP_EMAIL_TEXT_PART_TEAMS,
+            fluidColumnsTeams: config.CDP_EMAIL_FLUID_COLUMNS_TEAMS,
             sesOneAttemptTeams: config.CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS,
         },
         deps.integrationManager,
