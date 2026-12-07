@@ -1,6 +1,7 @@
 from products.workflows.backend.services.messaging_overview import (
     DEFAULT_PAGE_SIZE,
     MAX_ATTENTION_ROWS,
+    MAX_FILTER_LENGTH,
     MAX_PAGE_SIZE,
     MessageFilterError,
     MessageRow,
@@ -15,6 +16,7 @@ from products.workflows.backend.services.messaging_overview import (
 __all__ = [
     "DEFAULT_PAGE_SIZE",
     "MAX_ATTENTION_ROWS",
+    "MAX_FILTER_LENGTH",
     "MAX_PAGE_SIZE",
     "MessageFilterError",
     "MessageRow",

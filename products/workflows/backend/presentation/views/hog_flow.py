@@ -31,6 +31,7 @@ from drf_spectacular.utils import (
 from prometheus_client import Counter
 from rest_framework import exceptions, serializers, status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import Throttled
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.serializers import BaseSerializer
@@ -54,6 +55,7 @@ from posthog.api.documentation import _FallbackSerializer
 from posthog.api.log_entries import LogEntryMixin
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.pagination import FacadeLimitOffsetPagination, facade_page_response
+from posthog.api.query import CONCURRENCY_LIMIT_RETRY_AFTER_SECONDS, CONCURRENCY_LIMIT_USER_MESSAGE
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
 from posthog.api.tagged_item import (
@@ -63,6 +65,7 @@ from posthog.api.tagged_item import (
 )
 from posthog.api.utils import MAX_LISTED_IDS, parse_id_list
 from posthog.auth import InternalAPIAuthentication
+from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded
 from posthog.clickhouse.query_tagging import Feature, tag_queries
 from posthog.dataclasses import frozen
 from posthog.event_usage import AGENT_EVENT_SOURCES, EventSource, get_event_source, report_user_action
@@ -150,6 +153,7 @@ from products.messaging.backend.facade.templates import (
     TemplateTestCategory,
     get_template_test_category,
 )
+from products.messaging.backend.facade.transactional_email_log import hold_query_slots
 from products.messaging.backend.presentation.views.serializers import DesignOperationSerializer
 from products.notifications.backend.facade.api import publish_resource_edited, publish_resources_edited
 from products.replay_vision.backend.facade.api import parse_workflow_scan_setup, workflow_scan_editor_error
@@ -6593,14 +6597,20 @@ class HogFlowViewSet(
     )
     @action(detail=False, methods=["GET"], url_path="messaging_overview", pagination_class=None, filter_backends=[])
     def messaging_overview(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
-        overview = build_messaging_overview(
-            team_id=self.team_id,
-            viewer_user_id=None if is_service_auth(request) else request.user.pk,
-            can_read_project_wide=authorization.check(
-                resource=Resource(type=ResourceType.HOG_FLOW, project_id=self.team_id), action=Action.VIEW
-            ),
-            query=request.validated_query_data["query"],
-        )
+        try:
+            with hold_query_slots(self.team):
+                overview = build_messaging_overview(
+                    team_id=self.team_id,
+                    viewer_user_id=None if is_service_auth(request) else request.user.pk,
+                    can_read_project_wide=authorization.check(
+                        resource=Resource(type=ResourceType.HOG_FLOW, project_id=self.team_id), action=Action.VIEW
+                    ),
+                    query=request.validated_query_data["query"],
+                )
+        except ConcurrencyLimitExceeded as error:
+            raise Throttled(
+                wait=CONCURRENCY_LIMIT_RETRY_AFTER_SECONDS, detail=CONCURRENCY_LIMIT_USER_MESSAGE
+            ) from error
         return Response(MessagingOverviewSerializer(overview).data)
 
     def safely_get_object(self, queryset):

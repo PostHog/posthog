@@ -89,9 +89,39 @@ class TestRequestLogSignalHandlers(SimpleTestCase):
                 "GET /api/projects/1/aeo_prompts/citations/?domain=<redacted>&url=<redacted>",
             ),
             (
+                "messaging_opt_out_identifiers",
+                "GET /api/projects/1/messaging_preferences/opt_outs/?identifiers=jane%40example.com&limit=10",
+                "GET /api/projects/1/messaging_preferences/opt_outs/?identifiers=<redacted>&limit=<redacted>",
+            ),
+            (
+                "messaging_suppression_search",
+                "GET /api/projects/1/messaging_suppressions/?identifiers=jane%40example.com&search=jane",
+                "GET /api/projects/1/messaging_suppressions/?identifiers=<redacted>&search=<redacted>",
+            ),
+            (
+                "messaging_overview_owner_filter",
+                "GET /api/projects/1/hog_flows/messaging_overview/?filter=owner%3Ajane%40example.com&tab=all",
+                "GET /api/projects/1/hog_flows/messaging_overview/?filter=<redacted>&tab=<redacted>",
+            ),
+            (
+                "transactional_email_log_search",
+                "GET /api/projects/1/transactional_email_log/?search=jane%40example.com",
+                "GET /api/projects/1/transactional_email_log/?search=<redacted>",
+            ),
+            (
+                "workflow_email_log_search",
+                "GET /api/projects/1/workflow_email_log/?search=jane%40example.com",
+                "GET /api/projects/1/workflow_email_log/?search=<redacted>",
+            ),
+            (
                 "same_params_kept_elsewhere",
                 "GET /api/projects/1/insights/?search=funnel",
                 "GET /api/projects/1/insights/?search=funnel",
+            ),
+            (
+                "workflow_list_filters_kept",
+                "GET /api/projects/1/hog_flows/?search=onboarding",
+                "GET /api/projects/1/hog_flows/?search=onboarding",
             ),
         ]
     )

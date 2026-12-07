@@ -4584,7 +4584,7 @@ export type HogFlowsMessagingOverviewRetrieveParams = {
     /**
      * Filters for the `messages` list, repeated once per filter, such as `filter=type:broadcast&filter=-tag:test`. Each is `key:value`, or `-key:value` to exclude, and matches without regard to case. Keys: `type` (workflow, broadcast or transactional), `channel` (email or push), `status` (the workflow status draft or active, the broadcast state, or paused), `tag`, and `owner` (the creator's UUID, email or full name). Values of one key match any; different keys must all match. Totals, series, health, highlights, attention and tab counts ignore it.
      * @maxItems 20
-     * @items.maxLength 255
+     * @items.maxLength 264
      */
     filter?: string[]
     /**

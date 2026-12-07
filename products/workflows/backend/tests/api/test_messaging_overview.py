@@ -1,4 +1,4 @@
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -16,10 +16,12 @@ from parameterized import parameterized
 from rest_framework import status
 
 from posthog.api.tagged_item import set_tags_on_object
+from posthog.clickhouse.client.limit import DEFAULT_APP_ORG_CONCURRENT_QUERIES, app_org_concurrency_slot
 from posthog.constants import AvailableFeature
 from posthog.models.instance_setting import override_instance_config
 from posthog.models.organization import OrganizationMembership
 from posthog.models.user import User
+from posthog.settings import CLICKHOUSE_PER_TEAM_QUERY_SETTINGS
 from posthog.test.fixtures import create_app_metric2
 
 from products.access_control.backend.models.access_control import AccessControl
@@ -164,6 +166,23 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
 
         assert body["totals"]["email_sent"] == 3
         assert sum(self._rows(body)["Onboarding"]["sent_series"]) == 3
+
+    def test_applies_the_projects_clickhouse_query_limits(self) -> None:
+        self._metric(self._flow("Onboarding").id, "email_sent", 3)
+
+        with patch.dict(CLICKHOUSE_PER_TEAM_QUERY_SETTINGS, {str(self.team.pk): {"max_query_size": 1}}):
+            response = self.client.get(f"/api/projects/{self.team.pk}/hog_flows/messaging_overview/")
+
+        assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+
+    def test_a_full_query_slot_answers_429(self) -> None:
+        with patch("posthog.clickhouse.client.limit.TEST", False), ExitStack() as slots:
+            for _ in range(DEFAULT_APP_ORG_CONCURRENT_QUERIES):
+                slots.enter_context(app_org_concurrency_slot(self.team))
+            response = self.client.get(f"/api/projects/{self.team.pk}/hog_flows/messaging_overview/")
+
+        assert response.status_code == status.HTTP_429_TOO_MANY_REQUESTS, response.json()
+        assert int(response.headers["Retry-After"]) > 0
 
     def test_a_workflow_the_member_cannot_view_counts_nowhere(self) -> None:
         visible = self._flow("Visible")
@@ -343,6 +362,26 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
         assert growth_not_broadcast["attention"][0]["email_sent"] == 100
         assert [row["name"] for row in either_owner["messages"]] == ["Welcome", "Launch"]
 
+    @parameterized.expand([("list", ["bad"]), ("string", "bad"), ("number", 123), ("boolean", True)])
+    def test_omits_a_creators_hedgehog_when_its_look_is_malformed(self, _name: str, actor_options: Any) -> None:
+        owner = User.objects.create_and_join(self.organization, "owner@example.com", "testtest")
+        owner.hedgehog_config = {"version": 2, "use_as_profile": True, "actor_options": actor_options}
+        owner.save()
+        self._flow("Welcome", created_by=owner)
+
+        body = self._get()
+
+        assert self._rows(body)["Welcome"]["created_by"]["hedgehog_config"] is None
+
+    @parameterized.expand([("negated_tag", "-tag:", 0), ("longest_key", "-channel:", 1)])
+    def test_accepts_a_filter_value_of_the_longest_tag(self, _name: str, prefix: str, count: int) -> None:
+        longest_tag = "t" * 255
+        set_tags_on_object([longest_tag], self._flow("Welcome"))
+
+        body = self._get(filter=f"{prefix}{longest_tag}")
+
+        assert body["count"] == count
+
     def test_loads_creators_and_tags_without_a_query_per_message(self) -> None:
         def count_queries() -> int:
             with CaptureQueriesContext(connection) as queries:
@@ -507,6 +546,7 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
             ("bad_workflow_id", {"workflow_ids": "not-a-uuid"}, "workflow_ids"),
             ("unknown_filter_key", {"filter": "color:red"}, "filter"),
             ("filter_without_value", {"filter": "tag: "}, "filter"),
+            ("filter_value_too_long", {"filter": "tag:" + "t" * 256}, "filter"),
             ("too_many_filters", {"filter": [f"tag:t{index}" for index in range(21)]}, "filter"),
             ("date_to_with_preset", {"date_from": "7d", "date_to": "2026-11-01T00:00:00Z"}, "date_to"),
             ("page_too_large", {"limit": "500"}, "limit"),

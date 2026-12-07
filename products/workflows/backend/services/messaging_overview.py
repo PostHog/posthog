@@ -7,12 +7,15 @@ from uuid import UUID
 from django.conf import settings
 from django.db.models import BooleanField, ExpressionWrapper, F, Func, JSONField, QuerySet, Value
 
+from posthog.schema import HogQLQueryModifiers
+
 from posthog.clickhouse.client.connection import Workload
 from posthog.clickhouse.client.execute import sync_execute
 from posthog.clickhouse.query_tagging import Feature, tag_queries
 from posthog.dataclasses import frozen
 from posthog.models import TaggedItem
 from posthog.models.app_metrics2.sql import APP_METRICS2_TTL_DAYS
+from posthog.models.event.new_events_schema import events_route_scope
 from posthog.models.tagged_item_registry import object_column_for
 from posthog.permissions import filter_visible_project_objects
 from posthog.schema_enums import ProductKey
@@ -47,6 +50,8 @@ MAX_PAGE_SIZE: Final = 100
 FAILURE_RATE_WARNING: Final = 0.05
 MAX_ATTENTION_ROWS: Final = 10
 FILTER_KEYS: Final = frozenset({"type", "channel", "status", "tag", "owner"})
+MAX_FILTER_VALUE_LENGTH: Final = 255
+MAX_FILTER_LENGTH: Final[int] = MAX_FILTER_VALUE_LENGTH + max(len(f"-{key}:") for key in FILTER_KEYS)
 
 MESSAGE_KIND_BY_WORKFLOW_KIND: Final[Mapping[WorkflowKind, MessagingOverviewKind]] = {
     WorkflowKind.MESSAGING: MessagingOverviewKind.WORKFLOW,
@@ -331,6 +336,8 @@ def parse_message_filters(items: Iterable[str]) -> tuple[MessageFilter, ...]:
             raise MessageFilterError(
                 f"Write each filter as key:value or -key:value, with a key from {', '.join(sorted(FILTER_KEYS))}."
             )
+        if len(value) > MAX_FILTER_VALUE_LENGTH:
+            raise MessageFilterError(f"Keep each filter value to at most {MAX_FILTER_VALUE_LENGTH} characters.")
         filters.append(MessageFilter(key=key, value=value, negated=negated))
     return tuple(filters)
 
@@ -557,6 +564,8 @@ def _hedgehog_profile(config: object) -> HedgehogProfile | None:
         return None
     # Version 2 configs keep the look under actor_options, as UserBasicSerializer reads them.
     look = (config.get("actor_options") or {}) if config.get("version") == 2 else config
+    if not isinstance(look, dict):
+        return None
     accessories = look.get("accessories")
     return HedgehogProfile(
         use_as_profile=config.get("use_as_profile"),
@@ -697,9 +706,8 @@ class _MetricsReader:
     def _bucket_expr(self) -> str:
         return "toStartOfHour(timestamp)" if self.window.interval == "hour" else "toStartOfDay(timestamp, 'UTC')"
 
+    @events_route_scope(HogQLQueryModifiers(useNewEventsSchema=False))
     def _execute(self, sql: str, **params: object) -> list[tuple]:
-        # No team_id argument: it routes a project on the native events table to the events cluster,
-        # which has no app_metrics2.
         rows = sync_execute(
             sql,
             {
@@ -711,6 +719,7 @@ class _MetricsReader:
                 **params,
             },
             workload=Workload.ONLINE,
+            team_id=self.team_id,
         )
         if not isinstance(rows, list):
             raise ValueError("Unexpected results from ClickHouse")
