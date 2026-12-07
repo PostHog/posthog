@@ -177,17 +177,19 @@ export const JupyterMode: Story = {
             canvas.getByText('Pageview')
             canvas.getByText('Autocapture')
         })
-        fireEvent.click(canvas.getByRole('button', { name: 'Show table' }))
+        fireEvent.click(canvas.getByRole('button', { name: 'Result view: Chart' }))
+        fireEvent.click(await within(canvasElement.ownerDocument.body).findByRole('menuitem', { name: 'Table' }))
         await waitFor(() => {
-            canvas.getByRole('button', { name: 'Show chart' })
+            canvas.getByRole('button', { name: 'Result view: Table' })
             canvas.getByRole('cell', { name: '$pageview' })
             if (canvasElement.querySelector('.DataVisualization')) {
                 throw new Error('SQL chart is still visible after switching to the table')
             }
         })
-        fireEvent.click(canvas.getByRole('button', { name: 'Show chart' }))
+        fireEvent.click(canvas.getByRole('button', { name: 'Result view: Table' }))
+        fireEvent.click(await within(canvasElement.ownerDocument.body).findByRole('menuitem', { name: 'Chart' }))
         await waitFor(() => {
-            canvas.getByRole('button', { name: 'Show table' })
+            canvas.getByRole('button', { name: 'Result view: Chart' })
             canvas.getByText('Pageview')
             canvas.getByText('Autocapture')
         })

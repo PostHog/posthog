@@ -675,7 +675,7 @@ after`)
             content_type: ArtifactContentType.Notebook,
             title: 'Activation summary',
             blocks: [
-                { type: 'markdown', content: 'Users activated faster.' },
+                { type: 'markdown', content: 'Users activated faster.\n\n<SQLV2 code="SELECT 1" />' },
                 {
                     type: 'visualization',
                     title: 'Activation trend',
@@ -696,6 +696,8 @@ after`)
         expect(notebookArtifactContentToMarkdown(content)).toEqual(`# Activation summary
 
 Users activated faster.
+
+<SQLV2 code="SELECT 1" hideInput />
 
 <Query query={{"kind":"InsightVizNode","source":{"kind":"TrendsQuery","series":[]},"showHeader":true}} title="Activation trend" />
 

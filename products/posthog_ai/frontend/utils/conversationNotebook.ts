@@ -63,7 +63,7 @@ function toolCallToNotebookBlock(invocation: ToolInvocation): ConversationCompon
     const query = result.content.query as unknown as NotebookPropValue
     const sqlProps = getSqlV2PropsFromQueryProp({ query })
     if (sqlProps) {
-        return { component: 'SQLV2', props: { ...sqlProps, returnVariable: 'sql_df' } }
+        return { component: 'SQLV2', props: { ...sqlProps, returnVariable: 'sql_df', hideInput: true } }
     }
     const renderable = visualizationTypeToQuery(result.content)
     return renderable ? { component: 'Query', props: { query: renderable as unknown as NotebookPropValue } } : null

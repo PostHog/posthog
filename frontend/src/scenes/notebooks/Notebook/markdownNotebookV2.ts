@@ -15,7 +15,12 @@ import {
     NotebookComponentProps,
     NotebookPropValue,
 } from 'lib/components/MarkdownNotebook/types'
-import { getInlineText, isNotebookPropValue, toSerializablePropValue } from 'lib/components/MarkdownNotebook/utils'
+import {
+    getInlineText,
+    isNotebookPropValue,
+    toSerializablePropValue,
+    withNotebookAIQueryVisibility,
+} from 'lib/components/MarkdownNotebook/utils'
 import { JSONContent } from 'lib/components/RichContentEditor/types'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { OutputTab } from 'scenes/data-warehouse/editor/outputPaneLogic'
@@ -329,7 +334,7 @@ export function serializeMarkdownNotebookComponent(tagName: string, props: Noteb
 }
 
 export function notebookArtifactContentToMarkdown(content: NotebookArtifactContent): string {
-    const nodes = content.blocks.flatMap(notebookArtifactBlockToMarkdownNodes)
+    const nodes = content.blocks.flatMap(notebookArtifactBlockToMarkdownNodes).map(withNotebookAIQueryVisibility)
     const markdown = serializeMarkdownNotebook({ type: 'doc', nodes, errors: [] })
     const title = normalizeArtifactTitle(content.title)
     const hasTitleHeading = nodes.some((node) => node.type === 'heading' && (node.level ?? 1) === 1)
