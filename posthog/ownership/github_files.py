@@ -21,7 +21,12 @@ import requests
 import structlog
 from owners_yaml import PathKind
 
-from posthog.egress.github.transport import GitHubRateLimitError, github_request, raise_if_github_rate_limited
+from posthog.egress.github.transport import (
+    GITHUB_API_URL,
+    GitHubRateLimitError,
+    github_request,
+    raise_if_github_rate_limited,
+)
 from posthog.egress.limiter.policies import Priority
 from posthog.egress.transport.transport import EgressBudgetExhausted
 from posthog.integrations import IntegrationManager, IntegrationNotFound
@@ -45,8 +50,7 @@ from posthog.utils import get_safe_cache, safe_cache_set
 
 logger = structlog.get_logger(__name__)
 
-_API_HOST = "https://api.github.com"
-_GRAPHQL_URL = f"{_API_HOST}/graphql"
+_GRAPHQL_PATH = "/graphql"
 # A separate label from the raw host's, because these calls are authenticated and land on a
 # different meter. Renaming either one would break the dashboards that already query them.
 EGRESS_SOURCE = "ownership_github_api"
@@ -226,7 +230,7 @@ class GitHubFilesFetcher:
         self._resolved_token: str | None = None
         self._installation_id = installation_id
         self._priority = priority
-        self._session = pooled_session(_API_HOST)
+        self._session = pooled_session(GITHUB_API_URL)
 
     def head_commit_sha(self, repository: str, deadline: float | None = None) -> str | None:
         """The commit at the head of the repository's default branch, or None when there is none.
@@ -276,7 +280,7 @@ class GitHubFilesFetcher:
             status, body = self._answer(
                 repository,
                 "GET",
-                f"{_API_HOST}/repos/{repository}/compare/{base}...{head}",
+                f"/repos/{repository}/compare/{base}...{head}",
                 endpoint=_COMPARE_ENDPOINT,
                 deadline=deadline,
                 # The file list comes on the first page whatever the page size, and the commits are not needed.
@@ -361,14 +365,14 @@ class GitHubFilesFetcher:
         owner, name = repository.split("/", 1)
         payload = {"query": query, "variables": {"owner": owner, "name": name, **variables}}
         status, body = self._answer(
-            repository, "POST", _GRAPHQL_URL, endpoint=endpoint, deadline=deadline, json=payload
+            repository, "POST", _GRAPHQL_PATH, endpoint=endpoint, deadline=deadline, json=payload
         )
         if status == HTTPStatus.UNAUTHORIZED and self._refresh is not None:
             # The token was revoked or rotated under the batch, and it stays memoized, so every
             # later read would fail with it too. A 401 means nothing ran, so the retry is safe.
             self._refresh_token(repository)
             status, body = self._answer(
-                repository, "POST", _GRAPHQL_URL, endpoint=endpoint, deadline=deadline, json=payload
+                repository, "POST", _GRAPHQL_PATH, endpoint=endpoint, deadline=deadline, json=payload
             )
         if status != HTTPStatus.OK:
             raise OwnershipUnavailable(f"{repository} answered {status} for {endpoint}")
@@ -386,11 +390,11 @@ class GitHubFilesFetcher:
         return field
 
     def _answer(
-        self, repository: str, method: str, url: str, *, endpoint: str, deadline: float | None, **kwargs: Any
+        self, repository: str, method: str, path: str, *, endpoint: str, deadline: float | None, **kwargs: Any
     ) -> tuple[int, Any]:
         """One request's status and decoded body, read under the response cap and closed before it
         returns."""
-        with self._send(repository, method, url, endpoint=endpoint, **kwargs) as response:
+        with self._send(repository, method, path, endpoint=endpoint, **kwargs) as response:
             if response.status_code != HTTPStatus.OK:
                 return response.status_code, None
             text = capped_text(
@@ -404,11 +408,11 @@ class GitHubFilesFetcher:
         except ValueError as e:
             raise OwnershipUnavailable(f"{repository} answered with no JSON for {endpoint}") from e
 
-    def _send(self, repository: str, method: str, url: str, *, endpoint: str, **kwargs: Any) -> requests.Response:
+    def _send(self, repository: str, method: str, path: str, *, endpoint: str, **kwargs: Any) -> requests.Response:
         try:
             response = github_request(
                 method,
-                url,
+                path,
                 source=EGRESS_SOURCE,
                 headers={"Authorization": f"Bearer {self._token_value()}"},
                 installation_id=self._installation_id,

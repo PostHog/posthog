@@ -21,8 +21,10 @@ from urllib3.util.retry import Retry
 
 from posthog.egress.github.limiter import github_installation_pace_seconds
 from posthog.egress.github.transport import (
+    GITHUB_API_URL,
     GitHubEgressBudgetExhausted,
     GitHubRateLimitError,
+    github_api_path,
     github_request,
     raise_if_github_rate_limited,
 )
@@ -57,8 +59,6 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.github.set
     GRANT_NAMES,
     GithubEndpointConfig,
 )
-
-GITHUB_BASE_URL = "https://api.github.com"
 
 # A capped fan-out drops the oldest admitted parents, and the cursor still advances past them.
 FAN_OUT_PARENT_CAP_HITS = Counter(
@@ -263,8 +263,8 @@ def _build_initial_url(config: GithubEndpointConfig, repository: str, params: di
     # str.format ignores extra kwargs, so passing organization is safe for repo-only paths too.
     path = config.path.format(repository=repository, organization=_organization_from_repository(repository))
     if not params:
-        return f"{GITHUB_BASE_URL}{path}"
-    return f"{GITHUB_BASE_URL}{path}?{urlencode(params)}"
+        return f"{GITHUB_API_URL}{path}"
+    return f"{GITHUB_API_URL}{path}?{urlencode(params)}"
 
 
 def _resolve_sort_mode(
@@ -426,14 +426,13 @@ def validate_credentials(
             f"'{repo}' isn't a valid repository. Enter it as owner/repo (for example, posthog/posthog), not a full URL or just the owner name.",
         )
 
-    url = f"{GITHUB_BASE_URL}/repos/{repo}"
     headers = _get_headers(personal_access_token, api_version=api_version)
 
     try:
         # NORMAL, not BATCH: the source wizard waits on this answer.
         response = github_request(
             "GET",
-            url,
+            f"/repos/{repo}",
             source="warehouse",
             headers=headers,
             installation_id=egress_identity.installation_id if egress_identity is not None else None,
@@ -498,7 +497,6 @@ def check_org_endpoint_permission(
     (the sync will surface a real failure if there is one) rather than mislabeling a transient blip
     as a permission problem."""
     organization = _organization_from_repository(repository)
-    url = f"{GITHUB_BASE_URL}/orgs/{organization}/teams?per_page=1"
     installation_id = egress_identity.installation_id if egress_identity is not None else None
     try:
         # Same gated + recorded transport as the data plane. NORMAL, not BATCH: a single interactive
@@ -506,7 +504,7 @@ def check_org_endpoint_permission(
         # "could not tell" below rather than a wrong permission verdict.
         response = github_request(
             "GET",
-            url,
+            f"/orgs/{organization}/teams?per_page=1",
             source="warehouse",
             headers=_get_headers(personal_access_token, api_version=api_version),
             installation_id=installation_id,
@@ -876,7 +874,7 @@ def _repository_resolves(
     try:
         response = github_request(
             "GET",
-            f"{GITHUB_BASE_URL}/repos/{repository}",
+            f"/repos/{repository}",
             source="warehouse",
             headers=headers,
             installation_id=installation_id,
@@ -1009,7 +1007,7 @@ def _fetch_page(
 
     response = github_request(
         "GET",
-        page_url,
+        github_api_path(page_url),
         source="warehouse",
         headers=headers,
         installation_id=installation_id,
@@ -1172,7 +1170,7 @@ def _iter_child_for_parent(
         **{fan_out_param: parent_value},
     )
     params: dict[str, Any] = {"per_page": config.page_size, **(config.extra_params or {})}
-    url = f"{GITHUB_BASE_URL}{path}?{urlencode(params)}"
+    url = f"{GITHUB_API_URL}{path}?{urlencode(params)}"
     item_filter = _get_item_filter(config.name)
     item_mapper = _get_item_mapper(config.name)
     for items, _page_url in _iter_pages(
@@ -1372,7 +1370,7 @@ def _fan_out_get_rows(
 # merged pull request lands with no record of the commit it produced and every join onto that commit
 # matches nothing. GraphQL still holds the value as PullRequest.mergeCommit.oid, so read it from
 # there and put it back on the row, whatever version the source is pinned to.
-GITHUB_GRAPHQL_URL = f"{GITHUB_BASE_URL}/graphql"
+GITHUB_GRAPHQL_PATH = "/graphql"
 
 # One GraphQL call per REST page: the aliases cost one rate point each, far below the node cap.
 _MERGE_COMMIT_BATCH_SIZE = GITHUB_ENDPOINTS["pull_requests"].page_size
@@ -1518,7 +1516,7 @@ def _fetch_merge_commit_shas(
     owner, _, name = repository.partition("/")
     response = github_request(
         "POST",
-        GITHUB_GRAPHQL_URL,
+        GITHUB_GRAPHQL_PATH,
         source="warehouse",
         endpoint="/graphql",
         headers=_get_headers(access_token, api_version=api_version),
@@ -1923,7 +1921,7 @@ def _get_startup_failure_runs(
             "created": f"{_format_github_time(window_start)}..{_format_github_time(window_end)}",
             "per_page": GITHUB_ENDPOINTS["workflow_runs"].page_size,
         }
-        return f"{GITHUB_BASE_URL}/repos/{repository}/actions/runs?{urlencode(params)}"
+        return f"{GITHUB_API_URL}/repos/{repository}/actions/runs?{urlencode(params)}"
 
     def fetch_pages(url: str) -> Iterator[tuple[list[dict[str, Any]], str]]:
         return _iter_pages(
@@ -2164,7 +2162,7 @@ def create_repo_webhook(
     try:
         response = github_request(
             "POST",
-            f"{GITHUB_BASE_URL}/repos/{repo}/hooks",
+            f"/repos/{repo}/hooks",
             source="warehouse",
             headers=headers,
             installation_id=egress_identity.installation_id if egress_identity is not None else None,
@@ -2242,7 +2240,7 @@ def ensure_repo_webhook(
     try:
         response = github_request(
             "PATCH",
-            f"{GITHUB_BASE_URL}/repos/{repo}/hooks/{hook['id']}",
+            f"/repos/{repo}/hooks/{hook['id']}",
             source="warehouse",
             headers=_get_headers(token, api_version=api_version),
             installation_id=egress_identity.installation_id if egress_identity is not None else None,
@@ -2299,7 +2297,7 @@ def _list_repo_hooks(
         # BATCH: webhook management on an interactive path is not deferrable bulk.
         response = github_request(
             "GET",
-            f"{GITHUB_BASE_URL}/repos/{repo}/hooks?per_page=100",
+            f"/repos/{repo}/hooks?per_page=100",
             source="warehouse",
             headers=_get_headers(token, api_version=api_version),
             installation_id=installation_id,
@@ -2371,7 +2369,7 @@ def delete_repo_webhook(
     try:
         response = github_request(
             "DELETE",
-            f"{GITHUB_BASE_URL}/repos/{repo}/hooks/{hook_id}",
+            f"/repos/{repo}/hooks/{hook_id}",
             source="warehouse",
             headers=headers,
             installation_id=egress_identity.installation_id if egress_identity is not None else None,
@@ -2453,7 +2451,7 @@ def update_repo_webhook(
         # the user their token lacks webhook permissions.
         response = github_request(
             "PATCH",
-            f"{GITHUB_BASE_URL}/repos/{repo}/hooks/{hook['id']}",
+            f"/repos/{repo}/hooks/{hook['id']}",
             source="warehouse",
             headers=_get_headers(token, api_version=api_version),
             installation_id=egress_identity.installation_id if egress_identity is not None else None,

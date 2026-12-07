@@ -91,7 +91,7 @@ UApLOdYtHUlWNMx0y6YwVG8nlBiJk2e0n+zpzs2WwszrnC7wfCqgU6rU3TkDvBQ==
         # Verify GitHub API was called once
         mock_github_request.assert_called_once_with(
             "GET",
-            "https://api.github.com/meta/public_keys/secret_scanning",
+            "/meta/public_keys/secret_scanning",
             source="secret_scanning",
             installation_id=None,
             priority=Priority.CRITICAL,

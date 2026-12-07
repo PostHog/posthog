@@ -11,7 +11,7 @@ from requests.structures import CaseInsensitiveDict
 
 from posthog.egress.github.limiter import GitHubRateResource
 from posthog.egress.github.observability import github_egress
-from posthog.egress.github.transport import GitHubClient, github_request
+from posthog.egress.github.transport import GitHubClient, github_api_path, github_raw_request, github_request
 from posthog.egress.limiter.policies import Priority
 
 
@@ -48,7 +48,7 @@ class TestGitHubTransport(SimpleTestCase):
         ):
             github_request(
                 "GET",
-                "https://api.github.com/repos/example/repo/branches?page=1",
+                "/repos/example/repo/branches?page=1",
                 source="integration",
                 installation_id="42",
                 endpoint="/repos/{owner}/{repo}/branches",
@@ -74,8 +74,8 @@ class TestGitHubTransport(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("code_search", "https://api.github.com/search/code?q=x", GitHubRateResource.CODE_SEARCH),
-            ("core", "https://api.github.com/repos/o/r/pulls/1", GitHubRateResource.CORE),
+            ("code_search", "/search/code?q=x", GitHubRateResource.CODE_SEARCH),
+            ("core", "/repos/o/r/pulls/1", GitHubRateResource.CORE),
         ]
     )
     def test_consume_routes_resource_by_url(self, _name: str, url: str, expected: GitHubRateResource) -> None:
@@ -96,7 +96,7 @@ class TestGitHubTransport(SimpleTestCase):
         ):
             github_request(
                 "GET",
-                "https://api.github.com/search/code?q=x",
+                "/search/code?q=x",
                 source="test",
                 installation_id=None,
                 priority=Priority.CRITICAL,
@@ -117,7 +117,7 @@ class TestGitHubTransport(SimpleTestCase):
         ):
             github_request(
                 "GET",
-                "https://api.github.com/repos/example/repo",
+                "/repos/example/repo",
                 source="test",
                 installation_id="42",
                 priority=Priority.CRITICAL,
@@ -138,9 +138,9 @@ class TestGitHubTransport(SimpleTestCase):
             patch("posthog.egress.transport.transport.tracer", provider.get_tracer("test")),
             patch("requests.request", return_value=_response()),
         ):
-            github_request(
+            github_raw_request(
                 "GET",
-                "https://raw.githubusercontent.com/PostHog/posthog/main/README.md",
+                "/PostHog/posthog/main/README.md",
                 source="test",
                 priority=Priority.CRITICAL,
             )
@@ -160,9 +160,7 @@ class TestGitHubTransport(SimpleTestCase):
             patch("posthog.egress.transport.transport.tracer", provider.get_tracer("test")),
             patch("requests.request", return_value=response),
         ):
-            github_request(
-                "GET", "https://api.github.com/repos/example/repo/archive", source="test", priority=Priority.CRITICAL
-            )
+            github_request("GET", "/repos/example/repo/archive", source="test", priority=Priority.CRITICAL)
 
         attributes = exporter.get_finished_spans()[0].attributes
         assert attributes is not None
@@ -180,12 +178,7 @@ class TestGitHubTransport(SimpleTestCase):
             patch("posthog.egress.transport.transport.tracer", provider.get_tracer("test")),
             patch("requests.request", return_value=response),
         ):
-            assert (
-                github_request(
-                    "GET", "https://api.github.com/repos/example/repo", source="test", priority=Priority.CRITICAL
-                )
-                is response
-            )
+            assert github_request("GET", "/repos/example/repo", source="test", priority=Priority.CRITICAL) is response
 
         attributes = exporter.get_finished_spans()[0].attributes
         assert attributes is not None
@@ -202,7 +195,7 @@ class TestGitHubTransport(SimpleTestCase):
         ):
             github_request(
                 "GET",
-                "https://api.github.com/repos/example/repo/branches?page=1",
+                "/repos/example/repo/branches?page=1",
                 source="test",
                 installation_id="",
                 priority=Priority.CRITICAL,
@@ -213,3 +206,37 @@ class TestGitHubTransport(SimpleTestCase):
         assert attributes["egress.endpoint"] == "/repos/{owner}/{repo}/branches"
         assert attributes["egress.scoped"] is False
         assert "egress.admission.granted" not in attributes
+
+    @parameterized.expand(
+        [
+            ("no_leading_slash", "repos/example/repo"),
+            ("absolute_url", "https://api.github.com/repos/example/repo"),
+            ("foreign_host_in_path", "/redirect?to=https://evil.example.com"),
+        ]
+    )
+    def test_request_refuses_a_path_that_is_not_an_api_path(self, _name: str, path: str) -> None:
+        with patch("requests.request") as send, self.assertRaises(ValueError):
+            github_request("GET", path, source="test", priority=Priority.CRITICAL)
+        send.assert_not_called()
+
+    @parameterized.expand(
+        [
+            ("path_only", "https://api.github.com/repos/o/r/pulls", "/repos/o/r/pulls"),
+            (
+                "keeps_query",
+                "https://api.github.com/repos/o/r/pulls?page=2&per_page=100",
+                "/repos/o/r/pulls?page=2&per_page=100",
+            ),
+            ("foreign_host", "https://evil.example.com/repos/o/r/pulls", None),
+            ("lookalike_host", "https://api.github.com.evil.example.com/repos/o/r", None),
+            ("userinfo", "https://user@api.github.com/repos/o/r", None),
+            ("plain_http", "http://api.github.com/repos/o/r", None),
+            ("no_path", "https://api.github.com", None),
+        ]
+    )
+    def test_github_api_path_accepts_only_the_api_host(self, _name: str, url: str, expected: str | None) -> None:
+        if expected is None:
+            with self.assertRaises(ValueError):
+                github_api_path(url)
+            return
+        assert github_api_path(url) == expected

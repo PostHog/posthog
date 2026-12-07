@@ -4,6 +4,7 @@
 per-installation budget and records telemetry by construction, so a caller physically can't forget
 either. It is *token-agnostic* — pass whatever ``Authorization`` header the caller holds (installation
 token, user token, PAT, or PostHog's shared token) and the ``installation_id`` as ``scope`` when known.
+Callers pass an API path, never a URL: the GitHub hosts are named only in this module.
 
 This module lives in ``egress`` (not the model layer) and imports nothing from ``posthog.models`` — the
 model-coupled ``GitHubIntegrationBase`` is a *consumer* of this, not the other way round. ``GITHUB_API_VERSION``
@@ -12,6 +13,7 @@ is defined here for the same reason: the transport needs it, and it can't reach 
 
 import time
 from typing import Any
+from urllib.parse import urlparse
 
 import requests
 
@@ -23,6 +25,10 @@ from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClie
 # The GitHub REST API version we pin every request to. Lives here (not integration.py) so the egress
 # layer stays free of any posthog.models import; integration.py imports it back from here.
 GITHUB_API_VERSION = "2022-11-28"
+
+GITHUB_API_HOST = "api.github.com"
+GITHUB_API_URL = f"https://{GITHUB_API_HOST}"
+GITHUB_RAW_URL = "https://raw.githubusercontent.com"
 
 
 class GitHubEgressBudgetExhausted(EgressBudgetExhausted):
@@ -135,9 +141,30 @@ class GitHubClient(EgressClient):
 _github_client = GitHubClient()
 
 
+def _check_github_path(path: str) -> None:
+    if not path.startswith("/") or "://" in path:
+        raise ValueError(f"GitHub path must start with '/' and carry no scheme or host, got {path!r}")
+
+
+def github_api_path(url: str) -> str:
+    """Turn an absolute GitHub API URL into the path and query that :func:`github_request` takes.
+
+    For URLs GitHub hands back, such as a ``Link: <...>; rel="next"`` page or a ``url`` field in a
+    payload. Raises ``ValueError`` for any other scheme or host, so a forged or unexpected URL never
+    receives the caller's token."""
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or parsed.netloc != GITHUB_API_HOST:
+        raise ValueError(f"Not a GitHub API URL: {url!r}")
+    if not parsed.path.startswith("/"):
+        raise ValueError(f"GitHub API URL has no path: {url!r}")
+    if parsed.query:
+        return f"{parsed.path}?{parsed.query}"
+    return parsed.path
+
+
 def github_request(
     method: str,
-    url: str,
+    path: str,
     *,
     source: str,
     headers: dict[str, str] | None = None,
@@ -148,13 +175,18 @@ def github_request(
     session: requests.Session | None = None,
     **kwargs: Any,
 ) -> requests.Response:
-    """Make a gated, recorded GitHub API request. ``installation_id`` is the shared budget owner — pass
-    it when known so the call is gated (at ``priority``) and the rate-limit gauges are set; leave it
-    ``None`` for identity-blind callers (raw PATs, PostHog's public token), which record volume only.
-    ``source`` attributes the call to a subsystem. ``headers`` must carry the caller's ``Authorization``."""
+    """Make a gated, recorded request to ``GITHUB_API_URL + path``, for example ``/repos/o/r/pulls``.
+
+    ``path`` may carry a query string. It must start with ``/`` and name no scheme or host, so the
+    GitHub API host stays in this module; :func:`github_api_path` converts a ``next`` link.
+    ``installation_id`` is the shared budget owner — pass it when known so the call is gated (at
+    ``priority``) and the rate-limit gauges are set; leave it ``None`` for identity-blind callers
+    (raw PATs, PostHog's public token), which record volume only. ``source`` attributes the call to
+    a subsystem. ``headers`` must carry the caller's ``Authorization``."""
+    _check_github_path(path)
     return _github_client.request(
         method,
-        url,
+        f"{GITHUB_API_URL}{path}",
         source=source,
         headers=headers,
         scope=installation_id,
@@ -163,4 +195,35 @@ def github_request(
         timeout=timeout,
         session=session,
         **kwargs,
+    )
+
+
+def github_raw_request(
+    method: str,
+    path: str,
+    *,
+    source: str,
+    headers: dict[str, str] | None = None,
+    installation_id: str | None = None,
+    priority: Priority,
+    endpoint: str | None = None,
+    timeout: float | tuple[float, float] | None = None,
+    session: requests.Session | None = None,
+    stream: bool = False,
+) -> requests.Response:
+    """Like :func:`github_request`, for a file on ``GITHUB_RAW_URL + path``, for example
+    ``/owner/repo/main/README.md``. Gated and recorded the same way: raw downloads authenticated with an
+    installation token draw on that installation's ``core`` budget."""
+    _check_github_path(path)
+    return _github_client.request(
+        method,
+        f"{GITHUB_RAW_URL}{path}",
+        source=source,
+        headers=headers,
+        scope=installation_id,
+        priority=priority,
+        endpoint=endpoint,
+        timeout=timeout,
+        session=session,
+        stream=stream,
     )
