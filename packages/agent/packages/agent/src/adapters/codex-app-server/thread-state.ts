@@ -37,6 +37,7 @@ function codexHome(): string {
 }
 
 const THREAD_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
+const MAX_SUCCESSOR_HOPS = 32;
 
 function sessionThreadDir(home: string | undefined): string {
   return path.join(
@@ -67,7 +68,11 @@ export async function resolveCodexSessionThread(
 ): Promise<string> {
   const seen = new Set<string>();
   let threadId = sessionId;
-  while (THREAD_ID_PATTERN.test(threadId) && !seen.has(threadId)) {
+  while (
+    THREAD_ID_PATTERN.test(threadId) &&
+    !seen.has(threadId) &&
+    seen.size < MAX_SUCCESSOR_HOPS
+  ) {
     seen.add(threadId);
     const next = await readThreadId(
       path.join(sessionThreadDir(home), threadId),
