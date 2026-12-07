@@ -1354,6 +1354,33 @@ class TestExports(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         mock_exporter_task.assert_not_called()
 
+    @parameterized.expand([("insight",), ("dashboard",)])
+    @patch("products.exports.backend.api.exports.ExportedAssetSerializer._start_export_workflow")
+    def test_cannot_create_export_of_object_without_viewer_access(self, resource: str, mock_exporter_task) -> None:
+        self.organization.available_product_features = [{"key": "access_control", "name": "Access control"}]
+        self.organization.save()
+
+        target = getattr(self, resource)
+        AccessControl.objects.create(
+            resource=resource,
+            resource_id=str(target.id),
+            team=self.team,
+            access_level="none",
+        )
+
+        member = User.objects.create_and_join(self.organization, f"rbac-object-{resource}@posthog.com", "password")
+        self.client.force_login(member)
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/exports",
+            {"export_format": "image/png", resource: target.id},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertNotIn("filename", response.json())
+        self.assertFalse(ExportedAsset.objects.filter(created_by=member).exists())
+        mock_exporter_task.assert_not_called()
+
     @parameterized.expand(
         [
             ("retrieve", "/api/projects/{team_id}/exports/{export_id}"),
