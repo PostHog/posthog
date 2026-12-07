@@ -16,10 +16,15 @@ from products.messaging.backend.facade.testing import (
 )
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
+from products.workflows.backend.presentation.views.hog_flow import (
+    MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE,
+    edit_workflow_content as original_edit_workflow_content,
+)
 
 webhook_template = MOCK_NODE_TEMPLATES[0]
 
 RENDER_PATH = "products.workflows.backend.services.hog_flow_email_design.render_design_html"
+HOG_FLOW_VIEWS = "products.workflows.backend.presentation.views.hog_flow"
 RENDERED_HTML = "<html>rendered</html>"
 AGENT_DOC = {
     "type": "doc",
@@ -291,6 +296,58 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
         assert resent.status_code == 200, resent.json()
         kept = _stored_email_value(HogFlow.objects.get(pk=flow_id))
         assert (kept["subject"], kept["html"]) == ("Changed", "<p>Edited in the old editor</p>")
+
+    @parameterized.expand([("unchanged", None, 200), ("changed_while_rendering", "<p>Edited meanwhile</p>", 409)])
+    def test_graph_edit_renders_documents_before_taking_the_workflow_lock(self, _name, concurrent_html, status):
+        flow_id = self._create_flow()
+        steps: list[str] = []
+        new_doc = {"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Later"}]}]}
+
+        def render(doc):
+            steps.append("render")
+            return fake_render_email_document(doc)
+
+        def locked_write(**kwargs):
+            steps.append("lock")
+            if concurrent_html is not None:
+                flow = HogFlow.objects.get(pk=flow_id)
+                _stored_email_value(flow)["html"] = concurrent_html
+                flow.save()
+            return original_edit_workflow_content(**kwargs)
+
+        patch_body = {"config": {"inputs": {"email": {"value": {"design": {"emailDocument": {"doc": new_doc}}}}}}}
+        with (
+            patch(EMAIL_DOCUMENT_RENDERER, side_effect=render),
+            patch(f"{HOG_FLOW_VIEWS}.edit_workflow_content", side_effect=locked_write),
+        ):
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/hog_flows/{flow_id}/graph",
+                {"operations": [{"op": "update_action", "id": "email_1", "patch": patch_body}]},
+            )
+
+        assert response.status_code == status, response.json()
+        assert steps == ["render", "lock"]
+
+    @patch(EMAIL_DOCUMENT_RENDERER, side_effect=fake_render_email_document)
+    def test_one_save_renders_a_bounded_number_of_documents(self, _renderer):
+        actions = []
+        for index in range(MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE + 1):
+            action = _email_action()
+            action["id"] = f"email_{index}"
+            value = action["config"]["inputs"]["email"]["value"]
+            del value["html"], value["text"]
+            value["design"] = {"emailDocument": {"doc": AGENT_DOC}}
+            actions.append(action)
+        edges = [{"from": "trigger_node", "to": "email_0", "type": "continue"}]
+        edges += [{"from": f"email_{i}", "to": f"email_{i + 1}", "type": "continue"} for i in range(len(actions) - 1)]
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/hog_flows",
+            {"name": "Many documents", "status": "draft", "actions": [_trigger_action(), *actions], "edges": edges},
+        )
+
+        assert response.status_code == 400, response.json()
+        assert _renderer.call_count == MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE + 1
 
     @patch(EMAIL_DOCUMENT_RENDERER, side_effect=fake_render_email_document)
     def test_plain_text_email_saved_by_the_editor_stays_plain_text(self, _renderer):

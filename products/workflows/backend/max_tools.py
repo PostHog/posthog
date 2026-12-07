@@ -127,8 +127,12 @@ Now, create a template for these instructions: {instructions}
                 parsed_result = self._parse_output(result.content)
                 break
             except PydanticOutputParserException as e:
-                system_content += f"\n\nAvoid this error: {str(e)}"
-                messages[0] = SystemMessage(content=system_content)
+                # The failed draft can carry text from the fetched page, so only the reason goes back, as a user turn.
+                messages.append(
+                    HumanMessage(
+                        content=f"That template was invalid: {e.validation_message[:500]}. Return a corrected template."
+                    )
+                )
                 final_error = e
         else:
             if final_error is not None:

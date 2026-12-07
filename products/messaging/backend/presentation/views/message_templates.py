@@ -71,6 +71,7 @@ from products.messaging.backend.facade.api import (
     UnlayerRenderError,
     apply_design_operations,
     edit_document_email,
+    email_document_size_problem,
     render_design_html,
     render_document_email,
     validate_design,
@@ -513,6 +514,16 @@ class MessageTemplateSerializer(serializers.Serializer):
                     raise serializers.ValidationError(
                         {"content": {"push": {field: f"A {field} is required for push templates."}}}
                     )
+        draft_email = (
+            (data.get("draft_content") or {}).get("email") if isinstance(data.get("draft_content"), dict) else None
+        )
+        draft_doc = (
+            ((draft_email.get("design") or {}).get("emailDocument") or {}).get("doc")
+            if isinstance(draft_email, dict)
+            else None
+        )
+        if isinstance(draft_doc, dict) and (problem := email_document_size_problem(draft_doc, check_size=False)):
+            raise serializers.ValidationError({"draft_content": {"email": {"design": problem}}})
         email = data.get("content", {}).get("email") if data.get("content") else None
         # Only published content needs a subject. A draft may still be missing one.
         if email and (template_type == "email" or "subject" in email) and not email.get("subject"):

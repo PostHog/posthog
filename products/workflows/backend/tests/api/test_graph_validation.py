@@ -141,6 +141,16 @@ class TestApplyGraphOperations(TestCase):
         assert a["config"]["inputs"]["keep"]["value"] == "v"  # untouched sibling preserved
         assert a["config"]["inputs"]["email"]["value"] == "a@example.com"
 
+    def test_update_action_with_a_document_too_deep_to_copy_is_refused(self):
+        node: dict = {"type": "text", "text": "deep"}
+        for _ in range(400):
+            node = {"type": "blockquote", "content": [node]}
+        actions = [TRIGGER, {"id": "a", "name": "a", "type": "function_email", "config": {}}]
+        design = {"emailDocument": {"doc": {"type": "doc", "content": [node]}}}
+        patch = {"config": {"inputs": {"email": {"value": {"design": design}}}}}
+        with pytest.raises(serializers.ValidationError):
+            apply_graph_operations(actions, [], [{"op": "update_action", "id": "a", "patch": patch}])
+
     def test_update_action_null_leaf_deletes_key(self):
         actions = [TRIGGER, {"id": "a", "name": "a", "type": "function", "config": {"x": 1, "y": 2}}]
         ops = [{"op": "update_action", "id": "a", "patch": {"config": {"x": None}}}]
