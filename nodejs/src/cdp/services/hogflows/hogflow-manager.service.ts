@@ -8,7 +8,7 @@ import { logger } from '~/common/utils/logger'
 import { captureException } from '~/common/utils/posthog'
 import { PubSub } from '~/common/utils/pubsub'
 import { validTeamIds } from '~/common/utils/team-manager'
-import { Team } from '~/types'
+import { PluginServerCapabilities, Team } from '~/types'
 
 import { EncryptedFields } from '../../utils/encryption-utils'
 
@@ -64,28 +64,77 @@ const ROW_VERSION = "f.xmin::text || '/' || f.ctid::text"
 const ROW_UNCHANGED = `cached.row_version = ${ROW_VERSION}`
 
 // Only email steps' `email` input is touched: other inputs, such as a webhook body, can hold a customer key
-// named `design`. Workers never send the design; the editor reads it through Django, not through here.
-const ACTIONS_WITHOUT_EMAIL_DESIGN = `CASE WHEN jsonb_typeof(f.actions) = 'array'
-    AND jsonb_path_exists(f.actions, '$[*].config.inputs.email.value.design') THEN to_jsonb(ARRAY(
+// named `design`, `html` or `text`. Workers never send the design; the editor reads it through Django, not
+// through here. Only the workers that run email steps need the HTML and plain text bodies. A Hog-templated
+// email also keeps a compiled copy of each field under `bytecode`, which goes too.
+const actionsWithoutEmailKeys = (keys: string[]): string => {
+    const paths = keys.flatMap((key) => [`value.${key}`, `bytecode.${key}`])
+    const removeFrom = (input: 'value' | 'bytecode'): string =>
+        keys.map((key) => `#- '{config,inputs,email,${input},${key}}'`).join(' ')
+    return `CASE WHEN jsonb_typeof(f.actions) = 'array'
+    AND (${paths.map((path) => `jsonb_path_exists(f.actions, '$[*].config.inputs.email.${path}')`).join(' OR ')}) THEN to_jsonb(ARRAY(
     SELECT CASE WHEN (a->'config'->>'template_id' = 'template-email' OR a->>'type' = 'email_sandbox')
                      AND jsonb_typeof(a->'config'->'inputs'->'email'->'value') = 'object'
-                THEN a #- '{config,inputs,email,value,design}'
+                THEN CASE WHEN jsonb_typeof(a->'config'->'inputs'->'email'->'bytecode') = 'object'
+                          THEN a ${removeFrom('value')} ${removeFrom('bytecode')}
+                          ELSE a ${removeFrom('value')} END
                 ELSE a END
     FROM jsonb_array_elements(f.actions) WITH ORDINALITY AS e(a, ord)
     ORDER BY ord
 )) ELSE f.actions END`
+}
 
-// Every consumer builds its own manager, so a process would otherwise log this once per consumer.
+// Every consumer builds its own manager, so a process would otherwise log each of these once per consumer.
 let loggedLoadWithoutEmailDesign = false
+let loggedLoadWithoutEmailBodies = false
 
-const hogFlowColumns = (withoutEmailDesign: boolean): string[] =>
-    HOG_FLOW_FIELDS.map((field) => {
+const hogFlowColumns = (withoutEmailDesign: boolean, withoutEmailBodies: boolean): string[] => {
+    // The design holds a copy of the HTML, so dropping the bodies drops it too.
+    const strippedKeys = [
+        ...(withoutEmailDesign || withoutEmailBodies ? ['design'] : []),
+        ...(withoutEmailBodies ? ['html', 'text'] : []),
+    ]
+    return HOG_FLOW_FIELDS.map((field) => {
         if (field === 'id') {
             return 'f.id'
         }
-        const value = field === 'actions' && withoutEmailDesign ? ACTIONS_WITHOUT_EMAIL_DESIGN : `f.${field}`
+        const value = field === 'actions' && strippedKeys.length ? actionsWithoutEmailKeys(strippedKeys) : `f.${field}`
         return `CASE WHEN ${ROW_UNCHANGED} THEN NULL ELSE ${value} END AS ${field}`
     })
+}
+
+// The capabilities that only filter workflows and queue runs. Any other capability may run steps and send the bodies,
+// so a capability added later is refused until someone checks it.
+const CAPABILITIES_WITHOUT_STEPS: ReadonlySet<keyof PluginServerCapabilities> = new Set([
+    'cdpProcessedEvents',
+    'cdpInternalEvents',
+    'cdpDataWarehouseEvents',
+    'cdpHogflowSubscriptionMatcher',
+    'cdpCohortMembershipTriggers',
+    'cdpDlqReplay',
+])
+
+/** Refuses to start a process that could send emails with their bodies stripped. */
+export function assertEmailBodiesNotStrippedWhereSent(
+    loadWithoutEmailBodies: boolean,
+    capabilities: PluginServerCapabilities
+): void {
+    const refused = Object.entries(capabilities)
+        .filter(
+            ([capability, enabled]) =>
+                enabled && !CAPABILITIES_WITHOUT_STEPS.has(capability as keyof PluginServerCapabilities)
+        )
+        .map(([capability]) => capability)
+    const allowed = Object.entries(capabilities).some(
+        ([capability, enabled]) =>
+            enabled && CAPABILITIES_WITHOUT_STEPS.has(capability as keyof PluginServerCapabilities)
+    )
+    if (loadWithoutEmailBodies && (refused.length || !allowed)) {
+        throw new Error(
+            `CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_BODIES is only allowed where no workflow step runs (${refused.join(', ') || 'no capability enabled'})`
+        )
+    }
+}
 
 const FULL_READ_MAX_AGE_MS = 10 * 60 * 1000
 const PRIMARY_RESULT_TTL_MS = 60 * 1000
@@ -107,12 +156,17 @@ export class HogFlowManagerService {
         private postgres: PostgresRouter,
         private pubSub: PubSub,
         private encryptedFields: EncryptedFields,
-        loadWithoutEmailDesign = false
+        loadWithoutEmailDesign = false,
+        loadWithoutEmailBodies = false
     ) {
-        this.columns = hogFlowColumns(loadWithoutEmailDesign).join(', ')
+        this.columns = hogFlowColumns(loadWithoutEmailDesign, loadWithoutEmailBodies).join(', ')
         if (loadWithoutEmailDesign && !loggedLoadWithoutEmailDesign) {
             loggedLoadWithoutEmailDesign = true
             logger.info('[HogFlowManager]', 'Loading workflows without the email editor design')
+        }
+        if (loadWithoutEmailBodies && !loggedLoadWithoutEmailBodies) {
+            loggedLoadWithoutEmailBodies = true
+            logger.info('[HogFlowManager]', 'Loading workflows without email HTML and plain text bodies')
         }
 
         // The reload-hog-flows pub/sub below is the primary invalidation; these ages bound how
