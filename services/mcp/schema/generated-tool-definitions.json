@@ -2700,6 +2700,22 @@
         },
         "feature_flag": "organization-billing-api"
     },
+    "billing-self-build-cost-get": {
+        "description": "Runs PostHog's build-vs-buy cost model on the organization's own usage, bill and price tiers. Returns the one-off and yearly cost of building (or self-hosting) with a line per cost, the current PostHog cost for the same scope, the cost after each reduction that applies (billing limits, sampling, dropping unused events) with its saving, and a headcount comparison: how many engineers the bill would pay for once infrastructure and the build are covered, next to the typical headcount for the volume. Build time and headcount sit at the middle of the guide's ranges, and each cost and headcount comes at the lowest and highest engineer cost for the location (min_location_salary and max_location_salary). With no location or country it uses US salaries and says so, and engineer_cost_by_location lists every row. Every input is labelled as passed by you, read from the organization, or a default, and the response defines its fields. It gives numbers, not a verdict: read them as the build-vs-buy guide says. The scope defaults to every product with spend on the bill. Pass products_replaced to build one product and keep the others, and events_share_replaced to move only part of the events. Ask whether the build needs person processing and pass person_processing. Left out, it follows the bill: identified events cost twice the compute of anonymous ones and the PostHog side keeps their line. Twice is a planning figure; pass person_processing_compute_factor when the team has its own. The engineering to build person processing has no default, so ask the team and pass person_processing_extra_fte and person_processing_extra_build_months, or tell the user the build cost is too low. Every argument is optional. Pass what the user told you (engineer cost, location or country, their own headcount or build estimate, infrastructure, sampling_rate, drop_events_share) and leave the rest out. Needs full billing access and an API key or OAuth token with organization access. Use it instead of working out a build-vs-buy ledger by hand. PostHog records the inputs and results of each estimate to improve the model. Beta: behind the organization-billing-api flag, and the output shape may change while it is.",
+        "category": "Billing",
+        "feature": "billing",
+        "summary": "Estimate the cost of building or self-hosting instead of PostHog",
+        "title": "Estimate the cost of building or self-hosting instead of PostHog",
+        "required_scopes": ["billing:read"],
+        "api_operations": ["POST /api/organizations/{organization_id}/billing/self_build_cost/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "organization-billing-api"
+    },
     "billing-spend-get": {
         "description": "Fetch time-series spend (cost in USD) breakdowns for the organization across a date range. Same dimensional parameters as billing-usage-get, but values are dollar amounts rather than usage volumes. Requires billing usage/spend read access: owners always, admins when owner-only billing is off, or members only when owner-only billing is off and the org has the member read-only billing usage/spend flag enabled. This member grant applies only to usage/spend, not billing-overview-get or billing admin actions. Use this to investigate cost spikes, compare spend across periods, or attribute spend to specific products or teams. Use the returned pricing_reset_dates to locate pricing resets; these organization-wide usage dates can differ from the subscription renewal date.",
         "category": "Billing",
