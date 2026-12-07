@@ -71,6 +71,7 @@ class TestMetalytics(NonAtomicBaseTest):
             # A shared metric's page records its views under the experiment type.
             "shared metric": "Experiment:987654",
             "unknown type": "Imaginary:1",
+            "platform alert": "PlatformAlertConfiguration:0190a1b2-0000-7000-8000-000000000001",
         }
         for instance_id in self.instance_ids.values():
             _view(self.team.pk, instance_id, self.other_user.pk)
@@ -98,13 +99,21 @@ class TestMetalytics(NonAtomicBaseTest):
                     ("experiment_saved_metric", "987654", "none"),
                 ],
                 # The creator keeps their own dashboard, as the dashboards API lets them.
-                ["dashboard secret", "insight secret", "insight secret by short id", "shared metric", "unknown type"],
+                [
+                    "dashboard secret",
+                    "insight secret",
+                    "insight secret by short id",
+                    "shared metric",
+                    "platform alert",
+                    "unknown type",
+                ],
             ),
             (
                 "only granted objects",
                 [("dashboard", None, "none"), ("dashboard", "shared", "viewer"), ("session_recording", None, "none")],
                 ["dashboard secret", "recording", "unknown type"],
             ),
+            ("no logs access", [("logs", None, "none")], ["platform alert", "unknown type"]),
             (
                 "no dashboard access",
                 [("dashboard", None, "none")],

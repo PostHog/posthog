@@ -109,7 +109,14 @@ RESOURCE_GATED_OBJECT_TYPES: tuple[tuple[str, APIScopeObject], ...] = (
     ("Log", "logs"),
     ("LogsAlertConfiguration", "logs"),
     ("Person", "person"),
+    # An alert's resource follows its source kind, as SOURCE_KIND_RESOURCE in the alerts platform views
+    # decides. The view row does not name the kind, so every kind's resource gates it. Keep the two in sync.
+    ("PlatformAlertConfiguration", "error_tracking"),
+    ("PlatformAlertConfiguration", "external_data_source"),
     ("PlatformAlertConfiguration", "insight"),
+    ("PlatformAlertConfiguration", "logs"),
+    ("PlatformAlertConfiguration", "metrics"),
+    ("PlatformAlertConfiguration", "tracing"),
     ("Replay", "session_recording"),
     ("ReplayObservation", "replay_scanner"),
     ("ScoreDefinition", "llm_analytics"),
