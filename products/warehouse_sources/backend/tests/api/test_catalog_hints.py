@@ -70,6 +70,8 @@ FAKE_SECRETS = [
     "{'client_secret': '" + "p" * 32 + "'}",
     '{\\"api_key\\": \\"' + "q" * 32 + '\\"}',
     'DB_PASSWORD = "' + "p@ss!w0rd" + '"',
+    "Authorization: " + "Basic " + "dXNlcjpwYXNzd29yZA==",
+    "headers: {'Authorization': '" + "Bearer " + "r" * 20 + "'}",
 ]
 
 
@@ -89,6 +91,11 @@ FAKE_SECRETS = [
             for secret in FAKE_SECRETS
         ],
         pytest.param(_hint(description="token: refreshed hourly"), False, id="short value after a secret word"),
+        pytest.param(
+            _hint(description="Authorization: Bearer tokens expire after an hour."),
+            False,
+            id="prose about authorization",
+        ),
         pytest.param(
             _hint(description='Validation: password: "at least 8 characters"'),
             False,

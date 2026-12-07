@@ -155,7 +155,8 @@ class ExternalDataSourceCatalogHintsMixin(base.ExternalDataSourceViewSetBase):
         apply_catalog_hints_to_synced_tables.delay(
             source.team_id,
             str(source.id),
-            sorted(resolved_table_names(source.team_id, source.id, (hint.table_name for hint in hints))),
+            # The tables that the access check saw. A second lookup could resolve a name to another table.
+            sorted(checked),
         )
         report_user_action(
             cast(User, request.user),
