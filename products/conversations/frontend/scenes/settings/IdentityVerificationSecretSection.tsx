@@ -61,7 +61,7 @@ export function IdentityVerificationSecretSection(): JSX.Element {
                 secret={secret}
                 previousSecretValidUntil={previousSecretValidUntil}
                 loading={signingSecretLoading}
-                showSkeleton={signingSecretLoading && !signingSecret}
+                showSkeleton={!signingSecret && !signingSecretLoadFailed}
                 loadFailed={signingSecretLoadFailed}
                 canManageSecret={isTeamTokenResetAvailable}
                 onRetry={() => loadSigningSecret()}
@@ -82,7 +82,7 @@ export function IdentityVerificationSecretSection(): JSX.Element {
                     <LemonBanner type="info">
                         Only project admins can view or rotate the identity verification secret.
                     </LemonBanner>
-                ) : signingSecretLoading && !signingSecret ? (
+                ) : !signingSecret && !signingSecretLoadFailed ? (
                     <LemonSkeleton className="h-10" />
                 ) : signingSecretLoadFailed ? (
                     <LemonBanner type="error" action={{ children: 'Retry', onClick: () => loadSigningSecret() }}>

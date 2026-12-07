@@ -1,5 +1,6 @@
-import { MakeLogicType, afterMount, connect, kea, path, reducers } from 'kea'
+import { MakeLogicType, connect, kea, path, reducers } from 'kea'
 import { loaders } from 'kea-loaders'
+import { subscriptions } from 'kea-subscriptions'
 
 import { teamLogic } from 'scenes/teamLogic'
 
@@ -97,10 +98,13 @@ export const signingSecretLogic = kea<signingSecretLogicType>([
             },
         ],
     }),
-    afterMount(({ actions, values }) => {
+    subscriptions(({ actions }) => ({
         // The API refuses the secret to members without project admin, so the request would only fail.
-        if (values.isTeamTokenResetAvailable) {
-            actions.loadSigningSecret()
-        }
-    }),
+        // A subscription also runs at mount, and it runs again when the team reloads with admin access.
+        isTeamTokenResetAvailable: (isTeamTokenResetAvailable: boolean) => {
+            if (isTeamTokenResetAvailable) {
+                actions.loadSigningSecret()
+            }
+        },
+    })),
 ])
