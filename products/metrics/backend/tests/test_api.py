@@ -487,7 +487,7 @@ class TestMetricsVariableOptionsApi(APIBaseTest):
             responses = [self._post({"source": "promql", "query": "query_result(slow_series)"}) for _ in range(2)]
 
         assert [(r.status_code, r.json()["code"]) for r in responses] == [
-            (status.HTTP_504_GATEWAY_TIMEOUT, "timeout")
+            (status.HTTP_504_GATEWAY_TIMEOUT, "query_timeout")
         ] * 2
         assert request.call_count == 1
 
@@ -717,8 +717,22 @@ class TestMetricsPromqlQueryApi(APIBaseTest):
             ("upstream_rate_limit", 429, "parse error at char 5", 503, "promql_backend_unavailable", "parse error"),
             ("upstream_failure", 502, "parse error at char 5", 503, "promql_backend_unavailable", "Try again later"),
             ("bad_query", 422, "parse error at char 5", 400, "parse_error", "parse error at char 5"),
-            ("clickhouse_deadline", 422, "read: context deadline exceeded", 504, "timeout", "Narrow the date range"),
-            ("engine_deadline", 422, "query timed out in expression evaluation", 504, "timeout", "Narrow the date"),
+            (
+                "clickhouse_deadline",
+                422,
+                "read: context deadline exceeded",
+                504,
+                "query_timeout",
+                "Narrow the date range",
+            ),
+            (
+                "engine_deadline",
+                422,
+                "query timed out in expression evaluation",
+                504,
+                "query_timeout",
+                "Narrow the date",
+            ),
         ]
     )
     def test_promql_errors_keep_their_retry_class(

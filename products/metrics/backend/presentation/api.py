@@ -263,7 +263,7 @@ class _PromQLBackendUnavailable(APIException):
 
 class _PromQLQueryTimeout(APIException):
     status_code = 504
-    default_code = "timeout"
+    default_code = "query_timeout"
 
 
 _PROMQL_EXCLUDED_FIELDS = (
