@@ -7,6 +7,7 @@ refuse a gated panel the user can't view, and the board query batch refuses a ga
 import json
 from collections import Counter
 from collections.abc import Callable
+from hashlib import sha256
 from typing import Any
 
 from posthog.dataclasses import frozen
@@ -72,17 +73,30 @@ class _GatedTile:
     key: str
 
 
+# Bytes of shared panel content walked for tiles that point at one. Many tiles can point at one large shared panel,
+# so without a cap a small document could cost far more than its own size.
+_MAX_REF_BYTES = 32 * 1024 * 1024
+
+
 def _gated_panels(spec: Any) -> Counter[_GatedTile]:
     shared = spec.get("panels") if isinstance(spec, dict) else None
     shared = shared if isinstance(shared, dict) else {}
     # Counted, so a second copy of a tile under the same id reads as an added tile.
     found: Counter[_GatedTile] = Counter()
+    # A tile's key names a shared panel by its digest rather than carrying a copy of it.
+    shared_digests: dict[str, tuple[str, int]] = {}
     # Shared panels are checked on their own too, so a tile can't hide one behind its own `type` or a chain of refs.
     for key, content in shared.items():
-        products = _panel_products(content) if isinstance(content, dict) else set()
+        if not isinstance(content, dict):
+            continue
+        content_json = json.dumps(content, sort_keys=True, default=str)
+        shared_digests[key] = (sha256(content_json.encode()).hexdigest(), len(content_json))
+        products = _panel_products(content)
         if products:
-            panel_key = json.dumps(["panels", key, content], sort_keys=True, default=str)
+            panel_key = json.dumps(["panels", key, content_json])
             found.update(_GatedTile(product=product, project=project, key=panel_key) for product, project in products)
+    ref_products: dict[str, set[tuple[str, int | None]]] = {}
+    ref_bytes = 0
     # Tiles nest inside sections, so the whole document is walked.
     stack: list[Any] = [spec]
     while stack:
@@ -98,11 +112,21 @@ def _gated_panels(spec: Any) -> Counter[_GatedTile]:
             continue
         # A saved tile can point at a panel in the document's `panels` instead of carrying it.
         ref = panel.get("ref")
-        if isinstance(ref, str) and isinstance(shared.get(ref), dict):
-            panel = {**shared[ref], **panel}
-        products = _panel_products(panel)
+        own_json = json.dumps(panel, sort_keys=True, default=str)
+        if isinstance(ref, str) and ref in shared_digests:
+            digest, size = shared_digests[ref]
+            memo_key = f"{digest}:{own_json}"
+            if memo_key not in ref_products:
+                ref_bytes += size
+                if ref_bytes > _MAX_REF_BYTES:
+                    raise BoardSpecInvalid("The document's tiles point at shared panels too many times.")
+                ref_products[memo_key] = _panel_products({**shared[ref], **panel})
+            products = ref_products[memo_key]
+            tile_key = json.dumps([node.get("id"), own_json, digest])
+        else:
+            products = _panel_products(panel)
+            tile_key = json.dumps([node.get("id"), own_json])
         if products:
-            tile_key = json.dumps([node.get("id"), panel], sort_keys=True, default=str)
             found.update(_GatedTile(product=product, project=project, key=tile_key) for product, project in products)
     return found
 
