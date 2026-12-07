@@ -4,7 +4,8 @@ The tick goes over the versions of each flag, oldest first. Each version first t
 comes after, at the time of the version, with the checks of the state machine that read only the config. Then a version
 that raises exposure opens a window. A version that closes a window as superseded without a raise of its own opens the
 successor window, which watches what is left of the closed one. Last, the tick checks each open window against the
-flag as it is now, so a window closes when it expires or when the flag leaves the watch.
+flag as it is now. So a window closes when it expires, when another product such as an experiment takes over the flag,
+or when someone turns off rollback suggestions for the flag.
 """
 
 from collections.abc import Iterable, Mapping, Sequence
