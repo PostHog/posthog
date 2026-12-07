@@ -116,7 +116,9 @@ def _prompt_sets_own_date_bounds(prompt: Optional[str]) -> bool:
 _SYNTHESIS_LLM_TIMEOUT_SECONDS = 90.0
 # Kept memory notes past this size still pulled synthesis off the user's output template in evals.
 SYNTHESIS_MEMORY_CHAR_LIMIT = 1500
-_SYNTHESIS_MEMORY_CACHE_TTL_SECONDS = 30 * 24 * 60 * 60
+_SYNTHESIS_MEMORY_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60
+_SYNTHESIS_MEMORY_LOCK_TTL_SECONDS = 120
+_SYNTHESIS_MEMORY_LOCK_POLL_SECONDS = 2
 _CORE_MEMORY_BLOCK = re.compile(r"\n*<core_memory>\n(.*?)\n</core_memory>", re.DOTALL)
 _SYNTHESIS_SOURCE_URL_CHAR_BUDGET = 60_000
 _HOGQL_STEP_TIMEOUT_SECONDS = 60.0
@@ -682,37 +684,55 @@ async def _synthesis_memory_notes(
 ) -> str:
     # Memory changes rarely, so one filter call per memory version keeps a team's reports consistent.
     cache_key = f"ai_subscription:synthesis_memory:{team.pk}:{hashlib.sha256(memory.encode()).hexdigest()}"
+    lock_key = f"{cache_key}:lock"
     try:
         cached = await asyncio.to_thread(cache.get, cache_key)
         if isinstance(cached, str):
             return cached
-        posthog_properties, llm_config = await database_sync_to_async(
-            ai_subscription_llm_tracing, thread_sensitive=False
-        )(team=team, user=user, stage="synthesis_memory", trace_correlation_id=trace_correlation_id)
-        chat = MaxChatOpenAI(
-            model=DEFAULT_SYNTHESIS_MODEL,
-            reasoning_effort=LLM_REASONING_EFFORT,
-            timeout=_SYNTHESIS_LLM_TIMEOUT_SECONDS,
-            user=user,
-            team=team,
-            billable=True,
-            inject_context=False,
-            posthog_properties=posthog_properties,
-        ).with_structured_output(_SynthesisMemoryNotes, method="json_schema", strict=True)
-        response = await database_sync_to_async(chat.invoke, thread_sensitive=False)(
-            [("system", AI_SUBSCRIPTION_SYNTHESIS_MEMORY_PROMPT), ("human", memory)],
-            config=llm_config,
-        )
-        notes = _cap_lines(
-            sanitize_core_memory_text(_SynthesisMemoryNotes.model_validate(response).notes), SYNTHESIS_MEMORY_CHAR_LIMIT
-        )
+        if not await asyncio.to_thread(cache.add, lock_key, 1, _SYNTHESIS_MEMORY_LOCK_TTL_SECONDS):
+            # Another report is filtering this memory version; reuse its result, not a second billable call.
+            for _ in range(_SYNTHESIS_MEMORY_LOCK_TTL_SECONDS // _SYNTHESIS_MEMORY_LOCK_POLL_SECONDS):
+                await asyncio.sleep(_SYNTHESIS_MEMORY_LOCK_POLL_SECONDS)
+                lock_released = await asyncio.to_thread(cache.get, lock_key) is None
+                cached = await asyncio.to_thread(cache.get, cache_key)
+                if isinstance(cached, str):
+                    return cached
+                if lock_released:
+                    break
+            return ""
+        try:
+            posthog_properties, llm_config = await database_sync_to_async(
+                ai_subscription_llm_tracing, thread_sensitive=False
+            )(team=team, user=user, stage="synthesis_memory", trace_correlation_id=trace_correlation_id)
+            chat = MaxChatOpenAI(
+                model=DEFAULT_SYNTHESIS_MODEL,
+                reasoning_effort=LLM_REASONING_EFFORT,
+                timeout=_SYNTHESIS_LLM_TIMEOUT_SECONDS,
+                max_completion_tokens=4096,
+                user=user,
+                team=team,
+                billable=True,
+                inject_context=False,
+                posthog_properties=posthog_properties,
+            ).with_structured_output(_SynthesisMemoryNotes, method="json_schema", strict=True)
+            response = await database_sync_to_async(chat.invoke, thread_sensitive=False)(
+                [("system", AI_SUBSCRIPTION_SYNTHESIS_MEMORY_PROMPT), ("human", memory)],
+                config=llm_config,
+            )
+            notes = _cap_lines(
+                sanitize_core_memory_text(_SynthesisMemoryNotes.model_validate(response).notes),
+                SYNTHESIS_MEMORY_CHAR_LIMIT,
+            )
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(cache.set, cache_key, notes, _SYNTHESIS_MEMORY_CACHE_TTL_SECONDS)
+            return notes
+        finally:
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(cache.delete, lock_key)
     except Exception as exc:
         # The report stays correct without memory; it only loses background for explaining changes.
         logger.warning("ai_report.synthesis_memory_filter_failed", team_id=team.pk, error_type=type(exc).__name__)
         return ""
-    with contextlib.suppress(Exception):
-        await asyncio.to_thread(cache.set, cache_key, notes, _SYNTHESIS_MEMORY_CACHE_TTL_SECONDS)
-    return notes
 
 
 async def _synthesis_context(
