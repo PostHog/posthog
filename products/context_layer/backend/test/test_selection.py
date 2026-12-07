@@ -720,6 +720,17 @@ class TestSelection(SimpleTestCase):
         )
         self.assertEqual((catalog[3].description, catalog[3].body.strip()), ("Does things", "# Body"))
 
+    def test_the_posthog_catalog_matches_the_skills_learn_serves(self) -> None:
+        served_file = Path(settings.BASE_DIR) / "services" / "mcp" / "src" / "generated" / "served-skills.json"
+        served = {
+            name: (entry.get("feature_flag"), tuple(entry.get("consumers", ())))
+            for name, entry in json.loads(served_file.read_text())["skills"].items()
+        }
+        catalog = {skill.name: (skill.feature_flag, skill.consumers) for skill in posthog_skills()}
+
+        self.assertTrue(served)
+        self.assertEqual(catalog, served)
+
     def test_render_enforces_budget_deduplication_and_untrusted_delimiters(self) -> None:
         record = Candidate(
             id="passage",
