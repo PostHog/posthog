@@ -22,6 +22,7 @@ bin/docker-worker-celery execs this as the container's main process, so it also 
 
 import gc
 import os
+import pwd
 import sys
 import time
 import signal
@@ -66,6 +67,12 @@ def preload_temporal() -> None:
 def preload() -> set[str]:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "posthog.settings")
+    from django.conf import settings
+
+    # The Kafka TLS client removes its key files at interpreter exit. Forked workers use os._exit().
+    if settings.KAFKA_BASE64_KEYS:
+        return set()
+
     preloaded = set()
     gc.disable()
     try:
@@ -91,14 +98,23 @@ def preload() -> set[str]:
     return preloaded
 
 
-def drop_privileges(writable_dirs: list[Path]) -> None:
+def prepare_temporal_dirs(parent: Path) -> tuple[Path, Path]:
+    metrics_dir, home_dir = parent / "metrics", parent / "home"
+    user = pwd.getpwnam(UNPRIVILEGED_USER) if os.getuid() == 0 else None
+    for directory in (metrics_dir, home_dir):
+        directory.mkdir(mode=0o700)
+        if user is not None:
+            os.chown(directory, user.pw_uid, user.pw_gid)
+    if user is not None:
+        # Temporal can traverse this supervisor-owned directory but cannot replace its entries.
+        parent.chmod(0o711)
+    return metrics_dir, home_dir
+
+
+def drop_privileges() -> None:
     if os.getuid() != 0:
         return
-    import pwd
-
     user = pwd.getpwnam(UNPRIVILEGED_USER)
-    for path in writable_dirs:
-        os.chown(path, user.pw_uid, user.pw_gid)
     os.setgroups([])
     os.setresgid(user.pw_gid, user.pw_gid, user.pw_gid)
     os.setresuid(user.pw_uid, user.pw_uid, user.pw_uid)
@@ -119,7 +135,7 @@ def configure_temporal_metrics(metrics_dir: Path) -> int:
 
 def run_temporal_worker(preloaded: bool, metrics_dir: Path, home_dir: Path) -> int:
     # nobody's home directory does not exist, so libraries that cache under HOME get a private one.
-    drop_privileges([metrics_dir, home_dir])
+    drop_privileges()
     os.environ["HOME"] = str(home_dir)
     metrics_port = configure_temporal_metrics(metrics_dir)
     if not preloaded:
@@ -265,13 +281,11 @@ def main() -> int:
     # Without a handler, the container's main process ignores SIGTERM while the imports run.
     record_stop_signals()
     preloaded = preload()
-    with (
-        TemporaryDirectory(prefix="posthog-temporal-prometheus-") as metrics_dir,
-        TemporaryDirectory(prefix="posthog-temporal-home-") as home_dir,
-    ):
+    with TemporaryDirectory(prefix="posthog-temporal-") as runtime_dir:
+        metrics_dir, home_dir = prepare_temporal_dirs(Path(runtime_dir))
         return supervise(
             {
-                "temporal": lambda: run_temporal_worker("temporal" in preloaded, Path(metrics_dir), Path(home_dir)),
+                "temporal": lambda: run_temporal_worker("temporal" in preloaded, metrics_dir, home_dir),
                 "celery": lambda: run_celery_worker(celery_args, "celery" in preloaded),
             },
             resend_sigterm_to="temporal",
