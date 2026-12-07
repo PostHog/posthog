@@ -23,6 +23,7 @@ import {
     visualReviewRunsQuarantineLiftsList,
     visualReviewRunsRecomputeCreate,
     visualReviewRunsRejectCreate,
+    visualReviewRunsReopenCreate,
     visualReviewRunsTolerateCreate,
     visualReviewRunsRetrieve,
     visualReviewRunsSnapshotsList,
@@ -96,6 +97,7 @@ export interface visualReviewRunSceneLogicValues {
     isFinalizing: boolean
     isHeadRun: boolean
     isRecomputing: boolean
+    isReopening: boolean
     isReportingOnly: boolean
     isRequestingLift: boolean
     isRunInProgress: boolean
@@ -186,6 +188,15 @@ export interface visualReviewRunSceneLogicActions {
         value: true
     }
     finalizeRunSuccess: () => {
+        value: true
+    }
+    reopenRun: () => {
+        value: true
+    }
+    reopenRunFailure: () => {
+        value: true
+    }
+    reopenRunSuccess: () => {
         value: true
     }
     loadDeepLinkedSnapshot: (snapshotId: string) => string
@@ -510,6 +521,9 @@ export const visualReviewRunSceneLogic = kea<visualReviewRunSceneLogicType>([
         finalizeRun: true,
         finalizeRunSuccess: true,
         finalizeRunFailure: true,
+        reopenRun: true,
+        reopenRunSuccess: true,
+        reopenRunFailure: true,
         approveSnapshot: (snapshot: SnapshotApi, overrideRejection: boolean = false) => ({
             snapshot,
             overrideRejection,
@@ -586,6 +600,14 @@ export const visualReviewRunSceneLogic = kea<visualReviewRunSceneLogicType>([
                 finalizeRun: () => true,
                 finalizeRunSuccess: () => false,
                 finalizeRunFailure: () => false,
+            },
+        ],
+        isReopening: [
+            false,
+            {
+                reopenRun: () => true,
+                reopenRunSuccess: () => false,
+                reopenRunFailure: () => false,
             },
         ],
         decidingAction: [
@@ -1297,6 +1319,26 @@ export const visualReviewRunSceneLogic = kea<visualReviewRunSceneLogicType>([
                         actions.loadSnapshots()
                     }
                 }
+            },
+            reopenRun: async () => {
+                if (!values.run) {
+                    return
+                }
+                try {
+                    await visualReviewRunsReopenCreate(String(values.currentProjectId), props.runId)
+                    actions.reopenRunSuccess()
+                    posthog.capture('visual_review_run_reopened')
+                    lemonToast.success('Run reopened. Decisions can change, and the status check waits for a finalize.')
+                } catch (e: any) {
+                    actions.reopenRunFailure()
+                    const outcome = decisionErrorOutcome(e, 'Failed to reopen run')
+                    lemonToast.error(outcome.message)
+                    if (outcome.code === 'pr_closed') {
+                        actions.markPullRequestClosed()
+                    }
+                }
+                actions.loadRun()
+                actions.loadSnapshots()
             },
             approveSnapshot: async ({ snapshot, overrideRejection }) => {
                 const newHash = snapshot.current_artifact?.content_hash ?? null

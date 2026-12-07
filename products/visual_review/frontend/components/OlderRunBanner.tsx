@@ -36,7 +36,11 @@ export function OlderRunBanner({
                 <>
                     <span>{`PR #${prNumber} was finalized on `}</span>
                     <code>{shortSha(headRun.commit_sha)}</code>
-                    <span>{'. Decisions on this pull request are fixed until the next push. '}</span>
+                    <span>
+                        {
+                            '. Decisions on this pull request are fixed until that run is reopened or a new commit is pushed. '
+                        }
+                    </span>
                     {viewNewest}
                 </>
             ) : (

@@ -182,10 +182,10 @@ export function decisionsLockedReason(run: RunApi | null, pullRequestClosed: boo
         return `PR #${run.pr_number} is merged or closed. This run is read only.`
     }
     if (run.approved) {
-        return 'This run is finalized, so its decisions are fixed until the next push.'
+        return 'This run is finalized, so its decisions are fixed. Reopen it or push a new commit to change one.'
     }
     if (run.head_run?.approved) {
-        return `PR #${run.pr_number} was finalized on ${shortSha(run.head_run.commit_sha)}. Decisions on this pull request are fixed until the next push.`
+        return `PR #${run.pr_number} was finalized on ${shortSha(run.head_run.commit_sha)}. Decisions on this pull request are fixed until that run is reopened or a new commit is pushed.`
     }
     return null
 }
@@ -204,7 +204,7 @@ export function headPictureLine(snapshot: SnapshotApi, headPictureKeys: Record<s
 const DECISION_REFUSAL_MESSAGES: Record<string, string> = {
     decided_since: 'Someone decided on this change after you opened it. The page now shows the newest decision.',
     rejected_by_other: 'Someone rejected this change after you opened it. The page now shows the rejection.',
-    run_finalized: 'This pull request was finalized, so its decisions are fixed until the next push.',
+    run_finalized: 'This pull request was finalized. Reopen its newest run or push a new commit to change a decision.',
     pr_closed: 'This pull request is merged or closed, so its decisions can no longer change.',
     run_not_ready: 'This run is still processing. Decide once it completes.',
 }

@@ -21,6 +21,7 @@ import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { CleanQuarantinedSnapshots } from '../components/CleanQuarantinedSnapshots'
 import { CleanQuarantinedToggle } from '../components/CleanQuarantinedToggle'
 import { OlderRunBanner } from '../components/OlderRunBanner'
+import { openReopenRunDialog } from '../components/openReopenRunDialog'
 import { ReviewDecisionsSummary } from '../components/ReviewDecisionsSummary'
 import { SnapshotChangeBadge, hasSnapshotChangeBadge } from '../components/SnapshotChangeBadge'
 import { SnapshotDiffViewer } from '../components/SnapshotDiffViewer'
@@ -339,6 +340,7 @@ export function VisualReviewRunScene(): JSX.Element {
         decisionsLockedReason,
         pullRequestClosed,
         isHeadRun,
+        isReopening,
         finalizeButton,
         rejectionSummary,
         filteredChangedSnapshots,
@@ -349,6 +351,7 @@ export function VisualReviewRunScene(): JSX.Element {
     const {
         setSelectedSnapshotId,
         finalizeRun,
+        reopenRun,
         approveSnapshot,
         rejectSnapshot,
         clearSnapshotDecision,
@@ -541,6 +544,8 @@ export function VisualReviewRunScene(): JSX.Element {
                 disabledReason: null,
             }
           : null
+    // Reopen applies where the status check is the gate, so the check can wait for a finalize again.
+    const canReopen = decidesByPullRequest && isHeadRun && !pullRequestClosed && run.gate === 'commit_status'
     const showAgentAccepts =
         showLedgerFinalize &&
         !!progress &&
@@ -602,9 +607,23 @@ export function VisualReviewRunScene(): JSX.Element {
                             </div>
                         )
                     ) : decidesByPullRequest && run.approved ? (
-                        <LemonTag type="success" size="medium" data-attr="visual-review-finalized-by">
-                            Finalized by {personName(run.approved_by)}
-                        </LemonTag>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <LemonTag type="success" size="medium" data-attr="visual-review-finalized-by">
+                                Finalized by {personName(run.approved_by)}
+                            </LemonTag>
+                            {canReopen && (
+                                <LemonButton
+                                    type="secondary"
+                                    size="small"
+                                    onClick={() => openReopenRunDialog(run.pr_number, reopenRun)}
+                                    loading={isReopening}
+                                    tooltip="Undo the finalize so decisions on this pull request can change"
+                                    data-attr="visual-review-reopen-run"
+                                >
+                                    Reopen
+                                </LemonButton>
+                            )}
+                        </div>
                     ) : undefined
                 }
             />
