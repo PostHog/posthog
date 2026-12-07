@@ -1,5 +1,7 @@
+import asyncio
+import contextlib
 import dataclasses
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
 
 import pytest
@@ -10,6 +12,8 @@ from django.utils import timezone
 
 from asgiref.sync import async_to_sync
 from pytest_mock import MockerFixture
+
+from posthog.test.waiting import wait_until
 
 from products.tasks.backend.exceptions import SandboxCreationAttemptTimedOutError
 from products.tasks.backend.logic.services.connection_token import reset_sandbox_jwt_key_cache
@@ -84,15 +88,23 @@ def _run_create_attempt(
     *,
     create: MagicMock | None = None,
     existing: tuple[MagicMock, ...] = (),
+    cancellation_scope: Callable[[object], contextlib.AbstractContextManager[None]] | None = None,
     **info,
 ) -> CreateSandboxForRepositoryOutput:
     provider = {sandbox.id: sandbox for sandbox in (created, *existing)}
     mocker.patch.object(Sandbox, "get_by_id", side_effect=lambda sandbox_id: provider[sandbox_id])
     mocker.patch.object(
         provision_sandbox_module,
+        "get_sandbox_class_for_sandbox_id",
+        return_value=mocker.Mock(get_by_id=lambda sandbox_id: provider[sandbox_id]),
+    )
+    mocker.patch.object(
+        provision_sandbox_module,
         "get_sandbox_class_for_run_backend",
         return_value=mocker.Mock(
-            supports_creation_cancellation=False, create=create or mocker.Mock(return_value=created)
+            supports_creation_cancellation=cancellation_scope is not None,
+            creation_cancellation_scope=cancellation_scope,
+            create=create or mocker.Mock(return_value=created),
         ),
     )
     activity_environment.info = dataclasses.replace(
@@ -259,3 +271,69 @@ def test_a_create_attempt_that_outlives_its_timeout_destroys_its_sandbox(
     assert _open_sandbox_ids(test_task_run) == set()
     assert {key: test_task_run.state.get(key) for key in expected_state} == expected_state
     late_sandbox.destroy.assert_called_once_with()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "cancelled_during,routing_left_on",
+    [("create", "sb-live"), ("the_final_log", None)],
+)
+def test_a_create_cancelled_mid_flight_destroys_its_sandbox_and_closes_its_session(
+    mocker: MockerFixture,
+    activity_environment,
+    task_context: TaskProcessingContext,
+    test_task_run: TaskRun,
+    cancelled_during: str,
+    routing_left_on: str | None,
+) -> None:
+    cancelled_sandbox = _provider_sandbox(mocker, "sb-cancelled-attempt")
+    TaskRun.update_state_atomic(
+        test_task_run.id, updates={"sandbox_id": "sb-live", "sandbox_url": "https://sb-live.example.com"}
+    )
+    loops: list[asyncio.AbstractEventLoop] = []
+    cancel_events: list = []
+    mocker.patch.object(
+        provision_sandbox_module.activity, "heartbeat", side_effect=lambda *_: loops.append(asyncio.get_running_loop())
+    )
+
+    @contextlib.contextmanager
+    def cancellation_scope(event) -> Iterator[None]:
+        cancel_events.append(event)
+        yield
+
+    def cancel_the_activity(result: object = None) -> object:
+        loops[0].call_soon_threadsafe(activity_environment.cancel)
+        assert cancel_events[0].wait(timeout=5)
+        return result
+
+    create = mocker.Mock(return_value=cancelled_sandbox)
+    if cancelled_during == "create":
+        create.side_effect = lambda *_: cancel_the_activity(cancelled_sandbox)
+        mocker.patch.object(provision_sandbox_module, "SANDBOX_CREATION_CANCELLATION_WAIT_SECONDS", 0)
+    else:
+        mocker.patch.object(
+            provision_sandbox_module,
+            "log_with_activity_context",
+            side_effect=lambda message, **_: (
+                cancel_the_activity() if message.startswith("Sandbox provisioned") else None
+            ),
+        )
+    clear_state = mocker.spy(TaskRun, "clear_sandbox_connection_state_atomic")
+
+    with pytest.raises(asyncio.CancelledError):
+        _run_create_attempt(
+            mocker,
+            activity_environment,
+            task_context,
+            cancelled_sandbox,
+            create=create,
+            cancellation_scope=cancellation_scope,
+            scheduled_time=timezone.now(),
+            started_time=timezone.now(),
+        )
+
+    wait_until(lambda: clear_state.spy_return is not None, message="the sandbox was never cleaned up")
+    test_task_run.refresh_from_db()
+    assert _open_sandbox_ids(test_task_run) == set()
+    assert test_task_run.state.get("sandbox_id") == routing_left_on
+    cancelled_sandbox.destroy.assert_called_once_with()

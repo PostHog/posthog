@@ -1013,10 +1013,13 @@ def _raise_if_attempt_stale(
     timed_out = (
         info.start_to_close_timeout is not None and timezone.now() >= info.started_time + info.start_to_close_timeout
     )
-    if not (superseded or timed_out):
+    cancelled = activity.is_cancelled()
+    if not (superseded or timed_out or cancelled):
         return
     context = {"run_id": ctx.run_id, **({"sandbox_id": sandbox_id} if sandbox_id else {})}
-    logger.info("sandbox_creation_attempt_timed_out", extra={**context, "superseded": superseded})
+    logger.info(
+        "sandbox_creation_attempt_timed_out", extra={**context, "superseded": superseded, "cancelled": cancelled}
+    )
     raise SandboxCreationAttemptTimedOutError(context)
 
 
@@ -1332,6 +1335,11 @@ async def create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) 
         try:
             await asyncio.to_thread(sandbox.destroy)
         finally:
+            await asyncio.to_thread(
+                close_sandbox_session,
+                creation_after_cancellation.sandbox_id,
+                reason=SandboxSession.EndedReason.CLEANUP,
+            )
             await asyncio.to_thread(
                 TaskRun.clear_sandbox_connection_state_atomic,
                 input.context.run_id,
