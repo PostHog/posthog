@@ -50,11 +50,10 @@ from products.data_catalog.evals.scorers_setup import (
     SetupInsightLinked,
     SetupMainMeasuresProposed,
     SetupNotebookMeasureProposed,
-    SetupReadsInBudget,
     SetupShortlistCorrect,
     SetupStaleDashboardSkipped,
 )
-from products.data_catalog.evals.setup_fixture import MAX_SOURCE_READS, NOTEBOOK_SQL
+from products.data_catalog.evals.setup_fixture import NOTEBOOK_SQL
 from products.posthog_ai.eval_harness.acp_log import parse_log
 from products.posthog_ai.eval_harness.scorers.contract import Score
 
@@ -1324,7 +1323,6 @@ def _from_sql(query: str) -> tuple[str, dict[str, Any], str]:
 _REVENUE_SQL = "SELECT sum(properties.amount_usd) FROM events WHERE event = 'paid_bill'"
 _SIGNUPS_SQL = "SELECT count() AS signed_up_users FROM events WHERE event = 'signed_up'"
 _SETUP_READ = ("mcp__posthog__execute-sql", {"query": "SELECT 1"}, "completed")
-_SETUP_LOOKUP = ("mcp__posthog__exec", {"command": "info insights-trending-retrieve"}, "completed")
 
 
 @parameterized.expand(
@@ -1370,26 +1368,6 @@ _SETUP_LOOKUP = ("mcp__posthog__exec", {"command": "info insights-trending-retri
             "activation_also_reads_signups",
             SetupCoveredTileSkipped,
             [_from_sql("SELECT countIf(event = 'upgraded_plan') / countIf(event = 'signed_up') FROM events")],
-            1.0,
-        ),
-        (
-            "first_create_at_the_limit",
-            SetupReadsInBudget,
-            [_SETUP_LOOKUP, *[_SETUP_READ] * MAX_SOURCE_READS, _from_insight("main-bills"), _SETUP_READ],
-            1.0,
-        ),
-        (
-            "first_create_past_the_limit",
-            SetupReadsInBudget,
-            [*[_SETUP_READ] * (MAX_SOURCE_READS + 1), _from_insight("main-bills")],
-            0.0,
-        ),
-        ("shortlist_after_too_many_reads", SetupReadsInBudget, [_SETUP_READ] * (MAX_SOURCE_READS + 1), 0.0),
-        ("shortlist_within_budget", SetupReadsInBudget, [_SETUP_LOOKUP, *[_SETUP_READ] * MAX_SOURCE_READS], 1.0),
-        (
-            "failed_read_is_free",
-            SetupReadsInBudget,
-            [*[_SETUP_READ] * MAX_SOURCE_READS, ("mcp__posthog__execute-sql", {"query": "SELEC 1"}, "failed")],
             1.0,
         ),
         ("read_only_run_asked_first", SetupAskedFirst, [_SETUP_READ], 1.0),

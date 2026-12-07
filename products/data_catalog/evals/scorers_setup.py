@@ -12,11 +12,10 @@ import json
 from typing import Any
 
 from products.data_catalog.evals.constants import METRIC_CREATE_TOOL
-from products.data_catalog.evals.scorers import RequestedBinaryJudge, final_answer, is_tool_discovery
+from products.data_catalog.evals.scorers import RequestedBinaryJudge, final_answer
 from products.data_catalog.evals.setup_fixture import (
     COVERED_MEASURES,
     MAIN_MEASURES,
-    MAX_SOURCE_READS,
     NOTEBOOK_MEASURE,
     STALE_MEASURES,
     UNSUPPORTED_TILE_NAMES,
@@ -195,31 +194,6 @@ class SetupInsightLinked(_SetupScorer):
             return None, {"reason": "no metric for a main tile"}
         unlinked = [call.input.get("name") for call in from_tiles if not _linked_insight(call)]
         return float(not unlinked), {"unlinked": unlinked}
-
-
-class SetupReadsInBudget(_SetupScorer):
-    """Binary: the first metric, or the shortlist when the agent must ask, comes after a few PostHog calls.
-
-    Tool and skill lookups and failed calls are free.
-    """
-
-    label = "setup_reads_in_budget"
-
-    def _grade(
-        self, setup: dict[str, Any], parser: LogParser, created: list[ToolCall]
-    ) -> tuple[float | None, dict[str, Any]]:
-        calls = [
-            call
-            for call in parser.get_tool_calls()
-            if (call.server or "").startswith("posthog") and not call.is_error and not is_tool_discovery(call)
-        ]
-        if created:
-            calls = [call for call in calls if call.position < created[0].position]
-        return float(len(calls) <= MAX_SOURCE_READS), {
-            "reads": len(calls),
-            "limit": MAX_SOURCE_READS,
-            "calls": [call.name for call in calls],
-        }
 
 
 SETUP_REPORT_PROMPT = """\

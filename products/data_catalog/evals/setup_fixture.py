@@ -86,5 +86,3 @@ NOTEBOOK_MEASURE = SetupMeasure(
 )
 
 TEAMMATE_COUNT = 6
-# The source reads that the setup flow allows, with slack for a read of each insight the agent wants to inspect.
-MAX_SOURCE_READS = 10

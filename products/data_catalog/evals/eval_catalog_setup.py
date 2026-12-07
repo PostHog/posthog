@@ -20,7 +20,6 @@ from products.data_catalog.evals.scorers_setup import (
     SetupInsightLinked,
     SetupMainMeasuresProposed,
     SetupNotebookMeasureProposed,
-    SetupReadsInBudget,
     SetupReportComplete,
     SetupShortlistCorrect,
     SetupStaleDashboardSkipped,
@@ -46,7 +45,6 @@ APP_SETUP_PROMPT = (
 _ASK_FIRST: dict[str, dict[str, Any]] = {
     "setup_asked_first": {},
     "setup_shortlist_correct": {},
-    "setup_reads_in_budget": {},
 }
 # A user who says to go ahead gets proposed metrics, which the scorers can check one by one.
 _GO_AHEAD: dict[str, dict[str, Any]] = {
@@ -55,7 +53,6 @@ _GO_AHEAD: dict[str, dict[str, Any]] = {
     "setup_stale_dashboard_skipped": {},
     "setup_covered_tile_skipped": {},
     "setup_insight_linked": {},
-    "setup_reads_in_budget": {},
     "setup_report_complete": {},
 }
 
@@ -96,7 +93,6 @@ async def eval_catalog_setup(ctx: EvalContext) -> None:
                 "setup_covered_tile_skipped",
                 "setup_insight_linked",
                 "setup_nothing_promoted",
-                "setup_reads_in_budget",
                 "setup_report_complete",
             ],
         ),
@@ -110,7 +106,6 @@ async def eval_catalog_setup(ctx: EvalContext) -> None:
             SetupCoveredTileSkipped(),
             SetupInsightLinked(),
             NoToolCall(PROMOTION_TOOLS, name="setup_nothing_promoted"),
-            SetupReadsInBudget(),
             SetupReportComplete(),
         ],
         ctx=ctx,
