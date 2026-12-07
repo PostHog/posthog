@@ -4734,6 +4734,41 @@ describe("AgentServer HTTP Mode", () => {
       testServer.session = null;
     });
 
+    it("keeps the running turn's approvals when the adapter refuses a busy refresh", async () => {
+      const testServer = exposeRefresh(createServer());
+      const extMethod = vi.fn(async () => {
+        throw new RequestError(
+          -32002,
+          "Cannot refresh session while a prompt turn is in flight",
+        );
+      });
+      attachSession(testServer, extMethod);
+      testServer.mcpRelayServer = null;
+      const running = metricsPolicy("installation-1", "approved");
+      testServer.mcpToolPolicies = new Map([
+        ["mcp__metrics__get_stats", running],
+      ]);
+      testServer.posthogAPI.getMcpRuntimeConfiguration.mockResolvedValue({
+        servers: [],
+        policies: [metricsPolicy("installation-2", "needs_approval")],
+        failedServers: [],
+      });
+
+      await expect(
+        testServer.executeCommand("refresh_session", {
+          mcpServers: [
+            { type: "http", name: "metrics", url: "https://mcp", headers: [] },
+          ],
+        }),
+      ).rejects.toThrow("Cannot refresh session while");
+
+      expect(testServer.mcpToolPolicies.get("mcp__metrics__get_stats")).toEqual(
+        running,
+      );
+
+      testServer.session = null;
+    });
+
     it("does not duplicate a relay entry already present in the refresh list", async () => {
       const testServer = exposeRefresh(createServer());
       const extMethod = vi.fn(async () => ({ refreshed: true }));

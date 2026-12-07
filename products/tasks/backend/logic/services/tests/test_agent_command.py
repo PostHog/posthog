@@ -373,6 +373,7 @@ class TestSendAgentCommand:
             "Internal error: API Error: Content block is not a thinking block",
             "Cannot refresh session while a prompt turn is in flight",
             "Cannot refresh session while a query swap (refresh or /clear) is in progress",
+            "Cannot refresh session before a thread is started",
         ],
     )
     def test_transient_rpc_error_is_retryable(self, mock_post, mock_validate, message):
