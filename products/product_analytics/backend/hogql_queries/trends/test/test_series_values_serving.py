@@ -1,6 +1,7 @@
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
+from datetime import datetime
 from typing import Any
 
 import time_machine
@@ -16,6 +17,7 @@ from posthoganalytics.types import FeatureFlagResult
 
 from posthog.schema import (
     CachedTrendsQueryResponse,
+    ChartDisplayType,
     DateRange,
     EventPropertyFilter,
     EventsNode,
@@ -23,6 +25,7 @@ from posthog.schema import (
     HogQLQueryModifiers,
     IntervalType,
     PropertyOperator,
+    TrendsFilter,
     TrendsQuery,
 )
 
@@ -34,12 +37,18 @@ from posthog.hogql_queries.query_runner import ExecutionMode
 from products.analytics_platform.backend.models.preaggregation_job import PreaggregationJob
 from products.event_definitions.backend.facade.enums import PropertyType
 from products.event_definitions.backend.facade.testing import create_property_definition, set_property_type
-from products.product_analytics.backend.facade.contracts import SeriesValuesBlocker as Blocker
+from products.product_analytics.backend.facade.contracts import (
+    PrecomputedSeriesValues,
+    SeriesValuesAsServed,
+    SeriesValuesBlocker as Blocker,
+)
 from products.product_analytics.backend.hogql_queries.trends.series_values_rewrite import precomputed_series_values
 from products.product_analytics.backend.hogql_queries.trends.series_values_serving import (
+    PROPOSED_SETTLED_HOURS,
     SERIES_VALUES_SERVE_FLAG,
     _outcome,
     calculate_with_series_values,
+    compared_series_values,
 )
 from products.product_analytics.backend.hogql_queries.trends.trends_query_runner import TrendsQueryRunner
 
@@ -201,6 +210,85 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
         assert json.dumps(result.results, default=str) == json.dumps(live.results, default=str)
         assert any("series_values_preaggregated" in select for select in selects) is (mode == "served")
         assert self._jobs() == jobs
+
+    @parameterized.expand(
+        [
+            ("proposed_settling_without_a_serve_flag", None, True, (PROPOSED_SETTLED_HOURS, "2024-01-14", None)),
+            ("settling_of_the_serve_flag", _SETTLED_AFTER_A_DAY, True, (24, "2024-01-13", None)),
+            ("nothing_stored_before_the_read", None, False, (PROPOSED_SETTLED_HOURS, None, None)),
+            (
+                "day_that_the_stored_hours_end_inside",
+                None,
+                True,
+                (PROPOSED_SETTLED_HOURS, "2024-01-14", "2024-01-15"),
+                "Asia/Tokyo",
+            ),
+            (
+                "day_that_the_stored_hours_end_inside_behind_utc",
+                None,
+                True,
+                (PROPOSED_SETTLED_HOURS, "2024-01-13", "2024-01-14"),
+                "America/New_York",
+            ),
+            (
+                "kind_the_serve_flag_does_not_trust_yet",
+                _SETTLED_AFTER_A_DAY,
+                True,
+                (24, "2024-01-13", None),
+                "UTC",
+                {"properties": [_PRO]},
+            ),
+            (
+                "all_events_has_no_kind",
+                None,
+                True,
+                (PROPOSED_SETTLED_HOURS, None, None),
+                "UTC",
+                {"series": [EventsNode(event=None, math="total")]},
+            ),
+            ("query_modifiers", None, True, None, "UTC", {"modifiers": HogQLQueryModifiers(debug=True)}),
+            (
+                "cumulative_values",
+                None,
+                True,
+                None,
+                "UTC",
+                {"trendsFilter": TrendsFilter(display=ChartDisplayType.ACTIONS_LINE_GRAPH_CUMULATIVE)},
+            ),
+            ("smoothed_values", None, True, None, "UTC", {"trendsFilter": TrendsFilter(smoothingIntervals=3)}),
+        ]
+    )
+    def test_a_comparison_learns_which_buckets_a_served_query_would_have_read(
+        self,
+        _name: str,
+        payload: object,
+        stored: bool,
+        as_served: tuple[float, str | None, str | None] | None,
+        timezone: str = "UTC",
+        overrides: dict[str, Any] | None = None,
+    ) -> None:
+        self.team.timezone = timezone
+        self.team.save()
+        query = _query(**(overrides or {}))
+        if stored:
+            self._store(query)
+
+        with self._flags(payload):
+            precomputed = compared_series_values(TrendsQueryRunner(team=self.team, query=query))
+
+        assert isinstance(precomputed, PrecomputedSeriesValues)
+        if as_served is None:
+            assert precomputed.as_served is None
+            return
+        settled_hours, last_stored, split = as_served
+        assert precomputed.as_served == SeriesValuesAsServed(
+            settled_hours=settled_hours,
+            stored_buckets=frozenset(
+                bucket for bucket in precomputed.values if last_stored and bucket <= datetime.fromisoformat(last_stored)
+            ),
+            split_bucket=datetime.fromisoformat(split) if split else None,
+        )
+        assert bool(precomputed.as_served.stored_buckets) is bool(last_stored)
 
     @parameterized.expand([("newest", -1), ("in_the_middle", 1)])
     def test_the_stored_days_before_a_day_that_is_not_stored_are_served(self, _name: str, missing: int) -> None:
