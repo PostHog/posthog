@@ -13,7 +13,6 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from posthog.dataclasses import frozen
-from posthog.temporal.session_replay.rasterize_recording.storage_keys import content_location_from_s3_uri
 
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
@@ -31,6 +30,7 @@ from products.replay_vision.backend.temporal.media_types import (
     PrepareObservationMediaOutput,
 )
 from products.replay_vision.backend.temporal.video_clock import VideoClock, video_clock_from_export_context
+from products.session_replay.backend.facade.api import content_location_from_s3_uri
 
 logger = structlog.get_logger(__name__)
 

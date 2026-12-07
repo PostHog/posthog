@@ -88,6 +88,7 @@ from products.tasks.backend.metrics import (
 from products.tasks.backend.pr_urls import read_pr_urls
 from products.tasks.backend.redis import dedicated_stream_configured, run_uses_dedicated_stream
 from products.tasks.backend.run_options import RunSettings, apply_run_options, run_options_record, validate_run_options
+from products.tasks.backend.state_accessors import OwnershipVersion
 from products.tasks.backend.storage import TaskRunLog, append_jsonl_object, read_run_log
 from products.tasks.backend.task_sources import apply_task_source, idempotency_key_startswith_q
 
@@ -124,18 +125,6 @@ def execute_after_commit(callback: Callable[[], object]) -> None:
 LIVE_RUN_STALE_AFTER = timedelta(hours=24)
 
 
-def fail_stale_live_runs(run_ids: list[uuid.UUID], stale_before: datetime) -> None:
-    from products.tasks.backend.facade.api import claim_and_fail_stale_run  # noqa: PLC0415 -- the facade imports models
-
-    for run_id in run_ids:
-        claim_and_fail_stale_run(
-            run_id,
-            "This run stopped responding, so a new run replaced it.",
-            error_type="stale_live_run",
-            not_updated_since=stale_before,
-        )
-
-
 def log_run_started_beside_live_run(task_run: "TaskRun", live_run_ids: list[uuid.UUID]) -> None:
     observe_task_run_started_beside_live_run(task_run)
     state = task_run.state or {}
@@ -159,7 +148,6 @@ MCP_BUILT_IN_AGENT_STATE_KEY = "mcp_builtin_agent_key"
 MCP_CREDENTIAL_OWNER_STATE_KEY = "mcp_credential_owner_id"
 MCP_GATEWAY_SERVER_ALLOWLIST_STATE_KEY = "mcp_gateway_server_ids"
 MCP_TOOL_ALLOWLIST_STATE_KEY = "mcp_tool_allowlist"
-TASK_OWNERSHIP_VERSION_STATE_KEY = "task_ownership_version"
 TASK_RUN_SUMMARY_STATE_KEY = "task_summary"
 PRIOR_RUN_SUMMARY_STATE_KEY = "prior_run_summary"
 TASK_RUN_TAGS_STATE_KEY = "task_tags"
@@ -184,11 +172,6 @@ def resolve_schema(schema: type[BaseModel] | dict) -> dict:
     if isinstance(schema, dict):
         return schema
     return schema.model_json_schema()
-
-
-def _task_ownership_version(state: dict | None) -> str | None:
-    value = (state or {}).get(TASK_OWNERSHIP_VERSION_STATE_KEY)
-    return value if isinstance(value, str) else None
 
 
 def _has_pending_user_input(state: dict[str, Any]) -> bool:
@@ -1059,7 +1042,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
 
     @property
     def ownership_version(self) -> str | None:
-        return _task_ownership_version(self.state)
+        return OwnershipVersion.of(self)
 
     def _apply_ai_run_defaults(self, state: dict, acting_user_id: int | None) -> None:
         """Fill the run state's AI runtime selection from the acting user's / team's
@@ -1114,10 +1097,8 @@ class Task(Taggable, DeletedMetaFields, models.Model):
             state["initial_permission_mode"] = permission_mode
         state["ai_defaults_source"] = resolved.source
 
-    def _cloud_run_ids_holding_the_task(
-        self, runs: models.QuerySet["TaskRun"], exclude_run_id: uuid.UUID | None
-    ) -> list[uuid.UUID]:
-        unfinished = runs.filter(
+    def live_cloud_run_ids(self, exclude_run_id: uuid.UUID | None = None) -> list[uuid.UUID]:
+        unfinished = self.runs.filter(
             team_id=self.team_id,
             environment=TaskRun.Environment.CLOUD,
             status__in=[TaskRun.Status.QUEUED, TaskRun.Status.IN_PROGRESS],
@@ -1131,11 +1112,6 @@ class Task(Taggable, DeletedMetaFields, models.Model):
             and (not (state or {}).get("await_user_message") or (state or {}).get("warm_activation_started"))
         ]
 
-    def live_cloud_run_ids(self, exclude_run_id: uuid.UUID | None = None) -> list[uuid.UUID]:
-        return self._cloud_run_ids_holding_the_task(
-            self.runs.filter(updated_at__gte=django_timezone.now() - LIVE_RUN_STALE_AFTER), exclude_run_id
-        )
-
     def refuse_run_beside_live_run(self, *, source: str, exclude_run_id: uuid.UUID | None = None) -> None:
         live_run_ids = self.live_cloud_run_ids(exclude_run_id)
         if live_run_ids:
@@ -1148,12 +1124,6 @@ class Task(Taggable, DeletedMetaFields, models.Model):
                 source=source,
             )
             raise TaskRunAlreadyLiveError()
-        stale_before = django_timezone.now() - LIVE_RUN_STALE_AFTER
-        stale_run_ids = self._cloud_run_ids_holding_the_task(
-            self.runs.filter(updated_at__lt=stale_before), exclude_run_id
-        )
-        if stale_run_ids:
-            execute_after_commit(lambda: fail_stale_live_runs(stale_run_ids, stale_before))
 
     def observe_run_started_beside_live_runs(self, task_run: "TaskRun") -> None:
         live_run_ids = self.live_cloud_run_ids(exclude_run_id=task_run.id)
@@ -1219,9 +1189,8 @@ class Task(Taggable, DeletedMetaFields, models.Model):
         dedicated_stream = (extra_state or {}).get("use_dedicated_stream")
         if dedicated_stream is None:
             dedicated_stream = dedicated_stream_configured()
-        from products.tasks.backend.task_done import check_wake, warm_done_mode
+        from products.tasks.backend.task_done import check_wake
 
-        warm_done_mode(self)
         with transaction.atomic():
             if trial_admission is not None:
                 trial_admission.lock_report(self.signal_report_source_id)
@@ -1304,8 +1273,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
                 state[f"{model_access.adapter}_subscription_user_id"] = (
                     subscription_owner_id or acting_user_id or task.created_by_id
                 )
-            if task.ownership_version is not None:
-                state[TASK_OWNERSHIP_VERSION_STATE_KEY] = task.ownership_version
+            OwnershipVersion.copy_to_run(task, state)
 
             # Both conditions withhold the stamp, so a caller can only cost itself the mint.
             # `internal` marks a pipeline-created task, whose reruns and resumes carry no stage
@@ -1592,7 +1560,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
     @staticmethod
     def _github_resolution_allowed(origin_product: str, *, has_repository: bool) -> bool:
         # Repo-less tokens are unscoped. Scouts are listed so their read-only token keeps refreshing.
-        if origin_product == Task.OriginProduct.ACCOUNT_AUDIT:
+        if origin_product in (Task.OriginProduct.ACCOUNT_AUDIT, Task.OriginProduct.AUTORESEARCH):
             return False
         return has_repository or origin_product in (
             Task.OriginProduct.USER_CREATED,
@@ -3075,6 +3043,7 @@ class TaskRun(models.Model):
                 revoked_by="tasks-worker",
                 revocation_reason=reason,
                 git_read_grant=None,
+                github_api_read_grant=None,
             )
 
     def prepare_for_cloud_resume(self) -> None:
@@ -3391,22 +3360,13 @@ class TaskRun(models.Model):
         depth and a seen-set guard against cycles. The walk is scoped to this
         task — a stale cross-task `resume_from_run_id` is silently dropped.
 
-        Loads sibling runs in a single query and walks in-memory so chain depth
-        doesn't translate to per-hop database round trips.
+        Loads one row per ancestor, so the cost follows the chain depth and not
+        the number of runs on the task.
         """
         chain: list[TaskRun] = [self]
-        if max_depth <= 0:
-            return chain
-
-        # Walking the chain only needs id/state/artifacts and the bits that
-        # `log_url` derives from (team_id, task_id). Fetching the full row would
-        # pull every column for every historical run on the task.
-        siblings_qs = self.task.runs.only("id", "team_id", "task_id", "state", "artifacts")
-        siblings_by_id: dict[str, TaskRun] = {str(run.id): run for run in siblings_qs}
         seen: set[str] = {str(self.id)}
-        current: TaskRun | None = self
-        depth = 0
-        while current is not None and depth < max_depth:
+        current = self
+        while len(chain) <= max_depth:
             prior_id_raw = (current.state or {}).get("resume_from_run_id")
             if not prior_id_raw:
                 break
@@ -3417,11 +3377,18 @@ class TaskRun(models.Model):
             if prior_id in seen:
                 break
             seen.add(prior_id)
-            current = siblings_by_id.get(prior_id)
-            if current is None:
+            # Walking the chain only needs id/state/artifacts, the bits that
+            # `log_url` derives from (team_id, task_id), and created_at for the
+            # Pi run markers. Fetching the full row would pull every column.
+            prior = (
+                self.task.runs.only("id", "team_id", "task_id", "state", "artifacts", "created_at")
+                .filter(id=prior_id)
+                .first()
+            )
+            if prior is None:
                 break
-            chain.append(current)
-            depth += 1
+            chain.append(prior)
+            current = prior
         chain.reverse()
         return chain
 
@@ -3443,7 +3410,7 @@ class TaskRun(models.Model):
 
     def _task_session_chain(self, max_depth: int) -> list["TaskRun"]:
         earlier = list(
-            self.task.runs.only("id", "team_id", "task_id", "created_at")
+            self.task.runs.only("id", "team_id", "task_id", "state", "created_at")
             .filter(active_task_session_id=self.active_task_session_id, created_at__lt=self.created_at)
             .order_by("-created_at")[:max_depth]
         )
@@ -4120,7 +4087,7 @@ class TaskRun(models.Model):
 
     @property
     def ownership_version(self) -> str | None:
-        return _task_ownership_version(self.state)
+        return OwnershipVersion.of(self)
 
     def matches_task_ownership(self, task: Task | None = None) -> bool:
         current_task = task or self.task
@@ -4160,6 +4127,8 @@ class AgentEgressRegistration(models.Model):
     revocation_reason = models.CharField(max_length=64, null=True)
     git_read_grant = EncryptedJSONStringField(null=True)
     git_read_grant_version = models.UUIDField(null=True, editable=False)
+    github_api_read_grant = EncryptedJSONStringField(null=True)
+    github_api_read_grant_version = models.UUIDField(null=True, editable=False)
 
     objects = EnvironmentScopedManager()
 

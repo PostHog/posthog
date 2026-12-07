@@ -1,4 +1,4 @@
-import { type ModelLab, modelLab } from '../aiLabs'
+import { foldedModelLabel, isFoldedModelsLabel, LAB_ORDER, type ModelLab, modelLab, seriesLab } from '../aiLabs'
 
 export interface BucketedFacetRow {
     bucket: string
@@ -109,4 +109,38 @@ export function buildShareSeries(
         })
     }
     return series
+}
+
+// Stacks a lab's shades as one block, so its whole share reads at a glance.
+export function groupShareSeries(series: ShareSeries[], groupOf: (label: string) => string | undefined): ShareSeries[] {
+    const total = (s: ShareSeries): number => s.data.reduce((sum, value) => sum + value, 0)
+    const groupKey = (s: ShareSeries): string => groupOf(s.label) ?? `series:${s.label}`
+    const groupTotals = new Map<string, number>()
+    for (const s of series) {
+        groupTotals.set(groupKey(s), (groupTotals.get(groupKey(s)) ?? 0) + total(s))
+    }
+    return [...series].sort(
+        (a, b) =>
+            groupTotals.get(groupKey(b))! - groupTotals.get(groupKey(a))! ||
+            groupKey(a).localeCompare(groupKey(b)) ||
+            total(b) - total(a)
+    )
+}
+
+// The top models keep their own series, and each lab's other models fold into one series per lab. Series
+// are ordered by lab, so a lab's shades stack together and the chart still shows each lab's whole share.
+export function buildModelShareSeries(
+    rows: BucketedFacetRow[],
+    bucketKeys: string[],
+    rowLabels: ReadonlyMap<string, string>
+): ShareSeries[] {
+    const named = rows.filter((row) => row.label !== UNKNOWN)
+    const groupOf = (label: string): string => rowLabels.get(label) ?? foldedModelLabel(label)
+    return buildShareSeries(named, bucketKeys, groupOf, Infinity).sort(
+        (a, b) =>
+            LAB_ORDER.indexOf(seriesLab(a.label)) - LAB_ORDER.indexOf(seriesLab(b.label)) ||
+            Number(isFoldedModelsLabel(a.label)) - Number(isFoldedModelsLabel(b.label)) ||
+            b.data.reduce((total, calls) => total + calls, 0) - a.data.reduce((total, calls) => total + calls, 0) ||
+            a.label.localeCompare(b.label)
+    )
 }

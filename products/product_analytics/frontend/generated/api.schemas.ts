@@ -1979,6 +1979,14 @@ export const AnnotationScopeApi = {
     Organization: 'organization',
 } as const
 
+export type AnnotationsStyleApi = (typeof AnnotationsStyleApi)[keyof typeof AnnotationsStyleApi]
+
+export const AnnotationsStyleApi = {
+    Markers: 'markers',
+    Lines: 'lines',
+    Hover: 'hover',
+} as const
+
 export type CurveApi = (typeof CurveApi)[keyof typeof CurveApi]
 
 export const CurveApi = {
@@ -2177,6 +2185,8 @@ export interface TrendsFilterApi {
     aggregationAxisPrefix?: string | null
     /** Render only annotations with this scope. Unset renders every scope. */
     annotationsScope?: AnnotationScopeApi | null
+    /** How annotations are drawn: badges on the x-axis only, badges with a dashed line through the plot, or a line only for the badge being hovered. */
+    annotationsStyle?: AnnotationsStyleApi | null
     breakdown_histogram_bin_count?: number | null
     /** Chart rendering style overrides (line shape). */
     chartStyle?: ChartStyleApi | null
@@ -4650,6 +4660,7 @@ export const IntegrationKindApi = {
     GooglePubsub: 'google-pubsub',
     GoogleCloudServiceAccount: 'google-cloud-service-account',
     GoogleCloudStorage: 'google-cloud-storage',
+    GoogleAdmob: 'google-admob',
     GoogleAds: 'google-ads',
     GoogleAnalytics: 'google-analytics',
     GoogleCalendar: 'google-calendar',
@@ -4691,6 +4702,7 @@ export const IntegrationKindApi = {
     S3Compatible: 's3-compatible',
     Snowflake: 'snowflake',
     Motherduck: 'motherduck',
+    Notion: 'notion',
     YoutubeAnalytics: 'youtube-analytics',
     TwitterAds: 'twitter-ads',
 } as const
@@ -8674,6 +8686,8 @@ export interface ChartSettingsApi {
     scatter?: ScatterChartSettingsApi | null
     seriesBreakdownColumn?: string | null
     showAnnotations?: boolean | null
+    /** Dashes each line and area series into its last point, for a last row whose period is still in progress. */
+    showLastPointAsIncomplete?: boolean | null
     showLegend?: boolean | null
     showMovingAverage?: boolean | null
     showNullsAsZero?: boolean | null
@@ -8933,6 +8947,13 @@ export interface BIPaneSettingsApi {
     referenceLines?: ReferenceLinesApi | null
 }
 
+export type PivotInitialStateApi = (typeof PivotInitialStateApi)[keyof typeof PivotInitialStateApi]
+
+export const PivotInitialStateApi = {
+    Expanded: 'expanded',
+    Collapsed: 'collapsed',
+} as const
+
 export type Operator1Api = (typeof Operator1Api)[keyof typeof Operator1Api]
 
 export const Operator1Api = {
@@ -9076,6 +9097,8 @@ export interface BIConfigApi {
     missingDates?: MissingDatesApi | null
     /** Split the returned groups into charts using these ordered dimension IDs. */
     panes?: BIPaneSettingsApi | null
+    /** Initial state of row and column groups, including on dashboard tiles. Unset means expanded. */
+    pivotInitialState?: PivotInitialStateApi | null
     /** Executable catalog query snapshot. Dates and grouping belong to the definition, not the shelves. */
     querySnapshot?: HogQLQueryApi | null
     resultFilterGroup?: BIConditionGroupApi | null
@@ -9159,6 +9182,17 @@ export interface DashboardTileBasicApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -9202,6 +9236,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */

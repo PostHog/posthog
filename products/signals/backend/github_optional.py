@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from django.db.models import Q
 
-import structlog
 import posthoganalytics
 from requests import RequestException
 from rest_framework.exceptions import APIException
@@ -10,18 +9,20 @@ from rest_framework.exceptions import APIException
 from posthog.egress.github.transport import GitHubRateLimitError
 from posthog.egress.limiter.policies import Priority
 from posthog.egress.transport.transport import EgressBudgetExhausted
+from posthog.event_usage import groups
+from posthog.exceptions_capture import capture_exception
 from posthog.integrations import IntegrationManager
 from posthog.models.github_integration_base import _is_safe_github_repo_path
 from posthog.models.integration import GitHubIntegration, GitHubIntegrationError
 from posthog.models.team.team import Team
-from posthog.ph_client import feature_enabled_or_false
+from posthog.ph_client import get_feature_flag_or_none, ph_background_capture
+from posthog.utils import get_instance_region
 
 from products.signals.backend.models import SignalTeamConfig
 
-logger = structlog.get_logger(__name__)
-
 GITHUB_OPTIONAL_FLAG = "self-driving-github-optional"
 GITHUB_OPTIONAL_ACTIVATION = "github_optional"
+GITHUB_OPTIONAL_TREATMENT = "test"
 
 
 class RepositoryAccessTemporarilyUnavailable(APIException):
@@ -61,22 +62,22 @@ class ResearchAccessPolicy:
         return ResearchAccessPolicy.repository_integration_id(team_id, repository, priority=priority) is not None
 
     @staticmethod
+    def variant(project: Team, *, only_evaluate_locally: bool = False) -> str | bool | None:
+        return get_feature_flag_or_none(
+            GITHUB_OPTIONAL_FLAG,
+            str(project.uuid),
+            groups={"project": str(project.uuid)},
+            group_properties={"project": {"id": project.id, "uuid": str(project.uuid)}},
+            send_feature_flag_events=False,
+            only_evaluate_locally=only_evaluate_locally,
+        )
+
+    @staticmethod
     def enabled_for_project(project: Team, *, only_evaluate_locally: bool = False) -> bool:
-        try:
-            return (
-                feature_enabled_or_false(
-                    GITHUB_OPTIONAL_FLAG,
-                    str(project.uuid),
-                    groups={"project": str(project.uuid)},
-                    group_properties={"project": {"id": project.id, "uuid": str(project.uuid)}},
-                    send_feature_flag_events=False,
-                    only_evaluate_locally=only_evaluate_locally,
-                )
-                is True
-            )
-        except Exception:
-            logger.warning("github_optional_pilot_flag_failed", team_id=project.id, exc_info=True)
-            return False
+        # A boolean flag returns `True` and a multivariate flag returns a variant name. Only the `test` variant
+        # enables research access, so `control` stays off although it is truthy.
+        variant = ResearchAccessPolicy.variant(project, only_evaluate_locally=only_evaluate_locally)
+        return variant is True or variant == GITHUB_OPTIONAL_TREATMENT
 
     @staticmethod
     def enabled(team_id: int) -> bool:
@@ -112,6 +113,30 @@ class ResearchAccessPolicy:
             for project in Team.objects.filter(id__in=projects).only("id", "uuid")
             if ResearchAccessPolicy.enabled_for_project(project, only_evaluate_locally=True)
         }
+
+
+def capture_github_optional_exposure(team: Team, onboarding_origin: str) -> None:
+    project = team.parent_team or team
+    variant = ResearchAccessPolicy.variant(project)
+    # The `test` arm changes nothing for a project that reaches a repository at entry, so only projects
+    # without code access count as exposed.
+    if not isinstance(variant, str) or team_has_code_access(team.id):
+        return
+    try:
+        ph_background_capture(event_region=get_instance_region())(
+            distinct_id=str(project.uuid),
+            event="$experiment_exposure",
+            groups=groups(team.organization, project),
+            properties={
+                "$feature_flag": GITHUB_OPTIONAL_FLAG,
+                "$feature_flag_response": variant,
+                f"$feature/{GITHUB_OPTIONAL_FLAG}": variant,
+                "project_id": team.id,
+                "onboarding_origin": onboarding_origin,
+            },
+        )
+    except Exception as error:
+        capture_exception(error)
 
 
 def team_has_code_access(team_id: int) -> bool:

@@ -46,6 +46,7 @@ export function AnimatedCollapsible({
     }, [collapsed, autoHeight])
 
     return (
+        // oxlint-disable-next-line react-doctor/no-transition-all
         <div
             className="collapsible overflow-hidden transition-all duration-100 ease-in-out"
             // eslint-disable-next-line react/forbid-dom-props

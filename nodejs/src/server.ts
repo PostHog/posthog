@@ -11,7 +11,7 @@ import { PersonHogPersonReadRepository } from '~/common/personhog/personhog-pers
 import { ConsistentPersonReader, PersonReadRepository } from '~/common/persons/repositories/person-repository'
 import { InternalCaptureService } from '~/common/services/internal-capture'
 import { InternalFetchService } from '~/common/services/internal-fetch'
-import { QuotaLimiting } from '~/common/services/quota-limiting.service'
+import { QuotaLimiting, createQuotaLimiting } from '~/common/services/quota-limiting.service'
 import { ServerCommands } from '~/common/utils/commands'
 import { PostgresRouter } from '~/common/utils/db/postgres'
 import { createRedisPoolFromConfig } from '~/common/utils/db/redis'
@@ -86,6 +86,7 @@ export class PluginServer implements NodeServer {
     private postgres?: PostgresRouter
     private redisPool?: RedisPool
     private posthogRedisPool?: RedisPool
+    private quotaLimitingCopyPool?: RedisPool
     private pubsub?: PubSub
     private stopGeoIPService?: () => Promise<void>
 
@@ -531,6 +532,7 @@ export class PluginServer implements NodeServer {
                     batchMaxSize: 1,
                     boundedPolls: this.config.CDP_CYCLOTRON_BOUNDED_POLLS,
                     releaseWriteRetry: this.config.CDP_CYCLOTRON_RELEASE_WRITE_RETRY,
+                    releaseWriteRetryUntilLimitTeams: this.config.CDP_CYCLOTRON_RELEASE_WRITE_RETRY_UNTIL_LIMIT_TEAMS,
                 })
                 const internalFetchService = new InternalFetchService(
                     this.config.INTERNAL_API_BASE_URL,
@@ -578,7 +580,9 @@ export class PluginServer implements NodeServer {
     private getCleanupResources(): CleanupResources {
         return {
             kafkaProducers: [],
-            redisPools: [this.redisPool, this.posthogRedisPool].filter(Boolean) as RedisPool[],
+            redisPools: [this.redisPool, this.posthogRedisPool, this.quotaLimitingCopyPool].filter(
+                Boolean
+            ) as RedisPool[],
             postgres: this.postgres,
             pubsub: this.pubsub,
             additionalCleanup: async () => {
@@ -676,7 +680,8 @@ export class PluginServer implements NodeServer {
         })
         logger.info('👍', 'PostHog Redis ready')
 
-        const quotaLimiting = new QuotaLimiting(this.posthogRedisPool, teamManager)
+        const quotaLimiting = createQuotaLimiting(this.config, this.posthogRedisPool, teamManager)
+        this.quotaLimitingCopyPool = quotaLimiting.copy?.pool
 
         return { quotaLimiting }
     }

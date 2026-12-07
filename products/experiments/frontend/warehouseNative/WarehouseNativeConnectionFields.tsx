@@ -32,7 +32,8 @@ export function WarehouseNativeConnectionFields({
     // A warehouse-native query needs a direct BigQuery connection. A synced source cannot run it.
     const options = (connectionOptions ?? [])
         .filter((source) => source.source_type === 'BigQuery' && source.access_method === 'direct')
-        .map((source) => ({ value: source.id, label: source.description || source.prefix || 'BigQuery' }))
+        // The sources page names a source by its prefix, with the description below it.
+        .map((source) => ({ value: source.id, label: source.prefix || source.description || 'BigQuery' }))
     if (!loading && binding.connection_id && !options.some((option) => option.value === binding.connection_id)) {
         options.push({ value: binding.connection_id, label: 'Unavailable connection' })
     }

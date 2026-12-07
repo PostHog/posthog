@@ -148,6 +148,13 @@ class ScoutSuggestionItem(BaseModel):
             "or recent reports that make this scout worth running on THIS project."
         )
     )
+    goal: str = Field(
+        default="",
+        description=(
+            "One plain-language sentence, under 25 words: what the scout checks, how often, and what the "
+            "person gets from it. No event names, counts or links."
+        ),
+    )
     description: str = Field(
         default="",
         description="custom only: one or two sentences describing the signal or behavior the scout investigates.",
@@ -844,7 +851,7 @@ def build_suggestions_prompt(fleet: FleetContext) -> str:
     )
     return f"""You are preparing the "Suggested for this project" list for the PostHog scouts tab. Nobody is in the chat with you: work headlessly and end your turn with the JSON object described at the bottom.
 
-First, {SCOUT_PROJECT_SCAN_GUIDANCE} Use the read-data, insight, and dashboard MCP tools, plus these scout MCP tools: `scout-project-profile-get` for the project profile, `scout-config-list` for the fleet, and `scout-runs-list`, `scout-runs-recent-emissions`, and `scout-runs-emission-reports` for what the scouts already surface. Call the `scout-*` names exactly as written here. Read the authoring-scouts skill before drafting any custom scout. {local_skill_guidance("authoring-scouts")} The canonical `signals-scout-*` skills are installed the same way, so read a local copy when you want an example scout body. Only if no local copy of authoring-scouts is installed, write the draft to cover the sections the custom draft rule below lists.
+First, {SCOUT_PROJECT_SCAN_GUIDANCE} Use the read-data, insight, and dashboard MCP tools, plus these scout MCP tools: `scout-project-profile-get` for the project profile, `scout-config-list` for the fleet, and `scout-runs-list` and `scout-runs-recent-emissions` for what the scouts already surface. `scout-runs-emission-reports` needs the `run_id` of a run that `scout-runs-list` returned and shows which of that run's findings became inbox reports: call it only with such a `run_id`, never with a placeholder, and skip it when `scout-runs-list` returns no runs. Call the `scout-*` names exactly as written here. Read the authoring-scouts skill before drafting any custom scout. {local_skill_guidance("authoring-scouts")} The canonical `signals-scout-*` skills are installed the same way, so read a local copy when you want an example scout body. Only if no local copy of authoring-scouts is installed, write the draft to cover the sections the custom draft rule below lists.
 
 Scouts currently enabled on this project:
 {enabled_lines}
@@ -855,6 +862,7 @@ PostHog-authored scouts available to turn on (suggest these by exact name with k
 Produce {MIN_SUGGESTIONS_PER_BATCH}-{MAX_SUGGESTIONS_PER_BATCH} suggestions, best first:
 - Mix "canonical" picks (cheap, high-confidence "turn this on") with at least one or two "custom" drafts tailored to what you found (a specific funnel, a custom event, an error or latency spike, a churn, activation, or revenue signal), so the set is project-specific rather than a template list.
 - Every `why_here` must cite concrete evidence you actually saw: event names, insight or dashboard names, report titles, volumes. Never suggest something the project has no data for.
+- Every suggestion needs a `goal`: one sentence, under 25 words, that a person new to scouts understands. Say what the scout checks, how often, and what the person gets from it, for example "Checks each day whether failed logins are rising, and tells you which users are affected." Keep event names, counts and links out of it; those belong in `why_here`.
 - Do not suggest a scout that is already enabled, and set `gap` only when nothing in the fleet covers the same ground.
 - A custom draft needs a `skill_name` starting with `signals-scout-`, a one-line `description`, and a complete `draft_body` following the authoring-scouts skill: what to check, thresholds, what counts as a finding, what to ignore, how to dedupe against prior runs. Keep the `description` under {MAX_DESCRIPTION_CHARS} characters and the body under {MAX_DRAFT_BODY_CHARS}.
 - Leave Slack delivery out of `proposed_config`; the person choosing the suggestion picks the destination.

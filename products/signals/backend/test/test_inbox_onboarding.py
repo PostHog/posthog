@@ -23,6 +23,7 @@ from posthog.models.team.team import Team
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.oauth_provenance import SANDBOX_OAUTH_APP_CLIENT_IDS
 
+from products.signals.backend.facade.constants import MAX_SCOUT_SUGGESTION_GOAL_CHARS
 from products.signals.backend.first_report_experiment import DISPATCHED_VARIANT_KEY
 from products.signals.backend.models import (
     SignalFirstReportNotification,
@@ -106,6 +107,38 @@ class TestInboxOnboarding(APIBaseTest):
         assert capture.call_args.kwargs["groups"]["organization"] == str(self.organization.id)
         assert flag.call_args.args == ("self-driving-ubp", str(self.user.distinct_id))
         assert flag.call_args.kwargs["groups"]["organization"] == str(self.organization.id)
+
+    @parameterized.expand(
+        [
+            ("test", False, True),
+            ("control", False, True),
+            (None, False, False),
+            ("test", True, False),
+        ]
+    )
+    def test_github_optional_experiment_exposes_projects_without_github_once(
+        self, variant: str | None, connected: bool, exposed: bool
+    ) -> None:
+        if connected:
+            Integration.objects.create(team=self.team, kind="github")
+        with (
+            patch("products.signals.backend.github_optional.get_feature_flag_or_none", return_value=variant),
+            patch("products.signals.backend.github_optional.ph_background_capture") as background_capture,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            for _ in range(2):
+                response = self.client.post(f"{self.url}expose/", {}, format="json")
+                assert response.status_code == 200, response.json()
+        capture = background_capture.return_value
+        if not exposed:
+            capture.assert_not_called()
+            return
+        capture.assert_called_once()
+        assert capture.call_args.kwargs["event"] == "$experiment_exposure"
+        assert capture.call_args.kwargs["distinct_id"] == str(self.team.uuid)
+        assert capture.call_args.kwargs["groups"]["project"] == str(self.team.uuid)
+        assert capture.call_args.kwargs["properties"]["$feature/self-driving-github-optional"] == variant
+        assert capture.call_args.kwargs["properties"]["$feature_flag_response"] == variant
 
     @parameterized.expand(
         [
@@ -397,6 +430,12 @@ class TestInboxOnboarding(APIBaseTest):
         response = self.client.post(f"{self.url}{action}", self.draft, format="json")
         assert response.status_code == 403, response.content
         assert self.client.get(self.url).status_code == 200
+        assert SignalTeamConfig.objects.get(team=self.team).onboarding is None
+
+    def test_draft_refuses_an_overlong_suggestion_goal(self) -> None:
+        self.draft["suggestions"] = [{**self.suggestion, "goal": "x" * (MAX_SCOUT_SUGGESTION_GOAL_CHARS + 1)}]
+        response = self.client.post(self.url, self.draft, format="json")
+        assert response.status_code == 400, response.content
         assert SignalTeamConfig.objects.get(team=self.team).onboarding is None
 
     def test_onboarding_activity_masks_scout_drafts(self) -> None:

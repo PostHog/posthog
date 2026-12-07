@@ -10,12 +10,9 @@ const PAYLOAD: UsageSnapshotPayloadApi = {
             scout_runs: 120,
         },
     ],
-    adjusted_runs: null,
     topics: null,
     topic_sessions: null,
     table_sources: [{ name: 'revenue_daily', sessions: 2, people: 5 }],
-    uncovered: null,
-    proposed_metrics: null,
     failed_sections: [],
 }
 

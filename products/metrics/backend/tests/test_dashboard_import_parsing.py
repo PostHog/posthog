@@ -1,4 +1,6 @@
+import json
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -8,6 +10,8 @@ from products.metrics.backend.dashboard_import.grafana import GrafanaDashboardPa
 from products.metrics.backend.dashboard_import.grafana_variables import TemplateVariables
 from products.metrics.backend.dashboard_import.layout import RequestedBox, close_dropped_gaps, place_screenshot_boxes
 from products.metrics.backend.dashboard_import.promql_text import (
+    AGGREGATORS,
+    KEYWORDS,
     combine_targets,
     drop_match_all_matchers,
     metric_names,
@@ -161,23 +165,56 @@ def test_parses_panels_into_queries_displays_and_a_grid_without_overlaps() -> No
     assert not any(_overlaps(a, b) for index, a in enumerate(layouts) for b in layouts[index + 1 :])
 
 
-def test_panels_with_odd_grafana_widths_stay_side_by_side() -> None:
-    dashboard = {
-        "title": "Odd widths",
-        "panels": [
-            {
-                "id": index,
-                "type": "text",
-                "title": f"Panel {index}",
-                "gridPos": {"x": 5 * index, "y": 0, "w": 5, "h": 8},
-            }
-            for index in range(3)
-        ],
-    }
+def _grid_panel(panel_type: str, x: int, y: int, w: int, h: int) -> dict[str, Any]:
+    return {"type": panel_type, "gridPos": {"x": x, "y": y, "w": w, "h": h}}
+
+
+@pytest.mark.parametrize(
+    "panels, expected",
+    [
+        pytest.param(
+            [_grid_panel("text", 5 * index, 0, 5, 8) for index in range(3)],
+            [(0, 0, 3), (3, 0, 2), (5, 0, 3)],
+            id="odd_grafana_widths_stay_side_by_side",
+        ),
+        pytest.param(
+            [_grid_panel("stat", 2 * index, 0, 2, 3) for index in range(6)],
+            [(0, 0, 2), (2, 0, 2), (4, 0, 2), (6, 0, 2), (8, 0, 2), (10, 0, 2)],
+            id="panels_below_the_minimum_width_move_apart_into_free_columns",
+        ),
+        pytest.param(
+            [
+                _grid_panel("gauge", 0, 0, 12, 5),
+                _grid_panel("timeseries", 12, 0, 12, 8),
+                *[_grid_panel("stat", 2 * index, 5, 2, 3) for index in range(6)],
+            ],
+            [(0, 0, 6), (6, 0, 6), (0, 2, 2), (2, 2, 2), (4, 2, 2), (0, 4, 2), (2, 4, 2), (4, 4, 2)],
+            id="panels_below_the_minimum_width_wrap_beside_a_taller_panel",
+        ),
+        pytest.param(
+            [_grid_panel("timeseries", 0, 0, 12, 8), *[_grid_panel("stat", 2 * index, 8, 2, 3) for index in range(6)]],
+            [(0, 0, 6), (0, 3, 2), (2, 3, 2), (4, 3, 2), (6, 3, 2), (8, 3, 2), (10, 3, 2)],
+            id="panels_that_move_apart_stay_below_the_panel_above_them",
+        ),
+    ],
+)
+def test_grafana_panels_in_one_row_stay_side_by_side(
+    panels: list[dict[str, Any]], expected: list[tuple[int, int, int]]
+) -> None:
+    dashboard = {"title": "Rows", "panels": [{"id": index, **panel} for index, panel in enumerate(panels)]}
 
     layouts = [panel.layout for panel in GrafanaDashboardParser(dashboard).parse().panels]
 
-    assert [(layout.x, layout.y, layout.w) for layout in layouts] == [(0, 0, 3), (3, 0, 2), (5, 0, 3)]
+    assert [(layout.x, layout.y, layout.w) for layout in layouts] == expected
+
+
+def test_a_dashboard_over_the_panel_limit_keeps_the_first_panels_and_reports_the_total() -> None:
+    panels = [{"id": index, **_grid_panel("stat", 0, index, 24, 3)} for index in range(160)]
+
+    spec = GrafanaDashboardParser({"title": "Large", "panels": panels}).parse()
+
+    assert len(spec.panels) == 150
+    assert spec.notes == ["The dashboard has 160 panels. The import reads the first 150."]
 
 
 def test_legacy_rows_place_spans_side_by_side_under_a_title() -> None:
@@ -430,22 +467,18 @@ def test_maps_the_time_range_to_a_date_filter(grafana_from: str, expected: str |
     assert relative_date(grafana_from) == expected
 
 
-@pytest.mark.parametrize(
-    "expr, expected",
-    [
-        ('sum by (job) (rate(http_requests_total{job="api"}[5m]))', ["http_requests_total"]),
-        ("histogram_quantile(0.9, sum by (le) (rate(latency_seconds_bucket[5m])))", ["latency_seconds_bucket"]),
-        ("errors_total / on (instance) group_left (version) build_info", ["errors_total", "build_info"]),
-        ('{"http.server.duration", "http.route"="/"}', ["http.server.duration"]),
-        ('{__name__="up", job="api"}', ["up"]),
-        ("sum(up) without (instance) offset 5m", ["up"]),
-        ('count_values("version", build_info)', ["build_info"]),
-        ('label_replace(up, "dst", "$1", "src", "(.*)")', ["up"]),
-        ("max(node_load1) > bool 3", ["node_load1"]),
-    ],
-)
+# The browser importer's promqlText.test.ts reads the same file, so both importers find the same metric names.
+PROMQL_TEXT_GOLDEN = json.loads((Path(__file__).parent / "fixtures" / "promql_text_golden.json").read_text())
+
+
+@pytest.mark.parametrize("expr, expected", [(case["query"], case["metrics"]) for case in PROMQL_TEXT_GOLDEN["cases"]])
 def test_finds_the_metric_names_of_an_expression(expr: str, expected: list[str]) -> None:
     assert metric_names(expr) == expected
+
+
+def test_reserved_words_match_the_golden_file() -> None:
+    assert sorted(AGGREGATORS) == PROMQL_TEXT_GOLDEN["aggregators"]
+    assert sorted(KEYWORDS) == PROMQL_TEXT_GOLDEN["keywords"]
 
 
 @pytest.mark.parametrize(
@@ -486,6 +519,28 @@ def test_joins_several_targets_with_the_clause_label() -> None:
     assert combine_targets([("A", "rate(a)"), ("B", "rate(b)")]) == (
         'label_replace(rate(a), "clause", "A", "", "") or label_replace(rate(b), "clause", "B", "", "")'
     )
+
+
+@pytest.mark.parametrize(
+    "legends, clauses",
+    [
+        pytest.param(["Requests", "Errors"], ["Requests", "Errors"], id="fixed_legends"),
+        pytest.param(["{{code}}", "Errors"], ["A", "Errors"], id="label_template"),
+        pytest.param(["formula", "$job"], ["A", "B"], id="reserved_name_and_variable"),
+        pytest.param(["Total", "Total"], ["A", "B"], id="names_that_collide"),
+        pytest.param(["B", None], ["A", "B"], id="legend_that_collides_with_a_ref_id"),
+    ],
+)
+def test_names_joined_series_by_their_fixed_legends(legends: list[str | None], clauses: list[str]) -> None:
+    targets = [
+        {"refId": ref_id, "expr": f"rate(metric_{ref_id.lower()}_total[5m])", "legendFormat": legend}
+        for ref_id, legend in zip(["A", "B"], legends)
+    ]
+    dashboard = {"panels": [{"id": 1, "type": "timeseries", "title": "Traffic", "targets": targets}]}
+
+    (panel,) = GrafanaDashboardParser(dashboard).parse().panels
+
+    assert [target.clause for target in panel.targets] == clauses
 
 
 @pytest.mark.parametrize(

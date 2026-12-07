@@ -133,10 +133,12 @@ def _provision(call: _Call) -> TranslatedResponse:
     if body.get("schema_name"):
         team["schema_name"] = body["schema_name"]
     v2_body: dict[str, Any] = {"id": call.org_id, "database_name": body.get("database_name"), "team": team}
-    # ducklake.enabled is implied by v2 (always DuckLake).
-    for key in ("metadata_store", "data_store", "trino"):
-        if body.get(key) is not None:
-            v2_body[key] = body[key]
+    # Only trino is forwarded. Without ducklake, metadata_store, data_store or
+    # trino.backend, hogtower creates the region's default warehouse: shared Hoglake
+    # where the region creates only Hoglake warehouses, otherwise a DuckLake
+    # warehouse with the same cnpg-shard and s3bucket defaults the v1 body names.
+    if body.get("trino") is not None:
+        v2_body["trino"] = body["trino"]
     resp = call.send("POST", "/warehouses", json_body=v2_body)
     if not resp.ok or not isinstance(resp.body, dict):
         return resp
@@ -644,6 +646,19 @@ def get_maintenance(organization_id: object, *, timeout: int | float = CONSOLE_T
 def list_users(organization_id: object) -> TranslatedResponse:
     """v2 GET /warehouses/:id/users: the warehouse's Trino logins, never their passwords."""
     return _send("GET", f"{_warehouse_path(organization_id)}/users", timeout=CONSOLE_TIMEOUT_SECONDS)
+
+
+def create_user(organization_id: object, username: str) -> TranslatedResponse:
+    """v2 POST /warehouses/:id/users: create a named login with access to every project.
+
+    The generated password is in the response only. A name already taken answers 409.
+    """
+    return _send(
+        "POST",
+        f"{_warehouse_path(organization_id)}/users",
+        json_body={"username": username},
+        timeout=CONSOLE_TIMEOUT_SECONDS,
+    )
 
 
 def put_project_login(organization_id: object, team_id: int, mode: str) -> TranslatedResponse:

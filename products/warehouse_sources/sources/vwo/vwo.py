@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
 
@@ -9,6 +10,7 @@ from products.warehouse_sources.sources.sdk import (
     APIKeyAuth,
     ClientConfig,
     Endpoint,
+    OffsetPaginator,
     Resource,
     RESTAPIConfig,
     RESTClient,
@@ -17,13 +19,19 @@ from products.warehouse_sources.sources.sdk import (
     SinglePagePaginator,
     SourceResponse,
     build_dependent_resource,
+    create_response_hooks,
     frozen,
     rest_api_resource,
     schema_for_resource,
 )
-from products.warehouse_sources.sources.vwo.settings import API_ORIGIN, ENDPOINTS, VWOEndpoint
+from products.warehouse_sources.sources.vwo.settings import API_ORIGIN, ENDPOINTS, FEATURE_FLAG_RULES, VWOEndpoint
 
 logger = structlog.get_logger(__name__)
+
+# A flag that is not set up in an environment, or that was deleted after the flag listing, has no rules there.
+RULE_REQUEST_HOOKS = create_response_hooks(
+    [{"status_code": 400, "action": "ignore"}, {"status_code": 404, "action": "ignore"}]
+)
 
 
 @frozen
@@ -86,6 +94,20 @@ def client_config(api_token: str, api_version: str) -> ClientConfig:
     }
 
 
+def rest_client(api_token: str, api_version: str) -> RESTClient:
+    config = client_config(api_token, api_version)
+    return RESTClient(
+        base_url=config["base_url"],
+        auth=APIKeyAuth(api_key=api_token, name="token", location="header"),
+        headers=config["headers"],
+        request_timeout=config["request_timeout"],
+        retry_budget_seconds=config["retry_budget_seconds"],
+        retry_after_max_seconds=config["retry_after_max_seconds"],
+        allow_redirects=False,
+        allowed_hosts=[],
+    )
+
+
 def endpoint_config(endpoint: VWOEndpoint) -> Endpoint:
     return {
         "data_selector": "_data"
@@ -102,6 +124,14 @@ def normalize_row(endpoint: VWOEndpoint, row: dict[str, Any]) -> dict[str, Any]:
     if endpoint.partition_field:
         value = row.get(endpoint.partition_field)
         row["created_at"] = datetime.fromtimestamp(float(value), tz=UTC) if value is not None else None
+    if endpoint.name == "projects" and isinstance(row.get("environments"), list):
+        # Each environment carries its SDK key, which is a credential, not data.
+        row["environments"] = [
+            {key: value for key, value in environment.items() if key != "token"}
+            if isinstance(environment, dict)
+            else environment
+            for environment in row["environments"]
+        ]
     if endpoint.name == "variations":
         # Some variation responses omit sectionId. Zero keeps the composite key non-null.
         row["sectionId"] = row.get("sectionId") or 0
@@ -109,16 +139,7 @@ def normalize_row(endpoint: VWOEndpoint, row: dict[str, Any]) -> dict[str, Any]:
 
 
 def validate_credentials(api_token: str, account_id: str, api_version: str) -> tuple[bool, str | None]:
-    config = client_config(api_token, api_version)
-    client = RESTClient(
-        base_url=config["base_url"],
-        auth=APIKeyAuth(api_key=api_token, name="token", location="header"),
-        request_timeout=config["request_timeout"],
-        retry_budget_seconds=config["retry_budget_seconds"],
-        retry_after_max_seconds=config["retry_after_max_seconds"],
-        allow_redirects=False,
-        allowed_hosts=[],
-    )
+    client = rest_client(api_token, api_version)
     try:
         page = next(
             client.paginate(path=f"accounts/{account_id}", data_selector="_data", paginator=SinglePagePaginator())
@@ -139,6 +160,49 @@ def validate_credentials(api_token: str, account_id: str, api_version: str) -> t
         return False, "Could not connect to VWO. Try again."
 
 
+def collection_pages(
+    client: RESTClient, endpoint: VWOEndpoint, path: str, child: bool = False
+) -> Iterator[list[dict[str, Any]]]:
+    return client.paginate(
+        path=path,
+        paginator=OffsetPaginator(limit=endpoint.page_size, total_path="_data.totalCount")
+        if endpoint.paginated
+        else SinglePagePaginator(),
+        data_selector=VWOCollectionSelector(skip_missing_envelope=child),
+        data_selector_required=True,
+        hooks=RULE_REQUEST_HOOKS if child else None,
+    )
+
+
+def feature_flag_rule_pages(
+    client: RESTClient, account_id: str, resumable_source_manager: ResumableSourceManager[VWOResumeConfig]
+) -> Iterator[list[dict[str, Any]]]:
+    projects, flags, rules = ENDPOINTS["projects"], ENDPOINTS["feature_flags"], ENDPOINTS[FEATURE_FLAG_RULES]
+    environment_ids: dict[Any, None] = {}
+    for page in collection_pages(client, projects, projects.path.format(account_id=account_id)):
+        for project in page:
+            environments = project.get("environments")
+            for environment in environments if isinstance(environments, list) else []:
+                if isinstance(environment, dict) and environment.get("id") is not None:
+                    environment_ids[environment["id"]] = None
+    if not environment_ids:
+        logger.warning("vwo_feature_flag_rules_without_environments")
+        return
+
+    feature_ids: list[Any] = []
+    for page in collection_pages(client, flags, flags.path.format(account_id=account_id)):
+        feature_ids.extend(row["id"] for row in page if row.get("id") is not None)
+        resumable_source_manager.safe_point()
+
+    for environment_id in environment_ids:
+        for feature_id in feature_ids:
+            path = rules.path.format(account_id=account_id, environment_id=environment_id, feature_id=feature_id)
+            for page in collection_pages(client, rules, path, child=True):
+                if page:
+                    yield [{**row, "environment_id": environment_id, "feature_id": feature_id} for row in page]
+                resumable_source_manager.safe_point()
+
+
 def vwo_source(
     api_token: str,
     account_id: str,
@@ -149,6 +213,18 @@ def vwo_source(
     resumable_source_manager: ResumableSourceManager[VWOResumeConfig],
 ) -> SourceResponse:
     metadata = schema_for_resource(ENDPOINTS, endpoint)
+    if endpoint == FEATURE_FLAG_RULES:
+        # Two levels of fan-out (environments, then flags) that the shared helper does not cover.
+        # The table is small, so an interrupted run reads it again instead of resuming.
+        return SourceResponse(
+            name=endpoint,
+            items=lambda: feature_flag_rule_pages(
+                rest_client(api_token, api_version), account_id, resumable_source_manager
+            ),
+            primary_keys=list(metadata.primary_keys),
+            sort_mode=None,
+        )
+
     client = client_config(api_token, api_version)
     initial_state: dict[str, Any] | None = None
     if resumable_source_manager.can_resume():

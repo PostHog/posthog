@@ -4,7 +4,7 @@ from datetime import timedelta
 from decimal import Decimal
 from io import BytesIO
 from threading import Barrier, Event
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import time_machine
 from posthog.test.base import (
@@ -20,6 +20,7 @@ from posthog.test.base import (
 )
 from unittest.mock import patch
 
+from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import close_old_connections, connection, transaction
 from django.db.utils import IntegrityError
@@ -29,17 +30,24 @@ from django.utils import timezone
 from parameterized import parameterized
 from PIL import Image
 from rest_framework import status
+from rest_framework.test import APIClient
 
 from posthog.schema import HogQLQueryModifiers, MaterializationMode
 
 from posthog.hogql import ast
 from posthog.hogql.query import execute_hogql_query
 
+from posthog.api.tagged_item import TAG_NAME_MAX_LENGTH
 from posthog.models import ActivityLog, Comment, Organization, Tag, TaggedItem, Team, User
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.personal_api_key import PersonalAPIKey
-from posthog.models.uploaded_media import UploadedMedia
+from posthog.models.uploaded_media import (
+    MEDIA_PURPOSE_CONVERSATIONS_PRIVATE_ATTACHMENT,
+    MEDIA_PURPOSE_CONVERSATIONS_UNSENT_PRIVATE_ATTACHMENT,
+    UploadedMedia,
+)
 from posthog.models.utils import generate_random_token_personal, hash_key_value
+from posthog.rate_limit import TicketTagsBurstThrottle
 from posthog.redis import get_client
 from posthog.test.persons import create_person
 
@@ -50,6 +58,7 @@ from products.conversations.backend.api.ticket_filters import query_params_to_vi
 from products.conversations.backend.api.tickets import (
     MAX_TAGS_ADDED_PER_UPDATE,
     ComposeTicketSerializer,
+    TicketPagination,
     TicketReplyRequestSerializer,
     TicketUpdateRequestSerializer,
     TicketViewSet,
@@ -59,6 +68,7 @@ from products.conversations.backend.models import (
     EmailChannelKind,
     EmailMessageMapping,
     EmailOutboxMessage,
+    SigningSecret,
     Ticket,
     TicketAssignment,
     TicketView,
@@ -72,6 +82,12 @@ from products.conversations.backend.reply_dedupe import (
     reserve,
 )
 from products.conversations.backend.services.attachments import CONVERSATIONS_ATTACHMENT_MEDIA_PURPOSE
+from products.conversations.backend.services.identity import compute_identity_hash
+from products.conversations.backend.services.team_attachments import (
+    UNSENT_DOCUMENT_MAX_AGE,
+    sweep_unsent_team_documents,
+)
+from products.dashboards.backend.facade.testing import create_dashboard
 
 from ee.clickhouse.materialized_columns.columns import get_bloom_filter_lower_index_name
 
@@ -226,6 +242,44 @@ class TestTicketAPI(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()["count"], 1)
         self.assertEqual(response.json()["results"][0]["id"], str(self.ticket.id))
+
+    @parameterized.expand(
+        [
+            ("no_messages", [], None, False),
+            ("customer_last", [("teammate", False), ("customer", False)], "customer", False),
+            ("teammate_last", [("customer", False), ("teammate", False)], "teammate", True),
+            ("private_note_skipped", [("customer", False), ("teammate", True)], "customer", False),
+            ("ai_last", [("customer", False), ("AI", False)], "ai", False),
+        ]
+    )
+    def test_list_tickets_reports_who_wrote_the_last_public_message(
+        self, mock_on_commit, _name, messages, expected_from, expect_author_id
+    ):
+        start = timezone.now() - timedelta(hours=1)
+        for index, (author, is_private) in enumerate(messages):
+            item_context: dict = {"author_type": "human" if author == "teammate" else author}
+            if is_private:
+                item_context["is_private"] = True
+            comment = Comment.objects.create(
+                team=self.team,
+                scope="conversations_ticket",
+                item_id=str(self.ticket.id),
+                content=f"Message {index}",
+                created_by=self.user if author == "teammate" else None,
+                item_context=item_context,
+            )
+            Comment.objects.filter(id=comment.id).update(created_at=start + timedelta(minutes=index))
+
+        response = self.client.get(f"/api/projects/{self.team.id}/conversations/tickets/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        result = response.json()["results"][0]
+        self.assertEqual(result["last_message_from"], expected_from)
+        self.assertEqual(result["last_message_author_id"], self.user.id if expect_author_id else None)
+
+        detail = self.client.get(f"/api/projects/{self.team.id}/conversations/tickets/{self.ticket.id}/").json()
+        self.assertEqual(detail["last_message_from"], expected_from)
+        self.assertEqual(detail["last_message_author_id"], self.user.id if expect_author_id else None)
 
     @parameterized.expand(["session", "personal_api_key"])
     def test_create_ticket_not_allowed(self, mock_on_commit, auth):
@@ -468,6 +522,75 @@ class TestTicketAPI(APIBaseTest):
 
         self.ticket.refresh_from_db()
         self.assertEqual(getattr(self.ticket, field_name), expected_response_value)
+
+    @parameterized.expand(
+        [
+            ("default_replaces", ["bug"], {"tags": ["urgent"]}, ["urgent"]),
+            ("set_replaces", ["bug"], {"tags": ["urgent"], "tags_mode": "set"}, ["urgent"]),
+            ("add_keeps_existing", ["bug"], {"tags": ["urgent"], "tags_mode": "add"}, ["bug", "urgent"]),
+            (
+                "remove_deletes_only_named",
+                ["bug", "urgent", "billing"],
+                {"tags": ["bug", "billing"], "tags_mode": "remove"},
+                ["urgent"],
+            ),
+        ]
+    )
+    def test_update_tags_mode(self, mock_on_commit, _name, existing_tags, payload, expected_tags):
+        for name in existing_tags:
+            self.ticket.tagged_items.create(tag=Tag.objects.create(name=name, team_id=self.team.id))
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/conversations/tickets/{self.ticket.id}/",
+            payload,
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(sorted(response.json()["tags"]), expected_tags)
+        self.assertEqual(sorted(self.ticket.tagged_items.values_list("tag__name", flat=True)), expected_tags)
+
+    @parameterized.expand(
+        [
+            ("set_too_long", "set", TAG_NAME_MAX_LENGTH + 1, status.HTTP_400_BAD_REQUEST),
+            ("add_too_long", "add", TAG_NAME_MAX_LENGTH + 1, status.HTTP_400_BAD_REQUEST),
+            ("remove_too_long", "remove", TAG_NAME_MAX_LENGTH + 1, status.HTTP_400_BAD_REQUEST),
+            ("add_at_limit", "add", TAG_NAME_MAX_LENGTH, status.HTTP_200_OK),
+        ]
+    )
+    def test_update_tags_name_length(self, mock_on_commit, _name, tags_mode, length, expected_status):
+        name = "a" * length
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/conversations/tickets/{self.ticket.id}/",
+            {"tags": [name], "tags_mode": tags_mode},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, expected_status)
+        expected_tags = [name] if expected_status == status.HTTP_200_OK else []
+        self.assertEqual(list(self.ticket.tagged_items.values_list("tag__name", flat=True)), expected_tags)
+
+    @parameterized.expand(
+        [
+            ("add", {"tags": ["urgent"], "tags_mode": "add"}, ["bug", "urgent"]),
+            ("remove", {"tags": ["urgent"], "tags_mode": "remove"}, ["bug"]),
+        ]
+    )
+    def test_update_tags_add_and_remove_ignore_the_tags_loaded_with_the_ticket(
+        self, mock_on_commit, _name, payload, expected_tags
+    ):
+        self.ticket.tagged_items.create(tag=Tag.objects.create(name="bug", team_id=self.team.id))
+        self.ticket.tagged_items.create(tag=Tag.objects.create(name="urgent", team_id=self.team.id))
+        # Another request tagged the ticket after this one loaded it, so the loaded tags are stale.
+        # add and remove must not write from them, or they delete that request's tag.
+        self.ticket.prefetched_tags = []
+
+        serializer = TicketUpdateRequestSerializer(self.ticket, data=payload, partial=True)
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        serializer.save()
+
+        self.assertEqual(sorted(self.ticket.tagged_items.values_list("tag__name", flat=True)), expected_tags)
 
     @parameterized.expand(
         [
@@ -1028,7 +1151,7 @@ class TestTicketAPI(APIBaseTest):
 
         # Person reads go through personhog, so both page sizes should use the same database queries.
         for limit in (2, 3):
-            with self.subTest(limit=limit), self.assertNumQueries(7):
+            with self.subTest(limit=limit), self.assertNumQueries(8):
                 response = self.client.get(f"{list_url}?limit={limit}")
                 self.assertEqual(response.status_code, status.HTTP_200_OK)
                 self.assertEqual(response.json()["count"], 3)
@@ -1314,6 +1437,153 @@ class TestBulkUpdateTicketTags(APIBaseTest):
             self.assertEqual(change["field"], "tag")
             self.assertEqual(change["action"], "created")
             self.assertEqual(change["after"], "urgent")
+
+
+class TestTicketTagsList(APIBaseTest):
+    def setUp(self):
+        super().setUp()
+        self.tickets = [
+            Ticket.objects.create_with_number(
+                team=self.team,
+                channel_source=Channel.WIDGET,
+                widget_session_id=f"sess-{i}",
+                distinct_id=f"user-{i}",
+                status=Status.NEW,
+            )
+            for i in range(2)
+        ]
+
+    def _list(self, team: Team | None = None, **params: str) -> dict:
+        response = self.client.get(f"/api/projects/{(team or self.team).id}/conversations/tickets/tags/", params)
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        return response.json()
+
+    def _tag(self, ticket: Ticket, *names: str) -> None:
+        for name in names:
+            tag, _ = Tag.objects.get_or_create(name=name, team_id=ticket.team_id)
+            ticket.tagged_items.create(tag=tag)
+
+    def _names(self, team: Team | None = None, **params: str) -> list[str]:
+        return [row["name"] for row in self._list(team, **params)["results"]]
+
+    def _new_ticket(self, team: Team) -> Ticket:
+        return Ticket.objects.create_with_number(
+            team=team,
+            channel_source=Channel.WIDGET,
+            widget_session_id=f"sess-team-{team.id}",
+            distinct_id="user-elsewhere",
+            status=Status.NEW,
+        )
+
+    def test_lists_each_tag_once_in_name_order(self):
+        self._tag(self.tickets[0], "urgent", "billing")
+        self._tag(self.tickets[1], "billing", "feature-request")
+
+        assert self._names() == ["billing", "feature-request", "urgent"]
+
+    @parameterized.expand(["dashboard", "other_team_ticket", "deleted_ticket"])
+    def test_leaves_out_tags_on_no_visible_ticket_of_this_team(self, case):
+        self._tag(self.tickets[0], "billing")
+        if case == "dashboard":
+            create_dashboard(team_id=self.team.id, name="Weekly numbers", tags=["elsewhere"])
+        elif case == "other_team_ticket":
+            other_team = self.create_team_with_organization(organization=Organization.objects.create(name="Other"))
+            self._tag(self._new_ticket(other_team), "elsewhere")
+        else:
+            self._tag(self.tickets[1], "elsewhere")
+            Ticket.all_objects.filter(id=self.tickets[1].id).update(deleted_at=timezone.now())
+
+        assert self._names() == ["billing"]
+
+    def test_each_environment_lists_only_its_own_tickets_tags(self):
+        # Both tags are stored on the project's root team, so the child environment's call
+        # finds its tag only because the tag lookup is rewritten to the root team.
+        environment = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
+        self._tag(self.tickets[0], "billing")
+        self._tag(self._new_ticket(environment), "elsewhere")
+
+        assert self._names() == ["billing"]
+        assert self._names(environment) == ["elsewhere"]
+
+    def test_leaves_out_tags_only_on_tickets_the_caller_cannot_open(self):
+        self.organization.available_product_features = [{"key": "access_control", "name": "Access control"}]
+        self.organization.save()
+        AccessControl.objects.create(
+            resource="ticket",
+            resource_id=str(self.tickets[1].id),
+            organization_member=self.user.organization_memberships.get(organization=self.organization),
+            team=self.team,
+            access_level="none",
+        )
+        self._tag(self.tickets[0], "billing", "shared")
+        self._tag(self.tickets[1], "restricted", "shared")
+
+        assert self._names() == ["billing", "shared"]
+
+    @parameterized.expand(
+        [
+            ("substring", "ill", ["billing"]),
+            ("case_insensitive", "URG", ["urgent"]),
+            ("no_match", "nothing", []),
+            ("empty_lists_all", "", ["billing", "urgent"]),
+        ]
+    )
+    def test_search(self, _name, search, expected):
+        self._tag(self.tickets[0], "billing", "urgent")
+
+        assert self._names(search=search) == expected
+
+    def test_pages_with_limit_and_offset(self):
+        self._tag(self.tickets[0], "alpha", "bravo", "charlie")
+
+        page = self._list(limit="2", offset="1")
+
+        assert page["count"] == 3
+        assert [row["name"] for row in page["results"]] == ["bravo", "charlie"]
+
+    @parameterized.expand(["session", "personal_api_key", "oauth"])
+    def test_throttles_every_kind_of_caller(self, auth):
+        if auth == "personal_api_key":
+            key = self.create_personal_api_key_with_scopes(["ticket:read"])
+        elif auth == "oauth":
+            application = OAuthApplication.objects.create(
+                name="Ticket tags test",
+                client_type=OAuthApplication.CLIENT_CONFIDENTIAL,
+                authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+                algorithm="RS256",
+                redirect_uris="https://example.com/callback",
+                organization=self.organization,
+                user=self.user,
+            )
+            key = "pha_ticket_tags_throttle_test"
+            OAuthAccessToken.objects.create(
+                user=self.user,
+                application=application,
+                token=key,
+                scope="ticket:read",
+                expires=timezone.now() + timedelta(hours=1),
+                scoped_teams=[self.team.id],
+            )
+        if auth != "session":
+            self.client.logout()
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {key}")
+        url = f"/api/projects/{self.team.id}/conversations/tickets/tags/"
+
+        cache.clear()
+        try:
+            with patch.object(TicketTagsBurstThrottle, "rate", "1/minute"):
+                assert self.client.get(url).status_code == status.HTTP_200_OK
+                assert self.client.get(url).status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        finally:
+            cache.clear()
+
+    def test_limit_is_capped(self):
+        self._tag(self.tickets[0], "alpha", "bravo", "charlie")
+
+        with patch.object(TicketPagination, "max_limit", 2):
+            names = self._names(limit="50")
+
+        assert names == ["alpha", "bravo"]
 
 
 class TestTicketAssignment(APIBaseTest):
@@ -2741,6 +3011,9 @@ class TestTicketPersonalAPIKeyScopes(APIBaseTest):
             ("list_wrong_scope", "list", "get", None, ["insight:read"], status.HTTP_403_FORBIDDEN),
             ("retrieve_wrong_scope", "retrieve", "get", True, ["insight:read"], status.HTTP_403_FORBIDDEN),
             ("unread_count_wrong_scope", "unread_count", "get", None, ["insight:read"], status.HTTP_403_FORBIDDEN),
+            ("tags_with_read", "tags", "get", None, ["ticket:read"], status.HTTP_200_OK),
+            ("tags_with_write", "tags", "get", None, ["ticket:write"], status.HTTP_200_OK),
+            ("tags_wrong_scope", "tags", "get", None, ["insight:read"], status.HTTP_403_FORBIDDEN),
         ]
     )
     def test_read_actions(self, _name, action, method, use_detail, scopes, expected_status):
@@ -3578,6 +3851,8 @@ def _png_bytes() -> bytes:
 class TestTicketAttachmentsAPI(APIBaseTest):
     def setUp(self):
         super().setUp()
+        self.team.conversations_enabled = True
+        self.team.save()
         self.ticket = Ticket.objects.create_with_number(
             team=self.team,
             channel_source=Channel.SLACK,
@@ -3613,23 +3888,202 @@ class TestTicketAttachmentsAPI(APIBaseTest):
         assert body["id"] == str(media.id)
         assert body["url"] == media.get_absolute_url()
 
-    def test_upload_rejects_widget_ticket(self, _mock_save):
-        widget_ticket = Ticket.objects.create_with_number(
+    def _widget_ticket(self, distinct_id: str = "user_123") -> Ticket:
+        return Ticket.objects.create_with_number(
             team=self.team,
             channel_source=Channel.WIDGET,
-            widget_session_id="widget-session",
-            distinct_id="user-2",
+            widget_session_id=str(uuid4()),
+            distinct_id=distinct_id,
             status=Status.OPEN,
         )
 
-        response = self._upload(
-            SimpleUploadedFile("report.pdf", b"%PDF-1.4", "application/pdf"),
-            url=f"/api/projects/{self.team.id}/conversations/tickets/{widget_ticket.id}/attachments/",
+    def _send_with_link(
+        self, ticket: Ticket, url: str | None, *, via_ticket_api: bool = False, edit: str | None = None
+    ):
+        text = {"type": "text", "text": "report.csv"}
+        if url is not None:
+            text["marks"] = [{"type": "link", "attrs": {"href": url}}]  # type: ignore[assignment]
+        message = f"Here it is [report.csv]({url})" if url is not None else "Here it is"
+        rich_content = {
+            "type": "doc",
+            "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Here it is "}, text]}],
+        }
+        if edit is not None:
+            return self.client.patch(
+                f"/api/projects/{self.team.id}/comments/{edit}/",
+                {"content": message, "rich_content": rich_content},
+                format="json",
+            )
+        if via_ticket_api:
+            return self.client.post(
+                f"/api/projects/{self.team.id}/conversations/tickets/{ticket.id}/reply/",
+                {"message": message, "rich_content": rich_content},
+                format="json",
+            )
+        # The Support UI sends a reply through the comments API.
+        return self.client.post(
+            f"/api/projects/{self.team.id}/comments/",
+            {
+                "content": message,
+                "rich_content": rich_content,
+                "scope": "conversations_ticket",
+                "item_id": str(ticket.id),
+                "item_context": {"author_type": "support", "is_private": False},
+            },
+            format="json",
         )
 
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
-        assert response.json()["code"] == "channel_not_supported"
-        assert not UploadedMedia.objects.filter(team=self.team).exists()
+    def test_widget_ticket_image_stays_a_public_file(self, _mock_save):
+        ticket = self._widget_ticket()
+
+        response = self._upload(
+            SimpleUploadedFile("shot.png", _png_bytes(), "image/png"),
+            url=f"/api/projects/{self.team.id}/conversations/tickets/{ticket.id}/attachments/",
+        )
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        media = UploadedMedia.objects.get(team=self.team, file_name="shot.png")
+        assert media.purpose == CONVERSATIONS_ATTACHMENT_MEDIA_PURPOSE
+        assert response.json()["url"] == media.get_absolute_url()
+
+    @parameterized.expand(
+        [
+            ("verified_viewer_comments_api", "verified", False),
+            ("session_viewer_comments_api", "session", False),
+            ("verified_viewer_ticket_api", "verified", True),
+        ]
+    )
+    @patch(
+        "products.conversations.backend.services.team_attachments.object_storage.get_presigned_url",
+        return_value="https://storage.example.com/signed-download",
+    )
+    def test_widget_ticket_document_is_private(self, _name, viewer_kind, via_ticket_api, _mock_presign, _mock_save):
+        viewer_verified = viewer_kind == "verified"
+        secret = "test_secret_key_for_hmac"
+        widget_token = "test_widget_token_team_attachments"
+        self.team.conversations_settings = {"widget_public_token": widget_token}
+        self.team.save()
+        SigningSecret.objects.for_team(self.team.id).create(team=self.team, secret=secret)
+        ticket = self._widget_ticket()
+        Ticket.objects.filter(id=ticket.id).update(identity_verified=True)
+        other_ticket = self._widget_ticket("user_456")
+        tickets_url = f"/api/projects/{self.team.id}/conversations/tickets"
+
+        upload = self._upload(
+            SimpleUploadedFile("report.csv", b"a,b\n1,2\n", "text/csv"), url=f"{tickets_url}/{ticket.id}/attachments/"
+        )
+        assert upload.status_code == status.HTTP_201_CREATED, upload.json()
+        media = UploadedMedia.objects.get(team=self.team, file_name="report.csv")
+        url = upload.json()["url"]
+        assert media.purpose == MEDIA_PURPOSE_CONVERSATIONS_UNSENT_PRIVATE_ATTACHMENT
+        assert url.endswith(f"/conversations/tickets/{ticket.id}/attachments/{media.id}/")
+        media.media_location = "private/report.csv"
+        media.save()
+        assert self.client.get(f"/uploaded_media/{media.id}").status_code == status.HTTP_404_NOT_FOUND
+        # No message links the document yet, so the ticket does not serve it.
+        assert self.client.get(url).status_code == status.HTTP_404_NOT_FOUND
+
+        signed_id = "user_123" if viewer_verified else None
+        viewer = (
+            {"identity_distinct_id": signed_id, "identity_hash": compute_identity_hash(signed_id, secret)}
+            if signed_id
+            else {"widget_session_id": ticket.widget_session_id}
+        )
+
+        def widget_messages(*, clear_cache: bool = True) -> dict:
+            if clear_cache:
+                cache.clear()
+            response = APIClient().get(
+                f"/api/conversations/v1/widget/messages/{ticket.id}",
+                # The widget polls with this limit, and only this limit is cached.
+                {**viewer, "limit": "50"},
+                headers={"x-conversations-token": widget_token},
+            )
+            assert response.status_code == status.HTTP_200_OK, response.json()
+            # A response with a download URL is the only one that a browser or proxy must not keep.
+            assert (response.get("Cache-Control") == "no-store") == ("signed-download" in response.text)
+            return response.json()
+
+        # Neither this ticket's link nor another team member's link gives another ticket the document.
+        assert self._send_with_link(other_ticket, url).status_code == status.HTTP_201_CREATED
+        other_url = f"{tickets_url}/{other_ticket.id}/attachments/{media.id}/"
+        self.client.force_login(User.objects.create_and_join(self.organization, "second@posthog.com", "password"))
+        assert self._send_with_link(other_ticket, other_url).status_code == status.HTTP_201_CREATED
+        assert self.client.get(other_url).status_code == status.HTTP_404_NOT_FOUND
+        # A link from a team member who did not upload the document serves it to nobody.
+        assert self._send_with_link(ticket, url).status_code == status.HTTP_201_CREATED
+        assert self.client.get(url).status_code == status.HTTP_404_NOT_FOUND
+        assert "signed-download" not in json.dumps(widget_messages())
+        self.client.force_login(self.user)
+
+        sent = self._send_with_link(ticket, url, via_ticket_api=via_ticket_api)
+        assert sent.status_code == status.HTTP_201_CREATED, sent.json()
+        download = self.client.get(url)
+        assert download.status_code == status.HTTP_302_FOUND
+        assert download["Location"] == "https://storage.example.com/signed-download"
+
+        messages = widget_messages()
+        message = next(m for m in messages["messages"] if m["attachments"])
+        widget_view = json.dumps(messages)
+        assert str(media.id) not in widget_view
+        assert "report.csv" in message["content"]
+        assert [attachment["name"] for attachment in message["attachments"]] == ["report.csv"]
+        assert ("signed-download" in widget_view) is viewer_verified
+        assert message["attachments"][0].get("url") == (
+            "https://storage.example.com/signed-download" if viewer_verified else None
+        )
+
+        # Removing the link from the message stops both downloads, also for a poll that the
+        # response cache could answer.
+        assert self._send_with_link(ticket, None, edit=sent.json()["id"]).status_code == status.HTTP_200_OK
+        assert self.client.get(url).status_code == status.HTTP_404_NOT_FOUND
+        assert "signed-download" not in json.dumps(widget_messages(clear_cache=False))
+
+    @patch("products.conversations.backend.services.team_attachments.object_storage.delete")
+    def test_sweep_deletes_only_old_documents_that_no_message_links(self, mock_delete, _mock_save):
+        ticket = self._widget_ticket()
+        old = timezone.now() - UNSENT_DOCUMENT_MAX_AGE - timedelta(hours=1)
+
+        def document(name: str, *, created_at=None) -> UploadedMedia:
+            media = UploadedMedia.objects.create(
+                team=self.team,
+                created_by=self.user,
+                file_name=name,
+                media_location=f"private/{name}",
+                purpose=MEDIA_PURPOSE_CONVERSATIONS_UNSENT_PRIVATE_ATTACHMENT,
+            )
+            if created_at is not None:
+                UploadedMedia.objects.filter(id=media.id).update(created_at=created_at)
+            return media
+
+        abandoned = document("abandoned.csv", created_at=old)
+        pasted = document("pasted.csv", created_at=old)
+        taken_down = document("taken_down.csv", created_at=old)
+        UploadedMedia.objects.filter(id=taken_down.id).update(serving_disabled_at=timezone.now())
+        sent = document("sent.csv", created_at=old)
+        draft = document("draft.csv")
+        # A message linked this document once, and an edit then removed the link.
+        unlinked = document("unlinked.csv", created_at=old)
+        UploadedMedia.objects.filter(id=unlinked.id).update(purpose=MEDIA_PURPOSE_CONVERSATIONS_PRIVATE_ATTACHMENT)
+        # A link that someone other than the uploader wrote does not keep the document.
+        Comment.objects.create(
+            team=self.team,
+            scope="conversations_ticket",
+            item_id=str(ticket.id),
+            content="pasted",
+            rich_content={"type": "doc", "content": [{"type": "text", "text": f"/attachments/{pasted.id}/"}]},
+        )
+        sent_url = f"/api/projects/{self.team.id}/conversations/tickets/{ticket.id}/attachments/{sent.id}/"
+        assert self._send_with_link(ticket, sent_url).status_code == status.HTTP_201_CREATED
+
+        assert sweep_unsent_team_documents() == 3
+        # The next run checks the document that the first run marked as sent, and keeps it.
+        assert sweep_unsent_team_documents() == 0
+
+        assert not UploadedMedia.objects.filter(id__in=[abandoned.id, pasted.id, unlinked.id]).exists()
+        assert UploadedMedia.objects.filter(id=taken_down.id).exists()
+        assert UploadedMedia.objects.get(id=sent.id).purpose == MEDIA_PURPOSE_CONVERSATIONS_PRIVATE_ATTACHMENT
+        assert UploadedMedia.objects.get(id=draft.id).purpose == MEDIA_PURPOSE_CONVERSATIONS_UNSENT_PRIVATE_ATTACHMENT
 
     def test_upload_rejects_disguised_image(self, _mock_save):
         response = self._upload(SimpleUploadedFile("shot.png", b"<script>alert(1)</script>", "image/png"))
@@ -3644,6 +4098,16 @@ class TestTicketAttachmentsAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json()["code"] == "file_too_large"
+
+    def test_upload_requires_support_enabled(self, _mock_save):
+        self.team.conversations_enabled = False
+        self.team.save()
+
+        response = self._upload(SimpleUploadedFile("report.pdf", b"%PDF-1.4", "application/pdf"))
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["code"] == "support_disabled"
+        assert not UploadedMedia.objects.filter(team=self.team).exists()
 
     def test_upload_requires_object_storage(self, _mock_save):
         with self.settings(OBJECT_STORAGE_ENABLED=False):
@@ -4017,6 +4481,27 @@ class TestTicketAccessControl(APIBaseTest):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()["count"], 2)
+
+    def test_ai_handoff_counts_exclude_tickets_blocked_at_object_level(self) -> None:
+        handoff = {"status": "done", "result": "suggested"}
+        blocked = Ticket.objects.create_with_number(
+            team=self.team,
+            channel_source=Channel.WIDGET,
+            widget_session_id="ac-handoff-blocked",
+            distinct_id="user-ac-handoff",
+            status=Status.OPEN,
+            ai_triage=handoff,
+        )
+        self.ticket.status = Status.OPEN
+        self.ticket.ai_triage = handoff
+        self.ticket.save(update_fields=["status", "ai_triage"])
+        self._set_resource_level("viewer")
+        self._grant_object_level(blocked, "none")
+
+        response = self.client.get(f"/api/projects/{self.team.id}/conversations/tickets/ai_handoff_counts/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json()["total"], 1)
 
     def test_object_access_controls_endpoint_exists(self) -> None:
         # The per-ticket access_controls route (side-panel object permissions) is wired by the mixin.

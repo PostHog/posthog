@@ -5,13 +5,11 @@ import * as directorPng from '@posthog/brand/hoggies/png/director'
 
 import { pngHoggie } from 'lib/brand/hoggies'
 import { EmptyMessage } from 'lib/components/EmptyMessage/EmptyMessage'
-import { FEATURE_FLAGS } from 'lib/constants'
 import { useWindowSize } from 'lib/hooks/useWindowSize'
 import { LemonSkeleton } from 'lib/lemon-ui/LemonSkeleton'
 import { Resizer } from 'lib/lemon-ui/Resizer/Resizer'
 import { ResizerLogicProps, resizerLogic } from 'lib/lemon-ui/Resizer/resizerLogic'
 import { Spinner } from 'lib/lemon-ui/Spinner'
-import { featureFlagLogic, reportFeatureFlagExposure } from 'lib/logic/featureFlagLogic'
 import { cn } from 'lib/utils/css-classes'
 import { Playlist } from 'scenes/session-recordings/playlist/Playlist'
 
@@ -23,10 +21,10 @@ import { highlightPicksLogic } from 'products/replay_vision/frontend/replay_scan
 import { RecordingsUniversalFiltersEmbed } from '../filters/RecordingsUniversalFiltersEmbed'
 import { playerSettingsLogic } from '../player/playerSettingsLogic'
 import { SessionRecordingPlayer } from '../player/SessionRecordingPlayer'
+import { isPlayerFillingWindow } from '../player/sessionRecordingPlayerLogic'
 import { FeedDebugSlotContext } from '../player/watch/FeedDebugPanel'
 import { playlistFiltersLogic } from './playlistFiltersLogic'
 import { isFeedReplayLayout, isNewReplayLayout } from './replayLayout'
-import { replayLayoutFeedbackLogic } from './replayLayoutFeedbackLogic'
 import { ReplayListColumn } from './ReplayListColumn'
 import { replayListColumnLogic } from './replayListColumnLogic'
 import { ReplayListColumnWithPicks } from './ReplayListColumnWithPicks'
@@ -56,20 +54,7 @@ export function SessionRecordingsPlaylist({
         onlyPinned: props.type === 'collection',
         watchLayout,
     }
-    const { featureFlags, receivedFeatureFlags } = useValues(featureFlagLogic)
-    const { canOverrideLayout, replayLayout } = useValues(playerSettingsLogic)
-    useEffect(() => {
-        // Opening the Replay page is the exposure. An override is not the flag's arm.
-        if (watchLayout && receivedFeatureFlags && !canOverrideLayout) {
-            reportFeatureFlagExposure(featureFlags, FEATURE_FLAGS.REPLAY_WATCH_LAYOUT)
-        }
-    }, [watchLayout, receivedFeatureFlags, featureFlags, canOverrideLayout])
-    const { replayPageOpened } = useActions(replayLayoutFeedbackLogic)
-    useEffect(() => {
-        if (watchLayout && receivedFeatureFlags) {
-            replayPageOpened()
-        }
-    }, [watchLayout, receivedFeatureFlags, replayLayout, replayPageOpened])
+    const { replayLayout } = useValues(playerSettingsLogic)
 
     const { sidePanelWidth } = useValues(panelLayoutLogic)
     const { isWindowLessThan } = useWindowSize({ widthOffset: sidePanelWidth })
@@ -77,7 +62,7 @@ export function SessionRecordingsPlaylist({
 
     // Don't switch layout while in fullscreen — it would unmount the fullscreen element
     const layoutRef = useRef(windowSaysVertical)
-    if (!document.fullscreenElement) {
+    if (!document.fullscreenElement && !isPlayerFillingWindow()) {
         layoutRef.current = windowSaysVertical
     }
     const isVerticalLayout = layoutRef.current
@@ -119,13 +104,19 @@ type LayoutProps = Omit<SessionRecordingsPlaylistProps, 'picksInList' | 'watchLa
 
 function PlaylistColumn({ picksInList, ...props }: LayoutProps): JSX.Element {
     const { isPlaylistCollapsed, replayLayout } = useValues(playerSettingsLogic)
+    const { setPlaylistCollapsed } = useActions(playerSettingsLogic)
     if (props.watchLayout && isNewReplayLayout(replayLayout)) {
         return <WatchPlaylistColumn {...props} picksInList={picksInList} />
     }
     if (isPlaylistCollapsed || !picksInList) {
         return <Playlist {...props} />
     }
-    return <HighlightPicksListColumn recordingsList={<Playlist {...props} />} />
+    return (
+        <HighlightPicksListColumn
+            recordingsList={<Playlist {...props} />}
+            onCollapse={() => setPlaylistCollapsed(true)}
+        />
+    )
 }
 
 // Owns the column logic, so the chosen segment survives the column unmounting when the list collapses, and only

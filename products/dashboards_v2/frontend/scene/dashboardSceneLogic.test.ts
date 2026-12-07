@@ -51,6 +51,27 @@ describe('dashboardSceneLogic', () => {
         expect(logic.values.activeTab!.title).toBe('New tab')
     })
 
+    it('goes back to the tab that was showing when an opened board is undone', () => {
+        logic.actions.applyDashboardEdit({ edit: 'addTab', title: 'New tab' })
+        const shown = logic.values.activeTab!.id
+        const tab = logic.values.dashboard!.tabs.find((candidate) => candidate.id === shown)!
+        logic.actions.openDashboard({
+            ...logic.values.dashboard!,
+            tabs: [
+                { ...tab, id: 'imported-1' },
+                { ...tab, id: 'imported-2' },
+            ],
+        })
+        expect(logic.values.activeTabId).toBe('imported-1')
+        logic.actions.setActiveTab('imported-2')
+
+        logic.actions.undo()
+        expect(logic.values.activeTabId).toBe(shown)
+
+        logic.actions.redo()
+        expect(logic.values.activeTabId).toBe('imported-2')
+    })
+
     it('keeps the tab asked for in the URL while the board loads', async () => {
         const spec = { version: 2, title: 'Board', tabs: [{ id: 'main', title: 'Main', tiles: [] }] }
         useMocks({
@@ -75,6 +96,24 @@ describe('dashboardSceneLogic', () => {
 
         expect(logic.values.activeTabId).toBeNull()
     })
+    it('keeps filters and the time range in the URL, beside the tab', () => {
+        router.actions.push(urls.dashboardV2(), {
+            tab: 'web-analytics',
+            filters: { $time: { from: 'now-30d', to: 'now' } },
+        })
+        expect(logic.values.filterValues).toEqual({ $time: { from: 'now-30d', to: 'now' } })
+
+        logic.actions.setFilterValue('browser', ['Chrome'])
+        expect(router.values.searchParams).toEqual({
+            tab: 'web-analytics',
+            filters: { $time: { from: 'now-30d', to: 'now' }, browser: ['Chrome'] },
+        })
+
+        logic.actions.setFilterValue('$time', undefined)
+        logic.actions.setFilterValue('browser', undefined)
+        expect(router.values.searchParams).toEqual({ tab: 'web-analytics' })
+    })
+
     it('creates one board from the edited document and opens it through the saved board loader', async () => {
         const stored: Record<string, unknown>[] = []
         const postedProjectIds: string[] = []

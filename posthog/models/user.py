@@ -15,7 +15,7 @@ from django.utils.translation import gettext_lazy as _
 from rest_framework.exceptions import ValidationError
 
 from posthog.cloud_utils import get_cached_instance_license, is_cloud
-from posthog.constants import AvailableFeature
+from posthog.constants import AvailableFeature, UserType
 from posthog.egress.limiter.policies import Priority
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.email_utils import (
@@ -98,6 +98,9 @@ class Notifications(TypedDict, total=False):
     pipeline_notifications_disabled: dict[
         str, bool
     ]  # Maps pipeline ID (e.g. "hog_function:<uuid>", "plugin_config:<id>", "batch_export:<uuid>") to disabled status (True = do not email for this pipeline)
+    messaging_failures_disabled: dict[
+        str, bool
+    ]  # Maps team_id (str) to disabled status (True = no messaging failure emails for that project). Absent = on.
 
 
 NOTIFICATION_DEFAULTS: Notifications = {
@@ -157,11 +160,6 @@ ROLE_CHOICES = (
 
 
 _join_current_organization: ContextVar[bool] = ContextVar("user_join_current_organization", default=False)
-
-
-class UserType(models.TextChoices):
-    HUMAN = "human", "Human"
-    SERVICE_ACCOUNT = "service_account", "Service account"
 
 
 class UserManager(BaseUserManager):
@@ -313,7 +311,9 @@ class User(AbstractUser, UUIDTClassicModel, ModelActivityMixin):  # type: ignore
     )
     current_team = models.ForeignKey("posthog.Team", models.SET_NULL, null=True, related_name="teams_currently+")
     # `db_default` keeps raw INSERTs from the Node and Rust services valid, because they do not list this column.
-    type = models.CharField(max_length=32, choices=UserType, default=UserType.HUMAN, db_default=UserType.HUMAN)
+    type = models.CharField(
+        max_length=32, choices=UserType.choices, default=UserType.HUMAN.value, db_default=UserType.HUMAN.value
+    )
     email = models.EmailField(_("email address"), unique=True)
     pending_email = models.EmailField(_("pending email address awaiting verification"), null=True, blank=True)
     distinct_id = models.CharField(max_length=200, null=True, blank=True, unique=True)

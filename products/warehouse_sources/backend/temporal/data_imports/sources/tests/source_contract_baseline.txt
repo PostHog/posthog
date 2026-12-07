@@ -32,6 +32,7 @@ Framer not-checkable:no-request
 GcpCloudBilling not-checkable:no-request
 Ghost not-checkable:no-request
 Github not-checkable:schemas
+GoogleAdMob not-checkable:database
 GoogleAds not-checkable:driver:google.ads
 GoogleAnalytics not-checkable:database
 GoogleCloudStorage not-checkable:schemas
@@ -50,7 +51,7 @@ Kestra not-checkable:no-request
 Linear not-checkable:database
 LinkedinAds not-checkable:database
 Logicmonitor not-checkable:no-request
-MSSQL not-checkable:driver:pymssql
+MSSQL not-checkable:transport
 MetaAds not-checkable:database
 Modal not-checkable:driver:grpclib
 MongoDB not-checkable:driver:pymongo
@@ -65,8 +66,10 @@ PinterestAds not-checkable:database
 Pipedrive not-checkable:database
 PlanetScaleMySQL not-checkable:driver:psycopg
 PlanetScalePostgres not-checkable:driver:psycopg
+PocketBase not-checkable:schemas
 Postgres not-checkable:driver:psycopg
 ProofpointTap not-checkable:no-request
+R2DataCatalog not-checkable:schemas
 RedditAds not-checkable:database
 Redshift not-checkable:driver:psycopg
 SFTP not-checkable:transport

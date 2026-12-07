@@ -33,6 +33,7 @@ from posthog.schema_enums import (
     AlertState as AlertState,
     AmazonAdsDefaultSources as AmazonAdsDefaultSources,
     AnnotationScope as AnnotationScope,
+    AnnotationsStyle as AnnotationsStyle,
     AppleSearchAdsDefaultSources as AppleSearchAdsDefaultSources,
     ApprovalDecisionStatus as ApprovalDecisionStatus,
     ArtifactContentType as ArtifactContentType,
@@ -247,6 +248,7 @@ from posthog.schema_enums import (
     MetricsQueryProvenanceMode as MetricsQueryProvenanceMode,
     MetricsRangeFunction as MetricsRangeFunction,
     MetricsReducer as MetricsReducer,
+    MetricsStatGoodDirection as MetricsStatGoodDirection,
     MetricsStatSummary as MetricsStatSummary,
     MetricSummary as MetricSummary,
     MissingDates as MissingDates,
@@ -273,6 +275,7 @@ from posthog.schema_enums import (
     PersonsJoinMode as PersonsJoinMode,
     PersonsOnEventsMode as PersonsOnEventsMode,
     PinterestAdsDefaultSources as PinterestAdsDefaultSources,
+    PivotInitialState as PivotInitialState,
     PlanningStepStatus as PlanningStepStatus,
     Platform as Platform,
     Position as Position,
@@ -356,6 +359,7 @@ from posthog.schema_enums import (
     UrlMatching as UrlMatching,
     UsageMetricDisplay as UsageMetricDisplay,
     UsageMetricFormat as UsageMetricFormat,
+    UserTypeEnumApi as UserTypeEnumApi,
     ValueDisplay as ValueDisplay,
     ValueLabelPosition as ValueLabelPosition,
     ValueLabels as ValueLabels,
@@ -3804,21 +3808,6 @@ class TrendsFormulaNode(BaseModel):
     formula: str
 
 
-class UserBasicType(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    distinct_id: str
-    email: str
-    first_name: str
-    hedgehog_config: MinimalHedgehogConfig | None = None
-    id: float
-    is_email_verified: Any | None = None
-    last_name: str | None = None
-    role_at_organization: str | None = None
-    uuid: str
-
-
 class UserUIConfiguration(BaseModel):
     analytics_list: AnalyticsListDisplayConfiguration | None = None
     session_replay: SessionReplayListConfiguration | None = None
@@ -5871,20 +5860,6 @@ class DataWarehousePropertyFilter(BaseModel):
     value: list[str | float | bool] | str | float | bool | None = None
 
 
-class DataWarehouseViewLink(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    created_at: str | None = None
-    created_by: UserBasicType | None = None
-    field_name: str | None = None
-    id: str
-    joining_table_key: str | None = None
-    joining_table_name: str | None = None
-    source_table_key: str | None = None
-    source_table_name: str | None = None
-
-
 class DatabaseSchemaField(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -7553,6 +7528,10 @@ class MarketingAnalyticsRecommendationsSource(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    adGroupTable: str | None = Field(
+        default=None,
+        description=("Google Ads ad group table, used to tell which ad groups are paused or removed."),
+    )
     adTable: str | None = Field(
         default=None,
         description=("Google Ads ad table, used to read the ad copy and landing pages of each ad group."),
@@ -7858,6 +7837,12 @@ class MetricsDisplaySettings(BaseModel):
     reduce: MetricsReducer | None = Field(
         default=MetricsReducer.LAST,
         description=("How scalar panels and legend calcs collapse a series to one number."),
+    )
+    statGoodDirection: MetricsStatGoodDirection | None = Field(
+        default=MetricsStatGoodDirection.UP,
+        description=(
+            "`stat` display only: which direction of change counts as good, which sets the change pill's color."
+        ),
     )
     statSparkline: bool | None = Field(
         default=True,
@@ -9180,6 +9165,13 @@ class TrendsFilter(BaseModel):
         default=None,
         description=("Render only annotations with this scope. Unset renders every scope."),
     )
+    annotationsStyle: AnnotationsStyle | None = Field(
+        default=AnnotationsStyle.MARKERS,
+        description=(
+            "How annotations are drawn: badges on the x-axis only, badges with a dashed"
+            " line through the plot, or a line only for the badge being hovered."
+        ),
+    )
     breakdown_histogram_bin_count: float | None = None
     chartStyle: ChartStyle | None = Field(default=None, description="Chart rendering style overrides (line shape).")
     confidenceLevel: float | None = None
@@ -9324,6 +9316,22 @@ class UsageMetric(BaseModel):
         description=("ISO date strings for sparkline tooltip labels. Only populated when display is 'sparkline'."),
     )
     value: float
+
+
+class UserBasicType(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    distinct_id: str
+    email: str
+    first_name: str
+    hedgehog_config: MinimalHedgehogConfig | None = None
+    id: float
+    is_email_verified: Any | None = None
+    last_name: str | None = None
+    role_at_organization: str | None = None
+    type: UserTypeEnumApi | None = None
+    uuid: str
 
 
 class WarehouseSuggestionNote(BaseModel):
@@ -18254,6 +18262,12 @@ class ChartSettings(BaseModel):
     scatter: ScatterChartSettings | None = None
     seriesBreakdownColumn: str | None = None
     showAnnotations: bool | None = None
+    showLastPointAsIncomplete: bool | None = Field(
+        default=None,
+        description=(
+            "Dashes each line and area series into its last point, for a last row whose period is still in progress."
+        ),
+    )
     showLegend: bool | None = None
     showMovingAverage: bool | None = None
     showNullsAsZero: bool | None = None
@@ -19380,6 +19394,20 @@ class Response20(BaseModel):
             " when the query ran without its requested breakdown."
         ),
     )
+
+
+class DataWarehouseViewLink(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    created_at: str | None = None
+    created_by: UserBasicType | None = None
+    field_name: str | None = None
+    id: str
+    joining_table_key: str | None = None
+    joining_table_name: str | None = None
+    source_table_key: str | None = None
+    source_table_name: str | None = None
 
 
 class DatabaseSchemaBatchExportTable(BaseModel):
@@ -37225,6 +37253,10 @@ class BIConfig(BaseModel):
     panes: BIPaneSettings | None = Field(
         default=None,
         description=("Split the returned groups into charts using these ordered dimension IDs."),
+    )
+    pivotInitialState: PivotInitialState | None = Field(
+        default=None,
+        description=("Initial state of row and column groups, including on dashboard tiles. Unset means expanded."),
     )
     querySnapshot: HogQLQuery | None = Field(
         default=None,

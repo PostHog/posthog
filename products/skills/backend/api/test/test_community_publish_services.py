@@ -569,6 +569,7 @@ class TestPublishSkillToCommunity:
     def _publisher(self, *, open_pr: dict | None = None) -> MagicMock:
         publisher = MagicMock()
         publisher.get_open_pull_request_for_head.return_value = open_pr
+        publisher.get_file_entry.return_value = None
         publisher.commit_files_to_branch.return_value = {"success": True, "commit_sha": "abc123"}
         publisher.create_pull_request.return_value = {
             "success": True,
@@ -619,6 +620,15 @@ class TestPublishSkillToCommunity:
                 publish_skill_to_community(
                     slug="make-pr", publisher_id=TEAM_A, name="Make PR", description=description, body=body, files=files
                 )
+
+    def test_refuses_a_skill_directory_that_is_already_on_the_base_branch(self) -> None:
+        publisher = self._publisher()
+        publisher.get_file_entry.return_value = {"sha": "abc", "size": 10, "content": "---"}
+
+        with pytest.raises(CommunitySkillPublishValidationError, match="already exists"):
+            self._publish(publisher)
+
+        publisher.commit_files_to_branch.assert_not_called()
 
     def test_commits_every_file_in_one_commit(self) -> None:
         publisher = self._publisher()

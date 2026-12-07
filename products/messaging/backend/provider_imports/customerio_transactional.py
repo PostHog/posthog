@@ -24,18 +24,13 @@ from products.messaging.backend.provider_imports.base import (
     ImportItem,
     ImportPage,
     ImportProviderUnavailable,
-    ImportStepBlocked,
     ImportStepSpec,
     SavedPage,
     StepCheckpoint,
 )
 from products.messaging.backend.services.customerio_client import CustomerIOAPIError, CustomerIOClient
 from products.messaging.backend.services.imported_data import code_email_keys
-from products.messaging.backend.services.message_templates import (
-    TRANSACTIONAL_EMAIL_API_FLAG,
-    create_template,
-    with_editor_design,
-)
+from products.messaging.backend.services.message_templates import create_template, with_editor_design
 from products.workflows.backend.facade.api import pick_default_email_sender
 from products.workflows.backend.facade.contracts import ImportOptions, SnippetRoom, TranslatedTransactionalEmail
 from products.workflows.backend.facade.workflow_imports import (
@@ -53,8 +48,8 @@ CONTENT_READ_INTERVAL_SECONDS = 0.125
 CONTENT_READ_ATTEMPTS = 3
 RATE_LIMIT_BACKOFF_SECONDS = 2
 NO_SENDER_MESSAGE = (
-    "PostHog has no verified email sender, so it imported no transactional messages. Verify a sending domain, then "
-    "run the import again."
+    "Skipped, because PostHog has no verified email sender. Add and verify a sending domain, then import "
+    "transactional messages again."
 )
 
 TRANSACTIONAL_STEP = ImportStepSpec(
@@ -72,8 +67,6 @@ TRANSACTIONAL_STEP = ImportStepSpec(
         ("empty", "Messages with no content in Customer.io"),
         ("failed", "Messages that couldn't be made transactional"),
     ),
-    feature_flag=TRANSACTIONAL_EMAIL_API_FLAG,
-    hidden_note="Transactional messages stay in Customer.io until transactional email is on for this project.",
     next_steps=(
         "Change each transactional send in your app's code from Customer.io to PostHog's send API. Each imported "
         "transactional message above says what to send. The recipient and message data stay the same, and profile "
@@ -85,9 +78,10 @@ TRANSACTIONAL_STEP = ImportStepSpec(
 def fetch_transactional(
     client: CustomerIOClient, context: ImportContext, checkpoint: StepCheckpoint | None
 ) -> Iterator[ImportPage]:
-    if not _verified_senders(context.team_id):
-        raise ImportStepBlocked(NO_SENDER_MESSAGE)
     messages = sorted(client.get_transactional_messages(), key=lambda message: int(message.get("id") or 0))
+    if messages and not _verified_senders(context.team_id):
+        yield ImportPage(processed=0, save=lambda: SavedPage(imported=0, warnings=(NO_SENDER_MESSAGE,), skipped=True))
+        return
     options = transactional_import_options(context.team_id, deadline=time.monotonic() + LOOKUP_SECONDS)
     if options is None:
         raise ImportProviderUnavailable(

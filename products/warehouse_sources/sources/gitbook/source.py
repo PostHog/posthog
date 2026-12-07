@@ -43,7 +43,7 @@ class GitBookSource(ResumableSource[GitBookSourceConfig, GitBookResumeConfig]):
             releaseStatus=ReleaseStatus.GA,
             caption="""Enter your GitBook API token to pull your documentation workspace into the PostHog Data warehouse.
 
-You can create a personal access token under **Account settings → Developer** in [GitBook](https://app.gitbook.com/account/developer). The token inherits your account permissions and grants read access to your organizations, spaces, pages, collections, sites, site questions and answers, members, teams, team members, change requests, and comments.
+You can create a personal access token under **Account settings → Developer** in [GitBook](https://app.gitbook.com/account/developer). The token inherits your account permissions and grants read access to your organizations, spaces, pages, collections, sites, site questions, answers, findings and scans, members, teams, team members, change requests with their reviews and changes, comments, and files.
 """,
             iconPath="/static/services/gitbook.png",
             docsUrl="https://posthog.com/docs/cdp/sources/gitbook",
@@ -85,9 +85,14 @@ You can create a personal access token under **Account settings → Developer** 
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        # Only `site_answers` has a server-side timestamp filter, so it is the only endpoint in
-        # INCREMENTAL_FIELDS; every other endpoint is full refresh only.
-        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names)
+        # Only `site_answers` and `site_findings` have a server-side timestamp filter, so they are
+        # the only endpoints in INCREMENTAL_FIELDS; every other endpoint is full refresh only.
+        return build_endpoint_schemas(
+            ENDPOINTS,
+            INCREMENTAL_FIELDS,
+            names,
+            should_sync_default={name: config.should_sync_default for name, config in GITBOOK_ENDPOINTS.items()},
+        )
 
     def validate_credentials(
         self,

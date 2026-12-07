@@ -1,3 +1,5 @@
+import './ScatterLoading.css'
+
 import { ChartFrameSkeleton, SkeletonSvg } from '../../ChartFrameSkeleton'
 
 // Fixed points, so every load draws the same picture.
@@ -20,7 +22,7 @@ const POINTS = [
 export function ScatterLoading(): JSX.Element {
     return (
         <ChartFrameSkeleton>
-            <SkeletonSvg viewBox="0 0 300 100" className="size-full overflow-visible">
+            <SkeletonSvg viewBox="0 0 300 100" className="ScatterLoading__points">
                 {POINTS.map(([x, y]) => (
                     <ellipse key={x} cx={x} cy={y} rx="4" ry="5" fill="currentColor" />
                 ))}

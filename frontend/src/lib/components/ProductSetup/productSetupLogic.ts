@@ -275,6 +275,7 @@ export const productSetupLogic = kea<productSetupLogicType>([
                     if (task.dependsOn) {
                         for (const depId of task.dependsOn) {
                             if (!isCompleted(depId) && !isSkipped(depId)) {
+                                // oxlint-disable-next-line react-doctor/js-index-maps
                                 const depTask = allTasks.find((t) => t.id === depId)
                                 lockedReason = depTask
                                     ? `Complete "${depTask.title}" first`

@@ -94,6 +94,19 @@ class TestGoLoginTransport:
                 ],
             ),
             (
+                "workspace_members",
+                None,
+                None,
+                [
+                    {"id": "ws-1", "members": [{"id": "member-1", "email": "a@example.com", "role": "owner"}]},
+                    {"id": "ws-2", "members": [{"id": "member-2", "email": "b@example.com", "role": "guest"}]},
+                ],
+                [
+                    {"id": "member-1", "email": "a@example.com", "role": "owner", "workspace_id": "ws-1"},
+                    {"id": "member-2", "email": "b@example.com", "role": "guest", "workspace_id": "ws-2"},
+                ],
+            ),
+            (
                 "cloud_usage_daily",
                 "/cloud-usage/stats",
                 "workspaceId",
@@ -133,6 +146,29 @@ class TestGoLoginTransport:
             else:
                 assert request.path == path
                 assert request.query[workspace_query] == (workspace_id,)
+
+    def test_proxy_traffic_yields_one_row_per_proxy_type(self) -> None:
+        result = self._driver().run(
+            "proxy_traffic",
+            [
+                ScriptedResponse(
+                    json={
+                        "mobileTrafficData": {"trafficUsedBytes": 10, "trafficLimitBytes": 100},
+                        "residentialTrafficData": {"trafficUsedBytes": 0, "trafficLimitBytes": 0},
+                        "dataCenterTrafficData": {"trafficUsedBytes": 5, "trafficLimitBytes": 50},
+                        "updatedAt": "2026-12-01T00:00:00Z",
+                    }
+                )
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/users-proxies/geolocation/traffic"]
+        assert result.rows == [
+            {"proxy_type": "mobile", "trafficUsedBytes": 10, "trafficLimitBytes": 100},
+            {"proxy_type": "residential", "trafficUsedBytes": 0, "trafficLimitBytes": 0},
+            {"proxy_type": "dataCenter", "trafficUsedBytes": 5, "trafficLimitBytes": 50},
+        ]
 
     def test_deleted_profiles_advance_offset_until_gologin_reports_no_more(self) -> None:
         result = self._driver().run(
