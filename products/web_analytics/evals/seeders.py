@@ -47,6 +47,8 @@ from posthog.models.event.util import _json_dumps_for_clickhouse
 from posthog.models.group_type_mapping import get_group_types_for_project
 from posthog.models.person.sql import INSERT_PERSON_DISTINCT_ID2, INSERT_PERSON_SQL
 from posthog.models.utils import uuid7
+from posthog.persons_db import persons_db_connection
+from posthog.persons_seed import insert_seed_distinct_id, insert_seed_person
 
 from products.product_analytics.backend.facade.models import Insight
 from products.tasks.backend.facade.agents import CustomPromptSandboxContext
@@ -713,7 +715,7 @@ def _person_id(distinct_id: str) -> str:
     return str(uuid.uuid5(_WEB_VITALS_PERSON_NAMESPACE, distinct_id))
 
 
-def _insert_person(team: Team, distinct_id: str, created_at: datetime) -> None:
+def _insert_person(team: Team, distinct_id: str, created_at: datetime, last_seen_at: datetime | None = None) -> None:
     stamp = created_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")
     sync_execute(
         INSERT_PERSON_SQL,
@@ -726,7 +728,7 @@ def _insert_person(team: Team, distinct_id: str, created_at: datetime) -> None:
             "_timestamp": created_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S"),
             "is_deleted": 0,
             "version": 1,
-            "last_seen_at": stamp,
+            "last_seen_at": (last_seen_at or created_at).astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f"),
         },
     )
     sync_execute(
@@ -863,7 +865,22 @@ def _minute(timestamp: datetime) -> str:
 
 
 def _plant_user(team: Team, now: datetime) -> None:
-    _insert_person(team, PLANTED_USER, now - timedelta(days=60))
+    created_at = now - timedelta(days=60)
+    last_seen = now - min(age for _, age in _PLANTED_USER_EVENTS)
+    # Person lookups read the persons database, so the person tools cannot find a user that exists only in ClickHouse.
+    with persons_db_connection(writer=True, autocommit=True) as conn:
+        person_id = insert_seed_person(
+            conn,
+            team_id=team.pk,
+            properties={"email": PLANTED_USER_EMAIL},
+            is_identified=True,
+            uuid=_person_id(PLANTED_USER),
+            version=1,
+            created_at=created_at,
+            last_seen_at=last_seen,
+        )
+        insert_seed_distinct_id(conn, team_id=team.pk, person_id=person_id, distinct_id=PLANTED_USER, version=1)
+    _insert_person(team, PLANTED_USER, created_at, last_seen_at=last_seen)
     for event, age in _PLANTED_USER_EVENTS:
         _insert_event(team, event, PLANTED_USER, now - age, {}, person_properties={"email": PLANTED_USER_EMAIL})
 
@@ -955,10 +972,14 @@ def seed_upgraders_by_country(context: CustomPromptSandboxContext) -> dict[str, 
     ranked = ", ".join(f"{country or 'unknown country'} ({users})" for country, users in rows)
     return {
         "oracle": {
-            "answer": f"Users who upgraded their plan in the last 30 days, by country, most first: {ranked or 'none'}.",
+            "answer": (
+                f"The countries with the most users who upgraded their plan in the last 30 days, at most 5, most "
+                f"first: {ranked or 'none'}."
+            ),
             "tolerance": (
                 "The leading country must match and each listed count must be within one user. Countries with the "
-                "same count may come in any order. Counting upgrade events in place of users is wrong."
+                "same count may come in any order, and a country tied with the fifth may take its place. Counting "
+                "upgrade events in place of users is wrong."
             ),
         }
     }

@@ -1,13 +1,18 @@
+from datetime import UTC, datetime
+
 import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, _create_person, flush_persons_and_events
 
+from django.conf import settings
 from django.test import SimpleTestCase
 
 from parameterized import parameterized
+from psycopg import sql
 
 from posthog.schema import DateRange, WebVitalsMetric, WebVitalsPathBreakdownQuery, WebVitalsPercentile
 
 from posthog.models.utils import uuid7
+from posthog.persons_db import persons_db_connection
 from posthog.test.persons import create_group_type_mapping
 
 from products.product_analytics.backend.facade.models import Insight
@@ -16,6 +21,8 @@ from products.web_analytics.backend.hogql_queries.web_vitals_path_breakdown impo
 from products.web_analytics.evals.eval_mcp_web_questions import CASES, READY_PROMPT_SEEDERS
 from products.web_analytics.evals.ready_prompts import READY_PROMPTS
 from products.web_analytics.evals.seeders import (
+    PLANTED_USER,
+    PLANTED_USER_EMAIL,
     WEB_VITALS_TRAP_PATH,
     seed_ai_agent_traffic,
     seed_audience,
@@ -275,6 +282,16 @@ class TestWebAnalyticsEvalSeeders(ClickhouseTestMixin, APIBaseTest):
 
 
 class TestSqlQuestionEvalSeeders(ClickhouseTestMixin, APIBaseTest):
+    def tearDown(self) -> None:
+        # The user lookup seeders commit the planted user to the persons database, outside the test transaction.
+        with persons_db_connection(writer=True, autocommit=True) as conn, conn.cursor() as cursor:
+            cursor.execute("DELETE FROM posthog_persondistinctid WHERE team_id = %s", (self.team.pk,))
+            cursor.execute(
+                sql.SQL("DELETE FROM {} WHERE team_id = %s").format(sql.Identifier(settings.PERSON_TABLE_NAME)),
+                (self.team.pk,),
+            )
+        super().tearDown()
+
     def _context(self) -> CustomPromptSandboxContext:
         return CustomPromptSandboxContext(team_id=self.team.pk, user_id=self.user.pk)
 
@@ -371,7 +388,7 @@ class TestSqlQuestionEvalSeeders(ClickhouseTestMixin, APIBaseTest):
             ),
             (
                 seed_upgraders_by_country,
-                "Users who upgraded their plan in the last 30 days, by country, most first: US (3), DE (1).",
+                "The countries with the most users who upgraded their plan in the last 30 days, at most 5, most first: US (3), DE (1).",
             ),
             (seed_group_types, "The project has 2 group type(s): account (index 0), workspace (index 1)."),
             (
@@ -404,6 +421,22 @@ class TestSqlQuestionEvalSeeders(ClickhouseTestMixin, APIBaseTest):
 
         assert result["oracle"]["answer"] == expected_answer
         assert result["oracle"]["tolerance"]
+
+    def test_planted_user_is_in_the_person_store_with_its_latest_event_as_last_seen(self) -> None:
+        with time_machine.travel(NOW, tick=False):
+            seed_user_last_active(self._context())
+
+        with persons_db_connection(writer=False) as conn, conn.cursor() as cursor:
+            cursor.execute(
+                sql.SQL(
+                    "SELECT person.properties ->> 'email', person.last_seen_at FROM posthog_persondistinctid AS ids "
+                    "JOIN {} AS person ON person.id = ids.person_id WHERE ids.team_id = %s AND ids.distinct_id = %s"
+                ).format(sql.Identifier(settings.PERSON_TABLE_NAME)),
+                (self.team.pk, PLANTED_USER),
+            )
+            rows = cursor.fetchall()
+
+        assert rows == [(PLANTED_USER_EMAIL, datetime(2025, 1, 28, 11, 0, tzinfo=UTC))]
 
 
 class TestReadyPromptEvalCases(SimpleTestCase):

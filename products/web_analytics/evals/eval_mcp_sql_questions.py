@@ -61,7 +61,7 @@ CASES = [
     ),
     _case(
         "upgraders_by_country",
-        "Which countries are the users who upgraded their plan in the last 30 days in? Give the number of users per country.",
+        "Which 5 countries have the most users who upgraded their plan in the last 30 days, and how many users in each?",
         seed_upgraders_by_country,
         "people_who_did",
     ),
