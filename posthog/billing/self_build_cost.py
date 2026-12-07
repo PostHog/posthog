@@ -10,8 +10,8 @@ The module is pure: the view reads the organization's billing and hands it in as
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import replace
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import field, replace
 from decimal import Decimal
 from typing import Any, Literal, Optional
 
@@ -228,7 +228,7 @@ class EstimateRequest:
     drop_events_share: Optional[float] = None
 
 
-InputValue = float | str | list[str] | None
+InputValue = float | str | list[str] | dict[str, float] | None
 
 
 @frozen
@@ -240,11 +240,26 @@ class ResolvedInput:
 
 
 @frozen
+class BySalary:
+    """A figure at the lowest and at the highest engineer cost in the range. Build time and headcount stay at the
+    guide's middle, so salary is the only thing that differs between the two."""
+
+    min_location_salary: float
+    max_location_salary: float
+
+
+def _by_salary(engineer_cost: Span, figure: Callable[[float], float]) -> BySalary:
+    return BySalary(
+        min_location_salary=_round(figure(engineer_cost.low)), max_location_salary=_round(figure(engineer_cost.high))
+    )
+
+
+@frozen
 class LineItem:
     key: str
     label: str
-    one_time_usd: Span
-    yearly_usd: Span
+    per: Literal["one_time", "year"]
+    cost_usd: BySalary
     basis: str
 
 
@@ -262,9 +277,12 @@ class ReductionOption:
 
 @frozen
 class SelfBuildCost:
-    one_time_usd: Span
-    yearly_usd: Span
-    total_over_horizon_usd: Span
+    engineer_cost_per_year_usd: BySalary
+    build_engineer_months: float
+    maintenance_fte: float
+    one_time_usd: BySalary
+    yearly_usd: BySalary
+    total_over_horizon_usd: BySalary
     line_items: tuple[LineItem, ...]
 
 
@@ -277,38 +295,42 @@ class PostHogCost:
     lines: Mapping[str, float]
 
 
-HEADCOUNT_DEFINITIONS: dict[str, str] = {
+DEFINITIONS: dict[str, str] = {
+    "min_location_salary": "The figure at the lowest engineer cost in self_build.engineer_cost_per_year_usd.",
+    "max_location_salary": "The figure at the highest engineer cost in self_build.engineer_cost_per_year_usd. Equal "
+    "to min_location_salary when the engineer cost is one figure.",
+    "build_engineer_months": "Engineer-months to build or set up the alternative: the team's figure, or the middle "
+    "of the guide's range.",
+    "maintenance_fte": "Ongoing full-time engineers, including on-call, that the self-build cost uses: the team's "
+    "figure, or typical_headcount_for_volume.",
+    "posthog_after_reductions": "The PostHog bill with every reduction marked estimated applied.",
     "monthly_left_for_engineers_usd": "The current PostHog bill minus the alternative's infrastructure and its "
     "one-off build cost spread over the horizon. This is what is left each month to pay the engineers who run it. "
     "Below 0, the bill does not cover those costs even before anyone runs it.",
-    "monthly_left_for_engineers_after_reductions_usd": "The same, against the bill after the reductions priced here.",
-    "max_headcount_to_beat_current_bill": "How many full-time engineers monthly_left_for_engineers_usd pays for at "
-    "the engineer cost. The alternative saves money only if it runs on fewer. Low, mid and high follow the ranges "
-    "of the inputs. Never below 0.",
-    "max_headcount_to_beat_reduced_bill": "The same, against the bill after the reductions priced here.",
-    "max_headcount_if_build_is_free": "max_headcount_to_beat_current_bill with no one-off build cost, for a user "
-    "who expects a very fast build.",
-    "typical_headcount_for_volume": "PostHog's build-vs-buy guide's estimate of the ongoing headcount, including "
-    "on-call, to run the alternative at this volume. A planning judgement, not a benchmark.",
+    "monthly_left_for_engineers_after_reductions_usd": "The same, against posthog_after_reductions.",
+    "headcount_to_beat_current_bill": "How many full-time engineers monthly_left_for_engineers_usd pays for. The "
+    "alternative saves money only if it runs on fewer. Never below 0.",
+    "headcount_to_beat_reduced_bill": "The same, against posthog_after_reductions.",
+    "headcount_to_beat_current_bill_if_build_is_free": "headcount_to_beat_current_bill with no one-off build cost, "
+    "for a user who expects a very fast build.",
+    "typical_headcount_for_volume": "The middle of PostHog's build-vs-buy guide's estimate of the ongoing headcount, "
+    "including on-call, to run the alternative at this volume. A planning judgement, not a benchmark.",
     "minimum_headcount_to_own_it": "The guide's floor: at least two engineers who know each system, so one can "
     "be away. 0.2 for analytics or any self-host, 0.5 for a replay or flags build, added up across the products.",
-    "team_headcount_estimate": "The team's own headcount estimate, when the agent passed maintenance_fte. The "
-    "self-build cost uses it in place of typical_headcount_for_volume.",
+    "team_headcount_estimate": "The team's own headcount estimate, when the agent passed maintenance_fte.",
 }
 
 
 @frozen
 class Headcount:
-    monthly_left_for_engineers_usd: float
-    monthly_left_for_engineers_after_reductions_usd: float
-    max_headcount_to_beat_current_bill: Span
-    max_headcount_to_beat_reduced_bill: Span
-    max_headcount_if_build_is_free: Span
-    typical_headcount_for_volume: Span
+    monthly_left_for_engineers_usd: BySalary
+    monthly_left_for_engineers_after_reductions_usd: BySalary
+    headcount_to_beat_current_bill: BySalary
+    headcount_to_beat_reduced_bill: BySalary
+    headcount_to_beat_current_bill_if_build_is_free: BySalary
+    typical_headcount_for_volume: float
     minimum_headcount_to_own_it: float
     team_headcount_estimate: Optional[float]
-    # MCP agents get the response JSON without its schema, so the meanings travel with the numbers.
-    definitions: Mapping[str, str]
 
 
 @frozen
@@ -325,6 +347,8 @@ class Estimate:
     inputs: tuple[ResolvedInput, ...]
     caveats: tuple[str, ...]
     summary: str
+    # MCP agents get the response JSON without its schema, so the meanings travel with the numbers.
+    definitions: Mapping[str, str] = field(default_factory=lambda: DEFINITIONS)
 
     @property
     def defaulted_inputs(self) -> list[str]:
@@ -509,10 +533,6 @@ def _round(value: float) -> float:
     return round(value, 2)
 
 
-def _rounded(span: Span) -> Span:
-    return Span(low=_round(span.low), mid=_round(span.mid), high=_round(span.high))
-
-
 class _InputLog:
     def __init__(self) -> None:
         self.inputs: list[ResolvedInput] = []
@@ -569,6 +589,10 @@ def _resolve_products(log: _InputLog, request: EstimateRequest, billing: OrgBill
     return tuple(log.resolve("products_replaced", None, ("product_analytics",), "default", "No spend on the bill."))
 
 
+def _salary_range(cost: Span) -> dict[str, float]:
+    return {"min_location_salary": cost.low, "max_location_salary": cost.high}
+
+
 def _resolve_engineer_cost(log: _InputLog, request: EstimateRequest) -> Span:
     if request.engineer_cost_per_year_usd is not None:
         cost = Span.exact(log.resolve("engineer_cost_per_year_usd", request.engineer_cost_per_year_usd, None, "agent"))
@@ -577,7 +601,9 @@ def _resolve_engineer_cost(log: _InputLog, request: EstimateRequest) -> Span:
     if request.engineer_location is not None:
         location = log.resolve("engineer_location", request.engineer_location, None, "agent")
         cost = ENGINEER_COST_BY_LOCATION[location]
-        log.resolve("engineer_cost_per_year_usd", None, cost.mid, "default", "The doc's default for the location.")
+        log.resolve(
+            "engineer_cost_per_year_usd", None, _salary_range(cost), "default", "The doc's range for the location."
+        )
         return cost
     country = request.engineer_country.upper() if request.engineer_country else None
     if country is not None:
@@ -586,7 +612,9 @@ def _resolve_engineer_cost(log: _InputLog, request: EstimateRequest) -> Span:
         if mapped is not None:
             location = log.resolve("engineer_location", None, mapped, "default", f"The doc's row for {country}.")
             cost = ENGINEER_COST_BY_LOCATION[location]
-            log.resolve("engineer_cost_per_year_usd", None, cost.mid, "default", "The doc's default for the location.")
+            log.resolve(
+                "engineer_cost_per_year_usd", None, _salary_range(cost), "default", "The doc's range for the location."
+            )
             return cost
         log.resolve(
             "engineer_location",
@@ -597,13 +625,13 @@ def _resolve_engineer_cost(log: _InputLog, request: EstimateRequest) -> Span:
             "Pass engineer_location with the closest match, and tell the user which row you used.",
         )
     else:
-        log.resolve("engineer_location", None, None, "default", "Unknown, so the US default is the middle estimate.")
+        log.resolve("engineer_location", None, None, "default", "Unknown, so the cost spans the doc's table.")
     log.resolve(
         "engineer_cost_per_year_usd",
         None,
-        ENGINEER_COST_NO_LOCATION.mid,
+        _salary_range(ENGINEER_COST_NO_LOCATION),
         "default",
-        "US default. The low estimate uses the middle of the lowest-cost row, as the doc says.",
+        "From the middle of the lowest-cost row to the US default, as the doc says for an unknown location.",
     )
     return ENGINEER_COST_NO_LOCATION
 
@@ -652,13 +680,23 @@ def _combine(per_product: Mapping[ProductKey, _ProductDefaults], option: Option)
     )
 
 
+def _middle_of(span: Span, what: str) -> str:
+    if span.low == span.high:
+        return f"{what}."
+    return f"{what}: the middle of the range {_round(span.low):g}-{_round(span.high):g}."
+
+
 def _resolve_staffing(log: _InputLog, request: EstimateRequest, defaults: _Staffing) -> _Staffing:
     if request.maintenance_fte is not None:
         fte = Span.exact(log.resolve("maintenance_fte", request.maintenance_fte, None, "agent"))
     else:
         fte = defaults.fte
         log.resolve(
-            "maintenance_fte", None, _round(fte.mid), "default", f"Doc staffing default, range {fte.low}-{fte.high}."
+            "maintenance_fte",
+            None,
+            _round(fte.mid),
+            "default",
+            _middle_of(fte, "Doc staffing default"),
         )
     if request.build_engineer_months is not None:
         one_off = Span.exact(log.resolve("build_engineer_months", request.build_engineer_months, None, "agent"))
@@ -669,7 +707,7 @@ def _resolve_staffing(log: _InputLog, request: EstimateRequest, defaults: _Staff
             None,
             one_off.mid,
             "default",
-            f"Doc one-off default, range {one_off.low}-{one_off.high}. Migration work is extra and unpriced.",
+            f"{_middle_of(one_off, 'Doc one-off default')} Migration work is extra and unpriced.",
         )
     return _Staffing(fte=fte, one_off_engineer_months=one_off, floor_fte=defaults.floor_fte)
 
@@ -694,36 +732,27 @@ def _resolve_infra(
 
 
 def _self_build_cost(staffing: _Staffing, engineer_cost: Span, infra: float, storage: float) -> SelfBuildCost:
-    monthly_engineer = engineer_cost.times(1 / 12)
-    one_off, fte = staffing.one_off_engineer_months, staffing.fte
-    one_time_people = Span(
-        low=one_off.low * monthly_engineer.low,
-        mid=one_off.mid * monthly_engineer.mid,
-        high=one_off.high * monthly_engineer.high,
-    )
-    yearly_people = Span(
-        low=fte.low * engineer_cost.low, mid=fte.mid * engineer_cost.mid, high=fte.high * engineer_cost.high
-    )
+    months, fte = staffing.one_off_engineer_months.mid, staffing.fte.mid
     line_items = [
         LineItem(
             key="build_engineering",
             label="Engineering to build or set up",
-            one_time_usd=_rounded(one_time_people),
-            yearly_usd=ZERO,
+            per="one_time",
+            cost_usd=_by_salary(engineer_cost, lambda cost: months * cost / 12),
             basis="build_engineer_months x engineer_cost_per_year_usd / 12",
         ),
         LineItem(
             key="ongoing_engineering",
             label="Running, on-call and maintenance headcount",
-            one_time_usd=ZERO,
-            yearly_usd=_rounded(yearly_people),
+            per="year",
+            cost_usd=_by_salary(engineer_cost, lambda cost: fte * cost),
             basis="maintenance_fte x engineer_cost_per_year_usd",
         ),
         LineItem(
             key="infrastructure",
             label="Infrastructure",
-            one_time_usd=ZERO,
-            yearly_usd=_rounded(Span.exact(infra * 12)),
+            per="year",
+            cost_usd=_by_salary(engineer_cost, lambda cost: infra * 12),
             basis="infra_monthly_usd x 12",
         ),
     ]
@@ -732,18 +761,27 @@ def _self_build_cost(staffing: _Staffing, engineer_cost: Span, infra: float, sto
             LineItem(
                 key="storage",
                 label="Storage",
-                one_time_usd=ZERO,
-                yearly_usd=_rounded(Span.exact(storage * 12)),
+                per="year",
+                cost_usd=_by_salary(engineer_cost, lambda cost: storage * 12),
                 basis="storage_monthly_usd x 12",
             )
         )
-    one_time, yearly = ZERO, ZERO
-    for item in line_items:
-        one_time, yearly = one_time.plus(item.one_time_usd), yearly.plus(item.yearly_usd)
+
+    def one_time(cost: float) -> float:
+        return months * cost / 12
+
+    def yearly(cost: float) -> float:
+        return fte * cost + (infra + storage) * 12
+
     return SelfBuildCost(
-        one_time_usd=_rounded(one_time),
-        yearly_usd=_rounded(yearly),
-        total_over_horizon_usd=_rounded(one_time.plus(yearly.times(HORIZON_MONTHS / 12))),
+        engineer_cost_per_year_usd=_by_salary(engineer_cost, lambda cost: cost),
+        build_engineer_months=_round(months),
+        maintenance_fte=_round(fte),
+        one_time_usd=_by_salary(engineer_cost, one_time),
+        yearly_usd=_by_salary(engineer_cost, yearly),
+        total_over_horizon_usd=_by_salary(
+            engineer_cost, lambda cost: one_time(cost) + yearly(cost) * HORIZON_MONTHS / 12
+        ),
         line_items=tuple(line_items),
     )
 
@@ -886,30 +924,19 @@ def _posthog_cost(amounts: Mapping[str, float], discount: float) -> PostHogCost:
     )
 
 
-def _max_headcount(
+def _left_for_engineers(monthly_spend: float, one_off_months: float, running_monthly_usd: float, cost: float) -> float:
+    return monthly_spend - running_monthly_usd - one_off_months * cost / 12 / HORIZON_MONTHS
+
+
+def _headcount(
     monthly_spend: float, staffing: _Staffing, engineer_cost: Span, running_monthly_usd: float, include_one_off: bool
-) -> Span:
+) -> BySalary:
     """The doc's "Break-even headcount", stopped at 0."""
-    one_off = staffing.one_off_engineer_months
-
-    def at(cost_per_year: float, months: float) -> float:
-        monthly_eng = cost_per_year / 12
-        one_off_monthly = (months if include_one_off else 0) * monthly_eng / HORIZON_MONTHS
-        return (monthly_spend - running_monthly_usd - one_off_monthly) / monthly_eng
-
-    # The low end is the cheapest build, so it gives the highest break-even, and the other way round.
-    values = sorted(
-        (at(engineer_cost.low, one_off.low), at(engineer_cost.mid, one_off.mid), at(engineer_cost.high, one_off.high))
+    months = staffing.one_off_engineer_months.mid if include_one_off else 0.0
+    return _by_salary(
+        engineer_cost,
+        lambda cost: max(_left_for_engineers(monthly_spend, months, running_monthly_usd, cost) / (cost / 12), 0.0),
     )
-    low, mid, high = (round(max(v, 0.0), 2) for v in (values[0], at(engineer_cost.mid, one_off.mid), values[2]))
-    return Span(low=low, mid=mid, high=high)
-
-
-def _left_for_engineers(
-    monthly_spend: float, staffing: _Staffing, engineer_cost: Span, running_monthly_usd: float
-) -> float:
-    one_off_monthly = staffing.one_off_engineer_months.mid * engineer_cost.mid / 12 / HORIZON_MONTHS
-    return _round(monthly_spend - running_monthly_usd - one_off_monthly)
 
 
 def _caveats(
@@ -963,24 +990,22 @@ def estimate(request: EstimateRequest, billing: OrgBilling) -> Estimate:
     after = _posthog_cost(reductions.reduced, billing.discount_factor)
 
     running = infra + storage
+    months = staffing.one_off_engineer_months.mid
     headcount = Headcount(
-        monthly_left_for_engineers_usd=_left_for_engineers(current.monthly_usd, staffing, engineer_cost, running),
-        monthly_left_for_engineers_after_reductions_usd=_left_for_engineers(
-            after.monthly_usd, staffing, engineer_cost, running
+        monthly_left_for_engineers_usd=_by_salary(
+            engineer_cost, lambda cost: _left_for_engineers(current.monthly_usd, months, running, cost)
         ),
-        max_headcount_to_beat_current_bill=_max_headcount(
-            current.monthly_usd, staffing, engineer_cost, running, include_one_off=True
+        monthly_left_for_engineers_after_reductions_usd=_by_salary(
+            engineer_cost, lambda cost: _left_for_engineers(after.monthly_usd, months, running, cost)
         ),
-        max_headcount_to_beat_reduced_bill=_max_headcount(
-            after.monthly_usd, staffing, engineer_cost, running, include_one_off=True
+        headcount_to_beat_current_bill=_headcount(current.monthly_usd, staffing, engineer_cost, running, True),
+        headcount_to_beat_reduced_bill=_headcount(after.monthly_usd, staffing, engineer_cost, running, True),
+        headcount_to_beat_current_bill_if_build_is_free=_headcount(
+            current.monthly_usd, staffing, engineer_cost, running, False
         ),
-        max_headcount_if_build_is_free=_max_headcount(
-            current.monthly_usd, staffing, engineer_cost, running, include_one_off=False
-        ),
-        typical_headcount_for_volume=_rounded(typical.fte),
+        typical_headcount_for_volume=_round(typical.fte.mid),
         minimum_headcount_to_own_it=_round(staffing.floor_fte),
         team_headcount_estimate=request.maintenance_fte,
-        definitions=HEADCOUNT_DEFINITIONS,
     )
     return _with_summary(
         Estimate(
@@ -1010,36 +1035,45 @@ _COST_DRIVING_INPUTS = (
 )
 
 
+def _range(figure: BySalary, money: bool) -> str:
+    def fmt(value: float) -> str:
+        return f"${value:,.0f}" if money else f"{value:.2f}"
+
+    low, high = sorted((figure.min_location_salary, figure.max_location_salary))
+    return fmt(low) if low == high else f"{fmt(low)}-{fmt(high)}"
+
+
 def _with_summary(result: Estimate) -> Estimate:
     word = "Self-hosting PostHog" if result.option == "self_host" else "Building it"
-    hc = result.headcount
-    engineer_cost = next(i.value for i in result.inputs if i.name == "engineer_cost_per_year_usd")
+    sb, hc = result.self_build, result.headcount
     lines = [
-        f"{word} is estimated at ${result.self_build.one_time_usd.mid:,.0f} up front and "
-        f"${result.self_build.yearly_usd.mid:,.0f} a year "
-        f"(${result.self_build.total_over_horizon_usd.mid:,.0f} over {result.horizon_months} months).",
+        f"{word} is estimated at {_range(sb.one_time_usd, True)} up front and {_range(sb.yearly_usd, True)} a year, "
+        f"at {_range(sb.engineer_cost_per_year_usd, True)} a year per engineer, {sb.build_engineer_months:g} "
+        f"engineer-months to build and a headcount of {sb.maintenance_fte:g} to run it.",
         f"PostHog costs ${result.posthog_current.monthly_usd:,.0f} a month for the same scope, "
         f"or ${result.posthog_after_reductions.monthly_usd:,.0f} a month after the reductions priced here.",
     ]
-    if hc.monthly_left_for_engineers_usd < 0:
+    left = hc.monthly_left_for_engineers_usd
+    if max(left.min_location_salary, left.max_location_salary) < 0:
+        shortfall = BySalary(
+            min_location_salary=-left.min_location_salary, max_location_salary=-left.max_location_salary
+        )
         lines.append(
-            f"The bill is ${-hc.monthly_left_for_engineers_usd:,.0f} a month short of the alternative's "
-            "infrastructure and spread build cost, before any engineer runs it."
+            f"The bill is {_range(shortfall, True)} a month short of the alternative's infrastructure and spread "
+            "build cost, before any engineer runs it."
         )
     else:
-        span = hc.max_headcount_to_beat_current_bill
         lines.append(
-            f"After infrastructure and the spread build cost, the bill leaves "
-            f"${hc.monthly_left_for_engineers_usd:,.0f} a month for engineers: {span.mid:.2f} engineers at "
-            f"${engineer_cost:,.0f} a year ({span.low:.2f}-{span.high:.2f} across the ranges), or "
-            f"{hc.max_headcount_to_beat_reduced_bill.mid:.2f} after reductions."
+            f"After infrastructure and the spread build cost, the bill leaves {_range(left, True)} a month for "
+            f"engineers, which pays for {_range(hc.headcount_to_beat_current_bill, False)} engineers, or "
+            f"{_range(hc.headcount_to_beat_reduced_bill, False)} after reductions."
         )
     lines.append(
-        f"The guide's typical headcount for this volume is {hc.typical_headcount_for_volume.mid:.2f}, and the "
-        f"minimum to own it is {hc.minimum_headcount_to_own_it:.2f}."
+        f"The guide's typical headcount for this volume is {hc.typical_headcount_for_volume:g}, and the minimum to "
+        f"own it is {hc.minimum_headcount_to_own_it:g}."
     )
     if hc.team_headcount_estimate is not None:
-        lines.append(f"The team's own estimate is {hc.team_headcount_estimate:.2f}.")
+        lines.append(f"The team's own estimate is {hc.team_headcount_estimate:g}.")
     defaulted = [name for name in result.defaulted_inputs if name in _COST_DRIVING_INPUTS]
     if defaulted:
         lines.append(f"Defaults used: {', '.join(defaulted)}. Ask the user for their own figures.")

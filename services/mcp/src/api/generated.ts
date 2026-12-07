@@ -125452,6 +125452,11 @@ export namespace Schemas {
     }
 
     /**
+     * What each field in this response means, keyed by field name.
+     */
+    export type SelfBuildCostDefinitions = {[key: string]: string};
+
+    /**
      * * `build` - Build their own
      * * `self_host` - Self-host PostHog
      */
@@ -125477,28 +125482,47 @@ export namespace Schemas {
       FeatureFlags: 'feature_flags',
     } as const;
 
-    export interface SelfBuildCostRange {
-      /** The cheapest end of the guide's ranges. */
-      low: number;
-      /** The middle of the ranges. Lead with this one. */
-      mid: number;
-      /** The most expensive end of the ranges. */
-      high: number;
+    export interface SelfBuildCostBySalary {
+      /** The figure at the lowest engineer cost in self_build.engineer_cost_per_year_usd. */
+      min_location_salary: number;
+      /** The figure at the highest engineer cost in self_build.engineer_cost_per_year_usd. Equal to min_location_salary when the engineer cost is one figure. */
+      max_location_salary: number;
     }
+
+    /**
+     * * `one_time` - One-time
+     * * `year` - Per year
+     */
+    export type SelfBuildCostPerEnum = typeof SelfBuildCostPerEnum[keyof typeof SelfBuildCostPerEnum];
+
+
+    export const SelfBuildCostPerEnum = {
+      OneTime: 'one_time',
+      Year: 'year',
+    } as const;
 
     export interface SelfBuildCostLineItem {
       key: string;
       label: string;
-      one_time_usd: SelfBuildCostRange;
-      yearly_usd: SelfBuildCostRange;
+      /** Whether cost_usd is paid once or each year.
+       *
+       * * `one_time` - One-time
+       * * `year` - Per year */
+      per: SelfBuildCostPerEnum;
+      cost_usd: SelfBuildCostBySalary;
       /** How the line is worked out. */
       basis: string;
     }
 
     export interface SelfBuildCostBuild {
-      one_time_usd: SelfBuildCostRange;
-      yearly_usd: SelfBuildCostRange;
-      total_over_horizon_usd: SelfBuildCostRange;
+      engineer_cost_per_year_usd: SelfBuildCostBySalary;
+      /** Engineer-months to build or set up the alternative: the team's figure, or the middle of the guide's range. */
+      build_engineer_months: number;
+      /** Ongoing full-time engineers, including on-call, that the self-build cost uses: the team's figure, or typical_headcount_for_volume. */
+      maintenance_fte: number;
+      one_time_usd: SelfBuildCostBySalary;
+      yearly_usd: SelfBuildCostBySalary;
+      total_over_horizon_usd: SelfBuildCostBySalary;
       line_items: SelfBuildCostLineItem[];
     }
 
@@ -125542,33 +125566,26 @@ export namespace Schemas {
       note: string;
     }
 
-    /**
-     * What each headcount field means, keyed by field name.
-     */
-    export type SelfBuildCostHeadcountDefinitions = {[key: string]: string};
-
     export interface SelfBuildCostHeadcount {
       /** The current PostHog bill minus the alternative's infrastructure and its one-off build cost spread over the horizon. This is what is left each month to pay the engineers who run it. Below 0, the bill does not cover those costs even before anyone runs it. */
-      monthly_left_for_engineers_usd: number;
-      /** The same, against the bill after the reductions priced here. */
-      monthly_left_for_engineers_after_reductions_usd: number;
-      /** How many full-time engineers monthly_left_for_engineers_usd pays for at the engineer cost. The alternative saves money only if it runs on fewer. Low, mid and high follow the ranges of the inputs. Never below 0. */
-      max_headcount_to_beat_current_bill: SelfBuildCostRange;
-      /** The same, against the bill after the reductions priced here. */
-      max_headcount_to_beat_reduced_bill: SelfBuildCostRange;
-      /** max_headcount_to_beat_current_bill with no one-off build cost, for a user who expects a very fast build. */
-      max_headcount_if_build_is_free: SelfBuildCostRange;
-      /** PostHog's build-vs-buy guide's estimate of the ongoing headcount, including on-call, to run the alternative at this volume. A planning judgement, not a benchmark. */
-      typical_headcount_for_volume: SelfBuildCostRange;
+      monthly_left_for_engineers_usd: SelfBuildCostBySalary;
+      /** The same, against posthog_after_reductions. */
+      monthly_left_for_engineers_after_reductions_usd: SelfBuildCostBySalary;
+      /** How many full-time engineers monthly_left_for_engineers_usd pays for. The alternative saves money only if it runs on fewer. Never below 0. */
+      headcount_to_beat_current_bill: SelfBuildCostBySalary;
+      /** The same, against posthog_after_reductions. */
+      headcount_to_beat_reduced_bill: SelfBuildCostBySalary;
+      /** headcount_to_beat_current_bill with no one-off build cost, for a user who expects a very fast build. */
+      headcount_to_beat_current_bill_if_build_is_free: SelfBuildCostBySalary;
+      /** The middle of PostHog's build-vs-buy guide's estimate of the ongoing headcount, including on-call, to run the alternative at this volume. A planning judgement, not a benchmark. */
+      typical_headcount_for_volume: number;
       /** The guide's floor: at least two engineers who know each system, so one can be away. 0.2 for analytics or any self-host, 0.5 for a replay or flags build, added up across the products. */
       minimum_headcount_to_own_it: number;
       /**
-         * The team's own headcount estimate, when the agent passed maintenance_fte. The self-build cost uses it in place of typical_headcount_for_volume.
+         * The team's own headcount estimate, when the agent passed maintenance_fte.
          * @nullable
          */
       team_headcount_estimate: number | null;
-      /** What each headcount field means, keyed by field name. */
-      definitions: SelfBuildCostHeadcountDefinitions;
     }
 
     /**
@@ -125611,6 +125628,8 @@ export namespace Schemas {
       inputs: SelfBuildCostInput[];
       caveats: string[];
       summary: string;
+      /** What each field in this response means, keyed by field name. */
+      definitions: SelfBuildCostDefinitions;
     }
 
     /**

@@ -32,7 +32,7 @@ from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.streaming import streaming_response
 from posthog.billing.self_build_cost import (
-    HEADCOUNT_DEFINITIONS,
+    DEFINITIONS as SELF_BUILD_COST_DEFINITIONS,
     Estimate,
     EstimateRequest,
     estimate,
@@ -639,24 +639,33 @@ class SelfBuildCostRequestSerializer(serializers.Serializer):
     )
 
 
-class SelfBuildCostRangeSerializer(serializers.Serializer):
-    low = serializers.FloatField(help_text="The cheapest end of the guide's ranges.")
-    mid = serializers.FloatField(help_text="The middle of the ranges. Lead with this one.")
-    high = serializers.FloatField(help_text="The most expensive end of the ranges.")
+class SelfBuildCostBySalarySerializer(serializers.Serializer):
+    min_location_salary = serializers.FloatField(help_text=SELF_BUILD_COST_DEFINITIONS["min_location_salary"])
+    max_location_salary = serializers.FloatField(help_text=SELF_BUILD_COST_DEFINITIONS["max_location_salary"])
+
+
+class SelfBuildCostPer(models.TextChoices):
+    ONE_TIME = "one_time", "One-time"
+    YEAR = "year", "Per year"
 
 
 class SelfBuildCostLineItemSerializer(serializers.Serializer):
     key = serializers.CharField()
     label = serializers.CharField()  # type: ignore[assignment]
-    one_time_usd = SelfBuildCostRangeSerializer()
-    yearly_usd = SelfBuildCostRangeSerializer()
+    per = serializers.ChoiceField(
+        choices=SelfBuildCostPer.choices, help_text="Whether cost_usd is paid once or each year."
+    )
+    cost_usd = SelfBuildCostBySalarySerializer()
     basis = serializers.CharField(help_text="How the line is worked out.")
 
 
 class SelfBuildCostBuildSerializer(serializers.Serializer):
-    one_time_usd = SelfBuildCostRangeSerializer()
-    yearly_usd = SelfBuildCostRangeSerializer()
-    total_over_horizon_usd = SelfBuildCostRangeSerializer()
+    engineer_cost_per_year_usd = SelfBuildCostBySalarySerializer()
+    build_engineer_months = serializers.FloatField(help_text=SELF_BUILD_COST_DEFINITIONS["build_engineer_months"])
+    maintenance_fte = serializers.FloatField(help_text=SELF_BUILD_COST_DEFINITIONS["maintenance_fte"])
+    one_time_usd = SelfBuildCostBySalarySerializer()
+    yearly_usd = SelfBuildCostBySalarySerializer()
+    total_over_horizon_usd = SelfBuildCostBySalarySerializer()
     line_items = SelfBuildCostLineItemSerializer(many=True)
 
 
@@ -676,31 +685,28 @@ class SelfBuildCostReductionSerializer(serializers.Serializer):
     note = serializers.CharField()
 
 
+def _by_salary_field(name: str) -> SelfBuildCostBySalarySerializer:
+    return SelfBuildCostBySalarySerializer(help_text=SELF_BUILD_COST_DEFINITIONS[name])
+
+
 class SelfBuildCostHeadcountSerializer(serializers.Serializer):
-    monthly_left_for_engineers_usd = serializers.FloatField(
-        help_text=HEADCOUNT_DEFINITIONS["monthly_left_for_engineers_usd"]
+    monthly_left_for_engineers_usd = _by_salary_field("monthly_left_for_engineers_usd")
+    monthly_left_for_engineers_after_reductions_usd = _by_salary_field(
+        "monthly_left_for_engineers_after_reductions_usd"
     )
-    monthly_left_for_engineers_after_reductions_usd = serializers.FloatField(
-        help_text=HEADCOUNT_DEFINITIONS["monthly_left_for_engineers_after_reductions_usd"]
+    headcount_to_beat_current_bill = _by_salary_field("headcount_to_beat_current_bill")
+    headcount_to_beat_reduced_bill = _by_salary_field("headcount_to_beat_reduced_bill")
+    headcount_to_beat_current_bill_if_build_is_free = _by_salary_field(
+        "headcount_to_beat_current_bill_if_build_is_free"
     )
-    max_headcount_to_beat_current_bill = SelfBuildCostRangeSerializer(
-        help_text=HEADCOUNT_DEFINITIONS["max_headcount_to_beat_current_bill"]
+    typical_headcount_for_volume = serializers.FloatField(
+        help_text=SELF_BUILD_COST_DEFINITIONS["typical_headcount_for_volume"]
     )
-    max_headcount_to_beat_reduced_bill = SelfBuildCostRangeSerializer(
-        help_text=HEADCOUNT_DEFINITIONS["max_headcount_to_beat_reduced_bill"]
+    minimum_headcount_to_own_it = serializers.FloatField(
+        help_text=SELF_BUILD_COST_DEFINITIONS["minimum_headcount_to_own_it"]
     )
-    max_headcount_if_build_is_free = SelfBuildCostRangeSerializer(
-        help_text=HEADCOUNT_DEFINITIONS["max_headcount_if_build_is_free"]
-    )
-    typical_headcount_for_volume = SelfBuildCostRangeSerializer(
-        help_text=HEADCOUNT_DEFINITIONS["typical_headcount_for_volume"]
-    )
-    minimum_headcount_to_own_it = serializers.FloatField(help_text=HEADCOUNT_DEFINITIONS["minimum_headcount_to_own_it"])
     team_headcount_estimate = serializers.FloatField(
-        allow_null=True, help_text=HEADCOUNT_DEFINITIONS["team_headcount_estimate"]
-    )
-    definitions = serializers.DictField(
-        child=serializers.CharField(), help_text="What each headcount field means, keyed by field name."
+        allow_null=True, help_text=SELF_BUILD_COST_DEFINITIONS["team_headcount_estimate"]
     )
 
 
@@ -728,6 +734,9 @@ class SelfBuildCostSerializer(serializers.Serializer):
     inputs = SelfBuildCostInputSerializer(many=True)
     caveats = serializers.ListField(child=serializers.CharField())
     summary = serializers.CharField()
+    definitions = serializers.DictField(
+        child=serializers.CharField(), help_text="What each field in this response means, keyed by field name."
+    )
 
 
 class BillingInvoiceSerializer(serializers.Serializer):
@@ -1521,23 +1530,24 @@ class OrganizationBillingViewSet(BillingReadViewSet):
                 "defaulted_inputs": result.defaulted_inputs,
                 "org_sourced_inputs": result.org_sourced_inputs,
                 "agent_supplied_inputs": result.agent_supplied_inputs,
-                "self_build_one_time_usd": result.self_build.one_time_usd.mid,
-                "self_build_yearly_usd": result.self_build.yearly_usd.mid,
-                "self_build_total_over_horizon_usd": result.self_build.total_over_horizon_usd.mid,
+                "engineer_cost_per_year_usd": dataclasses.asdict(result.self_build.engineer_cost_per_year_usd),
+                "self_build_one_time_usd": dataclasses.asdict(result.self_build.one_time_usd),
+                "self_build_yearly_usd": dataclasses.asdict(result.self_build.yearly_usd),
+                "self_build_total_over_horizon_usd": dataclasses.asdict(result.self_build.total_over_horizon_usd),
                 "posthog_monthly_usd": result.posthog_current.monthly_usd,
                 "posthog_monthly_usd_after_reductions": result.posthog_after_reductions.monthly_usd,
-                "monthly_left_for_engineers_usd": result.headcount.monthly_left_for_engineers_usd,
-                "max_headcount_to_beat_current_bill": result.headcount.max_headcount_to_beat_current_bill.mid,
-                "max_headcount_to_beat_reduced_bill": result.headcount.max_headcount_to_beat_reduced_bill.mid,
-                "typical_headcount_for_volume": result.headcount.typical_headcount_for_volume.mid,
+                "monthly_left_for_engineers_usd": dataclasses.asdict(result.headcount.monthly_left_for_engineers_usd),
+                "headcount_to_beat_current_bill": dataclasses.asdict(result.headcount.headcount_to_beat_current_bill),
+                "headcount_to_beat_reduced_bill": dataclasses.asdict(result.headcount.headcount_to_beat_reduced_bill),
+                "typical_headcount_for_volume": result.headcount.typical_headcount_for_volume,
                 "team_headcount_estimate": result.headcount.team_headcount_estimate,
                 "reductions": {
                     r["key"]: {"status": r["status"], "monthly_saving_usd": r["monthly_saving_usd"]}
                     for r in payload["reductions"]
                 },
                 "outputs": {
-                    **{key: payload[key] for key in ("self_build", "posthog_current", "posthog_after_reductions")},
-                    "headcount": {k: v for k, v in payload["headcount"].items() if k != "definitions"},
+                    key: payload[key]
+                    for key in ("self_build", "posthog_current", "posthog_after_reductions", "headcount")
                 },
             },
             organization=organization,
