@@ -34,9 +34,3 @@ export const shareDelta = (share: number, previous: number, tooltip: string): Kp
         tooltip,
     }
 }
-
-/** Both ends of a sentiment split. Most answers are neutral, so the positive share alone reads as a bad score. */
-export const sentimentEnds = (positive: number | null, negative: number | null): [string, string] => [
-    `${formatShare(positive ?? 0)} positive`,
-    `${formatShare(negative ?? 0)} negative`,
-]

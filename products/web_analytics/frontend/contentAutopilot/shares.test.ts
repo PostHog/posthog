@@ -1,4 +1,4 @@
-import { formatShare, sentimentEnds, shareChange, shareDelta } from './shares'
+import { formatShare, shareChange, shareDelta } from './shares'
 
 describe('shares', () => {
     it.each([
@@ -39,13 +39,5 @@ describe('shares', () => {
         [0.472, 0.468, 'No change', 'flat'],
     ])('labels %s against %s as %s', (share, previous, label, direction) => {
         expect(shareDelta(share, previous, 'tooltip')).toMatchObject({ label, direction })
-    })
-
-    it.each([
-        [0.071, 0, ['7.1% positive', '0% negative']],
-        [0.5, 0.25, ['50% positive', '25% negative']],
-        [null, null, ['0% positive', '0% negative']],
-    ])('names both ends of a sentiment split of %s positive and %s negative', (positive, negative, ends) => {
-        expect(sentimentEnds(positive, negative)).toEqual(ends)
     })
 })

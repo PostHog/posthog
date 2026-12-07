@@ -9,7 +9,7 @@ import { pluralize } from 'lib/utils/strings'
 
 import type { AEORankedBrandApi } from 'products/web_analytics/frontend/generated/api.schemas'
 
-import { formatShare, sentimentEnds } from './shares'
+import { formatShare } from './shares'
 
 type SentimentShares = Pick<
     AEORankedBrandApi,
@@ -19,8 +19,8 @@ type SentimentShares = Pick<
 // A table cell has room for the bar only, so the shares go in one tooltip for the whole bar.
 const CONFIG: ProportionBarConfig = { barHeight: 8, barCornerRadius: 4, legend: { show: false } }
 
-/** The positive, neutral and negative split of a brand's scored answers as one bar, with the positive and negative
- *  shares beside it. The tooltip holds all three shares and their base. */
+/** The positive, neutral and negative split of a brand's scored answers as one bar, with the positive share
+ *  beside it. The tooltip holds all three shares and their base. */
 export const ContentAutopilotSentimentShareBar = ({ brand }: { brand: SentimentShares }): JSX.Element => {
     const theme = useChartTheme()
     // Read on every render so the colors follow the color mode.
@@ -39,7 +39,6 @@ export const ContentAutopilotSentimentShareBar = ({ brand }: { brand: SentimentS
     if (brand.sentiment_scored === 0 || brand.positive_share === null) {
         return <span className="block text-right text-muted-foreground">-</span>
     }
-    const [positiveEnd, negativeEnd] = sentimentEnds(brand.positive_share, brand.negative_share)
     return (
         <div className="flex w-full min-w-24 items-center gap-2">
             {/* The chart fills its container, so the container sets the bar's height. */}
@@ -67,10 +66,7 @@ export const ContentAutopilotSentimentShareBar = ({ brand }: { brand: SentimentS
                     dataAttr="content-autopilot-rankings-sentiment-bar"
                 />
             </div>
-            <span className="shrink-0 text-right text-xs leading-tight whitespace-nowrap tabular-nums">
-                <span className="block">{positiveEnd}</span>
-                <span className="block text-muted-foreground">{negativeEnd}</span>
-            </span>
+            <span className="w-10 shrink-0 text-right tabular-nums">{formatShare(brand.positive_share)}</span>
         </div>
     )
 }
