@@ -6,6 +6,7 @@ from products.workflows.backend.services import batch_audience_cohorts
 from products.workflows.backend.services.batch_audience_cohorts import find_behavioral_cohort_name
 from products.workflows.backend.services.transactional_steps import (
     TRANSACTIONAL_ORIGINS,
+    grandfathered_step_ids,
     is_email_step,
     require_transactional_steps_allowed,
 )
@@ -60,6 +61,7 @@ __all__ = [
     "find_clock_function",
     "find_group_field",
     "find_realtime_behavioral_cohort",
+    "grandfathered_step_ids",
     "is_duration",
     "is_email_step",
     "is_signed_duration",

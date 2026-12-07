@@ -103,13 +103,16 @@ def require_transactional_steps_allowed(
             continue
         if send_class is EmailSendClass.LEGACY:
             if legacy_ids is None:
-                legacy_ids = _legacy_step_ids(origin_product, stored)
+                legacy_ids = grandfathered_step_ids(origin_product, stored)
             if _step_id(step) in legacy_ids:
                 continue
         raise ValidationError({"actions": TRANSACTIONAL_STEP_REFUSED.format(step=step.get("name") or _step_id(step))})
 
 
-def _legacy_step_ids(origin_product: str | None, stored: Iterable[list[dict[str, Any]] | None]) -> set[str]:
+def grandfathered_step_ids(origin_product: str | None, stored: Iterable[list[dict[str, Any]] | None]) -> set[str]:
+    """The ids of the legacy transactional email steps a workflow already stores, live or in its staged draft. These
+    steps keep their transactional type, with or without a category, as long as the workflow keeps sending them as
+    legacy email."""
     return {
         step_id
         for steps in stored

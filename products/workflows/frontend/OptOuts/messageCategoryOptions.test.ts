@@ -1,4 +1,9 @@
-import { KEPT_TRANSACTIONAL_CATEGORY_REASON, emailCategoryOptions } from './messageCategoryOptions'
+import {
+    KEPT_TRANSACTIONAL_CATEGORY_REASON,
+    TRANSACTIONAL_WITHOUT_CATEGORY,
+    emailCategoryOptions,
+    emailCategoryValue,
+} from './messageCategoryOptions'
 import type { MessageCategory } from './optOutCategoriesLogic'
 
 const news = { id: 'news', name: 'News', category_type: 'marketing' } as MessageCategory
@@ -15,7 +20,19 @@ describe('emailCategoryOptions', () => {
                 { label: 'Receipts', value: 'receipts', disabledReason: KEPT_TRANSACTIONAL_CATEGORY_REASON },
             ],
         ],
-    ])('%s', (_name, selectedId, expected) => {
-        expect(emailCategoryOptions([news, receipts], selectedId)).toEqual(expected)
+        [
+            'keeps a stored transactional step without a category as a disabled option',
+            emailCategoryValue(null, 'transactional'),
+            [
+                { label: 'News', value: 'news', disabledReason: undefined },
+                {
+                    label: 'Transactional (no category)',
+                    value: TRANSACTIONAL_WITHOUT_CATEGORY,
+                    disabledReason: KEPT_TRANSACTIONAL_CATEGORY_REASON,
+                },
+            ],
+        ],
+    ])('%s', (_name, selected, expected) => {
+        expect(emailCategoryOptions([news, receipts], selected)).toEqual(expected)
     })
 })

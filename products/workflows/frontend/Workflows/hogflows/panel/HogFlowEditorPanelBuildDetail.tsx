@@ -24,6 +24,7 @@ import { urls } from 'scenes/urls'
 import { ErrorBoundary } from '~/layout/ErrorBoundary'
 
 import { CategorySelect } from 'products/workflows/frontend/OptOuts/CategorySelect'
+import { emailCategoryValue } from 'products/workflows/frontend/OptOuts/messageCategoryOptions'
 
 import { workflowLogic } from '../../workflowLogic'
 import { HogFlowPropertyFilters } from '../filters/HogFlowFilters'
@@ -98,6 +99,7 @@ export function HogFlowEditorPanelBuildDetail(): JSX.Element | null {
     // set, so users have a UI surface to review or clear them.
     const hasLegacyBranchingFilters = isBranchingStep && numberOfActionFilters > 0
     const hideFiltersPanel = isBranchingStep && !hasLegacyBranchingFilters
+    const isEmailStep = action.type === 'function_email' || action.type === 'email_sandbox'
 
     return (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -155,10 +157,15 @@ export function HogFlowEditorPanelBuildDetail(): JSX.Element | null {
                                                     { type: 'function_email' | 'function_sms' }
                                                 >)
                                             }}
-                                            value={action.config.message_category_id ?? undefined}
-                                            emailStep={
-                                                action.type === 'function_email' || action.type === 'email_sandbox'
+                                            value={
+                                                (isEmailStep
+                                                    ? emailCategoryValue(
+                                                          action.config.message_category_id,
+                                                          action.config.message_category_type
+                                                      )
+                                                    : action.config.message_category_id) ?? undefined
                                             }
+                                            emailStep={isEmailStep}
                                             placeholder={
                                                 action.config.message_category_type === 'transactional'
                                                     ? 'Transactional, no category'

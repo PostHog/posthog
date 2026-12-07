@@ -378,6 +378,7 @@ from products.workflows.backend.facade.validation import (
     find_clock_function,
     find_group_field,
     find_realtime_behavioral_cohort,
+    grandfathered_step_ids,
     is_duration,
     is_email_step,
     is_signed_duration,
@@ -2532,13 +2533,17 @@ class HogFlowActionSerializer(serializers.Serializer):
             )
         return self.context["_sandbox_adoption_enabled"]
 
-    def _match_message_category_type(self, config: dict[str, Any]) -> None:
+    def _match_message_category_type(self, step_id: object, config: dict[str, Any]) -> None:
         """Send-time exemptions read message_category_type, so it must follow the team's category and not the client.
         A step with no category, or with a deleted one, is marketing. Node reads a missing type as marketing too."""
         get_team = self.context.get("get_team")
         flow = self.root.instance or self.context.get("instance")
         if get_team is None or getattr(flow, "origin_product", None) in TRANSACTIONAL_ORIGINS:
             # The send APIs set the type on the workflows they own, with or without a category.
+            return
+        if config.get("message_category_type") == "transactional" and step_id in self._grandfathered_ids(flow):
+            # Older workflows set the type without a category. The workflow-level rule still refuses the step once
+            # the workflow becomes a broadcast or moves to a batch or schedule trigger.
             return
         category_type = "marketing"
         category_id = config.get("message_category_id")
@@ -2566,10 +2571,19 @@ class HogFlowActionSerializer(serializers.Serializer):
             error = "Must be 'marketing' or 'transactional'."
         raise serializers.ValidationError({"config": {"message_category_type": error}})
 
+    def _grandfathered_ids(self, flow: HogFlow | None) -> set[str]:
+        if "_grandfathered_step_ids" not in self.context:
+            self.context["_grandfathered_step_ids"] = (
+                grandfathered_step_ids(flow.origin_product, [flow.actions, (flow.draft or {}).get("actions")])
+                if flow is not None
+                else set()
+            )
+        return self.context["_grandfathered_step_ids"]
+
     def validate(self, data: dict[str, Any]) -> dict[str, Any]:
         is_draft = self.context.get("is_draft")
         if is_email_step(data) and isinstance(data.get("config"), dict) and _authors_steps(self.context):
-            self._match_message_category_type(data["config"])
+            self._match_message_category_type(data.get("id"), data["config"])
         # Drafts from the web builder stay lenient (incomplete graphs save fine); programmatic callers
         # (MCP/API) get full validation even on drafts so a broken or unsupported config fails at create
         # time rather than being silently stored and surfacing only at enable.

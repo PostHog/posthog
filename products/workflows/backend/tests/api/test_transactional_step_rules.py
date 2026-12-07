@@ -151,6 +151,25 @@ class TestTransactionalStepRules(APIBaseTest):
 
         assert response.status_code == expected_status, response.json()
 
+    @parameterized.expand(
+        [
+            ("event_workflow", ON_PAGEVIEW, {}, 200),
+            ("broadcast", BATCH, {"origin_product": "broadcasts"}, 400),
+            ("batch_workflow", BATCH, {}, 400),
+        ]
+    )
+    def test_a_stored_transactional_step_without_a_category(
+        self, _name: str, trigger: dict, fields: dict, expected_status: int
+    ) -> None:
+        email = self._email(message_category_id=None)
+        flow = self._stored(trigger, email, **fields)
+
+        response = self.client.patch(self._url(flow), {"actions": [trigger, email]}, format="json")
+
+        assert response.status_code == expected_status, response.json()
+        if expected_status == 200:
+            assert response.json()["actions"][1]["config"]["message_category_type"] == "transactional"
+
     def test_update_refuses_a_stored_transactional_step_in_a_broadcast(self) -> None:
         flow = self._stored(BATCH, self._email(), origin_product="broadcasts")
 

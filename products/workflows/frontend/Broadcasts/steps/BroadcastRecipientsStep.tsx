@@ -16,7 +16,11 @@ import { ActorsQuery, DataTableNode, NodeKind, ProductKey } from '~/queries/sche
 import { AnyPersonScopeFilter, PropertyFilterType } from '~/types'
 
 import { AiEmailDraftStatus } from '../../MessageAudience/AiEmailDraftStatus'
-import { emailCategoryOptions } from '../../OptOuts/messageCategoryOptions'
+import {
+    TRANSACTIONAL_WITHOUT_CATEGORY,
+    emailCategoryOptions,
+    emailCategoryValue,
+} from '../../OptOuts/messageCategoryOptions'
 import { optOutCategoriesLogic } from '../../OptOuts/optOutCategoriesLogic'
 import { WORKFLOW_OPERATOR_ALLOWLIST } from '../../Workflows/hogflows/filters/HogFlowFilters'
 import { RealtimeCohortAudienceNotice } from '../../Workflows/hogflows/steps/components/RealtimeCohortAudienceNotice'
@@ -122,6 +126,10 @@ function MessageCategoryPicker(): JSX.Element {
     const { setEmailSettings } = useActions(broadcastWizardLogic)
     const { categories, categoriesLoading } = useValues(optOutCategoriesLogic())
     const selected = categories.find((category) => category.id === emailSettings.messageCategoryId)
+    const value =
+        channel === 'push'
+            ? emailSettings.messageCategoryId
+            : emailCategoryValue(emailSettings.messageCategoryId, emailSettings.messageCategoryType)
 
     return (
         <div className="flex flex-col gap-1 mt-4">
@@ -135,7 +143,7 @@ function MessageCategoryPicker(): JSX.Element {
             </span>
             <LemonSelect
                 className="max-w-100"
-                value={emailSettings.messageCategoryId}
+                value={value}
                 loading={categoriesLoading}
                 onChange={(id) =>
                     setEmailSettings({
@@ -151,11 +159,11 @@ function MessageCategoryPicker(): JSX.Element {
                               label: category.name,
                               labelInMenu: `${category.name} (${category.category_type})`,
                           }))
-                        : emailCategoryOptions(categories, emailSettings.messageCategoryId)),
+                        : emailCategoryOptions(categories, value)),
                 ]}
                 data-attr="broadcast-message-category"
             />
-            {selected?.category_type === 'transactional' &&
+            {(selected?.category_type === 'transactional' || value === TRANSACTIONAL_WITHOUT_CATEGORY) &&
                 (channel === 'push' ? (
                     <span className="text-xs text-warning">
                         Transactional notifications go to everyone in the audience, including people who unsubscribed.
