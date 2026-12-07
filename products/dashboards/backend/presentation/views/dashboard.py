@@ -70,7 +70,8 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.services.query import PlannedQuery
 from posthog.api.shared import SearchMatchTypeSerializerMixin, UserBasicSerializer
 from posthog.api.sharing_publish_gate import (
-    FilterLayers,
+    TileFilterChange,
+    TileFilters,
     check_can_add_insight_to_dashboard,
     dashboard_filter_leaves,
     dashboard_shared_or_subscribed,
@@ -2687,7 +2688,14 @@ class DashboardSerializer(DashboardMetadataSerializer):
             raise serializers.ValidationError(
                 f"Can't save these filters: you don't have access to `{table}`, and this dashboard is {exposure}."
             )
+        DashboardSerializer._check_filters_in_tile_queries(
+            user, dashboard, DashboardSerializer._tile_filter_changes(dashboard, request_data), exposure
+        )
+
+    @staticmethod
+    def _tile_filter_changes(dashboard: Dashboard, request_data: Any) -> list[TileFilterChange]:
         request_filters = request_data.get("filters")
+        tiles = request_data.get("tiles")
         # Keyed by the integer id the stored tile has, because the save accepts an id sent as a string.
         overrides = {
             int(tile["id"]): DashboardSerializer._validated_filters(tile["filters_overrides"])
@@ -2704,29 +2712,25 @@ class DashboardSerializer(DashboardMetadataSerializer):
             if isinstance(request_filters, dict)
             else dashboard.filters
         )
-        DashboardSerializer._check_filters_in_tile_queries(
-            user,
-            dashboard,
-            [
-                (
-                    query,
-                    (dashboard.filters, stored_overrides),
-                    (dashboard_filters, overrides.get(tile_id, stored_overrides)),
-                )
-                for tile_id, stored_overrides, query in stored_tiles.values_list(
-                    "id", "filters_overrides", "insight__query"
-                )
-                if isinstance(query, dict)
-            ],
-        )
+        return [
+            TileFilterChange(
+                query=query,
+                before=TileFilters(dashboard=dashboard.filters, overrides=stored_overrides),
+                after=TileFilters(dashboard=dashboard_filters, overrides=overrides.get(tile_id, stored_overrides)),
+            )
+            for tile_id, stored_overrides, query in stored_tiles.values_list(
+                "id", "filters_overrides", "insight__query"
+            )
+            if isinstance(query, dict)
+        ]
 
     @staticmethod
     def _check_filters_in_tile_queries(
-        user: User, dashboard: Dashboard, tiles: list[tuple[dict[str, Any], FilterLayers, FilterLayers]]
+        user: User, dashboard: Dashboard, tiles: list[TileFilterChange], exposure: str | None = None
     ) -> None:
         if not tiles:
             return
-        exposure = DashboardSerializer._delivery_exposure(dashboard)
+        exposure = exposure or DashboardSerializer._delivery_exposure(dashboard)
         if exposure is None:
             return
         if table := table_reached_through_dashboard_filters(user, dashboard.team, tiles):
@@ -3390,12 +3394,6 @@ def _can_view_insight(insight: Insight) -> bool:
     return authorization.check(resource=resource, action=Action.VIEW)
 
 
-def _incoming_tile(tile: DashboardTile, destination: Dashboard) -> tuple[dict[str, Any], FilterLayers, FilterLayers]:
-    insight = cast(Insight, tile.insight)
-    query = insight.query if isinstance(insight.query, dict) else {}
-    return (query, (destination.filters, None), (destination.filters, tile.filters_overrides))
-
-
 def _lock_insight_query(insight: Insight) -> None:
     # An insight save takes this lock before it checks its query, so the query checked after
     # this call is the query the tile shows once the transfer commits.
@@ -3410,6 +3408,21 @@ def _lock_insights_of(tiles: QuerySet[DashboardTile]) -> None:
     insights = tiles.filter(insight_id__isnull=False).values_list("insight_id", "insight__team_id")
     for insight_id, team_id in sorted(set(insights)):
         lock_insight_for_evaluation(team_id=team_id, insight_id=insight_id)
+
+
+def _check_insight_can_join(
+    user: User, access: UserAccessControl, tile: DashboardTile, insight: Insight, destination: Dashboard
+) -> None:
+    _lock_insight_query(insight)
+    # The destination's public link must not expose a query the editor can't run.
+    check_can_add_insight_to_dashboard(user, destination, insight.query, access)
+    if isinstance(insight.query, dict):
+        change = TileFilterChange(
+            query=insight.query,
+            before=TileFilters(dashboard=destination.filters),
+            after=TileFilters(dashboard=destination.filters, overrides=tile.filters_overrides),
+        )
+        DashboardSerializer._check_filters_in_tile_queries(user, destination, [change])
 
 
 def _lock_dashboard_row(dashboard: Dashboard, *, include_deleted: bool = False) -> None:
@@ -4035,14 +4048,7 @@ class DashboardsViewSet(
                 if tile.insight is not None:
                     if not _can_view_insight(tile.insight):
                         raise exceptions.PermissionDenied("You don't have permission to view this insight.")
-                    _lock_insight_query(tile.insight)
-                    # The destination's public link must not expose a query the editor can't run.
-                    check_can_add_insight_to_dashboard(
-                        request_user, to_dashboard_obj, tile.insight.query, user_access_control
-                    )
-                    DashboardSerializer._check_filters_in_tile_queries(
-                        request_user, to_dashboard_obj, [_incoming_tile(tile, to_dashboard_obj)]
-                    )
+                    _check_insight_can_join(request_user, user_access_control, tile, tile.insight, to_dashboard_obj)
                 tile.prepare_move_to_dashboard(to_dashboard)
                 tile.dashboard_id = to_dashboard
                 # Destination is scoped to the current project; align team_id when moving within it.
@@ -4141,10 +4147,7 @@ class DashboardsViewSet(
                 raise exceptions.PermissionDenied("You don't have permission to view this insight.")
             if DashboardTile.objects.filter(dashboard=destination, insight=tile.insight).exists():
                 raise exceptions.ValidationError("This insight is already on the destination dashboard.")
-            _lock_insight_query(tile.insight)
-            # The destination's public link must not expose a query the editor can't run.
-            check_can_add_insight_to_dashboard(user, destination, tile.insight.query, user_access_control)
-            DashboardSerializer._check_filters_in_tile_queries(user, destination, [_incoming_tile(tile, destination)])
+            _check_insight_can_join(user, user_access_control, tile, tile.insight, destination)
         elif tile.text is not None:
             if DashboardTile.objects.filter(dashboard=destination, text=tile.text).exists():
                 raise exceptions.ValidationError("This text card is already on the destination dashboard.")
@@ -4209,11 +4212,7 @@ class DashboardsViewSet(
                             raise exceptions.ValidationError(
                                 "An insight in this group is already on the destination dashboard."
                             )
-                        _lock_insight_query(insight)
-                        check_can_add_insight_to_dashboard(cast(User, request.user), destination, insight.query, access)
-                        DashboardSerializer._check_filters_in_tile_queries(
-                            cast(User, request.user), destination, [_incoming_tile(tile, destination)]
-                        )
+                        _check_insight_can_join(cast(User, request.user), access, tile, insight, destination)
                     elif tile.text_id:
                         if DashboardTile.objects.filter(dashboard=destination, text_id=tile.text_id).exists():
                             raise exceptions.ValidationError(

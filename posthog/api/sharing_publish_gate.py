@@ -19,6 +19,7 @@ from posthog.hogql.escape_sql import backquote_escape_chars_map
 from posthog.api.property_filter_access_gate import reaches_warehouse, table_blocking_property_filters
 from posthog.api.query_access_check import denied_query_resources, denied_resource_per_query
 from posthog.constants import AvailableFeature
+from posthog.dataclasses import frozen
 from posthog.hogql_queries.apply_dashboard_filters import (
     apply_dashboard_filters_to_dict,
     resolve_effective_dashboard_filters,
@@ -160,7 +161,11 @@ def denied_resources_in_share(user: User, team: Team, config: SharingConfigurati
         if (table := table_blocking_property_filters(user, team, leaves)) and table not in denied_resources:
             denied_resources = sorted([*denied_resources, table])
         filtered_tiles = [
-            (query, (None, None), (config.dashboard.filters, overrides))
+            TileFilterChange(
+                query=query,
+                before=TileFilters(),
+                after=TileFilters(dashboard=config.dashboard.filters, overrides=overrides),
+            )
             for overrides, query in config.dashboard.tiles.filter(insight__deleted=False).values_list(
                 "filters_overrides", "insight__query"
             )
@@ -173,15 +178,21 @@ def denied_resources_in_share(user: User, team: Team, config: SharingConfigurati
     return denied_resources
 
 
-FilterLayers = tuple[dict[str, Any] | None, dict[str, Any] | None]
+@frozen
+class TileFilters:
+    dashboard: dict[str, Any] | None = None
+    overrides: dict[str, Any] | None = None
 
 
-def table_reached_through_dashboard_filters(
-    user: User, team: Team, tiles: Sequence[tuple[dict[str, Any], FilterLayers, FilterLayers]]
-) -> str | None:
-    """A table the user cannot read that a tile's query reaches only under its new filters, or
-    None. Each tile is (insight query, filters before, filters after), and each filters value is
-    (dashboard filters, tile overrides).
+@frozen
+class TileFilterChange:
+    query: dict[str, Any]
+    before: TileFilters
+    after: TileFilters
+
+
+def table_reached_through_dashboard_filters(user: User, team: Team, tiles: Sequence[TileFilterChange]) -> str | None:
+    """A table the user cannot read that a tile's query reaches only under its new filters, or None.
 
     `table_blocking_property_filters` compiles a filter against a bare `events` query. A filter
     can name a column or an alias that only the insight defines, so that compile fails before it
@@ -194,11 +205,9 @@ def table_reached_through_dashboard_filters(
     if UserAccessControl(user=user, team=team).is_organization_admin:
         return None
 
-    def rendered(query: dict[str, Any], layers: FilterLayers, *, only_if_reaching: bool) -> dict[str, Any] | None:
+    def rendered(query: dict[str, Any], filters: TileFilters) -> dict[str, Any] | None:
         try:
-            effective = resolve_effective_dashboard_filters(query, *layers)
-            if only_if_reaching and not reaches_warehouse(dashboard_filter_leaves(effective.filters)):
-                return None
+            effective = resolve_effective_dashboard_filters(query, filters.dashboard, filters.overrides)
             # An empty property list still makes the runner fill a `{filters}` placeholder, as a render does.
             return apply_dashboard_filters_to_dict(effective.query, effective.filters or {"properties": []}, team)
         except Exception:
@@ -207,9 +216,12 @@ def table_reached_through_dashboard_filters(
 
     before: list[dict[str, Any]] = []
     after: list[dict[str, Any]] = []
-    for query, layers_before, layers_after in tiles:
-        if (query_after := rendered(query, layers_after, only_if_reaching=True)) is not None:
-            before.append(rendered(query, layers_before, only_if_reaching=False) or query)
+    for tile in tiles:
+        leaves = [*dashboard_filter_leaves(tile.after.dashboard), *dashboard_filter_leaves(tile.after.overrides)]
+        if not reaches_warehouse(leaves):
+            continue
+        if (query_after := rendered(tile.query, tile.after)) is not None:
+            before.append(rendered(tile.query, tile.before) or tile.query)
             after.append(query_after)
     denied = denied_resource_per_query(user, team, [*before, *after])
     for denied_before, denied_after in zip(denied[: len(before)], denied[len(before) :]):

@@ -209,6 +209,22 @@ class TestDashboardTileConcurrency(NonAtomicAPIBaseTest):
         self.assertFalse(SharingConfiguration.objects.filter(dashboard=dashboard, enabled=True).exists())
 
     @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
+    def test_share_enable_racing_a_filter_save_is_checked_against_the_saved_filters(self, _flag: Mock) -> None:
+        denied_filter = deny_warehouse_table_to_member(self.organization, self.team, self.user)
+        dashboard = Dashboard.objects.create(team=self.team, created_by=self.user, name="Dashboard")
+        backend: Queue[int] = Queue()
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            with transaction.atomic():
+                Dashboard.objects.select_for_update(no_key=True).get(pk=dashboard.pk)
+                Dashboard.objects.filter(pk=dashboard.pk).update(filters={"properties": [denied_filter]})
+                pending = executor.submit(self._request, dashboard, {"enabled": True}, backend, share_enable=True)
+                self._wait_for_blocked_request(backend.get(timeout=10))
+            self.assertEqual(pending.result(timeout=15), status.HTTP_400_BAD_REQUEST)
+
+        self.assertFalse(SharingConfiguration.objects.filter(dashboard=dashboard, enabled=True).exists())
+
+    @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
     def test_tile_copy_racing_an_insight_edit_checks_the_edited_query(self, _flag: Mock) -> None:
         deny_warehouse_table_to_member(self.organization, self.team, self.user)
         source = Dashboard.objects.create(team=self.team, created_by=self.user, name="Source")

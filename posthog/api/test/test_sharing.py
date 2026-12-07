@@ -2483,20 +2483,6 @@ class TestSharingPublishGate(APIBaseTest):
         assert "governed_view" in str(response.json())
         assert not SharingConfiguration.objects.filter(team=self.team, enabled=True).exists()
 
-    @patch("posthog.api.sharing.export_asset_for_opengraph")
-    @patch("posthog.models.sharing_configuration.SharingConfiguration.lock_resource")
-    @patch("posthog.api.sharing.denied_resources_in_share")
-    def test_publish_validation_runs_under_resource_lock(self, check: Mock, lock: Mock, _export: Mock) -> None:
-        def validate(*args: Any) -> list[str]:
-            lock.assert_called_once()
-            return []
-
-        check.side_effect = validate
-        response = self._enable_sharing("dashboard")
-
-        assert response.status_code == status.HTTP_200_OK, response.content
-        check.assert_called_once()
-
     def test_publisher_with_access_can_enable_sharing(self):
         response = self._enable_sharing("dashboard")
 
