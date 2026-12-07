@@ -881,6 +881,49 @@ class TestCustomPropertySourceFacade(TeamScopedTestMixin, BaseTest):
         else:
             mock_app.send_task.assert_not_called()
 
+    def _access_without_warehouse_view(self) -> contracts.CustomPropertyAccess:
+        self.organization.available_product_features = [{"key": AvailableFeature.ACCESS_CONTROL}]
+        self.organization.save(update_fields=["available_product_features"])
+        user = User.objects.create_and_join(self.organization, "no-warehouse@example.com", "testtest")
+        membership = OrganizationMembership.objects.get(organization=self.organization, user=user)
+        AccessControl.objects.create(
+            team=self.team, organization_member=membership, resource="warehouse_objects", access_level="none"
+        )
+        return contracts.CustomPropertyAccess(subject=Subject(user_id=user.pk))
+
+    def test_create_account_source_requires_view_access(self):
+        with pytest.raises(facade.ResourceForbiddenError):
+            self._create(access=self._access_without_warehouse_view())
+
+        assert not CustomPropertySource.objects.for_team(self.team.id).exists()
+
+    @parameterized.expand(
+        [
+            ("column_change", True, {"source_column": "org_id"}, True),
+            ("reenable", False, {"is_enabled": True}, True),
+            ("disable", True, {"is_enabled": False}, False),
+        ]
+    )
+    def test_update_account_source_requires_view_access_to_read_it(
+        self, _name, initially_enabled, fields, expect_denied
+    ):
+        source = self._create(is_enabled=initially_enabled)
+        access = self._access_without_warehouse_view()
+
+        if not expect_denied:
+            facade.update_custom_property_source(
+                team_id=self.team.id, source_id=source.id, fields=fields, access=access
+            )
+            assert CustomPropertySource.objects.for_team(self.team.id).get(id=source.id).is_enabled is False
+            return
+
+        with pytest.raises(facade.ResourceForbiddenError):
+            facade.update_custom_property_source(
+                team_id=self.team.id, source_id=source.id, fields=fields, access=access
+            )
+        stored = CustomPropertySource.objects.for_team(self.team.id).get(id=source.id)
+        assert (stored.is_enabled, stored.source_column) == (initially_enabled, "mrr")
+
     def test_external_batch_rejects_source_backed_definition(self):
         self._create()
         create_account(team_id=self.team.id, name="Acme", external_id="acme")

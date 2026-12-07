@@ -1940,6 +1940,12 @@ def _profile_binding(source: CustomPropertySource) -> "WarehouseBinding | None":
     return None
 
 
+def _account_binding(source: CustomPropertySource) -> "WarehouseBinding | None":
+    if source.definition.target_type in _WAREHOUSE_PROFILE_TARGETS or source.saved_query_id is None:
+        return None
+    return saved_query_binding(source.saved_query_id)
+
+
 def _warehouse_resource(resource_type: ResourceType, obj: Any) -> Resource:
     return Resource(type=resource_type, id=str(obj.pk), project_id=obj.team_id, created_by_id=obj.created_by_id)
 
@@ -2691,6 +2697,7 @@ def create_custom_property_source(
             )
         if not _saved_query_belongs_to_team(team_id, saved_query_id):
             raise CustomPropertySourceValidationError("Saved query not found for this team.")
+        _assert_warehouse_access(team_id, saved_query_binding(saved_query_id), access, Action.VIEW)
         create_kwargs["saved_query_id"] = saved_query_id
         create_kwargs["source_column"] = source_column
 
@@ -2772,6 +2779,8 @@ def update_custom_property_source(
         profile_mapping_fields.discard("missing_row_behavior")
     if binding is not None and (profile_mapping_fields or (will_be_enabled and (reenabling or columns_changed))):
         _assert_warehouse_access(team_id, binding, access, Action.EDIT)
+    if will_be_enabled and (reenabling or columns_changed):
+        _assert_warehouse_access(team_id, _account_binding(source), access, Action.VIEW)
     for attr, value in fields.items():
         setattr(source, attr, value)
     if reenabling:
