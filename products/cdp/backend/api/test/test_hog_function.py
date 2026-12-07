@@ -3744,12 +3744,22 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
 
     @parameterized.expand(
         [
-            ("top_level", {"bytecode": ["_H", 1, 32, "caller-code"]}, {}, ["bytecode"]),
+            # What the app's own test panel sends back for a saved function, captured from the browser.
             (
-                "nested_in_inputs",
+                "echoed_by_the_test_panel",
+                {
+                    "bytecode": ["_H", 1, 32, "caller-code"],
+                    "transpiled": "caller-code",
+                    "filters": {**EXAMPLE_FULL["filters"], "bytecode": ["_H", 1, 32, "caller-code"]},
+                },
                 {},
-                {"bytecode": ["_H", 1, 32, "caller-code"], "transpiled": "x"},
-                ["bytecode", "transpiled"],
+                None,
+            ),
+            (
+                "on_an_input",
+                {},
+                {"bytecode": ["_H", 1, 32, "caller-code"], "transpiled": "x", "bytecode_sig": "v1.caller-code"},
+                ["bytecode", "bytecode_sig", "transpiled"],
             ),
             ("absent", {}, {}, None),
         ]

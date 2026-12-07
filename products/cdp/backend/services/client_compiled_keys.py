@@ -6,27 +6,44 @@ from pydantic import JsonValue
 
 logger = structlog.get_logger(__name__)
 
-COMPILED_KEYS = frozenset({"bytecode", "transpiled", "bytecode_contract", "bytecode_error"})
+COMPILED_KEYS = frozenset(
+    {"bytecode", "bytecode_sig", "transpiled", "bytecode_contract", "bytecode_error", "input_deps"}
+)
 
 # The server compiles these keys and drops them from the request. The app's test panel sends back the compiled code
-# it loaded, so this counts normal traffic too: read it next to a Hog VM refusal, not as a signal on its own.
+# it loaded for filters and the function's own code, but never for inputs, so only keys on an input are counted.
 TEST_INVOCATIONS_WITH_CLIENT_COMPILED_KEYS = Counter(
     "cdp_test_invocations_with_client_compiled_keys_total",
-    "Test invocations whose request body had compiled keys (bytecode, transpiled) before the server removed them",
+    "Test invocations whose request body had compiled keys (bytecode, transpiled) on an input before the server "
+    "removed them",
     labelnames=["route", "auth"],
 )
 
 
-def _compiled_keys_in(value: object) -> set[str]:
+def _input_stores(configuration: object, route: str) -> list[object]:
+    if not isinstance(configuration, dict):
+        return []
+    if route == "hog_function":
+        mappings = configuration.get("mappings")
+        steps = mappings if isinstance(mappings, list) else []
+        return [configuration.get("inputs"), *(step.get("inputs") for step in steps if isinstance(step, dict))]
+    actions = configuration.get("actions")
+    steps = actions if isinstance(actions, list) else []
+    return [
+        step["config"].get("inputs")
+        for step in steps
+        if isinstance(step, dict) and isinstance(step.get("config"), dict)
+    ]
+
+
+def _compiled_input_keys(configuration: object, route: str) -> set[str]:
     found: set[str] = set()
-    pending = [value]
-    while pending:
-        node = pending.pop()
-        if isinstance(node, dict):
-            found.update(key for key in node if key in COMPILED_KEYS)
-            pending.extend(node.values())
-        elif isinstance(node, list):
-            pending.extend(node)
+    for store in _input_stores(configuration, route):
+        if isinstance(store, dict):
+            for entry in store.values():
+                # Only the entry's own keys: a user's value can hold a field named like a compiled key.
+                if isinstance(entry, dict):
+                    found.update(key for key in entry if key in COMPILED_KEYS)
     return found
 
 
@@ -39,7 +56,7 @@ def report_client_compiled_keys(
 ) -> None:
     """Counts and logs a test invocation request body that carries compiled keys. Call it before validation strips them."""
     configuration = body.get("configuration") if isinstance(body, dict) else None
-    keys = _compiled_keys_in(configuration)
+    keys = _compiled_input_keys(configuration, route)
     if not keys:
         return
     TEST_INVOCATIONS_WITH_CLIENT_COMPILED_KEYS.labels(route=route, auth=credential_type).inc()
