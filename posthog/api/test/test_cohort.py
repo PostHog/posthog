@@ -45,6 +45,7 @@ from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.async_deletion.async_deletion import AsyncDeletion, DeletionType
 from posthog.models.event.new_events_schema import use_new_events_schema
 from posthog.models.file_system.file_system import FileSystem
+from posthog.models.instance_setting import override_instance_config
 from posthog.models.person.util import get_person_by_id
 from posthog.models.property import BehavioralPropertyType, Property
 from posthog.models.team.team import Team
@@ -3721,6 +3722,7 @@ email@example.org,
             ("delete_that_adds_reference", "delete", False, None),
             ("static_cohort_turned_dynamic", "reactivate_static", False, None),
             ("static_cohort_turned_dynamic_with_dynamic_cohort_leaf", "reactivate_static_dynamic_leaf", False, None),
+            ("static_cohort_turned_dynamic_by_a_multipart_put", "reactivate_static_multipart", False, None),
             ("restore", "restore", False, None),
             ("rename_resending_unchanged_criteria", "rename", False, 200),
             ("rename_resending_unchanged_legacy_groups", "rename_groups", False, 200),
@@ -3816,6 +3818,14 @@ email@example.org,
                 team=self.team, name="cohort A", is_static=True, filters=filters, created_by=self.user
             )
             response = self.client.patch(f"{cohorts_url}/{cohort_a.pk}", data={"is_static": False}, format="json")
+        elif save == "reactivate_static_multipart":
+            cohort_a = Cohort.objects.create(team=self.team, name="cohort A", is_static=True, created_by=self.user)
+            # DRF reads the is_static that this form leaves out as false.
+            response = self.client.put(
+                f"{cohorts_url}/{cohort_a.pk}",
+                data={"name": "cohort A", "filters": json.dumps(filters)},
+                format="multipart",
+            )
         elif save == "reactivate_static_dynamic_leaf":
             groups = [{"properties": [{"type": "dynamic-cohort", "key": "id", "value": private.pk}]}]
             cohort_a = Cohort.objects.create(
@@ -8945,7 +8955,13 @@ class TestCohortTypeIntegration(APIBaseTest):
             (
                 "rename_resending_the_same_criteria_regrouped",
                 "active",
-                {"name": "Renamed", "value": "@posthog.com", "regrouped": True},
+                {"name": "Renamed", "value": "@posthog.com", "regrouped": "AND"},
+                200,
+            ),
+            (
+                "rename_resending_the_same_criteria_in_an_or_group",
+                "active",
+                {"name": "Renamed", "value": "@posthog.com", "regrouped": "OR"},
                 200,
             ),
             (
@@ -8975,7 +8991,7 @@ class TestCohortTypeIntegration(APIBaseTest):
         if "value" in change:
             condition = {"type": "person", "key": "email", "operator": "icontains", "value": change["value"]}
             if change.get("regrouped"):
-                condition = {"type": "AND", "values": [condition]}
+                condition = {"type": change["regrouped"], "values": [condition]}
             payload["filters"] = {"properties": {"type": "AND", "values": [condition]}}
 
         response = self.client.patch(f"/api/projects/{self.team.id}/cohorts/{cohort_id}", payload, format="json")
@@ -10231,6 +10247,50 @@ class TestCohortRealtimeSwitch(APIBaseTest):
         assert (response.status_code, response.json()["code"]) == (400, code)
         assert set(enabled.values_list("id", flat=True)) == enabled_before
         assert self._limit_events(report_user_action) == ([limit_event] if limit_event else [])
+
+    @parameterized.expand(
+        [
+            (
+                "never_joined",
+                True,
+                "This project hasn't joined the real-time cohorts beta. A project member can join from Feature "
+                "previews in PostHog, or with a personal API key or OAuth token that has the cohort:write scope.",
+            ),
+            (
+                "join_running",
+                True,
+                "Real-time cohorts are being set up for this project. Try again in a few minutes.",
+            ),
+            ("turning_on_while_the_join_is_closed", True, "Real-time cohorts aren't available for this project."),
+            (
+                "turning_off_in_a_project_that_never_joined",
+                False,
+                "Real-time cohorts aren't available for this project.",
+            ),
+        ]
+    )
+    @override_settings(
+        REALTIME_COHORT_TEAM_ALLOWLIST="none",
+        BEHAVIORAL_BACKFILL_MERGE_GATE_ATTESTED=True,
+        BEHAVIORAL_BACKFILL_DURABILITY_ATTESTED=True,
+        BEHAVIORAL_BACKFILL_PERSON_SIZING_ATTESTED=True,
+        BEHAVIORAL_BACKFILL_PERSON_TTL_ATTESTED=True,
+        BEHAVIORAL_BACKFILL_PERSON_TOPIC_BYTES_BUDGET=1_000_000,
+    )
+    def test_switching_in_a_project_that_has_not_joined_says_what_to_do(
+        self, name: str, enabled: bool, detail: str
+    ) -> None:
+        self.enterContext(
+            override_instance_config("REALTIME_COHORT_JOIN_OPEN", name != "turning_on_while_the_join_is_closed")
+        )
+        RealtimeCohortTeamAccess.objects.filter(team=self.team).delete()
+        if name == "join_running":
+            assert self.client.post(f"/api/projects/{self.team.id}/realtime_cohorts/join/").status_code == 200
+
+        response = self._switch(self._cohort(_REALTIME_PAGEVIEW_LEAF, enabled=not enabled), enabled)
+
+        assert (response.status_code, response.json()["code"]) == (400, "realtime_unavailable")
+        assert response.json()["detail"] == detail
 
     @parameterized.expand(
         [

@@ -227,7 +227,34 @@ def test_returns_mint_a_new_token_on_401_and_send_the_modified_filter_on_every_p
     assert [r.param("returnLastModifiedStartDate") for r in returns] == ["2024-06-01T10:00:00Z"] * 3
     assert returns[2].param("offset") == "200"
     assert [row["returnOrderId"] for row in result.rows] == ["RMA-1", "RMA-2"]
-    assert result.committed_states == [WalmartResumeConfig(next_cursor="?sellerId=151&limit=200&offset=200")]
+    [state] = result.committed_states
+    assert state.next_cursor == "?sellerId=151&limit=200&offset=200"
+    # Walmart rejects a modified start date sent without its end date.
+    assert state.window_end is not None
+    saved_end = datetime.fromisoformat(state.window_end).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert [r.param("returnLastModifiedEndDate") for r in returns] == [saved_end] * 3
+
+
+def test_returns_resume_with_the_saved_modified_end_date() -> None:
+    result = _driver().run(
+        "returns",
+        route(
+            {
+                "/v3/token": [TOKEN],
+                "/v3/returns": [ScriptedResponse(json={"meta": {"limit": 200}, "returnOrders": []})],
+            }
+        ),
+        resume_state=WalmartResumeConfig(
+            next_cursor="?sellerId=151&limit=200&offset=200", window_end="2024-06-02T08:00:00+00:00"
+        ),
+        incremental_field="returnOrderDate",
+        db_incremental_field_last_value="2024-06-01T10:00:00Z",
+    )
+
+    assert result.raised is None
+    [request] = [r for r in result.requests if r.path == "/v3/returns"]
+    # The offset only points at the same row while the window is the one it was read in.
+    assert (request.param("offset"), request.param("returnLastModifiedEndDate")) == ("200", "2024-06-02T08:00:00Z")
 
 
 def test_a_rejected_request_raises_with_the_walmart_error_code() -> None:

@@ -1,7 +1,8 @@
 """Stage 2: what a team's AI traffic looks like, from aggregates and from one sample of its traces.
 
-Aggregates read `events`, which a team's time range prunes to the rows it asks for. Contents come from
-the sample that `measure.py` hydrates from `ai_events`, so this module never scans contents.
+Aggregates read `events`, which a team's time range prunes to the rows it asks for. Custom property segments
+read the properties text in `ai_events` instead. Contents come from the sample that `measure.py` hydrates from
+`ai_events`, so this module never scans contents.
 """
 
 import re

@@ -16,13 +16,12 @@ from posthog.auth import (
 from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.models.utils import hash_key_value
 
-from products.session_replay.backend.api.session_recording_api import (
+from products.session_replay.backend.presentation.rate_limits import (
     LISTING_RATES,
     REPLAY_TIER_CACHE_TTL_SECONDS,
     SNAPSHOT_DEFAULT_TIER,
     SNAPSHOT_RATES,
     ListingBurstRateThrottle,
-    SessionRecordingViewSet,
     SharingTokenReplayThrottle,
     SnapshotsBurstRateThrottle,
     SnapshotsSustainedRateThrottle,
@@ -31,6 +30,7 @@ from products.session_replay.backend.api.session_recording_api import (
     listing_rates,
     snapshot_rates,
 )
+from products.session_replay.backend.presentation.views.recordings import SessionRecordingViewSet
 
 
 def _fake_personal_api_key_request():
@@ -133,7 +133,7 @@ class TestSnapshotRatesConfig(BaseTest):
 
 class TestTierAwareSnapshotThrottle(BaseTest):
     @patch(
-        "products.session_replay.backend.api.session_recording_api.get_cached_org_tier",
+        "products.session_replay.backend.presentation.rate_limits.get_cached_org_tier",
         side_effect=Exception("db gone"),
     )
     def test_tier_lookup_error_falls_back_to_default_rates(self, _mock_tier: object) -> None:
@@ -146,7 +146,7 @@ class TestTierAwareSnapshotThrottle(BaseTest):
         assert throttle.rate == expected_rate
         assert throttle.scope == "snapshots_burst_free"
 
-    @patch("products.session_replay.backend.api.session_recording_api.get_cached_org_tier")
+    @patch("products.session_replay.backend.presentation.rate_limits.get_cached_org_tier")
     def test_skips_tier_lookup_for_non_personal_api_key_requests(self, mock_tier) -> None:
         throttle = SnapshotsBurstRateThrottle()
         view = type("FakeView", (), {"team_id": 1})()
@@ -158,7 +158,7 @@ class TestTierAwareSnapshotThrottle(BaseTest):
         assert throttle.rate == original_rate
         assert throttle.scope == "snapshots_burst"
 
-    @patch("products.session_replay.backend.api.session_recording_api.get_cached_org_tier", return_value="paid")
+    @patch("products.session_replay.backend.presentation.rate_limits.get_cached_org_tier", return_value="paid")
     def test_applies_tier_rates_for_personal_api_key_requests(self, _mock_tier) -> None:
         throttle = SnapshotsBurstRateThrottle()
         view = type("FakeView", (), {"team_id": 1})()
@@ -179,7 +179,7 @@ class TestTierAwareSnapshotThrottle(BaseTest):
         assert throttle.scope == "snapshots_burst_free"
 
     @override_settings(SNAPSHOT_RATE_PAID_BURST="200/minute")
-    @patch("products.session_replay.backend.api.session_recording_api.get_cached_org_tier", return_value="paid")
+    @patch("products.session_replay.backend.presentation.rate_limits.get_cached_org_tier", return_value="paid")
     def test_rate_limits_are_configurable_via_django_settings(self, _mock_tier) -> None:
         throttle = SnapshotsBurstRateThrottle()
         view = type("FakeView", (), {"team_id": 1})()
@@ -250,7 +250,7 @@ class TestTierAwareListingThrottle(SimpleTestCase):
         self.addCleanup(rate_limit_patcher.stop)
 
     @patch(
-        "products.session_replay.backend.api.session_recording_api.get_cached_org_tier",
+        "products.session_replay.backend.presentation.rate_limits.get_cached_org_tier",
         side_effect=Exception("db gone"),
     )
     def test_tier_lookup_error_falls_back_to_default_rates(self, _mock_tier: object) -> None:
@@ -262,7 +262,7 @@ class TestTierAwareListingThrottle(SimpleTestCase):
         expected_rate = LISTING_RATES[SNAPSHOT_DEFAULT_TIER]["listing_burst"]
         assert throttle.rate == expected_rate
 
-    @patch("products.session_replay.backend.api.session_recording_api.get_cached_org_tier")
+    @patch("products.session_replay.backend.presentation.rate_limits.get_cached_org_tier")
     def test_skips_tier_lookup_for_non_personal_api_key_requests(self, mock_tier) -> None:
         throttle = ListingBurstRateThrottle()
         view = type("FakeView", (), {"team_id": 1})()
@@ -273,7 +273,7 @@ class TestTierAwareListingThrottle(SimpleTestCase):
         mock_tier.assert_not_called()
         assert throttle.rate == original_rate
 
-    @patch("products.session_replay.backend.api.session_recording_api.get_cached_org_tier", return_value="paid")
+    @patch("products.session_replay.backend.presentation.rate_limits.get_cached_org_tier", return_value="paid")
     def test_applies_tier_rates_for_personal_api_key_requests(self, _mock_tier) -> None:
         throttle = ListingBurstRateThrottle()
         view = type("FakeView", (), {"team_id": 1})()
@@ -292,7 +292,7 @@ class TestTierAwareListingThrottle(SimpleTestCase):
         assert throttle.rate == expected_rate
 
     @override_settings(LISTING_RATE_PAID_BURST="200/minute")
-    @patch("products.session_replay.backend.api.session_recording_api.get_cached_org_tier", return_value="paid")
+    @patch("products.session_replay.backend.presentation.rate_limits.get_cached_org_tier", return_value="paid")
     def test_rate_limits_are_configurable_via_django_settings(self, _mock_tier) -> None:
         throttle = ListingBurstRateThrottle()
         view = type("FakeView", (), {"team_id": 1})()
@@ -322,7 +322,7 @@ class TestSnapshotAndListingThrottlesUseIndependentRates(BaseTest):
 
 
 def _counter_value(location: str, auth_type: str) -> float:
-    from products.session_replay.backend.api.session_recording_api import SESSION_RECORDING_THROTTLED
+    from products.session_replay.backend.presentation.rate_limits import SESSION_RECORDING_THROTTLED
 
     sample = SESSION_RECORDING_THROTTLED.labels(location=location, auth_type=auth_type)
     return sample._value.get()  # prometheus_client's internal counter accessor
@@ -401,7 +401,7 @@ class TestSharingTokenReplayThrottle(SimpleTestCase):
 
         assert throttle.rate == "42/minute"
 
-    @patch("products.session_replay.backend.api.session_recording_api.is_rate_limit_enabled", return_value=False)
+    @patch("products.session_replay.backend.presentation.rate_limits.is_rate_limit_enabled", return_value=False)
     def test_allow_request_short_circuits_when_kill_switch_off(self, _mock) -> None:
         throttle = SharingTokenReplayThrottle()
         view = type("FakeView", (), {"team_id": 1})()
@@ -409,9 +409,9 @@ class TestSharingTokenReplayThrottle(SimpleTestCase):
         for _ in range(10_000):
             assert throttle.allow_request(_fake_sharing_token_request("token"), view=view) is True
 
-    @patch("products.session_replay.backend.api.session_recording_api.is_rate_limit_enabled", return_value=True)
+    @patch("products.session_replay.backend.presentation.rate_limits.is_rate_limit_enabled", return_value=True)
     @patch(
-        "products.session_replay.backend.api.session_recording_api.team_is_allowed_to_bypass_throttle",
+        "products.session_replay.backend.presentation.rate_limits.team_is_allowed_to_bypass_throttle",
         return_value=True,
     )
     def test_allow_request_short_circuits_for_bypass_listed_team(self, _mock_bypass, _mock_enabled) -> None:
@@ -422,7 +422,7 @@ class TestSharingTokenReplayThrottle(SimpleTestCase):
         for _ in range(10_000):
             assert throttle.allow_request(_fake_sharing_token_request("token"), view=view) is True
 
-    @patch("products.session_replay.backend.api.session_recording_api.is_rate_limit_enabled", return_value=True)
+    @patch("products.session_replay.backend.presentation.rate_limits.is_rate_limit_enabled", return_value=True)
     @override_settings(REPLAY_SHARING_TOKEN_RATE="2/minute")
     def test_allow_request_emits_throttled_counter_on_rejection(self, _mock) -> None:
         throttle = SharingTokenReplayThrottle()
@@ -432,7 +432,7 @@ class TestSharingTokenReplayThrottle(SimpleTestCase):
         # Burn the bucket then attempt one more — only the rejected one bumps the counter.
         with (
             patch(
-                "products.session_replay.backend.api.session_recording_api.team_is_allowed_to_bypass_throttle",
+                "products.session_replay.backend.presentation.rate_limits.team_is_allowed_to_bypass_throttle",
                 return_value=False,
             ),
             patch("posthog.rate_limit.team_is_allowed_to_bypass_throttle", return_value=False),
@@ -490,12 +490,12 @@ class TestSessionRecordingViewSetThrottleSelection(BaseTest):
 
 
 class TestSnapshotUserRateThrottle(SimpleTestCase):
-    @patch("products.session_replay.backend.api.session_recording_api.capture_exception")
+    @patch("products.session_replay.backend.presentation.rate_limits.capture_exception")
     @patch(
-        "products.session_replay.backend.api.session_recording_api.team_is_allowed_to_bypass_throttle",
+        "products.session_replay.backend.presentation.rate_limits.team_is_allowed_to_bypass_throttle",
         return_value=False,
     )
-    @patch("products.session_replay.backend.api.session_recording_api.is_rate_limit_enabled", return_value=True)
+    @patch("products.session_replay.backend.presentation.rate_limits.is_rate_limit_enabled", return_value=True)
     def test_allows_the_fetch_when_the_cache_errors(self, _enabled, _bypass, mock_capture) -> None:
         throttle = SnapshotsUserBurstRateThrottle()
         throttle.cache = MagicMock(get=MagicMock(side_effect=ConnectionError("cache unavailable")))

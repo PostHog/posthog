@@ -6,9 +6,11 @@ import { Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState
 import { COMPARE_FILTER_TYPE } from '../../filters/compare/compareFilterSpec'
 import { FilterControlsContext, FiltersContext } from '../../filters/filtersContext'
 import { TIME_FILTER_TYPE } from '../../filters/time/timeFilterSpec'
+import { ownTime, usePanelFilters } from '../../query/panelFilters'
 import type { DataFrame, RunQuery } from '../../query/queryTypes'
 import { useQueryFrames } from '../../query/useQueryFrames'
 import { ErrorBoundary, PANEL_ERROR_TAG } from '../core/ErrorBoundary'
+import { IgnoredFiltersNote } from '../core/IgnoredFiltersNote'
 import { type ContentPanel } from '../core/panelSchema'
 import { HoldsLoad, PanelCrashed, PanelLoading, PanelMessage } from '../core/PanelView'
 import { useTileBackground } from '../core/tileBackground'
@@ -22,15 +24,9 @@ import {
     withClickProperty,
 } from './chartClick'
 import { ChartClickMenu, type OpenChartClick } from './ChartClickMenu'
-import {
-    type ChartConfig,
-    chartFilters,
-    chartTargets,
-    chartTimeOverride,
-    hasNoOwnRange,
-    rejectedOverrideCount,
-} from './chartSpec'
+import { type ChartConfig, chartTargets, hasNoOwnRange } from './chartSpec'
 import { type TargetFailure, combineTargetResults } from './data/targetResults'
+import { showFrames } from './shownFrames'
 import type { ChartStates, VizDefinition } from './vizTypes'
 
 function DefaultEmpty(): JSX.Element {
@@ -82,34 +78,8 @@ function TargetFailures({ failures }: { failures: TargetFailure[] }): JSX.Elemen
     )
 }
 
-function IgnoredOverrides({ count }: { count: number }): JSX.Element | null {
-    if (count === 0) {
-        return null
-    }
-    return (
-        <p
-            className="ChartPanel__note ChartPanel__ignored"
-            title="This dashboard has no filter of that kind, or the saved value doesn't fit it."
-        >
-            {count === 1
-                ? "1 of this chart's filters isn't applied"
-                : `${count} of this chart's filters aren't applied`}
-        </p>
-    )
-}
-
 /** Returns one of `ACCENT_COLORS`, any CSS color, or null for the tile's own background. */
 export type ChartBackgroundColor = (chart: { panel: ContentPanel<ChartConfig>; frames: DataFrame[] }) => string | null
-
-// A menu entry is built before the chart's data arrives and outside its component, so it reads the frames from here.
-// Keyed by mounted chart too, as a panel can show twice, such as in the grid and a slideshow.
-const shownFrames = new WeakMap<ContentPanel<ChartConfig>, Map<object, DataFrame[]>>()
-
-/** The frames the panel's chart last drew, or undefined while it has none, such as before its first result. */
-export function shownFramesOf(panel: ContentPanel<ChartConfig>): DataFrame[] | undefined {
-    const byChart = shownFrames.get(panel)
-    return byChart ? [...byChart.values()].at(-1) : undefined
-}
 
 export function hasNoValues(frames: DataFrame[]): boolean {
     return frames.every((frame) => frame.fields.every((field) => field.values.length === 0))
@@ -137,27 +107,15 @@ function ChartData({
     clickActions?: ChartClickAction[]
     defaultClick?: string
 }): JSX.Element {
-    const { time: surroundingTime, filters: surroundingFilters } = useContext(FiltersContext)
-    const filterKinds = useContext(FilterControlsContext).filters?.kinds
     const ignoredTypes = useMemo(
         () => [
-            ...(panel.config.ignoredFilterTypes ?? []),
             ...(viz.ignoredFilterTypes ?? []),
             // A chart that can't draw an earlier period runs its query without one.
             ...(viz.drawsPrevious ? [] : [COMPARE_FILTER_TYPE]),
         ],
-        [panel.config.ignoredFilterTypes, viz.ignoredFilterTypes, viz.drawsPrevious]
+        [viz.ignoredFilterTypes, viz.drawsPrevious]
     )
-    const filters = useMemo(
-        () => chartFilters(surroundingFilters, panel.config.filterOverrides, ignoredTypes, filterKinds),
-        [surroundingFilters, panel.config.filterOverrides, ignoredTypes, filterKinds]
-    )
-    const ignoredOverrides = useMemo(
-        () => rejectedOverrideCount(panel.config.filterOverrides, filterKinds),
-        [panel.config.filterOverrides, filterKinds]
-    )
-    const ignoresTime = ignoredTypes.includes(TIME_FILTER_TYPE)
-    const time = chartTimeOverride(panel.config) ?? (ignoresTime ? undefined : surroundingTime)
+    const { time, filters, ownsTime, rejectedOverrides: ignoredOverrides } = usePanelFilters(panel.config, ignoredTypes)
     const targets = chartTargets(panel.config)
     // Filters are left out when empty, so a chart's cached result from before any filter existed still matches.
     const results = useQueryFrames(
@@ -180,12 +138,7 @@ function ChartData({
         if (result.status !== 'ready') {
             return
         }
-        const byChart = shownFrames.get(panel) ?? new Map<object, DataFrame[]>()
-        shownFrames.set(panel, byChart)
-        byChart.set(chart, result.frames)
-        return () => {
-            byChart.delete(chart)
-        }
+        return showFrames(panel, chart, result.frames)
     }, [panel, result, chart])
     const frames = result.status === 'ready' ? result.frames : null
     useTileBackground(
@@ -200,10 +153,10 @@ function ChartData({
     // A chart with its own range, or one that ignores time, ignores the surrounding one, so a drag across it must not change that range.
     const vizControls = useMemo(
         () =>
-            chartTimeOverride(panel.config) || ignoresTime
+            ownsTime
                 ? { ...controls, saved: controls.saved?.filter((filter) => filter.type !== TIME_FILTER_TYPE) }
                 : controls,
-        [controls, panel.config, ignoresTime]
+        [controls, ownsTime]
     )
     // Charts draw on a canvas and only report what was clicked, so the menu opens where the pointer last went down.
     const pointer = useRef({ x: 0, y: 0, modified: false })
@@ -268,7 +221,7 @@ function ChartData({
             }}
         >
             <TargetFailures failures={result.failures} />
-            <IgnoredOverrides count={ignoredOverrides} />
+            <IgnoredFiltersNote count={ignoredOverrides} noun="chart" />
             {isEmpty(result.frames, options) ? (
                 <Empty options={options} />
             ) : (
@@ -328,7 +281,7 @@ export function ChartPanel({
     if (!runQuery) {
         return <PanelMessage title={viz.label} />
     }
-    if (!(chartTimeOverride(panel.config) ?? surroundingTime) && chartTargets(panel.config).some(hasNoOwnRange)) {
+    if (!(ownTime(panel.config.filterOverrides) ?? surroundingTime) && chartTargets(panel.config).some(hasNoOwnRange)) {
         return (
             <PanelMessage
                 problem="invalidSettings"

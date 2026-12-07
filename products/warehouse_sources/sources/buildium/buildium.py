@@ -7,14 +7,15 @@ from products.warehouse_sources.sources.buildium.settings import (
     BASE_URL,
     CREDENTIAL_PROBE_PATHS,
     CUSTOM_FIELD_ENTITY_TYPES,
+    DATE_ONLY_UPDATE_FILTERS,
     ENDPOINTS,
     EXCLUDED_COLUMNS,
+    FAN_OUT_PARENTS,
     GL_ACCOUNT_BATCH_SIZE,
     GL_ACCOUNTS_PATH,
     GL_TRANSACTIONS_END_DATE,
     GL_TRANSACTIONS_START_DATE,
     INCREMENTAL_FIELDS,
-    LEASE_TRANSACTIONS_PARENT,
     ORDER_BY,
     PAGE_SIZE,
     PRIMARY_KEYS,
@@ -30,6 +31,7 @@ from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     ResumeHook,
     SourceResponse,
+    format_datetime,
     frozen,
     make_tracked_session,
     rest_api_resource,
@@ -113,36 +115,33 @@ def _drop_columns(columns: tuple[str, ...]) -> Callable[[dict[str, Any]], dict[s
     return drop
 
 
-def _lease_transactions_resource(client: ClientConfig, team_id: int, job_id: str) -> Resource:
+def _fan_out_resource(client: ClientConfig, endpoint: str, team_id: int, job_id: str) -> Resource:
+    parent, path_param = FAN_OUT_PARENTS[endpoint]
     rest_config: RESTAPIConfig = {
         "client": client,
         "resources": [
             {
-                "name": LEASE_TRANSACTIONS_PARENT,
-                "endpoint": {
-                    "path": ENDPOINTS[LEASE_TRANSACTIONS_PARENT],
-                    "data_selector": "$",
-                    "params": {"orderby": "Id asc"},
-                },
+                "name": parent,
+                "endpoint": {"path": ENDPOINTS[parent], "data_selector": "$", "params": {"orderby": "Id asc"}},
             },
             {
-                "name": "lease_transactions",
+                "name": endpoint,
                 "include_from_parent": ["Id"],
                 "endpoint": {
-                    "path": ENDPOINTS["lease_transactions"],
+                    "path": ENDPOINTS[endpoint],
                     "data_selector": "$",
                     "params": {
-                        "leaseId": {"type": "resolve", "resource": LEASE_TRANSACTIONS_PARENT, "field": "Id"},
+                        path_param: {"type": "resolve", "resource": parent, "field": "Id"},
                         "orderby": "Id asc",
                     },
-                    # A lease deleted after the lease listing has no transactions left to read.
+                    # A parent deleted after the parent listing has no child rows left to read.
                     "response_actions": [{"status_code": 404, "action": "ignore"}],
                 },
             },
         ],
     }
     resources = rest_api_resources(rest_config, team_id, job_id, None)
-    return next(resource for resource in resources if resource.name == "lease_transactions")
+    return next(resource for resource in resources if resource.name == endpoint)
 
 
 def _custom_field_definitions_resource(client: ClientConfig, entity_type: str, team_id: int, job_id: str) -> Resource:
@@ -216,7 +215,10 @@ def buildium_source(
     incremental = should_use_incremental_field and endpoint in INCREMENTAL_FIELDS
     updated_from = None
     if incremental and db_incremental_field_last_value is not None:
-        updated_from = _format_watermark(db_incremental_field_last_value)
+        if endpoint in DATE_ONLY_UPDATE_FILTERS:
+            updated_from = format_datetime(db_incremental_field_last_value, "date")
+        else:
+            updated_from = _format_watermark(db_incremental_field_last_value)
 
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     if resume is not None:
@@ -241,9 +243,9 @@ def buildium_source(
         resource = Resource(
             _iter_custom_field_definitions, name=endpoint, hints=template._hints, args=(client, team_id, job_id)
         )
-    elif endpoint == "lease_transactions":
-        # Fan-out resources cannot resume, so this table restarts from the first lease after a hand-off.
-        resource = _lease_transactions_resource(client, team_id, job_id)
+    elif endpoint in FAN_OUT_PARENTS:
+        # Fan-out resources cannot resume, so these tables restart from the first parent after a hand-off.
+        resource = _fan_out_resource(client, endpoint, team_id, job_id)
     elif endpoint == "general_ledger_transactions":
         params.update({"startdate": GL_TRANSACTIONS_START_DATE, "enddate": GL_TRANSACTIONS_END_DATE})
 

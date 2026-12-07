@@ -133,6 +133,7 @@ export function WebVitalsAutocaptureSettings(): JSX.Element {
             autocapture_web_vitals_opt_in: checked,
         })
     }
+    // oxlint-disable-next-line react-doctor/rendering-hoist-jsx
     const metricSwitches = (
         <>
             <WebVitalsAllowedMetricSwitch metric="CLS" />

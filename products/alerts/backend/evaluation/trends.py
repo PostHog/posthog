@@ -186,7 +186,7 @@ class _PreparedExtraction:
     @classmethod
     def of(cls, settings: TrendsThresholdSettings, raw_query: object) -> Self:
         query = TrendsQuery.model_validate(raw_query)
-        if not settings.config or settings.config.get("type") != "TrendsAlertConfig":
+        if not isinstance(settings.config, dict) or settings.config.get("type") != "TrendsAlertConfig":
             raise AlertExtractionError(INSIGHT_TYPE_CHANGED_MESSAGE)
         config = TrendsAlertConfig.model_validate(settings.config)
         condition = AlertCondition.model_validate(settings.condition)

@@ -14,10 +14,13 @@ from posthog.clickhouse.client import sync_execute
 from posthog.constants import AvailableFeature
 from posthog.jwt import PosthogJwtAudience, decode_jwt
 from posthog.models.organization import OrganizationMembership
+from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.models.user import User
 from posthog.models.utils import uuid7
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.dashboards.backend.models.dashboard import Dashboard
+from products.product_analytics.backend.facade.models import Insight
 from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.models import SessionRecording
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
@@ -79,34 +82,69 @@ class TestSessionRecordingsSharing(APIBaseTest, ClickhouseTestMixin, QueryMatchi
         [
             (
                 "accessing a different session ID than the one shared",
-                lambda self, token: f"/api/projects/{self.team.id}/session_recordings/2?sharing_access_token={token}",
+                "recording",
+                lambda self: f"/api/projects/{self.team.id}/session_recordings/2",
+            ),
+            (
+                "accessing another recording with a row in the same team",
+                "recording",
+                lambda self: f"/api/projects/{self.team.id}/session_recordings/{self.other_session_id}",
+            ),
+            (
+                "accessing another recording's snapshots in the same team",
+                "recording",
+                lambda self: f"/api/projects/{self.team.id}/session_recordings/{self.other_session_id}/snapshots",
             ),
             (
                 "accessing the list endpoint (not allowed with sharing token)",
-                lambda self, token: f"/api/projects/{self.team.id}/session_recordings?sharing_access_token={token}",
+                "recording",
+                lambda self: f"/api/projects/{self.team.id}/session_recordings",
             ),
             (
                 "accessing with a non-existent team ID",
-                lambda self, token: f"/api/projects/12345/session_recordings?sharing_access_token={token}",
+                "recording",
+                lambda self: "/api/projects/12345/session_recordings",
             ),
             (
                 "accessing the same session from a different team",
-                lambda self, token: (
-                    f"/api/projects/{self.other_team.id}/session_recordings/{self.session_id}?sharing_access_token={token}"
-                ),
+                "recording",
+                lambda self: f"/api/projects/{self.other_team.id}/session_recordings/{self.session_id}",
+            ),
+            (
+                "accessing a recording with a dashboard's token",
+                "dashboard",
+                lambda self: f"/api/projects/{self.team.id}/session_recordings/{self.session_id}",
+            ),
+            (
+                "accessing a recording's snapshots with an insight's token",
+                "insight",
+                lambda self: f"/api/projects/{self.team.id}/session_recordings/{self.session_id}/snapshots",
             ),
         ]
     )
+    @override_settings(REPLAY_PROXY_JWT_SECRET="replay-proxy-key")
     @time_machine.travel("2023-01-01T12:00:00Z", tick=False)
-    def test_sharing_token_forbidden_access_scenarios(self, _name: str, url_builder) -> None:
+    def test_sharing_token_forbidden_access_scenarios(self, _name: str, shared: str, url_builder) -> None:
         self.other_team = create_team(organization=self.organization)
+        self.other_session_id = str(uuid7())
+        self.produce_replay_summary("other_user", self.other_session_id, now() - relativedelta(days=1))
+        SessionRecording.objects.create(team=self.team, session_id=self.other_session_id)
 
-        token = self._enable_sharing(self.session_id)
+        if shared == "recording":
+            token = self._enable_sharing(self.session_id)
+        else:
+            shared_object = (
+                Dashboard.objects.create(team=self.team)
+                if shared == "dashboard"
+                else Insight.objects.create(team=self.team)
+            )
+            token = SharingConfiguration.objects.create(
+                team=self.team, enabled=True, **{shared: shared_object}
+            ).access_token
 
         self.client.logout()
 
-        url = url_builder(self, token)
-        response = self.client.get(url)
+        response = self.client.get(f"{url_builder(self)}?sharing_access_token={token}")
         assert response.status_code == status.HTTP_403_FORBIDDEN
 
     @time_machine.travel("2023-01-01T12:00:00Z", tick=False)

@@ -21,6 +21,7 @@ and fills its option only when that option is unset.
 
 from __future__ import annotations
 
+import json
 import time
 import random
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -292,6 +293,51 @@ def _resolve_scalar(
     return legacy
 
 
+def _pop_string_property(props: dict[str, Any], key: str) -> Optional[str]:
+    """Remove and return ``props[key]`` only when it is a string.
+
+    Capture v1 rejects the whole request when a top-level ``session_id`` or ``window_id``
+    is not a string, so any other value stays in ``properties``, as legacy capture kept it.
+    """
+    value = props.get(key)
+    if not isinstance(value, str):
+        return None
+    del props[key]
+    return value
+
+
+def _resolve_string_field(
+    explicit: Any,
+    props: dict[str, Any],
+    prop_key: str,
+    *,
+    field: str,
+    event_source: str,
+) -> Optional[str]:
+    """Resolve a top-level field that capture v1 requires to be a string.
+
+    The explicit field wins over the ``prop_key`` property. A winner that is not a string
+    goes into ``properties`` instead, for the same reason as in ``_pop_string_property``.
+    """
+    resolved = _resolve_scalar(explicit, _pop_string_property(props, prop_key), field=field, event_source=event_source)
+    if resolved is None or isinstance(resolved, str):
+        return resolved
+    props[prop_key] = resolved
+    return None
+
+
+def _distinct_id_text(value: Any) -> str:
+    """Return ``value`` as capture v1's string ``distinct_id``.
+
+    Capture v1 rejects the whole request when ``distinct_id`` is not a string. Any other
+    JSON value becomes its JSON text with sorted keys, as legacy capture stored it.
+    Raises ``TypeError`` or ``ValueError`` when the value is not JSON.
+    """
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
 @frozen
 class EventIdentity:
     """The two fields the routing checks had to read, kept named so a caller
@@ -334,17 +380,11 @@ def _normalize_options_and_properties(
         if resolved is not None:
             options[opt_key] = resolved
 
-    session_id: Optional[str] = _resolve_scalar(
-        event_dict.get("session_id"),
-        props.pop("$session_id", None),
-        field="session_id",
-        event_source=event_source,
+    session_id = _resolve_string_field(
+        event_dict.get("session_id"), props, "$session_id", field="session_id", event_source=event_source
     )
-    window_id: Optional[str] = _resolve_scalar(
-        event_dict.get("window_id"),
-        props.pop("$window_id", None),
-        field="window_id",
-        event_source=event_source,
+    window_id = _resolve_string_field(
+        event_dict.get("window_id"), props, "$window_id", field="window_id", event_source=event_source
     )
 
     # Function-level override: when the caller says no person processing,
@@ -408,12 +448,17 @@ def _validate_event(ev: dict[str, Any], *, event_source: str, ai_lane: bool) -> 
         if value is not None and not isinstance(value, dict):
             raise CaptureInternalError(f"{fn} ({event_source}, {event_name}): {key} must be a dict")
 
-    distinct_id: str = ev.get("distinct_id", "")
-    if not distinct_id:
-        props = ev.get("properties") or {}
-        distinct_id = props.get("distinct_id", "")
-    if not distinct_id:
+    raw_distinct_id: Any = ev.get("distinct_id")
+    if raw_distinct_id in (None, ""):
+        raw_distinct_id = (ev.get("properties") or {}).get("distinct_id")
+    if raw_distinct_id in (None, ""):
         raise CaptureInternalError(f"{fn} ({event_source}, {event_name}): distinct_id is required")
+    try:
+        distinct_id = _distinct_id_text(raw_distinct_id)
+    except (TypeError, ValueError) as err:
+        raise CaptureInternalError(
+            f"{fn} ({event_source}, {event_name}): distinct_id must be a string or JSON value"
+        ) from err
 
     return EventIdentity(event_name=event_name, distinct_id=distinct_id)
 
@@ -948,6 +993,11 @@ def capture_batch_internal(
     │ window_id               │ $window_id                 │ None/omitted │
     └─────────────────────────┴────────────────────────────┴──────────────┘
 
+    Capture v1 rejects the whole request when one of these fields is not a string, so a
+    ``$session_id`` or ``$window_id`` property moves only when it is a string, and a
+    non-string ``session_id`` or ``window_id`` field goes into ``properties`` under that
+    property instead. A non-string ``distinct_id`` is sent as its JSON text.
+
     When an option and its legacy $-property are both set, the option wins and
     ``capture_v1_internal_option_conflict`` counts the conflict; nothing is logged.  The
     legacy property is always removed from ``properties``, and it fills the option only
@@ -964,7 +1014,8 @@ def capture_batch_internal(
     Args:
         events: list of event dicts to capture. Each MUST include:
             - ``event`` (str): event name
-            - ``distinct_id`` (str): required; may alternatively appear in ``properties``
+            - ``distinct_id`` (str, or a JSON value sent as its JSON text): required; may
+              alternatively appear in ``properties``
             - ``properties`` (dict): event properties (required; can be empty)
             Optional per-event fields:
             - ``timestamp`` (str | datetime): defaults to now UTC if absent

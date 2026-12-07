@@ -9,6 +9,7 @@ import time
 import uuid
 import asyncio
 import datetime
+import contextlib
 from collections import defaultdict
 from dataclasses import dataclass
 from functools import reduce
@@ -45,6 +46,7 @@ from django.utils import timezone
 
 import httpx
 import structlog
+from redis.exceptions import LockError
 
 from posthog.api.embedding_worker import EmbeddingResponse, async_generate_embedding, generate_embedding
 from posthog.dataclasses import frozen
@@ -53,6 +55,7 @@ from posthog.llm.gateway_client import build_anthropic_client, team_distinct_id
 from posthog.models.scoping import team_scope, with_team_scope
 from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.team.team import Team
+from posthog.redis import get_client
 from posthog.security.url_validation import is_url_allowed
 from posthog.sync import database_sync_to_async
 from posthog.uuidt import uuid7
@@ -1318,6 +1321,14 @@ def delete_source(source_id: UUID, team_id: int) -> bool:
 # --- File sources ------------------------------------------------------------
 
 
+# A crashed request cannot release its lock, so the lock expires just after the parse deadline.
+_FILE_PARSE_LOCK_SECONDS = int(file_parse.PARSE_TIMEOUT_SECONDS) + 10
+
+
+def file_parse_lock_key(team_id: int) -> str:
+    return f"business_knowledge_file_parse:{team_id}"
+
+
 def _size_cap_label(num_bytes: int) -> str:
     """Print a byte cap. Integer division by 1 MiB prints 0 MB for any cap under 1 MiB."""
     mebibytes = num_bytes / (1024 * 1024)
@@ -1348,7 +1359,16 @@ def create_file_source(
     if _count_sources(team_id) >= MAX_SOURCES_PER_TEAM:
         raise QuotaExceededError(f"Team already has {MAX_SOURCES_PER_TEAM} knowledge sources.")
 
-    parsed = file_parse.parse_file(file_data, original_filename)
+    lock_key = file_parse_lock_key(team_id)
+    lock = get_client().lock(lock_key, timeout=_FILE_PARSE_LOCK_SECONDS, blocking=False)
+    if not lock.acquire():
+        raise SourceBusyError("Another file is already being processed for this project.")
+    try:
+        parsed = file_parse.parse_file(file_data, original_filename)
+    finally:
+        # After the lock expires, the key can belong to a newer request, and release refuses a lock it does not own.
+        with contextlib.suppress(LockError):
+            lock.release()
     text = parsed.content
 
     if len(text.encode("utf-8")) > MAX_PARSED_FILE_TEXT_BYTES:

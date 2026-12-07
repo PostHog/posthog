@@ -27,7 +27,7 @@ from products.replay_vision.backend.consent import is_ai_data_processing_approve
 from products.replay_vision.backend.core.scanners.stored_config import parse_scanner_config
 from products.replay_vision.backend.distinct_ids import replay_vision_distinct_id
 from products.replay_vision.backend.gemini_client import AI_PRODUCT, FAST_TEXT_MODEL, replay_gemini_client
-from products.replay_vision.backend.highlight_rank import ISSUE_CATEGORIES
+from products.replay_vision.backend.highlight_rank.taxonomy import ISSUE_CATEGORIES
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
 from products.replay_vision.backend.models.replay_observation_rank import ReplayObservationRank
 from products.replay_vision.backend.models.replay_scanner import PromptValence, ReplayScanner, ScannerType

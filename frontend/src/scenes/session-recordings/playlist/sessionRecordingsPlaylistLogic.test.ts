@@ -229,6 +229,25 @@ describe('sessionRecordingsPlaylistLogic', () => {
         })
     })
 
+    it.each([
+        ['a recording is selected', (): void => logic.actions.setSelectedRecordingId(aRecording.id)],
+        ['the list scrolls to its top', (): void => logic.actions.maybeLoadSessionRecordings('newer')],
+    ])('keeps filter results out of a pinned-only list when %s', async (_, trigger) => {
+        clearMemoizedListResponses()
+        logic = sessionRecordingsPlaylistLogic({
+            logicKey: 'pinned-only',
+            pinnedRecordings: [aRecording],
+            onlyPinned: true,
+        })
+        const unmount = logic.mount()
+        try {
+            await expectLogic(logic, trigger).toFinishAllListeners()
+            expect(logic.values.otherRecordings).toEqual([])
+        } finally {
+            unmount()
+        }
+    })
+
     describe('loading older pages of only live recordings', () => {
         const page = (index: number, ongoing: boolean, hasNext: boolean): Record<string, unknown> => ({
             has_next: hasNext,
@@ -252,7 +271,6 @@ describe('sessionRecordingsPlaylistLogic', () => {
             })
             clearMemoizedListResponses()
             featureFlagLogic.mount()
-            featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.REPLAY_WATCH_LAYOUT]: 'compact' })
             logic = sessionRecordingsPlaylistLogic({ logicKey: `live-pages-${requests}`, watchLayout })
             logic.mount()
             await expectLogic(logic).toDispatchActions(['loadSessionRecordingsSuccess'])

@@ -285,6 +285,7 @@ export function MultiQuestionFormInput({ form, initialAnswers = {} }: MultiQuest
                     rightSlotClassName="pr-1 bg-unset"
                 />
             )}
+            {/* oxlint-disable-next-line react-doctor/no-tailwind-layout-transition */}
             <div
                 className="transition-[height] duration-150 motion-reduce:transition-none"
                 // eslint-disable-next-line react/forbid-dom-props

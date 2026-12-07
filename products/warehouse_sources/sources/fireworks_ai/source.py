@@ -53,7 +53,7 @@ class FireworksAISource(ResumableSource[FireworksAISourceConfig, FireworksAIResu
             category=DataWarehouseSourceCategory.ENGINEERING___MONITORING,
             label="Fireworks AI",
             releaseStatus=ReleaseStatus.GA,
-            caption="""Enter your Fireworks AI API key and account ID to sync your models, datasets, deployments, routers, fine-tuning jobs, batch inference jobs, evaluations, account users, and token and spend usage into the PostHog Data warehouse.
+            caption="""Enter your Fireworks AI API key and account ID to sync your models, datasets, deployments, deployment shape versions, routers, fine-tuning jobs, batch inference jobs, evaluations, stored responses, accounts, account users, token and spend usage, and billing summaries into the PostHog Data warehouse.
 
 You can find or create an API key in your [Fireworks AI account settings](https://app.fireworks.ai/settings/users/api-keys). Your account ID is shown in your account settings and in every resource name (`accounts/<account-id>/...`).""",
             iconPath="/static/services/fireworks_ai.svg",
@@ -109,8 +109,8 @@ You can find or create an API key in your [Fireworks AI account settings](https:
     ) -> list[SourceSchema]:
         # The list endpoints document an AIP-160 `filter` param but not its filterable fields, and
         # we could not verify server-side timestamp filtering, so every collection is full refresh
-        # only. `account_usage` windows on a documented startTime/endTime filter and is the one
-        # table that can sync incrementally (see settings.py).
+        # only. `account_usage` and `billing_summary` window on a documented startTime/endTime
+        # filter and are the tables that can sync incrementally (see settings.py).
         schemas = [
             SourceSchema(
                 name=endpoint,
