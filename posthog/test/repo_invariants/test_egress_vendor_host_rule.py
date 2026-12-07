@@ -19,9 +19,11 @@ _HOST_RULE = _REPO_ROOT / ".semgrep/rules/devex/vendor-api-hosts-go-through-egre
 # Packages under posthog/egress/ that every domain shares, rather than domains.
 _SHARED_PACKAGES = {"limiter", "observability", "transport", "test"}
 
-# GitHub joins the host rule once github_request takes a path, because its callers still write full
-# URLs. GitLab and Browserless call a host that the customer or the operator configures.
-_DOMAINS_OUTSIDE_THE_HOST_RULE = {"github", "gitlab", "browserless"}
+# GitLab and Browserless call a host that the customer or the operator configures.
+_DOMAINS_OUTSIDE_THE_HOST_RULE = {"gitlab", "browserless"}
+
+# The Content Security Policy and public asset links name the raw GitHub host, so the rule leaves it out.
+_HOST_CONSTANTS_OUTSIDE_THE_HOST_RULE = {("github", "_RAW_URL")}
 
 
 def _domain_dirs() -> list[Path]:
@@ -71,8 +73,8 @@ def test_every_domain_host_is_private_and_in_the_vendor_host_rule() -> None:
     uncovered = [
         f"{domain.name}: {host}"
         for domain in domains
-        for host in _host_constants(domain).values()
-        if not regex.match(host)
+        for name, host in _host_constants(domain).items()
+        if (domain.name, name) not in _HOST_CONSTANTS_OUTSIDE_THE_HOST_RULE and not regex.match(host)
     ]
     # A caller that imports a public host constant can send a raw call that the rule cannot see.
     exported = [

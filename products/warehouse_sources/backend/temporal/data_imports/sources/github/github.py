@@ -21,7 +21,6 @@ from urllib3.util.retry import Retry
 
 from posthog.egress.github.limiter import github_installation_pace_seconds
 from posthog.egress.github.transport import (
-    GITHUB_API_URL,
     GitHubEgressBudgetExhausted,
     GitHubRateLimitError,
     github_api_path,
@@ -263,8 +262,8 @@ def _build_initial_url(config: GithubEndpointConfig, repository: str, params: di
     # str.format ignores extra kwargs, so passing organization is safe for repo-only paths too.
     path = config.path.format(repository=repository, organization=_organization_from_repository(repository))
     if not params:
-        return f"{GITHUB_API_URL}{path}"
-    return f"{GITHUB_API_URL}{path}?{urlencode(params)}"
+        return path
+    return f"{path}?{urlencode(params)}"
 
 
 def _resolve_sort_mode(
@@ -1005,9 +1004,11 @@ def _fetch_page(
     if installation_id is not None:
         _pace_before_request(installation_id, logger)
 
+    # Saved resume state from older runs holds absolute URLs, and a Link header's next page is one too.
+    path = page_url if page_url.startswith("/") else github_api_path(page_url)
     response = github_request(
         "GET",
-        github_api_path(page_url),
+        path,
         source="warehouse",
         headers=headers,
         installation_id=installation_id,
@@ -1170,7 +1171,7 @@ def _iter_child_for_parent(
         **{fan_out_param: parent_value},
     )
     params: dict[str, Any] = {"per_page": config.page_size, **(config.extra_params or {})}
-    url = f"{GITHUB_API_URL}{path}?{urlencode(params)}"
+    url = f"{path}?{urlencode(params)}"
     item_filter = _get_item_filter(config.name)
     item_mapper = _get_item_mapper(config.name)
     for items, _page_url in _iter_pages(
@@ -1921,7 +1922,7 @@ def _get_startup_failure_runs(
             "created": f"{_format_github_time(window_start)}..{_format_github_time(window_end)}",
             "per_page": GITHUB_ENDPOINTS["workflow_runs"].page_size,
         }
-        return f"{GITHUB_API_URL}/repos/{repository}/actions/runs?{urlencode(params)}"
+        return f"/repos/{repository}/actions/runs?{urlencode(params)}"
 
     def fetch_pages(url: str) -> Iterator[tuple[list[dict[str, Any]], str]]:
         return _iter_pages(

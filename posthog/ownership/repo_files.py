@@ -16,9 +16,8 @@ from django.core.cache import cache
 import requests
 import structlog
 from owners_yaml import BatchOwnershipSource
-from requests.adapters import HTTPAdapter
 
-from posthog.egress.github.transport import GITHUB_RAW_URL, github_raw_request
+from posthog.egress.github.transport import github_raw_request, github_raw_session
 from posthog.egress.limiter.policies import Priority
 from posthog.models.integration.github import _is_safe_github_repo_path
 
@@ -27,7 +26,7 @@ logger = structlog.get_logger(__name__)
 _T = TypeVar("_T")
 _K = TypeVar("_K")
 
-# The raw host (``GITHUB_RAW_URL``) serves a public repo's files off a CDN, so these reads draw on no GitHub API rate
+# The raw content host serves a public repo's files off a CDN, so these reads draw on no GitHub API rate
 # limit, and the HEAD ref follows the default branch. A private repo answers 404 to all of it, which
 # the root-file guard in read_root catches.
 _REF = "HEAD"
@@ -118,17 +117,6 @@ def capped_text(response: requests.Response, *, description: str, limit: int, de
     return body.decode(response.encoding or "utf-8", errors="replace")
 
 
-def pooled_session(host: str) -> requests.Session:
-    """A session whose connection pool is as wide as the fetch pool.
-
-    requests pools ten connections by default and discards the overflow, so a smaller pool than the
-    worker count makes most of a batch pay a fresh TLS handshake.
-    """
-    session = requests.Session()
-    session.mount(host, HTTPAdapter(pool_connections=_FETCH_WORKERS, pool_maxsize=_FETCH_WORKERS))
-    return session
-
-
 def _cache_get_many(keys: list[str]) -> dict[str, Any]:
     """The cached values of ``keys``. An unreachable cache reads as all misses.
 
@@ -213,7 +201,7 @@ class GitHubRepoFiles(CachedRepoFiles):
 
     def __init__(self, repository: str) -> None:
         super().__init__(repository)
-        self._session = pooled_session(GITHUB_RAW_URL)
+        self._session = github_raw_session(_FETCH_WORKERS)
 
     def _cache_key(self, kind: str, path: str) -> str:
         return f"{_CACHE_PREFIX}:{kind}:{self.repository}:{_REF}:{path}"
