@@ -71,7 +71,7 @@ from products.tasks.backend.logic.services.sandbox import (
     sandbox_repo_path,
     workload_for_origin_product,
 )
-from products.tasks.backend.logic.services.sandbox_usage import enforce_active_session_cap
+from products.tasks.backend.logic.services.sandbox_usage import close_sandbox_session, enforce_active_session_cap
 from products.tasks.backend.models import SandboxSession, SandboxSnapshot, Task, TaskRun
 from products.tasks.backend.state_accessors import OwnershipVersion
 from products.tasks.backend.temporal.metrics import (
@@ -1002,6 +1002,7 @@ def _raise_if_attempt_timed_out(ctx: TaskProcessingContext, sandbox: SandboxBase
     info = activity.info()
     if info.start_to_close_timeout is None or timezone.now() < info.started_time + info.start_to_close_timeout:
         return
+    logger.info("sandbox_creation_attempt_timed_out", extra={"run_id": ctx.run_id, "sandbox_id": sandbox.id})
     raise SandboxCreationAttemptTimedOutError({"run_id": ctx.run_id, "sandbox_id": sandbox.id})
 
 
@@ -1141,19 +1142,6 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
                 )
             raise
         custom_image_fallback_reason: str | None = None
-        if (
-            config.custom_image_name
-            and (ctx.state or {}).get("custom_image_id")
-            and not (ctx.state or {}).get(CUSTOM_IMAGE_FALLBACK_REASON_STATE_KEY)
-            and (sandbox.config.image_fallback or "").endswith("-> base image")
-        ):
-            custom_image_fallback_reason = "boot_failed"
-            try:
-                TaskRun.update_state_atomic(
-                    ctx.run_id, updates={CUSTOM_IMAGE_FALLBACK_REASON_STATE_KEY: custom_image_fallback_reason}
-                )
-            except Exception:
-                logger.warning("Failed to persist custom image fallback reason", extra={"run_id": ctx.run_id})
         try:
             if config.outbound_domain_allowlist is not None:
                 log_with_activity_context("Modal sandbox created with network policy requested", run_id=ctx.run_id)
@@ -1161,13 +1149,6 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
                     "sandbox_creation_with_policy_request", runtime, "modal_requested", "success"
                 )
             connection = prepare_sandbox_connection(sandbox)
-            _raise_if_attempt_timed_out(ctx, sandbox)
-            _persist_sandbox_agent_version(
-                ctx.run_id,
-                sandbox,
-                connection.housekeeping.agent_version,
-                compare_with_pin=_pin_governs_sandbox_agent(ctx, config, used_snapshot=actual_used_snapshot),
-            )
             if not connection.housekeeping.cpu_billing_sampler_started:
                 activity.logger.warning("Failed to start sandbox CPU billing sampler", extra={"sandbox_id": sandbox.id})
             if sandbox.config.image_fallback:
@@ -1196,6 +1177,26 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
                 sandbox_backend=sandbox_backend,
             )
 
+            _raise_if_attempt_timed_out(ctx, sandbox)
+            if (
+                config.custom_image_name
+                and (ctx.state or {}).get("custom_image_id")
+                and not (ctx.state or {}).get(CUSTOM_IMAGE_FALLBACK_REASON_STATE_KEY)
+                and (sandbox.config.image_fallback or "").endswith("-> base image")
+            ):
+                custom_image_fallback_reason = "boot_failed"
+                try:
+                    TaskRun.update_state_atomic(
+                        ctx.run_id, updates={CUSTOM_IMAGE_FALLBACK_REASON_STATE_KEY: custom_image_fallback_reason}
+                    )
+                except Exception:
+                    logger.warning("Failed to persist custom image fallback reason", extra={"run_id": ctx.run_id})
+            _persist_sandbox_agent_version(
+                ctx.run_id,
+                sandbox,
+                connection.housekeeping.agent_version,
+                compare_with_pin=_pin_governs_sandbox_agent(ctx, config, used_snapshot=actual_used_snapshot),
+            )
             credentials = connection.credentials
             with StepTimer(
                 "persist_sandbox_connection",
@@ -1212,6 +1213,21 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
                     sandbox_backend=ctx.sandbox_backend if ctx.sandbox_backend != "modal" else None,
                     housekeeping=connection.housekeeping,
                 )
+
+            # Every agent-server launch path runs after this activity returns, so the agent cannot
+            # observe or race a half-written memory directory.
+            if ctx.persist_agent_memory_enabled and ctx.task_created_by_id is not None:
+                with StepTimer("agent_memory_restore"):
+                    restore_agent_memory_into_sandbox(
+                        sandbox,
+                        run_id=ctx.run_id,
+                        team_id=ctx.team_id,
+                        user_id=ctx.task_created_by_id,
+                        identity=MemoryEventIdentity(
+                            distinct_id=ctx.distinct_id, organization_id=ctx.organization_id, team_uuid=ctx.team_uuid
+                        ),
+                    )
+            _raise_if_attempt_timed_out(ctx, sandbox)
         except Exception:
             try:
                 sandbox.destroy()
@@ -1220,22 +1236,9 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
                     "Failed to destroy sandbox after provisioning failure", extra={"sandbox_id": sandbox.id}
                 )
             finally:
+                close_sandbox_session(sandbox.id, reason=SandboxSession.EndedReason.CLEANUP)
                 TaskRun.clear_sandbox_connection_state_atomic(ctx.run_id, sandbox.id)
             raise
-
-        # Every agent-server launch path runs after this activity returns, so the agent cannot
-        # observe or race a half-written memory directory.
-        if ctx.persist_agent_memory_enabled and ctx.task_created_by_id is not None:
-            with StepTimer("agent_memory_restore"):
-                restore_agent_memory_into_sandbox(
-                    sandbox,
-                    run_id=ctx.run_id,
-                    team_id=ctx.team_id,
-                    user_id=ctx.task_created_by_id,
-                    identity=MemoryEventIdentity(
-                        distinct_id=ctx.distinct_id, organization_id=ctx.organization_id, team_uuid=ctx.team_uuid
-                    ),
-                )
 
         log_with_activity_context(f"Sandbox provisioned: {sandbox.id}", run_id=ctx.run_id)
         activity.logger.info(f"Created sandbox {sandbox.id} (used_snapshot={actual_used_snapshot})")

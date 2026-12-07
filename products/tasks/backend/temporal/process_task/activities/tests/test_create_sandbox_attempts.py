@@ -10,8 +10,8 @@ from django.utils import timezone
 
 from asgiref.sync import async_to_sync
 from pytest_mock import MockerFixture
-from temporalio.exceptions import ApplicationError
 
+from products.tasks.backend.exceptions import SandboxCreationAttemptTimedOutError
 from products.tasks.backend.logic.services.connection_token import reset_sandbox_jwt_key_cache
 from products.tasks.backend.logic.services.sandbox import AgentServerResult, Sandbox, SandboxConfig
 from products.tasks.backend.logic.services.sandbox_housekeeping import SandboxHousekeeping
@@ -147,17 +147,30 @@ def test_a_retried_create_destroys_the_sandbox_an_earlier_attempt_left_open(
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("slow_step", ["create", "run_post_create_housekeeping"])
+@pytest.mark.parametrize(
+    "slow_step,retry_persisted_first",
+    [
+        ("create", True),
+        ("run_post_create_housekeeping", True),
+        ("launch_dev_stack_bootstrap", True),
+        ("read_cpu_usage_usec", False),
+    ],
+)
 def test_a_create_attempt_that_outlives_its_timeout_destroys_its_sandbox(
     mocker: MockerFixture,
     activity_environment,
     task_context: TaskProcessingContext,
     test_task_run: TaskRun,
     slow_step: str,
+    retry_persisted_first: bool,
 ) -> None:
     late_sandbox = _provider_sandbox(mocker, "sb-late-attempt")
+    late_sandbox.run_post_create_housekeeping.return_value = dataclasses.replace(
+        late_sandbox.run_post_create_housekeeping.return_value, cpu_usage_usec=None
+    )
     retry_routing = {"sandbox_id": "sb-retried-attempt", "sandbox_url": "https://sb-retried-attempt.example.com"}
-    TaskRun.update_state_atomic(test_task_run.id, updates=retry_routing)
+    if retry_persisted_first:
+        TaskRun.update_state_atomic(test_task_run.id, updates=retry_routing)
     with time_machine.travel(timezone.now(), tick=False) as traveller:
 
         def outlive_the_timeout(result: object) -> object:
@@ -168,7 +181,7 @@ def test_a_create_attempt_that_outlives_its_timeout_destroys_its_sandbox(
         slow_call = create if slow_step == "create" else getattr(late_sandbox, slow_step)
         slow_call.side_effect = lambda *_: outlive_the_timeout(slow_call.return_value)
 
-        with pytest.raises(ApplicationError):
+        with pytest.raises(SandboxCreationAttemptTimedOutError):
             _run_create_attempt(
                 mocker,
                 activity_environment,
@@ -180,6 +193,7 @@ def test_a_create_attempt_that_outlives_its_timeout_destroys_its_sandbox(
             )
 
     test_task_run.refresh_from_db()
+    routing = {key: test_task_run.state.get(key) for key in retry_routing}
     assert _open_sandbox_ids(test_task_run) == set()
-    assert {key: test_task_run.state.get(key) for key in retry_routing} == retry_routing
+    assert routing == (retry_routing if retry_persisted_first else dict.fromkeys(retry_routing))
     late_sandbox.destroy.assert_called_once_with()
