@@ -99,12 +99,19 @@ export async function readMapOnly(
     const maps = selection.artifacts.filter(
         (artifact) => isMapOnly(artifact) && !referenced.has(canonical(artifact.path))
     )
-    const answers = await commandWorker(ctx).readMapOnly(maps.map((artifact) => artifact.path))
+    const answers = await commandWorker(ctx).readMapOnly(
+        maps.map((artifact) => artifact.path),
+        selection.roots.map((root) => resolve(selection.cwd, root.path))
+    )
 
     const pairs: OwnedPair[] = []
     for (const [index, artifact] of maps.entries()) {
         const answer = answers[index]
-        if (!answer || 'outside' in answer) {
+        if (!answer) {
+            continue
+        }
+        if ('outside' in answer) {
+            skipped.push({ path: artifact.display, reason: 'it resolves outside the selected paths' })
             continue
         }
         if ('skipped' in answer) {

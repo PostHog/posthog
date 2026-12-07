@@ -252,13 +252,18 @@ pub fn read_pair(
 
 // Only hog: a map `bun build --compile` wrote has no bundle, so its source is a stub that names
 // the debug id. Bun maps the frames itself, so PostHog reads only the map's sources.
-pub fn read_map_only(path: &Path) -> Result<SourcePair, Unreadable> {
+pub fn read_map_only(path: &Path, roots: &[PathBuf]) -> Result<SourcePair, Unreadable> {
     let map_path = dunce::canonicalize(path).map_err(|error| {
         Unreadable::Skipped(format!(
             "failed to read sourcemap: {}",
             node::message(&error, "lstat", path)
         ))
     })?;
+    // As in `read_pair`, hog uploads and can delete this map, so it must still be inside a selected
+    // folder when it is read.
+    if !is_within_roots(roots, &map_path) {
+        return Err(Unreadable::Outside(map_path));
+    }
     let map: SourceMapContent = node::read(&map_path)
         .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|error| error.to_string()))
         .map_err(|message| Unreadable::Skipped(format!("failed to read sourcemap: {message}")))?;
@@ -270,6 +275,11 @@ pub fn read_map_only(path: &Path) -> Result<SourcePair, Unreadable> {
         }
         _ => return Err(Unreadable::NoSourcemap),
     };
+    if !is_sourcemap(&map) {
+        return Err(Unreadable::Skipped(
+            "it has no mappings, so it isn't a sourcemap.".to_string(),
+        ));
+    }
     Ok(SourcePair {
         source_path: map_path.clone(),
         map_path,
@@ -291,18 +301,33 @@ fn is_map_only(path: &Path, debug_id: Option<&str>, composed: bool) -> bool {
 // Bun names the map after `--outfile`: `app.map` beside `app`, or beside `app.exe` on Windows.
 fn beside_executable(map: &Path) -> bool {
     let executable = map.with_extension("");
-    is_executable(&executable) || is_executable(&executable.with_extension("exe"))
+    is_executable(&executable) || is_executable(&executable.with_added_extension("exe"))
 }
 
 // Windows executables start with `MZ`, which `native` ignores: hog uploads no debug info from them.
 const PE_MAGIC: &[u8; 2] = b"MZ";
 
 fn is_executable(path: &Path) -> bool {
-    let mut magic = [0u8; 2];
-    native::magic_format(path).is_some()
-        || fs::File::open(path)
-            .and_then(|mut file| file.read_exact(&mut magic))
-            .is_ok_and(|()| &magic == PE_MAGIC)
+    let mut magic = [0u8; 4];
+    open_regular_file(path).is_some_and(|mut file| {
+        file.read_exact(&mut magic).is_ok()
+            && (native::format_of(&magic).is_some() || magic.starts_with(PE_MAGIC))
+    })
+}
+
+// Discovery never listed this file, so it can be a FIFO or a device, whose open or read blocks, or
+// a symlink to one. It is opened without following a link or waiting, and read only when it is a
+// regular file.
+fn open_regular_file(path: &Path) -> Option<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let file = options.open(path).ok()?;
+    file.metadata().ok()?.is_file().then_some(file)
 }
 
 // By path component, as `isInside` in hog/src/core/paths.ts, so a folder named `..maps` is inside.
@@ -754,6 +779,89 @@ mod tests {
         let inside = read_bundle(&bundle, std::slice::from_ref(&dist));
 
         assert!(matches!(inside, Some(Ok(pair)) if pair.map_path == dist.join("a.js.map")));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    const COMPILED_MAP: &str = r#"{"version":3,"sources":["src/index.ts"],"sourcesContent":["main()"],"names":[],"mappings":"AAAA","debugId":"0DEC47A8FA89B47E64756E2164756E21"}"#;
+    const ELF_HEADER: &[u8] = &[0x7f, b'E', b'L', b'F', 2, 1, 1, 0];
+
+    // None means the probe never answered.
+    fn probe(map: &Path) -> Option<bool> {
+        let map = map.to_path_buf();
+        let (send, receive) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = send.send(probe_map(&map).map_only);
+        });
+
+        receive.recv_timeout(READ_TIMEOUT).ok()
+    }
+
+    #[test]
+    fn the_executable_beside_a_map_is_read_only_when_it_is_a_regular_file() {
+        let folder = scratch();
+        make_fifo(&folder.join("pipe"));
+        fs::write(folder.join("real"), ELF_HEADER).unwrap();
+
+        for (case, place, expected) in [
+            ("an executable", Place::Copy("real"), true),
+            ("a FIFO", Place::Fifo, false),
+            ("a symlink to a FIFO", Place::Link("pipe"), false),
+            ("a symlink to an executable", Place::Link("real"), false),
+        ] {
+            let build = folder.join(case.replace(' ', "-"));
+            fs::create_dir(&build).unwrap();
+            fs::write(build.join("app.map"), COMPILED_MAP).unwrap();
+            match place {
+                Place::Copy(name) => {
+                    fs::copy(folder.join(name), build.join("app")).unwrap();
+                }
+                Place::Fifo => make_fifo(&build.join("app")),
+                Place::Link(name) => {
+                    std::os::unix::fs::symlink(folder.join(name), build.join("app")).unwrap()
+                }
+            }
+
+            assert_eq!(probe(&build.join("app.map")), Some(expected), "{case}");
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    enum Place {
+        Copy(&'static str),
+        Fifo,
+        Link(&'static str),
+    }
+
+    #[test]
+    fn a_map_only_pair_is_read_only_inside_the_roots_and_only_when_it_is_a_sourcemap() {
+        let folder = scratch();
+        let (dist, outside) = (folder.join("dist"), folder.join("outside"));
+        for build in [&dist, &outside] {
+            fs::create_dir(build).unwrap();
+            fs::write(build.join("app"), ELF_HEADER).unwrap();
+        }
+        fs::write(outside.join("app.map"), COMPILED_MAP).unwrap();
+        std::os::unix::fs::symlink(outside.join("app.map"), dist.join("app.map")).unwrap();
+
+        let roots = std::slice::from_ref(&dist);
+        assert!(matches!(
+            read_map_only(&dist.join("app.map"), roots),
+            Err(Unreadable::Outside(path)) if path == outside.join("app.map")
+        ));
+
+        fs::remove_file(dist.join("app.map")).unwrap();
+        fs::write(
+            dist.join("app.map"),
+            COMPILED_MAP.replace(r#","mappings":"AAAA""#, ""),
+        )
+        .unwrap();
+        assert!(matches!(
+            read_map_only(&dist.join("app.map"), roots),
+            Err(Unreadable::Skipped(reason)) if reason.contains("isn't a sourcemap")
+        ));
+
+        fs::write(dist.join("app.map"), COMPILED_MAP).unwrap();
+        assert!(read_map_only(&dist.join("app.map"), roots).is_ok_and(|pair| pair.map_only));
         fs::remove_dir_all(folder).unwrap();
     }
 }

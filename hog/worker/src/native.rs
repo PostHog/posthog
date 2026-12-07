@@ -42,10 +42,13 @@ pub enum Format {
 pub fn magic_format(path: &Path) -> Option<Format> {
     let mut magic = [0u8; 4];
     fs::File::open(path).ok()?.read_exact(&mut magic).ok()?;
+    format_of(&magic)
+}
 
-    if magic == ELF_MAGIC {
+pub fn format_of(magic: &[u8; 4]) -> Option<Format> {
+    if *magic == ELF_MAGIC {
         Some(Format::Elf)
-    } else if MACHO_MAGICS.contains(&magic) {
+    } else if MACHO_MAGICS.contains(magic) {
         Some(Format::Macho)
     } else {
         None

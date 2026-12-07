@@ -109,6 +109,7 @@ enum Request {
     },
     ReadMapOnly {
         paths: Vec<String>,
+        roots: Vec<String>,
     },
     Drop {
         ids: Vec<usize>,
@@ -482,7 +483,7 @@ impl Worker {
                 public_path_prefix,
                 roots,
             } => self.read_pairs(&paths, public_path_prefix.as_deref(), &roots),
-            Request::ReadMapOnly { paths } => Ok(self.read_map_only(&paths)),
+            Request::ReadMapOnly { paths, roots } => self.read_map_only(&paths, &roots),
             Request::Drop { ids } => {
                 self.pairs.take_all(&ids)?;
                 Ok(Answer::Done {})
@@ -606,14 +607,16 @@ impl Worker {
         Ok(self.hold_pairs(read))
     }
 
-    fn read_map_only(&mut self, paths: &[String]) -> Answer {
+    fn read_map_only(&mut self, paths: &[String], roots: &[String]) -> Result<Answer, Failure> {
+        let roots: Vec<PathBuf> = cleanup::canonical_roots(roots).map_err(Failure::failed)?;
+
         let read: Vec<Result<SourcePair, Unreadable>> = paths
             .par_iter()
-            .map(|path| pair::read_map_only(Path::new(path)))
+            .map(|path| pair::read_map_only(Path::new(path), &roots))
             .collect();
         self.trace.mark("read map-only pairs");
 
-        self.hold_pairs(read)
+        Ok(self.hold_pairs(read))
     }
 
     fn hold_pairs(&mut self, read: Vec<Result<SourcePair, Unreadable>>) -> Answer {

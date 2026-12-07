@@ -336,8 +336,8 @@ export class Worker {
         ).pairs
     }
 
-    async readMapOnly(paths: string[]): Promise<PairAnswer[]> {
-        return (await this.call({ op: 'read_map_only', paths }, Pairs, { pairs: [] })).pairs
+    async readMapOnly(paths: string[], roots: string[]): Promise<PairAnswer[]> {
+        return (await this.call({ op: 'read_map_only', paths, roots }, Pairs, { pairs: [] })).pairs
     }
 
     async drop(ids: number[]): Promise<void> {

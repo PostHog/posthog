@@ -501,12 +501,20 @@ describe('hog error-tracking upload', () => {
             header: PE_HEADER,
             skipped: [],
         },
+        {
+            platform: 'Windows (--outfile app.v1)',
+            executable: 'compiled/app.v1.exe',
+            map: 'compiled/app.v1.map',
+            header: PE_HEADER,
+            skipped: [],
+        },
     ])(
         'upload sends only the map next to a $platform Bun executable, under its debug ID, and --delete-after deletes only that map',
         async ({ executable, map, header, skipped }) => {
+            // An old bundle's map: `app.js` is not the executable, so it stays skipped beside `app.exe`.
             const staleMap =
                 '{"version":3,"sources":["src/old.ts"],"sourcesContent":["export const old = 1"],"names":[],"mappings":"AAAA","debugId":"6C1D3A7F0E2B4C9864756E2164756E21"}'
-            const folder = project({ [map]: BUN_COMPILED_MAP, 'compiled/stale.js.map': staleMap })
+            const folder = project({ [map]: BUN_COMPILED_MAP, 'compiled/app.js.map': staleMap })
             writeFileSync(join(folder, executable), new Uint8Array(header))
 
             const result = await runHog(['et', 'upload', 'compiled', '--delete-after'], {
