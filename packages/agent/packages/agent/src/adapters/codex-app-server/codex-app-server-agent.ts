@@ -1370,17 +1370,13 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       if (!forkId) return false;
       keepCopy = true;
       if (this.reasoningFork !== attempt) return false;
-      this.threadId = forkId;
-      this.threadPath = result.thread?.path ?? undefined;
       await recordCodexSessionThread(
         this.codexHome,
         this.sessionId ?? parentId,
         forkId,
-      ).catch((error) =>
-        this.logger.warn("Recording the forked codex thread failed", {
-          error: String(error),
-        }),
       );
+      this.threadId = forkId;
+      this.threadPath = result.thread?.path ?? undefined;
       return true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === "EEXIST") keepCopy = true;

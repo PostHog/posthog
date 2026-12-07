@@ -50,6 +50,13 @@ describe("hasCodexThreadState", () => {
     await expect(hasCodexThreadState(queriedId)).resolves.toBe(expected);
   });
 
+  it("finds a recovered thread whose original rollout is gone", async () => {
+    const forkId = "0199a5c3-2f60-7b21-9c39-1d2e3f4a5b6d";
+    await writeRollout(forkId);
+    await recordCodexSessionThread(undefined, THREAD_ID, forkId);
+    await expect(hasCodexThreadState(THREAD_ID)).resolves.toBe(true);
+  });
+
   it("returns false when there is no sessions directory", async () => {
     await expect(hasCodexThreadState(THREAD_ID)).resolves.toBe(false);
   });

@@ -21,7 +21,7 @@ import path from "node:path";
 export async function hasCodexThreadState(threadId: string): Promise<boolean> {
   if (!threadId) return false;
   const sessionsDir = path.join(codexHome(), "sessions");
-  const suffix = `-${threadId}.jsonl`;
+  const suffix = `-${await resolveCodexSessionThread(undefined, threadId)}.jsonl`;
   try {
     const entries = await readdir(sessionsDir, { recursive: true });
     return entries.some((entry) => {

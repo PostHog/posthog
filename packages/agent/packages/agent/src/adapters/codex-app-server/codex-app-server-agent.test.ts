@@ -2842,6 +2842,14 @@ describe("CodexAppServerAgent", () => {
       turnCompletes: ["refusal"],
     },
     {
+      scenario: "fails the turn when the successor cannot be recorded",
+      fork: "unrecorded",
+      continuationRejected: false,
+      outcome: "rejects",
+      turnStarts: 1,
+      turnCompletes: ["refusal"],
+    },
+    {
       scenario: "fails the turn when compacted metadata is misaligned",
       fork: "misaligned",
       continuationRejected: false,
@@ -2889,6 +2897,12 @@ describe("CodexAppServerAgent", () => {
       const otherId = "0190a000-0000-7000-8000-000000000009";
       const sessionsDir = path.join(dir, "sessions");
       fs.mkdirSync(sessionsDir);
+      if (fork === "unrecorded") {
+        fs.writeFileSync(
+          path.join(sessionsDir, "posthog-thread-successors"),
+          "",
+        );
+      }
       const rolloutPath = path.join(
         sessionsDir,
         `rollout-2026-01-01T00-00-00-${threadId}.jsonl`,
