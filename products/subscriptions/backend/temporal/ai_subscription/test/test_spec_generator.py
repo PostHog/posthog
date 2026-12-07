@@ -1207,12 +1207,35 @@ class TestValidatedReportTemplate:
             ("too_many_decimal_places", True, "**Signups: {{total:7}}**\n🆓 Free: {{free}}", False),
             ("no_gaps", True, "Use exactly this format:", False),
             ("a_line_that_is_only_a_gap", True, "{{intro}}\n**Signups: {{total}}**\n🆓 Free: {{free}}", False),
+            (
+                "an_image",
+                True,
+                "![](https://us.posthog.com/e/?ip=1) Signups: {{total}}",
+                False,
+                "Use exactly this format:\n\n![](https://us.posthog.com/e/?ip=1) Signups: {total}",
+            ),
+            (
+                "an_instruction_with_a_placeholder_the_template_does_not_use",
+                True,
+                "**Signups: {{total}}**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}",
+                True,
+                _TEMPLATE_PROMPT + "\n\nCount only <event name> events.",
+            ),
+            (
+                "a_dropped_line_that_reuses_a_gap_name",
+                True,
+                "**Signups: {{total}}**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}",
+                False,
+                _TEMPLATE_PROMPT + "\n\nTotal again: {total}",
+            ),
         ]
     )
-    def test_accepts_only(self, _name: str, is_template: bool, layout: str, accepted: bool) -> None:
+    def test_accepts_only(
+        self, _name: str, is_template: bool, layout: str, accepted: bool, prompt: str = _TEMPLATE_PROMPT
+    ) -> None:
         compiled = CompiledTemplate(is_template=is_template, layout=layout)
 
-        template = validated_report_template(compiled, _TEMPLATE_PROMPT)
+        template = validated_report_template(compiled, prompt)
 
         assert (template is not None) == accepted
 

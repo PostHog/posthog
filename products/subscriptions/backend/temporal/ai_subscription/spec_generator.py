@@ -275,6 +275,11 @@ def validate_stored_query_plan(ai_query_plan: object) -> StoredQueryPlanEnvelope
         template = ReportTemplate.model_validate(raw_template) if raw_template is not None else None
     except ValidationError as exc:
         raise StoredPlanInvalidError("Stored report template is malformed.") from exc
+    if template is not None and (
+        set(template.bindings) != set(template.slot_ids())
+        or any(binding.step_index >= len(plan.steps) for binding in template.bindings.values())
+    ):
+        raise StoredPlanInvalidError("Stored report template bindings are malformed.")
 
     return StoredQueryPlanEnvelope(plan=plan, relevant_events=relevant_events, template=template)
 
@@ -968,6 +973,10 @@ def validated_report_template(compiled: CompiledTemplate, cleaned_prompt: str) -
     # as `{total}` for different values.
     if not slot_ids or len(slot_ids) > MAX_TEMPLATE_SLOTS or len(set(slot_ids)) != len(slot_ids):
         return None
+    # The layout is delivered verbatim, so an image in it would make every viewer's client fetch a URL
+    # the subscription author chose. A slot value never starts with `[`, so filling cannot form one.
+    if "![" in template.layout:
+        return None
     # One pass over the prompt, so the layout must also keep the user's line order.
     prompt_lines = [line.strip() for line in cleaned_prompt.splitlines()]
     position = 0
@@ -995,14 +1004,31 @@ def validated_report_template(compiled: CompiledTemplate, cleaned_prompt: str) -
         matched.append(found)
         position = found + 1
     # A layout that drops a requested line would be frozen and miss that value on every delivery. The
-    # template is one block, so no text line inside it may be skipped, and no line with a gap anywhere.
+    # template is one block, so no text line inside it may be skipped, and no line with a gap directly
+    # above or below it. Further away, only a line that names one of the template's gaps was dropped
+    # from it: `<event name>` in an instruction is not a gap.
+    first, last = matched[0], matched[-1]
+    while first > 0 and prompt_lines[first - 1]:
+        first -= 1
+    while last < len(prompt_lines) - 1 and prompt_lines[last + 1]:
+        last += 1
+    gap_names = set(slot_ids) | {slot_id.removesuffix("_value") for slot_id in slot_ids}
     kept = set(matched)
     for index, prompt_line in enumerate(prompt_lines):
         if index in kept or not prompt_line:
             continue
-        if matched[0] < index < matched[-1] or _PLACEHOLDER_TOKEN.search(prompt_line):
+        if matched[0] < index < matched[-1]:
+            return None
+        tokens = [token.group() for token in _PLACEHOLDER_TOKEN.finditer(prompt_line)]
+        if tokens and (first <= index <= last or any(_placeholder_name(token) in gap_names for token in tokens)):
             return None
     return template
+
+
+def _placeholder_name(token: str) -> str:
+    """`{Total signups:2}` → `total_signups`, the form a compiled slot id takes."""
+    name = token.strip("{}<>").split(":", 1)[0]
+    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
 
 
 def _unreserved_slot_token(match: re.Match[str]) -> str:

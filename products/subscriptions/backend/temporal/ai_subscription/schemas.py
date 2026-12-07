@@ -96,6 +96,11 @@ MAX_TEMPLATE_SLOTS = 40
 TEMPLATE_LAYOUT_MAX_LENGTH = 4000
 
 
+class SlotBinding(BaseModel):
+    step_index: int = Field(..., ge=0)
+    column: str
+
+
 class ReportTemplate(BaseModel):
     layout: str = Field(
         ...,
@@ -103,6 +108,9 @@ class ReportTemplate(BaseModel):
         max_length=TEMPLATE_LAYOUT_MAX_LENGTH,
         description="The user's template lines, with each gap written as `{{slot_id}}`.",
     )
+    # Set on the first run that fills every slot, and frozen with the plan, so a later run reads each
+    # slot from the same query even when another step returns a column with the same name.
+    bindings: dict[str, SlotBinding] = Field(default_factory=dict)
 
     def slot_ids(self) -> list[str]:
         return [match.group("id") for match in TEMPLATE_SLOT_TOKEN.finditer(self.layout)]

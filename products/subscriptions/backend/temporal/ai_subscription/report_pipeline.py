@@ -67,6 +67,7 @@ from products.subscriptions.backend.temporal.ai_subscription.schemas import (
     QueryPlan,
     QueryPlanStep,
     ReportTemplate,
+    SlotBinding,
     StepChart,
     parse_slot_token,
 )
@@ -279,6 +280,7 @@ class StepOutcome:
     has_rows: bool
     chart: Optional[ValidatedChart] = None
     source_urls: tuple[str, ...] = ()
+    columns: tuple[str, ...] = ()
     # Column values by alias, set only when the step returned exactly one row.
     single_row: Optional[dict[str, Any]] = None
 
@@ -291,7 +293,9 @@ class PlanExecution:
     charts: list[ValidatedChart]
     source_urls: tuple[str, ...] = ()
     no_rows_count: int = 0
-    slot_values: dict[str, Any] = dataclasses.field(default_factory=dict)
+    # Per step, in plan order. A failed step has no columns.
+    step_columns: list[tuple[str, ...]] = dataclasses.field(default_factory=list)
+    step_single_rows: list[Optional[dict[str, Any]]] = dataclasses.field(default_factory=list)
 
 
 @frozen
@@ -388,7 +392,7 @@ async def generate_ai_report(
             render_task = asyncio.ensure_future(render_charts(selected, team=team, user=user))
             try:
                 if template is not None:
-                    report = _fill_report_template(template, execution.slot_values)
+                    report = _fill_report_template(template, execution.step_single_rows)
                 elif no_step_has_rows:
                     report = await _no_rows_report(execution.rendered, include_manage_link=include_manage_link)
                 else:
@@ -683,12 +687,15 @@ def _slot_text(
     return f"`{text}`"
 
 
-def _fill_report_template(template: ReportTemplate, slot_values: Mapping[str, Any]) -> str:
+def _fill_report_template(template: ReportTemplate, step_single_rows: Sequence[Optional[Mapping[str, Any]]]) -> str:
     layout = template.layout
 
     def slot(match: re.Match[str]) -> str:
         slot_id, decimal_places = parse_slot_token(match)
-        if slot_id not in slot_values:
+        binding = template.bindings.get(slot_id)
+        # Only the bound step counts: another step's column with the same name measures something else.
+        row = step_single_rows[binding.step_index] if binding else None
+        if binding is None or row is None or binding.column not in row:
             return SLOT_NOT_COMPUTED
         line_start = layout.rfind("\n", 0, match.start()) + 1
         line_end = layout.find("\n", match.end())
@@ -697,7 +704,7 @@ def _fill_report_template(template: ReportTemplate, slot_values: Mapping[str, An
         in_code_span = layout.count("`", line_start, match.start()) % 2 == 1
         in_table = "|" in TEMPLATE_SLOT_TOKEN.sub("", line)
         return (
-            _slot_text(slot_values[slot_id], decimal_places, in_code_span=in_code_span, in_table=in_table)
+            _slot_text(row[binding.column], decimal_places, in_code_span=in_code_span, in_table=in_table)
             or SLOT_NO_DATA
         )
 
@@ -709,15 +716,26 @@ def _bound_template(
 ) -> Optional[ReportTemplate]:
     if spec.template is None:
         return None
-    # A fresh plan that misses a slot would fill that slot with a placeholder on every delivery, so the
-    # synthesis model writes this report. A frozen template stays in use when a query fails, so the
-    # layout does not change between deliveries.
+    # A frozen template keeps its bindings and stays in use when a query fails, so the layout does not
+    # change between deliveries.
+    if not freshly_planned:
+        return spec.template
+    # A fresh plan binds each slot to the one step that returns its column, in a single row. A slot with
+    # no source would show a placeholder on every delivery, and a slot with two sources could switch
+    # metrics when one fails, so either way the synthesis model writes this report.
     # Unbound means no column, not a NULL value: an average over a quiet week is NULL and still right.
-    unbound = [slot_id for slot_id in spec.template.slot_ids() if slot_id not in execution.slot_values]
-    if freshly_planned and unbound:
+    bindings: dict[str, SlotBinding] = {}
+    unbound: list[str] = []
+    for slot_id in spec.template.slot_ids():
+        sources = [index for index, columns in enumerate(execution.step_columns) if slot_id in columns]
+        if len(sources) == 1 and execution.step_single_rows[sources[0]] is not None:
+            bindings[slot_id] = SlotBinding(step_index=sources[0], column=slot_id)
+        else:
+            unbound.append(slot_id)
+    if unbound:
         logger.warning("ai_report.template_slots_unbound", slots=unbound)
         return None
-    return spec.template
+    return spec.template.model_copy(update={"bindings": bindings})
 
 
 async def _synthesize(
@@ -992,6 +1010,7 @@ async def _run_steps(
                     ),
                     chart=chart,
                     has_rows=has_rows,
+                    columns=tuple(columns),
                     single_row=dict(zip(columns, results[0])) if len(results) == 1 else None,
                     source_urls=tuple(
                         dict.fromkeys(
@@ -1073,17 +1092,9 @@ async def _run_steps(
         charts=[outcome.chart for outcome in step_results if outcome.chart is not None],
         source_urls=tuple(dict.fromkeys(url for outcome in step_results for url in outcome.source_urls))[:100],
         no_rows_count=sum(1 for outcome in step_results if outcome.diagnostic.ok and not outcome.has_rows),
-        slot_values=_first_slot_values(step_results),
+        step_columns=[outcome.columns for outcome in step_results],
+        step_single_rows=[outcome.single_row for outcome in step_results],
     )
-
-
-def _first_slot_values(step_results: Sequence[StepOutcome]) -> dict[str, Any]:
-    # The first step that returns an alias wins, which keeps the binding stable across runs.
-    slot_values: dict[str, Any] = {}
-    for outcome in step_results:
-        for column, value in (outcome.single_row or {}).items():
-            slot_values.setdefault(column, value)
-    return slot_values
 
 
 def _fix_project_context_block(context_blob: str) -> str:

@@ -51,6 +51,7 @@ from products.subscriptions.backend.temporal.ai_subscription.schemas import (
     QueryPlan,
     QueryPlanStep,
     ReportTemplate,
+    SlotBinding,
     StepChart,
 )
 from products.subscriptions.backend.temporal.ai_subscription.spec_generator import (
@@ -1257,24 +1258,32 @@ def test_slot_text(value: object, expected: str, decimal_places: Optional[int]) 
 
 
 @pytest.mark.parametrize(
-    "layout,slot_values,expected",
+    "layout,step_rows,expected",
     [
-        ("Spend: ${{spend:2}}", {"spend": 1234.5}, "Spend: $1,234.50"),
-        ("Spend: {{spend}}", {}, f"Spend: {SLOT_NOT_COMPUTED}"),
-        ("Spend: {{spend}}", {"spend": None}, f"Spend: {SLOT_NO_DATA}"),
-        ("| {{name}} | {{count}} |", {"name": "a|b", "count": 42}, "| `a\\|b` | 42 |"),
-        ("Top: `{{name}}`", {"name": "evil.example/login"}, "Top: `evil.example/login`"),
+        ("Spend: ${{spend:2}}", [{"spend": 1234.5}], "Spend: $1,234.50"),
+        ("Spend: {{spend}}", [{}], f"Spend: {SLOT_NOT_COMPUTED}"),
+        ("Spend: {{spend}}", [{"spend": None}], f"Spend: {SLOT_NO_DATA}"),
+        ("| {{name}} | {{count}} |", [{"name": "a|b", "count": 42}], "| `a\\|b` | 42 |"),
+        ("Top: `{{name}}`", [{"name": "evil.example/login"}], "Top: `evil.example/login`"),
+        ("Spend: {{spend}}", [None, {"spend": 99}], f"Spend: {SLOT_NOT_COMPUTED}"),
     ],
 )
-def test_fill_report_template(layout: str, slot_values: dict, expected: str) -> None:
-    assert _fill_report_template(ReportTemplate(layout=layout), slot_values) == expected
+def test_fill_report_template(layout: str, step_rows: list, expected: str) -> None:
+    template = ReportTemplate(layout=layout)
+    bindings = {slot_id: SlotBinding(step_index=0, column=slot_id) for slot_id in template.slot_ids()}
+    assert _fill_report_template(template.model_copy(update={"bindings": bindings}), step_rows) == expected
 
 
 @pytest.mark.parametrize(
-    "response",
+    "response,step_count",
     [
-        pytest.param({"results": [[1284]], "columns": ["signups_total"]}, id="a_slot_has_no_column"),
-        pytest.param({"results": [[1284, 1101], [7, 3]], "columns": ["signups_total", "signups_free"]}, id="two_rows"),
+        pytest.param({"results": [[1284]], "columns": ["signups_total"]}, 1, id="a_slot_has_no_column"),
+        pytest.param(
+            {"results": [[1284, 1101], [7, 3]], "columns": ["signups_total", "signups_free"]}, 1, id="two_rows"
+        ),
+        pytest.param(
+            {"results": [[1284, 1101]], "columns": ["signups_total", "signups_free"]}, 2, id="two_steps_return_a_slot"
+        ),
     ],
 )
 @patch(_SLO_CAPTURE)
@@ -1282,9 +1291,16 @@ def test_fill_report_template(layout: str, slot_values: dict, expected: str) -> 
 @patch(f"{_RP}.AssistantQueryExecutor")
 @patch(f"{_RP}.build_enriched_prompt")
 async def test_a_fresh_plan_that_misses_a_slot_is_written_by_synthesis_and_is_not_frozen(
-    mock_bep: MagicMock, mock_executor_cls: MagicMock, mock_chat: MagicMock, _mock_capture: MagicMock, response: dict
+    mock_bep: MagicMock,
+    mock_executor_cls: MagicMock,
+    mock_chat: MagicMock,
+    _mock_capture: MagicMock,
+    response: dict,
+    step_count: int,
 ) -> None:
-    mock_bep.return_value = _templated_spec()
+    spec = _templated_spec()
+    spec.plan.steps = spec.plan.steps * step_count
+    mock_bep.return_value = spec
     mock_executor_cls.return_value.arun_format_and_capture = AsyncMock(
         return_value=FormattedQueryResult(formatted="t", fallback_used=False, response=response)
     )
