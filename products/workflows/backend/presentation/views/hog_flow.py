@@ -6535,10 +6535,18 @@ class HogFlowViewSet(
             return ["hog_flow:write", "person:read", "group:read"]
         return None
 
+    _realtime_cohorts_shown: Optional[bool] = None
+
     def _test_invocation_may_read_cohort_membership(self, request: Request) -> bool:
         workflow_id = self.kwargs.get("pk")
         if workflow_id is None:
             return False
+        # In the beta any test run may read membership, as the worker can run a cached graph that still has a
+        # cohort branch. Several permission classes ask this per request.
+        if self._realtime_cohorts_shown is None:
+            self._realtime_cohorts_shown = realtime_cohorts_shown(team=self.team, user=getattr(request, "user", None))
+        if self._realtime_cohorts_shown:
+            return True
         data = request.data if isinstance(request.data, dict) else {}
         configuration = data.get("configuration")
         if _actions_reference_cohorts(configuration.get("actions") if isinstance(configuration, dict) else None):
@@ -8205,10 +8213,6 @@ class HogFlowViewSet(
                 encrypted_inputs=hog_flow.encrypted_inputs if hog_flow and "actions" not in configuration else None,
             )
 
-        if hog_flow is not None and "actions" not in configuration and isinstance(hog_flow.actions, list):
-            # The worker's cached copy can lag a save, so send the stored actions the scope check read.
-            secrets = hog_flow.encrypted_inputs or {}
-            payload["configuration"] = {**configuration, "actions": rehydrate_flow_secrets(hog_flow.actions, secrets)}
         res = create_hog_flow_invocation_test(
             team_id=self.team_id,
             hog_flow_id=str(hog_flow.id) if hog_flow else "new",

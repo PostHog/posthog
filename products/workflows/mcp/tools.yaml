@@ -771,6 +771,7 @@ tools:
         scopes:
             - hog_flow:write
             - group:read
+            - person:read
         annotations:
             readOnly: false
             destructive: true

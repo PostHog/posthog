@@ -4639,7 +4639,8 @@ class TestHogFlowAPI(APIBaseTest):
         [
             ("cohort_condition_without_person_read", ["hog_flow:write", "group:read"], True, True, 403),
             ("cohort_condition_with_person_read", ["hog_flow:write", "group:read", "person:read"], True, True, 200),
-            ("no_cohort_condition_in_beta_without_person_read", ["hog_flow:write", "group:read"], False, True, 200),
+            ("in_beta_without_person_read", ["hog_flow:write", "group:read"], False, True, 403),
+            ("outside_beta_without_person_read", ["hog_flow:write", "group:read"], False, False, 200),
             ("stored_cohort_condition_after_leaving_the_beta", ["hog_flow:write", "group:read"], True, False, 403),
         ]
     )
@@ -4679,10 +4680,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.status_code == expected_status, response.json()
         if expected_status == 403:
             assert "person:read" in response.json()["detail"]
-        else:
-            # The worker runs the stored actions the scope check read, not its cached copy.
-            sent = mock_invoke.call_args.kwargs["payload"]["configuration"]["actions"]
-            assert [a["id"] for a in sent] == [a["id"] for a in created.json()["actions"]]
 
     @parameterized.expand(
         [
@@ -4729,9 +4726,13 @@ class TestHogFlowAPI(APIBaseTest):
             PersonalAPIKey.objects.create(
                 label="test", user=self.user, secure_value=hash_key_value(key), scopes=["hog_flow:write", "group:read"]
             )
-            with patch(
-                "products.workflows.backend.presentation.views.hog_flow.create_hog_flow_invocation_test"
-            ) as invoke:
+            # Outside the beta, only the cohort branches themselves require person:read.
+            with (
+                override_settings(REALTIME_COHORT_TEAM_ALLOWLIST="none"),
+                patch(
+                    "products.workflows.backend.presentation.views.hog_flow.create_hog_flow_invocation_test"
+                ) as invoke,
+            ):
                 invoke.return_value = MagicMock(status_code=200, json=lambda: {"status": "success"})
                 response = self.client.post(
                     f"/api/projects/{self.team.id}/hog_flows/{flow_id}/invocations/",

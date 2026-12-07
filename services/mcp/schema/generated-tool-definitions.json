@@ -20626,7 +20626,7 @@
         "feature": "workflows",
         "summary": "Test-run workflow",
         "title": "Test-run workflow",
-        "required_scopes": ["hog_flow:write", "group:read"],
+        "required_scopes": ["hog_flow:write", "group:read", "person:read"],
         "api_operations": ["POST /api/projects/{project_id}/hog_flows/{id}/invocations/"],
         "annotations": {
             "destructiveHint": true,
