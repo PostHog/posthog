@@ -603,12 +603,16 @@ export const tableViewLogic = kea<tableViewLogicType>([
     })),
 
     propsChanged(({ props, values, actions, cache }, oldProps) => {
-        if (!cache.restoreAfterNavigation || equal(props.query, oldProps.query)) {
+        if (!cache.restoreAfterNavigation) {
             return
         }
-        // Only the first query after a navigation counts. A later return to the default is the
-        // user resetting the columns, and applying the view there would undo it.
+        // Only the first props update after a navigation counts, also when that navigation left the
+        // query unchanged. A later return to the default is the user resetting the columns, and
+        // applying the view there would undo it.
         cache.restoreAfterNavigation = false
+        if (equal(props.query, oldProps.query)) {
+            return
+        }
 
         if (cache.restoredStoredView && values.currentView && isUntouchedDefaultQuery(props.contextKey, props.query)) {
             actions.applyView(values.currentView)

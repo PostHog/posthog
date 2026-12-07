@@ -113,24 +113,29 @@ describe('tableViewLogic', () => {
         expect(setQuery).not.toHaveBeenCalled()
     })
 
-    it.each<[string, boolean]>([
-        ['reapplies the picked view when a link back to the list resets the query', true],
-        ['leaves the default columns alone when the user resets them without navigating', false],
-    ])('%s', async (_label, navigates) => {
+    it.each<[string, 'none' | 'resets the query' | 'keeps the query']>([
+        ['reapplies the picked view when a link back to the list resets the query', 'resets the query'],
+        ['leaves the default columns alone when the user resets them without navigating', 'none'],
+        [
+            'leaves the default columns alone when the user resets them after a link that kept the query',
+            'keeps the query',
+        ],
+    ])('%s', async (_label, navigation) => {
         persistSelection(SHARED_VIEW)
         const { logic, setQuery } = mountLogic(defaultSelect)
         await expectLogic(logic, () => {
             logic.actions.loadViews()
         }).toFinishAllListeners()
         const props = { contextKey: PEOPLE_LIST_CONTEXT_KEY, setQuery }
-        tableViewLogic({
-            ...props,
-            query: { ...PEOPLE_LIST_DEFAULT_QUERY.source, select: SHARED_VIEW.columns } as ActorsQuery,
-        })
+        const viewQuery = { ...PEOPLE_LIST_DEFAULT_QUERY.source, select: SHARED_VIEW.columns } as ActorsQuery
+        tableViewLogic({ ...props, query: viewQuery })
         setQuery.mockClear()
 
-        if (navigates) {
+        if (navigation !== 'none') {
             router.actions.push(urls.persons())
+        }
+        if (navigation === 'keeps the query') {
+            tableViewLogic({ ...props, query: { ...viewQuery } })
         }
         tableViewLogic({
             ...props,
@@ -138,6 +143,8 @@ describe('tableViewLogic', () => {
         })
         await expectLogic(logic).toFinishAllListeners()
 
-        expect(setQuery.mock.calls.map(([query]) => query.select)).toEqual(navigates ? [SHARED_VIEW.columns] : [])
+        expect(setQuery.mock.calls.map(([query]) => query.select)).toEqual(
+            navigation === 'resets the query' ? [SHARED_VIEW.columns] : []
+        )
     })
 })
