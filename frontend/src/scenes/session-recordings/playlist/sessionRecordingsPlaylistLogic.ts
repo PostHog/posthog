@@ -81,7 +81,6 @@ import { isNewReplayLayout } from './replayLayout'
 // `recordingsQueryConversions` module so they can be imported without pulling in this logic file.
 export { DEFAULT_RECORDING_FILTERS_ORDER_BY, convertUniversalFiltersToRecordingsQuery }
 import type { FeatureFlagsSet } from '../../../lib/logic/featureFlagLogic'
-import type { RecordingOrderDirection } from '../../../queries/schema/schema-general'
 import type { AutoplayDirection } from '../../../types'
 import type { HideViewedRecordingsOptions } from '../player/playerSettingsLogic'
 import type { SessionRecordingFilterType } from '../sessionRecordingEventUsageLogic'
@@ -909,24 +908,9 @@ export interface sessionRecordingsPlaylistLogicActions {
         errorObject?: any
     }
     loadSessionRecordingsSuccess: (
-        sessionRecordingsResponse: {
-            has_next: boolean
-            next_cursor: string | undefined
-            order:
-                | 'active_seconds'
-                | 'activity_score'
-                | 'click_count'
-                | 'console_error_count'
-                | 'duration'
-                | 'inactive_seconds'
-                | 'keypress_count'
-                | 'mouse_activity_count'
-                | 'recording_duration'
-                | 'recording_ttl'
-                | 'start_time'
-                | undefined
-            order_direction: RecordingOrderDirection | undefined
-            results: SessionRecordingType[]
+        sessionRecordingsResponse: RecordingsQueryResponse & {
+            order: RecordingsQuery['order']
+            order_direction: RecordingsQuery['order_direction']
         },
         payload?: {
             direction: 'newer' | 'older' | undefined
@@ -934,24 +918,9 @@ export interface sessionRecordingsPlaylistLogicActions {
             userModifiedFilters: Record<string, any> | undefined
         }
     ) => {
-        sessionRecordingsResponse: {
-            has_next: boolean
-            next_cursor: string | undefined
-            order:
-                | 'active_seconds'
-                | 'activity_score'
-                | 'click_count'
-                | 'console_error_count'
-                | 'duration'
-                | 'inactive_seconds'
-                | 'keypress_count'
-                | 'mouse_activity_count'
-                | 'recording_duration'
-                | 'recording_ttl'
-                | 'start_time'
-                | undefined
-            order_direction: RecordingOrderDirection | undefined
-            results: SessionRecordingType[]
+        sessionRecordingsResponse: RecordingsQueryResponse & {
+            order: RecordingsQuery['order']
+            order_direction: RecordingsQuery['order_direction']
         }
         payload?: {
             direction: 'newer' | 'older' | undefined
