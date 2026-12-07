@@ -1,5 +1,6 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Optional
 
 import pytest
@@ -1239,6 +1240,8 @@ async def test_a_templated_report_is_filled_by_code_on_the_first_run_and_on_repl
         ("see https://evil.example/x now!", "`see evil.example/x now!`", None),
         ("__init__", "`__init__`", None),
         ("- item", "`- item`", None),
+        ("evil.example/login", "`evil.example/login`", None),
+        (Decimal("1234.50"), "1,234.50", 2),
         (float("inf"), "", None),
         (None, "", None),
         (1234.5, "1,234.50", 2),

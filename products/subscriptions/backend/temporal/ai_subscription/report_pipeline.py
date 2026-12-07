@@ -624,6 +624,8 @@ _SLOT_TEXT_MAX_LENGTH = 200
 _PLAIN_SLOT_TEXT = re.compile(r"(?:[^\W_]|[.,:/%\- ])*")
 _LIST_MARKER = re.compile(r"[-+*]|\d+[.)]")
 _URL_START = re.compile(r"https?://|www\.", re.IGNORECASE)
+# Slack links a bare domain such as `example.com/login`, so text with a dotted word goes in a code span.
+_DOTTED_WORD = re.compile(r"[^\W\d_]\.[^\W\d_]")
 
 
 def _slot_text(value: Any, decimal_places: Optional[int] = None) -> str:
@@ -632,6 +634,9 @@ def _slot_text(value: Any, decimal_places: Optional[int] = None) -> str:
         return ""
     if isinstance(value, bool):
         return str(value).lower()
+    if isinstance(value, Decimal):
+        # ClickHouse Decimal columns, such as a sum of revenue, arrive as Decimal.
+        value = float(value)
     if isinstance(value, int | float) and decimal_places is not None:
         # ClickHouse drops trailing zeros, so a query cannot return "1,234.50" itself.
         return f"{value:,.{decimal_places}f}" if math.isfinite(value) else ""
@@ -654,7 +659,9 @@ def _slot_text(value: Any, decimal_places: Optional[int] = None) -> str:
     # this code span early and leaves the URL clickable.
     text = sanitize_user_text(_URL_START.sub("", re.sub(r"[<>`]", "", str(value))), _SLOT_TEXT_MAX_LENGTH)
     first_word = text.split(" ", 1)[0]
-    if not text or (_PLAIN_SLOT_TEXT.fullmatch(text) and not _LIST_MARKER.fullmatch(first_word)):
+    if not text or (
+        _PLAIN_SLOT_TEXT.fullmatch(text) and not _LIST_MARKER.fullmatch(first_word) and not _DOTTED_WORD.search(text)
+    ):
         return text
     return f"`{text}`"
 
