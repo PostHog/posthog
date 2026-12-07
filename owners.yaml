@@ -15,7 +15,7 @@ codeowners:
     jest_root_packages: products
 # Slack channel per team, declared once for the whole repo (root-only registry).
 # A team only needs an entry where the derived '#<slug>' is wrong or missing; the
-# other 22 slugs in use derive correctly and are deliberately absent.
+# other slugs in use derive correctly and are deliberately absent.
 teams:
     # GitHub team slugs that predate the 'team-' convention: the slug is right,
     # the channel just doesn't match it.
@@ -34,6 +34,8 @@ teams:
         slack: '#team-mcp-analytics'
     platform-ux:
         slack: '#team-platform-ux'
+    team-agent-infrastructure:
+        slack: '#team-agent-infra'
     # The entry exists only to drop the daily stamphog digest from the team channel.
     team-ai-observability:
         notifications:
@@ -50,6 +52,7 @@ teams:
             stamphog: false
     team-managed-warehouse:
         notifications:
+            flaky_report: '#team-warehouse'
             mcp_tool_health: '#team-warehouse'
     team-warehouse-sources:
         notifications:
@@ -58,6 +61,8 @@ teams:
 rules:
     - match: Dockerfile.llm-analytics
       owners: team-ai-observability
+    - match: Dockerfile.aeo
+      owners: team-analytics
     - match:
           - Dockerfile
           - 'docker-compose*.yml'
@@ -69,12 +74,12 @@ rules:
           - '/.coderabbit.yaml'
           - '/.greptile/'
       owners: team-devex
-    # Every owners.yaml routes to devex (unanchored: matches at any depth)
-    # unless a nearer file or rule claims it — ownership-policy edits must
-    # never go out for review unassigned. A one-line edit changes who reviews
-    # later PRs, so the path is sensitive. Sensitive stays on when a nearer file
-    # names other owners, so a product's own owners.yaml goes to that product team.
-    - match: owners.yaml
+    # Anchored to the root file only. It holds the repo-wide settings and the
+    # guard rules below, so a one-line edit here can change routing for every PR.
+    # A nested owners.yaml resolves like any other file: to the owners of its
+    # directory, or to nobody. Teams edit those files to add rules for their own
+    # code, and a devex review there checks nothing that the owners do not.
+    - match: '/owners.yaml'
       owners: team-devex
       sensitive: true
     # Anchored: bare 'bin/' also matches Cargo's src/bin/, a crate's own binaries.
@@ -95,6 +100,10 @@ rules:
       owners: team-devex
     - match: '/.claude/agents/ingestion/'
       owners: team-ingestion
+    - match:
+          - '/.github/scripts/check-posthog-cli-frozen.py'
+          - '/.github/scripts/test_check_posthog_cli_frozen.py'
+      owners: team-growth
     - match: '/cli/'
       owners: team-growth
     - match: '/docs/onboarding/ai-observability/'
@@ -293,6 +302,7 @@ rules:
       owners: team-platform-features
     - match:
           - '/frontend/src/exporter/ExportedInsight/*.test.*'
+          - '/frontend/src/exporter/ExporterLogin.test.tsx'
           - '/frontend/src/exporter/scenes/*.test.*'
           - '/frontend/src/lib/insights/*.test.*'
           - '/frontend/src/queries/nodes/DataTable/*.test.*'
@@ -321,6 +331,8 @@ rules:
       owners: team-self-driving
     - match:
           - '/frontend/src/lib/integrations/AdsAccountIdPickers.test.tsx'
+          - '/frontend/src/lib/utils/pushSendRedaction.ts'
+          - '/frontend/src/lib/utils/pushSendRedaction.test.ts'
       owners: team-workflows
     - match:
           - '/services/credentials-service/tests/integration/*.test.*'

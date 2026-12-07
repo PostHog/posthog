@@ -1,6 +1,10 @@
+import { exportDocument, tileDocument } from '../../dashboard/actions/dashboardJson'
+import { MAX_TILE_ROWS } from '../../dashboard/document/dashboardSchema'
 import type { Tile } from '../../dashboard/document/dashboardTypes'
+import { allTiles } from '../../dashboard/document/tileTree'
 import { validateDashboard } from '../../dashboard/document/validateDashboard'
 import { TIME_FILTER_SPEC, timeFilter } from '../../filters/time/timeFilterSpec'
+import { variableFilterSpec } from '../../filters/variable/variableFilterSpec'
 import { DEFAULT_PANELS } from '../../panels/defaultPanels'
 import { type ImportResult, importDashboard } from './importDashboard'
 import { grafanaClassic, grafanaV2, newRelic } from './importDashboard.fixtures'
@@ -36,7 +40,94 @@ describe('importDashboard', () => {
     ])('turns a %s export into a valid board', (_name, input, source) => {
         const result = imported(input, 'Exported dashboard ')
         expect(result.report.source).toBe(source)
-        expect(validateDashboard(result.dashboard, DEFAULT_PANELS, [TIME_FILTER_SPEC])).toEqual([])
+        expect(validateDashboard(result.dashboard, DEFAULT_PANELS, [TIME_FILTER_SPEC, variableFilterSpec()])).toEqual(
+            []
+        )
+    })
+
+    it('opens a dashboards v2 export of a board or of one tile as the board it came from', () => {
+        const { dashboard } = imported(grafanaClassic)
+        expect(imported(exportDocument(dashboard))).toEqual({
+            dashboard,
+            report: expect.objectContaining({ source: 'dashboards-v2' }),
+        })
+        const tile = allTiles(dashboard).find((t) => t.panel.type !== 'section')!
+        const single = imported(tileDocument(dashboard, tile.id)).dashboard
+        expect(allTiles(single)).toEqual([{ ...tile, place: { ...tile.place, x: 0, y: 0 } }])
+    })
+
+    it('opens an export whose tiles show a shared panel, or sit under a tab id they also use', () => {
+        const tile = (id: string, x: number): any => ({ id, place: { x, y: 0, w: 6, h: 6 }, panel: { ref: 'note' } })
+        const { dashboard } = imported({
+            version: 2,
+            title: 'Shared',
+            panels: { note: { type: 'markdown', title: 'Note', config: { text: 'hi' } } },
+            tabs: [{ id: 'tab', title: 'Tab', tiles: [tile('main', 0), tile('other', 6)] }],
+        })
+        expect(imported(exportDocument(dashboard)).dashboard).toEqual(dashboard)
+        expect(allTiles(imported(tileDocument(dashboard, 'main')).dashboard).map((each) => each.id)).toEqual(['main'])
+    })
+
+    it("opens a board that uses the host's own panel type", () => {
+        const custom = { ...DEFAULT_PANELS[1], type: 'custom' }
+        const document = {
+            version: 2,
+            title: 'Custom',
+            tabs: [
+                {
+                    id: 'tab',
+                    title: 'Tab',
+                    tiles: [
+                        {
+                            id: 'a',
+                            place: { x: 0, y: 0, w: 6, h: 6 },
+                            panel: { type: 'custom', config: { text: 'hi' } },
+                        },
+                    ],
+                },
+            ],
+        }
+        expect(importDashboard(JSON.stringify(document))).toEqual({ error: expect.stringContaining('custom') })
+        expect(importDashboard(JSON.stringify(document), undefined, [...DEFAULT_PANELS, custom])).toHaveProperty(
+            'dashboard'
+        )
+    })
+
+    it('skips text copied around the JSON', () => {
+        const text = '```json\n' + JSON.stringify(grafanaClassic) + '\n```\nThanks'
+        expect(importDashboard(text)).toHaveProperty('report.source', 'grafana')
+    })
+
+    it('shortens a tile taller than a board allows, so a tall widget does not fail the whole import', () => {
+        const [page] = newRelic.pages
+        const tall = { ...page.widgets[0], layout: { column: 1, row: 1, width: 3, height: 40 } }
+        const { dashboard } = imported({ ...newRelic, pages: [{ ...page, widgets: [tall] }] })
+        expect(allTiles(dashboard).map((tile) => tile.place.h)).toEqual([MAX_TILE_ROWS])
+    })
+
+    it('drops what an export file should not carry: the viewer access level and unknown keys', () => {
+        const document = {
+            ...exportDocument(imported(grafanaClassic).dashboard),
+            user_access_level: 'manager',
+            extra: 1,
+        }
+        expect(imported(document).dashboard).not.toHaveProperty('user_access_level')
+        expect(imported(document).dashboard).not.toHaveProperty('extra')
+    })
+
+    test.each([
+        ['from another version', (doc: any) => ({ ...doc, version: 1 }), 'version'],
+        [
+            'with a tile whose shared panel is missing',
+            (doc: any) => ({
+                ...doc,
+                tabs: [{ ...doc.tabs[0], tiles: [{ ...doc.tabs[0].tiles[0], panel: { ref: 'gone' } }] }],
+            }),
+            'gone',
+        ],
+    ])('names the problem with a dashboards v2 export %s', (_name, change, expected) => {
+        const result = importDashboard(JSON.stringify(change(exportDocument(imported(grafanaClassic).dashboard))))
+        expect(result).toEqual({ error: expect.stringContaining(expected) })
     })
 
     test.each([
@@ -57,6 +148,11 @@ describe('importDashboard', () => {
             JSON.stringify({ panels: [{ type: 'text', title: 'Notes', options: { content: 'a\ud800b' } }] }),
             "can't be saved",
         ],
+        [
+            'values nested too deeply to check',
+            `{"version":2,"title":"T","junk":${'['.repeat(5000)}${']'.repeat(5000)},"tabs":[{"id":"tab","title":"Tab","tiles":[{"id":"a","place":{"x":0,"y":0,"w":6,"h":6},"panel":{"type":"markdown","config":{"text":"hi"},"deep":${'['.repeat(5000)}${']'.repeat(5000)}}}]}]}`,
+            'nested too deeply',
+        ],
         ['a malformed export', JSON.stringify({ templating: { list: {} }, panels: [] }), "isn't in the shape"],
     ])('explains input it can not read: %s', (_name, text, error) => {
         expect(importDashboard(text)).toEqual({ error: expect.stringContaining(error) })
@@ -66,7 +162,15 @@ describe('importDashboard', () => {
         const result = imported(grafanaClassic)
         const tiles = byTitle(result)
 
-        expect(result.dashboard.filters).toEqual([timeFilter({ from: 'now-24h', to: 'now' })])
+        expect(result.dashboard.filters).toEqual([
+            timeFilter({ from: 'now-24h', to: 'now' }),
+            {
+                id: 'variable-region',
+                type: 'variable',
+                label: 'region',
+                config: { name: 'region', source: 'custom', options: ['eu', 'us'], default: { values: ['eu'] } },
+            },
+        ])
         expect(tiles['Success rate'].panel.config).toEqual({
             query: { language: 'promql', query: 'sum(rate(checkout_ok_total)) / sum(rate(checkout_total))' },
             viz: { type: 'metric', options: { format: 'percentage' } },
@@ -74,7 +178,7 @@ describe('importDashboard', () => {
         expect(tiles['Requests by route'].panel.config.targets).toEqual([
             {
                 refId: 'A',
-                query: { language: 'promql', query: 'sum by (route) (rate(http_requests_total{region="eu"}))' },
+                query: { language: 'promql', query: 'sum by (route) (rate(http_requests_total{region="$region"}))' },
                 legend: '{{route}}',
             },
         ])
@@ -124,12 +228,8 @@ describe('importDashboard', () => {
             ],
             logStreams: ['{k8s.namespace.name="shop"}'],
         })
-        expect(result.report.variables).toEqual([{ name: 'region', kind: 'custom', value: 'eu' }])
-        expect(result.report.notes).toEqual([
-            expect.stringContaining('variables'),
-            expect.stringContaining('30s'),
-            expect.stringContaining('utc'),
-        ])
+        expect(result.report.variables).toEqual([{ name: 'region', kind: 'custom', value: 'eu', filter: true }])
+        expect(result.report.notes).toEqual([expect.stringContaining('30s'), expect.stringContaining('utc')])
     })
 
     it('maps Grafana 12 tabs, collapsed rows and multi-value variables, and flags MetricsQL', () => {
@@ -137,9 +237,7 @@ describe('importDashboard', () => {
         const tiles = byTitle(result)
 
         expect(result.dashboard.tabs.map((tab) => tab.title)).toEqual(['Overview', 'Details'])
-        expect(tiles['Queue depth'].panel.config.targets[0].query.query).toBe(
-            'sum(queue_depth{service=~"worker-a|worker-b"})'
-        )
+        expect(tiles['Queue depth'].panel.config.targets[0].query.query).toBe('sum(queue_depth{service=~"$service"})')
         expect(tiles['Lag'].panel).toMatchObject({ type: 'section', collapsed: true })
         expect(tiles['Lag spread'].panel.config.targets[0].query.query).toBe(
             'quantiles("p", 0.5, 0.9, max_over_time(queue_lag_seconds))'
@@ -149,7 +247,10 @@ describe('importDashboard', () => {
             reasons: [expect.stringContaining('quantiles()')],
         })
         expect(statuses(result)['Worker logs']).toBe('unsupported')
-        expect(result.dashboard.filters).toEqual([timeFilter({ from: 'now-6h', to: 'now' })])
+        expect(result.dashboard.filters?.[1]).toMatchObject({
+            type: 'variable',
+            config: { name: 'service', multi: true, default: { values: ['worker-a', 'worker-b'] } },
+        })
     })
 
     const panelWith = (overrides: Record<string, any>): Record<string, any> => ({
@@ -169,9 +270,9 @@ describe('importDashboard', () => {
             'mapped',
         ],
         [
-            'a multi-value variable is regex-escaped',
+            'a variable stays in PromQL for the runner to fill from its filter',
             panelWith({ targets: [{ refId: 'A', expr: 'up{instance=~"$host"}' }] }),
-            { language: 'promql', query: 'up{instance=~"a\\\\.example\\\\.com"}' },
+            { language: 'promql', query: 'up{instance=~"$host"}' },
             'mapped',
         ],
         [
@@ -242,7 +343,9 @@ describe('importDashboard', () => {
                 }),
             ],
         })
-        expect(validateDashboard(result.dashboard, DEFAULT_PANELS, [TIME_FILTER_SPEC])).toEqual([])
+        expect(validateDashboard(result.dashboard, DEFAULT_PANELS, [TIME_FILTER_SPEC, variableFilterSpec()])).toEqual(
+            []
+        )
     })
 
     test.each([

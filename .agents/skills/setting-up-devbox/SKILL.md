@@ -123,7 +123,7 @@ Use this section only when the user wants the app, for example to QA a change or
 ### Start the stack
 
 - **New box:** `hogli devbox:start --start-app`. The setting stays on the workspace, so every later start brings the stack up in the background. The flag applies only when hogli creates the box; on an existing box hogli refuses it, because the Coder CLI keeps a parameter's last-build value. Change it on an existing box in the Coder dashboard under the workspace's parameters.
-- **Running box:** `hogli devbox:exec -- bash -lc 'cd ~/posthog && ./bin/hogli up -d -y'`.
+- **Running box:** `hogli devbox:exec --flox -- ./bin/hogli up -d -y`.
 
 ### Wait for it
 

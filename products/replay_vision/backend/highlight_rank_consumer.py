@@ -64,22 +64,22 @@ _RETRY_BACKOFF_MAX_S = 60.0
 Outcome = Literal["skipped", "ranked", "already_ranked", "missing", "failed", "deferred", "interrupted"]
 
 MESSAGES_TOTAL = Counter(
-    "replay_vision_watch_rank_consumer_messages_total",
+    "replay_vision_highlight_rank_consumer_messages_total",
     "Embedding results the highlight feed rank consumer handled, by outcome. A deferred result counts once per batch it is deferred in.",
     labelnames=["outcome"],
 )
 BATCH_DURATION = Histogram(
-    "replay_vision_watch_rank_consumer_batch_duration_seconds",
+    "replay_vision_highlight_rank_consumer_batch_duration_seconds",
     "Time the highlight feed rank consumer spent on one non-empty batch.",
     buckets=(0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 240, 300),
 )
 THEME_NAMING_TOTAL = Counter(
-    "replay_vision_watch_rank_consumer_theme_naming_total",
+    "replay_vision_highlight_rank_consumer_theme_naming_total",
     "Theme naming outcomes of the highlight feed rank consumer, including names dropped while every slot was busy.",
     labelnames=["outcome"],
 )
 NAMING_IN_FLIGHT = Gauge(
-    "replay_vision_watch_rank_consumer_naming_in_flight",
+    "replay_vision_highlight_rank_consumer_naming_in_flight",
     "Theme naming calls the highlight feed rank consumer has in flight.",
 )
 
@@ -183,7 +183,7 @@ class HighlightRankConsumer:
                 return outcome
             except Exception as error:
                 logger.exception(
-                    "replay_vision.watch_rank_consumer.rank_failed",
+                    "replay_vision.highlight_rank_consumer.rank_failed",
                     team_id=request.team_id,
                     observation_id=request.observation_id,
                 )
@@ -229,11 +229,11 @@ class HighlightRankConsumer:
             name = await asyncio.wait_for(name_theme(team_id, theme_id, now), timeout=_NAMING_TIMEOUT_S)
         except TimeoutError:
             THEME_NAMING_TOTAL.labels(outcome="timeout").inc()
-            logger.warning("replay_vision.watch_rank_consumer.theme_naming_timed_out", team_id=team_id)
+            logger.warning("replay_vision.highlight_rank_consumer.theme_naming_timed_out", team_id=team_id)
         except Exception:
             THEME_NAMING_TOTAL.labels(outcome="failed").inc()
             # A theme that missed its name is named again when it next doubles.
-            logger.exception("replay_vision.watch_rank_consumer.theme_naming_failed", team_id=team_id)
+            logger.exception("replay_vision.highlight_rank_consumer.theme_naming_failed", team_id=team_id)
         else:
             THEME_NAMING_TOTAL.labels(outcome="named" if name else "unnamed").inc()
 
@@ -243,7 +243,7 @@ class HighlightRankConsumer:
             if self._stop.is_set():
                 return
             if message.error():
-                logger.warning("replay_vision.watch_rank_consumer.kafka_error", error=str(message.error()))
+                logger.warning("replay_vision.highlight_rank_consumer.kafka_error", error=str(message.error()))
                 continue
             outcome = await self.handle(message.value(), batch_deadline)
             self._liveness.record_heartbeat()
@@ -256,7 +256,9 @@ class HighlightRankConsumer:
             try:
                 consumer.store_offsets(message=message)
             except KafkaException:
-                logger.warning("replay_vision.watch_rank_consumer.offset_store_failed", partition=message.partition())
+                logger.warning(
+                    "replay_vision.highlight_rank_consumer.offset_store_failed", partition=message.partition()
+                )
                 self._rewind(consumer, messages[index + 1 :])
                 return
 
@@ -309,7 +311,7 @@ class HighlightRankConsumer:
 
         consumer = Consumer(self._consumer_config())
         consumer.subscribe([KAFKA_DOCUMENT_EMBEDDING_RESULTS_TOPIC])
-        logger.info("replay_vision.watch_rank_consumer.started")
+        logger.info("replay_vision.highlight_rank_consumer.started")
         try:
             while not self._stop.is_set():
                 self._liveness.record_heartbeat()
@@ -323,4 +325,4 @@ class HighlightRankConsumer:
             # A theme claimed for naming stays unnamed until it doubles, so in-flight names get a moment to finish.
             if self._naming:
                 await asyncio.wait(self._naming, timeout=_NAMING_DRAIN_S)
-            logger.info("replay_vision.watch_rank_consumer.stopped")
+            logger.info("replay_vision.highlight_rank_consumer.stopped")

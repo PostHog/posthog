@@ -17,6 +17,10 @@ start of the current UTC calendar month. A run whose token cost is not recorded 
 budget refuses a new run at or above the limit and never stops a run in progress, so a month can
 end above it by the runs that were in progress when it was reached.
 
+A project can store its own training spend cap in `AutoresearchProjectSettings`. The payload value
+stays the ceiling: the effective budget is the lower of the two, so a project can lower its cap but
+never raise it past what staff allow. A null stored cap means the project has made no choice.
+
 `autoresearch-limits` holds only the payload and must stay 100% on. The payload is read for a
 synthetic distinct id, so a flag with release conditions on people evaluates to false for it,
 serves no payload, and every project silently gets the code constants.
@@ -27,7 +31,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 
-from django.db import connection, models
+from django.db import IntegrityError, connection, models, transaction
 from django.db.models import Exists, OuterRef, Q, QuerySet
 from django.utils import timezone
 
@@ -42,7 +46,7 @@ from products.tasks.backend.facade.api import TaskOriginProduct, origin_run_ids_
 from products.tasks.backend.facade.billing import get_task_runs_spend
 
 from .access import AUTORESEARCH_FLAG
-from .models import AutoresearchPipeline, AutoresearchTrainingRun
+from .models import AutoresearchPipeline, AutoresearchProjectSettings, AutoresearchTrainingRun
 
 logger = structlog.get_logger(__name__)
 
@@ -83,6 +87,8 @@ class LimitSource(models.TextChoices):
     PROJECT = "project"
     DEFAULT = "default"
     CODE = "code"
+    # The cap the project stored for itself, below the staff ceiling. Only the training spend cap has one.
+    PROJECT_SETTING = "project_setting"
 
 
 @frozen
@@ -100,8 +106,11 @@ class TeamLimits:
     max_iterations_per_run: int
     # 0 stops every pipeline from going live.
     max_live_pipelines: int
-    # Whole US dollars. 0 stops every sandbox training run for the project.
+    # Whole US dollars, the lower of the project's stored cap and the staff ceiling. 0 stops every
+    # sandbox training run for the project.
     max_training_spend_usd_per_month: int = DEFAULT_MAX_TRAINING_SPEND_USD_PER_MONTH
+    # Whole US dollars, the staff ceiling from the payload. A project cannot store a cap above it.
+    training_spend_ceiling_usd_per_month: int = DEFAULT_MAX_TRAINING_SPEND_USD_PER_MONTH
     # The payload layer each limit came from.
     sources: LimitSources = LimitSources()
 
@@ -145,8 +154,17 @@ class TrainingBudgetReached:
     resets_at: datetime
 
 
+@frozen
+class TrainingSpendCapRefused:
+    # The staff ceiling the requested cap was above.
+    ceiling_usd: int
+
+
 def limits_for_team(team_id: int) -> TeamLimits:
-    """The project's effective limits. A missing or unreadable payload resolves to the code constants."""
+    """The project's effective limits. A missing or unreadable payload resolves to the code constants.
+
+    The training spend limit from the payload is a ceiling on the cap the project stored for itself.
+    """
     payload = _read_limits_payload()
     training_runs, training_runs_source = _resolve_int(
         payload, team_id, TEAM_CONFIG_MAX_TRAINING_RUNS_PER_DAY, DEFAULT_MAX_TRAINING_RUNS_PER_DAY, minimum=0
@@ -157,18 +175,23 @@ def limits_for_team(team_id: int) -> TeamLimits:
     live_pipelines, live_pipelines_source = _resolve_int(
         payload, team_id, TEAM_CONFIG_MAX_LIVE_PIPELINES, DEFAULT_MAX_LIVE_PIPELINES, minimum=0
     )
-    spend, spend_source = _resolve_int(
+    ceiling, spend_source = _resolve_int(
         payload,
         team_id,
         TEAM_CONFIG_MAX_TRAINING_SPEND_USD_PER_MONTH,
         DEFAULT_MAX_TRAINING_SPEND_USD_PER_MONTH,
         minimum=0,
     )
+    spend = ceiling
+    project_spend = _project_training_spend_cap(team_id)
+    if project_spend is not None and project_spend <= ceiling:
+        spend, spend_source = project_spend, LimitSource.PROJECT_SETTING
     return TeamLimits(
         max_training_runs_per_day=training_runs,
         max_iterations_per_run=iterations,
         max_live_pipelines=live_pipelines,
         max_training_spend_usd_per_month=spend,
+        training_spend_ceiling_usd_per_month=ceiling,
         sources=LimitSources(
             max_training_runs_per_day=training_runs_source,
             max_iterations_per_run=iterations_source,
@@ -290,6 +313,44 @@ def counted_training_runs(team_id: int) -> QuerySet[AutoresearchTrainingRun]:
     live = [AutoresearchTrainingRun.Status.PENDING, AutoresearchTrainingRun.Status.RUNNING]
     return AutoresearchTrainingRun.objects.for_team(team_id).filter(
         Q(task_id__isnull=False) | Q(status__in=live, agent_runtime_adapter__isnull=False)
+    )
+
+
+def set_training_spend_cap(team_id: int, cap_usd: int | None) -> TrainingSpendCapRefused | None:
+    """Store the project's own training spend cap, or refuse a cap above the staff ceiling.
+
+    ``None`` clears the cap. Writes go through ``save()`` so each change reaches the activity log.
+    """
+    if cap_usd is not None:
+        ceiling = limits_for_team(team_id).training_spend_ceiling_usd_per_month
+        if cap_usd > ceiling:
+            return TrainingSpendCapRefused(ceiling_usd=ceiling)
+    project_settings = AutoresearchProjectSettings.objects.for_team(team_id).first()
+    if project_settings is None:
+        # No row already means no choice, so clearing a cap that was never set writes nothing.
+        if cap_usd is None:
+            return None
+        try:
+            with transaction.atomic():
+                AutoresearchProjectSettings.objects.for_team(team_id).create(
+                    team_id=team_id, max_training_spend_usd_per_month=cap_usd
+                )
+            return None
+        except IntegrityError:
+            # A concurrent first write created the row, so this request updates it instead.
+            project_settings = AutoresearchProjectSettings.objects.for_team(team_id).get()
+    if project_settings.max_training_spend_usd_per_month != cap_usd:
+        project_settings.max_training_spend_usd_per_month = cap_usd
+        project_settings.save(update_fields=["max_training_spend_usd_per_month", "updated_at"])
+    return None
+
+
+def _project_training_spend_cap(team_id: int) -> int | None:
+    """The training spend cap the project stored, or None when it has not chosen one."""
+    return (
+        AutoresearchProjectSettings.objects.for_team(team_id)
+        .values_list("max_training_spend_usd_per_month", flat=True)
+        .first()
     )
 
 

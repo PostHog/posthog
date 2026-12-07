@@ -47,22 +47,74 @@ const HOG_FLOW_FIELDS = [
     'action_redirects',
 ]
 
-export type HogFlowTeamInfo = Pick<HogFlow, 'id' | 'team_id' | 'version'>
+const counterHogFlowRefreshes = new Counter({
+    name: 'cdp_hogflow_manager_refreshes',
+    help: 'Hog flow rows the cache loaded, by whether the cached flow was kept or the full row was read',
+    labelNames: ['outcome'],
+})
 
+export type HogFlowTriggerType = HogFlow['trigger']['type']
+
+export type HogFlowTeamInfo = Pick<HogFlow, 'id' | 'team_id' | 'version'> & { trigger_type: HogFlowTriggerType | null }
+
+// An update writes the new row with a new `xmin` at a new `ctid`, also when it skips `version` and
+// `updated_at`, and a streaming replica keeps both. Both can repeat after `xmin` wraps, so a cached
+// flow is still read in full at FULL_READ_MAX_AGE_MS.
+const ROW_VERSION = "f.xmin::text || '/' || f.ctid::text"
+const ROW_UNCHANGED = `cached.row_version = ${ROW_VERSION}`
+
+// Only email steps' `email` input is touched: other inputs, such as a webhook body, can hold a customer key
+// named `design`. Workers never send the design; the editor reads it through Django, not through here.
+const ACTIONS_WITHOUT_EMAIL_DESIGN = `CASE WHEN jsonb_typeof(f.actions) = 'array'
+    AND jsonb_path_exists(f.actions, '$[*].config.inputs.email.value.design') THEN to_jsonb(ARRAY(
+    SELECT CASE WHEN (a->'config'->>'template_id' = 'template-email' OR a->>'type' = 'email_sandbox')
+                     AND jsonb_typeof(a->'config'->'inputs'->'email'->'value') = 'object'
+                THEN a #- '{config,inputs,email,value,design}'
+                ELSE a END
+    FROM jsonb_array_elements(f.actions) WITH ORDINALITY AS e(a, ord)
+    ORDER BY ord
+)) ELSE f.actions END`
+
+// Every consumer builds its own manager, so a process would otherwise log this once per consumer.
+let loggedLoadWithoutEmailDesign = false
+
+const hogFlowColumns = (withoutEmailDesign: boolean): string[] =>
+    HOG_FLOW_FIELDS.map((field) => {
+        if (field === 'id') {
+            return 'f.id'
+        }
+        const value = field === 'actions' && withoutEmailDesign ? ACTIONS_WITHOUT_EMAIL_DESIGN : `f.${field}`
+        return `CASE WHEN ${ROW_UNCHANGED} THEN NULL ELSE ${value} END AS ${field}`
+    })
+
+const FULL_READ_MAX_AGE_MS = 10 * 60 * 1000
 const PRIMARY_RESULT_TTL_MS = 60 * 1000
 const PRIMARY_RESULT_MAX_SIZE = 10_000
+
+type CachedHogFlow = { flow: HogFlow; rowVersion: string }
+type HogFlowRow = { id: HogFlow['id']; row_version: string } & ({ unchanged: true } | (HogFlow & { unchanged: false }))
 
 export class HogFlowManagerService {
     private lazyLoader: LazyLoader<HogFlow>
     private lazyLoaderByTeam: LazyLoader<HogFlowTeamInfo[]>
+    private lazyLoaderWaitOrConversionIdsByTeam: LazyLoader<HogFlow['id'][]>
     private primaryReads = new Map<HogFlow['id'], Promise<HogFlow | null>>()
     private primaryResults = new Map<HogFlow['id'], { flow: HogFlow | null; until: number }>()
+    private fullReads = new WeakMap<HogFlow, { rowVersion: string; at: number }>()
+    private columns: string
 
     constructor(
         private postgres: PostgresRouter,
         private pubSub: PubSub,
-        private encryptedFields: EncryptedFields
+        private encryptedFields: EncryptedFields,
+        loadWithoutEmailDesign = false
     ) {
+        this.columns = hogFlowColumns(loadWithoutEmailDesign).join(', ')
+        if (loadWithoutEmailDesign && !loggedLoadWithoutEmailDesign) {
+            loggedLoadWithoutEmailDesign = true
+            logger.info('[HogFlowManager]', 'Loading workflows without the email editor design')
+        }
+
         // The reload-hog-flows pub/sub below is the primary invalidation; these ages bound how
         // stale a worker can run when it misses the publish (pod restart, Redis blip). Live edits
         // are expected to reach in-flight runs, so a hot flow self-heals within ~30s via a
@@ -83,10 +135,16 @@ export class HogFlowManagerService {
             loader: async (teamIds) => await this.fetchTeamHogFlows(teamIds),
         })
 
+        this.lazyLoaderWaitOrConversionIdsByTeam = new LazyLoader({
+            name: 'hog_flow_manager_wait_or_conversion_ids_by_team',
+            ...cacheOptions,
+            loader: async (teamIds) => await this.fetchTeamWaitOrConversionHogFlowIds(teamIds),
+        })
+
         this.lazyLoader = new LazyLoader({
             name: 'hog_flow_manager',
             ...cacheOptions,
-            loader: async (ids) => await this.fetchHogFlows(ids),
+            loader: async (ids) => await this.reloadHogFlows(ids),
         })
 
         this.pubSub.on<{ teamId: Team['id']; hogFlowIds: HogFlow['id'][] }>('reload-hog-flows', (message) => {
@@ -96,13 +154,35 @@ export class HogFlowManagerService {
         })
     }
 
-    public async getHogFlowsForTeams(teamIds: Team['id'][]): Promise<Record<Team['id'], HogFlow[]>> {
+    public async getHogFlowsForTeams(
+        teamIds: Team['id'][],
+        triggerTypes?: readonly HogFlowTriggerType[]
+    ): Promise<Record<Team['id'], HogFlow[]>> {
+        return await this.loadHogFlowsByTeam(teamIds, await this.getHogFlowIdsForTeams(teamIds, triggerTypes))
+    }
+
+    public async getHogFlowsWithWaitOrConversionForTeams(
+        teamIds: Team['id'][]
+    ): Promise<Record<Team['id'], HogFlow[]>> {
+        return await this.loadHogFlowsByTeam(teamIds, await this.getHogFlowIdsWithWaitOrConversionForTeams(teamIds))
+    }
+
+    public async getHogFlowIdsWithWaitOrConversionForTeams(
+        teamIds: Team['id'][]
+    ): Promise<Record<Team['id'], HogFlow['id'][]>> {
+        const loaded = await this.lazyLoaderWaitOrConversionIdsByTeam.getMany(teamIds.map((x) => x.toString()))
+        return Object.fromEntries(teamIds.map((teamId) => [teamId, loaded[teamId.toString()] ?? []]))
+    }
+
+    private async loadHogFlowsByTeam(
+        teamIds: Team['id'][],
+        teamItemIds: Record<Team['id'], HogFlow['id'][]>
+    ): Promise<Record<Team['id'], HogFlow[]>> {
         const result = teamIds.reduce<Record<Team['id'], HogFlow[]>>((acc, teamId) => {
             acc[teamId] = []
             return acc
         }, {})
 
-        const teamItemIds = await this.getHogFlowIdsForTeams(teamIds)
         const allIds = Object.values(teamItemIds).flat()
         const items = await this.lazyLoader.getMany(allIds)
 
@@ -117,7 +197,11 @@ export class HogFlowManagerService {
         return result
     }
 
-    public async getHogFlowIdsForTeams(teamIds: Team['id'][]): Promise<Record<Team['id'], string[]>> {
+    /** `triggerTypes` keeps unloaded the flows a caller never runs; a team can hold hundreds of large ones. */
+    public async getHogFlowIdsForTeams(
+        teamIds: Team['id'][],
+        triggerTypes?: readonly HogFlowTriggerType[]
+    ): Promise<Record<Team['id'], string[]>> {
         const result = teamIds.reduce<Record<Team['id'], string[]>>((acc, teamId) => {
             acc[teamId] = []
             return acc
@@ -129,18 +213,25 @@ export class HogFlowManagerService {
             return result
         }
 
-        // For each team, filter functions by type and collect their IDs
-        Object.entries(teamItems).forEach(([teamId, teamFns]) => {
-            if (teamFns) {
-                result[parseInt(teamId)] = teamFns.map((fn) => fn.id)
+        Object.entries(teamItems).forEach(([teamId, teamFlows]) => {
+            if (teamFlows) {
+                result[parseInt(teamId)] = teamFlows
+                    .filter(
+                        (flow) =>
+                            !triggerTypes || (flow.trigger_type !== null && triggerTypes.includes(flow.trigger_type))
+                    )
+                    .map((flow) => flow.id)
             }
         })
 
         return result
     }
 
-    public async getHogFlowsForTeam(teamId: Team['id']): Promise<HogFlow[]> {
-        return (await this.getHogFlowsForTeams([teamId]))[teamId] ?? []
+    public async getHogFlowsForTeam(
+        teamId: Team['id'],
+        triggerTypes?: readonly HogFlowTriggerType[]
+    ): Promise<HogFlow[]> {
+        return (await this.getHogFlowsForTeams([teamId], triggerTypes))[teamId] ?? []
     }
 
     public async getHogFlow(id: HogFlow['id']): Promise<HogFlow | null> {
@@ -223,18 +314,35 @@ export class HogFlowManagerService {
 
     private onHogFlowsReloaded(teamId: Team['id'], hogFlowIds: HogFlow['id'][]): void {
         this.lazyLoaderByTeam.markForRefresh(teamId.toString())
+        this.lazyLoaderWaitOrConversionIdsByTeam.markForRefresh(teamId.toString())
         this.lazyLoader.markForRefresh(hogFlowIds)
         hogFlowIds.forEach((id) => {
+            const cachedFlow = this.lazyLoader.peek(id)
+            if (cachedFlow) {
+                this.fullReads.delete(cachedFlow)
+            }
             this.primaryResults.delete(id)
             this.primaryReads.delete(id)
         })
+    }
+
+    private async reloadHogFlows(ids: string[]): Promise<Record<string, HogFlow | undefined>> {
+        const cached = new Map<string, CachedHogFlow>()
+        for (const id of ids) {
+            const flow = this.lazyLoader.peek(id)
+            const fullRead = flow ? this.fullReads.get(flow) : undefined
+            if (flow && fullRead && Date.now() - fullRead.at < FULL_READ_MAX_AGE_MS) {
+                cached.set(id, { flow, rowVersion: fullRead.rowVersion })
+            }
+        }
+        return await this.fetchHogFlows(ids, PostgresUse.COMMON_READ, cached)
     }
 
     private async fetchTeamHogFlows(teamIds: string[]): Promise<Record<string, HogFlowTeamInfo[]>> {
         logger.debug('[HogFlowManager]', 'Fetching team hog flows', { teamIds })
         const response = await this.postgres.query<HogFlowTeamInfo>(
             PostgresUse.COMMON_READ,
-            `SELECT id, team_id, version FROM posthog_hogflow WHERE status='active' AND team_id = ANY($1)`,
+            `SELECT id, team_id, version, trigger->>'type' AS trigger_type FROM posthog_hogflow WHERE status='active' AND team_id = ANY($1)`,
             [validTeamIds(teamIds)],
             'fetchAllTeamHogFlows'
         )
@@ -252,22 +360,60 @@ export class HogFlowManagerService {
         return byTeam
     }
 
+    // Must select every flow the subscription matcher's hasWaitUntilOrConversion accepts, or their parked
+    // runs never wake. Kept out of the per-team listing because it reads each flow's whole `actions`.
+    private async fetchTeamWaitOrConversionHogFlowIds(teamIds: string[]): Promise<Record<string, HogFlow['id'][]>> {
+        const validIds = validTeamIds(teamIds)
+        const response = await this.postgres.query<Pick<HogFlow, 'id' | 'team_id'>>(
+            PostgresUse.COMMON_READ,
+            `SELECT id, team_id FROM posthog_hogflow
+             WHERE status = 'active' AND team_id = ANY($1)
+               AND (
+                   COALESCE(jsonb_path_exists(actions, '$[*] ? (@.type == "wait_until_condition")'), false)
+                   OR CASE WHEN jsonb_typeof(conversion->'filters') = 'array' THEN jsonb_array_length(conversion->'filters') > 0 ELSE false END
+                   OR CASE WHEN jsonb_typeof(conversion->'events') = 'array' THEN jsonb_array_length(conversion->'events') > 0 ELSE false END
+               )`,
+            [validIds],
+            'fetchTeamWaitOrConversionHogFlowIds'
+        )
+
+        // An empty list, not a missing entry: the loader caches a miss as null and reloads it in the foreground.
+        const byTeam: Record<string, HogFlow['id'][]> = Object.fromEntries(validIds.map((id) => [id.toString(), []]))
+        for (const row of response.rows) {
+            byTeam[row.team_id.toString()].push(row.id)
+        }
+        return byTeam
+    }
+
     private async fetchHogFlows(
         ids: string[],
-        use: PostgresUse = PostgresUse.COMMON_READ
+        use: PostgresUse = PostgresUse.COMMON_READ,
+        cached: Map<string, CachedHogFlow> = new Map()
     ): Promise<Record<string, HogFlow | undefined>> {
         logger.debug('[HogFlowManager]', 'Fetching hog flows', { ids })
 
-        const response = await this.postgres.query<HogFlow>(
+        const response = await this.postgres.query<HogFlowRow>(
             use,
-            `SELECT ${HOG_FLOW_FIELDS.join(', ')} FROM posthog_hogflow WHERE id = ANY($1)`,
-            [ids],
+            `SELECT ${this.columns}, ${ROW_VERSION} AS row_version, (${ROW_UNCHANGED}) IS TRUE AS unchanged
+             FROM posthog_hogflow f
+             LEFT JOIN unnest($2::uuid[], $3::text[]) AS cached(id, row_version) ON cached.id = f.id
+             WHERE f.id = ANY($1)`,
+            [ids, [...cached.keys()], [...cached.values()].map(({ rowVersion }) => rowVersion)],
             'fetchHogFlows'
         )
 
-        const items = response.rows
-
-        return items.reduce<Record<string, HogFlow | undefined>>((acc, item) => {
+        return response.rows.reduce<Record<string, HogFlow | undefined>>((acc, row) => {
+            const cachedFlow = cached.get(row.id)
+            if (row.unchanged) {
+                if (cachedFlow) {
+                    counterHogFlowRefreshes.labels({ outcome: 'kept' }).inc()
+                    acc[row.id] = cachedFlow.flow
+                }
+                return acc
+            }
+            counterHogFlowRefreshes.labels({ outcome: 'read_in_full' }).inc()
+            const { row_version: rowVersion, unchanged: _unchanged, ...item } = row
+            this.fullReads.set(item, { rowVersion, at: Date.now() })
             // Ensure billable_action_types is properly parsed as an array
             // PostgreSQL might return empty JSON arrays as empty objects
             if (item.billable_action_types !== undefined && item.billable_action_types !== null) {

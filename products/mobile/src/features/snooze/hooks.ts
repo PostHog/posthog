@@ -3,6 +3,7 @@ import { type InfiniteData, type QueryClient, useQueryClient } from '@tanstack/r
 import { NotSignedInError } from '@/api/client'
 import {
     type InboxPageApi,
+    type InboxPageParam,
     type ProjectScope,
     reportKeys,
     type SignalReportApi,
@@ -50,7 +51,7 @@ export async function wakeSnooze(scope: ProjectScope, reportId: string): Promise
 
 function cachedTitle(queryClient: QueryClient, scope: ProjectScope, reportId: string): string {
     const report = queryClient.getQueryData<SignalReportApi>(reportKeys.detail(scope, reportId))
-    const list = queryClient.getQueryData<InfiniteData<InboxPageApi, number>>(reportKeys.inbox(scope))
+    const list = queryClient.getQueryData<InfiniteData<InboxPageApi, InboxPageParam>>(reportKeys.inbox(scope))
     const fromList = list?.pages.flatMap((page) => page.results).find((candidate) => candidate.id === reportId)
     return displayTitle(report?.title || fromList?.title, 'Report')
 }

@@ -51,6 +51,6 @@ A story you write only for this check or for a PR screenshot is scratch. Keep it
 `triaging-visual-review-runs` is published to every PostHog user, so it says nothing about this repo's CI. Use it together with these facts:
 
 - Branch protection requires the `Visual regression tests pass` and `Playwright tests pass` job checks.
-- A PR run renders only the stories its diff can affect. The `run-ci-frontend` label asks for every story, from the next push on. [Snapshots](../../../common/storybook/docs/snapshots.md#baselines-and-visual-review) has the details.
+- A PR run renders only the stories its diff can affect. The `run-ci-frontend` label asks for every story, once: the first push or ready-for-review that runs the frontend Jest matrix removes it. [Snapshots](../../../common/storybook/docs/snapshots.md#baselines-and-visual-review) has the details.
 - A fork PR has no Visual Review run. Each Storybook shard compares its screenshots with `frontend/snapshots.yml` in the `Verify snapshots against the baseline offline` step, and a mismatch fails `Visual regression tests pass`. Triage it with the fork section of the triaging skill. [Pull requests from forks](../../../docs/published/handbook/engineering/fork-pull-requests.md) explains the fallback, and `recreating-fork-prs` moves a reviewed fork PR in-repo.
 - To find the story file behind a snapshot, search for its title, for example `rg "title: 'Scenes-App/Settings/User'" frontend products`.

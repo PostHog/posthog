@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ingestion_framework::KafkaMessage;
+use ingestion_framework_node_port::KafkaMessage;
 
 use crate::internal_logs::InternalLogs;
 use crate::property_filter::coerce::{is_js_whitespace, js_parse_int};

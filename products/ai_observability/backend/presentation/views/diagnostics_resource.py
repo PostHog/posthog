@@ -54,6 +54,8 @@ class DiagnosticsPage[Item](Protocol):
     @property
     def bucket_starts(self) -> list[datetime]: ...
     @property
+    def last_bucket_partial(self) -> bool: ...
+    @property
     def nothing_captured(self) -> bool: ...
     @property
     def order(self) -> StrEnum: ...
@@ -137,6 +139,7 @@ class DiagnosticsViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             **paginator.get_paginated_response(page.results).data,
             counts=extras.counts,
             bucket_starts=extras.bucket_starts,
+            last_bucket_partial=extras.last_bucket_partial,
             nothing_captured=extras.nothing_captured,
             order=extras.order,
         )

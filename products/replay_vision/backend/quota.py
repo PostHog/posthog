@@ -24,6 +24,7 @@ from posthog.models.organization import Organization
 from posthog.settings.utils import get_from_env
 
 from products.replay_vision.backend.billing import ESTIMATE_MONTH_DAYS, observation_credits_for_model
+from products.replay_vision.backend.facade.contracts import UnreportedSpend
 from products.replay_vision.backend.models.replay_observation import IN_FLIGHT_STATUSES, ReplayObservation
 from products.replay_vision.backend.models.replay_observation_usage import ReplayObservationUsage
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner
@@ -670,15 +671,6 @@ def spend_projection(
         scanners_period_credits=_monthly_rate_to_period_credits(rates.total, period_end, datetime.now(UTC)),
         free_only_monthly_credits_left=free_left,
     )
-
-
-@frozen
-class UnreportedSpend:
-    """An org's spend that a usage report has not counted yet, through to the period end."""
-
-    # Credits, not a rate, so billing needs no clock.
-    scanner_credits: int
-    backfill_credits: int
 
 
 def unreported_spend_by_org(report_cutoff: datetime) -> dict[UUID, UnreportedSpend]:

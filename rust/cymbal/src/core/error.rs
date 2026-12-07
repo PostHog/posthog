@@ -66,35 +66,47 @@ pub enum UnhandledError {
         code: &'static str,
         message: &'static str,
     },
+    #[error("The issue disappeared while linking the exception")]
+    IssueDisappeared,
+    #[error(transparent)]
+    Shared(#[from] Arc<UnhandledError>),
     #[error("Unhandled error: {0}")]
     Other(String),
 }
 
 impl UnhandledError {
+    fn unshared(&self) -> &Self {
+        let mut error = self;
+        while let Self::Shared(inner) = error {
+            error = inner.as_ref();
+        }
+        error
+    }
+
+    pub(crate) fn is_issue_disappeared(&self) -> bool {
+        matches!(self.unshared(), Self::IssueDisappeared)
+    }
+
     /// True when the failure stays with its event and does not fail the batch.
     pub fn is_item_failure(&self) -> bool {
         matches!(
-            self,
+            self.unshared(),
             Self::Poison(_)
                 | Self::SerdeError(_)
                 | Self::ResolutionIncomplete { .. }
+                | Self::IssueDisappeared
                 | Self::Shed { .. }
         )
     }
 
-    /// Rebuilds an error that a cache handed to every waiter on one key. A shed keeps its kind,
-    /// because it decides the event's result instead of failing the batch.
-    pub fn from_shared(err: Arc<UnhandledError>) -> Self {
-        match *err {
-            Self::Shed { code, message } => Self::Shed { code, message },
-            _ => Self::Other(err.to_string()),
-        }
+    pub(crate) fn is_shed(&self) -> bool {
+        matches!(self.unshared(), Self::Shed { .. })
     }
 
     /// True when a dependency could not be reached or could not take the work. The events are
     /// not at fault then, so the caller retries the whole request later instead of the events.
     pub fn is_dependency_unavailable(&self) -> bool {
-        match self {
+        match self.unshared() {
             Self::SqlxError(err) => is_postgres_unavailable(err),
             Self::RedisError(err) => is_redis_unavailable(err),
             Self::KafkaProduceError(KafkaProduceError::KafkaProduceCanceled) => true,
@@ -350,14 +362,15 @@ pub fn contain_failure<T>(
 ) -> Result<Result<T, EventError>, UnhandledError> {
     match result {
         Ok(value) => Ok(Ok(value)),
-        Err(UnhandledError::Shed { code, message }) => {
-            metrics::counter!(SHED_EVENTS, "stage" => operator, "code" => code).increment(1);
-            Ok(Err(EventError::shed(code, message)))
-        }
         Err(err) if err.is_item_failure() => {
+            if let UnhandledError::Shed { code, message } = err.unshared() {
+                metrics::counter!(SHED_EVENTS, "stage" => operator, "code" => *code).increment(1);
+                return Ok(Err(EventError::shed(code, message)));
+            }
             metrics::counter!(EVENT_PROCESSING_FAILURES, "operator" => operator).increment(1);
-            let (code, retriable) = match &err {
+            let (code, retriable) = match err.unshared() {
                 UnhandledError::ResolutionIncomplete { code, .. } => (*code, true),
+                UnhandledError::IssueDisappeared => ("issue_disappeared", true),
                 _ => (codes::INVALID_INPUT, false),
             };
             if retriable {

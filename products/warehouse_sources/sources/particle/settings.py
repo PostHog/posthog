@@ -12,6 +12,11 @@ SIMS_SCHEMA_NAME = "sims"
 SIM_DATA_USAGE_SCHEMA_NAME = "sim_data_usage"
 DEVICE_DIAGNOSTICS_SCHEMA_NAME = "device_diagnostics"
 DEVICE_GROUPS_SCHEMA_NAME = "device_groups"
+PRODUCT_FIRMWARE_SCHEMA_NAME = "product_firmware"
+DEVICE_LOCATIONS_SCHEMA_NAME = "device_locations"
+CUSTOMERS_SCHEMA_NAME = "customers"
+LOGIC_FUNCTIONS_SCHEMA_NAME = "logic_functions"
+LOGIC_RUNS_SCHEMA_NAME = "logic_runs"
 
 # `{base}` is `/v1` for the token user's own (sandbox) resources and `/v1/products/<id>` for a
 # product fleet. Particle serves the same resource under both roots.
@@ -30,6 +35,8 @@ class ParticleEndpointConfig:
     # Product list endpoints page with `page`/`perPage` and `meta.total_pages`; the sandbox
     # variants return the whole collection in one response.
     paginated_in_product: bool = False
+    # The locations list takes `per_page` where the other product lists take `perPage`.
+    page_size_param: str = "perPage"
     product_only: bool = False
     fanout: DependentEndpointConfig | None = None
     incremental_fields: list[IncrementalField] = field(default_factory=list)
@@ -102,6 +109,50 @@ PULL_ENDPOINTS: dict[str, ParticleEndpointConfig] = {
         data_selector="groups",
         product_only=True,
     ),
+    PRODUCT_FIRMWARE_SCHEMA_NAME: ParticleEndpointConfig(
+        name=PRODUCT_FIRMWARE_SCHEMA_NAME,
+        path="{base}/firmware",
+        primary_keys=["_id"],
+        product_only=True,
+    ),
+    DEVICE_LOCATIONS_SCHEMA_NAME: ParticleEndpointConfig(
+        name=DEVICE_LOCATIONS_SCHEMA_NAME,
+        # Without `date_range`, Particle returns the last known location of each device.
+        path="{base}/locations",
+        primary_keys=["device_id"],
+        data_selector="locations",
+        paginated_in_product=True,
+        page_size_param="per_page",
+        product_only=True,
+    ),
+    CUSTOMERS_SCHEMA_NAME: ParticleEndpointConfig(
+        name=CUSTOMERS_SCHEMA_NAME,
+        path="{base}/customers",
+        primary_keys=["id"],
+        data_selector="customers",
+        paginated_in_product=True,
+        product_only=True,
+    ),
+    LOGIC_FUNCTIONS_SCHEMA_NAME: ParticleEndpointConfig(
+        name=LOGIC_FUNCTIONS_SCHEMA_NAME,
+        path="{base}/logic/functions",
+        primary_keys=["id"],
+        data_selector="logic_functions",
+    ),
+    LOGIC_RUNS_SCHEMA_NAME: ParticleEndpointConfig(
+        name=LOGIC_RUNS_SCHEMA_NAME,
+        path="{base}/logic/functions/{logic_function_id}/runs",
+        primary_keys=["logic_function_id", "id"],
+        data_selector="logic_runs",
+        fanout=DependentEndpointConfig(
+            parent_name=LOGIC_FUNCTIONS_SCHEMA_NAME,
+            resolve_param="logic_function_id",
+            resolve_field="id",
+            include_from_parent=[],
+            # A function deleted between the listing and this read has no runs to return.
+            child_response_actions=[{"status_code": 404, "action": "ignore"}],
+        ),
+    ),
 }
 
 ENDPOINTS = (
@@ -111,6 +162,11 @@ ENDPOINTS = (
     SIM_DATA_USAGE_SCHEMA_NAME,
     DEVICE_DIAGNOSTICS_SCHEMA_NAME,
     DEVICE_GROUPS_SCHEMA_NAME,
+    PRODUCT_FIRMWARE_SCHEMA_NAME,
+    DEVICE_LOCATIONS_SCHEMA_NAME,
+    CUSTOMERS_SCHEMA_NAME,
+    LOGIC_FUNCTIONS_SCHEMA_NAME,
+    LOGIC_RUNS_SCHEMA_NAME,
 )
 
 # Particle keeps no event history to page through, so `events` only fills from webhook deliveries.

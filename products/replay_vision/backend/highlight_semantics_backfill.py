@@ -86,7 +86,7 @@ def _backfill_slice(team_id: int, slice_rows: list[_Pending]) -> int:
     if late := [observation_id for observation_id in ids if observation_id not in vectors]:
         vectors |= stored_vectors_between(team_id, late, since, None)
         if missing := sum(observation_id not in vectors for observation_id in late):
-            logger.info("replay_vision.watch_semantics_backfill.no_vector", team_id=team_id, observations=missing)
+            logger.info("replay_vision.highlight_semantics_backfill.no_vector", team_id=team_id, observations=missing)
     by_scanner: dict[str, list[SemanticItem]] = defaultdict(list)
     for row in slice_rows:
         if row.observation_id in vectors:
@@ -107,5 +107,5 @@ def _name_suggestable_themes(team_id: int) -> int:
         try:
             named += async_to_sync(name_theme)(team_id, theme_id, now) is not None
         except Exception:
-            logger.exception("replay_vision.watch_semantics_backfill.naming_failed", team_id=team_id)
+            logger.exception("replay_vision.highlight_semantics_backfill.naming_failed", team_id=team_id)
     return named

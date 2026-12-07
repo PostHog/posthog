@@ -54,6 +54,7 @@ from products.tasks.backend.logic.services.network_policy import (
     compile_network_policy,
 )
 from products.tasks.backend.logic.services.sandbox import (
+    MODAL_LOCAL_BUILD_PROVIDERS,
     ExecutionResult,
     SandboxBase,
     SandboxConfig,
@@ -69,7 +70,8 @@ from products.tasks.backend.logic.services.sandbox import (
     workload_for_origin_product,
 )
 from products.tasks.backend.logic.services.sandbox_usage import enforce_active_session_cap
-from products.tasks.backend.models import TASK_OWNERSHIP_VERSION_STATE_KEY, SandboxSnapshot, Task, TaskRun
+from products.tasks.backend.models import SandboxSnapshot, Task, TaskRun
+from products.tasks.backend.state_accessors import OwnershipVersion
 from products.tasks.backend.temporal.metrics import (
     StepTimer,
     increment_resume_mode,
@@ -329,10 +331,12 @@ class InvalidateResumeSnapshotInput:
     snapshot_external_id: str | None = None
 
 
-def _compile_sandbox_network_policy(allowed_domains: list[str]) -> EffectiveNetworkPolicy:
+def _compile_sandbox_network_policy(
+    allowed_domains: list[str], *, shared_infrastructure: bool = True
+) -> EffectiveNetworkPolicy:
     return compile_network_policy(
         allowed_domains,
-        infrastructure_domains=enforced_egress_domains(),
+        infrastructure_domains=enforced_egress_domains(shared_infrastructure=shared_infrastructure),
         debug_domains=_get_debug_only_domains() if settings.DEBUG else [],
         debug_ports=_get_debug_only_ports() if settings.DEBUG else [],
     )
@@ -361,7 +365,9 @@ def _apply_modal_network_policy(
         return
     if ctx.modal_domain_allowlist is None or ctx.network_policy_fingerprint is None:
         try:
-            policy = _compile_sandbox_network_policy(ctx.allowed_domains)
+            policy = _compile_sandbox_network_policy(
+                ctx.allowed_domains, shared_infrastructure=ctx.shared_infrastructure_egress
+            )
         except NetworkPolicyValidationError as error:
             record_network_enforcement(
                 "configuration_validation", sandbox_runtime_label(use_vm_sandbox), "modal", "failure"
@@ -580,7 +586,7 @@ def _load_task(ctx: TaskProcessingContext) -> Task:
         task = Task.objects.select_related("created_by", "github_user_integration", "team").get(id=ctx.task_id)
     except Task.DoesNotExist as e:
         raise TaskNotFoundError(f"Task {ctx.task_id} not found", {"task_id": ctx.task_id}, cause=e)
-    context_ownership_version = (ctx.state or {}).get(TASK_OWNERSHIP_VERSION_STATE_KEY)
+    context_ownership_version = OwnershipVersion.raw(ctx.state)
     if context_ownership_version != task.ownership_version:
         raise TaskInvalidStateError(
             f"TaskRun {ctx.run_id} belongs to a previous task owner",
@@ -611,7 +617,7 @@ def _get_image_source_label(
     if provider == "docker":
         return "docker_base_image", "local Docker sandbox image"
 
-    if provider and provider.upper() in ("MODAL_DOCKER", "MODAL_EVALS"):
+    if provider and provider.upper() in MODAL_LOCAL_BUILD_PROVIDERS:
         return "modal_local_build", "local Modal Dockerfile build"
 
     if settings.DEBUG and not has_repo:
@@ -657,7 +663,8 @@ def _build_environment_variables(
     }
 
     sandbox_environment = None
-    if ctx.sandbox_environment_id:
+    profile = task.stored_profile
+    if ctx.sandbox_environment_id and not (profile and profile.network.picked_environment_network_only):
         sandbox_environment = ctx.get_sandbox_environment()
         if sandbox_environment and sandbox_environment.environment_variables:
             safe_vars, skipped_keys = filter_user_sandbox_env_vars(sandbox_environment.environment_variables)
@@ -1724,6 +1731,6 @@ def invalidate_resume_snapshot(input: InvalidateResumeSnapshotInput) -> None:
     ):
         TaskRun.update_state_atomic(
             input.run_id,
-            remove_keys=["snapshot_external_id", "snapshot_kind", "snapshot_mount_path"],
+            remove_keys=["snapshot_external_id", "snapshot_kind", "snapshot_mount_path", "snapshot_expires_at"],
         )
         emit_agent_log(input.run_id, "debug", "Previous session snapshot could not be restored; discarded it")

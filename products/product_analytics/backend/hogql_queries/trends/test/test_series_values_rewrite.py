@@ -9,7 +9,7 @@ import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
 from unittest.mock import patch
 
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 
 from parameterized import parameterized
 
@@ -287,6 +287,7 @@ class TestSeriesValuesRewrite(ClickhouseTestMixin, APIBaseTest):
         [
             (Blocker.OTHER_AGGREGATE, {"series": [_UNIQUE_USERS]}, "UTC"),
             (Blocker.MULTIPLE_SERIES, {"series": [_COUNT, _OTHER]}, "UTC"),
+            (Blocker.MULTIPLE_SERIES, {"trendsFilter": TrendsFilter(formulas=["A", "A * 2"])}, "UTC"),
             (Blocker.BREAKDOWN, {"breakdownFilter": BreakdownFilter(breakdown="plan", breakdown_type="event")}, "UTC"),
             (Blocker.OTHER_INTERVAL, {"interval": IntervalType.WEEK, "dateRange": DateRange(date_from="-30d")}, "UTC"),
             (
@@ -311,11 +312,23 @@ class TestSeriesValuesRewrite(ClickhouseTestMixin, APIBaseTest):
             ),
             (
                 Blocker.UNSUPPORTED_FILTER,
+                {"properties": [HogQLPropertyFilter(key="isNotNull(properties[properties.field])")]},
+                "UTC",
+            ),
+            (
+                Blocker.UNSUPPORTED_FILTER,
+                {"properties": [HogQLPropertyFilter(key="isNotNull(properties.1)")]},
+                "UTC",
+            ),
+            (
+                Blocker.UNSUPPORTED_FILTER,
                 {"series": [EventsNode(event="$feature_flag_called", math="total")]},
                 "UTC",
             ),
             (Blocker.SAMPLING, {"samplingFactor": 0.1}, "UTC"),
-            (Blocker.NO_COUNT_QUERY, {"trendsFilter": TrendsFilter(display=ChartDisplayType.BOLD_NUMBER)}, "UTC"),
+            (Blocker.COMPARE, {"compareFilter": CompareFilter(compare=True)}, "UTC"),
+            (Blocker.TOTAL_VALUE, {"trendsFilter": TrendsFilter(display=ChartDisplayType.BOLD_NUMBER)}, "UTC"),
+            (Blocker.NO_COUNT_QUERY, {"series": [EventsNode(event="signed_up", math="weekly_active")]}, "UTC"),
             (Blocker.TIMEZONE, {}, "Asia/Kolkata"),
             (
                 Blocker.PARTIAL_HOUR,
@@ -485,3 +498,9 @@ class TestSeriesValuesRewrite(ClickhouseTestMixin, APIBaseTest):
 
         assert json.dumps(served_before_settling, default=str) == json.dumps(live_before_settling, default=str)
         assert json.dumps(served, default=str) == json.dumps(live, default=str)
+
+
+class TestSeriesValuesRewriteRequest(SimpleTestCase):
+    def test_a_building_rewrite_rejects_the_settled_guard(self) -> None:
+        with pytest.raises(ValueError):
+            SeriesValuesRewrite(mode="serve", settled_seconds=3600)
