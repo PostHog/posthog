@@ -179,12 +179,10 @@ def slack_user_link_authorize(request: HttpRequest) -> HttpResponse:
     if workspace_integration is None:
         return _settings_redirect(error="workspace_not_found")
 
-    posthog_user = cast(User, request.user)
     if not is_slack_app_oauth_enabled(workspace_integration):
-        return _link_failed(
-            workspace_integration, "flag_off", slack_user_id=invite.slack_user_id, posthog_user=posthog_user
-        )
+        return _settings_redirect(error="flag_off")
 
+    posthog_user = cast(User, request.user)
     callback_state = CallbackState(
         slack_team_id=invite.slack_team_id,
         posthog_team_id=invite.posthog_team_id,
@@ -208,16 +206,7 @@ def slack_user_link_authorize(request: HttpRequest) -> HttpResponse:
         logger.exception("slack_app_user_link_authorize_misconfigured")
         return _settings_redirect(error="not_configured")
 
-    capture_slack_event(
-        workspace_integration,
-        LINK_SIGNED_IN_EVENT,
-        slack_user_id=invite.slack_user_id,
-        posthog_user=posthog_user,
-        # False here means the callback refuses the link with org_mismatch after the consent screen.
-        in_workspace_org=_is_org_member(posthog_user, workspace_integration),
-        # A few minutes means the person signed up from the link, which makes a new organization for them.
-        account_age_minutes=int((timezone.now() - posthog_user.date_joined).total_seconds() // 60),
-    )
+    _report_signed_in(workspace_integration, invite.slack_user_id, posthog_user)
     return HttpResponseRedirect(authorize_url)
 
 
@@ -364,25 +353,53 @@ def _is_org_member(posthog_user: User, integration: WorkspaceIntegration) -> boo
     ).exists()
 
 
+def _capture_link_drop_off(integration: WorkspaceIntegration, event: str, slack_user_id: str | None, **props) -> None:
+    """Report a step of an unfinished link under the Slack identity, never the PostHog user's.
+
+    The Link account click records under the Slack identity, and ``alias_slack_user`` joins it to the PostHog
+    user only after a successful link. A drop-off keyed to the PostHog user would split one person's funnel in
+    two. The fresh context keeps the request's tags, such as the signed-in user's email, off the event, because
+    nothing has verified yet that the browser user and the Slack user are the same person.
+    """
+    with posthoganalytics.new_context(fresh=True, capture_exceptions=False):
+        capture_slack_event(integration, event, slack_user_id=slack_user_id, **props)
+
+
+def _report_signed_in(integration: WorkspaceIntegration, slack_user_id: str | None, posthog_user: User) -> None:
+    # Analytics only: a failed membership lookup must not block the redirect to Slack.
+    try:
+        in_workspace_org: bool | None = _is_org_member(posthog_user, integration)
+    except Exception:
+        logger.warning("slack_app_user_link_signed_in_membership_lookup_failed", exc_info=True)
+        in_workspace_org = None
+    _capture_link_drop_off(
+        integration,
+        LINK_SIGNED_IN_EVENT,
+        slack_user_id,
+        # False here means the callback refuses the link with org_mismatch after the consent screen.
+        in_workspace_org=in_workspace_org,
+        # A few minutes means the person signed up from the link, which makes a new organization for them.
+        account_age_minutes=int((timezone.now() - posthog_user.date_joined).total_seconds() // 60),
+    )
+
+
 def _slack_refused(request: HttpRequest, slack_error: str) -> HttpResponseRedirect:
     """Slack redirects here with ``error`` when the person cancels the consent screen (``access_denied``).
 
     The error code goes to the settings page unchanged, because the frontend toast handler renders known codes
-    with friendly copy and falls back to a generic message for anything else. Slack sends the state back too, so
-    a state that decodes names the workspace and the failure is reported like the others.
+    with friendly copy and falls back to a generic message for anything else. The signature covers the state and
+    not ``error``, so the failure is reported only when the requester started this flow, and an unknown code is
+    reported as ``slack_oauth_error``.
     """
+    redirect_response = _settings_redirect(error=slack_error)
     state = CallbackState.decode(request.GET.get("state", ""))
-    if isinstance(state, SignedStateFailure):
-        return _settings_redirect(error=slack_error)
+    if isinstance(state, SignedStateFailure) or _requester_if_initiator(request, state.posthog_user_id) is None:
+        return redirect_response
     integration = _load_workspace_integration(state.posthog_team_id, state.slack_team_id)
-    if integration is None:
-        return _settings_redirect(error=slack_error)
-    return _link_failed(
-        integration,
-        slack_error,
-        slack_user_id=state.slack_user_id,
-        posthog_user=_requester_if_initiator(request, state.posthog_user_id),
-    )
+    if integration is not None:
+        reason = slack_error if slack_error == "access_denied" else "slack_oauth_error"
+        _capture_link_drop_off(integration, LINK_FAILED_EVENT, state.slack_user_id, reason=reason)
+    return redirect_response
 
 
 def _connect_slack_mcp(

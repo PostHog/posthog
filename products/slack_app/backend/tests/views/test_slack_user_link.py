@@ -7,6 +7,7 @@ entrypoint (``GET /complete/slack-link/start/``) and the OAuth callback
 levels up.
 """
 
+from contextlib import nullcontext
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -148,12 +149,12 @@ class TestAuthorizeView:
         state = CallbackState.decode(params["state"][0])
         assert isinstance(state, CallbackState) and state.search_scopes is True
 
-    @pytest.mark.parametrize("in_workspace_org", [True, False])
+    @pytest.mark.parametrize("membership", ["member", "not_member", "lookup_fails"])
     def test_signing_in_reports_whether_the_link_can_succeed(
-        self, in_workspace_org: bool, logged_in_client, workspace_integration
+        self, membership: str, logged_in_client, workspace_integration
     ):
         client, user = logged_in_client
-        if not in_workspace_org:
+        if membership == "not_member":
             OrganizationMembership.objects.filter(user=user).delete()
         token = InviteToken(
             slack_user_id=SLACK_USER_ID, slack_team_id=SLACK_TEAM_ID, posthog_team_id=workspace_integration.team_id
@@ -161,19 +162,36 @@ class TestAuthorizeView:
         with (
             patch("products.slack_app.backend.views.slack_user_link.is_slack_app_oauth_enabled", return_value=True),
             patch("products.slack_app.backend.analytics.ph_background_capture") as slack_capture,
+            patch(
+                "products.slack_app.backend.views.slack_user_link._is_org_member",
+                side_effect=RuntimeError("database unavailable"),
+            )
+            if membership == "lookup_fails"
+            else nullcontext(),
             override_settings(SLACK_APP_CLIENT_ID="cid", SLACK_APP_CLIENT_SECRET="csecret"),
         ):
             response = client.get(f"/complete/slack-link/start/?state={token}")
 
+        # The event is analytics only, so a failed lookup still sends the person on to Slack.
         assert response["Location"].startswith("https://slack.com/oauth/v2/authorize")
         [signed_in] = [
             call.kwargs
             for call in slack_capture.return_value.call_args_list
             if call.kwargs.get("event") == "slack app user link signed in"
         ]
-        assert signed_in["distinct_id"] == user.distinct_id
+        # Keyed like the Link account click, and without the browser user's profile, because Slack has not yet
+        # confirmed that the browser user is this Slack user.
+        assert signed_in["distinct_id"] == f"slack:{SLACK_TEAM_ID}:{SLACK_USER_ID}"
+        assert "$set" not in signed_in["properties"]
         assert signed_in["properties"]["slack_user_id"] == SLACK_USER_ID
-        assert signed_in["properties"]["in_workspace_org"] is in_workspace_org
+        assert (
+            signed_in["properties"]["in_workspace_org"]
+            == {
+                "member": True,
+                "not_member": False,
+                "lookup_fails": None,
+            }[membership]
+        )
         assert signed_in["properties"]["account_age_minutes"] < 5
 
     def test_unauthenticated_user_is_bounced_through_login(self, db):
@@ -280,26 +298,42 @@ class TestCallbackView:
         assert failure["properties"]["slack_team_id"] == SLACK_TEAM_ID
         assert failure["properties"]["cause"] == "expired"
 
-    @pytest.mark.parametrize("state_decodes", [True, False])
+    @pytest.mark.parametrize(
+        "state_from, slack_error, reported_reason",
+        [
+            pytest.param("requester", "access_denied", "access_denied", id="cancel"),
+            pytest.param("requester", "invalid_scope", "slack_oauth_error", id="unknown_error"),
+            # The signature covers the state and not the error, so another person's state reports nothing.
+            pytest.param("another_user", "access_denied", None, id="another_initiator"),
+            pytest.param("undecodable", "access_denied", None, id="undecodable_state"),
+        ],
+    )
     def test_slack_error_param_is_passed_through(
-        self, state_decodes: bool, logged_in_client, workspace_integration, captured_link_failures
+        self,
+        state_from: str,
+        slack_error: str,
+        reported_reason: str | None,
+        logged_in_client,
+        workspace_integration,
+        captured_link_failures,
     ):
         client, user = logged_in_client
-        state = self._state_for(user, workspace_integration.team_id) if state_decodes else "x"
-        response = client.get(f"/complete/slack-link/?error=access_denied&state={state}")
+        initiator = (
+            User.objects.create(email="other@example.com", distinct_id="o-1") if state_from == "another_user" else user
+        )
+        state = "x" if state_from == "undecodable" else self._state_for(initiator, workspace_integration.team_id)
+        response = client.get(f"/complete/slack-link/?error={slack_error}&state={state}")
         # Slack's error code propagates verbatim so the frontend toast can
         # render the friendly "Slack authorization was canceled." copy.
-        self._assert_settings_redirect_error(response, "access_denied")
-        # A cancel on the Slack consent screen is a drop-off in the link funnel, so it counts once the state names
-        # the workspace.
+        self._assert_settings_redirect_error(response, slack_error)
         failures = captured_link_failures()
-        if state_decodes:
-            [failure] = failures
-            assert failure["distinct_id"] == user.distinct_id
-            assert failure["properties"]["reason"] == "access_denied"
-            assert failure["properties"]["slack_user_id"] == SLACK_USER_ID
-        else:
+        if reported_reason is None:
             assert failures == []
+        else:
+            [failure] = failures
+            # Keyed like the Link account click, so a cancel stays in the same person's funnel.
+            assert failure["distinct_id"] == f"slack:{SLACK_TEAM_ID}:{SLACK_USER_ID}"
+            assert failure["properties"]["reason"] == reported_reason
 
     @pytest.mark.parametrize(
         "search_scopes, project_access",
