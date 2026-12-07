@@ -86,7 +86,12 @@ from products.signals.backend.report_steering import NO_STEERING, ReportSteering
 from products.signals.backend.report_urls import ReportLinkSource, build_report_url
 from products.signals.backend.reviewer_rules import ReviewerRules, contains_reviewer
 from products.signals.backend.scout_authorship import report_is_from_background_scout, resolve_touching_scout_skills
-from products.signals.backend.scout_experiments import ScoutPromptSection, experiment_prompt_text
+from products.signals.backend.scout_experiments import (
+    ScoutPromptSection,
+    experiment_prompt_text,
+    resolve_scout_experiments,
+)
+from products.signals.backend.scout_harness.note_targets import PIPELINE_AUDIENCE_IMPLEMENTATION
 from products.signals.backend.scout_harness.skill_loader import resolve_skill_owner_user_uuids
 from products.signals.backend.signal_metadata import (
     SignalSourceReference,
@@ -1151,6 +1156,7 @@ def start_requested_implementation(
                 priority=priority,
                 source_references=_fetch_source_references(request.team_id, request.report_id, ch_user=ch_user),
                 steering=steering,
+                scout_experiments=resolve_scout_experiments(team, skill_name=PIPELINE_AUDIENCE_IMPLEMENTATION),
             ),
             expected_content=expected_content,
             user_id=request.user_id,
@@ -1740,6 +1746,9 @@ async def maybe_autostart_implementation_task(
     steering = await database_sync_to_async(load_report_steering, thread_sensitive=False)(
         team_id, report_id, memory_writable=grants_scratchpad_write(IMPLEMENTATION_MCP_SCOPES)
     )
+    scout_experiments = await database_sync_to_async(resolve_scout_experiments, thread_sensitive=False)(
+        team, skill_name=PIPELINE_AUDIENCE_IMPLEMENTATION
+    )
 
     try:
         created = await database_sync_to_async(_create_implementation_task_if_absent, thread_sensitive=False)(
@@ -1758,6 +1767,7 @@ async def maybe_autostart_implementation_task(
                 source_references=source_references,
                 steering=steering,
                 supersede=supersede,
+                scout_experiments=scout_experiments,
             )
             + _stack_base_instruction(stack_base_branch),
             user_id=task_user.id,
