@@ -1770,6 +1770,33 @@ class TestSQLV2RunResult(APIBaseTest):
         self.assertEqual(callback.status_code, 200)
         self.assertEqual(self.client.get(self._url(str(run.id))).status_code, expected)
 
+    @parameterized.expand([("none", 403), ("viewer", 200)])
+    def test_callback_gates_on_the_kernel_that_produced_the_result(self, access_level, expected):
+        set_tracing_access(self, access_level)
+        producing, replacement = (
+            KernelRuntime.objects.create(
+                team=self.team,
+                notebook=self.notebook,
+                notebook_short_id=self.notebook.short_id,
+                user=self.user,
+                read_scopes=read_scopes,
+            )
+            for read_scopes in (["tracing"], [])
+        )
+        run = self._create_run(NotebookNodeRun.Status.RUNNING, node_type=NotebookNodeRun.NodeType.PYTHON)
+        # A retried dispatch moved the run to a fresh kernel while the first one was still running it.
+        with team_scope(self.team.id):
+            run.kernel_runtime_id = replacement.id
+            run.save(update_fields=["kernel_runtime_id"])
+        callback = self.client.post(
+            f"/internal/notebooks/runs/{run.id}/result/",
+            data=json.dumps({"envelope": {"status": "ok", "first_page": [["GET /api"]]}}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {mint_callback_token(str(run.id), self.team.id, str(producing.id))}",
+        )
+        self.assertEqual(callback.status_code, 200)
+        self.assertEqual(self.client.get(self._url(str(run.id))).status_code, expected)
+
     @parameterized.expand([("kernel_none", "none", 403), ("kernel_viewer", "viewer", 200)])
     def test_result_stored_before_reads_were_recorded(self, _name, access_level, expected):
         set_tracing_access(self, access_level)

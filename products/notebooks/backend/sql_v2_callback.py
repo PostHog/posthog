@@ -6,6 +6,7 @@ posthog/urls.py at internal/notebooks/runs/<run_id>/result/.
 """
 
 import json
+from uuid import UUID
 
 from django.core import signing
 from django.db.models import Q
@@ -58,7 +59,7 @@ def notebook_sql_v2_callback(request: HttpRequest, run_id: str) -> JsonResponse:
         return JsonResponse({"error": "Missing authorization bearer token"}, status=401)
 
     try:
-        token_run_id, team_id = verify_callback_token(token)
+        token_run_id, team_id, token_runtime_id = verify_callback_token(token)
     except signing.BadSignature:
         return JsonResponse({"error": "Invalid callback token"}, status=401)
 
@@ -95,7 +96,10 @@ def notebook_sql_v2_callback(request: HttpRequest, run_id: str) -> JsonResponse:
         return JsonResponse({"error": "Run not found"}, status=404)
 
     # Set by the server, never taken from the sandbox: readers of this run are checked against it.
-    envelope["read_scopes"] = kernel_read_scopes(team_id, run.kernel_runtime_id)
+    # A retried dispatch can move the run to another kernel while the first one still reports, so
+    # the result is gated on the kernel the token was minted for: the one that produced it.
+    producing_runtime_id = UUID(token_runtime_id) if token_runtime_id else run.kernel_runtime_id
+    envelope["read_scopes"] = kernel_read_scopes(team_id, producing_runtime_id)
 
     status_by_envelope = {
         "ok": NotebookNodeRun.Status.DONE,

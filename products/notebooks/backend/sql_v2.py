@@ -144,14 +144,21 @@ def is_frame_store_ch_writes_enabled(user: User | None) -> bool:
     return _flag_enabled_for(NOTEBOOKS_FRAME_STORE_CH_WRITES_FLAG, user)
 
 
-def mint_callback_token(run_id: str, team_id: int) -> str:
-    return signing.dumps({"run_id": run_id, "team_id": team_id}, salt=_CALLBACK_TOKEN_SALT)
+def mint_callback_token(run_id: str, team_id: int, runtime_id: str | None = None) -> str:
+    claims: dict[str, str | int] = {"run_id": run_id, "team_id": team_id}
+    if runtime_id is not None:
+        claims["runtime_id"] = runtime_id
+    return signing.dumps(claims, salt=_CALLBACK_TOKEN_SALT)
 
 
-def verify_callback_token(token: str) -> tuple[str, int]:
-    """Return (run_id, team_id) from a valid token, else raise signing.BadSignature."""
+def verify_callback_token(token: str) -> tuple[str, int, str | None]:
+    """Return (run_id, team_id, runtime_id) from a valid token, else raise signing.BadSignature.
+
+    `runtime_id` names the kernel the run was dispatched to, and is None in a token minted without it.
+    """
     data = signing.loads(token, salt=_CALLBACK_TOKEN_SALT, max_age=_CALLBACK_TOKEN_MAX_AGE_SECONDS)
-    return str(data["run_id"]), int(data["team_id"])
+    runtime_id = data.get("runtime_id")
+    return str(data["run_id"]), int(data["team_id"]), str(runtime_id) if runtime_id is not None else None
 
 
 def kernel_server_secret(runtime_id: str) -> str:
@@ -438,7 +445,7 @@ def dispatch_sql_v2_run(
     payload: dict = {
         "run_id": str(run.id),
         "callback_url": build_callback_url(str(run.id)),
-        "callback_token": mint_callback_token(str(run.id), notebook.team_id),
+        "callback_token": mint_callback_token(str(run.id), notebook.team_id, str(runtime.id)),
         "data_plane_url": build_data_plane_url(),
         "data_plane_token": mint_data_plane_token(notebook.short_id, notebook.team_id, user_id, str(run.id)),
         # Authenticated with the data-plane token above.
