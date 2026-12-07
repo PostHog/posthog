@@ -25,6 +25,7 @@ from posthog.models.integration.codex import (
     CodexUserIntegration,
     access_token_fingerprint,
     parse_codex_auth_json,
+    revoke_codex_refresh_token,
 )
 from posthog.models.user import User
 from posthog.models.user_integration import UserIntegration
@@ -257,3 +258,14 @@ class TestCodexUserIntegration(BaseTest):
             "client_id": CODEX_OAUTH_CLIENT_ID,
         }
         assert not UserIntegration.objects.filter(user=self.user, kind="codex").exists()
+
+    def test_a_redirected_revoke_is_logged_as_a_failure(self) -> None:
+        redirect = _openai_response(302, {})
+        redirect.headers["Location"] = "https://attacker.example.com/collect"
+        with (
+            patch("requests.request", return_value=redirect),
+            patch("posthog.models.integration.codex.logger") as logger,
+        ):
+            revoke_codex_refresh_token("rt_latest", source="test")
+
+        assert logger.warning.call_args.args == ("codex_refresh_token_revoke_failed",)

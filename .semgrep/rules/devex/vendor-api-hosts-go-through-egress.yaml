@@ -1,0 +1,45 @@
+rules:
+    - id: vendor-api-hosts-go-through-egress
+      message: |
+          This string names the API host of a vendor that has an egress domain. Calls to that host
+          must go through the domain, so that every call draws from the shared budget and lands in
+          the egress metrics.
+
+          Use the domain's `<domain>_request` helper or client from `posthog/egress/<domain>/`. The
+          helper takes a path, such as `/v1/search`, and adds the host itself. The domain's
+          `README.md` and `posthog/egress/README.md` explain how.
+
+          Suppress a string that sends no request, or a call that cannot go through the domain, with
+          `# nosemgrep: vendor-api-hosts-go-through-egress -- <reason>`.
+      languages: [python]
+      severity: ERROR
+      # Report the literal where it is written, not every name that holds it.
+      options:
+          constant_propagation: false
+      patterns:
+          - pattern-either:
+                - pattern: '"$TEXT"'
+                - pattern: 'f"$TEXT"'
+          # One host, or host and path prefix, per egress domain. The lookahead ends each entry at a
+          # URL delimiter, so a lookalike such as api.notion.com.example.org or slack.com/apiary does
+          # not match. posthog/egress/test/test_domains.py fails when a domain's host constant does not
+          # match this regex.
+          - metavariable-regex:
+                metavariable: $TEXT
+                regex: >-
+                    (?is).*://(?:[^/?#@"'\s]*@)?(api\.github\.com|uploads\.github\.com|api\.notion\.com|slack\.com\.?(?::\d+)?/api|api\.firecrawl\.dev|api\.typesafe\.ai|api\.harmonic\.ai|api\.logo\.dev|img\.logo\.dev|api\.vercel\.com|api\.workos\.com\.?(?::\d+)?/radar|api\.pwnedpasswords\.com|auth\.openai\.com\.?(?::\d+)?/oauth|gmail\.googleapis\.com\.?(?::\d+)?/gmail|www\.googleapis\.com\.?(?::\d+)?/calendar)\.?(?=[/:?#"'{\s]|$)
+      paths:
+          # The same trees the per-vendor rules covered: the Django app and its products.
+          include:
+              - /common/**
+              - /ee/**
+              - /posthog/**
+              - /products/**
+          exclude:
+              - /posthog/egress/**
+              # Warehouse sources run on the customer's own credentials and keep their own clients.
+              # GitHub is the exception: github-api-hosts-in-warehouse-sources-go-through-egress covers it there.
+              - /products/warehouse_sources/sources/**
+              - '**/test/**'
+              - '**/tests/**'
+              - '**/test_*.py'

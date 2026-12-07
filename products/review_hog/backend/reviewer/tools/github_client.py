@@ -53,8 +53,6 @@ def is_app_bot_author(user: dict[str, Any] | None) -> bool:
     return matches_app_bot(user, posthog_app_login())
 
 
-GITHUB_API_BASE = "https://api.github.com"
-
 _SOURCE = "review_hog"
 _PER_PAGE = 100
 _TIMEOUT = 30.0
@@ -104,7 +102,7 @@ def github_api_request(
     """
     response = github_request(
         method,
-        f"{GITHUB_API_BASE}{path}",
+        path,
         source=_SOURCE,
         headers={"Authorization": f"Bearer {token}"},
         installation_id=installation_id,
