@@ -25,7 +25,7 @@ class TestSessionRecordingExternalReferences(ClickhouseTestMixin, APIBaseTest):
             team.pk, external_id=f"gh-{team.pk}", config={"account": {"name": "acme"}}
         )
 
-    def _deny(self, user: User, resource: str, resource_id: str) -> None:
+    def _deny(self, user: User, resource: str, resource_id: str | None) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
             {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
@@ -80,6 +80,7 @@ class TestSessionRecordingExternalReferences(ClickhouseTestMixin, APIBaseTest):
             ("integration_of_another_team", status.HTTP_400_BAD_REQUEST, {}),
             ("session_this_project_never_recorded", status.HTTP_404_NOT_FOUND, {}),
             ("recording_the_member_is_denied", status.HTTP_403_FORBIDDEN, {}),
+            ("recordings_the_member_is_denied_in_the_project", status.HTTP_403_FORBIDDEN, {}),
             ("integration_the_member_is_denied", status.HTTP_403_FORBIDDEN, {}),
             ("repository_of_another_owner", status.HTTP_400_BAD_REQUEST, {"repository": "other-org/shop"}),
             ("repository_escaping_its_path", status.HTTP_400_BAD_REQUEST, {"repository": "../../user"}),
@@ -98,6 +99,9 @@ class TestSessionRecordingExternalReferences(ClickhouseTestMixin, APIBaseTest):
         elif case == "recording_the_member_is_denied":
             recording = SessionRecording.objects.create(team=self.team, session_id="session-1")
             self._deny(member, "session_recording", str(recording.id))
+        elif case == "recordings_the_member_is_denied_in_the_project":
+            SessionRecording.objects.create(team=self.team, session_id="session-1")
+            self._deny(member, "session_recording", None)
         elif case == "integration_the_member_is_denied":
             self._deny(member, "integration", str(integration.id))
         self.client.force_login(member)
