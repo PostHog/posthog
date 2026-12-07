@@ -403,8 +403,7 @@ def _email_content(
 ) -> tuple[dict[str, Any], tuple[str, ...]]:
     email: dict[str, Any] = with_editor_design({"subject": converted.subject, "html": converted.html})
     if converted.preview_text:
-        # The send puts the preheader into the HTML as it is.
-        email["preheader"] = converted.preview_text.replace("<", "&lt;")
+        email["preheader"] = converted.preview_text
     reply_to = str(message.get("replyToEmail") or "").strip()
     notes: list[str] = []
     if reply_to and "{" not in reply_to:
