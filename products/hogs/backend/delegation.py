@@ -372,7 +372,7 @@ def _resume(topic: Topic, origin: ChatTurn, findings: str, reported: set[str]) -
     )
     try:
         with transaction.atomic():
-            return start_turn(topic, topic.owner, uuid4(), message, target_message_id=target)
+            return start_turn(topic, topic.owner, uuid4(), message, target_message_id=target, person_started=False)
     except ValidationError:
         return False
 

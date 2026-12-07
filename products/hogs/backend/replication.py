@@ -180,7 +180,9 @@ def apply_command(
                 raise ValidationError("Reconnect GitHub or choose a repository you can access.")
         if command["kind"] in {"DeleteTopic", "ArchiveTopic"}:
             pause_scouts(topic, state)
-        state = apply_board_action(topic, state, command, delegated_parent=delegated_parent, clone=clone)
+        state = apply_board_action(
+            topic, state, command, delegated_parent=delegated_parent, clone=clone, person_started=agent_task_id is None
+        )
         if command.get("kind") == "Answer":
             choose_revision(topic, state, command, command_id)
         if command.get("kind") == "Chat":

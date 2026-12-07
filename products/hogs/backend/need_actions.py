@@ -16,6 +16,7 @@ import products.hogs.backend.replication as replication
 from products.hogs.backend.board import RETRY_MESSAGE, send_task_message
 from products.hogs.backend.budget import BUDGET_USED, BudgetUsed, budget_blocked, weekly_limit
 from products.hogs.backend.chat import goal_recap, start_turn
+from products.hogs.backend.connectors import confirm as confirm_connector
 from products.hogs.backend.domain import transition
 from products.hogs.backend.github import repository_suggestion, selected_repositories
 from products.hogs.backend.goal_scouts import start_followup
@@ -26,7 +27,6 @@ from products.hogs.backend.tasks.tasks import check_topic_goals, schedule_topic_
 from products.hogs.backend.topic_domain import context, goal_offers, needs, research
 from products.hogs.backend.topic_domain.commands import timestamp, weekly_budget
 from products.hogs.backend.topic_domain.inbox import conversation_event
-from products.mcp_store.backend.facade.api import get_active_installations, team_tools_not_connected
 from products.signals.backend.facade import api as signals
 from products.tasks.backend.facade import (
     api as tasks,
@@ -83,16 +83,6 @@ def _resume_chat(topic: Topic, source: str, message: str) -> None:
     topic.refresh_from_db()
 
 
-def _check_connector(topic: Topic, connector: dict) -> None:
-    if any(
-        row.template_id == connector["template"] for row in team_tools_not_connected(topic.team_id, topic.owner_id)
-    ) or not any(
-        row.name.casefold() == connector["name"].casefold()
-        for row in get_active_installations(topic.team_id, topic.owner_id)
-    ):
-        raise ValidationError("Use Connect to authorize this service first.")
-
-
 def _task_action(topic: Topic, key: UUID, need: dict, action: str, payload: dict) -> str:
     item = _task(topic.state, need["source"])
     task_id = item["id"]
@@ -126,7 +116,8 @@ def _task_action(topic: Topic, key: UUID, need: dict, action: str, payload: dict
         topic.refresh_from_db()
         return "Linked the repository."
     if action == "continue":
-        _check_connector(topic, item["connector_request"])
+        confirm_connector(topic, item["connector_request"])
+        topic.save(update_fields=["state"])
         send_task_message(
             topic, topic.owner_id, topic.pk, UUID(task_id), "The person connected the service. Continue the task.", None
         )
@@ -451,13 +442,21 @@ def _perform(
         case "budget":
             return _budget_action(topic, key, action, payload)
         case "connector":
+            anchor = _thread(topic.state, source)
+            connector = anchor["connector_request"]
             if action == "leave":
+                if connector.get("mode") == "grant":
+                    declined = topic.state.setdefault("mcp_declined_grants", {}).setdefault(connector["use"], [])
+                    declined.append(connector["gateway_server_id"])
+                anchor.pop("connector_request")
                 return "Left the connection unchanged."
-            connector = _thread(topic.state, source)["connector_request"]
-            _check_connector(topic, connector)
-            _resume_chat(
-                topic, source, "The person connected the requested service. Check the connection and continue."
-            )
+            next_request = confirm_connector(topic, connector, grant=action == "grant")
+            anchor.pop("connector_request")
+            if next_request:
+                anchor["connector_request"] = next_request
+                return "Connected the service."
+            topic.save(update_fields=["state"])
+            _resume_chat(topic, source, "The person approved the connection. Continue the original request.")
             return "The connection is ready. Continued the request."
         case _:
             raise ValidationError("This request is no longer available.")

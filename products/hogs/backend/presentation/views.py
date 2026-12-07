@@ -35,7 +35,6 @@ from products.hogs.backend.presentation.replica_serializers import (
 )
 from products.hogs.backend.presentation.scout_access import canonical_scout_access, show_scouts
 from products.mcp_store.backend.facade.api import workflow_connector_catalog
-from products.mcp_store.backend.facade.run_scope_hooks import run_installation_allowlist
 from products.signals.backend.facade.source_scouts import cron_schedule_error
 from products.tasks.backend.facade import agent_run_starts, contracts
 from products.tasks.backend.facade.profiles import TaskRunOptionsError
@@ -65,6 +64,12 @@ class HogReportStepReceiptSerializer(serializers.Serializer):
 class HogsScoutCreateSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=100)
     instructions = serializers.CharField(max_length=16000)
+    connector_server_ids = serializers.ListField(
+        child=serializers.UUIDField(),
+        required=False,
+        max_length=10,
+        help_text="List IDs from the connection status list for services this watch needs. Each must be usable by watches.",
+    )
     insight_short_id = serializers.CharField(
         required=False,
         max_length=12,
@@ -134,13 +139,23 @@ class HogsContextAddSerializer(serializers.Serializer):
         default=False,
         help_text="Use true only if the person just shared a fact and asked for nothing else.",
     )
+    connector_server_id = serializers.UUIDField(
+        required=False, help_text="For a connection request, give the service ID from the Hog's connection status list."
+    )
+    connector_for = serializers.ChoiceField(
+        choices=["chat", "tasks", "watches", "routines"],
+        required=False,
+        default="chat",
+        help_text="Where the connection is needed. Use watches or routines only for work that runs in the background.",
+    )
     text = serializers.CharField(
         max_length=500,
+        allow_blank=True,
         help_text=(
             "For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. "
             "For the github-other-repositories rule, give just owner/repository. "
             "For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the "
-            "context sentence, exact connector name, or GitHub repository as owner/repository."
+            "context sentence or GitHub repository as owner/repository. Leave it empty for a connection request."
         ),
     )
     source_url = serializers.CharField(
@@ -198,6 +213,8 @@ class HogsContextAddSerializer(serializers.Serializer):
     )
 
     def validate(self, attrs: dict) -> dict:
+        if attrs["kind"] != "connector" and not attrs["text"].strip():
+            raise serializers.ValidationError({"text": "Enter the context to save."})
         if attrs["kind"] == "fact" and "origin" not in attrs:
             raise serializers.ValidationError("Choose owner_said or data for the fact’s origin.")
         if attrs["kind"] == "goal" and not attrs["insight_short_id"]:
@@ -461,18 +478,25 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             self.team_id, request.user.pk, pk, self._conversation(request), include_scouts=show_scouts(self)
         )
         path = request.query_params.get("result_path")
-        token = get_oauth_access_token(request)
-        task_id = getattr(token, "sandbox_task_id", None)
-        token_id = getattr(token, "id", None)
+        server = request.query_params.get("workflow_server_id")
         if (
             not path
+            and server
             and not scopes_caller_lacks(request, ["project:read", "hog_flow:read"])
             and can_edit_workflows(team_id=self.team_id, user_id=request.user.pk)
-            and (task_id is None or token_id is None or run_installation_allowlist(task_id, str(token_id)) is None)
         ):
-            server = request.query_params.get("workflow_server_id")
-            selected = serializers.UUIDField().run_validation(server) if server else None
-            detail["context"]["workflow_mcp"] = workflow_connector_catalog(self.team_id, selected)
+            selected = serializers.UUIDField().run_validation(server)
+            if any(
+                row["id"] == str(selected) and "routines" in row["usable_by"]
+                for row in detail["context"]["mcp_servers"]
+            ):
+                detail["context"]["workflow_mcp"] = {
+                    "servers": [
+                        row
+                        for row in workflow_connector_catalog(self.team_id, selected)["servers"]
+                        if row["gateway_server_id"] == str(selected)
+                    ]
+                }
         if path:
             if not path.startswith("Routine results/"):
                 raise serializers.ValidationError("Choose a routine result from this Hog.")
@@ -587,6 +611,7 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             cron=payload.validated_data.get("cron"),
             request=request,
             insight_short_id=payload.validated_data.get("insight_short_id"),
+            connector_server_ids=tuple(map(str, payload.validated_data.get("connector_server_ids", []))),
         )
         return Response(HogsScoutSerializer(scout).data, status=201 if created else 200)
 
@@ -691,6 +716,8 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             source_label=data["source_label"],
             origin=data.get("origin", "data"),
             fact_only=data["fact_only"],
+            connector_server_id=str(data["connector_server_id"]) if "connector_server_id" in data else None,
+            connector_for=data["connector_for"],
             scout_request=self._scout_request(request) if data["kind"] == "goal" else None,
         )
         return Response(HogsContextSerializer(result).data)

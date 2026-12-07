@@ -23,6 +23,7 @@ from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.hogs.backend.budget import check_budget, invalidate_spend, week_spend, weekly_limit
 from products.hogs.backend.chat import notice_thread
+from products.hogs.backend.connectors import watch_server_ids
 from products.hogs.backend.locks import lock_owner
 from products.hogs.backend.models import CommandReceipt, Topic
 from products.hogs.backend.scout_registry import SOURCE, is_goal_scout, owned_scouts, scout_team_id, sync_registry
@@ -244,6 +245,7 @@ def create_topic_scout(
     cron: str | None,
     request: Request,
     insight_short_id: str | None = None,
+    connector_server_ids: tuple[str, ...] = (),
 ) -> tuple[dict[str, str | bool], bool]:
     topic = _scout_topic(team, user, task_id, topic_id)
     references = f"{name}\n{instructions}"
@@ -257,7 +259,8 @@ def create_topic_scout(
             or (title and re.search(rf"(?<!\w){re.escape(title)}(?!\w)", references, re.I))
         ):
             raise ValidationError("This Hog already checks that insight as a goal.")
-    scout, created, interval = _create_scout(topic, name, instructions, cron, request)
+    servers = watch_server_ids(topic, connector_server_ids)
+    scout, created, interval = _create_scout(topic, name, instructions, cron, request, servers)
     turn = topic.turns.filter(finished_at=None).last() if task_id == topic.conversation_id else None
     if scout["enabled"] and turn and (thread_id := notice_thread(topic, task_id)):
         thread = next(row for row in topic.state["threads"] if row["id"] == thread_id)
@@ -304,14 +307,16 @@ def _scout_notice(topic: Topic, task_id: UUID, text: str) -> None:
 
 
 def _create_scout(
-    topic: Topic, name: str, instructions: str, cron: str | None, request: Request
+    topic: Topic, name: str, instructions: str, cron: str | None, request: Request, server_ids: list[str]
 ) -> tuple[dict[str, str | bool], bool, int]:
     team = topic.team
     canonical_team = team.parent_team or team
     if canonical_team.organization.is_ai_data_processing_approved is not True:
         raise PermissionDenied("Enable AI data processing for this project to run scouts.")
     # Tool retries (including a resumed turn) keep one scout, even if the user renamed or paused it in Signals.
-    identity = uuid5(topic.pk, json.dumps([name, instructions, cron]))
+    identity = uuid5(
+        topic.pk, json.dumps([name, instructions, cron, server_ids] if server_ids else [name, instructions, cron])
+    )
     skill_name = f"hogs-scout-{identity.hex}"
     lock_owner(topic.owner_id)
     rows = signals.scouts_for_source(canonical_team.id, SOURCE, str(topic.pk))
@@ -341,7 +346,11 @@ def _create_scout(
             "material findings."
         ),
         files=[],
-        config_options={"emit": True, **({"run_cron_schedule": cron} if cron else {})},
+        config_options={
+            "emit": True,
+            "mcp_gateway_server_ids": server_ids,
+            **({"run_cron_schedule": cron} if cron else {}),
+        },
         request=request,
         serializer_context={"project_id": team.project_id, "team": canonical_team, "request": request},
         source_product=SOURCE,

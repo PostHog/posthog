@@ -15,6 +15,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.hogs.backend import chat
 from products.hogs.backend.budget import BudgetUsed, research_budget_reason
+from products.hogs.backend.connectors import snapshot as connector_snapshot
 from products.hogs.backend.facade.contracts import HogGoalProductEffect, HogReportNextStep, HogReportStep
 from products.hogs.backend.goal_findings import FindingRefused, validate_product_step
 from products.hogs.backend.locks import lock_owner
@@ -209,7 +210,11 @@ def _start(topic: Topic, thread: dict) -> None:
             f"Background facts, if relevant to this report: {dumps(facts, ensure_ascii=False)}\n"
             f"Report data: {dumps(report, ensure_ascii=False)}"
         ),
-        extra_run_state={"hogs_topic_id": str(topic.pk), **chat.chat_model_access(topic)},
+        extra_run_state={
+            "hogs_topic_id": str(topic.pk),
+            **chat.chat_model_access(topic),
+            **connector_snapshot(),
+        },
         options=TaskRunOptions(
             model=model,
             adapter=adapter,

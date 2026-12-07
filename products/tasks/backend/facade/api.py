@@ -10663,6 +10663,7 @@ def run_task(
     pipeline_rerun: bool = False,
     free_trial_enabled: bool | None = None,
     only_if_no_runs: bool = False,
+    mcp_installation_ids: tuple[str, ...] | None = None,
 ) -> contracts.TaskRunResult | None:
     """Return None for an inaccessible task, otherwise return its refreshed detail or a structured error.
 
@@ -11121,6 +11122,8 @@ def run_task(
         run_state_values.pop("provider")
     extra_state = extra_state or {}
     extra_state["pr_base_branch"] = branch
+    if mcp_installation_ids is not None or (profile is not None and profile.require_mcp_installation_selection):
+        extra_state["config_snapshot"] = {"connectors": {"mcp_installation_ids": list(mcp_installation_ids or ())}}
     # Auto-start stamps the project's extra repositories at task creation. A task started from the
     # inbox gets them here, because the key is PATCH-protected and a client cannot send it.
     if is_implementation and task.repository and "github_access_repositories" not in extra_state:

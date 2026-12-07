@@ -33789,6 +33789,22 @@ export namespace Schemas {
       token: string;
     }
 
+    /**
+     * * `chat` - chat
+     * * `tasks` - tasks
+     * * `watches` - watches
+     * * `routines` - routines
+     */
+    export type ConnectorForEnum = typeof ConnectorForEnum[keyof typeof ConnectorForEnum];
+
+
+    export const ConnectorForEnum = {
+      Chat: 'chat',
+      Tasks: 'tasks',
+      Watches: 'watches',
+      Routines: 'routines',
+    } as const;
+
     export interface ConsoleError {
       /** What went wrong and what to do next. */
       error: string;
@@ -64579,6 +64595,28 @@ export namespace Schemas {
       Amount: 'amount',
     } as const;
 
+    /**
+     * * `scout` - scout
+     * * `workflow` - workflow
+     */
+    export type HogNeedMcpGrantAgentEnum = typeof HogNeedMcpGrantAgentEnum[keyof typeof HogNeedMcpGrantAgentEnum];
+
+
+    export const HogNeedMcpGrantAgentEnum = {
+      Scout: 'scout',
+      Workflow: 'workflow',
+    } as const;
+
+    export interface HogNeedMcpGrant {
+      /** Server to share using the signed-in member's connection. */
+      gateway_server_id: string;
+      /** Built-in agent receiving the grant.
+       *
+       * * `scout` - scout
+       * * `workflow` - workflow */
+      agent: HogNeedMcpGrantAgentEnum;
+    }
+
     export interface HogNeedOption {
       /** Option ID. Send this exact value to answer the card. */
       id: string;
@@ -64607,6 +64645,8 @@ export namespace Schemas {
       href?: string;
       /** Initial text for a draft input. */
       default_text?: string;
+      /** Team grant to apply after the person agrees. */
+      mcp_grant?: HogNeedMcpGrant;
     }
 
     /**
@@ -72026,8 +72066,17 @@ export namespace Schemas {
       origin?: HogFactOriginEnum;
       /** Use true only if the person just shared a fact and asked for nothing else. */
       fact_only?: boolean;
+      /** For a connection request, give the service ID from the Hog's connection status list. */
+      connector_server_id?: string;
+      /** Where the connection is needed. Use watches or routines only for work that runs in the background.
+       *
+       * * `chat` - chat
+       * * `tasks` - tasks
+       * * `watches` - watches
+       * * `routines` - routines */
+      connector_for?: ConnectorForEnum;
       /**
-         * For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. For the github-other-repositories rule, give just owner/repository. For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the context sentence, exact connector name, or GitHub repository as owner/repository.
+         * For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. For the github-other-repositories rule, give just owner/repository. For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the context sentence or GitHub repository as owner/repository. Leave it empty for a connection request.
          * @maxLength 500
          */
       text: string;
@@ -72163,6 +72212,11 @@ export namespace Schemas {
       name: string;
       /** @maxLength 16000 */
       instructions: string;
+      /**
+         * List IDs from the connection status list for services this watch needs. Each must be usable by watches.
+         * @maxItems 10
+         */
+      connector_server_ids?: string[];
       /**
          * Give the saved insight's short ID if this Scout checks one. Goals already check their own insights.
          * @maxLength 12

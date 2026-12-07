@@ -253,6 +253,7 @@ class TaskProfile:
     restrict_github_workflow_changes: bool = False
     enforced_checks: frozenset[ContractCheck] = frozenset()
     resume_snapshot_ttl_days: int = DEFAULT_RESUME_SNAPSHOT_TTL_DAYS
+    require_mcp_installation_selection: bool = False
 
 
 @frozen

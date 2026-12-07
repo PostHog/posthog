@@ -43,6 +43,7 @@ from products.mcp_store.backend.facade.contracts import (
     ActiveInstallation,
     ConnectorCallOutcome,
     ConnectorTool,
+    MemberServerStatus,
     SandboxInstallations,
     UnconnectedTeamTool,
     UnmountedInstallation,
@@ -615,6 +616,78 @@ def team_tools_not_connected(team_id: int, user_id: int) -> list[UnconnectedTeam
         for server in servers
         if server.template is not None and server.url not in connected_urls
     ]
+
+
+def member_server_statuses(team_id: int, user_id: int) -> tuple[MemberServerStatus, ...]:
+    servers = {row.url: row for row in MCPGatewayServer.objects.for_team(team_id).select_related("template")}
+    templates = {row.url: row for row in MCPServerTemplate.available_for_team(team_id)}
+    default_enabled = (
+        TeamMCPGatewayConfig.objects.for_team(team_id).values_list("default_servers_enabled", flat=True).first()
+    )
+    revoked = set(
+        MCPMemberServerRevocation.objects.for_team(team_id)
+        .filter(user_id=user_id)
+        .values_list("gateway_server_id", flat=True)
+    )
+    installations = {
+        row.url: row
+        for row in MCPServerInstallation.objects.filter(team_id=team_id, user_id=user_id, scope="personal")
+        .select_related("template", "linked_user_integration")
+        .order_by("is_enabled", "updated_at", "id")
+    }
+    grants: dict[uuid.UUID, list[str]] = defaultdict(list)
+    if is_builtin_agent_enforcement_enabled(team_id):
+        for kind in ("scout", "workflow"):
+            account = find_built_in_agent(team_id, kind)
+            if account is None or account.status != "active":
+                continue
+            mounts = _mounts_for_agent_run(team_id, account, None).mounts
+            counts = Counter(access.gateway_server_id for access, _ in mounts)
+            caller = GatewayCaller(kind="agent", service_account_id=str(account.id))
+            for access, installation in mounts:
+                server = access.gateway_server
+                if (
+                    access.user_id != user_id
+                    or counts[server.id] != 1
+                    or borrowed_refusal_detail(installation, borrowed=True)
+                ):
+                    continue
+                policy = PolicyContext(team_id=team_id, caller=caller, gateway_server=server, installation=installation)
+                if any(
+                    resolve_call_decision(tool, policy, caller_owns_installation=False)[1] is None
+                    for tool in installation.tools.filter(removed_at__isnull=True)
+                ):
+                    grants[installation.id].append(kind)
+    result = []
+    for url in templates.keys() | servers.keys():
+        template, server, installation = templates.get(url), servers.get(url), installations.get(url)
+        if server is not None and server.template_id and (template is None or template.id != server.template_id):
+            continue
+        enabled = server.is_team_enabled and server.pk not in revoked if server else default_enabled is not False
+        installation_id = None
+        if not enabled:
+            state = "not_enabled_in_project"
+        elif installation is None or not installation.is_enabled:
+            state = "not_connected"
+        elif not _is_oauth_ready(installation):
+            state = "needs_reconnect"
+            installation_id = str(installation.pk)
+        else:
+            state = "connected"
+            installation_id = str(installation.pk)
+        result.append(
+            MemberServerStatus(
+                id=str(server.pk if server else template.pk),
+                name=server.name if server else template.name,
+                state=state,
+                gateway_server_id=str(server.pk) if server else None,
+                template_id=str(template.pk) if template else None,
+                installation_id=installation_id,
+                oauth_from_link=bool(template and _connects_from_a_link(template)),
+                team_grants=tuple(grants[installation.pk]) if state == "connected" and installation else (),
+            )
+        )
+    return tuple(sorted(result, key=lambda row: (row.name.casefold(), row.id)))
 
 
 def get_installations_for_sandbox(

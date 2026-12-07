@@ -2196,6 +2196,8 @@ class Task(Taggable, DeletedMetaFields, models.Model):
         # derived defaults, matching how loop fires assemble their run state by hand.
         if extra_run_state:
             run_extra_state.update(extra_run_state)
+        if profile.require_mcp_installation_selection:
+            run_extra_state.setdefault("config_snapshot", {"connectors": {"mcp_installation_ids": []}})
         if github_read_access:
             # Read by TaskProcessingContext.github_read_access: provisioning injects a read-only
             # GitHub token instead of taking the full credential path. It holds for the whole run

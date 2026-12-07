@@ -108,6 +108,21 @@ export const HogFactOriginEnumApi = {
 } as const
 
 /**
+ * * `chat` - chat
+ * * `tasks` - tasks
+ * * `watches` - watches
+ * * `routines` - routines
+ */
+export type ConnectorForEnumApi = (typeof ConnectorForEnumApi)[keyof typeof ConnectorForEnumApi]
+
+export const ConnectorForEnumApi = {
+    Chat: 'chat',
+    Tasks: 'tasks',
+    Watches: 'watches',
+    Routines: 'routines',
+} as const
+
+/**
  * * `up` - Higher is better
  * * `down` - Lower is better
  */
@@ -172,8 +187,17 @@ export interface HogsContextAddApi {
     origin?: HogFactOriginEnumApi
     /** Use true only if the person just shared a fact and asked for nothing else. */
     fact_only?: boolean
+    /** For a connection request, give the service ID from the Hog's connection status list. */
+    connector_server_id?: string
+    /** Where the connection is needed. Use watches or routines only for work that runs in the background.
+     *
+     * * `chat` - chat
+     * * `tasks` - tasks
+     * * `watches` - watches
+     * * `routines` - routines */
+    connector_for?: ConnectorForEnumApi
     /**
-     * For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. For the github-other-repositories rule, give just owner/repository. For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the context sentence, exact connector name, or GitHub repository as owner/repository.
+     * For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. For the github-other-repositories rule, give just owner/repository. For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the context sentence or GitHub repository as owner/repository. Leave it empty for a connection request.
      * @maxLength 500
      */
     text: string
@@ -759,6 +783,11 @@ export interface HogsScoutCreateApi {
     name: string
     /** @maxLength 16000 */
     instructions: string
+    /**
+     * List IDs from the connection status list for services this watch needs. Each must be usable by watches.
+     * @maxItems 10
+     */
+    connector_server_ids?: string[]
     /**
      * Give the saved insight's short ID if this Scout checks one. Goals already check their own insights.
      * @maxLength 12
@@ -1798,6 +1827,27 @@ export const InputEnumApi = {
     Amount: 'amount',
 } as const
 
+/**
+ * * `scout` - scout
+ * * `workflow` - workflow
+ */
+export type HogNeedMcpGrantAgentEnumApi = (typeof HogNeedMcpGrantAgentEnumApi)[keyof typeof HogNeedMcpGrantAgentEnumApi]
+
+export const HogNeedMcpGrantAgentEnumApi = {
+    Scout: 'scout',
+    Workflow: 'workflow',
+} as const
+
+export interface HogNeedMcpGrantApi {
+    /** Server to share using the signed-in member's connection. */
+    gateway_server_id: string
+    /** Built-in agent receiving the grant.
+     *
+     * * `scout` - scout
+     * * `workflow` - workflow */
+    agent: HogNeedMcpGrantAgentEnumApi
+}
+
 export interface HogNeedOptionApi {
     /** Option ID. Send this exact value to answer the card. */
     id: string
@@ -1826,6 +1876,8 @@ export interface HogNeedOptionApi {
     href?: string
     /** Initial text for a draft input. */
     default_text?: string
+    /** Team grant to apply after the person agrees. */
+    mcp_grant?: HogNeedMcpGrantApi
 }
 
 /**

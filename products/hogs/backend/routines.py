@@ -12,7 +12,8 @@ from rest_framework.request import Request
 from posthog.models import Team, User
 
 from products.hogs.backend.budget import budget_blocked, weekly_limit
-from products.hogs.backend.chat import connector_request, notice_thread, unsupported_connection
+from products.hogs.backend.chat import notice_thread
+from products.hogs.backend.connectors import request_connection
 from products.hogs.backend.facade.contracts import CommandOutcome, HogChatEditKind, RoutineDetails
 from products.hogs.backend.github import repository_suggestion
 from products.hogs.backend.locks import lock_owner
@@ -192,11 +193,13 @@ def add_topic_context(
     source_label: str = "",
     origin: str = "data",
     fact_only: bool = False,
+    connector_server_id: str | None = None,
+    connector_for: str = "chat",
     scout_request: Request | None = None,
 ) -> dict[str, str]:
     topic = bound_topic(team, user, task_id, topic_id)
     if kind in {"connector", "repository_access"}:
-        return _request_access(topic, task_id, kind, text)
+        return _request_access(topic, task_id, kind, text, connector_server_id, connector_for)
     job = topic.board_runs.filter(task_id=task_id).order_by("-pk").first()
     item = next((row for row in topic.state["tasks"] if row["id"] == str(job.item_id)), None) if job else None
     if job is not None and item is None:
@@ -289,13 +292,17 @@ def add_topic_context(
     return {"kind": kind, "id": str(key), "text": text}
 
 
-def _request_access(topic: Topic, task_id: UUID, kind: str, name: str) -> dict[str, str]:
+def _request_access(
+    topic: Topic, task_id: UUID, kind: str, name: str, server_id: str | None, use: str
+) -> dict[str, str]:
     lock_owner(topic.owner_id)
     topic.refresh_from_db()
     if task_id == topic.conversation_id:
         turn = topic.turns.filter(finished_at=None).last()
         if not turn or not (thread_id := notice_thread(topic, task_id)):
             raise ValidationError("Ask for access from an active chat turn.")
+        if kind == "connector" and use == "tasks":
+            raise ValidationError("Use chat, watches or routines from this conversation.")
         anchor = next(row for row in topic.state["threads"] if row["id"] == thread_id)
         run_id = turn.run_id
     else:
@@ -303,17 +310,25 @@ def _request_access(topic: Topic, task_id: UUID, kind: str, name: str) -> dict[s
         anchor = next((row for row in topic.state["tasks"] if job and row["id"] == str(job.item_id)), None)
         if not job or not anchor or anchor["column"] != "InProgress":
             raise ValidationError("Ask for access from a running task.")
+        if kind == "connector" and (not anchor.get("mcp_person_started") or use != "tasks"):
+            raise ValidationError("This task cannot use external connections.")
         if anchor.get("proposal_id"):
             raise ValidationError("Use the linked repository for the approved change.")
         run_id = job.run_id
-    key = uuid5(run_id, f"access:{kind}:{name.strip().casefold()}")
+    key = uuid5(run_id, f"access:{kind}:{server_id or name.strip().casefold()}:{use}")
     response = {"kind": kind, "id": str(key), "text": "Access request saved for this turn."}
     if CommandReceipt.objects.filter(topic=topic, command_id=key).exists():
         return response
     if kind == "connector":
-        request = connector_request(topic, name)
+        request = request_connection(topic, server_id, name.strip(), use)
         if request is None:
-            raise ValidationError(unsupported_connection(name))
+            return {**response, "text": "The connection is already available here."}
+        if request["mode"] == "grant" and request["gateway_server_id"] in topic.state.get(
+            "mcp_declined_grants", {}
+        ).get(use, []):
+            raise ValidationError("The person declined background access for this service.")
+        if anchor.get("connector_request") and anchor["connector_request"] != request:
+            raise ValidationError("Wait for the person to answer the current connection request.")
     else:
         if repository_request_exists(topic.state, name):
             return {**response, "text": "No new repository request was needed."}

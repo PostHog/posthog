@@ -73,12 +73,14 @@ A Hog with goals has one primary goal. Other goals are secondary. Use `better_wh
 - `files`: the paths of up to 200 other files in the topic, such as files the person attached, in path order. Read one with `hogs-topic-file-read`.
 - `scouts`: the linked Scouts and up to 50 of their most recent reports. This list is empty when the caller cannot read Scouts and inbox reports.
 - `github`: the GitHub repositories the person can link. Only the topic's own conversation gets this key.
-- `workflow_mcp`: the MCP store entries and the connections that workflows can use. The caller needs the `project:read` and `hog_flow:read` scopes and permission to edit workflows. A run limited to a list of MCP installations does not get this key, and neither does a call with `result_path`.
+- `mcp_servers`: the project’s MCP servers with `id`, `name`, `state`, `usable_by` and `href`. State is `not_enabled_in_project`, `not_connected`, `needs_reconnect` or `connected`. The use list can include `chat`, `tasks`, `watches` and `routines`. Use the server ID and purpose when requesting a connection with `hogs-topic-add-context`. The signed-in person confirms access.
+
+If the owner has already shared the selected service with the relevant agent for watches or routines, the Hog uses that grant and skips the background access question.
 
 The tool takes these optional parameters:
 
 - `result_path` reads one file from `routine_results`. The response adds `context.routine_result` with up to 16,000 characters of text and a `next_offset`. Pass `offset` to read the next part.
-- `workflow_server_id` adds the tools, input schemas and approval states of that workflow connection to `workflow_mcp`.
+- `workflow_server_id` adds the tools, input schemas and approval states of one selected connection usable by routines to `workflow_mcp.servers`. This requires workflow edit permission and the `project:read` and `hog_flow:read` scopes.
 
 ## Changing the tools
 

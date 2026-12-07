@@ -21,6 +21,7 @@ from products.hogs.backend import replication, scouts
 from products.hogs.backend.board import finish_board, stop_jobs
 from products.hogs.backend.budget import week_spend
 from products.hogs.backend.chat import finish_turn, plain_reply, related_turns, stop_turn
+from products.hogs.backend.connectors import status as connector_status
 from products.hogs.backend.domain import transition
 from products.hogs.backend.facade.contracts import ChangesPage, CommandOutcome, FileData, TopicBudget, TopicDetails
 from products.hogs.backend.files import write_file
@@ -680,6 +681,7 @@ def topic_context(
     topic = get_object_or_404(_active_topics(team_id, owner_id, conversation), pk=topic_id)
     state = topic_snapshot(team_id, owner_id, topic_id, include_scouts)["state"]
     context = {k: state["topic"][k] for k in ("goals", "facts", "rules", "context_sources")}
+    context["mcp_servers"] = connector_status(topic)
     context["goal_status"] = goal_status(topic)
     context["open_proposals"] = [
         {"id": row["id"], "step": row["step"]}

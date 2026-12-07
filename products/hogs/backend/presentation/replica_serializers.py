@@ -569,6 +569,11 @@ class HogReportSourcesSerializer(serializers.Serializer):
     )
 
 
+class HogNeedMcpGrantSerializer(serializers.Serializer):
+    gateway_server_id = serializers.UUIDField(help_text="Server to share using the signed-in member's connection.")
+    agent = serializers.ChoiceField(choices=["scout", "workflow"], help_text="Built-in agent receiving the grant.")
+
+
 class HogNeedOptionSerializer(serializers.Serializer):
     id = serializers.CharField(help_text="Option ID. Send this exact value to answer the card.")
     label = serializers.CharField(help_text="Label shown on the card.")
@@ -584,6 +589,7 @@ class HogNeedOptionSerializer(serializers.Serializer):
     person_only = serializers.BooleanField(help_text="Whether the person must use the card directly.")
     href = serializers.CharField(required=False, help_text="Native connection authorization link, if needed.")
     default_text = serializers.CharField(required=False, help_text="Initial text for a draft input.")
+    mcp_grant = HogNeedMcpGrantSerializer(required=False, help_text="Team grant to apply after the person agrees.")
 
 
 class HogNeedResolutionSerializer(serializers.Serializer):

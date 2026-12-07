@@ -51,7 +51,7 @@ tools:
             destructive: false
             idempotent: true
         title: Read a Hog
-        description: Read one Hog with its mission, its conversation task ID and its context. Each goal includes its role, preferred direction, normal range and latest trend measured from its saved insight. The context also lists facts, rules, sources, routines, the newest routine result paths and the linked Scouts with their recent reports. Pass result_path to read one routine result.
+        description: Read one Hog with its mission, conversation task ID, goals, facts, rules and sources. Read context.mcp_servers for external-service connection status, allowed uses and direct links. Pass result_path to read one routine result.
     hogs-scout-create:
         operation: hogs_topics_create_scout
         enabled: true
@@ -62,7 +62,7 @@ tools:
             destructive: false
             idempotent: true
         title: Set up a Scout for this Hog
-        description: Create a native PostHog Scout for a requested recurring investigation. If it checks a saved insight, pass that insight's short ID. Goals already check their own insights. Findings appear in the assigned Hog. Repeating the same definition returns the linked Scout.
+        description: Set up a watch for a recurring investigation. Pass connector_server_ids only for the services the watch needs and that the connection status lists as usable by watches. If it checks a saved insight, pass that insight's short ID. Goals already check their own insights.
     hogs-scout-set-enabled:
         operation: hogs_topics_set_scout_enabled_from_chat
         enabled: true
@@ -95,7 +95,7 @@ tools:
             destructive: false
             idempotent: true
         title: Save context or request access on this Hog
-        description: Save a mission, goal, fact, or standing rule, or request access. Save a mission as one sentence naming the area to own. Save standing limits separately. For one repository only, use kind rule, action github-other-repositories, effect deny, and text owner/repository. To leave merging to the person, use kind rule, action github-merge, and effect deny. Request repository access separately with kind repository_access and text owner/repository. For a goal, use the saved insight's short ID, role, direction, and requested period. Give the goal a short name without numbers. For a fact the person just stated, use origin owner_said and use fact_only only if they asked for nothing else. For data you checked, use origin data and give an evidence link or source name.
+        description: Save a mission, goal, fact, or standing rule, or request access. For an external service, read context.mcp_servers first, then use kind connector, connector_server_id and connector_for. Save a mission as one sentence naming the area to own. Save standing limits separately. For one repository only, use kind rule, action github-other-repositories, effect deny, and text owner/repository. To leave merging to the person, use kind rule, action github-merge, and effect deny. Request repository access separately with kind repository_access and text owner/repository. For a goal, use the saved insight's short ID, role, direction, and requested period. Give the goal a short name without numbers. For a fact the person just stated, use origin owner_said and use fact_only only if they asked for nothing else. For data you checked, use origin data and give an evidence link or source name.
     hogs-topic-edit:
         operation: hogs_topics_edit_in_chat
         enabled: true

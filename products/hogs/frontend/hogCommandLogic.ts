@@ -1,9 +1,14 @@
 import { MakeLogicType, actions, connect, kea, key, listeners, path, props, reducers } from 'kea'
 
+import {
+    mcpGatewayServiceAccountsAccessCreate,
+    mcpGatewayServiceAccountsList,
+} from 'products/mcp_store/frontend/generated/api'
+
 import { hogsV1Topic } from './generated/api'
 import type { HogCommandApi, HogCommandEnvelopeApi, HogSnapshotApi } from './generated/api.schemas'
 import { hogsLogic } from './hogsLogic'
-import { failureMessage, submitCommand } from './replica'
+import { failureMessage, HogNotice, submitCommand } from './replica'
 
 export interface HogCommandLogicProps {
     project: number
@@ -85,6 +90,26 @@ export const hogCommandLogic = kea<hogCommandLogicType>([
             cache.pending = pending
             const { envelope } = pending
             try {
+                if (command.kind === 'ResolveNeed' && command.option === 'grant') {
+                    const project = String(props.project)
+                    const snapshot = await hogsV1Topic(project, props.hog)
+                    const need = snapshot.state.threads.find((thread) => thread.need?.id === command.need_id)?.need
+                    const grant =
+                        need?.status === 'open' &&
+                        need.options.find((option) => option.id === command.option)?.mcp_grant
+                    if (grant) {
+                        const accounts = await mcpGatewayServiceAccountsList(project)
+                        const account = accounts.results.find((row) => row.handle === `posthog-${grant.agent}`)
+                        if (!account) {
+                            throw new HogNotice('Background access is unavailable in this project.')
+                        }
+                        await mcpGatewayServiceAccountsAccessCreate(project, account.id, {
+                            gateway_server_id: grant.gateway_server_id,
+                            enabled: true,
+                            scope: 'team',
+                        })
+                    }
+                }
                 await submitCommand(props.project, envelope)
                 cache.pending = null
                 actions.refresh()

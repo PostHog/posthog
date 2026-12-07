@@ -25,6 +25,10 @@ from products.hogs.backend.chat import (
     start_failure,
     stop_turn,
 )
+from products.hogs.backend.connectors import (
+    installation_ids,
+    snapshot as connector_snapshot,
+)
 from products.hogs.backend.domain import transition
 from products.hogs.backend.github import selected_repositories
 from products.hogs.backend.locks import lock_owner
@@ -36,6 +40,7 @@ from products.hogs.backend.task_profiles import (
     HOGS_BUILD,
     HOGS_CHAT,
     HOGS_MCP_SCOPES,
+    HOGS_PERSON_BOARD,
     HOGS_READ_SCOPES,
     agent_instructions,
     rule_instructions,
@@ -285,6 +290,7 @@ def resume_run(
             "runtime_adapter": adapter,
             "reasoning_effort": effort,
         },
+        mcp_installation_ids=installation_ids(topic, bool(item.get("mcp_person_started"))),
     )
     if result is None or result.run_id is None:
         return None
@@ -440,6 +446,7 @@ def start_run(
     clone: tuple[str, ...] = (),
     note: str = "",
     request_id: UUID | None = None,
+    person_started: bool = False,
 ) -> dict:
     if budget_blocked(topic):
         return _budget_block(state, item_id)
@@ -450,6 +457,10 @@ def start_run(
         check_child_capacity(topic)
     check_access(topic.team, topic.owner)
     state = transition("board", state, {"id": item_id, "text": "Starting PostHog task", "stage": "start"})
+    item = next(t for t in state["tasks"] if t["id"] == item_id)
+    item["mcp_person_started"] = person_started and not (
+        item.get("proposal_id") or item.get("research_trigger") or item.get("report_check")
+    )
     repositories = (
         [build_repository(topic, state, item)] if item.get("proposal_id") else checked_repositories(topic, state, clone)
     )
@@ -476,7 +487,8 @@ def create_board_run(
     model, adapter, effort = resolve_run_model(topic, model or configured_model, effort)
     publishing = bool(item.get("proposal_id") and repositories)
     report_check = item.get("report_check")
-    profile = HOGS_BUILD if publishing else HOGS_CHAT if report_check else HOGS
+    person_started = bool(item.get("mcp_person_started"))
+    profile = HOGS_BUILD if publishing else HOGS_CHAT if report_check else HOGS_PERSON_BOARD if person_started else HOGS
     excluded_scopes = {"hogs_task:write"}
     if item.get("proposal_id") or item.get("research_trigger"):
         excluded_scopes.add("hogs_scout:write")
@@ -500,6 +512,7 @@ def create_board_run(
         sandbox_environment_id=str(environment(topic.team_id, profile)),
         extra_run_state={
             "hogs_board_item": item["id"],
+            **connector_snapshot(installation_ids(topic, person_started)),
             **(
                 {
                     "agent_parent_task_id": str(topic.conversation_id),
@@ -559,6 +572,7 @@ def apply_board_action(
     *,
     delegated_parent: ChatTurn | None = None,
     clone: tuple[str, ...] = (),
+    person_started: bool = False,
 ) -> dict:
     kind = command["kind"]
     item_id = command.get("task", command.get("id"))
@@ -594,7 +608,9 @@ def apply_board_action(
         if command.get("by_agent") and budget_blocked(topic):
             return _budget_block(state, item_id)
         return state
-    return start_run(topic, state, item_id, delegated_parent=delegated_parent, clone=clone)
+    return start_run(
+        topic, state, item_id, delegated_parent=delegated_parent, clone=clone, person_started=person_started
+    )
 
 
 @transaction.atomic

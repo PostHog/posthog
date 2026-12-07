@@ -21,6 +21,40 @@ def option(name: str, label: str, input_type: str | None = None, *, person_only:
     return {"id": name, "label": label, "input": input_type, "person_only": person_only}
 
 
+def _connector_choice(connector: dict) -> tuple[str, list[dict]]:
+    name = connector["name"]
+    mode = connector.get("mode", "connect")
+    if mode == "grant":
+        use = "watches" if connector["agent"] == "scout" else "routines"
+        return (
+            f"Can my {use} use {name} when you are away? They can read what you can read there. "
+            "The project can see the results.",
+            [
+                {
+                    **option("grant", "Allow background access"),
+                    "mcp_grant": {
+                        "gateway_server_id": connector["gateway_server_id"],
+                        "agent": connector["agent"],
+                    },
+                },
+                option("leave", "Not now"),
+            ],
+        )
+    if mode == "select":
+        return f"Can I use your {name} connection here?", [
+            option("continue", "Use this connection"),
+            option("leave", "Not now"),
+        ]
+    return (
+        f"Connect {name}?",
+        [
+            {**option("connect", "Connect"), "href": connector["href"]},
+            option("continue", "Continue after connecting"),
+            option("leave", "Not now"),
+        ],
+    )
+
+
 def week(now: datetime) -> str:
     now = now.astimezone(UTC)
     return (now.date() - timedelta(days=now.weekday())).isoformat()
@@ -109,15 +143,14 @@ def _task_need(task: dict) -> dict | None:
                 "repository": repository.casefold(),
             }
         if connector := task.get("connector_request"):
+            question, choices = _connector_choice(connector)
             return _spec(
                 "task",
                 item,
                 version,
                 "connector",
-                f"Connect {connector['name']} to continue “{title}”?",
-                {**option("connect", "Connect"), "href": connector["href"]},
-                option("continue", "Continue after connecting"),
-                option("leave", "Not now"),
+                question,
+                *choices,
             )
         return _spec(
             "task",
@@ -353,15 +386,14 @@ def _need_specs(state: dict, now: datetime) -> Iterator[dict]:
                 *_retry_options(failure["model"], failure.get("retry_allowed", True)),
             )
         if connector := thread.get("connector_request"):
+            question, choices = _connector_choice(connector)
             yield _spec(
                 "connector",
                 thread["id"],
-                connector["template"],
+                f"{connector.get('id', connector.get('template'))}:{connector.get('mode', 'connect')}",
                 "connector",
-                f"Connect {connector['name']}?",
-                {**option("connect", "Connect"), "href": connector["href"]},
-                option("continue", "Continue after connecting"),
-                option("leave", "Not now"),
+                question,
+                *choices,
             )
     for proposal in state.get("goal_proposals", {}).values():
         if proposal["status"] == "open" and valid_proposal(state, proposal):

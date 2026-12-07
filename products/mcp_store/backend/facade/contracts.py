@@ -8,6 +8,20 @@ exposes to the rest of the codebase. No Django imports.
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from posthog.dataclasses import frozen
+
+
+@frozen
+class MemberServerStatus:
+    id: str
+    name: str
+    state: Literal["not_enabled_in_project", "not_connected", "needs_reconnect", "connected"]
+    gateway_server_id: str | None
+    template_id: str | None
+    installation_id: str | None
+    oauth_from_link: bool
+    team_grants: tuple[str, ...]
+
 
 @dataclass(frozen=True)
 class ConnectorTool:

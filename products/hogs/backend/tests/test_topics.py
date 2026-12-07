@@ -32,6 +32,7 @@ from products.hogs.backend.replication import apply_command
 from products.hogs.backend.tasks import reconcile_topic_tasks, schedule_delegated_task_recovery
 from products.hogs.backend.tasks.tasks import poll_watch_reports
 from products.hogs.backend.topic_domain.needs import reply_context
+from products.mcp_store.backend.facade.contracts import MemberServerStatus
 from products.product_analytics.backend.facade.models import Insight
 from products.signals.backend.facade import api as signals
 from products.signals.backend.facade.testing import create_source_scout, file_scout_report
@@ -46,6 +47,107 @@ class TestTopics(APIBaseTest):
         run = api.get_task_run(run_id, self.team.pk)
         assert run is not None
         return run
+
+    def test_connections_require_a_person_and_are_snapshotted_only_for_person_started_work(self) -> None:
+        topic_id, server, installation, other_server, other_installation = (str(uuid4()) for _ in range(5))
+        root = f"/api/projects/{self.team.pk}/hogs/"
+        active = False
+        grant = False
+
+        def connections(*_) -> tuple[MemberServerStatus, ...]:
+            return (
+                MemberServerStatus(
+                    id=server,
+                    name="Feedback",
+                    state="connected" if active else "not_connected",
+                    gateway_server_id=server,
+                    template_id=None,
+                    installation_id=installation if active else None,
+                    oauth_from_link=False,
+                    team_grants=("scout",) if grant else (),
+                ),
+                MemberServerStatus(
+                    id=other_server,
+                    name="Unrelated",
+                    state="connected",
+                    gateway_server_id=other_server,
+                    template_id=None,
+                    installation_id=other_installation,
+                    oauth_from_link=False,
+                    team_grants=(),
+                ),
+            )
+
+        def send(command: dict, expected: str = "applied") -> None:
+            response = self.client.post(
+                root + "v1/commands/",
+                {"commands": [{"id": str(uuid4()), "topic": topic_id, "command": command}]},
+                format="json",
+            )
+            assert response.json()["results"][0]["status"] == expected, response.content
+
+        def ask(text: str) -> ChatTurn:
+            message_id = str(uuid4())
+            send({"kind": "Chat", "text": text, "message_id": message_id, "task_id": str(uuid4())})
+            return ChatTurn.objects.get(topic_id=topic_id, message_id=message_id)
+
+        def checkpoint(turn: ChatTurn, expected: list[str], text: str) -> None:
+            run = self.run_details(turn.run_id)
+            assert run.state["config_snapshot"]["connectors"]["mcp_installation_ids"] == expected
+            complete_task_run(team_id=self.team.pk, run_id=turn.run_id, output={"reply": text})
+            finish_turn(turn.run_id, self.team.pk)
+
+        def need(option: str) -> dict:
+            rows = self.client.get(root + f"v1/topics/{topic_id}/").json()["state"]["threads"]
+            return next(
+                row["need"]
+                for row in rows
+                if row.get("need", {}).get("status") == "open"
+                and any(choice["id"] == option for choice in row["need"]["options"])
+            )
+
+        with (
+            patch("products.hogs.backend.chat.check_access"),
+            patch("products.hogs.backend.board.check_access"),
+            patch("products.hogs.backend.connectors.member_server_statuses", side_effect=connections),
+        ):
+            send({"kind": "CreateTopicWithoutSort", "name": "Sharing", "mission": ""})
+            turn = ask("Keep an eye on Feedback.")
+            args = {
+                "team": self.team,
+                "user": self.user,
+                "task_id": turn.topic.conversation_id,
+                "topic_id": UUID(topic_id),
+                "kind": "connector",
+                "text": "",
+                "connector_server_id": server,
+                "connector_for": "watches",
+                "effect": "ask",
+                "action": "",
+            }
+            hogs_api.add_topic_context(**args)
+            checkpoint(turn, [], "Please connect Feedback.")
+            connect = {"kind": "ResolveNeed", "need_id": need("connect")["id"], "option": "continue"}
+            send(connect, "rejected")
+            active = True
+            send(connect)
+            background = need("grant")
+            assert background["options"][0]["mcp_grant"] == {"gateway_server_id": server, "agent": "scout"}
+            allow = {"kind": "ResolveNeed", "need_id": background["id"], "option": "grant"}
+            send(allow, "rejected")
+            grant = True
+            send(allow)
+            continuation = turn.topic.turns.last()
+            assert continuation is not None
+            checkpoint(continuation, [installation], "Feedback is connected.")
+            send({"kind": "AddConfiguredTask", "id": str(uuid4()), "title": "Check Feedback"})
+            board = BoardRun.objects.get(topic_id=topic_id)
+            assert self.run_details(board.run_id).state["config_snapshot"]["connectors"]["mcp_installation_ids"] == [
+                installation
+            ]
+            context = self.client.get(root + f"topics/{topic_id}/").json()["context"]
+            assert context["mcp_servers"][0]["usable_by"] == ["chat", "tasks", "watches"]
+            assert context["mcp_servers"][1]["usable_by"] == []
 
     def test_daily_goal_after_a_plain_offer_uses_the_goal_tool(self) -> None:
         team_id = self.team.pk
@@ -125,6 +227,9 @@ class TestTopics(APIBaseTest):
 
         send({"kind": "CreateTopicWithoutSort", "name": "Sharing", "mission": ""})
         topic = Topic.objects.for_team(team_id).get(pk=topic_id)
+        server, installation = str(uuid4()), str(uuid4())
+        topic.state["mcp_selections"] = {server: installation}
+        topic.save(update_fields=["state"])
         watch = create_source_scout(
             team_id=team_id,
             owner_id=self.user.pk,
@@ -178,6 +283,21 @@ class TestTopics(APIBaseTest):
         report_id = file_report("New report")
         with (
             patch("products.hogs.backend.chat.check_access"),
+            patch(
+                "products.hogs.backend.connectors.member_server_statuses",
+                return_value=(
+                    MemberServerStatus(
+                        id=server,
+                        name="Feedback",
+                        state="connected",
+                        gateway_server_id=server,
+                        template_id=None,
+                        installation_id=installation,
+                        oauth_from_link=False,
+                        team_grants=(),
+                    ),
+                ),
+            ),
             patch.object(
                 api, "create_and_run_task", side_effect=lambda **kw: create(**kw, start_workflow=False)
             ) as start,
@@ -188,7 +308,9 @@ class TestTopics(APIBaseTest):
         start.assert_called_once()
         assert start.call_args.kwargs["options"].mcp_scopes == report_turns.HOGS_READ_SCOPES
         assert start.call_args.kwargs["create_pr"] is False
+        assert not start.call_args.kwargs["profile"].mcp_store_servers
         turn = topic.turns.get()
+        assert self.run_details(turn.run_id).state["config_snapshot"]["connectors"]["mcp_installation_ids"] == []
         assert turn.text == "" and turn.target_message_id is not None
         filed = self.client.get(snapshot).json()
         report_row = next(row for row in filed["state"]["threads"] if row["id"] == str(turn.target_message_id))

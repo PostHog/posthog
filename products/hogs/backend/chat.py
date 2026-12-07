@@ -3,7 +3,6 @@ from datetime import datetime
 from importlib import import_module
 from json import dumps
 from typing import Any
-from urllib.parse import urlencode
 from uuid import UUID, uuid4
 
 from django.db import transaction
@@ -17,6 +16,10 @@ from rest_framework.exceptions import ValidationError
 from posthog.models import Team, User
 
 from products.hogs.backend.budget import BUDGET_USED, BudgetUsed, check_budget
+from products.hogs.backend.connectors import (
+    installation_ids,
+    snapshot as connector_snapshot,
+)
 from products.hogs.backend.goal_findings import FindingRefused
 from products.hogs.backend.goal_queries import measurement_series
 from products.hogs.backend.goal_status import goal_number_context, goal_status, goal_status_reply
@@ -27,6 +30,7 @@ from products.hogs.backend.source_links import normalize_reply_links
 from products.hogs.backend.task_profiles import (
     HOGS,
     HOGS_CHAT,
+    HOGS_CONNECTED_CHAT,
     HOGS_MCP_SCOPES,
     agent_instructions,
     routine_model_instructions,
@@ -40,7 +44,6 @@ from products.hogs.backend.topic_domain.inbox import notice_line
 from products.hogs.backend.topic_domain.needs import open_needs, reply_context
 from products.hogs.backend.topic_domain.rules import MERGE, REPOSITORY_SCOPE, repository_scope
 from products.hogs.backend.topic_domain.tasks import FOLLOW_UP_APPROVAL, decide
-from products.mcp_store.backend.facade.api import team_tools_not_connected
 from products.product_analytics.backend.facade.api import viewable_saved_queries
 from products.tasks.backend.facade import access, api, usage
 from products.tasks.backend.facade.contracts import TaskRunDTO
@@ -223,6 +226,7 @@ def start_turn(
     target_message_id: UUID | None = None,
     steer: bool = False,
     state: dict | None = None,
+    person_started: bool = True,
 ) -> bool:
     report_messages = [
         row["report_reaction"]["message_id"]
@@ -239,10 +243,17 @@ def start_turn(
     check_access(topic.team, owner)
     first_turn = previous is None and topic.conversation_id is None
     settings_state = topic.state if state is None else state
+    connections = installation_ids(topic, person_started)
     rotate_chat = (
         topic.conversation_id is not None
-        and settings_state.get("chat_profile") != HOGS_CHAT.key
-        and api.get_task_repository_state(topic.conversation_id, topic.team_id, owner.pk) is not None
+        and settings_state.get("chat_profile") != HOGS_CONNECTED_CHAT.key
+        and (
+            connections
+            or (
+                settings_state.get("chat_profile") != HOGS_CHAT.key
+                and api.get_task_repository_state(topic.conversation_id, topic.team_id, owner.pk) is not None
+            )
+        )
     )
     fresh = bool(previous and (rotate_chat or (target_message_id is None and topic.board_runs.exists())))
     research = import_module("products.hogs.backend.goal_scouts")
@@ -284,10 +295,10 @@ def start_turn(
         created = api.create_and_run_task(
             team=topic.team,
             user_id=owner.pk,
-            profile=HOGS_CHAT,
+            profile=HOGS_CONNECTED_CHAT,
             title=topic.title,
             create_pr=False,
-            sandbox_environment_id=str(environment(topic.team_id, HOGS_CHAT)),
+            sandbox_environment_id=str(environment(topic.team_id, HOGS_CONNECTED_CHAT)),
             description=(
                 f"{agent_instructions()}\n\nYour Hog in project {topic.team_id} is {topic.pk}. "
                 "Use PostHog MCP when the request needs it. Return the answer in the reply field.\n\n"
@@ -300,10 +311,14 @@ def start_turn(
                 model=model,
                 reasoning_effort=effort,
                 mcp_scopes=HOGS_MCP_SCOPES,
-                github_access=HOGS_CHAT.github_access,
+                github_access=HOGS_CONNECTED_CHAT.github_access,
                 output_schema=output_schema,
             ),
-            extra_run_state={"hogs_topic_id": str(topic.pk), **chat_model_access(topic)},
+            extra_run_state={
+                "hogs_topic_id": str(topic.pk),
+                **chat_model_access(topic),
+                **connector_snapshot(connections),
+            },
         )
         if created.latest_run is None:
             raise ValidationError("PostHog Tasks did not create a run.")
@@ -326,7 +341,7 @@ def start_turn(
             "reasoning_effort": effort,
             **chat_model_access(topic),
             **(
-                {"sandbox_environment_id": str(environment(topic.team_id, HOGS_CHAT))}
+                {"sandbox_environment_id": str(environment(topic.team_id, HOGS_CONNECTED_CHAT))}
                 if fresh
                 else {"resume_from_run_id": str(previous.run_id)}
             ),
@@ -338,7 +353,9 @@ def start_turn(
             ),
             "mode": "background",
         }
-        result = api.run_task(topic.conversation_id, topic.team_id, owner.pk, validated_data=options)
+        result = api.run_task(
+            topic.conversation_id, topic.team_id, owner.pk, validated_data=options, mcp_installation_ids=connections
+        )
         if (
             not fresh
             and result is not None
@@ -354,6 +371,7 @@ def start_turn(
                     topic.team_id,
                     owner.pk,
                     validated_data={**options, "resume_from_run_id": str(resume_id)},
+                    mcp_installation_ids=connections,
                 )
         if result is None or result.run_id is None:
             if result is not None and result.error and result.error.detail == BUDGET_USED:
@@ -361,8 +379,9 @@ def start_turn(
             raise ValidationError("PostHog Tasks could not resume the conversation.")
         run_id = result.run_id
     if first_turn or rotate_chat or upgrade_chat_output:
+        if first_turn or rotate_chat:
+            settings_state["chat_profile"] = HOGS_CONNECTED_CHAT.key
         settings_state.update(
-            chat_profile=HOGS_CHAT.key,
             chat_output_schema_version=CHAT_OUTPUT_SCHEMA_VERSION,
             chat_change_bases=bases,
         )
@@ -482,34 +501,6 @@ def _model_error(error: str, kind: str | None) -> bool:
 
 def model_unavailable(run: TaskRunDTO | None) -> bool:
     return run is not None and _model_error(run.error_message or "", (run.state or {}).get("failure_error_type"))
-
-
-def connector_request(topic: Topic, name: object) -> dict | None:
-    if not isinstance(name, str) or not name.strip():
-        return None
-    requested = name.strip().casefold()
-    connector = next(
-        (
-            row
-            for row in team_tools_not_connected(topic.team_id, topic.owner_id)
-            if row.connects_with_oauth and requested in {row.name.casefold(), row.template_id}
-        ),
-        None,
-    )
-    if not connector:
-        return None
-    query = urlencode(
-        {"template_id": connector.template_id, "return_path": f"/project/{topic.team.project_id}/hogs/{topic.pk}"}
-    )
-    return {
-        "name": connector.name,
-        "template": connector.template_id,
-        "href": f"/api/projects/{topic.team.project_id}/mcp_server_installations/authorize/?{query}",
-    }
-
-
-def unsupported_connection(name: str) -> str:
-    return f"This Hog cannot request a connection to {name} in this project. Check Settings → MCP servers."
 
 
 def plain_chat_reply(reply: str) -> str:

@@ -27941,6 +27941,10 @@
                     "key": "instructions"
                 },
                 {
+                    "param": "connector_server_ids",
+                    "key": "connector_server_ids"
+                },
+                {
                     "param": "insight_short_id",
                     "key": "insight_short_id"
                 },
@@ -28160,6 +28164,14 @@
                 {
                     "param": "fact_only",
                     "key": "fact_only"
+                },
+                {
+                    "param": "connector_server_id",
+                    "key": "connector_server_id"
+                },
+                {
+                    "param": "connector_for",
+                    "key": "connector_for"
                 },
                 {
                     "param": "text",

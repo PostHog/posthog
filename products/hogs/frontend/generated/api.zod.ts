@@ -17,6 +17,7 @@ export const HogsTopicsCreateBody = /* @__PURE__ */ zod.object({
 })
 
 export const hogsTopicsAddContextBodyFactOnlyDefault = false
+export const hogsTopicsAddContextBodyConnectorForDefault = `chat`
 export const hogsTopicsAddContextBodyTextMax = 500
 
 export const hogsTopicsAddContextBodySourceUrlDefault = ``
@@ -51,11 +52,22 @@ export const HogsTopicsAddContextBody = /* @__PURE__ */ zod.object({
         .boolean()
         .default(hogsTopicsAddContextBodyFactOnlyDefault)
         .describe('Use true only if the person just shared a fact and asked for nothing else.'),
+    connector_server_id: zod
+        .uuid()
+        .optional()
+        .describe("For a connection request, give the service ID from the Hog's connection status list."),
+    connector_for: zod
+        .enum(['chat', 'tasks', 'watches', 'routines'])
+        .describe('\* `chat` - chat\n\* `tasks` - tasks\n\* `watches` - watches\n\* `routines` - routines')
+        .default(hogsTopicsAddContextBodyConnectorForDefault)
+        .describe(
+            'Where the connection is needed. Use watches or routines only for work that runs in the background.\n\n\* `chat` - chat\n\* `tasks` - tasks\n\* `watches` - watches\n\* `routines` - routines'
+        ),
     text: zod
         .string()
         .max(hogsTopicsAddContextBodyTextMax)
         .describe(
-            'For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. For the github-other-repositories rule, give just owner\/repository. For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the context sentence, exact connector name, or GitHub repository as owner\/repository.'
+            'For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. For the github-other-repositories rule, give just owner\/repository. For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the context sentence or GitHub repository as owner\/repository. Leave it empty for a connection request.'
         ),
     source_url: zod
         .string()
@@ -379,6 +391,8 @@ export const hogsTopicsCreateScoutBodyNameMax = 100
 
 export const hogsTopicsCreateScoutBodyInstructionsMax = 16000
 
+export const hogsTopicsCreateScoutBodyConnectorServerIdsMax = 10
+
 export const hogsTopicsCreateScoutBodyInsightShortIdMax = 12
 
 export const hogsTopicsCreateScoutBodyCronMax = 100
@@ -386,6 +400,13 @@ export const hogsTopicsCreateScoutBodyCronMax = 100
 export const HogsTopicsCreateScoutBody = /* @__PURE__ */ zod.object({
     name: zod.string().max(hogsTopicsCreateScoutBodyNameMax),
     instructions: zod.string().max(hogsTopicsCreateScoutBodyInstructionsMax),
+    connector_server_ids: zod
+        .array(zod.uuid())
+        .max(hogsTopicsCreateScoutBodyConnectorServerIdsMax)
+        .optional()
+        .describe(
+            'List IDs from the connection status list for services this watch needs. Each must be usable by watches.'
+        ),
     insight_short_id: zod
         .string()
         .max(hogsTopicsCreateScoutBodyInsightShortIdMax)

@@ -159,6 +159,9 @@ const hogsScoutCreate = (): ToolBase<ReturnType<typeof HogsScoutCreateSchema>, S
         if (params.instructions !== undefined) {
             body['instructions'] = params.instructions
         }
+        if (params.connector_server_ids !== undefined) {
+            body['connector_server_ids'] = params.connector_server_ids
+        }
         if (params.insight_short_id !== undefined) {
             body['insight_short_id'] = params.insight_short_id
         }
@@ -253,6 +256,12 @@ const hogsTopicAddContext = (): ToolBase<ReturnType<typeof HogsTopicAddContextSc
         }
         if (params.fact_only !== undefined) {
             body['fact_only'] = params.fact_only
+        }
+        if (params.connector_server_id !== undefined) {
+            body['connector_server_id'] = params.connector_server_id
+        }
+        if (params.connector_for !== undefined) {
+            body['connector_for'] = params.connector_for
         }
         if (params.text !== undefined) {
             body['text'] = params.text

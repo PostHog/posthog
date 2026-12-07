@@ -66,7 +66,14 @@ HOGS_READ_SCOPES = [
 ]
 
 HOGS_MCP_SCOPES = list(
-    dict.fromkeys([*resolve_scopes("full"), *HOGS_READ_SCOPES, "hogs_scout:write", "hogs_task:write"])
+    dict.fromkeys(
+        [
+            *(scope for scope in resolve_scopes("full") if scope != "project:write"),
+            *HOGS_READ_SCOPES,
+            "hogs_scout:write",
+            "hogs_task:write",
+        ]
+    )
 )
 
 GITHUB_DOMAINS = ("github.com", "api.github.com")
@@ -110,6 +117,7 @@ HOGS = TaskProfile(
     max_cost_usd=None,
     task_budget_usd=None,
     finish_in_flight=True,
+    require_mcp_installation_selection=True,
 )
 
 HOGS_CHAT = replace(
@@ -119,6 +127,9 @@ HOGS_CHAT = replace(
     github_resolution=GithubResolution.NEVER,
     github_access=GithubAccess.NONE,
 )
+
+HOGS_CONNECTED_CHAT = replace(HOGS_CHAT, key="hogs.connected-chat", personal_mcp=True, mcp_store_servers=True)
+HOGS_PERSON_BOARD = replace(HOGS, key="hogs.person-board", personal_mcp=True, mcp_store_servers=True)
 
 HOGS_BUILD = replace(
     HOGS,
@@ -130,11 +141,12 @@ HOGS_BUILD = replace(
     restrict_github_workflow_changes=True,
 )
 
-PROFILES = (HOGS, HOGS_CHAT, HOGS_BUILD)
+PROFILES = (HOGS, HOGS_CHAT, HOGS_CONNECTED_CHAT, HOGS_PERSON_BOARD, HOGS_BUILD)
 
 
 def register() -> None:
     register_task_profiles(PROFILES)
     register_task_run_start_guard(task_budget_refusal, name="hogs_weekly_budget")
     register_profile_repositories(HOGS.key, linked_repositories)
+    register_profile_repositories(HOGS_PERSON_BOARD.key, linked_repositories)
     register_profile_repositories(HOGS_BUILD.key, proposal_repository)
