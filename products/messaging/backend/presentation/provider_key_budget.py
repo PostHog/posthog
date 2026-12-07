@@ -1,5 +1,6 @@
 """Per-person and per-project limits on requests that send a provider API key to the provider while they wait."""
 
+import secrets
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Literal
@@ -19,6 +20,13 @@ PERSON_BUDGET = Budget(burst=20, per_hour=1200)
 PROJECT_BUDGET = Budget(burst=60, per_hour=60)
 # A worker that dies mid-import never releases its claim, so the claim expires on its own.
 LEGACY_IMPORT_LOCK_SECONDS = 15 * 60
+# An import that outlives its claim must not release the claim of the import that started after it expired.
+RELEASE_OWN_CLAIM = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+    return redis.call('DEL', KEYS[1])
+end
+return 0
+"""
 
 logger = structlog.get_logger(__name__)
 
@@ -57,8 +65,9 @@ def one_legacy_customerio_import(team_id: int) -> Iterator[None]:
     """The legacy Customer.io import reads every suppression on a web worker while the request waits, so a project
     runs one at a time."""
     key = f"messaging_legacy_customerio_import:{team_id}"
+    owner = secrets.token_hex(16)
     try:
-        claimed = get_client().set(key, "1", nx=True, ex=LEGACY_IMPORT_LOCK_SECONDS)
+        claimed = get_client().set(key, owner, nx=True, ex=LEGACY_IMPORT_LOCK_SECONDS)
     except RedisError as error:
         raise KeyCheckLimitsUnavailable() from error
     if not claimed:
@@ -67,7 +76,7 @@ def one_legacy_customerio_import(team_id: int) -> Iterator[None]:
         yield
     finally:
         try:
-            get_client().delete(key)
+            get_client().eval(RELEASE_OWN_CLAIM, 1, key, owner)
         except RedisError:
             logger.warning("messaging_legacy_customerio_import_unlock_failed", team_id=team_id)
 

@@ -377,6 +377,21 @@ class TestProviderImportsAPI(APIBaseTest):
         assert checks == [400, 429]
         assert start.status_code == status.HTTP_400_BAD_REQUEST, start.json()
 
+    @patch.object(provider_key_budget, "PERSON_BUDGET", Budget(burst=1, per_hour=1))
+    def test_a_refused_token_check_does_not_spend_the_person_budget(
+        self, _mock_client_class: MagicMock, _start_workflow: MagicMock
+    ) -> None:
+        url = f"{self._url()}domain_setup_check/"
+        check = {"provider": "customerio", "api_key": "app-key"}
+        token = {"Authorization": f"Bearer {self.create_personal_api_key_with_scopes(['hog_flow:read'])}"}
+
+        by_token = [self.client.post(url, check, headers=token).status_code for _ in range(2)]
+        in_the_app = self.client.post(url, check)
+
+        assert by_token == [400, 400]
+        assert in_the_app.status_code == status.HTTP_400_BAD_REQUEST, in_the_app.json()
+        assert "can't add sending domains" in in_the_app.json()["detail"]
+
     @patch(
         "products.messaging.backend.presentation.provider_key_budget.consume",
         return_value=BucketUnavailable(error="Connection refused"),

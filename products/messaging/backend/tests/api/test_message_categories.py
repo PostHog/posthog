@@ -10,6 +10,7 @@ from rest_framework import status
 
 from posthog.models import Team
 from posthog.models.integration import Integration
+from posthog.redis import get_client
 from posthog.token_bucket import Budget
 
 from products.messaging.backend.models.message_category import MessageCategory
@@ -475,6 +476,24 @@ class TestOptOutSyncConfigAPI(APIBaseTest):
         after = self.client.post(url, {}, format="json")
 
         assert (first.status_code, statuses[0], after.status_code) == (200, 409, 200)
+
+    @patch("products.messaging.backend.services.customerio_config.CustomerIOImportService")
+    def test_import_from_customerio_leaves_a_newer_claim_alone_when_its_own_expired(self, mock_service_class):
+        Integration.objects.create(
+            team=self.team, kind="customerio-app", sensitive_config={"app_api_key": "stored_key"}, created_by=self.user
+        )
+        claim = f"messaging_legacy_customerio_import:{self.team.id}"
+
+        def claim_expires_and_another_import_takes_it(*args, **kwargs):
+            get_client().set(claim, "newer-import")
+            return {"status": "completed", "errors": []}
+
+        mock_service_class.return_value.import_api_data.side_effect = claim_expires_and_another_import_takes_it
+
+        response = self.client.post(self._url("import_from_customerio"), {}, format="json")
+
+        assert response.status_code == status.HTTP_200_OK
+        assert get_client().get(claim) == b"newer-import"
 
     def test_import_from_customerio_fails_without_key(self):
         response = self.client.post(

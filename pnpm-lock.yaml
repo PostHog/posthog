@@ -648,6 +648,9 @@ importers:
       '@posthog/brand':
         specifier: 'catalog:'
         version: 0.17.7(react@18.3.1)
+      '@posthog/browser-common':
+        specifier: ^0.15.5
+        version: 0.15.5
       '@posthog/docs-onboarding':
         specifier: workspace:*
         version: link:../docs/onboarding

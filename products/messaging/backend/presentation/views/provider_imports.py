@@ -310,7 +310,6 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         summary="Start a background import from another messaging tool",
     )
     def create(self, request: ValidatedRequest, **kwargs: Any) -> Response:
-        spend_person_key_check(request.user.id)
         self._require_project_access("editor")
 
         data = request.validated_data
@@ -365,7 +364,9 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 resource=Resource(type=ResourceType.INTEGRATION, project_id=self.team.id), action=Action.EDIT
             ):
                 raise PermissionDenied("You need edit access to integrations to add sending domains.")
+        # After the access checks, so a token that lacks a scope hears about the scope, and before any charge.
         self._refuse_key_from_a_token(request, data.get("api_key"))
+        spend_person_key_check(request.user.id)
         provider = next((provider for provider in self._providers() if provider.key == data["provider"]), None)
         if provider is None:
             raise ValidationError(f"Unknown import provider: {data['provider']}.")
@@ -431,10 +432,10 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     )
     @action(detail=False, methods=["post"], url_path="domain_setup_check", required_scopes=["hog_flow:read"])
     def domain_setup_check(self, request: ValidatedRequest, **kwargs: Any) -> Response:
-        spend_person_key_check(request.user.id)
-        self._require_project_access("editor")
         data = request.validated_data
         self._refuse_key_from_a_token(request, data["api_key"])
+        spend_person_key_check(request.user.id)
+        self._require_project_access("editor")
         if data["provider"] not in {provider.key for provider in self._providers()}:
             raise ValidationError(f"Unknown import provider: {data['provider']}.")
         try:

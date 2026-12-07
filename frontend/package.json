@@ -81,6 +81,7 @@
         "@monaco-editor/react": "4.7.0",
         "@pierre/diffs": "1.2.11",
         "@posthog/brand": "catalog:",
+        "@posthog/browser-common": "^0.15.5",
         "@posthog/docs-onboarding": "workspace:*",
         "@posthog/esbuilder": "workspace:*",
         "@posthog/hedgehog-mode": "^0.0.64",
