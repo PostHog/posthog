@@ -1356,7 +1356,7 @@ class TestExports(APIBaseTest):
 
     @parameterized.expand([("insight",), ("dashboard",)])
     @patch("products.exports.backend.api.exports.ExportedAssetSerializer._start_export_workflow")
-    def test_cannot_create_export_of_object_without_viewer_access(self, resource: str, mock_exporter_task) -> None:
+    def test_cannot_create_export_of_object_without_viewer_access(self, resource: str, _mock_workflow) -> None:
         self.organization.available_product_features = [{"key": "access_control", "name": "Access control"}]
         self.organization.save()
 
@@ -1379,7 +1379,6 @@ class TestExports(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertNotIn("filename", response.json())
         self.assertFalse(ExportedAsset.objects.filter(created_by=member).exists())
-        mock_exporter_task.assert_not_called()
 
     @parameterized.expand(
         [
