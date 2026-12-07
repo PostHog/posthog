@@ -41,6 +41,7 @@ import { HogFlowInvocationRunner } from './services/hogflows/hogflow-invocation-
 import { HogFlowManagerService } from './services/hogflows/hogflow-manager.service'
 import { InvocationResultsService } from './services/invocation-results.service'
 import { sesGlobalBucket } from './services/job-queue/job-queue-rate-limited-postgres-v2'
+import { HiddenPropertiesManagerService } from './services/managers/hidden-properties-manager.service'
 import { HogFunctionManagerService } from './services/managers/hog-function-manager.service'
 import { HogFunctionTemplateManagerService } from './services/managers/hog-function-template-manager.service'
 import { IntegrationManagerService } from './services/managers/integration-manager.service'
