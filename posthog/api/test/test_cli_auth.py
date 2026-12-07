@@ -5,8 +5,10 @@ from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
 from django.core.cache import cache
+from django.core.signing import TimestampSigner
 from django.utils import timezone
 
+from loginas import settings as loginas_settings
 from parameterized import parameterized
 from rest_framework import status
 
@@ -209,6 +211,23 @@ class TestCLIAuthAuthorizeEndpoint(APIBaseTest):
         )
 
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_authorization_refuses_impersonated_session(self):
+        staff = User.objects.create(email="staff@example.com", is_staff=True)
+        session = self.client.session
+        session[loginas_settings.USER_SESSION_FLAG] = TimestampSigner().sign(str(staff.pk))
+        session.save()
+
+        response = self.client.post(
+            "/api/cli-auth/authorize/",
+            {"user_code": self.user_code, "project_id": self.team.id},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(response.json()["error"], "access_denied")
+        self.assertFalse(PersonalAPIKey.objects.filter(user=self.user).exists())
+        poll = self.client.post("/api/cli-auth/poll/", {"device_code": self.device_code})
+        self.assertNotIn("personal_api_key", poll.json())
 
     def test_authorization_rejects_cross_site_post_without_csrf_token(self):
         from rest_framework.test import APIClient
