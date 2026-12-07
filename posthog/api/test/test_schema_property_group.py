@@ -1,8 +1,16 @@
 from posthog.test.base import APIBaseTest
 
+from django.test import SimpleTestCase
+
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.api.schema_property_group import (
+    MAX_GROUP_DESCRIPTION_LENGTH,
+    MAX_PROPERTIES_PER_GROUP,
+    MAX_PROPERTY_DESCRIPTION_LENGTH,
+    SchemaPropertyGroupSerializer,
+)
 from posthog.models import Project
 
 from products.event_definitions.backend.models import (
@@ -237,6 +245,21 @@ class TestSchemaPropertyGroupAPI(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert "200 characters or less" in str(response.json())
 
+    def test_create_rejects_too_many_properties_without_writing(self):
+        response = self.client.post(
+            f"/api/projects/{self.project.id}/schema_property_groups/",
+            {
+                "name": "Too big",
+                "properties": [
+                    {"name": f"p{i}", "property_type": "String"} for i in range(MAX_PROPERTIES_PER_GROUP + 1)
+                ],
+            },
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["attr"] == "properties__non_field_errors"
+        assert not SchemaPropertyGroup.objects.filter(team=self.team, name="Too big").exists()
+
     def test_delete_property_group(self):
         property_group = SchemaPropertyGroup.objects.create(team=self.team, project=self.project, name="To Delete")
         SchemaPropertyGroupProperty.objects.create(property_group=property_group, name="prop1", property_type="String")
@@ -356,3 +379,50 @@ class TestEventSchemaAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert "does not exist" in str(response.json())
+
+
+def _properties(count: int, description: str = "") -> list[dict]:
+    return [{"name": f"p{i}", "property_type": "String", "description": description} for i in range(count)]
+
+
+class TestSchemaPropertyGroupSerializerLimits(SimpleTestCase):
+    def test_accepts_payload_at_every_limit(self) -> None:
+        serializer = SchemaPropertyGroupSerializer(
+            data={
+                "name": "At the limits",
+                "description": "d" * MAX_GROUP_DESCRIPTION_LENGTH,
+                "properties": _properties(MAX_PROPERTIES_PER_GROUP, "d" * MAX_PROPERTY_DESCRIPTION_LENGTH),
+            }
+        )
+
+        assert serializer.is_valid(), serializer.errors
+
+    @parameterized.expand(
+        [
+            (
+                "too_many_properties",
+                {"properties": _properties(MAX_PROPERTIES_PER_GROUP + 1)},
+                lambda errors: errors["properties"]["non_field_errors"][0],
+                f"A property group can have up to {MAX_PROPERTIES_PER_GROUP:,} properties. Split them across more than one group.",
+            ),
+            (
+                "group_description_too_long",
+                {"description": "d" * (MAX_GROUP_DESCRIPTION_LENGTH + 1)},
+                lambda errors: errors["description"][0],
+                f"Description must be {MAX_GROUP_DESCRIPTION_LENGTH:,} characters or less",
+            ),
+            (
+                "property_description_too_long",
+                {"properties": _properties(1, "d" * (MAX_PROPERTY_DESCRIPTION_LENGTH + 1))},
+                lambda errors: errors["properties"][0]["description"][0],
+                f"Property description must be {MAX_PROPERTY_DESCRIPTION_LENGTH:,} characters or less",
+            ),
+        ]
+    )
+    def test_rejects_payload_over_limit(self, _name: str, overrides: dict, error_at, expected_message: str) -> None:
+        serializer = SchemaPropertyGroupSerializer(data={"name": "Over the limit", **overrides})
+
+        assert not serializer.is_valid()
+        error = error_at(serializer.errors)
+        assert error.code == "max_length"
+        assert str(error) == expected_message

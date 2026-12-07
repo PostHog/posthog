@@ -52117,7 +52117,9 @@ export namespace Schemas {
     }
 
     export interface EventDefinitionBasic {
+      /** Unique identifier of the event definition. */
       id: string;
+      /** Event name. */
       name: string;
     }
 
@@ -52326,26 +52328,59 @@ export namespace Schemas {
     } as const;
 
     export interface SchemaPropertyGroupProperty {
+      /** Unique identifier of the property. */
       readonly id: string;
-      /** @maxLength 400 */
+      /**
+         * Event property name, such as `$browser` or `plan`. At most 200 characters, and unique within the group.
+         * @maxLength 400
+         */
       name: string;
+      /** Expected type of the property value.
+       *
+       * * `DateTime` - DateTime
+       * * `String` - String
+       * * `Numeric` - Numeric
+       * * `Boolean` - Boolean
+       * * `Object` - Object
+       * * `Array` - Array */
       property_type: SchemaPropertyTypeEnum;
+      /** Whether every event using this group must send the property. */
       is_required?: boolean;
+      /** Whether generated TypeScript, Python and Go types mark the property as optional, even when it is required. */
       is_optional_in_types?: boolean;
+      /**
+         * What the property means. At most 2,000 characters.
+         * @maxLength 2000
+         */
       description?: string;
+      /** When the property was added to the group. */
       readonly created_at: string;
+      /** When the property was last changed. */
       readonly updated_at: string;
     }
 
     export interface SchemaPropertyGroup {
+      /** Unique identifier of the property group. */
       readonly id: string;
-      /** @maxLength 400 */
+      /**
+         * Name of the property group, unique within the project.
+         * @maxLength 400
+         */
       name: string;
+      /**
+         * What the property group represents. At most 10,000 characters.
+         * @maxLength 10000
+         */
       description?: string;
+      /** Properties in the group. On update, the list replaces the group's properties. At most 1,000 properties. */
       properties?: SchemaPropertyGroupProperty[];
+      /** Events that use this property group, sorted by name. */
       readonly events: readonly EventDefinitionBasic[];
+      /** When the property group was created. */
       readonly created_at: string;
+      /** When the property group was last changed. */
       readonly updated_at: string;
+      /** User who created the group. */
       readonly created_by: UserBasic;
     }
 
@@ -103662,14 +103697,27 @@ export namespace Schemas {
     }
 
     export interface PatchedSchemaPropertyGroup {
+      /** Unique identifier of the property group. */
       readonly id?: string;
-      /** @maxLength 400 */
+      /**
+         * Name of the property group, unique within the project.
+         * @maxLength 400
+         */
       name?: string;
+      /**
+         * What the property group represents. At most 10,000 characters.
+         * @maxLength 10000
+         */
       description?: string;
+      /** Properties in the group. On update, the list replaces the group's properties. At most 1,000 properties. */
       properties?: SchemaPropertyGroupProperty[];
+      /** Events that use this property group, sorted by name. */
       readonly events?: readonly EventDefinitionBasic[];
+      /** When the property group was created. */
       readonly created_at?: string;
+      /** When the property group was last changed. */
       readonly updated_at?: string;
+      /** User who created the group. */
       readonly created_by?: UserBasic;
     }
 

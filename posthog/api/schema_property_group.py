@@ -15,6 +15,9 @@ from posthog.taxonomy.scout_writes import refuse_scout_taxonomy_write
 from products.event_definitions.backend.models import SchemaPropertyGroup, SchemaPropertyGroupProperty
 
 MAX_PROPERTY_NAME_LENGTH = 200
+MAX_PROPERTIES_PER_GROUP = 1_000
+MAX_GROUP_DESCRIPTION_LENGTH = 10_000
+MAX_PROPERTY_DESCRIPTION_LENGTH = 2_000
 
 
 class SchemaPropertyGroupPropertySerializer(serializers.ModelSerializer):
@@ -31,6 +34,26 @@ class SchemaPropertyGroupPropertySerializer(serializers.ModelSerializer):
             "updated_at",
         )
         read_only_fields = ("id", "created_at", "updated_at")
+        extra_kwargs = {
+            "id": {"help_text": "Unique identifier of the property."},
+            "name": {
+                "help_text": f"Event property name, such as `$browser` or `plan`. At most {MAX_PROPERTY_NAME_LENGTH} characters, and unique within the group."
+            },
+            "property_type": {"help_text": "Expected type of the property value."},
+            "is_required": {"help_text": "Whether every event using this group must send the property."},
+            "is_optional_in_types": {
+                "help_text": "Whether generated TypeScript, Python and Go types mark the property as optional, even when it is required."
+            },
+            "description": {
+                "max_length": MAX_PROPERTY_DESCRIPTION_LENGTH,
+                "error_messages": {
+                    "max_length": f"Property description must be {MAX_PROPERTY_DESCRIPTION_LENGTH:,} characters or less"
+                },
+                "help_text": f"What the property means. At most {MAX_PROPERTY_DESCRIPTION_LENGTH:,} characters.",
+            },
+            "created_at": {"help_text": "When the property was added to the group."},
+            "updated_at": {"help_text": "When the property was last changed."},
+        }
 
     def validate_name(self, value: str) -> str:
         if not value or not value.strip():
@@ -44,14 +67,24 @@ class SchemaPropertyGroupPropertySerializer(serializers.ModelSerializer):
 
 
 class EventDefinitionBasicSerializer(serializers.Serializer):
-    id = serializers.UUIDField()
-    name = serializers.CharField()
+    id = serializers.UUIDField(help_text="Unique identifier of the event definition.")
+    name = serializers.CharField(help_text="Event name.")
 
 
 class SchemaPropertyGroupSerializer(serializers.ModelSerializer):
-    properties = SchemaPropertyGroupPropertySerializer(many=True, required=False)
-    created_by = UserBasicSerializer(read_only=True)
-    events = serializers.SerializerMethodField()
+    # DRF checks max_length before it validates the items, and create() and update() write one row per item,
+    # so a list over the limit is refused before any per-item work or database write.
+    properties: serializers.ListSerializer[SchemaPropertyGroupProperty] = serializers.ListSerializer(
+        child=SchemaPropertyGroupPropertySerializer(),
+        required=False,
+        max_length=MAX_PROPERTIES_PER_GROUP,
+        error_messages={
+            "max_length": f"A property group can have up to {MAX_PROPERTIES_PER_GROUP:,} properties. Split them across more than one group."
+        },
+        help_text=f"Properties in the group. On update, the list replaces the group's properties. At most {MAX_PROPERTIES_PER_GROUP:,} properties.",
+    )
+    created_by = UserBasicSerializer(read_only=True, help_text="User who created the group.")
+    events = serializers.SerializerMethodField(help_text="Events that use this property group, sorted by name.")
 
     class Meta:
         model = SchemaPropertyGroup
@@ -66,6 +99,19 @@ class SchemaPropertyGroupSerializer(serializers.ModelSerializer):
             "created_by",
         )
         read_only_fields = ("id", "created_at", "updated_at", "created_by")
+        extra_kwargs = {
+            "id": {"help_text": "Unique identifier of the property group."},
+            "name": {"help_text": "Name of the property group, unique within the project."},
+            "description": {
+                "max_length": MAX_GROUP_DESCRIPTION_LENGTH,
+                "error_messages": {
+                    "max_length": f"Description must be {MAX_GROUP_DESCRIPTION_LENGTH:,} characters or less"
+                },
+                "help_text": f"What the property group represents. At most {MAX_GROUP_DESCRIPTION_LENGTH:,} characters.",
+            },
+            "created_at": {"help_text": "When the property group was created."},
+            "updated_at": {"help_text": "When the property group was last changed."},
+        }
 
     @extend_schema_field(EventDefinitionBasicSerializer(many=True))
     def get_events(self, obj):
