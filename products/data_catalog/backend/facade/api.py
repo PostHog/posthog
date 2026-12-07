@@ -74,6 +74,7 @@ from ..logic.usage_snapshots import (
     is_usage_enabled,
     latest_usage_snapshot,
     metric_usage,
+    project_usage_reader,
     usage_reader,
     usage_snapshot_history,
 )
@@ -169,6 +170,7 @@ __all__ = [
     "suggested_metrics_page",
     "update_metric",
     "upsert_metric",
+    "project_usage_reader",
     "usage_reader",
     "usage_snapshot_history",
     "validate_metric_definition",

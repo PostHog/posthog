@@ -22,6 +22,7 @@ from posthog.hogql.database.schema.information_schema import references_denied_t
 
 from posthog.dataclasses import frozen
 from posthog.models import Team, User
+from posthog.models.scoping.manager import resolve_effective_team_id
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.dashboards.backend.facade.api import viewable_dashboard_ids
@@ -46,7 +47,7 @@ from ..facade.enums import OTHER_TOPIC, USAGE_FLAG_KEY, UsageSection, UsageSnaps
 from ..metrics import DatabaseBuildTrigger
 from ..models import UsageSnapshot
 from .metrics import metrics_visible_to_user
-from .usage_proposed_metrics import MAX_CHART_SOURCES
+from .usage_proposed_metrics import MAX_CHART_SOURCES, environment_team_ids
 from .validation import table_names_as_written
 
 # A weekly scan writes one row a week, so this is a year of history.
@@ -122,6 +123,20 @@ def usage_reader(team: Team, user: User, user_access_control: UserAccessControl)
         user=user,
         user_access_control=user_access_control,
     )
+
+
+def project_usage_reader(team: Team, user: User, user_access_control: UserAccessControl) -> UsageReader:
+    """A reader of rows that every environment of the project wrote together.
+
+    A warehouse table belongs to one environment, so a table is denied when the reader may not read it in any of them.
+    """
+    reader = usage_reader(team, user, user_access_control)
+    denied = set(reader.denied_tables)
+    project = Team.objects.get(id=resolve_effective_team_id(team.id))
+    for environment in Team.objects.filter(id__in=environment_team_ids(project)).exclude(id=team.id):
+        access = UserAccessControl(user=user, team=environment, organization_id=str(environment.organization_id))
+        denied |= _denied_tables_and_views(environment, user, access)
+    return dataclasses.replace(reader, denied_tables=frozenset(denied))
 
 
 def _leaf(name: str) -> str:

@@ -1,3 +1,4 @@
+from django.contrib.postgres.fields import ArrayField
 from django.db import models
 
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin
@@ -32,12 +33,19 @@ class MetricSuggestion(TeamScopedRootMixin, UUIDModel):
     proposal = models.JSONField(
         null=True, blank=True, help_text="The proposal this measure leads in the latest run, or null."
     )
-    sample_sql = models.TextField(
+    sample_tables = ArrayField(
+        models.TextField(),
+        null=True,
         blank=True,
-        default="",
-        db_default="",
-        help_text="An example query of the measure from the latest run that proposed it, cut to the stored length. "
-        "A read of the list checks it against the reader's table access.",
+        help_text="The tables that the measure's example queries read, from every run that proposed it. Null when a "
+        "query did not parse. A read of the list checks them against the reader's table access.",
+    )
+    sample_insights = ArrayField(
+        models.CharField(max_length=12),
+        null=True,
+        blank=True,
+        help_text="The short ids of the saved insights that ran the example query, when no other surface ran it. A "
+        "reader who can open none of them does not see the proposal. Null when another surface ran the query.",
     )
 
     class Meta:

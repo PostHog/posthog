@@ -39,6 +39,8 @@ from posthog.rate_limit import (
     HogQLQueryThrottle,
     MetricSearchBurstRateThrottle,
     MetricSearchSustainedRateThrottle,
+    MetricSuggestionListBurstRateThrottle,
+    MetricSuggestionListSustainedRateThrottle,
     MetricWriteBurstRateThrottle,
     MetricWriteSustainedRateThrottle,
 )
@@ -742,6 +744,15 @@ class MetricSuggestionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         # Each suggestion holds text from the project's queries, so the catalog scope alone is not enough.
         return ["data_catalog:read", "query:read"] if getattr(view, "action", None) == "list" else None
 
+    def get_throttles(self) -> list[BaseThrottle]:
+        if getattr(self, "action", None) == "list":
+            return [
+                *super().get_throttles(),
+                MetricSuggestionListBurstRateThrottle(),
+                MetricSuggestionListSustainedRateThrottle(),
+            ]
+        return super().get_throttles()
+
     def _require_enabled(self, request: Request) -> None:
         # A 404 rather than a 403, so the write endpoints stay invisible until the flag is on for the person.
         if not api.proposed_metrics_enabled(cast(User, request.user), self.team):
@@ -766,7 +777,7 @@ class MetricSuggestionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if not self._may_query(request):
             return Response(MetricSuggestionListSerializer({"enabled": True, "results": []}).data)
         suggestions = api.metric_suggestions_for_reader(
-            self.team_id, lambda: api.usage_reader(self.team, user, self.user_access_control)
+            self.team_id, lambda: api.project_usage_reader(self.team, user, self.user_access_control)
         )
         return Response(MetricSuggestionListSerializer({"enabled": True, "results": suggestions}).data)
 

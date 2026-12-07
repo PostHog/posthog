@@ -31,4 +31,5 @@ async def suggest_for_team(input: SuggestTeamInput) -> SuggestionRun:
         heartbeat=activity.heartbeat,
         # Each retry of this activity keeps these ids and gets a higher attempt number.
         holder=RunHolder(step=f"{info.workflow_id}/{info.workflow_run_id}/{info.activity_id}", attempt=info.attempt),
+        manual=input.manual,
     )

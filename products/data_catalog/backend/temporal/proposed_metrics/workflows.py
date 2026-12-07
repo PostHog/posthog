@@ -62,7 +62,12 @@ class DataCatalogProposedMetricsWorkflow(PostHogWorkflow):
                 try:
                     return await workflow.execute_activity(
                         suggest_for_team,
-                        SuggestTeamInput(team_id=team_id, window_start=window_start, window_end=window_end),
+                        SuggestTeamInput(
+                            team_id=team_id,
+                            window_start=window_start,
+                            window_end=window_end,
+                            manual=input.team_ids is not None,
+                        ),
                         start_to_close_timeout=TEAM_RUN_TIMEOUT,
                         heartbeat_timeout=_TEAM_HEARTBEAT,
                         retry_policy=_TEAM_RETRY_POLICY,

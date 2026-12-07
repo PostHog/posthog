@@ -18,6 +18,8 @@ from pydantic import TypeAdapter
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
+from posthog.hogql.database.schema.information_schema import references_denied_table
+
 from posthog.dataclasses import frozen
 from posthog.llm.gateway_client import build_async_anthropic_client, team_distinct_id
 from posthog.models import Team, User
@@ -25,6 +27,11 @@ from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.redis import get_client
 from posthog.sync import database_sync_to_async
 from posthog.temporal.common.client import sync_connect
+
+from products.product_analytics.backend.facade.api import (
+    insights_including_soft_deleted_for_team,
+    viewable_insight_definitions,
+)
 
 from ..facade.contracts import ListedSuggestion, ProposedMetric, UncoveredGroup
 from ..facade.enums import PROPOSED_METRICS_UI_FLAG_KEY
@@ -34,14 +41,7 @@ from .metric_fingerprint import CatalogIndex
 from .proposed_metrics_gate import project_is_eligible, team_consents, team_may_compute
 from .query_format import readable_sql
 from .usage_proposed_metrics import environment_team_ids, proposal_rank
-from .usage_snapshots import (
-    STORED_SAMPLE_SQL_CHARS,
-    ShownCharts,
-    UsageReader,
-    UsageWindow,
-    shown_charts,
-    sql_reads_denied_table,
-)
+from .usage_snapshots import ShownCharts, UsageReader, UsageWindow, shown_charts, sql_reads_denied_table, tables_named
 from .usage_uncovered import (
     DRAFT_MODEL,
     MeasureFolder,
@@ -114,10 +114,20 @@ class RunHolder:
 
 @frozen
 class MeasureSample:
-    """What a read checks of one measure of a proposal: an example query and the drafted definition."""
+    """What a read checks of one measure of a proposal: the tables and insights of its example queries, and the
+    drafted definition."""
 
-    sample_sql: str
+    sample_tables: tuple[str, ...] | None
+    sample_insights: tuple[str, ...] | None
     draft_definition: str
+
+
+@frozen
+class StoredSample:
+    """One measure's example query, and the saved insights that ran it when no other surface did."""
+
+    sql: str
+    insight_ids: frozenset[int] | None
 
 
 class DraftsUnavailable(Exception):
@@ -160,20 +170,19 @@ def store_suggestions(
     team_id: int,
     drafted: Mapping[str, ProposalDraft | None],
     proposals: list[ProposedMetric],
-    sample_sql: Mapping[str, str],
+    samples: Mapping[str, StoredSample],
 ) -> None:
     """Store the new drafts and replace the team's list with ``proposals`` in one transaction.
 
     A reader sees the whole old list or the whole new list. A row from an earlier run keeps its draft for reuse.
-    ``sample_sql`` holds an example query of each measure. Each measure of a proposal stores it, because a read of
-    the list checks it against the reader's table access.
+    ``samples`` holds an example query of each measure. Each measure of a proposal stores the tables and the insights
+    of its query, not the query, because a read of the list checks them against the reader's access.
     """
-    samples = {
-        digest: sample_sql.get(digest, "")[:STORED_SAMPLE_SQL_CHARS]
-        for proposal in proposals
-        for digest in proposal.fingerprint_digests
-    }
     canonical_team_id = resolve_effective_team_id(team_id)
+    digests = {digest for proposal in proposals for digest in proposal.fingerprint_digests}
+    # A missing sample reads as a query that did not parse, so the read fails closed.
+    tables = {digest: _tables_of(samples[digest].sql) if digest in samples else None for digest in digests}
+    insights = _sample_insights(canonical_team_id, {digest: samples[digest] for digest in digests if digest in samples})
     rows = MetricSuggestion.objects.for_team(canonical_team_id, canonical=True)
     new_rows = [
         MetricSuggestion(
@@ -205,12 +214,40 @@ def store_suggestions(
         rows.filter(proposal__isnull=False).update(proposal=None)
         # The first measure of a proposal ranks highest of its measures, so its row holds the proposal.
         leads = {proposal.fingerprint_digests[0]: proposal for proposal in proposals}
-        changed = list(rows.filter(fingerprint_digest__in=list(samples)))
+        changed = list(rows.filter(fingerprint_digest__in=list(digests)))
         for row in changed:
-            if lead := leads.get(row.fingerprint_digest):
+            digest = row.fingerprint_digest
+            if lead := leads.get(digest):
                 row.proposal = _PROPOSAL_ADAPTER.dump_python(lead, mode="json")
-            row.sample_sql = samples[row.fingerprint_digest]
-        rows.bulk_update(changed, ["proposal", "sample_sql"])
+            # A reused draft came from an earlier example query, so the row keeps the tables of every query it saw.
+            known = tables[digest]
+            row.sample_tables = None if known is None else sorted(set(known) | set(row.sample_tables or ()))
+            row.sample_insights = insights.get(digest)
+        rows.bulk_update(changed, ["proposal", "sample_tables", "sample_insights"])
+
+
+def _tables_of(sql: str) -> list[str] | None:
+    # The cached reader keeps each query text as its key, so a write that holds raw SQL skips the cache.
+    named = tables_named.__wrapped__(sql)
+    return None if named is None else sorted(named)
+
+
+def _sample_insights(team_id: int, samples: Mapping[str, StoredSample]) -> dict[str, list[str] | None]:
+    """The short ids of the insights that ran each sample, or None for a sample that another surface ran too.
+
+    An insight id with no short id, such as a deleted insight, drops out, so a reader can open none of them.
+    """
+    insight_ids = {insight_id for sample in samples.values() for insight_id in sample.insight_ids or ()}
+    short_ids = {
+        insight.id: insight.short_id
+        for insight in insights_including_soft_deleted_for_team(team_id=team_id, insight_ids=insight_ids)
+    }
+    return {
+        digest: None
+        if sample.insight_ids is None
+        else sorted(short_ids[insight_id] for insight_id in sample.insight_ids if insight_id in short_ids)
+        for digest, sample in samples.items()
+    }
 
 
 def suggested_metrics(team_id: int) -> list[ListedSuggestion]:
@@ -235,31 +272,44 @@ def proposed_metrics_enabled(user: User, team: Team) -> bool:
     )
 
 
-def _measure_readable(measure: MeasureSample, denied_tables: frozenset[str]) -> bool:
-    # The run may have cut a sample query of this length, and the cut part can name any table.
-    if len(measure.sample_sql) >= STORED_SAMPLE_SQL_CHARS:
+def _measure_readable(measure: MeasureSample, denied_tables: frozenset[str], viewable_insights: frozenset[str]) -> bool:
+    # A query that only private insights ran is their logic, so the reader must be able to open one of them.
+    if measure.sample_insights is not None and not viewable_insights.intersection(measure.sample_insights):
         return False
-    if sql_reads_denied_table(measure.sample_sql, denied_tables):
+    if not denied_tables:
+        return True
+    if measure.sample_tables is None or references_denied_table(list(measure.sample_tables), set(denied_tables)):
         return False
     return not measure.draft_definition or not sql_reads_denied_table(measure.draft_definition, denied_tables)
 
 
 def _proposal_readable(
-    proposal: ProposedMetric, measures: Mapping[str, MeasureSample], denied_tables: frozenset[str]
+    proposal: ProposedMetric,
+    measures: Mapping[str, MeasureSample],
+    denied_tables: frozenset[str],
+    viewable_insights: frozenset[str],
 ) -> bool:
     """A drafted definition need not name the tables its measures read, so a hidden measure hides its proposal.
 
-    For a reader with denied tables the check fails closed: a proposal shows only when it lists measures, each
-    measure is stored, and the reader may see each of them.
+    The check fails closed: a proposal shows only when it lists measures, each measure is stored, and the reader may
+    see each of them.
     """
-    if not denied_tables:
-        return True
     digests = proposal.fingerprint_digests
     return (
         bool(digests)
-        and all(digest in measures and _measure_readable(measures[digest], denied_tables) for digest in digests)
+        and all(
+            digest in measures and _measure_readable(measures[digest], denied_tables, viewable_insights)
+            for digest in digests
+        )
         and (not proposal.definition or not sql_reads_denied_table(proposal.definition, denied_tables))
     )
+
+
+def _viewable_insights(measures: Iterable[MeasureSample], reader: UsageReader) -> frozenset[str]:
+    short_ids = {short_id for measure in measures for short_id in measure.sample_insights or ()}
+    if not short_ids or reader.team is None or reader.user is None:
+        return frozenset()
+    return frozenset(viewable_insight_definitions(team=reader.team, user=reader.user, short_ids=short_ids))
 
 
 def metric_suggestions_for_reader(team_id: int, reader: Callable[[], UsageReader]) -> list[ListedSuggestion]:
@@ -273,15 +323,20 @@ def metric_suggestions_for_reader(team_id: int, reader: Callable[[], UsageReader
     access = reader()
     digests = {digest for suggestion in suggestions for digest in suggestion.proposal.fingerprint_digests}
     measures = {
-        digest: MeasureSample(sample_sql=sql, draft_definition=definition)
-        for digest, sql, definition in MetricSuggestion.objects.for_team(team_id)
+        digest: MeasureSample(
+            sample_tables=None if tables is None else tuple(tables),
+            sample_insights=None if insights is None else tuple(insights),
+            draft_definition=definition,
+        )
+        for digest, tables, insights, definition in MetricSuggestion.objects.for_team(team_id)
         .filter(fingerprint_digest__in=digests)
-        .values_list("fingerprint_digest", "sample_sql", "definition")
+        .values_list("fingerprint_digest", "sample_tables", "sample_insights", "definition")
     }
+    viewable_insights = _viewable_insights(measures.values(), access)
     kept = [
         suggestion
         for suggestion in suggestions
-        if _proposal_readable(suggestion.proposal, measures, access.denied_tables)
+        if _proposal_readable(suggestion.proposal, measures, access.denied_tables, viewable_insights)
     ]
     charts = shown_charts(
         [ShownCharts(charts=item.proposal.charts, other_charts=item.proposal.other_charts) for item in kept], access
@@ -320,7 +375,7 @@ def _readable(drafts: Mapping[str, ProposalDraft | None]) -> dict[str, ProposalD
 
 
 async def _suggest_metrics_for_team(
-    *, team_id: int, window: UsageWindow, heartbeat: Callable[[], None]
+    *, team_id: int, window: UsageWindow, heartbeat: Callable[[], None], still_holds: Callable[[], bool]
 ) -> SuggestionRun:
     """Fold the window's human and agent SQL into measures, draft the top uncovered measures that have no
     stored draft, find where people use each proposal, and store the team's list."""
@@ -387,9 +442,17 @@ async def _suggest_metrics_for_team(
     if not await database_sync_to_async(team_may_compute, thread_sensitive=False)(team_id):
         logger.info("data_catalog_proposed_metrics_team_skipped_before_write", team_id=team_id)
         return SuggestionRun(skipped=True)
-    await database_sync_to_async(store_suggestions, thread_sensitive=False)(
-        team_id, new_drafts, proposals, {group.fingerprint_digest: group.sample_sql for group in candidates}
-    )
+    # A retry can take the project over while this attempt still runs, and then the retry's list must stay.
+    if not await asyncio.to_thread(still_holds):
+        logger.info("data_catalog_proposed_metrics_team_lost_reservation", team_id=team_id)
+        return SuggestionRun(skipped=True)
+    samples = {
+        group.fingerprint_digest: StoredSample(
+            sql=group.sample_sql, insight_ids=folder.sample_insights(group.fingerprint_digest)
+        )
+        for group in candidates
+    }
+    await database_sync_to_async(store_suggestions, thread_sensitive=False)(team_id, new_drafts, proposals, samples)
     return SuggestionRun(
         skipped=False, drafted=len(new_drafts), proposals=len(proposals), draft_failures=drafted.failed
     )
@@ -417,6 +480,21 @@ def _reserve_run(canonical_team_id: int, holder: RunHolder) -> bool:
     )
 
 
+def _release_cooldown(canonical_team_id: int) -> None:
+    try:
+        get_client().delete(_manual_run_cooldown_key(canonical_team_id))
+    except Exception:
+        # The cooldown expires on its own, so a failed release only delays the next refresh.
+        logger.warning(
+            "data_catalog_proposed_metrics_cooldown_release_failed", team_id=canonical_team_id, exc_info=True
+        )
+
+
+def _holds_run(canonical_team_id: int, holder: RunHolder) -> bool:
+    current = get_client().get(_run_reservation_key(canonical_team_id))
+    return current is not None and (current.decode() if isinstance(current, bytes) else current) == holder.value
+
+
 def _release_run(canonical_team_id: int, holder: RunHolder) -> None:
     try:
         get_client().eval(_RELEASE_RUN_SCRIPT, 1, _run_reservation_key(canonical_team_id), holder.value)
@@ -426,19 +504,27 @@ def _release_run(canonical_team_id: int, holder: RunHolder) -> None:
 
 
 async def suggest_metrics_for_team(
-    *, team_id: int, window: UsageWindow, heartbeat: Callable[[], None], holder: RunHolder
+    *, team_id: int, window: UsageWindow, heartbeat: Callable[[], None], holder: RunHolder, manual: bool
 ) -> SuggestionRun:
     """Run the team's step while it holds the project's run reservation. Skip the team when another run holds it.
 
     The weekly run and a manual run both pass here, and two runs for one project would repeat the same model calls.
-    ``holder`` names the attempt. A later attempt of the same step takes the reservation over from an earlier one.
+    ``holder`` names the attempt. A later attempt of the same step takes the reservation over from an earlier one, and
+    the earlier attempt then writes nothing.
     """
     canonical_team_id = await database_sync_to_async(resolve_effective_team_id, thread_sensitive=False)(team_id)
     if not await asyncio.to_thread(_reserve_run, canonical_team_id, holder):
         logger.info("data_catalog_proposed_metrics_team_reserved", team_id=team_id)
+        if manual:
+            await asyncio.to_thread(_release_cooldown, canonical_team_id)
         return SuggestionRun(skipped=True)
     try:
-        return await _suggest_metrics_for_team(team_id=team_id, window=window, heartbeat=heartbeat)
+        return await _suggest_metrics_for_team(
+            team_id=team_id,
+            window=window,
+            heartbeat=heartbeat,
+            still_holds=lambda: _holds_run(canonical_team_id, holder),
+        )
     finally:
         await asyncio.to_thread(_release_run, canonical_team_id, holder)
 
@@ -483,13 +569,7 @@ def start_proposed_metrics_run(team_id: int, user_id: int) -> None:
         )
     except Exception as error:
         # A start that failed spent no compute, so it does not hold back the next start.
-        try:
-            get_client().delete(cooldown_key)
-        except Exception:
-            # The start error is the cause to report. The cooldown expires on its own.
-            logger.warning(
-                "data_catalog_proposed_metrics_cooldown_release_failed", team_id=canonical_team_id, exc_info=True
-            )
+        _release_cooldown(canonical_team_id)
         if isinstance(error, WorkflowAlreadyStartedError):
             raise ProposedMetricsRunInFlight() from error
         raise

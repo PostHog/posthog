@@ -11,8 +11,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from django.core.cache import cache
 from django.test import override_settings
 
-from django.test import override_settings
-
 from asgiref.sync import async_to_sync, sync_to_async
 from parameterized import parameterized
 from rest_framework import status
@@ -34,13 +32,14 @@ from products.data_catalog.backend.logic.measure_fingerprint import extract_meas
 from products.data_catalog.backend.logic.metric_suggestions import (
     DraftsUnavailable,
     RunHolder,
+    StoredSample,
     SuggestionRun,
     store_suggestions,
     suggest_metrics_for_team,
     suggested_metrics,
 )
 from products.data_catalog.backend.logic.usage_adjusted import AgentQuery
-from products.data_catalog.backend.logic.usage_snapshots import STORED_SAMPLE_SQL_CHARS, UsageWindow
+from products.data_catalog.backend.logic.usage_snapshots import UsageWindow
 from products.data_catalog.backend.logic.usage_uncovered import DRAFT_MODEL, HumanShape, ProposalDraft
 from products.data_catalog.backend.models import MetricSuggestion
 from products.data_catalog.backend.temporal.proposed_metrics.types import ProposedMetricsInput
@@ -151,7 +150,7 @@ class TestSuggestMetricsForTeam(BaseTest):
     ) -> SuggestionRun:
         with self._week(drafter, shapes, agent_runs or [], during):
             return async_to_sync(suggest_metrics_for_team)(
-                team_id=self.team.id, window=WINDOW, heartbeat=lambda: None, holder=holder
+                team_id=self.team.id, window=WINDOW, heartbeat=lambda: None, holder=holder, manual=False
             )
 
     def test_a_later_run_drafts_only_new_measures_and_replaces_the_list(self) -> None:
@@ -282,12 +281,12 @@ class TestSuggestMetricsForTeam(BaseTest):
 
     @parameterized.expand(
         [
-            ("another_run_skips_the_project", RunHolder(step="manual-run", attempt=1), True),
-            ("a_retry_of_the_holding_step_takes_it_over", RunHolder(step="weekly-run", attempt=2), False),
+            ("another_run_skips_the_project", RunHolder(step="manual-run", attempt=1), False, True),
+            ("a_retry_of_the_holding_step_takes_it_over", RunHolder(step="weekly-run", attempt=2), True, False),
         ]
     )
     def test_a_run_skips_a_project_while_another_run_holds_it(
-        self, _name: str, second_holder: RunHolder, second_skipped: bool
+        self, _name: str, second_holder: RunHolder, first_skipped: bool, second_skipped: bool
     ) -> None:
         started = False
         second: list[SuggestionRun] = []
@@ -300,14 +299,14 @@ class TestSuggestMetricsForTeam(BaseTest):
             started = True
             second.append(
                 async_to_sync(suggest_metrics_for_team)(
-                    team_id=self.team.id, window=WINDOW, heartbeat=lambda: None, holder=second_holder
+                    team_id=self.team.id, window=WINDOW, heartbeat=lambda: None, holder=second_holder, manual=False
                 )
             )
 
         first = self._run(_Drafter(), [self._shape(1, REVENUE)], during={"agent_runs": start_second_run})
         next_week = self._run(_Drafter(), [self._shape(1, REVENUE)], holder=RunHolder(step="next-week-run", attempt=1))
 
-        assert (first.skipped, second[0].skipped, next_week.skipped) == (False, second_skipped, False)
+        assert (first.skipped, second[0].skipped, next_week.skipped) == (first_skipped, second_skipped, False)
 
     def test_a_refresh_while_the_weekly_run_holds_the_project_starts_nothing_and_keeps_no_cooldown(self) -> None:
         self.client.force_login(self.user)
@@ -329,7 +328,7 @@ class TestSuggestMetricsForTeam(BaseTest):
         assert statuses == [status.HTTP_409_CONFLICT, status.HTTP_202_ACCEPTED]
         assert temporal.start_workflow.await_count == 1
 
-    def test_an_attempt_that_ends_after_its_retry_took_over_leaves_the_reservation_to_the_retry(self) -> None:
+    def test_an_attempt_whose_retry_took_over_writes_nothing_and_leaves_the_reservation_to_the_retry(self) -> None:
         retry = RunHolder(step="weekly-run", attempt=2)
         # A nested run through the public path would release before the first attempt ends, so the retry reserves
         # directly and holds the project until the test ends.
@@ -342,12 +341,40 @@ class TestSuggestMetricsForTeam(BaseTest):
         first = self._run(_Drafter(), [self._shape(1, REVENUE)], during={"agent_runs": retry_takes_over})
         manual = self._run(_Drafter(), [self._shape(1, REVENUE)], holder=RunHolder(step="manual-run", attempt=1))
 
-        assert (first.skipped, manual.skipped) == (False, True)
+        assert (first.skipped, manual.skipped, suggested_metrics(self.team.id)) == (True, True, [])
+
+    def test_a_manual_run_that_finds_the_project_held_frees_the_refresh_hour(self) -> None:
+        self.client.force_login(self.user)
+        url = f"/api/projects/{self.team.id}/data_catalog/metric_suggestions/refresh/"
+        temporal = MagicMock(start_workflow=AsyncMock())
+        statuses: list[int] = []
+        manual: list[SuggestionRun] = []
+
+        def manual_run_meets_the_weekly_run() -> None:
+            manual.append(
+                async_to_sync(suggest_metrics_for_team)(
+                    team_id=self.team.id,
+                    window=WINDOW,
+                    heartbeat=lambda: None,
+                    holder=RunHolder(step="manual-run", attempt=1),
+                    manual=True,
+                )
+            )
+
+        with (
+            patch(_UI_FLAG, return_value=True),
+            _compute_list({"organization_ids": [str(self.organization.id)]}),
+            patch(f"{_SUGGESTIONS}.sync_connect", return_value=temporal),
+        ):
+            statuses.append(self.client.post(url).status_code)
+            self._run(_Drafter(), [self._shape(1, REVENUE)], during={"agent_runs": manual_run_meets_the_weekly_run})
+            statuses.append(self.client.post(url).status_code)
+
+        assert (statuses, manual[0].skipped) == ([status.HTTP_202_ACCEPTED, status.HTTP_202_ACCEPTED], True)
 
 
 _SUGGESTIONS = "products.data_catalog.backend.logic.metric_suggestions"
 _UI_FLAG = f"{_SUGGESTIONS}.posthoganalytics.feature_enabled"
-_COMPUTE_FLAGS = "products.data_catalog.backend.logic.proposed_metrics_gate.posthoganalytics.evaluate_flags"
 
 
 def _proposal(
@@ -376,7 +403,7 @@ def _compute_list(payload: object) -> Iterator[None]:
     # Only cloud defines the compute flag, so the list is empty anywhere else.
     with (
         override_settings(CLOUD_DEPLOYMENT="US"),
-        patch(_COMPUTE_FLAGS, return_value=SimpleNamespace(get_flag_payload=lambda _key: payload)),
+        patch(_REMOTE_CONFIG, return_value=payload),
     ):
         yield
 
@@ -395,7 +422,10 @@ class TestMetricSuggestionAPI(APIBaseTest):
             )
             for proposal in proposals
         }
-        samples = {digest: (sample_sql or {}).get(digest, "select count() from events") for digest in drafts}
+        samples = {
+            digest: StoredSample(sql=(sample_sql or {}).get(digest, "select count() from events"), insight_ids=None)
+            for digest in drafts
+        }
         store_suggestions(self.team.id, drafts, list(proposals), samples)
 
     def _deny_query_access(self) -> None:
@@ -472,23 +502,41 @@ class TestMetricSuggestionAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("every_part_readable", ["a"], {"a": "select count() from events"}, "select count() from events", True),
-            ("an_empty_definition", ["a"], {"a": "select count() from events"}, "", True),
+            (
+                "every_part_readable",
+                ["a"],
+                {"a": "select count() from events"},
+                "select count() from events",
+                True,
+                None,
+            ),
+            ("an_empty_definition", ["a"], {"a": "select count() from events"}, "", True, None),
             (
                 "a_later_measure_reads_a_denied_table",
                 ["a", "b"],
                 {"a": "select count() from events", "b": "select sum(amount) from billing"},
                 "select count() from events",
                 False,
+                None,
             ),
             (
-                "a_cut_sample",
+                "a_long_sample_that_reads_a_denied_table_at_its_end",
                 ["a"],
-                {"a": "select count() from events where " + "x" * STORED_SAMPLE_SQL_CHARS},
+                {"a": "select count() from events where " + "x = 1 and " * 300 + "id in (select id from billing)"},
                 "select count() from events",
                 False,
+                None,
             ),
-            ("a_measure_with_no_stored_row", ["a", "b"], {"a": "select count() from events"}, "", False),
+            ("a_measure_with_no_stored_row", ["a", "b"], {"a": "select count() from events"}, "", False, None),
+            # The draft is reused, so it can still hold what the earlier query read.
+            (
+                "an_earlier_sample_read_a_denied_table",
+                ["a"],
+                {"a": "select count() from events"},
+                "select count() from events",
+                False,
+                {"a": "select sum(amount) from billing"},
+            ),
         ]
     )
     @patch("products.data_catalog.backend.logic.usage_snapshots.Database.create_for")
@@ -499,6 +547,7 @@ class TestMetricSuggestionAPI(APIBaseTest):
         samples: dict[str, str],
         definition: str,
         shown: bool,
+        earlier_samples: dict[str, str] | None,
         create_database: MagicMock,
     ) -> None:
         create_database.return_value = MagicMock(_denied_tables={"billing"}, get_view_names=MagicMock(return_value=[]))
@@ -507,12 +556,63 @@ class TestMetricSuggestionAPI(APIBaseTest):
             digest: ProposalDraft(name="paidRevenue", description="d", definition=definition, merge_key="paid revenue")
             for digest in samples
         }
-        store_suggestions(self.team.id, drafts, [proposal], samples)
+        for run_samples in [earlier_samples, samples]:
+            if run_samples is not None:
+                stored = {digest: StoredSample(sql=sql, insight_ids=None) for digest, sql in run_samples.items()}
+                store_suggestions(self.team.id, drafts, [proposal], stored)
 
         with patch(_UI_FLAG, return_value=True):
             response = self.client.get(self.url)
 
         assert [item["proposal"]["name"] for item in response.json()["results"]] == (["paidRevenue"] if shown else [])
+
+    @parameterized.expand([("viewable", "none_for_another_member", True), ("private", "none", False)])
+    def test_a_query_that_only_saved_insights_ran_shows_only_to_a_reader_who_can_open_one(
+        self, _name: str, insight_rule: str, shown: bool
+    ) -> None:
+        insight = Insight.objects.create(team=self.team, short_id="private01", name="Private chart")
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save(update_fields=["level"])
+        if insight_rule == "none":
+            create_access_control(
+                team_id=self.team.id,
+                resource="insight",
+                resource_id=str(insight.id),
+                access_level="none",
+                organization_member_id=self.organization_membership.id,
+            )
+        cache.clear()
+        proposal = _proposal("paidRevenue")
+        draft = ProposalDraft(name="paidRevenue", description="d", definition=proposal.definition, merge_key="p")
+        sample = StoredSample(sql="select count() from events", insight_ids=frozenset({insight.id}))
+        store_suggestions(self.team.id, {"digest-paidRevenue": draft}, [proposal], {"digest-paidRevenue": sample})
+
+        with patch(_UI_FLAG, return_value=True):
+            response = self.client.get(self.url)
+
+        assert [item["proposal"]["name"] for item in response.json()["results"]] == (["paidRevenue"] if shown else [])
+
+    @patch("products.data_catalog.backend.logic.usage_snapshots.Database.create_for")
+    def test_a_table_denied_in_another_environment_of_the_project_hides_the_proposal(
+        self, create_database: MagicMock
+    ) -> None:
+        environment = Team.objects.create(organization=self.organization, name="Staging", parent_team=self.team)
+
+        def database(*, team: Team, **_: Any) -> MagicMock:
+            denied = {"billing"} if team.id == environment.id else set()
+            return MagicMock(_denied_tables=denied, get_view_names=MagicMock(return_value=[]))
+
+        create_database.side_effect = database
+        self._store(_proposal("paidRevenue"), sample_sql={"digest-paidRevenue": "select sum(amount) from billing"})
+
+        with patch(_UI_FLAG, return_value=True):
+            response = self.client.get(self.url)
+
+        assert response.json()["results"] == []
 
     @patch("products.data_catalog.backend.logic.usage_snapshots.Database.create_for")
     def test_a_project_without_suggestions_lists_none_without_building_the_database(
