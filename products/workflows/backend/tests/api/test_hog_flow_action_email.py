@@ -195,7 +195,7 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
         mock_render.assert_called_once()
 
     @patch(EMAIL_DOCUMENT_RENDERER, side_effect=fake_render_email_document)
-    def test_document_written_by_an_agent_saves_rendered_and_takes_document_operations(self, _renderer):
+    def test_document_written_by_an_agent_saves_rendered_and_takes_document_and_graph_edits(self, _renderer):
         action = _email_action()
         value = action["config"]["inputs"]["email"]["value"]
         del value["html"], value["text"]
@@ -221,6 +221,31 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
         edited = _stored_email_value(HogFlow.objects.get(pk=flow_id))
         expected = fake_render_email_document({**AGENT_DOC, "content": AGENT_DOC["content"][1:]})
         assert (edited["html"], edited["text"], edited["design"]) == (expected.html, expected.text, expected.design)
+
+        new_doc = {"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Bye"}]}]}
+        graph = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_flows/{flow_id}/graph",
+            {
+                "operations": [
+                    {
+                        "op": "update_action",
+                        "id": "email_1",
+                        "patch": {
+                            "config": {"inputs": {"email": {"value": {"design": {"emailDocument": {"doc": new_doc}}}}}}
+                        },
+                    }
+                ]
+            },
+        )
+
+        assert graph.status_code == 200, graph.json()
+        replaced = _stored_email_value(HogFlow.objects.get(pk=flow_id))
+        expected = fake_render_email_document(new_doc)
+        assert (replaced["html"], replaced["text"], replaced["design"]) == (
+            expected.html,
+            expected.text,
+            expected.design,
+        )
 
     @patch(EMAIL_DOCUMENT_RENDERER, side_effect=fake_render_email_document)
     def test_plain_text_email_saved_by_the_editor_stays_plain_text(self, _renderer):

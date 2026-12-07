@@ -1,5 +1,5 @@
 from copy import deepcopy
-from typing import NoReturn
+from typing import Any, NoReturn
 
 from rest_framework import serializers
 
@@ -25,6 +25,24 @@ def _fail(message: str) -> NoReturn:
     raise serializers.ValidationError({"operations": message})
 
 
+def _email_value(action: dict) -> Any:
+    email = ((action.get("config") or {}).get("inputs") or {}).get("email")
+    return email.get("value") if isinstance(email, dict) else None
+
+
+def _replace_email_document(action: dict, patch: dict) -> None:
+    patched = _email_value(patch)
+    design = patched.get("design") if isinstance(patched, dict) else None
+    document = design.get("emailDocument") if isinstance(design, dict) else None
+    if not isinstance(document, dict) or "doc" not in document or "html" in patched:
+        return
+    value = _email_value(action)
+    # A merge would keep the html of the old document, so the step would send the old email. A new document
+    # replaces the old one whole, and the server renders html, text and design from it on save.
+    value.pop("html", None)
+    value["design"] = {"emailDocument": {"doc": deepcopy(document["doc"])}}
+
+
 def apply_graph_operations(
     actions: list[dict], edges: list[dict], operations: list[dict]
 ) -> tuple[list[dict], list[dict]]:
@@ -43,6 +61,7 @@ def apply_graph_operations(
             if action is None:
                 _fail(f"update_action: action '{op['id']}' not found")
             deep_merge(action, op["patch"])
+            _replace_email_document(action, op["patch"])
 
         elif kind == "add_action":
             new_action = op["action"]
