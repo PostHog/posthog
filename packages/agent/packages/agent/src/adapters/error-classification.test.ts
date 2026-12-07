@@ -108,6 +108,10 @@ describe("classifyAgentError", () => {
       "unexpected status 422 Unprocessable Entity: unsupported parameter",
       "upstream_request_rejected",
     ],
+    [
+      "Stream error: this example prompt was flagged for potentially high-risk cyber activity.",
+      "upstream_request_rejected",
+    ],
     // 413 is a hard client rejection, never a transient upstream failure.
     ["API Error: 413 Payload Too Large", "agent_error"],
     [
