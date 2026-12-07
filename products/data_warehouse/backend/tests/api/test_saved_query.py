@@ -3678,6 +3678,33 @@ class TestSavedQuery(APIBaseTest):
         node.refresh_from_db()
         self.assertEqual(list(suspension_state(node)), ["clickhouse"])
 
+    def test_resume_of_an_engine_that_is_not_suspended_builds_no_catalog(self):
+        saved_query = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="suspended_on_clickhouse",
+            query={"kind": "HogQLQuery", "query": "select event as event from events LIMIT 100"},
+            created_by=self.user,
+        )
+        node = Node.objects.create(
+            team=self.team,
+            dag=DAG.objects.create(team=self.team, name="dag"),
+            saved_query=saved_query,
+            type=NodeType.MAT_VIEW,
+        )
+        mark_node_suspended(node, engine="clickhouse", reason="boom", job_id=str(uuid.uuid4()))
+        node.save()
+
+        with patch.object(Database, "create_for", side_effect=AssertionError("built the HogQL catalog")):
+            response = self.client.post(
+                f"/api/environments/{self.team.id}/warehouse_saved_queries/{saved_query.id}/resume/",
+                {"engine": "trino"},
+            )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json(), {"resumed": False})
+        node.refresh_from_db()
+        self.assertEqual(list(suspension_state(node)), ["clickhouse"])
+
     def test_resume_schedules_clears_suspension_for_every_listed_query(self):
         saved_queries = [
             DataWarehouseSavedQuery.objects.create(

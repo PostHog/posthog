@@ -187,6 +187,16 @@ _SUSPENSION_ENGINES = {
 }
 
 
+def is_saved_query_suspended(
+    saved_query: "DataWarehouseSavedQuery", *, engine: MaterializationEngine | None = None
+) -> bool:
+    """Without an engine, whether any engine's marker is set."""
+    state = suspension_state_for_saved_query(saved_query)
+    if engine is None:
+        return bool(state)
+    return _SUSPENSION_ENGINES[engine].value in state
+
+
 def unsuspend_saved_query(
     saved_query: "DataWarehouseSavedQuery", *, by: str = "api", engine: MaterializationEngine | None = None
 ) -> int:

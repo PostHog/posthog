@@ -136,6 +136,7 @@ _LAZY = {
     "find_suspension_markers": "logic.suspension_clearing",
     "get_dag_tier_report": "logic.tier_run_report",
     "is_node_suspended": "logic.node_suspension",
+    "is_saved_query_suspended": "logic.node_suspension",
     "mark_node_suspended": "logic.node_suspension",
     "orphaned_endpoint_saved_query_ids": "logic.node_suspension_selection",
     "query_fingerprint": "logic.node_suspension",

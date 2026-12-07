@@ -617,13 +617,20 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         Scheduled runs skip a suspended model and everything downstream of it, so it cannot succeed
         its way back on its own.
         """
-        from products.data_modeling.backend.facade.api import assert_user_can_read_saved_query, unsuspend_saved_query
+        from products.data_modeling.backend.facade.api import (
+            assert_user_can_read_saved_query,
+            is_saved_query_suspended,
+            unsuspend_saved_query,
+        )
 
         body = SavedQueryResumeRequestSerializer(data=request.data)
         body.is_valid(raise_exception=True)
+        engine = body.validated_data.get("engine")
         saved_query = self.get_object()
+        if not is_saved_query_suspended(saved_query, engine=engine):
+            return response.Response({"resumed": False}, status=status.HTTP_200_OK)
         assert_user_can_read_saved_query(saved_query, cast(User, request.user))
-        resumed = unsuspend_saved_query(saved_query, engine=body.validated_data.get("engine"))
+        resumed = unsuspend_saved_query(saved_query, engine=engine)
 
         return response.Response({"resumed": bool(resumed)}, status=status.HTTP_200_OK)
 
@@ -708,7 +715,7 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         """
         from products.data_modeling.backend.facade.api import (
             assert_user_can_read_saved_query,
-            suspension_state_for_saved_query,
+            is_saved_query_suspended,
             unsuspend_saved_query,
         )
 
@@ -728,15 +735,11 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         for saved_query in candidates:
             if self.user_access_control.check_access_level_for_object(saved_query, "editor"):
                 editable.append(saved_query)
-        suspended = [saved_query for saved_query in editable if suspension_state_for_saved_query(saved_query)]
-        if not suspended:
-            return response.Response(status=status.HTTP_202_ACCEPTED)
-
-        user = cast(User, request.user)
-        database = Database.create_for(team_id=self.team_id, user=user, trigger="saved_query_resume")
-        for saved_query in suspended:
+        for saved_query in editable:
+            if not is_saved_query_suspended(saved_query):
+                continue
             try:
-                assert_user_can_read_saved_query(saved_query, user, database=database)
+                assert_user_can_read_saved_query(saved_query, cast(User, request.user))
             except (exceptions.PermissionDenied, exceptions.ValidationError):
                 continue
             unsuspend_saved_query(saved_query)
