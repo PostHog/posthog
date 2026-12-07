@@ -41,8 +41,11 @@ function serverReason(error: unknown): string | undefined {
 }
 
 export function reportTestRunFailure(error: unknown, stepType: HogFlowAction['type'] | null): void {
-    // The shown reason can echo workflow content, such as a sender address, so analytics gets the fixed prefix.
-    lemonToast.error(testRunFailureMessage(error), { capturedMessage: TEST_RUN_FAILED_MESSAGE })
+    // The shown reason can echo workflow content, such as a sender address, so analytics gets the fixed prefix
+    // and session replay blocks the toast text.
+    lemonToast.error(<span className="ph-no-capture ph-replay-block">{testRunFailureMessage(error)}</span>, {
+        capturedMessage: TEST_RUN_FAILED_MESSAGE,
+    })
     if (!shouldReportApiFailure(error)) {
         return
     }

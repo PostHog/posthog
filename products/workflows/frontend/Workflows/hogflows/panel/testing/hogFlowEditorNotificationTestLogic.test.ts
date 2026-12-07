@@ -465,9 +465,15 @@ describe('hogFlowEditorNotificationTestLogic', () => {
                 'submitTestInvocationFailure',
             ])
 
-            expect(toastSpy).toHaveBeenCalledWith('Error testing workflow: Function timed out', {
-                capturedMessage: 'Error testing workflow',
-            })
+            expect(toastSpy).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    props: {
+                        className: 'ph-no-capture ph-replay-block',
+                        children: 'Error testing workflow: Function timed out',
+                    },
+                }),
+                { capturedMessage: 'Error testing workflow' }
+            )
         })
     })
 
