@@ -49,6 +49,7 @@ import uuid
 import argparse
 from collections import Counter
 from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Optional
 from urllib.parse import urlencode
@@ -188,10 +189,18 @@ def find_affected_persons(
         return find_affected_persons_api(session, host, project_id, properties, page_size)
 
 
+# The stdlib form of `posthog.dataclasses.frozen`: importing `posthog` would load Celery and Django in this standalone script.
+@dataclass(frozen=True, kw_only=True, slots=True)
+class _EventScrubResult:
+    persons_scrubbed: int
+    batch_requests: int
+    not_scrubbed: Counter[str]
+
+
 def scrub_via_events(
     host: str, project_api_key: str, affected: list[dict[str, Any]], batch_size: int
-) -> tuple[int, int, Counter[str]]:
-    """Send batched $delete_person_property events with $unset. Returns (persons_scrubbed, requests_made, not_scrubbed)."""
+) -> _EventScrubResult:
+    """Send batched $delete_person_property events with $unset."""
     session = requests.Session()
     events = []
     for person in affected:
@@ -221,7 +230,7 @@ def scrub_via_events(
         if rejected:
             log(f"  capture did not process {rejected.total()} events in this batch: {format_status_counts(rejected)}")
         not_scrubbed += rejected
-    return sent, request_count, not_scrubbed
+    return _EventScrubResult(persons_scrubbed=sent, batch_requests=request_count, not_scrubbed=not_scrubbed)
 
 
 def scrub_via_api(
@@ -405,12 +414,12 @@ def execute_scrub(
     session: requests.Session, args: argparse.Namespace, affected: list[dict[str, Any]], pair_count: int
 ) -> int:
     if args.mode == "events":
-        sent, request_count, not_scrubbed = scrub_via_events(args.host, args.project_api_key, affected, args.batch_size)
+        result = scrub_via_events(args.host, args.project_api_key, affected, args.batch_size)
         log("")
-        log(f"Done: sent {sent} scrub events in {request_count} batch requests.")
+        log(f"Done: sent {result.persons_scrubbed} scrub events in {result.batch_requests} batch requests.")
         log("Ingestion is asynchronous - properties disappear once the events are processed.")
-        if not_scrubbed:
-            log(f"  {not_scrubbed.total()} persons not scrubbed: {format_status_counts(not_scrubbed)}")
+        if result.not_scrubbed:
+            log(f"  {result.not_scrubbed.total()} persons not scrubbed: {format_status_counts(result.not_scrubbed)}")
             return 1
         return 0
 
