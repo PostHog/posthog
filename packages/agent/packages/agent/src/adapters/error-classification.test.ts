@@ -89,7 +89,7 @@ describe("classifyAgentError", () => {
       "API Error: 402 Rate limit exceeded: example cap",
       "upstream_rate_limited",
     ],
-    ["API Error: 4020 unrelated", "agent_error"],
+    ["API Error: 4020 example body quotes API Error: 402", "agent_error"],
     [
       "API Error: 400 the example body quotes API Error: 402",
       "upstream_request_rejected",
