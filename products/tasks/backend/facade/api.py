@@ -12748,8 +12748,10 @@ def _thread_message_to_dto(message: TaskThreadMessage) -> contracts.TaskThreadMe
         content=message.content,
         created_at=message.created_at,
         author=_user_basic_info(message.author if message.author_id else None),
-        forwarded_to_agent_at=message.forwarded_to_agent_at,
-        forwarded_by=_user_basic_info(message.forwarded_by if message.forwarded_by_id else None),
+        forwarded_to_agent_at=message.forwarded_to_agent_at if message.forwarded_run_id else None,
+        forwarded_by=_user_basic_info(
+            message.forwarded_by if message.forwarded_run_id and message.forwarded_by_id else None
+        ),
     )
 
 

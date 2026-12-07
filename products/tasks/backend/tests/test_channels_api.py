@@ -1062,6 +1062,8 @@ class ThreadMessagesAPITestCase(ChannelTaskAPITestCase):
             forwarded_by=self.author,
             forwarded_run=run if confirmed else None,
         )
+        listed = self.author_client.get(self._thread_url()).json()
+        self.assertEqual(listed[0]["forwarded_to_agent_at"] is not None, confirmed)
 
         with patch("products.tasks.backend.temporal.client.signal_task_followup_message"):
             response = self.author_client.post(f"{self._thread_url()}{message_id}/send_to_agent/")

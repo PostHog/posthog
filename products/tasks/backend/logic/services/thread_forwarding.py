@@ -5,9 +5,13 @@ from uuid import UUID
 from django.db import transaction
 from django.utils import timezone
 
+import structlog
+
 from posthog.dataclasses import frozen
 
 from products.tasks.backend.models import Task, TaskRun, TaskThreadMessage
+
+logger = structlog.get_logger(__name__)
 
 ClaimOutcome = Literal["claimed", "not_found", "already_forwarded", "no_run"]
 
@@ -43,6 +47,8 @@ def claim_thread_message_forward(message_id: str | UUID, task: Task, team_id: in
         run = task.latest_run
         if run is None or run.status in (TaskRun.Status.COMPLETED, TaskRun.Status.FAILED, TaskRun.Status.CANCELLED):
             return ForwardClaim(outcome="no_run")
+        if message.forwarded_to_agent_at is not None:
+            logger.warning("thread_message_forward_reclaimed", message_id=str(message.id), run_id=str(run.id))
         message.forwarded_to_agent_at = now
         message.forwarded_by_id = user_id
         message.forwarded_run = None
@@ -54,6 +60,7 @@ def confirm_thread_message_forward(message: TaskThreadMessage, run: TaskRun) -> 
     TaskThreadMessage.objects.filter(
         id=message.id, team_id=message.team_id, forwarded_to_agent_at=message.forwarded_to_agent_at
     ).update(forwarded_run=run)
+    message.forwarded_run = run
 
 
 def release_thread_message_forward(message: TaskThreadMessage) -> None:
