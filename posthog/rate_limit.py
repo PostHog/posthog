@@ -425,6 +425,13 @@ class SSOLoginThrottle(IPThrottle):
     rate = "10/minute"
 
 
+class OpenApiSchemaThrottle(IPThrottle):
+    """Limit OpenAPI schema downloads from one source IP. Always on, unlike the default API throttles."""
+
+    scope = "openapi_schema"
+    rate = "30/minute"
+
+
 class SignupIPThrottle(IPThrottle):
     """
     Limit how many accounts one IP address can create.

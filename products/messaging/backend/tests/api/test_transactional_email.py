@@ -2373,7 +2373,7 @@ class TestTransactionalEmail(APIBaseTest):
         assert "same `Idempotency-Key`" in response.json()["fix"]
 
     def test_the_send_schema_gives_a_template_send_no_code_only_field(self, _mock_post, _flag, _capture):
-        schema = self.client.get("/api/schema/").data
+        schema = self.client.get("/api/schema/?format=json").json()
 
         send_email = schema["paths"]["/api/projects/{project_id}/messaging/send/email/"]["post"]
         reference = send_email["requestBody"]["content"]["application/json"]["schema"]["$ref"]

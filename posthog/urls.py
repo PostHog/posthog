@@ -3,7 +3,7 @@ from django.urls import include, path, re_path
 from django.views.decorators.csrf import csrf_exempt
 from django.views.generic.base import RedirectView
 
-from drf_spectacular.views import SpectacularAPIView, SpectacularRedocView, SpectacularSwaggerSplitView
+from drf_spectacular.views import SpectacularRedocView, SpectacularSwaggerSplitView
 
 from posthog.api import (
     api_not_found,
@@ -27,6 +27,7 @@ from posthog.api.integration_connect import integration_connect_redirect
 from posthog.api.livestream import LivestreamAuthorizationView
 from posthog.api.oauth.connected_apps import ConnectedAppsViewSet
 from posthog.api.oauth.toolbar_views import authorize_and_redirect, toolbar_oauth_error
+from posthog.api.openapi_schema import CachedSpectacularAPIView
 from posthog.api.product_tours import product_tours
 from posthog.api.scim import views as scim_views
 from posthog.api.sdk_health import sdk_health
@@ -118,7 +119,7 @@ urlpatterns = [
         if settings.CLOUD_DEPLOYMENT == "EU"
         else []
     ),
-    path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
+    path("api/schema/", CachedSpectacularAPIView.as_view(), name="schema"),
     # Optional UI:
     path(
         "api/schema/swagger-ui/",

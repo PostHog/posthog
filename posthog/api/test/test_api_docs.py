@@ -16,6 +16,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.api.documentation import extend_schema
+from posthog.api.openapi_schema import CachedSpectacularAPIView
 from posthog.api.routing import PathParameter, TeamAndOrgViewSetMixin
 
 
@@ -119,6 +120,11 @@ def _swagger_tagged_viewset(swagger_tag: str | list[str]) -> type[viewsets.ViewS
 
 
 class TestAPIDocsSchema(APIBaseTest):
+    def _served_schema(self) -> dict[str, Any]:
+        response = self.client.get("/api/schema/?format=json")
+        assert response.status_code == 200
+        return response.json()
+
     @parameterized.expand([("duplicate", False, True), ("not_a_duplicate", True, False)])
     def test_org_path_sharing_a_project_suffix(self, _name: str, opted_out: bool, deprecated: bool) -> None:
         org_view = _thing_viewset("thing_list", org_paths_are_not_duplicates=opted_out)
@@ -165,12 +171,7 @@ class TestAPIDocsSchema(APIBaseTest):
     def test_retired_project_environments_route_is_not_in_schema(self) -> None:
         self.client.logout()
 
-        schema_response = self.client.get("/api/schema/")
-
-        assert schema_response.status_code == 200
-        assert isinstance(schema_response.data, dict)
-
-        paths = schema_response.data["paths"]
+        paths = self._served_schema()["paths"]
         # The route 403s every request. Its viewset inherits every TeamViewSet action, so a hidden
         # viewset is the only thing keeping those actions out of the generated types and MCP tools
         assert not [p for p in paths if re.match(r"^/api/projects/[^/]+/environments/", p)]
@@ -257,15 +258,13 @@ class TestAPIDocsSchema(APIBaseTest):
         schema_response = self.client.get("/api/schema/")
 
         assert schema_response.status_code == 200
-        # the response does have data, but mypy doesn't know that
-        assert isinstance(schema_response.data, dict)
         assert schema_response.headers.get("Content-Type") == "application/vnd.oai.openapi; charset=utf-8"
         assert int(str(schema_response.headers.get("Content-Length"))) > 0
 
         # A method-level extend_schema(extensions=...) replaces the class-level one, which silently drops x-swagger-tag.
         operations = {
             (method, route): operation
-            for route, methods in schema_response.data["paths"].items()
+            for route, methods in self._served_schema()["paths"].items()
             for method, operation in methods.items()
         }
         for (method, route), operation in operations.items():
@@ -284,12 +283,7 @@ class TestAPIDocsSchema(APIBaseTest):
     def test_llm_prompt_schema_includes_search_and_prompt_name_path_param(self) -> None:
         self.client.logout()
 
-        schema_response = self.client.get("/api/schema/")
-
-        assert schema_response.status_code == 200
-        assert isinstance(schema_response.data, dict)
-
-        paths = schema_response.data["paths"]
+        paths = self._served_schema()["paths"]
         list_operation = paths["/api/projects/{project_id}/llm_prompts/"]["get"]
         list_params = list_operation.get("parameters", [])
         assert any(param.get("in") == "query" and param.get("name") == "search" for param in list_params)
@@ -302,3 +296,27 @@ class TestAPIDocsSchema(APIBaseTest):
             method_params = paths[by_name_path][method].get("parameters", [])
             assert any(param.get("in") == "path" and param.get("name") == "prompt_name" for param in method_params)
             assert not any(param.get("name") == "name" for param in method_params)
+
+    def test_served_schema_is_generated_once_per_format_whatever_the_query(self) -> None:
+        self.client.logout()
+        CachedSpectacularAPIView._rendered.clear()
+
+        with mock.patch.object(
+            SchemaGenerator, "get_schema", autospec=True, side_effect=SchemaGenerator.get_schema
+        ) as generate:
+            first = self.client.get("/api/schema/?format=json")
+            again = self.client.get("/api/schema/?format=json&lang=de&version=v9")
+            self.client.force_login(self.user)
+            as_a_user = self.client.get("/api/schema/?format=json")
+            yaml = self.client.get("/api/schema/")
+
+        assert [r.status_code for r in (first, again, as_a_user, yaml)] == [200, 200, 200, 200]
+        assert first.content == again.content == as_a_user.content
+        assert generate.call_count == 2
+
+    def test_schema_downloads_are_throttled_per_ip_without_the_rate_limit_setting(self) -> None:
+        self.client.logout()
+
+        statuses = [self.client.get("/api/schema/?format=json").status_code for _ in range(31)]
+
+        assert statuses == [200] * 30 + [429]
