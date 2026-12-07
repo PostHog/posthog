@@ -42,7 +42,6 @@ import type { WorkflowJobApi } from '../generated/api.schemas'
 import { compactCount, compactUsd } from '../lib/format'
 import { githubCommitUrl, githubPrUrl } from '../lib/github'
 import { WorkflowRun, isPassingConclusion } from '../lib/lifecycle'
-import { pushRoundOf } from '../lib/pushRounds'
 import { withCurrentScope } from '../lib/scope'
 import {
     PrRunRow,
@@ -433,6 +432,7 @@ export function PullRequestDetailScene(): JSX.Element {
         failureLogs,
         failureLogsLoading,
         latestPushStats,
+        latestPushRound,
         failingJobLabelByWorkflow,
         runJobs,
         runJobsLoading,
@@ -469,7 +469,6 @@ export function PullRequestDetailScene(): JSX.Element {
     const failedRunsOnGitHub = failedRuns.every((run) => run.ciEngine === 'github_actions')
     const running = runs.filter((run) => run.conclusion === null).length
     const visiblePrCost = prCostFailed || prCostLoading ? null : prCost
-    const latestRound = commitGroups[0] ? pushRoundOf(commitGroups[0].headSha, commitGroups[0].runs) : null
     const tilesLoading = prRunsLoading && commitGroups.length === 0
 
     if (loadFailed) {
@@ -635,13 +634,13 @@ export function PullRequestDetailScene(): JSX.Element {
                                 />
                                 <MetricTile
                                     label="CI wall time"
-                                    tooltip="On the newest commit: earliest run start to latest completed run end."
+                                    tooltip="On the newest commit: from the start of the first run that did CI work to the end of the last one. A skipped run, or one that finishes in seconds without failing, doesn't count as CI work."
                                     value={
-                                        latestRound?.wallSeconds != null
-                                            ? humanFriendlyDuration(latestRound.wallSeconds, { maxUnits: 2 })
+                                        latestPushRound?.wallSeconds != null
+                                            ? humanFriendlyDuration(latestPushRound.wallSeconds, { maxUnits: 2 })
                                             : '—'
                                     }
-                                    sub={latestRound?.pending ? 'still running' : undefined}
+                                    sub={latestPushRound?.pending ? 'still running' : undefined}
                                     loading={tilesLoading}
                                 />
                                 <MetricTile

@@ -619,27 +619,32 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
                 "Open the exposure criteria and save them again to turn the filter off."
             )
 
-        statement = WarehouseNativeQueryBuilder(
+        builder = WarehouseNativeQueryBuilder(
             exposure=exposure,
             metric=self.metric,
             variants=tuple(self.variants),
             date_from=self.date_range_query.date_from(),
             date_to=self.date_range_query.date_to(),
             multiple_variant_handling=self.multiple_variant_handling,
-        ).build()
-        response = execute_hogql_query(
-            query_type="ExperimentQuery",
-            query=statement,
-            team=self.team,
-            user=self.user,
-            # A background run has no user. Without the bypass a project that enforces warehouse table access
-            # refuses the statement, as it would on the ClickHouse path.
-            bypass_warehouse_access_control=self.bypass_warehouse_access_control,
-            send_raw_query=True,
-            connection_id=connection_id,
-            timings=self.timings,
-            settings=HogQLGlobalSettings(max_execution_time=self.max_execution_time),
         )
+        statement = builder.build()
+        try:
+            response = execute_hogql_query(
+                query_type="ExperimentQuery",
+                query=statement,
+                team=self.team,
+                user=self.user,
+                # A background run has no user. Without the bypass a project that enforces warehouse table access
+                # refuses the statement, as it would on the ClickHouse path.
+                bypass_warehouse_access_control=self.bypass_warehouse_access_control,
+                send_raw_query=True,
+                connection_id=connection_id,
+                timings=self.timings,
+                settings=HogQLGlobalSettings(max_execution_time=self.max_execution_time),
+            )
+        except ExposedHogQLError as error:
+            # The same class, so a timeout or an outage still classifies as one.
+            raise type(error)(builder.explain_error(statement, str(error))) from error
         columns = list(response.columns or [])
         rows: list[tuple] = [tuple(row) for row in response.results or []]
         # The diagnostic column leaves the rows before the stats parser reads them.

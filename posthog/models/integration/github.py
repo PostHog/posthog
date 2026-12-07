@@ -44,7 +44,7 @@ _GITHUB_COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 # crafted login out of the collaborator-permission URL path.
 GITHUB_ASSIGNEES_CACHE_TTL_SECONDS = 5 * 60
 
-_GITHUB_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
+GITHUB_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
 
 # Upper bound on the diff text we return, to keep a pathological diff (generated/vendored
 # files) from bloating the JSON response and worker memory. ~1 MB of text.
@@ -531,7 +531,7 @@ class GitHubIntegration(GitHubIntegrationBase):
         passes ``expected_user_id``. A response for another account then counts as ``none``.
         """
         repo_path = repository if "/" in repository else f"{self.organization()}/{repository}"
-        if not _is_safe_github_repo_path(repo_path) or not _GITHUB_LOGIN_RE.fullmatch(username):
+        if not _is_safe_github_repo_path(repo_path) or not GITHUB_LOGIN_RE.fullmatch(username):
             raise GitHubIntegrationError(f"GitHubIntegration: unsafe collaborator lookup for {repo_path}")
 
         response = self.api_request(

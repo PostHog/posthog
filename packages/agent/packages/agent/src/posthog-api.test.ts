@@ -9,6 +9,8 @@ vi.stubGlobal("fetch", mockFetch);
 describe("PostHogAPIClient", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // Drops queued once-responses a failing test left behind.
+    mockFetch.mockReset();
   });
 
   afterEach(() => {
@@ -73,15 +75,16 @@ describe("PostHogAPIClient", () => {
           ),
       });
 
-    const logs = await client.fetchTaskRunLogs({
-      id: "run-1",
-      task: "task-1",
-    } as never);
+    const logs = await client.fetchTaskRunLogs("task-1", "run-1");
 
     expect(logs).toHaveLength(1);
     expect(getApiKey).toHaveBeenCalledTimes(1);
     expect(refreshApiKey).toHaveBeenCalledTimes(1);
     expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(mockFetch).toHaveBeenLastCalledWith(
+      "https://app.posthog.com/api/projects/1/tasks/task-1/runs/run-1/log_entries/",
+      expect.anything(),
+    );
   });
 
   it("does not refresh or retry when the API answers 403", async () => {
@@ -175,32 +178,73 @@ describe("PostHogAPIClient", () => {
           description: "Search resources",
         },
       ],
+      failedServers: [],
     });
   });
 
-  it("omits a managed MCP server when its policies cannot be loaded", async () => {
-    const client = new PostHogAPIClient({
-      apiUrl: "https://app.posthog.com",
-      getApiKey: vi.fn().mockResolvedValue("token"),
-      projectId: 7,
-    });
-    mockFetch.mockResolvedValueOnce({
-      ok: false,
-      status: 500,
-      statusText: "Server error",
-      json: vi.fn().mockResolvedValue({ detail: "failed" }),
-    });
-
-    const configuration = await client.getMcpRuntimeConfiguration([
-      {
-        type: "http",
-        name: "broken",
-        url: "https://app.posthog.com/api/environments/7/mcp_server_installations/installation-1/proxy/",
-        headers: [],
+  it.each([
+    {
+      label: "loads a managed MCP server after transient failures",
+      failures: 2,
+      succeeds: true,
+      expected: { serverNames: ["flaky"], policyCount: 1, failedServers: [] },
+    },
+    {
+      label: "omits and reports a managed MCP server once retries run out",
+      failures: 3,
+      succeeds: false,
+      expected: {
+        serverNames: [],
+        policyCount: 0,
+        failedServers: [{ name: "flaky", installationId: "installation-1" }],
       },
-    ]);
+    },
+  ])("$label", async ({ failures, succeeds, expected }) => {
+    vi.useFakeTimers();
+    try {
+      const client = new PostHogAPIClient({
+        apiUrl: "https://app.posthog.com",
+        getApiKey: vi.fn().mockResolvedValue("token"),
+        projectId: 7,
+      });
+      for (let i = 0; i < failures; i++) {
+        mockFetch.mockResolvedValueOnce({
+          ok: false,
+          status: 503,
+          statusText: "Unavailable",
+          json: vi.fn().mockResolvedValue({ detail: "failed" }),
+        });
+      }
+      if (succeeds) {
+        mockFetch.mockResolvedValueOnce({
+          ok: true,
+          json: vi.fn().mockResolvedValue({
+            results: [
+              { tool_name: "search", approval_state: "needs_approval" },
+            ],
+          }),
+        });
+      }
 
-    expect(configuration).toEqual({ servers: [], policies: [] });
+      const pending = client.getMcpRuntimeConfiguration([
+        {
+          type: "http",
+          name: "flaky",
+          url: "https://app.posthog.com/api/environments/7/mcp_server_installations/installation-1/proxy/",
+          headers: [],
+        },
+      ]);
+      await vi.runAllTimersAsync();
+      const configuration = await pending;
+
+      expect({
+        serverNames: configuration.servers.map((server) => server.name),
+        policyCount: configuration.policies.length,
+        failedServers: configuration.failedServers,
+      }).toEqual(expected);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("downloads artifacts through the backend endpoint", async () => {
@@ -243,8 +287,7 @@ describe("PostHogAPIClient", () => {
     ],
     [
       "fetchTaskRunLogs",
-      (client: PostHogAPIClient) =>
-        client.fetchTaskRunLogs({ id: "run-1", task: "task-1" } as never),
+      (client: PostHogAPIClient) => client.fetchTaskRunLogs("task-1", "run-1"),
     ],
   ])("gives %s the download timeout", async (_method, call) => {
     const timeout = vi.spyOn(AbortSignal, "timeout");

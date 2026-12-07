@@ -148,6 +148,7 @@ describe('ToolExecutor metrics', () => {
         async ({ tool, useSingleExec, type, filtered, nesting }) => {
             const captureException = vi.spyOn(getPostHogClient(), 'captureException').mockImplementation(() => {})
             const capture = vi.spyOn(getPostHogClient(), 'capture').mockImplementation(() => {})
+            const captureAi = vi.spyOn(getPostHogClient(), 'captureAi').mockImplementation(() => undefined)
             if (filtered && tool === 'execute-sql') {
                 const analytics = await vi.importActual<typeof import('@/hono/analytics')>('@/hono/analytics')
                 vi.mocked(trackExecuteSqlGeneration).mockImplementationOnce(analytics.trackExecuteSqlGeneration)
@@ -221,6 +222,7 @@ describe('ToolExecutor metrics', () => {
                 expect(captureException.mock.calls[0]?.[1]?.properties).toMatchObject({ suppress_analytics: true })
             }
             expect(capture).not.toHaveBeenCalled()
+            expect(captureAi).not.toHaveBeenCalled()
             const properties = trackToolCallExtras(tool)
             expect(properties).toMatchObject({ $mcp_error_type: type, $mcp_error_message: `Tool failed: ${type}` })
             if (type === 'validation') {
@@ -249,7 +251,7 @@ describe('ToolExecutor metrics', () => {
         }
     )
 
-    it.each([
+    it.each<{ status: number; code: string; detail: string; type: string; retryAfter?: string | null }>([
         {
             status: 403,
             code: 'permission_denied',
@@ -257,6 +259,19 @@ describe('ToolExecutor metrics', () => {
             type: 'permission',
         },
         { status: 429, code: 'throttled', detail: 'Request was throttled.', type: 'rate_limited' },
+        {
+            status: 429,
+            code: 'api_queries_budget_exceeded',
+            detail: 'This project used its hourly query budget.',
+            type: 'rate_limited',
+        },
+        {
+            status: 429,
+            code: 'scout_spend_limit_reached',
+            detail: 'This scout reached its spend limit.',
+            type: 'api_4xx',
+            retryAfter: null,
+        },
         { status: 503, code: 'clickhouse_at_capacity', detail: 'Query service is busy.', type: 'rate_limited' },
         { status: 503, code: 'query_ran_concurrently', detail: 'The query was already running.', type: 'rate_limited' },
         { status: 503, code: 'query_capacity', detail: 'Queries are momentarily at capacity.', type: 'rate_limited' },
@@ -267,21 +282,29 @@ describe('ToolExecutor metrics', () => {
             type: 'memory_limit',
         },
         { status: 503, code: 'service_unavailable', detail: 'Service unavailable.', type: 'api_5xx' },
-    ])('records HTTP $status $code in tool telemetry', async ({ status, code, detail, type }) => {
+    ])('records HTTP $status $code in tool telemetry', async ({ status, code, detail, type, retryAfter = '45' }) => {
         const captureException = vi.spyOn(getPostHogClient(), 'captureException').mockImplementation(() => {})
         const tool = 'execute-sql'
         const entry = catalog.getPreBuiltEntries().find((entry) => entry.name === tool)!
         const state = makeToolExecutorState([toolFromPreBuilt(catalog.getToolByName(tool)!, entry)])
         state.context.api = new ApiClient({ apiToken: 'phx_test', baseUrl: 'https://example.com' })
         state.context.stateManager.getProjectId = vi.fn().mockResolvedValue(2)
-        vi.stubGlobal(
-            'fetch',
-            vi.fn(async () => Response.json({ code, detail }, { status, headers: { 'Retry-After': '45' } }))
+        const mockFetch = vi.fn(async () =>
+            Response.json(
+                { code, detail },
+                { status, headers: retryAfter === null ? {} : { 'Retry-After': retryAfter } }
+            )
         )
+        vi.stubGlobal('fetch', mockFetch)
 
         const result = await executor.handleToolCall({ name: tool, arguments: { query: 'SELECT 1' } }, state)
 
         expect(result).toMatchObject({ isError: true })
+        if (type === 'api_4xx') {
+            expect(result).toMatchObject({ content: [{ text: expect.stringContaining(`code: ${code}`) }] })
+            expect(result).not.toMatchObject({ content: [{ text: expect.stringContaining('rate limit exceeded') }] })
+            expect(mockFetch).toHaveBeenCalledTimes(1)
+        }
         if (type !== 'api_5xx') {
             expect(result).toMatchObject({ content: [{ text: expect.stringContaining(detail) }] })
         }

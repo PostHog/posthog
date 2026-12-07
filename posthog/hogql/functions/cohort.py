@@ -14,8 +14,6 @@ from posthog.hogql.parser import parse_expr
 from posthog.schema_enums import InlineCohortCalculation
 
 if TYPE_CHECKING:
-    from posthog.schema import HogQLQueryModifiers
-
     from posthog.models import Team
 
 INLINE_COHORT_THRESHOLD_SECONDS = 10
@@ -107,25 +105,6 @@ def inline_cohort_query(
     from posthog.hogql.transforms.flag_calls_union import read_flag_calls_in_inline_cohort  # noqa: PLC0415
 
     return read_flag_calls_in_inline_cohort(query, context)
-
-
-def inline_cohorts_may_read_flag_call_union(team: "Team", modifiers: "HogQLQueryModifiers") -> bool:
-    """Whether a query for the team may inline a cohort that reads flag calls through the flag-call union.
-
-    It is True when the modifiers and the `inline-cohort-calculation` flag allow inlining, the union is not switched
-    off, and the team's flag calls are only in flag_evaluations. It does not read a cohort's definition, because the resolver also inlines each cohort
-    that a definition references, such as a cohort in a behavioral condition's event filter.
-    """
-    from products.feature_flags.backend.facade.flags import (
-        is_flag_calls_union_disabled,
-        reads_flag_calls_without_events_fallback,
-    )
-
-    return (
-        _inlining_allowed(modifiers.inlineCohortCalculation, team)
-        and not is_flag_calls_union_disabled()
-        and reads_flag_calls_without_events_fallback(team, modifiers)
-    )
 
 
 def cohort_subquery(cohort_id, is_static, version: Optional[int] = None) -> ast.Expr:

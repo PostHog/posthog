@@ -19,9 +19,9 @@ from posthog.kafka_client.topics import KAFKA_PERSON
 from posthog.models.person.divergence import repairs, team_scan, verbs
 from posthog.models.person.divergence.cleanup_queue import PG_CLEANUP_QUEUE_TABLE
 from posthog.models.person.test.divergence_fixtures import DivergenceFixturesMixin
-from posthog.models.person.util import tombstone_persons_in_postgres
 from posthog.personhog_client.fake_client import get_active_fake
 from posthog.persons_db import persons_db_connection
+from posthog.test.persons import tombstone_person
 
 
 class _Stop(Exception):
@@ -37,6 +37,7 @@ class TestRepairVerbs(DivergenceFixturesMixin, ClickhouseTestMixin, BaseTest):
 
     def _scan(self) -> tuple[Path, dict[str, tuple[str, str | None]]]:
         self.scans += 1
+        get_active_fake().apply_leader_writes()
         scan_dir = self.root / f"scan-{self.scans}"
         team_scan.create_plan(scan_dir, self.team.pk)
         team_scan.run_chunk(scan_dir, 0, resume=False)
@@ -116,7 +117,7 @@ class TestRepairVerbs(DivergenceFixturesMixin, ClickhouseTestMixin, BaseTest):
 
     def test_bury_and_detach_tombstone_what_postgres_deleted(self):
         deleted = self._pg_person(version=2)
-        tombstone_persons_in_postgres(self.team.pk, [deleted.uuid])
+        tombstone_person(self.team.pk, deleted.uuid)
         self._ch_person(str(deleted.uuid), 7, {"email": "old@example.com"})
         fake = get_active_fake()
         assert fake is not None
@@ -356,7 +357,7 @@ class TestRepairVerbs(DivergenceFixturesMixin, ClickhouseTestMixin, BaseTest):
             key = self._hidden_person_with_stale_mapping()
         else:
             deleted = self._pg_person(version=2)
-            tombstone_persons_in_postgres(self.team.pk, [deleted.uuid])
+            tombstone_person(self.team.pk, deleted.uuid)
             self._ch_person(str(deleted.uuid), 7, {"email": "old@example.com"})
             key = str(deleted.uuid)
         scan_dir, _ = self._scan()
@@ -424,7 +425,7 @@ class TestRepairVerbs(DivergenceFixturesMixin, ClickhouseTestMixin, BaseTest):
     def test_bury_paces_each_tombstone_call(self):
         for version in (2, 3):
             deleted = self._pg_person(version=version)
-            tombstone_persons_in_postgres(self.team.pk, [deleted.uuid])
+            tombstone_person(self.team.pk, deleted.uuid)
             self._ch_person(str(deleted.uuid), 7, {"email": "old@example.com"})
         scan_dir, _ = self._scan()
 

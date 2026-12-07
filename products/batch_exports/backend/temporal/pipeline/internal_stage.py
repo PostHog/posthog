@@ -815,13 +815,16 @@ async def _get_query(
 
     parameters["team_id"] = team_id
 
-    tags = query_tagging.get_query_tags()
-    tags.team_id = team_id
+    batch_export_uuid: uuid.UUID | None = None
     with suppress(Exception):
-        tags.batch_export_id = uuid.UUID(batch_export_id)
-    tags.product = Product.BATCH_EXPORT
-    tags.query_type = "batch_export"
-    parameters["log_comment"] = tags.to_json()
+        batch_export_uuid = uuid.UUID(batch_export_id)
+    query_tagging.tag_queries(
+        team_id=team_id,
+        batch_export_id=batch_export_uuid,
+        product=Product.BATCH_EXPORT,
+        query_type="batch_export",
+    )
+    parameters["log_comment"] = query_tagging.get_query_tags().to_json()
 
     parameters = {**parameters, **extra_query_parameters}
     return _StageQuery(

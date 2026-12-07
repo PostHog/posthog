@@ -17,7 +17,7 @@ from slack_sdk.errors import SlackApiError
 from posthog.comment.formatting import extract_images_from_rich_content, rich_content_to_slack_payload
 from posthog.dataclasses import frozen
 from posthog.models.team import Team
-from posthog.models.uploaded_media import UploadedMedia
+from posthog.models.uploaded_media import PRIVATE_MEDIA_PURPOSES, UploadedMedia
 from posthog.scoping_audit import skip_team_scope_audit
 from posthog.slack.identity import resolve_posthog_user_for_slack, resolve_slack_avatar_by_email, resolve_slack_user
 from posthog.storage import object_storage
@@ -1465,7 +1465,9 @@ def _read_image_bytes_for_slack_upload(team_id: int, image_url: str) -> bytes | 
         logger.warning("🖼️ slack_reply_image_invalid_uploaded_media_id", team_id=team_id, image_id=image_id)
         return None
 
-    uploaded_media = UploadedMedia.objects.filter(id=image_id, team_id=team_id).first()
+    uploaded_media = (
+        UploadedMedia.objects.filter(id=image_id, team_id=team_id).exclude(purpose__in=PRIVATE_MEDIA_PURPOSES).first()
+    )
     if not uploaded_media or not uploaded_media.media_location:
         logger.warning(
             "🖼️ slack_reply_image_uploaded_media_not_found",

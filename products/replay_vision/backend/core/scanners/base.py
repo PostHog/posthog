@@ -249,6 +249,10 @@ class BaseScanner(BaseModel, frozen=True):
     # Learned from the team's ratings and loaded per scan. `exclude=True` keeps them out of every dump.
     project_rules: list[str] = Field(default_factory=list, exclude=True)
     scanner_rules: list[str] = Field(default_factory=list, exclude=True)
+    # Scan-time context rather than persisted config, injected per scan by the apply workflow.
+    # `exclude=True` keeps it out of dumps, so it can never reach a stored config or snapshot.
+    # On the base because a scope puts any answer format on an experiment, not just the retired type.
+    experiment_context: dict[str, Any] | None = Field(default=None, exclude=True)
 
     # Shared opening turn (footer, lookups, calibration, session metadata), rendered once and cached with the video.
     preamble_template: ClassVar[str] = "preamble.jinja"
@@ -257,7 +261,7 @@ class BaseScanner(BaseModel, frozen=True):
     # Names of free-text output fields that may contain `(t <sec>)` citations.
     citation_fields: ClassVar[tuple[str, ...]] = ()
     # Fields set per scan, which a saved scanner config must never carry.
-    session_fields: ClassVar[frozenset[str]] = frozenset({"project_rules", "scanner_rules"})
+    session_fields: ClassVar[frozenset[str]] = frozenset({"project_rules", "scanner_rules", "experiment_context"})
     # Persisted output class — subclasses override to stamp their `scanner_type` discriminator.
     output_cls: ClassVar[type["BaseScannerOutput"] | None] = None
 
@@ -268,7 +272,7 @@ class BaseScanner(BaseModel, frozen=True):
 
     def prompt_context(self) -> dict[str, Any]:
         """Scanner-type-specific template variables. Subclasses override to inject their per-instance config."""
-        return {}
+        return {"experiment": self.experiment_context}
 
     def preamble(
         self,

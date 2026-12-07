@@ -1158,5 +1158,60 @@ export async function buildParityScenarios(): Promise<ParityScenario[]> {
         s.batches = [[await f.logs(plain, 3), await f.logs(json, 2), await f.logs(ret7, 2)]]
         scenarios.push(finish(s))
     }
+    {
+        const rng = new Rng(20)
+        const f = new MessageFactory(rng)
+        const s = baseScenario(
+            'transformations-filters',
+            'Filtered log transformations: a filter scopes each function, a negated condition matches a missing field, and an invalid or throwing filter fails the function.',
+            {
+                LOGS_TRANSFORMATIONS_ENABLED_TEAMS: '*',
+                LOGS_TRANSFORMATIONS_HOG_TIMEOUT_MS: 2000,
+                LOGS_TRANSFORMATIONS_MESSAGE_BUDGET_MS: 60_000,
+                LOGS_TRANSFORMATIONS_BATCH_BUDGET_MS: 600_000,
+            }
+        )
+        s.hog_functions = [
+            await hogFunction(plain, 'Drop workers', `return null`, {
+                filters: { filter_group: group('AND', leaf('service_name', 'exact', 'worker', 'log')) },
+            }),
+            await hogFunction(plain, 'Tag errors', `let rec := record\nrec.attributes.tagged := 'yes'\nreturn rec`, {
+                filters: {
+                    filter_group: group(
+                        'OR',
+                        leaf('severity_text', 'exact', ['ERROR'], 'log'),
+                        leaf('message', 'icontains', 'alice', 'log')
+                    ),
+                },
+            }),
+            await hogFunction(plain, 'Empty filter', `let rec := record\nrec.attributes.all := 'yes'\nreturn rec`, {
+                filters: { filter_group: { type: 'AND', values: [{ type: 'AND', values: [] }] } },
+            }),
+            await hogFunction(
+                plain,
+                'Tag non-prod',
+                `let rec := record\nrec.attributes.non_prod := 'yes'\nreturn rec`,
+                {
+                    filters: { filter_group: group('AND', leaf('env', 'is_not', 'prod')) },
+                }
+            ),
+            await hogFunction(json, 'Invalid filter', `return null`, {
+                filters: { filter_group: [leaf('service_name', 'exact', 'api', 'log')] },
+            }),
+            await hogFunction(json, 'Throwing filter', `return null`, {
+                filters: { filter_group: group('AND', leaf('__defineGetter__', 'is_set', null)) },
+            }),
+        ]
+        s.batches = [
+            [
+                await f.logs(plain, 4),
+                await f.logs(plain, 3, {}, { service_name: 'worker' }),
+                await f.logs(plain, 2, {}, { severity_text: 'ERROR' }),
+                await f.logs(plain, 2, {}, { body: 'user alice@example.com logged in' }),
+                await f.logs(json, 3),
+            ],
+        ]
+        scenarios.push(finish(s))
+    }
     return scenarios
 }

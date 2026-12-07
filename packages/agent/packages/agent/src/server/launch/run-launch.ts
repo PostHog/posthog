@@ -142,12 +142,18 @@ function readRunPolicy({ payload, env }: RunLaunchSources): {
   source: RunPolicySource;
 } {
   const raw = env.POSTHOG_TASK_RUN_POLICY;
-  if (!raw) {
-    return { policy: RESTRICTIVE_RUN_POLICY, source: "missing_server" };
-  }
-  const server = parseServerRunPolicy(raw);
+  const server = raw ? parseServerRunPolicy(raw) : null;
   if (!server) {
-    return { policy: RESTRICTIVE_RUN_POLICY, source: "invalid_server" };
+    // The backend sends every cloud run its policy, and the fallback is not tool-only.
+    if (env.POSTHOG_TASK_RUN_ID) {
+      throw new Error(
+        `Cloud run ${payload.run_id} has a ${raw ? "malformed" : "missing"} run policy`,
+      );
+    }
+    return {
+      policy: RESTRICTIVE_RUN_POLICY,
+      source: raw ? "invalid_server" : "missing_server",
+    };
   }
   if (server.runId !== payload.run_id) {
     return { policy: RESTRICTIVE_RUN_POLICY, source: "stale_server" };

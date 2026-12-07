@@ -29,7 +29,14 @@ class TestWorkflowSetupStatusAPI(APIBaseTest):
             config={"email": "hello@example.com", "verified": verified},
         )
 
-    def _add_workflow(self, *, action_type: str, status: str = "draft", origin_product: str | None = None) -> None:
+    def _add_workflow(
+        self,
+        *,
+        action_type: str,
+        status: str = "draft",
+        origin_product: str | None = None,
+        template_id: str | None = None,
+    ) -> None:
         HogFlow.objects.create(
             team=self.team,
             name="Welcome",
@@ -37,7 +44,9 @@ class TestWorkflowSetupStatusAPI(APIBaseTest):
             origin_product=origin_product,
             trigger={"type": "event"},
             edges=[],
-            actions=[{"id": "step", "type": action_type}],
+            actions=[
+                {"id": "step", "type": action_type, "config": {"template_id": template_id} if template_id else {}}
+            ],
         )
 
     def test_a_new_project_starts_at_the_channel(self) -> None:
@@ -96,7 +105,12 @@ class TestWorkflowSetupStatusAPI(APIBaseTest):
     @parameterized.expand(
         [
             ("an email draft", {"action_type": "function_email"}, True),
-            ("a Slack-only automation", {"action_type": "function"}, False),
+            ("a Slack-only automation", {"action_type": "function", "template_id": "template-slack"}, False),
+            (
+                "a generic step on the email template",
+                {"action_type": "function", "template_id": "template-email"},
+                True,
+            ),
             ("an archived email workflow", {"action_type": "function_email", "status": "archived"}, False),
             ("a broadcast", {"action_type": "function_email", "origin_product": "broadcasts"}, False),
             (

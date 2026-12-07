@@ -110,7 +110,13 @@ export class HogError extends Error {
     }
 }
 
-export function wrapFailure(code: string, context: string, cause: unknown, hint?: string): HogError {
+export function wrapFailure(
+    code: string,
+    context: string,
+    cause: unknown,
+    hint?: string,
+    details?: Readonly<Record<string, unknown>>
+): HogError {
     const message = cause instanceof Error ? cause.message : String(cause)
     // A cause with its own exit code, such as a revoked login that needs a person, keeps its code, hint,
     // details and exit code, because they say what has to happen next. The context only goes in front.
@@ -118,7 +124,18 @@ export function wrapFailure(code: string, context: string, cause: unknown, hint?
         return cause.withMessage(`${context}: ${message}`)
     }
     const serverDetail = cause instanceof HogError ? cause.serverDetail : undefined
-    return new HogError(code, `${context}: ${message}`, hint, EXIT_FAILURE, undefined, serverDetail)
+    return new HogError(code, `${context}: ${message}`, hint, EXIT_FAILURE, details, serverDetail)
+}
+
+// The code of a failed system call, such as EACCES. It never holds a path, so telemetry can carry it.
+export function errnoCode(error: unknown): string | undefined {
+    const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined
+    return typeof code === 'string' && /^E[A-Z0-9]+$/.test(code) ? code : undefined
+}
+
+export function errnoDetails(error: unknown): Readonly<Record<string, unknown>> | undefined {
+    const errno = errnoCode(error)
+    return errno === undefined ? undefined : { errno }
 }
 
 export const SERVER_DETAIL_HIDDEN = "PostHog's reason is hidden in CI. Run the command outside CI to see it."

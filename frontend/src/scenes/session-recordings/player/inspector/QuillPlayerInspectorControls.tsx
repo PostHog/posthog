@@ -185,8 +185,11 @@ export function QuillPlayerInspectorControls(): JSX.Element {
 
     const subFiltersFor = (type: FilterableInspectorListItemTypes): ReturnType<typeof miniFiltersForType> =>
         miniFiltersForType(type)?.filter((x) => x.name !== 'All') ?? []
-    const isEnabled = (type: FilterableInspectorListItemTypes): boolean => subFiltersFor(type).some((x) => !!x.enabled)
-    const hasSubFilters = (type: FilterableInspectorListItemTypes): boolean => subFiltersFor(type).length > 1
+    const visibleSubFiltersFor = (type: FilterableInspectorListItemTypes): ReturnType<typeof miniFiltersForType> =>
+        subFiltersFor(type).filter((x) => !x.hideWhenEmpty || allItemsByMiniFilterKey[x.key]?.length > 0)
+    const isEnabled = (type: FilterableInspectorListItemTypes): boolean =>
+        visibleSubFiltersFor(type).some((x) => !!x.enabled)
+    const hasSubFilters = (type: FilterableInspectorListItemTypes): boolean => visibleSubFiltersFor(type).length > 1
 
     return (
         <div data-quill className="flex flex-col text-foreground">
@@ -234,7 +237,7 @@ export function QuillPlayerInspectorControls(): JSX.Element {
                                     <IconChevronDown />
                                 </DropdownMenuTrigger>
                                 <DropdownMenuContent align="start" container={floatingContainer ?? undefined}>
-                                    {subFiltersFor(type).map((filter) => (
+                                    {visibleSubFiltersFor(type).map((filter) => (
                                         <DropdownMenuCheckboxItem
                                             key={filter.key}
                                             checked={!!filter.enabled}

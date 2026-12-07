@@ -1,7 +1,7 @@
 // Serial: resets shared Postgres and relies on the reset-created default team.
 import { createInMemoryJobQueue, createMockJobQueue } from '../../tests/helpers/mocks/job-queue.mock'
 import { kafkaRecordsOn, mockProducer, mockProducerObserver } from '../../tests/helpers/mocks/producer.mock'
-import { mockFetch } from '../../tests/helpers/mocks/request.mock'
+import { mockFetch, mockInternalFetch } from '../../tests/helpers/mocks/request.mock'
 
 import { KafkaProducerObserver } from '~/tests/helpers/mocks/producer.spy'
 
@@ -29,10 +29,10 @@ import { PosthogJwtAudience } from '~/cdp/utils/jwt-utils'
 import { ScopedServiceJwt } from '~/cdp/utils/scoped-service-jwt'
 import { setupExpressApp } from '~/common/api/router'
 import { KAFKA_EMAIL_STATUS } from '~/common/config/kafka-topics'
+import { buildIntegerMatcher } from '~/common/config/matchers'
 import { KafkaProducerWrapper } from '~/common/kafka/producer'
 import { APP_METRICS_OUTPUT } from '~/common/outputs'
 import { PersonReadRepository } from '~/common/persons/repositories/person-repository'
-import { PostgresPersonRepository } from '~/common/persons/repositories/postgres-person-repository'
 import { deleteKeysWithPrefix } from '~/common/redis/_tests/redis'
 import { RedisV2, createRedisV2PoolFromConfig } from '~/common/redis/redis-v2'
 import { closeHub, createHub } from '~/common/utils/db/hub'
@@ -45,7 +45,14 @@ import { waitForExpect } from '~/tests/helpers/expectations'
 import { createCdpConsumerDeps } from '../../tests/helpers/cdp'
 import { setTeamQuotaLimited } from '../../tests/helpers/quota-limits'
 import { forSnapshot } from '../../tests/helpers/snapshots'
-import { createTeam, getFirstTeam, resetTestDatabase } from '../../tests/helpers/sql'
+import {
+    createOrganization,
+    createTeam,
+    fetchPostgresPersonByDistinctId,
+    getFirstTeam,
+    insertRow,
+    resetTestDatabase,
+} from '../../tests/helpers/sql'
 import { Hub, Team } from '../types'
 import { FixtureHogFlowBuilder, SimpleHogFlowRepresentation } from './_tests/builders/hogflow.builder'
 import {
@@ -104,12 +111,17 @@ import { SuppressionLookupError } from './services/messaging/email-suppression.s
 import { UTM_VALUE_LIMIT_CHARS } from './services/messaging/helpers/utm'
 import { InFlightRegistry } from './services/messaging/in-flight-registry'
 import { MESSAGE_MAX_BYTES, estimateMessageBytes } from './services/messaging/message-estimate'
+import { sandboxEventsCapturedInMemory } from './services/messaging/sandbox/_tests/captured-analytics'
+import { useSandboxWorld } from './services/messaging/sandbox/_tests/sandbox-world'
+import { SandboxEmailEvents } from './services/messaging/sandbox/sandbox-email-events'
+import { sandboxEmailTestRouter } from './services/messaging/sandbox/sandbox-email-test-route'
 import {
     HOG_FLOW_VERSION_APP_SOURCE,
     versionedAppSourceId,
 } from './services/monitoring/hog-function-monitoring.service'
 import { BASE_REDIS_KEY, HogWatcherState } from './services/monitoring/hog-watcher.service'
 import { template as emailTemplate } from './templates/_destinations/email/email.template'
+import { template as slackDmTeamMemberTemplate } from './templates/_destinations/posthog_workflows/posthog-slack-dm-team-member.template'
 import { compileHog } from './templates/compiler'
 import { CYCLOTRON_QUEUE_ROLES, HogFunctionInvocationGlobals, HogFunctionType } from './types'
 import { EMAIL_BODY_TAG_LIMIT, LIQUID_RENDER_LIMIT_MS } from './utils/liquid'
@@ -200,7 +212,7 @@ describe('CDP API', () => {
     }
 
     const observeKafka = (): (() => Record<string, any>[]) => {
-        const outputs = api['emailStatusService']['outputs']['outputs'] as unknown as Record<
+        const outputs = api['transactionalEmail']['emailStatusService']['outputs']['outputs'] as unknown as Record<
             string,
             { producer: KafkaProducerWrapper }
         >
@@ -299,11 +311,22 @@ describe('CDP API', () => {
         })
     })
 
-    it('still converts a clickhouse_event that has a timestamp but no event name', async () => {
+    it.each([
+        ['has a timestamp but no event name', {}],
+        [
+            'carries its JSON columns as objects',
+            {
+                event: '$pageview',
+                person_id: new UUIDT().toString(),
+                properties: { $current_url: 'https://example.com' },
+                person_properties: { email: 'test@example.com' },
+            },
+        ],
+    ])('still converts a clickhouse_event that %s', async (_name, fields) => {
         const res = await supertest(app)
             .post(`/api/projects/${hogFunction.team_id}/hog_functions/${hogFunction.id}/invocations`)
             .send({
-                clickhouse_event: { uuid: new UUIDT().toString(), timestamp: '2021-09-28 14:00:00.000' },
+                clickhouse_event: { uuid: new UUIDT().toString(), timestamp: '2021-09-28 14:00:00.000', ...fields },
                 mock_async_functions: true,
             })
 
@@ -1258,6 +1281,25 @@ describe('CDP API', () => {
             }
         )
 
+        it('matches the filter against a clickhouse_event whose properties are an object', async () => {
+            const res = await supertest(app)
+                .post(`/api/projects/${team.id}/hog_flows/new/invocations`)
+                .send({
+                    clickhouse_event: {
+                        uuid: new UUIDT().toString(),
+                        event: '$account_custom_property_changed',
+                        distinct_id: 'distinct-id',
+                        timestamp: '2021-09-28 14:00:00.000',
+                        properties: { property_name: 'Plan', current_value: 'enterprise' },
+                    },
+                    mock_async_functions: true,
+                    configuration: { ...accountPropertyChangedFlowConfiguration, team_id: team.id },
+                })
+
+            expect(res.status).toEqual(200)
+            expect(res.body).toMatchObject({ status: 'success', nextActionId: 'exit_node' })
+        })
+
         const slackMessageFlowConfiguration = {
             id: 'slack-message-flow',
             team_id: 0,
@@ -1373,7 +1415,7 @@ describe('CDP API', () => {
         })
     })
 
-    it('redacts a flow function action secret from mocked async function logs', async () => {
+    it('redacts a flow function action secret from mocked async function logs and a crashed step', async () => {
         const SECRET_TOKEN = 'super-secret-flow-token-xyz'
 
         await insertHogFunctionTemplate(hub.postgres, {
@@ -1410,18 +1452,74 @@ describe('CDP API', () => {
             ],
         }
 
-        const res = await supertest(app).post(`/api/projects/${team.id}/hog_flows/new/invocations`).send({
-            globals,
-            mock_async_functions: true,
-            configuration: flowConfiguration,
-            current_action_id: 'fetch_node',
-        })
+        const testRun = (): supertest.Test =>
+            supertest(app).post(`/api/projects/${team.id}/hog_flows/new/invocations`).send({
+                globals,
+                mock_async_functions: true,
+                configuration: flowConfiguration,
+                current_action_id: 'fetch_node',
+            })
+
+        const res = await testRun()
 
         expect(res.status).toEqual(200)
         const allLogText = res.body.logs.map((log: any) => log.message).join('\n')
         expect(allLogText).not.toContain(SECRET_TOKEN)
         // Confirm redaction actually ran, rather than passing because no fetch log was emitted.
         expect(allLogText).toContain('***REDACTED***')
+
+        jest.spyOn(api['hogFlowExecutor'], 'executeCurrentAction').mockRejectedValueOnce(
+            new Error(`Request with Bearer ${SECRET_TOKEN} failed`)
+        )
+        const crashed = await testRun()
+
+        expect(crashed.status).toEqual(500)
+        expect(crashed.body.error).toEqual(['Request with Bearer ***REDACTED*** failed'])
+    })
+
+    it('gives a function step in a test of an unsaved workflow the workflow id new', async () => {
+        await insertHogFunctionTemplate(hub.postgres, {
+            id: 'template-cdp-api-flow-print-source',
+            name: 'Flow print source',
+            code: `print(f'workflow id: {source.id}, {inputs.note}')`,
+            inputs_schema: [{ key: 'note', type: 'string', label: 'Note', secret: false, required: true }],
+        })
+
+        const res = await supertest(app)
+            .post(`/api/projects/${team.id}/hog_flows/new/invocations`)
+            .send({
+                globals,
+                mock_async_functions: true,
+                current_action_id: 'print_node',
+                configuration: {
+                    name: 'Unsaved flow with a function step',
+                    actions: [
+                        {
+                            id: 'trigger_node',
+                            name: 'Trigger',
+                            type: 'trigger',
+                            config: { type: 'event', filters: {} },
+                        },
+                        {
+                            id: 'print_node',
+                            name: 'Print',
+                            type: 'function',
+                            config: {
+                                template_id: 'template-cdp-api-flow-print-source',
+                                inputs: { note: { value: 'printed' } },
+                            },
+                        },
+                        { id: 'exit_node', name: 'Exit', type: 'exit', config: {} },
+                    ],
+                    edges: [
+                        { from: 'trigger_node', to: 'print_node', type: 'continue' },
+                        { from: 'print_node', to: 'exit_node', type: 'continue' },
+                    ],
+                },
+            })
+
+        expect(res.body).toMatchObject({ status: 'success', errors: [] })
+        expect(res.body.logs.map((log: any) => log.message)).toContain('[Action:print_node] workflow id: new, printed')
     })
 
     it('returns only the next step id from a branch step test run', async () => {
@@ -1548,6 +1646,177 @@ describe('CDP API', () => {
 
         expect(res.status).toEqual(200)
         expect(res.body).toMatchObject({ errors: [], request_origins: expectedOrigins })
+    })
+
+    describe('message team member on Slack in the step test panel', () => {
+        const runStepTest = async (recipient: string): Promise<supertest.Response> => {
+            await insertHogFunctionTemplate(hub.postgres, {
+                id: slackDmTeamMemberTemplate.id,
+                name: slackDmTeamMemberTemplate.name,
+                code: slackDmTeamMemberTemplate.code,
+                inputs_schema: slackDmTeamMemberTemplate.inputs_schema,
+            })
+            const slack = await insertIntegration(hub.postgres, team.id, {
+                kind: 'slack',
+                config: {},
+                sensitive_config: { access_token: 'xoxb-test' },
+            })
+
+            return await supertest(app)
+                .post(`/api/projects/${team.id}/hog_flows/new/invocations`)
+                .send({
+                    globals,
+                    mock_async_functions: true,
+                    current_action_id: 'dm_node',
+                    configuration: {
+                        name: 'Flow that messages a team member',
+                        actions: [
+                            {
+                                id: 'trigger_node',
+                                name: 'Trigger',
+                                type: 'trigger',
+                                config: { type: 'event', filters: {} },
+                            },
+                            {
+                                id: 'dm_node',
+                                name: 'Message team member',
+                                type: 'function',
+                                config: {
+                                    template_id: slackDmTeamMemberTemplate.id,
+                                    inputs: {
+                                        slack_workspace: { value: slack.id },
+                                        recipient: { value: recipient },
+                                        text: { value: 'Ticket needs you' },
+                                    },
+                                },
+                            },
+                            { id: 'exit_node', name: 'Exit', type: 'exit', config: {} },
+                        ],
+                        edges: [
+                            { from: 'trigger_node', to: 'dm_node', type: 'continue' },
+                            { from: 'dm_node', to: 'exit_node', type: 'continue' },
+                        ],
+                    },
+                })
+        }
+
+        it('reports a mocked send and says nobody got a message', async () => {
+            const res = await runStepTest('ada@example.com')
+
+            expect(res.status).toEqual(200)
+            expect(JSON.stringify(res.body.logs)).toContain(
+                'Message team member on Slack was mocked. Nobody was sent a message.'
+            )
+            expect(res.body.execResult).toEqual({
+                outcome: 'sent',
+                detail: 'Mocked: no message was sent.',
+                slack_user_id: 'U0MOCK',
+            })
+        })
+
+        it('reports the skip result Django gives for an empty recipient', async () => {
+            const res = await runStepTest('  ')
+
+            expect(res.status).toEqual(200)
+            expect(JSON.stringify(res.body.logs)).toContain('The recipient is empty, so no Slack message was sent.')
+            expect(res.body.execResult).toEqual({
+                outcome: 'skipped',
+                detail: 'The recipient is empty, so no Slack message was sent.',
+                slack_user_id: null,
+            })
+        })
+    })
+
+    describe('with the test sender worker configured', () => {
+        const world = useSandboxWorld()
+        const workerSecret = 'cdp-api-sandbox-test-secret'
+        const workerJwt = new ScopedServiceJwt(PosthogJwtAudience.WORKFLOWS_SANDBOX_EMAIL_TEST, workerSecret)
+        const { internalFetch } = jest.requireActual<typeof import('~/common/utils/request')>('~/common/utils/request')
+        let defaultInternalFetch: ReturnType<typeof mockInternalFetch.getMockImplementation>
+        let events: SandboxEmailEvents
+        let sandboxApi: CdpApi
+        let sandboxApp: express.Application
+        let sandboxServer: Server
+        let workerServer: Server
+
+        beforeAll(() => {
+            events = sandboxEventsCapturedInMemory(world.postgres)
+            defaultInternalFetch = mockInternalFetch.getMockImplementation()
+        })
+
+        beforeEach(async () => {
+            const workerApp = setupExpressApp()
+            workerApp.use(sandboxEmailTestRouter({ jwt: workerJwt, service: world.service(), events, sesBucket: null }))
+            const workerPort = await new Promise<number>((resolve) => {
+                workerServer = workerApp.listen(0, (...listened: unknown[]) => resolve(Number(listened[0])))
+            })
+            sandboxApi = new CdpApi(
+                {
+                    ...hub,
+                    WORKFLOWS_SANDBOX_SENDER_ENABLED: true,
+                    WORKFLOWS_SANDBOX_EMAIL_TEST_URL: `http://127.0.0.1:${workerPort}`,
+                    WORKFLOWS_SANDBOX_EMAIL_TEST_JWT_SECRET: workerSecret,
+                },
+                cdpDeps,
+                { hogQueue: createMockJobQueue(), hogflowQueue: createMockJobQueue() }
+            )
+            sandboxApp = setupExpressApp()
+            sandboxApp.use('/', sandboxApi.router())
+            sandboxServer = sandboxApp.listen(0, () => {})
+            mockInternalFetch.mockImplementation(internalFetch)
+        })
+
+        afterEach(async () => {
+            mockInternalFetch.mockImplementation(defaultInternalFetch!)
+            sandboxServer.close()
+            workerServer.close()
+            await sandboxApi.stop()
+        })
+
+        it('delivers a test of an unsaved workflow through the test sender as workflow new', async () => {
+            const member = `member-${world.team.id}@example.com`
+            await world.addMember(member)
+
+            const res = await supertest(sandboxApp)
+                .post(`/api/projects/${world.team.id}/hog_flows/new/invocations`)
+                .send({
+                    globals,
+                    mock_async_functions: false,
+                    current_action_id: 'email_node',
+                    configuration: {
+                        name: 'Unsaved flow with a test sender email',
+                        actions: [
+                            {
+                                id: 'trigger_node',
+                                name: 'Trigger',
+                                type: 'trigger',
+                                config: { type: 'event', filters: {} },
+                            },
+                            {
+                                id: 'email_node',
+                                name: 'Email',
+                                type: 'email_sandbox',
+                                config: {
+                                    inputs: {
+                                        email: {
+                                            templating: 'liquid',
+                                            value: { to: { email: member }, subject: 'Hi', text: 'Hello' },
+                                        },
+                                    },
+                                },
+                            },
+                            { id: 'exit_node', name: 'Exit', type: 'exit', config: {} },
+                        ],
+                        edges: [
+                            { from: 'trigger_node', to: 'email_node', type: 'continue' },
+                            { from: 'email_node', to: 'exit_node', type: 'continue' },
+                        ],
+                    },
+                })
+
+            expect(res.body).toMatchObject({ status: 'success', errors: [] })
+            expect(world.ses.delivered.map((email) => email.tags.ph_sbx_flow)).toEqual(['new'])
+        })
     })
 
     describe('batch hogflow invocations', () => {
@@ -2609,6 +2878,97 @@ describe('CDP API', () => {
         })
     })
 
+    describe('liquid validation', () => {
+        const mintLiquidToken = (
+            teamId: number,
+            {
+                secret = 'local-dev-cdp-liquid-validate-jwt',
+                audience = 'posthog:cdp:liquid_validate',
+                expiresIn = '2m' as jwt.SignOptions['expiresIn'] | null,
+            } = {}
+        ) => jwt.sign({ team_id: teamId }, secret, expiresIn === null ? { audience } : { audience, expiresIn })
+        const values = { body: { nested: { name: '{% invalid %}' } }, url: '{{ event.event }}' }
+
+        it('answers a Django-minted token with the error of each broken input', async () => {
+            const res = await supertest(app)
+                .post(`/api/projects/${team.id}/liquid/validate`)
+                .set({ Authorization: `Bearer ${mintLiquidToken(team.id)}` })
+                .send({ values })
+
+            expect(res.status).toEqual(200)
+            expect(res.body).toEqual({
+                errors: { body: expect.stringContaining('Liquid template error at "nested.name"') },
+            })
+        })
+
+        it('reports an input named __proto__ like any other', async () => {
+            const res = await supertest(app)
+                .post(`/api/projects/${team.id}/liquid/validate`)
+                .set({ Authorization: `Bearer ${mintLiquidToken(team.id)}`, 'Content-Type': 'application/json' })
+                .send('{"values": {"__proto__": "{% if %}"}}')
+
+            expect(res.status).toEqual(200)
+            expect(Object.keys(res.body.errors)).toEqual(['__proto__'])
+        })
+
+        it('refuses a request over the parse budget', async () => {
+            const res = await supertest(app)
+                .post(`/api/projects/${team.id}/liquid/validate`)
+                .set({ Authorization: `Bearer ${mintLiquidToken(team.id)}` })
+                .send({ values: { list: Array(100_001).fill('a') } })
+
+            expect(res.status).toEqual(413)
+        })
+
+        it.each([
+            ['no token', () => ({})],
+            [
+                'a token signed with the wrong key',
+                () => ({ Authorization: `Bearer ${mintLiquidToken(team.id, { secret: 'wrong-key' })}` }),
+            ],
+            [
+                "another route's token",
+                () => ({
+                    Authorization: `Bearer ${mintLiquidToken(team.id, { audience: 'posthog:workflows:cancel_invocations' })}`,
+                }),
+            ],
+            ["another team's token", () => ({ Authorization: `Bearer ${mintLiquidToken(team.id + 1)}` })],
+            [
+                'a token without an exp claim',
+                () => ({ Authorization: `Bearer ${mintLiquidToken(team.id, { expiresIn: null })}` }),
+            ],
+        ])('rejects a request with %s', async (_desc, headers) => {
+            const res = await supertest(app)
+                .post(`/api/projects/${team.id}/liquid/validate`)
+                .set(headers())
+                .send({ values })
+
+            expect(res.status).toEqual(401)
+        })
+
+        it('fails closed when the key is not provisioned', async () => {
+            const unkeyedApi = new CdpApi(
+                { ...hub, CDP_LIQUID_VALIDATE_JWT_SECRET: '' },
+                { ...cdpDeps, emailAttachmentsValkey: null },
+                { hogQueue: createMockJobQueue(), hogflowQueue: createMockJobQueue() }
+            )
+            const unkeyedApp = setupExpressApp()
+            unkeyedApp.use('/', unkeyedApi.router())
+            const unkeyedServer = unkeyedApp.listen(0, () => {})
+            try {
+                const res = await supertest(unkeyedApp)
+                    .post(`/api/projects/${team.id}/liquid/validate`)
+                    .set({ Authorization: `Bearer ${mintLiquidToken(team.id)}` })
+                    .send({ values })
+
+                expect(res.status).toEqual(503)
+            } finally {
+                unkeyedServer.close()
+                await unkeyedApi.stop()
+            }
+        })
+    })
+
     describe('workflow step resume', () => {
         let mockResumeParkedSteps: jest.Mock
         const jobId = new UUIDT().toString().toLowerCase()
@@ -2788,10 +3148,25 @@ describe('CDP API', () => {
                 .send(payload)
 
         let produceOutput: jest.SpyInstance
+        let emailStatusRecords: () => Buffer[]
+        const publishHogFlowReload = async (hogFlowId: string): Promise<void> => {
+            const delivered = new Promise<void>((resolve) =>
+                hub.pubSub.on<{ hogFlowIds: string[] }>('reload-hog-flows', ({ hogFlowIds }) => {
+                    if (hogFlowIds.includes(hogFlowId)) {
+                        resolve()
+                    }
+                })
+            )
+            await hub.pubSub.publish('reload-hog-flows', JSON.stringify({ teamId: team.id, hogFlowIds: [hogFlowId] }))
+            await delivered
+        }
         const emailStatusRows = (): Record<string, unknown>[] =>
-            produceOutput.mock.calls
-                .filter(([output]) => output === 'email_status')
-                .map(([, message]) => parseJSON(message.value.toString()))
+            emailStatusRecords().flatMap((value) =>
+                value
+                    .toString()
+                    .split('\n')
+                    .map((row) => parseJSON(row))
+            )
 
         const sendAccepted = (flowId: string, payload: Record<string, unknown>) =>
             supertest(app)
@@ -2833,8 +3208,8 @@ describe('CDP API', () => {
 
         const useRealQueue = async (): Promise<void> => {
             await cyclotron.query(`DELETE FROM cyclotron_jobs WHERE queue_name = 'email'`)
-            api['hogflowQueue'] = queue
-            api['batchResolverProducer'] = manager
+            api['transactionalEmail']['hogflowQueue'] = queue
+            api['transactionalEmail']['batchResolverProducer'] = manager
         }
 
         const storedJob = async (id: string) =>
@@ -2918,12 +3293,12 @@ describe('CDP API', () => {
                     },
                     deadLetters: { recordMessageFailure: () => false, produceForBatch: () => Promise.resolve() },
                     invocationResults: api['invocationResultsService'].invocationResultsRowsService,
-                    emailStatus: api['emailStatusService'],
+                    emailStatus: api['transactionalEmail']['emailStatusService'],
                     stateOpener: opener,
                 },
                 { kind: 'transactional-email', claimRetry: { initialDelayMs: 0, maxElapsedMs: 0 } }
             )
-            await api['emailStatusService'].flush()
+            await api['transactionalEmail']['emailStatusService'].flush()
         }
 
         beforeEach(async () => {
@@ -2936,7 +3311,8 @@ describe('CDP API', () => {
                 }
                 return encoded
             })
-            produceOutput = jest.spyOn(api['emailStatusService']['outputs'], 'produce')
+            produceOutput = jest.spyOn(api['transactionalEmail']['emailStatusService']['outputs'], 'produce')
+            emailStatusRecords = kafkaRecordsOn(api['config'].EMAIL_STATUS_TOPIC)
             const produce = RunIntake.prototype.produce
             jest.spyOn(RunIntake.prototype, 'produce').mockImplementation(async function (this: RunIntake, ...args) {
                 const produced = await produce.apply(this, args)
@@ -2946,7 +3322,9 @@ describe('CDP API', () => {
                 return produced
             })
             mockQueueInvocations = jest.fn().mockResolvedValue(undefined)
-            api['hogflowQueue'] = Object.assign(createMockJobQueue(), { queueInvocations: mockQueueInvocations })
+            api['transactionalEmail']['hogflowQueue'] = Object.assign(createMockJobQueue(), {
+                queueInvocations: mockQueueInvocations,
+            })
             hogFlow = await insertHogFlow(transactionalFlow('api', 'active'))
         })
 
@@ -3020,7 +3398,9 @@ describe('CDP API', () => {
             })
 
             it('produces a keyed send when its claim lookup does not answer in time', async () => {
-                jest.spyOn(api['hogflowQueue'], 'findIdempotencyKeys').mockReturnValue(new Promise(() => {}))
+                jest.spyOn(api['transactionalEmail']['hogflowQueue'], 'findIdempotencyKeys').mockReturnValue(
+                    new Promise(() => {})
+                )
 
                 const res = await send(hogFlow.id, authorized(), {
                     ...body,
@@ -3032,9 +3412,10 @@ describe('CDP API', () => {
             })
 
             it('produces a send when its refusal checks do not answer in time', async () => {
-                jest.spyOn(api['teamWorkflowsConfigService'], 'getEmailSendingSuspension').mockReturnValue(
-                    new Promise(() => {})
-                )
+                jest.spyOn(
+                    api['transactionalEmail']['teamWorkflowsConfigService'],
+                    'getEmailSendingSuspension'
+                ).mockReturnValue(new Promise(() => {}))
 
                 const res = await send(hogFlow.id, authorized())
 
@@ -3043,9 +3424,10 @@ describe('CDP API', () => {
             })
 
             it('still refuses a marketing send over quota when its other refusal checks do not answer in time', async () => {
-                jest.spyOn(api['teamWorkflowsConfigService'], 'getEmailSendingSuspension').mockReturnValue(
-                    new Promise(() => {})
-                )
+                jest.spyOn(
+                    api['transactionalEmail']['teamWorkflowsConfigService'],
+                    'getEmailSendingSuspension'
+                ).mockReturnValue(new Promise(() => {}))
                 jest.spyOn(api['deps'].quotaLimiting, 'isTeamQuotaLimited').mockResolvedValue(true)
                 const marketingFlow = await insertHogFlow(transactionalFlow('api', 'active', 'marketing'))
 
@@ -3116,20 +3498,6 @@ describe('CDP API', () => {
             ])
         })
 
-        it.each([
-            ['transactional', 0],
-            ['marketing', 1],
-        ])('queues a %s code send on its email lane', async (type, queuePriority) => {
-            const res = await sendAccepted(hogFlow.id, {
-                ...body,
-                send: { ...codeSend, category: { id: 'news', type } },
-            })
-
-            expect(res.status).toEqual(202)
-            const [invocation] = mockQueueInvocations.mock.calls[0][0]
-            expect(invocation).toMatchObject({ queue: 'email', queuePriority })
-        })
-
         describe('with an idempotency key', () => {
             let keyed: Record<string, unknown>
             const sendKeyed = (payload: Record<string, unknown> = keyed) =>
@@ -3163,25 +3531,13 @@ describe('CDP API', () => {
                     { ...body, send: addresslessSend },
                     { ...body, send: { ...addresslessSend, from: { integrationId: otherSenderId } } },
                 ],
-                [
-                    'a code send after its category changed type',
-                    'transactional_email/send',
-                    { ...body, send: { ...codeSend, category: { id: 'news', type: 'marketing' } } },
-                    { ...body, send: { ...codeSend, category: { id: 'news', type: 'transactional' } } },
-                ],
-                [
-                    'a code send after its category was archived',
-                    'transactional_email/send',
-                    { ...body, send: { ...codeSend, category: { id: 'news', type: 'marketing' } } },
-                    { ...body, send: { ...codeSend, category: { id: 'news', type: 'marketing', archived: true } } },
-                ],
             ] as const)(
                 'returns the first send for a retry of %s and queues nothing new',
                 async (_desc, route, first, retry) => {
                     const queue = new CyclotronJobQueuePostgresV2(hub.CONSUMER_BATCH_SIZE, hub)
                     const cyclotron = new Pool({ connectionString: hub.CYCLOTRON_NODE_DATABASE_URL })
                     await queue.startAsProducer()
-                    api['hogflowQueue'] = queue
+                    api['transactionalEmail']['hogflowQueue'] = queue
                     try {
                         const sent = await sendKeyedOn(route, first)
                         const replayed = await sendKeyedOn(route, retry)
@@ -3240,17 +3596,6 @@ describe('CDP API', () => {
                     'a changed cc',
                     ['transactional_email/send', { ...body, send: { ...codeSend, cc: ['manager@example.com'] } }],
                     ['transactional_email/send', { ...body, send: { ...codeSend, cc: ['someone-else@example.com'] } }],
-                ],
-                [
-                    'another category',
-                    [
-                        'transactional_email/send',
-                        { ...body, send: { ...codeSend, category: { id: 'news', type: 'marketing' } } },
-                    ],
-                    [
-                        'transactional_email/send',
-                        { ...body, send: { ...codeSend, category: { id: 'tips', type: 'marketing' } } },
-                    ],
                 ],
             ] as const)(
                 'rejects the key for a request with %s',
@@ -3342,7 +3687,7 @@ describe('CDP API', () => {
                 })
 
                 afterEach(async () => {
-                    api['batchResolverProducer'] = null
+                    api['transactionalEmail']['batchResolverProducer'] = null
                     await cyclotron.query('DELETE FROM cyclotron_jobs WHERE function_id = $1', [hogFlow.id])
                 })
 
@@ -3358,6 +3703,16 @@ describe('CDP API', () => {
                     expect(await claimFingerprint(sent.body.invocation_id)).toEqual(
                         new EncryptedFields(hub.CDP_SEALED_STATE_KEYS).sign(FINGERPRINT_PURPOSE, unkeyedFingerprint())
                     )
+                    const published = encodedRuns
+                        .filter((run) => run.runId === sent.body.invocation_id)
+                        .flatMap((run) => parseJSON(run.message.value.toString()).alsoMatches)
+                    expect(published).toContain(await claimFingerprint(sent.body.invocation_id))
+                    expect(published).not.toContain(unkeyedFingerprint())
+                    const shared = new EncryptedFields(hub.ENCRYPTION_SALT_KEYS).signatures(
+                        FINGERPRINT_PURPOSE,
+                        unkeyedFingerprint()
+                    )
+                    expect(published.filter((signature: string) => shared.includes(signature))).toEqual([])
                 })
 
                 it.each([
@@ -3365,13 +3720,13 @@ describe('CDP API', () => {
                     [
                         'a keyed signature under a key that has since rotated',
                         () => {
-                            api['fingerprintSigner'] = new EncryptedFields(
+                            api['transactionalEmail']['fingerprintSigner'] = new EncryptedFields(
                                 `11beef0011beef0011beef0011beef11,${hub.ENCRYPTION_SALT_KEYS}`
                             )
                         },
                     ],
                 ])('replays a retry whose claim holds %s', async (_, rotateKeys) => {
-                    const fingerprintSigner = api['fingerprintSigner']
+                    const fingerprintSigner = api['transactionalEmail']['fingerprintSigner']
                     try {
                         const sent = await sendKeyed()
                         await cyclotron.query('UPDATE cyclotron_idempotency_keys SET fingerprint = $2 WHERE id = $1', [
@@ -3389,14 +3744,17 @@ describe('CDP API', () => {
                         expect(retry.body).toEqual({ ...sent.body, replayed: true })
                         expect(await jobsOfFlow()).toEqual([sent.body.invocation_id])
                     } finally {
-                        api['fingerprintSigner'] = fingerprintSigner
+                        api['transactionalEmail']['fingerprintSigner'] = fingerprintSigner
                     }
                 })
 
                 it.each([
                     [
                         'its recipient is now suppressed',
-                        () => jest.spyOn(api['emailSuppressionService'], 'isKnownSuppressed').mockResolvedValue(true),
+                        () =>
+                            jest
+                                .spyOn(api['transactionalEmail']['emailSuppressionService'], 'isKnownSuppressed')
+                                .mockResolvedValue(true),
                     ],
                     [
                         'its workflow is gone',
@@ -3641,14 +3999,13 @@ describe('CDP API', () => {
                     'more than 10 cc addresses',
                     { ...codeSend, cc: Array.from({ length: 11 }, (_, i) => `copy-${i}@example.com`) },
                 ],
-                [
-                    'a marketing category and cc',
-                    { ...codeSend, category: { id: 'news', type: 'marketing' }, cc: ['copy@example.com'] },
-                ],
-                [
-                    'a marketing category and bcc',
-                    { ...codeSend, category: { id: 'news', type: 'marketing' }, bcc: ['hidden@example.com'] },
-                ],
+                ['a header PostHog sets itself', { ...codeSend, headers: { 'X-PostHog-Tracking-Code': 'forged' } }],
+                ['a header outside the list', { ...codeSend, headers: { Sender: 'someone@example.com' } }],
+                ['a header too long for SES once encoded', { ...codeSend, headers: { 'X-Note': 'é'.repeat(101) } }],
+                ['a tag SES would refuse', { ...codeSend, tags: { plan: 'pro plan' } }],
+                ['a List-Id with non-ASCII text', { ...codeSend, headers: { 'List-Id': 'Café <news.example.com>' } }],
+                ['a header value with a line break', { ...codeSend, headers: { 'X-Note': 'a\r\nBcc: b@example.com' } }],
+                ['a message category', { ...codeSend, category: { id: 'news', type: 'marketing' } }],
             ])('refuses a code send with %s', async (_desc, acceptedSend) => {
                 const invalidBefore = await outcomeCount('invalid_request')
 
@@ -3659,14 +4016,31 @@ describe('CDP API', () => {
                 expect(await queuedSends(hogFlow.id)).toEqual([])
             })
 
-            it('refuses a send in an archived category that is no retry of an accepted send', async () => {
-                const archived = { ...codeSend, category: { id: 'news', type: 'marketing', archived: true } }
+            it.each([
+                ['headers', 'off the caller fields allowlist', '', 400, []],
+                ['headers', 'on the caller fields allowlist', '*', 202, [{ 'X-Entity-Ref-ID': 'order-1' }]],
+                ['tags', 'off the caller fields allowlist', '', 400, []],
+                ['tags', 'on the caller fields allowlist', '*', 202, [{ plan: 'pro' }]],
+            ])('answers a code send with %s from a team %s', async (field, _desc, teams, status, queued) => {
+                const allowlist = api['transactionalEmail']['callerEmailFieldsTeams']
+                api['transactionalEmail']['callerEmailFieldsTeams'] = buildIntegerMatcher(teams, true)
+                try {
+                    const value = field === 'headers' ? { 'X-Entity-Ref-ID': 'order-1' } : { plan: 'pro' }
+                    const send = { ...codeSend, [field]: value }
 
-                const res = await sendAccepted(hogFlow.id, { ...body, send: archived })
+                    const res = await sendAccepted(hogFlow.id, { ...body, send })
 
-                expect(res.status).toEqual(400)
-                expect(res.body).toEqual({ error: 'category_not_found' })
-                expect(await queuedSends(hogFlow.id)).toEqual([])
+                    expect(res.status).toEqual(status)
+                    if (status === 400) {
+                        expect(parseJSON(res.body.error)).toEqual([
+                            { code: 'unrecognized_keys', path: ['send'], keys: [field] },
+                        ])
+                    }
+                    const sends = (await queuedSends(hogFlow.id)) as Record<string, unknown>[]
+                    expect(sends.map((queuedSend) => queuedSend[field])).toEqual(queued)
+                } finally {
+                    api['transactionalEmail']['callerEmailFieldsTeams'] = allowlist
+                }
             })
         })
 
@@ -3699,7 +4073,7 @@ describe('CDP API', () => {
                 { bcc: ['hidden@example.com'] },
                 () =>
                     jest
-                        .spyOn(api['emailSuppressionService'], 'isSuppressed')
+                        .spyOn(api['transactionalEmail']['emailSuppressionService'], 'isSuppressed')
                         .mockImplementation((_teamId, email) => Promise.resolve(email === 'hidden@example.com')),
             ],
             [
@@ -3708,7 +4082,7 @@ describe('CDP API', () => {
                 { cc: ['copy@example.com'] },
                 () =>
                     jest
-                        .spyOn(api['emailValidationService'], 'getRecipientSkipReason')
+                        .spyOn(api['transactionalEmail']['emailValidationService'], 'getRecipientSkipReason')
                         .mockImplementation((_teamId, email) =>
                             Promise.resolve(email === 'copy@example.com' ? 'Skipping send: no mail servers.' : null)
                         ),
@@ -3738,14 +4112,21 @@ describe('CDP API', () => {
             let receipt: StoredFile
             let large: StoredFile
 
-            const personsReadFrom = (persons: PostgresPersonRepository): PersonReadRepository => ({
-                fetchPerson: (teamId, distinctId, callerTag) => persons.fetchPerson(teamId, distinctId, { callerTag }),
-                fetchPersonsByDistinctIds: (teamPersons, callerTag) =>
-                    persons.fetchPersonsByDistinctIds(teamPersons, true, callerTag),
-                fetchPersonsByPersonIds: (teamPersons, callerTag) =>
-                    persons.fetchPersonsByPersonIds(teamPersons, true, callerTag),
-                fetchDistinctIdsForPersons: (teamId, personIntIds, options) =>
-                    persons.fetchDistinctIdsForPersons(teamId, personIntIds, options),
+            const notReadHere = (): Promise<never> =>
+                Promise.reject(new Error('These tests look persons up by distinct id only'))
+            const personsReadFrom = (postgres: PostgresRouter): PersonReadRepository => ({
+                fetchPerson: (teamId, distinctId) => fetchPostgresPersonByDistinctId(postgres, teamId, distinctId),
+                fetchPersonsByDistinctIds: async (teamPersons) => {
+                    const found = await Promise.all(
+                        teamPersons.map(async ({ teamId, distinctId }) => {
+                            const person = await fetchPostgresPersonByDistinctId(postgres, teamId, distinctId)
+                            return person ? [{ ...person, distinct_id: distinctId }] : []
+                        })
+                    )
+                    return found.flat()
+                },
+                fetchPersonsByPersonIds: notReadHere,
+                fetchDistinctIdsForPersons: notReadHere,
             })
             const apisOfOneTest: { cdpApi: CdpApi; server: Server }[] = []
             const buildFilesApi = async (settings: Partial<Hub> = {}): Promise<CdpApi> => {
@@ -3762,7 +4143,7 @@ describe('CDP API', () => {
                     {
                         ...cdpDeps,
                         postgres: router,
-                        personRepository: personsReadFrom(new PostgresPersonRepository(router)),
+                        personRepository: personsReadFrom(router),
                         emailAttachmentsValkey: createEmailAttachmentsValkeyPool(hub),
                     },
                     { hogQueue: createMockJobQueue(), hogflowQueue: producer }
@@ -4432,15 +4813,20 @@ describe('CDP API', () => {
             })
             const aPersonWithTheDistinctId = async (): Promise<string> => {
                 const distinctId = `person-${randomUUID()}`
-                await hub.personRepository.createPerson(
-                    DateTime.now(),
-                    {},
-                    team.id,
-                    null,
-                    true,
-                    new UUIDT().toString(),
-                    { distinctId }
-                )
+                const person = await insertRow(hub.postgres, 'posthog_person', {
+                    created_at: new Date().toISOString(),
+                    properties: {},
+                    team_id: team.id,
+                    is_identified: true,
+                    uuid: new UUIDT().toString(),
+                    version: 0,
+                })
+                await insertRow(hub.postgres, 'posthog_persondistinctid', {
+                    distinct_id: distinctId,
+                    person_id: person.id,
+                    team_id: team.id,
+                    version: 0,
+                })
                 return distinctId
             }
 
@@ -4905,8 +5291,13 @@ describe('CDP API', () => {
             [
                 "the lookup of the recipient's mail servers fails",
                 () => {
-                    jest.spyOn(api['emailValidationService'], 'getRecipientSkipReason').mockRestore()
-                    const resolveMx = jest.mocked(api['emailValidationService']['resolver'].resolveMx)
+                    jest.spyOn(
+                        api['transactionalEmail']['emailValidationService'],
+                        'getRecipientSkipReason'
+                    ).mockRestore()
+                    const resolveMx = jest.mocked(
+                        api['transactionalEmail']['emailValidationService']['resolver'].resolveMx
+                    )
                     resolveMx.mockRejectedValueOnce(Object.assign(new Error('queryMx ETIMEOUT'), { code: 'ETIMEOUT' }))
                     // A domain no other test sends to, so no cached verdict answers before the lookup.
                     const domain = `${new UUIDT().toString()}.example.org`
@@ -4929,7 +5320,7 @@ describe('CDP API', () => {
         })
 
         it('queues the send for the email worker to hold when the suppression list cannot be read', async () => {
-            jest.spyOn(api['emailSuppressionService'], 'isSuppressed').mockRejectedValueOnce(
+            jest.spyOn(api['transactionalEmail']['emailSuppressionService'], 'isSuppressed').mockRejectedValueOnce(
                 new SuppressionLookupError()
             )
 
@@ -4963,7 +5354,7 @@ describe('CDP API', () => {
                     'sending_suspended',
                     () =>
                         jest
-                            .spyOn(api['teamWorkflowsConfigService'], 'getEmailSendingSuspension')
+                            .spyOn(api['transactionalEmail']['teamWorkflowsConfigService'], 'getEmailSendingSuspension')
                             .mockResolvedValueOnce('staff'),
                 ],
                 [
@@ -4977,14 +5368,17 @@ describe('CDP API', () => {
                 [
                     'the recipient is suppressed',
                     'recipient_suppressed',
-                    () => jest.spyOn(api['emailSuppressionService'], 'isSuppressed').mockResolvedValueOnce(true),
+                    () =>
+                        jest
+                            .spyOn(api['transactionalEmail']['emailSuppressionService'], 'isSuppressed')
+                            .mockResolvedValueOnce(true),
                 ],
                 [
                     "the recipient's domain has no mail servers",
                     'recipient_unreachable',
                     () =>
                         jest
-                            .spyOn(api['emailValidationService'], 'getRecipientSkipReason')
+                            .spyOn(api['transactionalEmail']['emailValidationService'], 'getRecipientSkipReason')
                             .mockResolvedValueOnce('Skipping send: the domain has no reachable mail servers.'),
                 ],
             ] as const)('refuses a send the email worker would skip because %s', async (_desc, code, refuse) => {
@@ -5017,10 +5411,10 @@ describe('CDP API', () => {
                     function_id: hogFlow.id,
                 }
                 expect(emailStatusRows()).toEqual([
-                    expect.objectContaining({ ...refusedSend, status: 'queued', reason: '' }),
                     expect.objectContaining({ ...refusedSend, status: 'failed', reason: code }),
+                    expect.objectContaining({ ...refusedSend, status: 'queued', reason: '' }),
                 ])
-                const [queuedRow, failedRow] = emailStatusRows()
+                const [failedRow, queuedRow] = emailStatusRows()
                 expect(failedRow.message_id).toEqual(queuedRow.message_id)
 
                 const retry = await sendOn(route, hogFlow.id, headers, keyed)
@@ -5126,19 +5520,21 @@ describe('CDP API', () => {
             const arrange: Record<(typeof reasons)[number], () => void> = {
                 sending_suspended: () =>
                     jest
-                        .spyOn(api['teamWorkflowsConfigService'], 'getEmailSendingSuspension')
+                        .spyOn(api['transactionalEmail']['teamWorkflowsConfigService'], 'getEmailSendingSuspension')
                         .mockResolvedValue('staff'),
                 sending_paused: () =>
                     jest
                         .spyOn(api['hogFlowManager'], 'getHogFlowCheckingPrimaryOnMiss')
                         .mockResolvedValue({ ...marketingFlow, email_sending_paused_at: Date.now() }),
                 recipient_suppressed: () =>
-                    jest.spyOn(api['emailSuppressionService'], 'isSuppressed').mockResolvedValue(true),
+                    jest
+                        .spyOn(api['transactionalEmail']['emailSuppressionService'], 'isSuppressed')
+                        .mockResolvedValue(true),
                 quota_limited: () =>
                     jest.spyOn(api['deps'].quotaLimiting, 'isTeamQuotaLimited').mockResolvedValue(true),
                 recipient_unreachable: () =>
                     jest
-                        .spyOn(api['emailValidationService'], 'getRecipientSkipReason')
+                        .spyOn(api['transactionalEmail']['emailValidationService'], 'getRecipientSkipReason')
                         .mockResolvedValue('Skipping send: the domain has no reachable mail servers.'),
             }
             reasons.forEach((reason) => arrange[reason]())
@@ -5171,9 +5567,9 @@ describe('CDP API', () => {
         })
 
         it.each([
-            ['a workflow with another trigger', 'schedule', 'active'],
-            ['a transactional email that is not active', 'api', 'draft'],
-        ] as const)('refuses to run %s', async (_desc, trigger, status) => {
+            ['a workflow with another trigger', 'schedule', 'active', []],
+            ['a transactional email that is not active', 'api', 'draft', ['failed', 'queued']],
+        ] as const)('refuses to run %s', async (_desc, trigger, status, loggedStatuses) => {
             const other = await insertHogFlow(transactionalFlow(trigger, status))
 
             const res = await send(other.id, { Authorization: `Bearer ${mintToken(team.id, other.id)}` })
@@ -5181,6 +5577,45 @@ describe('CDP API', () => {
             expect(res.status).toEqual(400)
             expect(res.body).toEqual({ error: 'not_sendable' })
             expect(mockQueueInvocations).not.toHaveBeenCalled()
+            expect(emailStatusRows()).toEqual(
+                loggedStatuses.map((loggedStatus) =>
+                    expect.objectContaining({
+                        recipient: body.to,
+                        function_id: other.id,
+                        status: loggedStatus,
+                        reason: loggedStatus === 'failed' ? 'transactional_email_paused' : '',
+                    })
+                )
+            )
+        })
+
+        it('logs a keyed send refused by a disabled workflow apart from the send its key makes once the workflow is enabled', async () => {
+            const flow = await insertHogFlow(transactionalFlow('api', 'draft'))
+            const auth = { Authorization: `Bearer ${mintToken(team.id, flow.id)}` }
+            const keyed = { ...body, idempotency_key: `key-${new UUIDT().toString()}` }
+            const refused = await send(flow.id, auth, keyed)
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                `UPDATE posthog_hogflow SET status = 'active' WHERE id = $1`,
+                [flow.id],
+                'enable-workflow'
+            )
+            await publishHogFlowReload(flow.id)
+
+            const accepted = await send(flow.id, auth, keyed)
+
+            expect(refused.body).toEqual({ error: 'not_sendable' })
+            expect(accepted.status).toEqual(202)
+            const rows = emailStatusRows()
+            const underAcceptedId = (row: Record<string, unknown>): boolean =>
+                row.message_id === accepted.body.invocation_id
+            expect(rows.filter(underAcceptedId).map(({ status }) => status)).toEqual(['queued'])
+            expect(
+                rows.filter((row) => !underAcceptedId(row)).map(({ status, reason }) => ({ status, reason }))
+            ).toEqual([
+                { status: 'failed', reason: 'transactional_email_paused' },
+                { status: 'queued', reason: '' },
+            ])
         })
 
         it.each([
@@ -5306,10 +5741,13 @@ describe('CDP API', () => {
                 expect.objectContaining({ status: 'queued', replayed: false, invocation_id: invocationId })
             const refusableRecipients = async () => {
                 const suppressed = recipient(`bounced-${new UUIDT().toString()}@example.com`)
-                await api['emailSuppressionService'].recordHardBounces(team.id, [suppressed.to])
+                await api['transactionalEmail']['emailSuppressionService'].recordHardBounces(team.id, [suppressed.to])
                 // A domain no other test sends to, so no cached verdict answers before its null MX record does.
                 const noMailDomain = `${new UUIDT().toString()}.example.org`
-                jest.spyOn(api['emailValidationService']['resolver'], 'resolveMx').mockImplementation((domain) =>
+                jest.spyOn(
+                    api['transactionalEmail']['emailValidationService']['resolver'],
+                    'resolveMx'
+                ).mockImplementation((domain) =>
                     Promise.resolve([{ exchange: domain === noMailDomain ? '.' : 'mx.example.com', priority: 10 }])
                 )
                 return { suppressed, unreachable: recipient(`user@${noMailDomain}`) }
@@ -5330,10 +5768,11 @@ describe('CDP API', () => {
                 )
             let releaseStalledReads = () => {}
             const stallSuppressionReads = () => {
-                const postgres = api['emailSuppressionService']['postgres']
+                const postgres = api['transactionalEmail']['emailSuppressionService']['postgres']
                 const query = postgres.query.bind(postgres)
                 let reachedRead!: () => void
                 const reached = new Promise<void>((resolve) => (reachedRead = resolve))
+                let readNext = () => {}
                 const held: (() => void)[] = []
                 let holding = true
                 jest.spyOn(postgres, 'query').mockImplementation(((...args: Parameters<typeof query>) => {
@@ -5341,8 +5780,10 @@ describe('CDP API', () => {
                         return query(...args)
                     }
                     reachedRead()
+                    readNext()
                     return new Promise((resolve, reject) => held.push(() => query(...args).then(resolve, reject)))
                 }) as typeof postgres.query)
+                const next = () => new Promise<void>((resolve) => (readNext = resolve))
                 const release = () => {
                     holding = false
                     held.splice(0).forEach((read) => read())
@@ -5350,7 +5791,7 @@ describe('CDP API', () => {
                 releaseStalledReads = release
                 // Later reads go through while the held ones stay held.
                 const pass = () => (holding = false)
-                return { reached, release, pass }
+                return { reached, next, release, pass }
             }
             let intakeRecords: () => Buffer[]
 
@@ -5361,9 +5802,9 @@ describe('CDP API', () => {
 
             afterEach(() => {
                 releaseStalledReads()
-                api['refusalDeadline'] = undefined
+                api['transactionalEmail']['refusalDeadline'] = undefined
                 // The team outlives each test, so its cached workflows config would carry a suspension into the next one.
-                api['teamWorkflowsConfigService']['lazyLoader'].markForRefresh(String(team.id))
+                api['transactionalEmail']['teamWorkflowsConfigService']['lazyLoader'].markForRefresh(String(team.id))
             })
 
             it('publishes one intake run per sendable recipient, and answers each recipient in order with its run id', async () => {
@@ -5418,8 +5859,8 @@ describe('CDP API', () => {
                         function_id: hogFlow.id,
                     }
                     return [
-                        expect.objectContaining({ ...row, status: 'queued' }),
                         expect.objectContaining({ ...row, status: 'failed', reason }),
+                        expect.objectContaining({ ...row, status: 'queued' }),
                     ]
                 }
                 // An address the request schema refuses gets no row, as on a single send.
@@ -5436,7 +5877,7 @@ describe('CDP API', () => {
                 const { suppressed, unreachable } = await refusableRecipients()
                 const sendable = recipient(`ada-${new UUIDT().toString()}@example.com`)
                 const read = stallSuppressionReads()
-                const validation = api['emailValidationService']
+                const validation = api['transactionalEmail']['emailValidationService']
                 const skipReason = validation.getRecipientSkipReason.bind(validation)
                 let mxAnswered!: () => void
                 const verdict = new Promise<void>((resolve) => (mxAnswered = resolve))
@@ -5448,7 +5889,7 @@ describe('CDP API', () => {
                     return reason
                 })
                 // The time runs out once the suppression read hangs and the mail server verdict answered.
-                api['refusalDeadline'] = () =>
+                api['transactionalEmail']['refusalDeadline'] = () =>
                     Promise.all([read.reached, verdict]).then(() => new Promise<void>((done) => setImmediate(done)))
 
                 const res = await sendBatch(TEMPLATE, {
@@ -5485,7 +5926,7 @@ describe('CDP API', () => {
                 const single = await singleSendOf(replayed, body.variables)
                 await singleSendOf(reused, { ...body.variables, other: true })
                 const singleBeforeBounce = await singleSendOf(bouncedSince, body.variables)
-                await api['emailSuppressionService'].recordHardBounces(team.id, [bouncedSince.to])
+                await api['transactionalEmail']['emailSuppressionService'].recordHardBounces(team.id, [bouncedSince.to])
                 const afterSingles = kafkaRecordsOn(api['config'].CDP_INTAKE_TRANSACTIONAL_EMAIL_TOPIC)
 
                 const res = await sendBatch(TEMPLATE, {
@@ -5516,6 +5957,7 @@ describe('CDP API', () => {
                     'the workflow is disabled',
                     400,
                     'not_sendable',
+                    'transactional_email_paused',
                     async () => {
                         await hub.postgres.query(
                             PostgresUse.COMMON_WRITE,
@@ -5529,6 +5971,7 @@ describe('CDP API', () => {
                     'the workflow is gone',
                     400,
                     'not_sendable',
+                    null,
                     async () => {
                         await hub.postgres.query(
                             PostgresUse.COMMON_WRITE,
@@ -5542,6 +5985,7 @@ describe('CDP API', () => {
                     "the workflow's sending is paused and the suspension lookup stalls",
                     422,
                     'sending_paused',
+                    'sending_paused',
                     async () => {
                         await hub.postgres.query(
                             PostgresUse.COMMON_WRITE,
@@ -5554,7 +5998,9 @@ describe('CDP API', () => {
                         await client.query('BEGIN')
                         await client.query(`SET LOCAL idle_in_transaction_session_timeout = '10s'`)
                         await client.query('LOCK TABLE workflows_teamworkflowsconfig IN ACCESS EXCLUSIVE MODE')
-                        api['teamWorkflowsConfigService']['lazyLoader'].markForRefresh(String(team.id))
+                        api['transactionalEmail']['teamWorkflowsConfigService']['lazyLoader'].markForRefresh(
+                            String(team.id)
+                        )
                         return async () => {
                             await client.query('COMMIT')
                             client.release()
@@ -5565,6 +6011,7 @@ describe('CDP API', () => {
                 [
                     'email sending is suspended for the project',
                     422,
+                    'sending_suspended',
                     'sending_suspended',
                     async () => {
                         await hub.postgres.query(
@@ -5579,16 +6026,19 @@ describe('CDP API', () => {
                         )
                         await hub.pubSub.publish('reload-team-workflows-config', JSON.stringify({ teamId: team.id }))
                         await waitForExpect(async () =>
-                            expect(await api['teamWorkflowsConfigService'].getEmailSendingSuspension(team.id)).toEqual(
-                                'staff'
-                            )
+                            expect(
+                                await api['transactionalEmail']['teamWorkflowsConfigService'].getEmailSendingSuspension(
+                                    team.id
+                                )
+                            ).toEqual('staff')
                         )
                     },
                 ],
             ])(
                 'refuses a whole batch when %s, a recipient already queued included, and publishes none of it',
-                async (_case, status, error, arrange) => {
+                async (_case, status, error, loggedReason, arrange) => {
                     const accepted = recipient('ada@example.com')
+                    const refused = recipient('bo@example.com')
                     const single = await send(
                         hogFlow.id,
                         { Authorization: `Bearer ${mintToken(team.id, hogFlow.id)}` },
@@ -5602,25 +6052,61 @@ describe('CDP API', () => {
                     expect(single.status).toEqual(202)
                     intakeRecords = kafkaRecordsOn(api['config'].CDP_INTAKE_TRANSACTIONAL_EMAIL_TOPIC)
                     const release = await arrange()
-                    api['hogFlowManager']['onHogFlowsReloaded'](team.id, [hogFlow.id])
+                    await publishHogFlowReload(hogFlow.id)
 
                     const retry = await Promise.resolve(
                         sendBatch(TEMPLATE, {
                             variables: body.variables,
-                            recipients: [accepted, recipient('bo@example.com')],
+                            recipients: [accepted, refused],
                         })
                     ).finally(() => release?.())
 
                     expect(retry.status).toEqual(status)
                     expect(retry.body).toEqual({ error })
                     expect(intakeRecords()).toEqual([])
+                    const acceptedId = single.body.invocation_id
+                    const attemptsOf = (to: string) => {
+                        const rows = emailStatusRows().filter(
+                            (row) => row.recipient === to && row.message_id !== acceptedId
+                        )
+                        return {
+                            messages: new Set(rows.map((row) => row.message_id)).size,
+                            rows: rows.map(({ status, reason }) => ({ status, reason })),
+                        }
+                    }
+                    expect([attemptsOf(accepted.to), attemptsOf(refused.to)]).toEqual(
+                        [accepted, refused].map(() =>
+                            loggedReason
+                                ? {
+                                      messages: 1,
+                                      rows: [
+                                          { status: 'failed', reason: loggedReason },
+                                          { status: 'queued', reason: '' },
+                                      ],
+                                  }
+                                : { messages: 0, rows: [] }
+                        )
+                    )
+                    const refusedIds = emailStatusRows()
+                        .filter(
+                            (row) =>
+                                [accepted.to, refused.to].some((to) => to === row.recipient) &&
+                                row.message_id !== acceptedId
+                        )
+                        .map((row) => row.message_id)
+                    expect(new Set(refusedIds).size).toEqual(loggedReason ? 2 : 0)
+                    expect(
+                        emailStatusRows()
+                            .filter((row) => row.message_id === acceptedId)
+                            .map(({ status }) => status)
+                    ).toEqual(['queued'])
                 }
             )
 
             it('refuses a whole batch of a marketing email when the team is over its email quota, without waiting on its recipients', async () => {
                 await setTeamQuotaLimited(hub, team, 'workflow_emails', true)
                 const read = stallSuppressionReads()
-                api['refusalDeadline'] = () => new Promise<void>(() => {})
+                api['transactionalEmail']['refusalDeadline'] = () => new Promise<void>(() => {})
                 // An address no other test sends to, so no cached verdict answers before the held read.
                 const fresh = recipient(`ada-${new UUIDT().toString()}@example.com`)
                 try {
@@ -5658,6 +6144,14 @@ describe('CDP API', () => {
                     CODE,
                     () => ({
                         send: { ...codeSend, cc: ['cy@example.com'] },
+                        recipients: [recipient('ada@example.com')],
+                    }),
+                ],
+                [
+                    'a message category on its send',
+                    CODE,
+                    () => ({
+                        send: { ...codeSend, category: { id: 'news', type: 'marketing' } },
                         recipients: [recipient('ada@example.com')],
                     }),
                 ],
@@ -5706,7 +6200,11 @@ describe('CDP API', () => {
             it.each([
                 [
                     'its claim lookup',
-                    () => api['hogflowQueue'] as unknown as Record<string, (...args: unknown[]) => unknown>,
+                    () =>
+                        api['transactionalEmail']['hogflowQueue'] as unknown as Record<
+                            string,
+                            (...args: unknown[]) => unknown
+                        >,
                     'findIdempotencyKeys',
                     1,
                 ],
@@ -5745,7 +6243,7 @@ describe('CDP API', () => {
 
             it('answers each recipient with its own broker result when one ack fails and another succeeds', async () => {
                 const [unacked, acked] = [recipient('ada@example.com'), recipient('bo@example.com')]
-                const outputs = api['outputs']
+                const outputs = api['transactionalEmail']['outputs']
                 // The status rows' spy already wraps this instance's method, so the pass-through calls the class's own.
                 const produce = Object.getPrototypeOf(outputs).produce as typeof outputs.produce
                 jest.spyOn(outputs, 'produce').mockImplementation(((...args: Parameters<typeof produce>) =>
@@ -5812,15 +6310,6 @@ describe('CDP API', () => {
                 expect(intakeRecords()).toEqual([])
             })
 
-            it('refuses a code send batch in an archived category and publishes nothing', async () => {
-                const archived = { ...codeSend, category: { id: 'news', type: 'transactional', archived: true } }
-
-                const res = await sendBatch(CODE, { send: archived, recipients: [recipient('ada@example.com')] })
-
-                expect([res.status, res.body]).toEqual([400, { error: 'category_not_found' }])
-                expect(intakeRecords()).toEqual([])
-            })
-
             describe('on a pod of its own', () => {
                 const served: { cdpApi: CdpApi; server: Server }[] = []
                 const servedWith = async (
@@ -5859,7 +6348,7 @@ describe('CDP API', () => {
                     const pod = served[served.length - 1].cdpApi
                     const read = stallSuppressionReads()
                     let expire!: () => void
-                    pod['refusalDeadline'] = () => new Promise<void>((done) => (expire = done))
+                    pod['transactionalEmail']['refusalDeadline'] = () => new Promise<void>((done) => (expire = done))
                     const holder = recipient(`ada-${new UUIDT().toString()}@example.com`)
 
                     const switchedOff = await sendBatchTo(off, TEMPLATE, batchOf(recipient('bo@example.com')))
@@ -5881,38 +6370,80 @@ describe('CDP API', () => {
                     ])
                 })
 
-                it('admits a batch from another team while one team holds its share of the pod', async () => {
-                    const otherTeamId = await createTeam(hub.postgres, team.organization_id)
-                    const otherFlow = await insertHogFlow({
-                        ...transactionalFlow('api', 'active'),
-                        team_id: otherTeamId,
+                it("refuses a batch from an organization holding its share across two teams, as not sendable for a workflow it cannot send, and admits another organization's", async () => {
+                    const flowOf = async (teamId: number) => ({
+                        teamId,
+                        flowId: (await insertHogFlow({ ...transactionalFlow('api', 'active'), team_id: teamId })).id,
                     })
-                    const { app: two } = await servedWith({
-                        CDP_TRANSACTIONAL_EMAIL_BATCH_MAX_REQUESTS: 2,
-                    })
-                    const releaseTeamSlot = served[served.length - 1].cdpApi['transactionalEmailBatchCapacity'].admit(
-                        team.id
-                    )!
+                    const ownTeam = { teamId: team.id, flowId: hogFlow.id }
+                    const sameOrg = await flowOf(await createTeam(hub.postgres, team.organization_id))
+                    const otherOrg = await flowOf(
+                        await createTeam(hub.postgres, await createOrganization(hub.postgres))
+                    )
+                    const archivedOfOrg = {
+                        teamId: sameOrg.teamId,
+                        flowId: (
+                            await insertHogFlow({ ...transactionalFlow('api', 'archived'), team_id: sameOrg.teamId })
+                        ).id,
+                    }
+                    const { app: four } = await servedWith({ CDP_TRANSACTIONAL_EMAIL_BATCH_MAX_REQUESTS: 4 })
+                    const sendAs = ({ teamId, flowId }: { teamId: number; flowId: string }, to: string) =>
+                        supertest(four)
+                            .post(`/api/projects/${teamId}/hog_flows/${flowId}/${TEMPLATE}`)
+                            .set({
+                                Authorization: `Bearer ${mintToken(teamId, flowId, { claims: { kind: kindOf(TEMPLATE) } })}`,
+                            })
+                            .send(batchOf(recipient(to)))
+                            .then((answer) => answer)
+                    const pod = served[served.length - 1].cdpApi
+                    const read = stallSuppressionReads()
+                    const expiries: (() => void)[] = []
+                    pod['transactionalEmail']['refusalDeadline'] = () =>
+                        new Promise<void>((done) => expiries.push(done))
+                    const heldAt = (reached: Promise<void>, request: Promise<supertest.Response>) =>
+                        Promise.race([
+                            reached,
+                            request.then(({ status }) => {
+                                throw new Error(`a held batch answered ${status} before its suppression read`)
+                            }),
+                        ])
 
-                    const sameTeam = await sendBatchTo(two, TEMPLATE, batchOf(recipient('bo@example.com')))
-                    const otherTeam = await supertest(two)
-                        .post(`/api/projects/${otherTeamId}/hog_flows/${otherFlow.id}/${TEMPLATE}`)
-                        .set({
-                            Authorization: `Bearer ${mintToken(otherTeamId, otherFlow.id, { claims: { kind: kindOf(TEMPLATE) } })}`,
-                        })
-                        .send(batchOf(recipient('cy@example.com')))
-                    releaseTeamSlot()
-                    const ada = recipient('ada@example.com')
-                    const afterRelease = await sendBatchTo(two, TEMPLATE, batchOf(ada))
+                    const holders: Promise<supertest.Response>[] = []
+                    let thirdOfOrg: supertest.Response
+                    let notSendableOfOrg: supertest.Response[]
+                    let ofOtherOrg: supertest.Response
+                    try {
+                        holders.push(sendAs(ownTeam, `ada-${new UUIDT().toString()}@example.com`))
+                        await heldAt(read.reached, holders[0])
+                        const secondRead = read.next()
+                        holders.push(sendAs(sameOrg, `bo-${new UUIDT().toString()}@example.com`))
+                        await heldAt(secondRead, holders[1])
+                        read.pass()
+                        thirdOfOrg = await sendAs(sameOrg, 'cy@example.com')
+                        notSendableOfOrg = [
+                            await sendAs(archivedOfOrg, 'ed@example.com'),
+                            await sendAs({ ...sameOrg, flowId: otherOrg.flowId }, 'fy@example.com'),
+                        ]
+                        ofOtherOrg = await sendAs(otherOrg, 'di@example.com')
+                    } finally {
+                        read.release()
+                        expiries.forEach((expire) => expire())
+                        await Promise.allSettled(holders)
+                    }
+                    const held = await Promise.all(holders)
 
-                    expect([sameTeam.status, sameTeam.body]).toEqual([503, { error: 'over_capacity' }])
-                    expect([otherTeam.status, otherTeam.body.results]).toEqual([
+                    expect([thirdOfOrg.status, thirdOfOrg.body]).toEqual([503, { error: 'over_capacity' }])
+                    expect(notSendableOfOrg.map(({ status, body }) => [status, body])).toEqual([
+                        [400, { error: 'not_sendable' }],
+                        [400, { error: 'not_sendable' }],
+                    ])
+                    expect([ofOtherOrg.status, ofOtherOrg.body.results]).toEqual([
                         200,
                         [{ status: 202, body: expect.objectContaining({ status: 'queued' }) }],
                     ])
-                    expect([afterRelease.status, afterRelease.body.results]).toEqual([
-                        200,
-                        [{ status: 202, body: queuedAs(runIdOf(ada)) }],
+                    expect(held.map(({ status, body }) => [status, body.results[0].status])).toEqual([
+                        [200, 202],
+                        [200, 202],
                     ])
                 })
 
@@ -5985,7 +6516,7 @@ describe('CDP API', () => {
             })
 
             afterEach(() => {
-                api['batchResolverProducer'] = null
+                api['transactionalEmail']['batchResolverProducer'] = null
             })
 
             it('moves and cancels a keyed scheduled send by its id, and dates every status row of it alike', async () => {
@@ -6280,8 +6811,8 @@ describe('CDP API', () => {
                 it('fails closed when the transactional email JWT key is not provisioned', async () => {
                     const messageId = await scheduleSend()
                     const before = await storedJob(messageId)
-                    const savedJwt = api['manageTransactionalEmailJwt']
-                    api['manageTransactionalEmailJwt'] = new ScopedServiceJwt(
+                    const savedJwt = api['transactionalEmail']['manageTransactionalEmailJwt']
+                    api['transactionalEmail']['manageTransactionalEmailJwt'] = new ScopedServiceJwt(
                         PosthogJwtAudience.WORKFLOWS_MANAGE_TRANSACTIONAL_EMAIL,
                         ''
                     )
@@ -6291,7 +6822,7 @@ describe('CDP API', () => {
                         expect(res.status).toEqual(503)
                         expect(await storedJob(messageId)).toEqual(before)
                     } finally {
-                        api['manageTransactionalEmailJwt'] = savedJwt
+                        api['transactionalEmail']['manageTransactionalEmailJwt'] = savedJwt
                     }
                 })
             })
@@ -6814,7 +7345,7 @@ describe('CDP API', () => {
         beforeEach(async () => {
             teamId = await createTeam(hub.postgres, team.organization_id)
             otherTeamId = await createTeam(hub.postgres, team.organization_id)
-            api['attachmentUploads'] = uploadsFor(`${teamId},${otherTeamId}`)
+            api['transactionalEmail']['attachmentUploads'] = uploadsFor(`${teamId},${otherTeamId}`)
         })
 
         afterAll(() => {
@@ -6982,7 +7513,9 @@ describe('CDP API', () => {
         })
 
         it('refuses a team past its daily upload bytes, not another team, and counts neither present files nor refused requests', async () => {
-            api['attachmentUploads'] = uploadsFor(`${teamId},${otherTeamId}`, { maxBytesPerTeamDay: 100 })
+            api['transactionalEmail']['attachmentUploads'] = uploadsFor(`${teamId},${otherTeamId}`, {
+                maxBytesPerTeamDay: 100,
+            })
             const stored = pdf()
             const [slot] = (await requestUploads(teamId, asked(stored))).body.files
             expect(await putBytesWithoutSignedContentLength(slot, stored.bytes)).toBe(200)
@@ -7026,7 +7559,7 @@ describe('CDP API', () => {
                     }),
             ],
         ])('answers 503 delivery_unavailable when %s', async (_name, uploads) => {
-            api['attachmentUploads'] = uploads()
+            api['transactionalEmail']['attachmentUploads'] = uploads()
 
             const res = await requestUploads(teamId, asked(pdf()))
 

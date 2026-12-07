@@ -49,6 +49,7 @@ import type {
     ReplayScannerApi,
     ReplayScannerBackfillApi,
     RetryResponseApi,
+    ScannerBreakdownReadoutApi,
     ScannerCreatorsResponseApi,
     ScannerDashboardResponseApi,
     ScannerImpactApi,
@@ -532,7 +533,7 @@ export const getVisionObservationsRetryCreateUrl = (projectId: string, id: strin
 }
 
 /**
- * Delete a failed or ineligible observation and re-run its scanner on the same recording. Returns 202 with the workflow handle.
+ * Re-run the scanner on a failed or ineligible observation's recording, in place. Returns 202 with the workflow handle.
  */
 export const visionObservationsRetryCreate = async (
     projectId: string,
@@ -1216,6 +1217,24 @@ export const visionScannersBackfillsEstimateCreate = async (
     })
 }
 
+export const getVisionScannersBreakdownListUrl = (projectId: string, scannerId: string) => {
+    return `/api/projects/${projectId}/vision/scanners/${scannerId}/breakdown/`
+}
+
+/**
+ * Breakdown for a scanner whose scope labels the sessions it watches: observation counts and distinct people per label, plus the aggregate for the scanner's own answer format. A monitor reports its verdict mix, a classifier its tag shares, a scorer its score spread, and a summarizer none, because prose is compared by its scout rather than counted.
+ */
+export const visionScannersBreakdownList = async (
+    projectId: string,
+    scannerId: string,
+    options?: RequestInit
+): Promise<ScannerBreakdownReadoutApi> => {
+    return apiMutator<ScannerBreakdownReadoutApi>(getVisionScannersBreakdownListUrl(projectId, scannerId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
 export const getVisionScannersObservationsListUrl = (
     projectId: string,
     scannerId: string,
@@ -1414,7 +1433,7 @@ export const getVisionScannersObservationsRetryCreateUrl = (projectId: string, s
 }
 
 /**
- * Delete a failed or ineligible observation and re-run its scanner on the same recording. Returns 202 with the workflow handle.
+ * Re-run the scanner on a failed or ineligible observation's recording, in place. Returns 202 with the workflow handle.
  */
 export const visionScannersObservationsRetryCreate = async (
     projectId: string,
@@ -1643,7 +1662,7 @@ export const getVisionScannersVariantsListUrl = (projectId: string, scannerId: s
 }
 
 /**
- * Per-variant readout for an experiment scanner: observation counts, distinct people, median session length, sampling rate and latest observations per variant, read live, plus the digests and differences of the scanner's variant analysis scout.
+ * Per-variant readout for a scanner that watches an experiment: observation counts, distinct people, median session length, sampling rate and latest observations per variant, read live, plus the digests and differences of the scanner's variant analysis scout.
  */
 export const visionScannersVariantsList = async (
     projectId: string,

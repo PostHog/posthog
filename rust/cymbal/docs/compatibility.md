@@ -16,7 +16,7 @@ A cymbal version that does not know the header answers with the array described 
 | `ok` | The event was processed. `value` is the same `AnyEvent` shape with updated `properties`. |
 | `drop` | The normal cymbal pipeline dropped the event. `reason` is `suppressed`, `suppressed_by_rule`, `rate_limited_per_issue`, or `rate_limited_project`. |
 | `fail` | The event's own data cannot be processed, such as a malformed event or `properties` that is not an object. The resolution service can also report an item as poison, but does not yet. The code is `invalid_input`. |
-| `retry` | The resolution pool did not resolve the event, but resolved another event of the request. The code is `deadline_exceeded` when the resolution deadline passed, and `resolution_unavailable` when every attempt on a resolution pod failed. |
+| `retry` | The event needs another attempt. The code is `deadline_exceeded` when the resolution deadline passed, `resolution_unavailable` when every attempt on a resolution pod failed, or `issue_disappeared` when the issue disappears during linking even after a fresh lookup. |
 
 The Node.js error-tracking consumer sends a `retry` event to its overflow lane.
 The overflow lane, and a consumer without an overflow lane, resend it in its own request after a growing wait while `ERROR_TRACKING_CYMBAL_RETRY_SOFT_DEADLINE_MS` allows, and send it to the DLQ when it still asks to retry after the last resend.
@@ -28,7 +28,7 @@ A request with more events than `PROCESS_MAX_EVENTS_PER_REQUEST` (10000 by defau
 
 An `ok` event that has `$cymbal_errors` also carries an `error_tracking_exception_processing_errors` warning with those errors.
 
-When no event of the request resolved and at least one would answer `retry`, the request fails with a 500 and no event answers `retry`.
+When remote resolution resolves no event in the request and at least one would answer `retry`, the request fails with a 500 instead of returning item results.
 Any other failure that can come from a dependency, such as a database or Kafka error, also fails the whole request, as the contract requires.
 It fails with a 503 when the dependency could not be reached or could not take the work, such as a Postgres connection or pool error, a Redis timeout or a Kafka produce timeout, because the events are not at fault.
 It fails with a 500 otherwise, because an event can cause it, such as a value Postgres rejects.

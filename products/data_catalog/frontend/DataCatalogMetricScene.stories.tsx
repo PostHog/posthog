@@ -47,7 +47,7 @@ const DRIFTED_MARKDOWN_METRIC = metric({
     status: 'approved',
     is_drifted: true,
     source_insight_short_id: 'abc123',
-    approved_by: { id: 2, uuid: 'user-2', email: 'sam@example.com', hedgehog_config: null },
+    approved_by: { id: 2, uuid: 'user-2', email: 'sam@example.com', type: 'human', hedgehog_config: null },
     approved_at: '2026-09-02T09:00:00Z',
     created_source: 'user',
 })
@@ -64,7 +64,7 @@ const meta: Meta<StoryProps> = {
         layout: 'padded',
         viewMode: 'story',
         mockDate: '2026-09-04',
-        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV, FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
+        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV],
         testOptions: { snapshotBrowsers: [] },
     },
     render: ({ metric: storyMetric, className }) => {
@@ -110,11 +110,7 @@ export const QuillProposedSqlMetricNarrow: Story = { args: { className: 'w-130 @
 
 export const QuillWithSceneMenuBar: Story = {
     parameters: {
-        featureFlags: [
-            FEATURE_FLAGS.TODAY_RAIL_NAV,
-            FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE,
-            FEATURE_FLAGS.SCENE_MENU_BAR,
-        ],
+        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV, FEATURE_FLAGS.SCENE_MENU_BAR],
     },
 }
 

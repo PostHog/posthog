@@ -15,6 +15,7 @@ axum = { workspace = true }
 metrics = { workspace = true }
 common-metrics = { path = "../common/metrics" }
 common-alloc = { path = "../common/alloc" }
+common-log-redaction = { path = "../common/log-redaction" }
 common-continuous-profiling = { path = "../common/continuous_profiling" }
 common-kafka = { path = "../common/kafka" }
 common-database = { path = "../common/database" }
@@ -77,6 +78,8 @@ tower.workspace = true
 zstd = "0.13"
 testcontainers = { workspace = true }
 metrics-util = { workspace = true }
+# `test-util` enables the paused clock (`start_paused`) the batch budget tests run on.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

@@ -56,6 +56,10 @@ TIMESERIES_SCROLL_UNSUPPORTED_ERROR = "returned a full page of timeseries events
 # A page over MAX_PAGE_RESPONSE_BYTES is asked for again with half the rows. A single row that is
 # still over the cap cannot be read at all. This string is matched by `get_non_retryable_errors`.
 ROW_TOO_LARGE_ERROR = "returned a single row larger than the response size cap"
+# The first page of an entity sweep has fixed parameters, so a 400 there means the instance's entity
+# registry does not have the entity type: it was added in a newer DataHub version. This string is
+# matched by `get_non_retryable_errors`.
+ENTITY_TYPE_NOT_SUPPORTED_ERROR = "DataHub instance does not have this entity type"
 
 
 class DatahubRetryableError(Exception):
@@ -75,6 +79,10 @@ class DatahubTooManyPagesError(Exception):
 
 
 class DatahubTimeseriesScrollUnsupportedError(Exception):
+    pass
+
+
+class DatahubEntityTypeNotSupportedError(Exception):
     pass
 
 
@@ -362,6 +370,10 @@ def get_rows(
                 scroll_id = None
                 resuming = False
                 continue
+            if scroll_id is None and status == 400 and not config.timeseries_aspect:
+                raise DatahubEntityTypeNotSupportedError(
+                    f"{ENTITY_TYPE_NOT_SUPPORTED_ERROR} ({config.entity_type})"
+                ) from exc
             raise
         resuming = False
         requested_rows += page_size
@@ -517,8 +529,9 @@ def check_endpoint_permissions(
     """Probe each entity endpoint and report which ones the token cannot read.
 
     Returns ``{endpoint: None}`` when reachable and ``{endpoint: reason}`` on a real denial
-    (401/403). Transient failures (throttles, 5xx, network blips) are not permission problems,
-    so they report as reachable rather than blocking the schema picker.
+    (401/403), or when the instance's DataHub version does not have the entity type (400).
+    Transient failures (throttles, 5xx, network blips) are not permission problems, so they
+    report as reachable rather than blocking the schema picker.
     """
     base_url = normalize_instance_url(instance_url)
     hostname = _validated_hostname(base_url)
@@ -548,6 +561,10 @@ def check_endpoint_permissions(
         elif response.status_code == 403:
             results[endpoint] = (
                 _error_message(response) or "Your DataHub access token lacks the view privilege for this entity type"
+            )
+        elif response.status_code == 400 and not config.timeseries_aspect:
+            results[endpoint] = (
+                "Your DataHub version does not have this entity type. Upgrade DataHub to sync this table."
             )
         else:
             results[endpoint] = None

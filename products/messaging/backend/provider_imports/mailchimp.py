@@ -27,7 +27,6 @@ from posthog.dataclasses import frozen
 from posthog.integrations import IntegrationManager, IntegrationRecord
 
 from products.messaging.backend.models.message_suppression import SuppressionSource
-from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.provider_import_run import ImportProviderKey, ProviderImportRun
 from products.messaging.backend.models.transactional_email_key import lock_team_keys
 from products.messaging.backend.provider_imports.base import (
@@ -67,6 +66,7 @@ from products.messaging.backend.services.imported_data import (
     import_categories,
     import_opt_outs,
     import_suppressions,
+    taken_template_keys,
 )
 from products.messaging.backend.services.mailchimp_client import (
     MailchimpAPIError,
@@ -78,6 +78,7 @@ from products.messaging.backend.services.mailchimp_client import (
     quoted,
 )
 from products.messaging.backend.services.message_templates import create_template, with_editor_design
+from products.workflows.backend.facade.contracts import EmailImageSource
 from products.workflows.backend.facade.people_import import MAX_SOURCE_NAME_LENGTH, described_static_cohorts
 
 logger = logging.getLogger(__name__)
@@ -202,7 +203,13 @@ class MailchimpImportProvider(ImportProvider):
     key = ImportProviderKey.MAILCHIMP.value
     label = ImportProviderKey.MAILCHIMP.label
     retains_credentials = False
-    feature_flag = "workflows-mailchimp-import"
+    image_source = EmailImageSource(
+        key="mailchimp",
+        label="Mailchimp",
+        hosts=("mcusercontent.com", "gallery.mailchimp.com", "cdn-images.mailchimp.com"),
+        # Subdomains serve resized copies.
+        host_suffixes=("mcusercontent.com",),
+    )
     api_key_label = "Mailchimp API key"
     api_key_help = (
         "Mailchimp API keys can read and change everything in your account. PostHog only reads from it, deletes the "
@@ -219,8 +226,6 @@ class MailchimpImportProvider(ImportProvider):
         "Mailchimp fills merge tags such as *|COMPANY|* from the audience. PostHog reads *|FNAME|* and *|LNAME|* "
         "from the first_name and last_name person properties and every other tag from the property of the same "
         "name. The Contacts step fills these in from your merge fields. Send them to PostHog for people who join later.",
-        "Mailchimp keeps hosting the images in your emails. Upload them to PostHog before you close your Mailchimp "
-        "account.",
         "Recipients see the imported audience and group names on the email preferences page. Rename any you don't "
         "want them to see.",
         "Import once more right before you delete an audience or close your Mailchimp account. PostHog can't see who "
@@ -252,6 +257,7 @@ class MailchimpImportProvider(ImportProvider):
             ),
             count_labels=(
                 ("created", "New categories"),
+                ("matched", "Matched an existing category"),
                 ("already_present", "Already in PostHog, left as they are"),
                 ("empty_audiences", "Empty audiences, not imported"),
                 ("opted_out", "People with a new opt-out"),
@@ -273,6 +279,7 @@ class MailchimpImportProvider(ImportProvider):
             ),
             count_labels=(
                 ("created", "New categories"),
+                ("matched", "Matched an existing category"),
                 ("already_present", "Already in PostHog, left as they are"),
                 ("hidden_groups", "Hidden group categories, not imported"),
                 ("opted_out", "People with a new group opt-out"),
@@ -696,7 +703,7 @@ def _fetch_audiences(
 def _save_left_members(context: ImportContext, target: _Target, items: list[dict[str, Any]], first: bool) -> SavedPage:
     audience = target.details["audience"]
     category = _audience_category(audience)
-    result = import_categories(context.team_id, [category], context.created_by_id)
+    result = import_categories(context.team_id, [category], context.created_by_id, context.category_matches)
     category_id = result.ids_by_key.get(category.key)
     left: dict[str, list[str]] = {}
     invalid = 0
@@ -718,7 +725,7 @@ def _save_left_members(context: ImportContext, target: _Target, items: list[dict
     if first and target.details.get("first"):
         stats = _as_dict(audience.get("stats"))
         members = int(stats.get("member_count") or 0)
-        counts |= {"created": result.created, "already_present": result.already_present}
+        counts |= {"created": result.created, "matched": result.matched, "already_present": result.already_present}
         items_out = (
             ImportItem(
                 label=_audience_name(audience),
@@ -734,7 +741,7 @@ def _save_left_members(context: ImportContext, target: _Target, items: list[dict
                 ),
             ),
         )
-    return SavedPage(imported=changed, counts=counts, items=items_out)
+    return SavedPage(imported=changed, counts=counts, items=items_out, category_matches=result.matches)
 
 
 @frozen
@@ -816,7 +823,9 @@ def _fetch_groups(
 def _save_group_members(context: ImportContext, target: _Target, items: list[dict[str, Any]], first: bool) -> SavedPage:
     groups: tuple[_Group, ...] = target.details["groups"]
     left = target.details["status"] in LEFT_STATUSES
-    result = import_categories(context.team_id, [group.category for group in groups], context.created_by_id)
+    result = import_categories(
+        context.team_id, [group.category for group in groups], context.created_by_id, context.category_matches
+    )
     opt_outs: dict[str, list[str]] = {}
     invalid = 0
     for item in items:
@@ -842,7 +851,7 @@ def _save_group_members(context: ImportContext, target: _Target, items: list[dic
     }
     items_out: tuple[ImportItem, ...] = ()
     if first and target.details.get("first"):
-        counts |= {"created": result.created, "already_present": result.already_present}
+        counts |= {"created": result.created, "matched": result.matched, "already_present": result.already_present}
         audience = _audience_name(target.details["audience"])
         names = ", ".join(group.name for group in groups[:_MAX_NOTED_ITEMS])
         more = f" and {len(groups) - _MAX_NOTED_ITEMS} more" if len(groups) > _MAX_NOTED_ITEMS else ""
@@ -858,7 +867,7 @@ def _save_group_members(context: ImportContext, target: _Target, items: list[dic
                 ),
             ),
         )
-    return SavedPage(imported=changed, counts=counts, items=items_out)
+    return SavedPage(imported=changed, counts=counts, items=items_out, category_matches=result.matches)
 
 
 def _carry_to_every_spelling(context: ImportContext, addresses: Iterable[str]) -> None:
@@ -1390,6 +1399,9 @@ def _paged_emails(
     for start in range(0, len(remaining), EMAILS_PER_PAGE):
         chunk = remaining[start : start + EMAILS_PER_PAGE]
         emails = [read(key) for key in chunk]
+        if context.images.enabled:
+            taken = taken_template_keys(context.team_id, [email.key for email in emails])
+            context.images.copy(email.html for email in emails if email.key not in taken)
         is_last = start + EMAILS_PER_PAGE >= len(remaining)
         yield ImportPage(
             processed=len(chunk),
@@ -1647,10 +1659,7 @@ class _PendingTemplate:
 def _save_emails(context: ImportContext, emails: list[_Email]) -> SavedPage:
     senders = _senders(context.team_id)
     keys = [email.key for email in emails]
-    # A deleted template counts too: importing again must not bring back one someone deleted.
-    taken = set(
-        MessageTemplate.objects.filter(team_id=context.team_id, key__in=keys).values_list("key", flat=True)
-    ) | code_email_keys(context.team_id, keys)
+    taken = taken_template_keys(context.team_id, keys)
     items: list[ImportItem] = []
     pending: list[_PendingTemplate] = []
     counts: Counter[str] = Counter()
@@ -1680,7 +1689,8 @@ def _save_emails(context: ImportContext, emails: list[_Email]) -> SavedPage:
         converted = convert_email(
             source.subject, source.html, source.text, source.fixed, expects_subject=source.has_subject
         )
-        email: dict[str, Any] = with_editor_design({"subject": converted.subject, "html": converted.html})
+        placed = context.images.place(converted.html)
+        email: dict[str, Any] = with_editor_design({"subject": converted.subject, "html": placed.html})
         if converted.text:
             email["text"] = converted.text
         preview_notes: tuple[str, ...] = ()
@@ -1693,7 +1703,12 @@ def _save_emails(context: ImportContext, emails: list[_Email]) -> SavedPage:
         sender_notes: tuple[str, ...] = ()
         if source.from_email:
             sender_notes = apply_sender(email, source.from_name, source.from_email, senders)
-        image_notes = (HOSTED_IMAGES_NOTE,) if _MAILCHIMP_IMAGE.search(email["html"]) else ()
+        # With copying on, the placed notes name what still loads from Mailchimp.
+        image_notes = (
+            placed.notes
+            if context.images.enabled
+            else ((HOSTED_IMAGES_NOTE,) if _MAILCHIMP_IMAGE.search(email["html"]) else ())
+        )
         notes = (*source.notes, *converted.notes, *preview_notes, *converted.send_notes, *image_notes, *sender_notes)
         fields = {
             "name": source.label,

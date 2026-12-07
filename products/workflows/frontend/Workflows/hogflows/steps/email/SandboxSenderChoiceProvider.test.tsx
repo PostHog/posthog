@@ -5,9 +5,6 @@ import { Node } from '@xyflow/react'
 import { BindLogic, useValues } from 'kea'
 import { router } from 'kea-router'
 
-import { FEATURE_FLAGS } from 'lib/constants'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
-
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { IntegrationType } from '~/types'
@@ -178,11 +175,6 @@ function useSenderMocks(senders: IntegrationType[]): void {
     useMocks({ get: { '/api/projects/:team_id/integrations/': { results: senders, next: null } } })
 }
 
-function showSenderRow(show = true): void {
-    featureFlagLogic.mount()
-    featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.WORKFLOWS_EMAIL_HEADER]: show })
-}
-
 let savedStep: HogFlowAction
 
 function savedWorkflow(): Record<string, unknown> {
@@ -285,10 +277,9 @@ describe('SandboxSenderChoiceProvider', () => {
         expect(storedStep()).toMatchObject({ type: 'function_email', config: { run_link_tag_enabled: false } })
     })
 
-    it.each<[string, string, HogFlowAction, IntegrationType[], string, string]>([
+    it.each<[string, HogFlowAction, IntegrationType[], string, string]>([
         [
             'an own step to the PostHog test sender',
-            'legacy',
             ownStep(),
             [VERIFYING_SENDER],
             'PostHog test sender',
@@ -296,36 +287,15 @@ describe('SandboxSenderChoiceProvider', () => {
         ],
         [
             'a sandbox step to an own sender',
-            'legacy',
-            SANDBOX_STEP,
-            [OWN_SENDER, SECOND_SENDER],
-            'hello@example.com',
-            'function_email',
-        ],
-        [
-            'an own step to the PostHog test sender',
-            'sender row',
-            ownStep(),
-            [VERIFYING_SENDER],
-            'PostHog test sender',
-            'email_sandbox',
-        ],
-        [
-            'a sandbox step to an own sender',
-            'sender row',
             SANDBOX_STEP,
             [OWN_SENDER, SECOND_SENDER],
             'hello@example.com',
             'function_email',
         ],
     ])(
-        'switches %s from the open editor with the %s header, which stays open and keeps a canvas edit not yet exported',
-        async (_, header, step, senders, sender, expected) => {
+        'switches %s from the open editor, which stays open and keeps a canvas edit not yet exported',
+        async (_, step, senders, sender, expected) => {
             useSenderMocks(senders)
-            featureFlagLogic.mount()
-            featureFlagLogic.actions.setFeatureFlags([], {
-                [FEATURE_FLAGS.WORKFLOWS_EMAIL_HEADER]: header === 'sender row',
-            })
             await renderStep(step)
             await editCanvasInTheOpenEditor()
 
@@ -340,20 +310,16 @@ describe('SandboxSenderChoiceProvider', () => {
         }
     )
 
-    it.each(['legacy', 'sender row'])(
-        'moves a sandbox step to the own sender picked in the From picker, with the %s header',
-        async (header) => {
-            useSenderMocks([OWN_SENDER, SECOND_SENDER])
-            showSenderRow(header === 'sender row')
-            await renderStep(SANDBOX_STEP)
+    it('moves a sandbox step to the own sender picked in the From picker', async () => {
+        useSenderMocks([OWN_SENDER, SECOND_SENDER])
+        await renderStep(SANDBOX_STEP)
 
-            fireEvent.click(within(openFromPicker()).getByText('hello@example.com'))
+        fireEvent.click(within(openFromPicker()).getByText('hello@example.com'))
 
-            await waitFor(() =>
-                expect(screen.getByTestId('workflow-email-sender-select')).toHaveTextContent('hello@example.com')
-            )
-        }
-    )
+        await waitFor(() =>
+            expect(screen.getByTestId('workflow-email-sender-select')).toHaveTextContent('hello@example.com')
+        )
+    })
 
     it.each<[string, IntegrationType[], RegExp]>([
         ['a sender is still verifying', [VERIFYING_SENDER], /^hello@example\.com isn't verified yet\.$/],
@@ -361,7 +327,6 @@ describe('SandboxSenderChoiceProvider', () => {
         ['the project has no sender', [], /^$/],
     ])('shows the PostHog test sender without a choice while %s', async (_, senders, warning) => {
         useSenderMocks(senders)
-        showSenderRow()
         await renderStep(SANDBOX_STEP, 'workflow-email-test-sender')
 
         const row = screen.getByTestId('workflow-email-test-sender')
@@ -378,26 +343,19 @@ describe('SandboxSenderChoiceProvider', () => {
         await waitFor(() => expect(document.getElementById('email-domain-another-domain')).toBeInTheDocument())
     })
 
-    it.each<[string, string, IntegrationType[], boolean]>([
-        ['no sender is verified yet', 'legacy', [VERIFYING_SENDER], true],
-        ['the only verified sender stopped sending', 'legacy', [STOPPED_SENDER], true],
-        ['a verified sender can send', 'legacy', [OWN_SENDER], false],
-        ['no sender is verified yet', 'sender row', [VERIFYING_SENDER], true],
-        ['the only verified sender stopped sending', 'sender row', [STOPPED_SENDER], true],
-        ['a verified sender can send', 'sender row', [OWN_SENDER], false],
-    ])(
-        'offers the PostHog test sender on an own step when %s, with the %s header',
-        async (_, header, senders, offered) => {
-            useSenderMocks(senders)
-            showSenderRow(header === 'sender row')
-            await renderStep(ownStep({ from: { integrationId: 7 } }))
-            await waitFor(() => expect(sandboxSenderLogic.values.sandboxStatus).toEqual(SANDBOX_STATUS))
+    it.each<[string, IntegrationType[], boolean]>([
+        ['no sender is verified yet', [VERIFYING_SENDER], true],
+        ['the only verified sender stopped sending', [STOPPED_SENDER], true],
+        ['a verified sender can send', [OWN_SENDER], false],
+    ])('offers the PostHog test sender on an own step when %s', async (_, senders, offered) => {
+        useSenderMocks(senders)
+        await renderStep(ownStep({ from: { integrationId: 7 } }))
+        await waitFor(() => expect(sandboxSenderLogic.values.sandboxStatus).toEqual(SANDBOX_STATUS))
 
-            const menu = openFromPicker()
-            await within(menu).findAllByText(/hello@example\.com/)
-            expect(!!within(menu).queryByText('PostHog test sender')).toEqual(offered)
-        }
-    )
+        const menu = openFromPicker()
+        await within(menu).findAllByText(/hello@example\.com/)
+        expect(!!within(menu).queryByText('PostHog test sender')).toEqual(offered)
+    })
 
     it('offers no sandbox sender when the project has not adopted it', async () => {
         useMocks({

@@ -18,7 +18,7 @@ import { ERRORS_URL, makeErrorListPage } from './testFixtures'
 
 const LIST_PATH = urls.aiObservabilityErrors()
 const COUNTS = { total: 120, increasing: 4, decreasing: 2, maxOccurrences: 128 }
-const PAGE_PARAMS = { date_from: '-7d', filter_test_accounts: 'false', limit: '50', offset: '0' }
+const PAGE_PARAMS = { date_from: '-24h', filter_test_accounts: 'false', limit: '50', offset: '0' }
 const MODEL_FILTER: AnyPropertyFilter = {
     key: '$ai_model',
     value: ['example-model'],
@@ -80,7 +80,7 @@ describe('errorsListLogic', () => {
         jest.restoreAllMocks()
     })
 
-    it('loads the first page of the last seven days with no order and its counts', async () => {
+    it('loads the first page of the last day with no order and its counts', async () => {
         await mountAt(LIST_PATH)
 
         expect(requests).toEqual([PAGE_PARAMS])
@@ -107,8 +107,8 @@ describe('errorsListLogic', () => {
         ['no view for a view the api does not know', 'view=failing', {}],
         [
             'the range and the test accounts switch',
-            'date_from=-24h&filter_test_accounts=true',
-            { date_from: '-24h', filter_test_accounts: 'true' },
+            'date_from=-7d&filter_test_accounts=true',
+            { date_from: '-7d', filter_test_accounts: 'true' },
         ],
     ])('reads once from the url at mount: %s', async (_name, query, params) => {
         await mountAt(`${LIST_PATH}?${query}`)
@@ -149,7 +149,7 @@ describe('errorsListLogic', () => {
         ['the search', () => filtersLogic().actions.setSearch('timeout'), { search: 'timeout' }],
         ['a quick filter', () => filtersLogic().actions.toggleQuickFilter('new'), { view: 'new' }],
         ['the order', () => logic.actions.setOrder('change'), { order: 'change' }],
-        ['the date range', () => shellScopeLogic.actions.setDateRange('-24h', null), { date_from: '-24h' }],
+        ['the date range', () => shellScopeLogic.actions.setDateRange('-7d', null), { date_from: '-7d' }],
         [
             "the shell's test accounts switch",
             () => shellScopeLogic.actions.setFilterTestAccounts(true),

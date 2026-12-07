@@ -1,0 +1,10 @@
+.TapTooltip__content {
+    max-width: 20rem;
+}
+
+.TapTooltip__text {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-line-clamp: 6;
+    -webkit-box-orient: vertical;
+}

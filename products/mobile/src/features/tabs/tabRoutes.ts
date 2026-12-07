@@ -9,6 +9,7 @@ const ROUTES: Record<TabKey, string> = {
     errors: 'errors',
     replay: 'replay',
     web_analytics: 'web-analytics',
+    experiments: 'experiments',
 }
 
 const TABS = Object.keys(ROUTES) as TabKey[]

@@ -5,7 +5,7 @@ import { markdownSpec } from '../../panels/markdown/markdownSpec'
 import { dashboardFromJson } from './dashboardFromJson'
 
 const SPECS = [definePanelSpec(chartSpec([lineSpec])), definePanelSpec(markdownSpec)]
-const tile = (id: string, panel: unknown): unknown => ({ id, place: { x: 0, y: 0, w: 8, h: 4 }, panel })
+const tile = (id: string, panel: unknown): unknown => ({ id, place: { x: 0, y: 0, w: 8, h: 5 }, panel })
 
 describe('dashboardFromJson', () => {
     it('loads a document with a broken panel, settled, and reports only that panel', () => {
@@ -31,8 +31,24 @@ describe('dashboardFromJson', () => {
         const tiles = dashboard!.tabs[0] as { tiles: { id: string; place: { y: number } }[] }
         expect(tiles.tiles.map(({ id, place }) => [id, place.y])).toEqual([
             ['note', 0],
-            ['broken', 4],
+            ['broken', 5],
         ])
+    })
+
+    it('still loads a board whose hover tooltips value comes from a newer client', () => {
+        const { dashboard } = dashboardFromJson(
+            {
+                version: 2,
+                title: 'Newer',
+                hoverTooltips: 'pinned',
+                tabs: [
+                    { id: 'tab', title: 'Tab', tiles: [tile('note', { type: 'markdown', config: { text: 'hi' } })] },
+                ],
+            },
+            SPECS
+        )
+
+        expect(dashboard).not.toBeNull()
     })
 
     it.each([

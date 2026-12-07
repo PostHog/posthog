@@ -1,4 +1,14 @@
-import { IconGlobe, IconGraph, IconPieChart, IconRetentionHeatmap, IconTrends } from '@posthog/icons'
+import {
+    IconFunnels,
+    IconGanttChart,
+    IconGlobe,
+    IconGraph,
+    IconPieChart,
+    IconRetentionHeatmap,
+    IconScatter,
+    IconTrends,
+    IconUserPaths,
+} from '@posthog/icons'
 
 import {
     Icon123,
@@ -24,6 +34,10 @@ export function ChartDisplayIcon({ icon }: { icon: ChartDisplayIconKind }): JSX.
             return <IconCumulativeChart />
         case 'donut':
             return <IconDonutChart />
+        case 'flameGraph':
+            return <IconGanttChart />
+        case 'funnel':
+            return <IconFunnels />
         case 'horizontalBar':
             return <IconGraph className="rotate-90" />
         case 'line':
@@ -36,6 +50,10 @@ export function ChartDisplayIcon({ icon }: { icon: ChartDisplayIconKind }): JSX.
             return <IconPieChart />
         case 'proportionBar':
             return <IconProportionBarChart />
+        case 'sankey':
+            return <IconUserPaths />
+        case 'scatter':
+            return <IconScatter />
         case 'table':
             return <IconTableChart />
         case 'worldMap':

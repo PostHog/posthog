@@ -74,6 +74,34 @@ class RefusedEverywhere(DeliveryError):
     """
 
 
+class DestinationUnavailable(DeliveryError):
+    """The destination answered without taking the message, in a way a later attempt can get past, such as a 503.
+
+    The send is retried. The fault is at the destination, so the platform's own reliability metrics
+    count this apart from a failure.
+    """
+
+
+class FailedAtDestinations(DeliveryError):
+    """A delivery whose every failed send was the destination's fault, and at least one may pass on a retry.
+
+    The caller retries it. When the retries run out, the delivery ends without a failure, because
+    only the destination's owner can fix it.
+    """
+
+
+def at_destination(error: Exception) -> bool:
+    """Whether a failed send was the destination's fault rather than the platform's."""
+    return isinstance(error, DestinationMisconfigured | DestinationUnavailable)
+
+
+def delivery_failure(*, retryable: bool, at_destinations_only: bool) -> type[DeliveryError]:
+    """The error a delivery with failed sends raises, so the caller can tell the platform's failures apart."""
+    if not at_destinations_only:
+        return DeliveryError
+    return FailedAtDestinations if retryable else RefusedEverywhere
+
+
 class DeliveryTransport(Protocol):
     provider: str
 

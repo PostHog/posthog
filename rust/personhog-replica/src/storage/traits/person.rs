@@ -3,9 +3,8 @@ use uuid::Uuid;
 
 use crate::storage::error::StorageResult;
 use crate::storage::types::{
-    DeletePersonsOutcome, Person, PersonListEntry, PersonTombstoneQueueEntry,
-    PersonVersionFloorResult, SplitResult, TombstoneTarget, TombstonedDeleteOutcome,
-    TombstonedPerson,
+    Person, PersonListEntry, PersonTombstoneQueueEntry, PersonVersionFloorResult, SplitResult,
+    TombstoneTarget, TombstonedDeleteOutcome, TombstonedPerson,
 };
 
 /// Person lookup operations by ID, UUID, and distinct ID
@@ -54,13 +53,6 @@ pub trait PersonLookup: Send + Sync {
     ) -> StorageResult<Vec<((i64, String), Option<Person>)>>;
 
     // Deletes
-
-    /// Tombstones the persons and reports the versions written for the ClickHouse tombstones.
-    async fn delete_persons(
-        &self,
-        team_id: i64,
-        uuids: &[Uuid],
-    ) -> StorageResult<DeletePersonsOutcome>;
 
     /// Delete persons that are still tombstoned, at most `max_rows` dependent rows per call:
     /// persons that fit the budget go whole, the first that does not is trimmed with the leftover
@@ -140,15 +132,6 @@ pub trait PersonLookup: Send + Sync {
         distinct_id: &str,
         min_version: i64,
     ) -> StorageResult<Option<Person>>;
-
-    /// Bump a person's version to `min_version`, but only when the stored version is
-    /// lower (the update never lowers a version). Returns whether a row was updated.
-    async fn set_person_version_floor(
-        &self,
-        team_id: i64,
-        person_id: i64,
-        min_version: i64,
-    ) -> StorageResult<bool>;
 
     /// Raise each person tombstone to at least its min version in one primary transaction, inserting a
     /// tombstone for a missing person and leaving a live row unchanged; `floors` must not repeat a uuid.

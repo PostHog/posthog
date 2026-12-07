@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react-native'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native'
 import * as Clipboard from 'expo-clipboard'
 import type { ReactElement } from 'react'
 import { ActivityIndicator, Linking, ScrollView, Text, View } from 'react-native'
@@ -179,6 +179,12 @@ describe('SessionThread', () => {
             expect.objectContaining({ message_role: role, text_length: text.length })
         )
         expect(JSON.stringify(capture.mock.calls)).not.toContain('SELECT 1')
+
+        fireEvent.press(screen.getByLabelText('Message copied'))
+        expect(screen.UNSAFE_queryByType(ActivityIndicator)).toBeNull()
+        expect(screen.getByLabelText('Message copied')).toBeDisabled()
+        expect(copy).toHaveBeenNthCalledWith(2, text)
+        await waitFor(() => expect(screen.getByLabelText('Message copied')).toBeEnabled())
     })
 
     test('opens pasted web links and keeps the original sent message available to copy', async () => {

@@ -1075,8 +1075,9 @@ async def assign_and_emit_signal_activity(input: AssignAndEmitSignalInput) -> As
                         report_signal_count=report.signal_count,
                         next_research_bucket=None,
                     )
-                # Wrong-repo feedback rejects the repository choice rather than the issue, so new
-                # evidence needs fresh research, just as it does after a fixed verdict.
+                # A dismissal that leaves the issue open, such as wrong-repo feedback or a stale
+                # cleanup, rejects this report rather than the issue, so new evidence needs fresh
+                # research, just as it does after a fixed verdict.
                 report = signal_target_report(report, lock=True)
                 if forks_recurrence(report):
                     parent_report = report
@@ -1137,7 +1138,7 @@ async def assign_and_emit_signal_activity(input: AssignAndEmitSignalInput) -> As
                 )
 
             # Promotion rules by status:
-            # - SUPPRESSED: never promoted. Fixed and wrong-repo dismissals spawn a fresh report above.
+            # - SUPPRESSED: never promoted. A dismissal in RECURRENCE_DISMISSAL_REASONS spawns a fresh report above.
             # - FAILED: never promoted. Unless a pull request is open or merged, a new signal spawns a fresh report above.
             # - RESOLVED: terminal — never receives new signals (a recurrence spawns a fresh report above).
             # - POTENTIAL: promote once total_weight >= WEIGHT_THRESHOLD and signal_count >= signals_at_run

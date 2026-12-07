@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-from products.replay_vision.backend.session_limits import MAX_SESSION_ID_LENGTH
+from products.replay_vision.backend.facade.contracts import MAX_SESSION_ID_LENGTH
 
 
 class SweepScannerInputs(BaseModel, frozen=True):
@@ -18,16 +18,6 @@ class FindScannerCandidatesInputs(BaseModel, frozen=True):
     team_id: int
     # Caps how many candidates to fetch this sweep; None uses the default. Set to the in-flight headroom.
     candidate_limit: int | None = None
-
-
-class CountInFlightAppliesInputs(BaseModel, frozen=True):
-    scanner_id: UUID
-    team_id: int
-
-
-class InFlightApplyCounts(BaseModel, frozen=True):
-    scanner: int
-    team: int
 
 
 class CandidateSessionPayload(BaseModel, frozen=True):

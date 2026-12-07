@@ -247,7 +247,9 @@
          "posthog_featureflag"."has_encrypted_payloads",
          "posthog_featureflag"."evaluation_runtime",
          "posthog_featureflag"."bucketing_identifier",
-         "posthog_featureflag"."last_called_at"
+         "posthog_featureflag"."last_called_at",
+         "posthog_featureflag"."replica_of_id",
+         "posthog_featureflag"."condition_ids"
   FROM "posthog_featureflag"
   INNER JOIN "posthog_team" ON ("posthog_featureflag"."team_id" = "posthog_team"."id")
   WHERE ("posthog_featureflag"."deleted"
@@ -276,8 +278,6 @@
          "posthog_team"."ingested_production_event",
          "posthog_team"."ingested_production_event_last_checked_at",
          "posthog_team"."person_processing_opt_out",
-         "posthog_team"."secret_api_token",
-         "posthog_team"."secret_api_token_backup",
          "posthog_team"."session_recording_opt_in",
          "posthog_team"."session_recording_sample_rate",
          "posthog_team"."session_recording_minimum_duration_milliseconds",
@@ -923,7 +923,9 @@
          "posthog_featureflag"."has_encrypted_payloads",
          "posthog_featureflag"."evaluation_runtime",
          "posthog_featureflag"."bucketing_identifier",
-         "posthog_featureflag"."last_called_at"
+         "posthog_featureflag"."last_called_at",
+         "posthog_featureflag"."replica_of_id",
+         "posthog_featureflag"."condition_ids"
   FROM "posthog_featureflag"
   INNER JOIN "posthog_team" ON ("posthog_featureflag"."team_id" = "posthog_team"."id")
   WHERE (NOT ("posthog_featureflag"."deleted")
@@ -959,8 +961,6 @@
          "posthog_team"."ingested_production_event",
          "posthog_team"."ingested_production_event_last_checked_at",
          "posthog_team"."person_processing_opt_out",
-         "posthog_team"."secret_api_token",
-         "posthog_team"."secret_api_token_backup",
          "posthog_team"."session_recording_opt_in",
          "posthog_team"."session_recording_sample_rate",
          "posthog_team"."session_recording_minimum_duration_milliseconds",
@@ -1113,8 +1113,6 @@
          "posthog_team"."ingested_production_event",
          "posthog_team"."ingested_production_event_last_checked_at",
          "posthog_team"."person_processing_opt_out",
-         "posthog_team"."secret_api_token",
-         "posthog_team"."secret_api_token_backup",
          "posthog_team"."session_recording_opt_in",
          "posthog_team"."session_recording_sample_rate",
          "posthog_team"."session_recording_minimum_duration_milliseconds",
@@ -1214,7 +1212,9 @@
          "posthog_featureflag"."has_encrypted_payloads",
          "posthog_featureflag"."evaluation_runtime",
          "posthog_featureflag"."bucketing_identifier",
-         "posthog_featureflag"."last_called_at"
+         "posthog_featureflag"."last_called_at",
+         "posthog_featureflag"."replica_of_id",
+         "posthog_featureflag"."condition_ids"
   FROM "posthog_featureflag"
   WHERE (NOT ("posthog_featureflag"."deleted")
          AND NOT "posthog_featureflag"."deleted"
@@ -1512,6 +1512,8 @@
          "posthog_featureflag"."evaluation_runtime",
          "posthog_featureflag"."bucketing_identifier",
          "posthog_featureflag"."last_called_at",
+         "posthog_featureflag"."replica_of_id",
+         "posthog_featureflag"."condition_ids",
          "posthog_user"."id",
          "posthog_user"."password",
          "posthog_user"."last_login",
@@ -1726,8 +1728,6 @@
          "posthog_team"."ingested_production_event",
          "posthog_team"."ingested_production_event_last_checked_at",
          "posthog_team"."person_processing_opt_out",
-         "posthog_team"."secret_api_token",
-         "posthog_team"."secret_api_token_backup",
          "posthog_team"."session_recording_opt_in",
          "posthog_team"."session_recording_sample_rate",
          "posthog_team"."session_recording_minimum_duration_milliseconds",

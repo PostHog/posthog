@@ -9,6 +9,7 @@ Do not treat every dashboard change as a widget change.
 - For dashboard performance work, read [PERFORMANCE.md](./PERFORMANCE.md) before changing loading, scrolling, layout autosave, tile movement, resize, or chart rendering. It covers work across tiles, browser layout, chart drawing, and measurement.
 - For a tile with `widget_id`, read [`CONTRIBUTING.md`](./CONTRIBUTING.md). It defines widget architecture, registry parity, generated files, and validation commands.
 - For dashboard creation or updates through PostHog tools, read [`building-a-dashboard`](./skills/building-a-dashboard/SKILL.md).
+- For the schema, upgrades and limits of a dashboards v2 board document, change [`board_specs`](../board_specs/AGENTS.md), not this product. Other products validate documents there without importing dashboards.
 - For scheduled dashboard delivery, read [`managing-subscriptions`](../subscriptions/skills/managing-subscriptions/SKILL.md).
 
 ## Widget tiles only

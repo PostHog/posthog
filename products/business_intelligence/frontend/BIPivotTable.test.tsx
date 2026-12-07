@@ -29,9 +29,84 @@ describe('BIPivotTable', () => {
         jest.restoreAllMocks()
     })
 
-    it.each(['rows', 'columns'] as const)(
-        'places measures on %s without row dimensions and preserves drill-down',
-        (shelf) => {
+    it('does not format hidden parent subtotals while measuring column widths', () => {
+        jest.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(400)
+        jest.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(800)
+        render(
+            <BIPivotTable
+                config={{
+                    ...DEFAULT_BI_CONFIG,
+                    chartType: ChartDisplayType.TwoDimensionalHeatmap,
+                    rows: [field('region'), field('city')],
+                    values: [{ field: field('amount'), aggregation: 'sum', shelf: 'columns' }],
+                    totals: { subtotals: false },
+                }}
+                columns={['bi_rows', 'sum_amount']}
+                results={[
+                    [JSON.stringify(['East', 'City']), null],
+                    [JSON.stringify(['East', 'Total']), 12],
+                ]}
+                chartSettings={{
+                    yAxis: [{ column: 'sum_amount', settings: { formatting: { decimalPlaces: 101 } } }],
+                }}
+            />
+        )
+        expect(screen.getByText('City')).toBeVisible()
+        expect(screen.getAllByText('—')).toHaveLength(2)
+    })
+
+    it.each(['rows', 'columns'] as const)('applies saved collapsed groups with measures on %s', (shelf) => {
+        jest.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(400)
+        jest.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(800)
+        const config: BIConfig = {
+            ...DEFAULT_BI_CONFIG,
+            chartType: ChartDisplayType.TwoDimensionalHeatmap,
+            rows: [field('region'), field('city')],
+            columns: [field('year'), field('quarter')],
+            values: [{ field: field('amount'), aggregation: 'sum', shelf }],
+            pivotInitialState: 'collapsed',
+        }
+        const props = {
+            config,
+            columns: ['bi_rows', 'bi_columns', 'sum_amount'],
+            results: [
+                [JSON.stringify(['East', 'City']), JSON.stringify(['2026', 'Q1']), 12],
+                [JSON.stringify(['East', 'Total']), JSON.stringify(['2026', 'Q1']), 12],
+                [JSON.stringify(['East', 'City']), JSON.stringify(['2026', 'Total']), 12],
+                [JSON.stringify(['East', 'Total']), JSON.stringify(['2026', 'Total']), 12],
+            ],
+        }
+        const { rerender, unmount } = render(<BIPivotTable {...props} results={[]} />)
+        rerender(<BIPivotTable {...props} />)
+        expect(screen.getByLabelText('Expand East')).toHaveAttribute('aria-expanded', 'false')
+        expect(screen.getByLabelText('Expand 2026')).toHaveAttribute('aria-expanded', 'false')
+        expect(screen.queryByText('City')).not.toBeInTheDocument()
+        expect(screen.queryByText('Q1')).not.toBeInTheDocument()
+        expect(screen.getByText('12')).toBeVisible()
+        fireEvent.click(screen.getByLabelText('Expand East'))
+        fireEvent.click(screen.getByLabelText('Expand 2026'))
+        expect(screen.getByText('City')).toBeVisible()
+        expect(screen.getByText('Q1')).toBeVisible()
+        rerender(<BIPivotTable {...props} results={[...props.results]} />)
+        expect(screen.getByText('City')).toBeVisible()
+        expect(screen.getByText('Q1')).toBeVisible()
+        fireEvent.click(screen.getByLabelText('Collapse East'))
+        rerender(<BIPivotTable {...props} config={{ ...config, pivotInitialState: 'expanded' }} />)
+        expect(screen.getByText('City')).toBeVisible()
+        expect(screen.getByText('Q1')).toBeVisible()
+        unmount()
+        render(<BIPivotTable {...props} />)
+        expect(screen.queryByText('City')).not.toBeInTheDocument()
+        expect(screen.queryByText('Q1')).not.toBeInTheDocument()
+    })
+
+    it.each([
+        { shelf: 'rows', longLabel: false },
+        { shelf: 'columns', longLabel: false },
+        { shelf: 'columns', longLabel: true },
+    ] as const)(
+        'places measures on $shelf without row dimensions and preserves drill-down (long label: $longLabel)',
+        ({ shelf, longLabel }) => {
             jest.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(400)
             jest.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(800)
             const config: BIConfig = {
@@ -51,18 +126,20 @@ describe('BIPivotTable', () => {
                 ],
             }
             const onInspect = jest.fn()
+            const columnLabel = longLabel ? 'segment-'.repeat(150000) : 'Search'
             const { container } = render(
                 <BIPivotTable
                     config={config}
                     columns={['bi_column_channel', 'sum_amount', 'count_orders_2']}
                     results={[
                         [null, 12, 3],
-                        ['Search', 8, 2],
+                        [columnLabel, 8, 2],
                     ]}
                     onInspect={onInspect}
                     cellBackground={(_, column) => (column === 'sum_amount' ? '#FFADAD' : undefined)}
                 />
             )
+            expect(container.querySelector('thead')).toHaveTextContent(columnLabel)
             const body = container.querySelector('tbody')!
             expect(
                 Array.from(body.querySelectorAll('tr')).map((row) =>

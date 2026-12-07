@@ -37,6 +37,7 @@ from .broadcast_requests import (
     open_link_request,
     stamphog_approval_live,
 )
+from .broadcast_settings import broadcasting_to
 from .github_client import StamphogGitHubClient, StamphogGitHubError
 from .installations import reviewable_repo_configs
 
@@ -58,7 +59,7 @@ _CLAIM_SECONDS = 60 * 60
 ALREADY_ASKED_WITH_LINK = "Already asked here: <{permalink}>"
 ALREADY_ASKED = "Someone already asked for reviews on this pull request."
 ALREADY_APPROVED = "Already approved by {login}."
-STAMPHOG_ALREADY_APPROVED = "Stamphog already approved this pull request."
+STAMPHOG_ALREADY_APPROVED = "This pull request is already auto-approved."
 
 
 @frozen
@@ -116,10 +117,9 @@ def _workspace_project_ids(slack_team_id: str) -> set[int]:
 
 def _broadcast_configs(slack_team_id: str, channel_id: str) -> QuerySet[StamphogRepoConfig]:
     return StamphogRepoConfig.objects.unscoped().filter(
+        broadcasting_to(channel_id),
         team_id__in=_workspace_project_ids(slack_team_id),
         enabled=True,
-        broadcast_enabled=True,
-        broadcast_slack_channel_id=channel_id,
     )
 
 
@@ -260,7 +260,7 @@ def open_from_link(post: LinkPost) -> LinkAsk | None:
     if pr.get("state") != "open":
         return None
     reviews = client.get_pr_reviews(repo_config.repository, post.link.pr_number)
-    approver = human_approver(reviews, pr["head"]["sha"], (pr.get("user") or {}).get("login") or "")
+    approver = human_approver(reviews, (pr.get("user") or {}).get("login") or "")
     if approver:
         _reply(post, target, ALREADY_APPROVED.format(login=approver))
         return None

@@ -11,14 +11,13 @@ from rest_framework import status
 
 from posthog.api.event_definition_generators.golang import GO_SDK_IMPORT_PATHS, GolangGenerator, GoSDK
 
+from products.event_definitions.backend.facade.testing import set_definition_metadata
 from products.event_definitions.backend.models import (
     EventDefinition,
     EventSchema,
     SchemaPropertyGroup,
     SchemaPropertyGroupProperty,
 )
-
-from ee.models.event_definition import EnterpriseEventDefinition
 
 
 class TestGolangGenerator(APIBaseTest):
@@ -708,9 +707,8 @@ func main() {
         self.assertIn("UserSignedUpCapture", code)
 
     def test_includes_verified_events_without_schema(self):
-        EnterpriseEventDefinition.objects.create(
-            team=self.team, project=self.project, name="verified_no_schema", verified=True
-        )
+        definition = EventDefinition.objects.create(team=self.team, project=self.project, name="verified_no_schema")
+        set_definition_metadata("event", definition.pk, verified=True)
 
         response = self.client.get(f"/api/projects/{self.project.id}/event_definitions/golang")
         code = response.json()["content"]

@@ -8,9 +8,10 @@ import { alphabet } from 'lib/utils/strings'
 
 import type { FeatureFlagType } from '~/types'
 
+import { getFlagExperimentRule, getFlagVariants } from 'products/experiments/frontend/utils'
+
 import { TrafficPreview } from '../../ExperimentForm/VariantDistributionEditor'
 import { VariantsPanelCreateFeatureFlag } from '../../ExperimentForm/VariantsPanelCreateFeatureFlag'
-import { getFlagExperimentRule, getFlagVariants } from '../../utils'
 import { experimentWizardLogic } from '../experimentWizardLogic'
 
 const ReadOnlyVariantsStep = ({ flag, ruleId }: { flag: FeatureFlagType; ruleId?: string | null }): JSX.Element => {

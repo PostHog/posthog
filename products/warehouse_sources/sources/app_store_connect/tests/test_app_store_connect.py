@@ -10,6 +10,7 @@ import time_machine
 from unittest.mock import MagicMock, patch
 
 import jwt
+import requests
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from parameterized import parameterized
@@ -160,6 +161,15 @@ def _report_response(tsv: str | None, missing_status_code: int = 404, error_deta
     return response
 
 
+def _http_error_response(status_code: int) -> MagicMock:
+    response = MagicMock()
+    response.status_code = status_code
+    response.ok = False
+    response.text = ""
+    response.raise_for_status.side_effect = requests.HTTPError(f"{status_code} Error", response=response)
+    return response
+
+
 def _resource(resource_type: str, resource_id: str, **attributes: Any) -> dict[str, Any]:
     return {
         "type": resource_type,
@@ -212,8 +222,10 @@ class _FakeReportApi:
         missing_error_detail: str | None = None,
         sales_status_code: int = 404,
         sales_error: Exception | None = None,
+        error_status_by_date: dict[str, int] | None = None,
     ) -> None:
         self.tsv_by_date = tsv_by_date
+        self.error_status_by_date = error_status_by_date or {}
         self.missing_status_code = missing_status_code
         self.missing_error_detail = missing_error_detail
         self.sales_status_code = sales_status_code
@@ -223,6 +235,9 @@ class _FakeReportApi:
     def get(self, url: str, **kwargs: Any) -> MagicMock:
         params: dict[str, Any] = kwargs.get("params") or {}
         self.calls.append((url, params))
+        error_status = self.error_status_by_date.get(params["filter[reportDate]"])
+        if error_status is not None:
+            return _http_error_response(error_status)
         tsv = self.tsv_by_date.get(params["filter[reportDate]"])
         if params["filter[reportType]"] == "SALES":
             if self.sales_error is not None:
@@ -648,8 +663,14 @@ class TestCheckAppIds:
         with patch(f"{MODULE}._make_session", return_value=session):
             return check_app_ids("issuer", "KEY123", PRIVATE_KEY_PEM, app_ids), api
 
-    def test_a_readable_filter_saves(self) -> None:
-        message, _ = self._message("A1", [_resource("apps", "A1", name="Acme")])
+    @parameterized.expand(
+        [
+            ("plain_id", "1234567890"),
+            ("store_link", "https://apps.apple.com/us/app/acme/id1234567890"),
+        ]
+    )
+    def test_a_readable_filter_saves(self, _name: str, app_ids: str) -> None:
+        message, _ = self._message(app_ids, [_resource("apps", "1234567890", name="Acme")])
 
         assert message is None
 
@@ -703,6 +724,20 @@ class TestAppIdFilter:
             ("comma_separated", "A1,A2", frozenset({"A1", "A2"})),
             ("comma_and_space_separated", " A1 , A2 ", frozenset({"A1", "A2"})),
             ("trailing_comma", "A1,", frozenset({"A1"})),
+            ("store_link", "https://apps.apple.com/us/app/example-app/id1234567890", frozenset({"1234567890"})),
+            (
+                "store_link_with_query",
+                "https://apps.apple.com/app/id1234567890?platform=iphone",
+                frozenset({"1234567890"}),
+            ),
+            ("store_link_and_plain_id", "apps.apple.com/us/app/example/id111, 222", frozenset({"111", "222"})),
+            ("id_prefixed", "id1234567890", frozenset({"1234567890"})),
+            ("slug_that_looks_like_an_id", "https://apps.apple.com/us/app/id111/id222", frozenset({"222"})),
+            ("store_link_trailing_slash", "https://apps.apple.com/us/app/example/id222/", frozenset({"222"})),
+            ("comma_in_link_query", "https://apps.apple.com/us/app/example/id222?ct=email,333", frozenset({"222"})),
+            ("comma_in_link_fragment", "https://apps.apple.com/us/app/example/id222#a,333", frozenset({"222"})),
+            ("link_query_then_spaced_id", "apps.apple.com/app/id222?ct=a,b, 333", frozenset({"222", "333"})),
+            ("bundle_id_untouched", "com.example.id123", frozenset({"com.example.id123"})),
         ]
     )
     def test_parses_the_filter_field(self, _name: str, raw: str | None, expected: frozenset[str]) -> None:
@@ -2058,6 +2093,44 @@ class TestSalesReports:
         assert len(warning_messages) == 3
         assert "'units': 3" in warning_messages[-1]
         assert "'begin_date': 1" in warning_messages[-1]
+
+    @parameterized.expand(
+        [
+            ("sales_500_on_newest_day", "sales_reports", "2026-03-04", 500, False),
+            ("subscription_503_on_newest_day", "subscription_reports", "2026-03-04", 503, False),
+            ("server_error_on_an_older_day", "sales_reports", "2026-03-03", 500, True),
+            ("rate_limit_on_newest_day", "sales_reports", "2026-03-04", 429, True),
+        ]
+    )
+    @time_machine.travel("2026-03-05 09:00:00", tick=False)
+    def test_server_error_only_on_the_newest_day_ends_the_walk_without_failing(
+        self, _name: str, endpoint: str, failing_date: str, status_code: int, should_raise: bool
+    ) -> None:
+        api = _FakeReportApi(
+            {"2026-03-02": "SKU\tUnits\nacme\t1\n", "2026-03-03": "SKU\tUnits\nacme\t2\n"},
+            error_status_by_date={failing_date: status_code},
+        )
+        manager = _FakeManager()
+
+        def collect() -> list[dict[str, Any]]:
+            return _collect(
+                endpoint,
+                api,
+                manager,
+                vendor_number="85234567",
+                should_use_incremental_field=True,
+                db_incremental_field_last_value=date(2026, 3, 2),
+            )
+
+        if should_raise:
+            with pytest.raises(requests.HTTPError):
+                collect()
+            return
+
+        rows = collect()
+
+        assert [(row["report_date"], row["units"]) for row in rows] == [(date(2026, 3, 2), 1), (date(2026, 3, 3), 2)]
+        assert manager.saved[-1].report_date == "2026-03-04"
 
     @time_machine.travel("2026-03-05 09:00:00", tick=False)
     def test_sends_the_report_type_filters_from_settings(self) -> None:

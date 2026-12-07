@@ -32,6 +32,9 @@ export interface KafkaConsumerInterface {
     ): Promise<void>
     disconnect(): Promise<void>
     isHealthy(): HealthCheckResult
+    hasFailed(): boolean
+    /** True when a dependency error holds the batch for a reread and the consumer keeps running. */
+    holdsBatchOnDependencyError(): boolean
     /** Throws once a background task returned from `eachBatch` has failed. */
     offsetsStore(offsets: TopicPartitionOffset[]): void
     /** Broker-side `[low, high]` offsets for a partition. `high` is the next offset to be produced. */

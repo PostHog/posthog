@@ -6,15 +6,14 @@ import { LemonTableColumns } from 'lib/lemon-ui/LemonTable'
 import { AiObservabilityErrorsListOrder, type ErrorListItemApi } from '../../../generated/api.schemas'
 import { ChangeTag } from '../../diagnostics/components/ChangeTag'
 import { CountCell } from '../../diagnostics/components/CountCell'
-import { sortableColumn } from '../../diagnostics/components/sortableColumn'
 import { TrendSparkline } from '../../diagnostics/components/TrendSparkline'
 import { VolumeCell } from '../../diagnostics/components/VolumeCell'
+import { sortableColumn } from '../../lists/components/sortableColumn'
 import type { CellLoads } from '../../shared/cellLoads'
+import { FirstSeenCell } from '../../shared/components/FirstSeenCell'
+import { FirstSeen, isNew } from '../../shared/firstSeen'
 import { TraceCellValue } from '../../traces/components/TraceCellValue'
-import type { ErrorFirstSeen } from '../errorFirstSeenLogic'
-import { isNewError } from '../isNewError'
 import { ErrorMessageCell } from './ErrorMessageCell'
-import { FirstSeenCell } from './FirstSeenCell'
 
 export interface ErrorsTableColumnsOptions {
     /** The most occurrences of any error in the selection, which every page scales its volume bars against. */
@@ -23,7 +22,9 @@ export interface ErrorsTableColumnsOptions {
     order: AiObservabilityErrorsListOrder | null
     onOrder: (order: AiObservabilityErrorsListOrder) => void
     onOpen: (item: ErrorListItemApi) => void
-    firstSeen: CellLoads<ErrorFirstSeen>
+    /** Whether the last bucket of every trend is still filling. */
+    lastBucketPartial: boolean
+    firstSeen: CellLoads<FirstSeen>
     /** The project's timezone, which first seen dates are shown in. */
     timezone: string
     'data-attr': string
@@ -34,6 +35,7 @@ export function errorsTableColumns({
     order,
     onOrder,
     onOpen,
+    lastBucketPartial,
     firstSeen,
     timezone,
     'data-attr': dataAttr,
@@ -62,7 +64,7 @@ export function errorsTableColumns({
                     <TraceCellValue>
                         {changeLabel === null ? null : <ChangeTag label={changeLabel} tone={changeTone} />}
                     </TraceCellValue>
-                    {isNewError(firstSeen.get(key)) ? (
+                    {isNew(firstSeen.get(key)) ? (
                         <LemonTag type="highlight" size="small">
                             New
                         </LemonTag>
@@ -73,7 +75,7 @@ export function errorsTableColumns({
         {
             title: 'Trend',
             key: 'trend',
-            render: (_, { series }) => <TrendSparkline series={series} />,
+            render: (_, { series }) => <TrendSparkline series={series} lastBucketPartial={lastBucketPartial} />,
         },
         {
             ...sortable('Traces', AiObservabilityErrorsListOrder.Traces),

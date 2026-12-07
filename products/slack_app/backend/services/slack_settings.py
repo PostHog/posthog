@@ -63,6 +63,25 @@ def resolve_untagged_question_mode(slack_workspace_id: str, slack_user_id: str |
     return _resolve_untagged_mode(slack_workspace_id, slack_user_id, "untagged_question_mode")
 
 
+def own_untagged_question_mode(slack_workspace_id: str, slack_user_id: str | None) -> UntaggedFollowupMode | None:
+    """The author's own pick for untagged channel questions, without the workspace default. None when they never
+    picked. An unknown value resolves to `NEVER`."""
+    from products.slack_app.backend.models import SlackSettings
+
+    if not slack_user_id:
+        return None
+    stored = (
+        SlackSettings.objects.filter(slack_workspace_id=slack_workspace_id, slack_user_id=slack_user_id)
+        .values_list("untagged_question_mode", flat=True)
+        .first()
+    )
+    if stored is None:
+        return None
+    return mode_from_stored(
+        stored, UntaggedFollowupMode, unset=UntaggedFollowupMode.ASK, unknown=UntaggedFollowupMode.NEVER
+    )
+
+
 def _resolve_untagged_mode(slack_workspace_id: str, slack_user_id: str | None, column: str) -> UntaggedFollowupMode:
     if not slack_user_id:
         return UntaggedFollowupMode.NEVER
@@ -266,6 +285,7 @@ class OnboardingState:
     reminded_at: str | None
     work_focus_at: str | None
     completed_reason: OnboardingCompletedReason | None
+    work_focus_outcome: str | None = None
 
     @property
     def completed(self) -> bool:
@@ -294,6 +314,7 @@ def parse_onboarding(stored: object) -> OnboardingState | None:
         reminded_at=stored.get("reminded_at") or None,
         work_focus_at=stored.get("work_focus_at") or None,
         completed_reason=reason if reason in ("finished", "nothing_to_set_up") else None,
+        work_focus_outcome=stored.get("work_focus_outcome") or None,
     )
 
 

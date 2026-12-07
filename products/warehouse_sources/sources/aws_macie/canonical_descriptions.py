@@ -112,4 +112,51 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "automated_discovery_free_trial_start_date": "The UTC date when the automated discovery free trial started.",
         },
     },
+    "custom_data_identifiers": {
+        "description": "Custom data identifiers that define criteria for detecting sensitive data.",
+        "docs_url": "https://docs.aws.amazon.com/macie/latest/APIReference/custom-data-identifiers-id.html",
+        "columns": {
+            "id": "The unique identifier for the custom data identifier.",
+            "region": "The AWS region selected for this sync.",
+            "arn": "The Amazon Resource Name of the custom data identifier.",
+            "name": "The custom name of the custom data identifier.",
+            "description": "The custom description of the custom data identifier.",
+            "created_at": "The UTC time when the custom data identifier was created.",
+            "deleted": "Whether the custom data identifier was deleted.",
+            "regex": "The regular expression that defines the pattern to match.",
+            "keywords": "Character sequences that must be near text that matches the regex.",
+            "ignore_words": "Character sequences to exclude from the results.",
+            "maximum_match_distance": "The maximum number of characters between a keyword and the end of the matched text.",
+            "severity_levels": "The severity to assign to findings, based on the number of occurrences.",
+            "tags": "The tags on the custom data identifier.",
+        },
+    },
+    "managed_data_identifiers": {
+        "description": "Managed data identifiers that Macie provides for detecting sensitive data.",
+        "docs_url": "https://docs.aws.amazon.com/macie/latest/APIReference/managed-data-identifiers-list.html",
+        "columns": {
+            "id": "The unique identifier for the managed data identifier, such as CREDIT_CARD_NUMBER.",
+            "region": "The AWS region selected for this sync.",
+            "category": "The category of sensitive data that the managed data identifier detects.",
+        },
+    },
+    "automated_discovery_accounts": {
+        "description": "Status of automated sensitive data discovery for each account.",
+        "docs_url": "https://docs.aws.amazon.com/macie/latest/APIReference/automated-discovery-accounts.html",
+        "columns": {
+            "account_id": "The AWS account ID.",
+            "region": "The AWS region selected for this sync.",
+            "status": "The status of automated sensitive data discovery for the account: ENABLED or DISABLED.",
+        },
+    },
+    "classification_scopes": {
+        "description": "Classification scope that excludes S3 buckets from automated sensitive data discovery.",
+        "docs_url": "https://docs.aws.amazon.com/macie/latest/APIReference/classification-scopes-id.html",
+        "columns": {
+            "id": "The unique identifier for the classification scope.",
+            "region": "The AWS region selected for this sync.",
+            "name": "The name of the classification scope.",
+            "excluded_bucket_names": "The names of the S3 buckets that automated sensitive data discovery excludes.",
+        },
+    },
 }

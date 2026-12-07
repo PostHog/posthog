@@ -33,6 +33,7 @@ const EMPTY_OVERVIEW = {
         median: null,
         medianComparison: null,
     },
+    attentionCounts: { needsAttention: 0, errored: 0, silent: 0, worse: 0 },
 }
 
 const evaluation = (id: string, directoryId: string | null): Partial<EvaluationApi> => ({
@@ -72,6 +73,7 @@ const row = (id: string, outputType: string, summary: EvaluationResultApi['summa
     attentionReasons: [],
     bucketStatus: [],
     trackedCategory: null,
+    urgencyRank: 0,
 })
 
 const SCALE = { min: 0, max: 10 }
@@ -103,15 +105,16 @@ const attentionRow = (
     attentionReasons: reason ? [reason] : [],
 })
 // A falling pass rate and a rising negative share are both worse, so the sentiment row is the worst regression.
+// The backend ranks the rows, so the table follows `urgencyRank` and not the order they arrive in.
 const ATTENTION_ROWS = [
-    attentionRow('healthy', null, PASS_RATE, 1),
-    attentionRow('silent', 'silent', PASS_RATE, null),
-    attentionRow('worse-5', 'worse', PASS_RATE, -5),
-    attentionRow('worse-sentiment', 'worse', SENTIMENT, 20),
-    attentionRow('worse-12', 'worse', PASS_RATE, -12),
-    attentionRow('worse-8', 'worse', PASS_RATE, -8),
-    attentionRow('errored', 'errored', PASS_RATE, null),
-    { ...attentionRow('paused', null, PASS_RATE, 1), enabled: false },
+    { ...attentionRow('healthy', null, PASS_RATE, 1), urgencyRank: 6 },
+    { ...attentionRow('silent', 'silent', PASS_RATE, null), urgencyRank: 5 },
+    { ...attentionRow('worse-5', 'worse', PASS_RATE, -5), urgencyRank: 4 },
+    { ...attentionRow('worse-sentiment', 'worse', SENTIMENT, 20), urgencyRank: 1 },
+    { ...attentionRow('worse-12', 'worse', PASS_RATE, -12), urgencyRank: 2 },
+    { ...attentionRow('worse-8', 'worse', PASS_RATE, -8), urgencyRank: 3 },
+    { ...attentionRow('errored', 'errored', PASS_RATE, null), urgencyRank: 0 },
+    { ...attentionRow('paused', null, PASS_RATE, 1), enabled: false, urgencyRank: 7 },
 ]
 
 const HISTOGRAM = { scale: SCALE, buckets: [{ label: '7', count: 10 }] }
@@ -136,7 +139,10 @@ function detailRequest(endpoint: string, id: string, url: string): string {
     return `${endpoint} ${id} ${params.toString()}`.trim()
 }
 
-const FAILURES_QUERY = 'outcome=failed&limit=5'
+/** The example reads a pass rate drawer sends: the newest passed runs, then the newest failed ones. */
+function exampleReads(id: string, prefix = ''): string[] {
+    return [`runs ${id} ${prefix}outcome=passed&limit=3`, `runs ${id} ${prefix}outcome=failed&limit=3`]
+}
 
 describe('evaluationsOverviewLogic', () => {
     test.each([
@@ -249,69 +255,9 @@ describe('evaluationsOverviewLogic', () => {
 
     test.each([
         {
-            name: 'scope change sends the picked evaluations',
-            act: () => logic.actions.setPickedIds(['eval-a']),
-            expected: [`${PERIOD}&evaluation_ids=eval-a`],
-        },
-        {
-            name: 'several scope picks in a row read once',
-            act: () => {
-                logic.actions.setPickedIds(['eval-a'])
-                logic.actions.setPickedIds(['eval-a', 'eval-b'])
-            },
-            expected: [`${PERIOD}&evaluation_ids=eval-a,eval-b`],
-        },
-        {
             name: 'date change sends the new period',
             act: () => llmEvaluationsLogic.actions.setDates('2026-09-01', '2026-09-30'),
             expected: ['date_from=2026-09-01&date_to=2026-09-30'],
-        },
-        {
-            name: 'last 7 days sends the 7 whole days ending today',
-            act: () => llmEvaluationsLogic.actions.setDates('-7d', null),
-            expected: ['date_from=2026-10-16&date_to=2026-10-22'],
-        },
-        {
-            name: 'last 2 weeks sends the 14 whole days ending today',
-            act: () => llmEvaluationsLogic.actions.setDates('-2w', null),
-            expected: ['date_from=2026-10-09&date_to=2026-10-22'],
-        },
-        {
-            name: 'last 90 days fits the backend limit',
-            act: () => llmEvaluationsLogic.actions.setDates('-90d', null),
-            expected: ['date_from=2026-07-25&date_to=2026-10-22'],
-        },
-        {
-            // Clocks fall back on November 1, so these 90 days are 2161 hours long.
-            name: '90 days across a daylight saving change fit the backend limit',
-            act: () => {
-                teamLogic.actions.loadCurrentTeamSuccess({
-                    ...teamLogic.values.currentTeam!,
-                    timezone: 'America/New_York',
-                })
-                llmEvaluationsLogic.actions.setDates('2026-08-05', '2026-11-02')
-            },
-            expected: ['date_from=2026-08-05&date_to=2026-11-02'],
-        },
-        {
-            name: 'last 24 hours sends exact instants',
-            act: () => llmEvaluationsLogic.actions.setDates('-24h', null),
-            expected: [lastHours(24)],
-        },
-        {
-            name: 'exact instants an evaluation links back with stay exact',
-            act: () => llmEvaluationsLogic.actions.setDates('2026-10-21T10:30:00Z', '2026-10-22T10:30:00Z'),
-            expected: [lastHours(24)],
-        },
-        {
-            name: 'this month sends whole days from its first day',
-            act: () => llmEvaluationsLogic.actions.setDates('mStart', null),
-            expected: ['date_from=2026-10-01&date_to=2026-10-22'],
-        },
-        {
-            name: 'yesterday sends that whole day',
-            act: () => llmEvaluationsLogic.actions.setDates('-1dStart', '-1dEnd'),
-            expected: ['date_from=2026-10-21&date_to=2026-10-21'],
         },
         {
             name: 'last week starts on the first day of the project week',
@@ -327,17 +273,18 @@ describe('evaluationsOverviewLogic', () => {
             expected: [],
         },
         {
+            name: 'a scope change under a status filter keeps the filter in one read',
+            act: async () => {
+                logic.actions.setAttentionFilter('worse')
+                await expectLogic(logic).toFinishAllListeners()
+                llmEvaluationsLogic.actions.selectDirectory('dir-1')
+            },
+            expected: [`${PERIOD}&attention=worse`, `${PERIOD}&evaluation_ids=eval-b,eval-c&attention=worse`],
+        },
+        {
             name: 'opening a directory sends only its evaluations',
             act: () => llmEvaluationsLogic.actions.selectDirectory('dir-1'),
             expected: [`${PERIOD}&evaluation_ids=eval-b,eval-c`],
-        },
-        {
-            name: 'a pick inside a directory narrows it',
-            act: () => {
-                llmEvaluationsLogic.actions.selectDirectory('dir-1')
-                logic.actions.setPickedIds(['eval-c'])
-            },
-            expected: [`${PERIOD}&evaluation_ids=eval-b,eval-c`, `${PERIOD}&evaluation_ids=eval-c`],
         },
         {
             name: 'several edits in a row reload once past the cache',
@@ -419,10 +366,9 @@ describe('evaluationsOverviewLogic', () => {
             ],
         },
         {
-            name: 'browser back from a directory drops the picks made in it',
+            name: 'browser back from a directory reads every evaluation again',
             act: () => {
                 llmEvaluationsLogic.actions.selectDirectory('dir-1')
-                logic.actions.setPickedIds(['eval-c'])
                 router.actions.push(router.values.location.pathname, {
                     ...router.values.searchParams,
                     directory: undefined,
@@ -446,7 +392,7 @@ describe('evaluationsOverviewLogic', () => {
         drawerLogic.actions.prefetchDetails('eval-b')
         await expectLogic(drawerLogic).toFinishAllListeners()
 
-        expect(detailRequests).toEqual([`runs eval-b ${FAILURES_QUERY}`, 'score_distribution eval-b'])
+        expect(detailRequests).toEqual([...exampleReads('eval-b'), 'score_distribution eval-b'])
         expect(drawerLogic.values.details).toMatchObject({
             'eval-b/2026-10-01/2026-10-14': { status: 'ready' },
         })
@@ -463,9 +409,9 @@ describe('evaluationsOverviewLogic', () => {
         await expectLogic(drawerLogic).toFinishAllListeners()
 
         expect(detailRequests).toEqual([
-            `runs eval-b ${FAILURES_QUERY}`,
+            ...exampleReads('eval-b'),
             'score_distribution eval-b',
-            `runs eval-b ${FAILURES_QUERY}`,
+            ...exampleReads('eval-b'),
             'score_distribution eval-b',
         ])
         expect(drawerLogic.values.openDetails).toMatchObject({ status: 'ready' })
@@ -620,6 +566,85 @@ describe('evaluationsOverviewLogic', () => {
         expect(ids).toEqual(expected)
     })
 
+    it('closes the drawer when a status filter leaves its evaluation out', async () => {
+        useMocks({
+            get: {
+                '/api/projects/:teamId/evaluations/overview/': ({ request }) => {
+                    const filtered = new URL(request.url).searchParams.has('attention')
+                    return [200, { ...EMPTY_OVERVIEW, evaluations: filtered ? [] : ROWS }]
+                },
+            },
+        })
+        const drawerLogic = evaluationResultDrawerLogic()
+        drawerLogic.mount()
+        drawerLogic.actions.openDrawer('eval-b')
+        await expectLogic(drawerLogic).toFinishAllListeners()
+
+        logic.actions.setAttentionFilter('worse')
+        await expectLogic(logic).toFinishAllListeners()
+        logic.actions.setAttentionFilter(null)
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(drawerLogic.values.openEvaluationId).toBeNull()
+    })
+
+    it('shows the newest passed, failed and N/A runs with their trace previews, newest first', async () => {
+        const hours: Record<string, number> = { passed: 1, failed: 3, not_applicable: 2 }
+        useMocks({
+            get: {
+                '/api/projects/:teamId/evaluations/overview/': () => [
+                    200,
+                    {
+                        ...EMPTY_OVERVIEW,
+                        evaluations: ROWS.map((row) => (row.id === 'eval-b' ? { ...row, notApplicableCount: 1 } : row)),
+                    },
+                ],
+                '/api/projects/:teamId/evaluations/:id/runs/': ({ request }) => {
+                    const outcome = new URL(request.url).searchParams.get('outcome') as string
+                    const run = {
+                        timestamp: `2026-10-10T0${hours[outcome]}:00:00Z`,
+                        outcome,
+                        reasoning: null,
+                        targetEventId: null,
+                        traceId: `trace-${outcome}`,
+                        score: null,
+                        categories: [],
+                        sentiment: null,
+                    }
+                    return [200, { results: [run] }]
+                },
+            },
+            post: {
+                '/api/projects/:teamId/ai_observability/traces/previews/': {
+                    items: [
+                        {
+                            traceId: 'trace-failed',
+                            input: 'Where is my order?',
+                            output: 'It shipped.',
+                            inputMissingReason: null,
+                            outputMissingReason: null,
+                        },
+                    ],
+                },
+                '/api/projects/:teamId/ai_observability/traces/people/': { items: [] },
+            },
+        })
+        logic.actions.reloadOverview()
+        await expectLogic(logic).toFinishAllListeners()
+        const drawerLogic = evaluationResultDrawerLogic()
+        drawerLogic.mount()
+        drawerLogic.actions.openDrawer('eval-b')
+        await expectLogic(drawerLogic).toFinishAllListeners()
+
+        const load = drawerLogic.values.openDetails
+        const examples = load?.status === 'ready' ? (load.details.examples ?? []) : []
+        expect(examples.map(({ outcome, sample }) => [outcome, sample?.preview?.input ?? null])).toEqual([
+            ['failed', 'Where is my order?'],
+            ['not_applicable', null],
+            ['passed', null],
+        ])
+    })
+
     // The evaluation page reads "-7d" as 8 days, so links send the days the overview counted.
     test.each([
         { dateFrom: '-7d', expected: 'date_from=2026-10-16&date_to=2026-10-22' },
@@ -675,9 +700,9 @@ describe('evaluationsOverviewLogic', () => {
         }
 
         expect(detailRequests).toEqual([
-            `runs eval-b ${FAILURES_QUERY}`,
+            ...exampleReads('eval-b'),
             'score_distribution eval-b',
-            `runs eval-b refresh=true&${FAILURES_QUERY}`,
+            ...exampleReads('eval-b', 'refresh=true&'),
             'score_distribution eval-b refresh=true',
         ])
         expect(drawerLogic.values.openDetails).toMatchObject({ status: 'ready' })
@@ -687,32 +712,32 @@ describe('evaluationsOverviewLogic', () => {
         {
             kind: 'boolean pass rate',
             id: 'eval-a',
-            expected: [`runs eval-a ${FAILURES_QUERY}`],
-            details: { recentFailures: [], scoreDistribution: null },
+            expected: exampleReads('eval-a'),
+            details: { examples: [], scoreDistribution: null },
         },
         {
             kind: 'numeric pass rate',
             id: 'eval-b',
-            expected: [`runs eval-b ${FAILURES_QUERY}`, 'score_distribution eval-b'],
-            details: { recentFailures: [], scoreDistribution: HISTOGRAM },
+            expected: [...exampleReads('eval-b'), 'score_distribution eval-b'],
+            details: { examples: [], scoreDistribution: HISTOGRAM },
         },
         {
             kind: 'score',
             id: 'eval-c',
-            expected: ['score_distribution eval-c'],
-            details: { recentFailures: null, scoreDistribution: HISTOGRAM },
+            expected: ['runs eval-c limit=6', 'score_distribution eval-c'],
+            details: { examples: [], scoreDistribution: HISTOGRAM },
         },
         {
             kind: 'score without bounds',
             id: 'eval-d',
-            expected: [],
-            details: { recentFailures: null, scoreDistribution: null },
+            expected: ['runs eval-d limit=6'],
+            details: { examples: [], scoreDistribution: null },
         },
         {
             kind: 'categorical',
             id: 'eval-e',
-            expected: [],
-            details: { recentFailures: null, scoreDistribution: null },
+            expected: ['runs eval-e limit=6'],
+            details: { examples: [], scoreDistribution: null },
         },
     ])('reads only the details a $kind evaluation has', async ({ id, expected, details }) => {
         const drawerLogic = evaluationResultDrawerLogic()

@@ -36,7 +36,7 @@ Before finishing, apply [skill-maintenance.md](skill-maintenance.md) for any doc
 | Storybook / overview fixtures          | `WidgetCard/*.stories.tsx`, `widgetOverviewStoryFixtures.ts`, `Edit*WidgetModal.stories.tsx`                                              | `getWidgetOverviewDemoState` exhaustive switch per catalog key                                                                                                               |
 | Deprecating / removing a type          | See § Deprecating a widget type below                                                                                                     | Orphan tiles fall back to unknown-type UI; keep BE runner until tiles are gone                                                                                               |
 
-Registry parity table (all layers that must stay aligned): [CONTRIBUTING.md § Frontend / backend parity](../../../products/dashboards/CONTRIBUTING.md#frontend--backend-parity).
+Registry parity table (all layers that must stay aligned): [CONTRIBUTING.md § Frontend / backend parity](../../../../products/dashboards/CONTRIBUTING.md#frontend--backend-parity).
 
 ## Config schema migration (existing tiles)
 

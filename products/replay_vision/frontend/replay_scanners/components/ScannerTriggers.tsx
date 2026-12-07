@@ -14,7 +14,6 @@ import { LemonField } from 'lib/lemon-ui/LemonField'
 import { LemonLabel } from 'lib/lemon-ui/LemonLabel'
 import { Link } from 'lib/lemon-ui/Link'
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
-import { getExperimentVariants } from 'scenes/experiments/utils'
 import { DurationFilter } from 'scenes/session-recordings/filters/DurationFilter'
 import {
     deriveOperand,
@@ -30,12 +29,15 @@ import { AndOrFilterSelect } from '~/queries/nodes/InsightViz/PropertyGroupFilte
 import { RecordingsQuery } from '~/queries/schema/schema-general'
 import { PropertyFilterType, RecordingUniversalFilters, UniversalFiltersGroup } from '~/types'
 
+import { getExperimentVariants } from 'products/experiments/frontend/utils'
+
 import { clampDurationFilter, durationFilterError, MAX_ACTIVE_LABEL } from '../durationBounds'
 import { scannerExperimentScope } from '../experimentTargeting'
 import { replayScannerLogic } from '../replayScannerLogic'
 import { scannerEstimateLogic } from '../scannerEstimateLogic'
 import { overlayEditorFilters } from '../scannerQueryFilters'
 import { scannerSavedFilterLogic } from '../scannerSavedFilterLogic'
+import type { ReplayScanner } from '../types'
 import { ExperimentScopeFilter } from './ExperimentScopeFilter'
 
 // The wizard holds an unsaved draft, so sending someone to the settings scene to define their test
@@ -122,6 +124,25 @@ function ScannerFilterGroup(): JSX.Element {
     )
 }
 
+/**
+ * Whether the legacy targeting card owns this scanner's experiment.
+ *
+ * `save()` mirrors a scope onto every legacy-targeted row, so a scope alone cannot stand for
+ * "the scope field owns this": with the flag off that field does not render, and hiding here too
+ * would leave no targeting UI at all.
+ */
+export function showsLegacyTargetingCard(scanner: ReplayScanner, scannerScope: boolean): boolean {
+    if (scanner.scanner_type === 'experiment') {
+        return false
+    }
+    // Nothing in the older column to clear, and the API refuses removing a stored scope, so
+    // "Remove targeting" could not do what it offers.
+    if (scanner.scope && !scanner.experiment_targeting) {
+        return false
+    }
+    return !(scannerScope && scanner.scope)
+}
+
 // Legacy experiment targeting on other scanner types. The backend derives the population from
 // exposure data at scan time, so there is no filter in the card below to hand-edit. It is read-only:
 // the API refuses a new target but accepts a clear. The experiment type shows its experiment inside
@@ -131,8 +152,9 @@ function ExperimentTargeting({ scannerId }: { scannerId: string }): JSX.Element 
     const { setExperimentVariant, detachExperimentContext } = useActions(replayScannerLogic({ id: scannerId }))
     // Until experiment scanners ship, legacy targeting keeps its variant picker.
     const experimentScanners = useFeatureFlag('VISION_EXPERIMENT_SCANNER')
+    const scannerScope = useFeatureFlag('VISION_SCANNER_SCOPE')
 
-    if (!experimentContext || !scanner || scanner.scanner_type === 'experiment') {
+    if (!experimentContext || !scanner || !showsLegacyTargetingCard(scanner, scannerScope)) {
         return null
     }
     const { experiment, variantKey } = experimentContext

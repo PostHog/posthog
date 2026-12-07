@@ -69,12 +69,12 @@ rules:
                     mime_type: $.source.media_type
                     data: $.source.data
 
-    # Top-level tool_calls duplicate the in-content tool_use blocks; the top-level
+    # Nonempty top-level tool_calls duplicate the in-content tool_use blocks; the top-level
     # version is richer, so drop the duplicates from content before delegating.
     - on:
           role: { is: string }
           content: { is: array }
-          tool_calls: { is: array }
+          tool_calls: { every: { exists: true } }
       delegateEach:
           reject:
               from: $.content

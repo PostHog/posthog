@@ -8,6 +8,7 @@ import type { TraceReviewStatusApi } from '../../generated/api.schemas'
 import { traceReviewsLazyLoaderLogic } from '../../traceReviews/traceReviewsLazyLoaderLogic'
 import type { TraceReview } from '../../traceReviews/types'
 import { decodeIdSegment } from './testFixtures'
+import { traceReviewChangesLogic } from './traceReviewChangesLogic'
 import { traceReviewLogic } from './traceReviewLogic'
 
 const REVIEW_URL = '/api/projects/:team_id/ai_observability/traces/:id/review/'
@@ -18,6 +19,10 @@ const QUEUED: TraceReviewStatusApi = {
     queue: { id: 'q1', name: 'Support QA', itemId: 'i1' },
 }
 const NOTHING: TraceReviewStatusApi = { review: null, queue: null }
+const REVIEWED: TraceReviewStatusApi = {
+    review: { reviewedBy: 'Ana', reviewedAt: '2026-09-01T10:00:00Z', comment: null, scores: [] },
+    queue: null,
+}
 
 function savedReview(traceId: string): TraceReview {
     return {
@@ -119,6 +124,24 @@ describe('traceReviewLogic', () => {
         await expectLogic(logic).toDispatchActions(['loadReviewStatusFailure'])
         expect(logic.values.reviewStatus).toEqual(QUEUED)
         expect(logic.values.reviewStatusFailed).toBe(true)
+    })
+
+    it('tells the lists only when the review came or went, not when the status reads the same', async () => {
+        const logic = traceReviewLogic({ traceId: 'trace-2' })
+        logic.mount()
+        await expectLogic(logic).toDispatchActions(['loadReviewStatusSuccess'])
+
+        await expectLogic(traceReviewChangesLogic, () => logic.actions.loadReviewStatus()).toNotHaveDispatchedActions([
+            'reviewChanged',
+        ])
+        statuses['trace-2'] = REVIEWED
+        await expectLogic(traceReviewChangesLogic, () => logic.actions.loadReviewStatus()).toDispatchActions([
+            traceReviewChangesLogic.actionCreators.reviewChanged('trace-2'),
+        ])
+        statuses['trace-2'] = NOTHING
+        await expectLogic(traceReviewChangesLogic, () => logic.actions.loadReviewStatus()).toDispatchActions([
+            traceReviewChangesLogic.actionCreators.reviewChanged('trace-2'),
+        ])
     })
 
     it.each([

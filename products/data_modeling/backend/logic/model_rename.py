@@ -6,6 +6,7 @@ import hashlib
 from collections.abc import Callable
 
 from django.db.models import Q, QuerySet
+from django.utils import timezone
 
 from posthog.schema import HogQLQueryModifiers
 
@@ -15,7 +16,7 @@ from posthog.hogql.errors import BaseHogQLError, CompilationBudgetExceededError
 
 from posthog.dataclasses import frozen
 from posthog.models import Team, User
-from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
+from posthog.models.activity_logging.activity_log import ActivityContextBase, Change, Detail, log_activity
 
 from products.data_modeling.backend.facade.contracts import (
     ModelRenameBlocked,
@@ -51,6 +52,15 @@ from products.data_tools.backend.facade.models import DataWarehouseJoin
 MANAGED_VIEW_RENAME_REFUSAL = "Cannot update a query from a managed viewset"
 ENDPOINT_VIEW_RENAME_REFUSAL = "This view belongs to an endpoint, so it cannot be renamed."
 TOO_MANY_VIEWS_TO_CHECK = "This rename affects too many views to check at once."
+
+
+# Read by the frontend saved query activity describer, so keep the two in sync. It is the context, not the
+# trigger, so that the request's verified or agent trigger still attaches to the entry.
+@frozen(slots=False)
+class ModelRenameContext(ActivityContextBase):
+    renamed_model_id: str
+    old_name: str
+    new_name: str
 
 
 def _refusal(saved_query: DataWarehouseSavedQuery) -> str | None:
@@ -378,13 +388,17 @@ def _write_rewritten_query(dependent: DataWarehouseSavedQuery, sql: str) -> None
 
     The new revision makes an editor that holds the old text conflict on save. Nothing that marks the
     model as modified is written, and the incremental fingerprint follows the text, so no run rebuilds.
+    `updated_at` moves because the row changed; `query_updated_at` stays because the result did not.
     A queryset update, so the post-save receivers that react to a changed definition do not run.
     """
     previous_query: dict = dependent.query or {}
     dependent.query = {**previous_query, "query": sql}
     carry_definition_fingerprint(dependent, previous_query)
     DataWarehouseSavedQuery.objects.filter(team_id=dependent.team_id, pk=dependent.pk).update(
-        query=dependent.query, query_revision=uuid.uuid4(), incremental_state=dependent.incremental_state
+        query=dependent.query,
+        query_revision=uuid.uuid4(),
+        incremental_state=dependent.incremental_state,
+        updated_at=timezone.now(),
     )
 
 
@@ -440,6 +454,10 @@ def apply_model_rename(
     computed = _compute(team, saved_query_id, new_name)
     plan = computed.plan
     _accept(plan, plan_token, authorize)
+    # Without it, a rewritten model's entry reads as a hand edit of its query by `user`.
+    context = ModelRenameContext(
+        renamed_model_id=str(computed.renamed.id), old_name=computed.renamed.name, new_name=new_name
+    )
     for rewrite in computed.rewrites:
         before_query = dict(rewrite.dependent.query or {})
         _write_rewritten_query(rewrite.dependent, rewrite.after)
@@ -463,6 +481,7 @@ def apply_model_rename(
                         after=rewrite.dependent.query,
                     )
                 ],
+                context=context,
             ),
         )
     for join, renamed_join in zip(computed.joins, plan.joins, strict=True):

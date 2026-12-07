@@ -68,6 +68,16 @@ def _raise_if_denied(granted: bool, priority: Priority, make_error: Callable[[],
         raise make_error()
 
 
+def _refuse_unless_unscoped_calls_skip_gate(*, egress_domain: str, unscoped_calls_skip_gate: bool) -> None:
+    # Skipping the gate silently would let a helper that forgets ``scope`` run every call ungated.
+    if unscoped_calls_skip_gate:
+        return
+    raise ValueError(
+        f"{egress_domain} egress call has no scope, so it cannot be gated. Pass the budget owner's id as "
+        "scope, or set unscoped_calls_skip_gate on the client if the domain has identity-blind callers."
+    )
+
+
 class _EgressHooks:
     """The hooks every transport shares, sync or async. Subclasses set ``observability``."""
 
@@ -121,25 +131,23 @@ class _EgressHooks:
                 span.set_status(Status(StatusCode.ERROR))
 
 
-class RecordedEgressClient(_EgressHooks):
-    """One outbound API's transport without a budget: request → record.
+class _SyncEgressTransport(_EgressHooks):
+    """The ``requests``-based send that :class:`RecordedEgressClient` and :class:`EgressClient` share.
+    They sit side by side rather than one subclassing the other, because their ``request`` signatures
+    differ: only the gated client makes ``priority`` required."""
 
-    Subclasses set ``observability`` and may override the headers or the recorders. ``scope`` is the
-    metric identity in the API's own namespace; ``None`` records request volume without the gauges.
-    """
-
-    def request(
+    def _send(
         self,
         method: str,
         url: str,
         *,
         source: str,
-        headers: dict[str, str] | None = None,
-        scope: str | None = None,
-        endpoint: str | None = None,
-        priority: Priority = Priority.CRITICAL,
-        timeout: float | tuple[float, float] | None = None,
-        session: requests.Session | None = None,
+        headers: dict[str, str] | None,
+        scope: str | None,
+        endpoint: str | None,
+        priority: Priority,
+        timeout: float | tuple[float, float] | None,
+        session: requests.Session | None,
         **kwargs: Any,
     ) -> requests.Response:
         request_headers = {**self._standard_headers(), **(headers or {})}
@@ -186,13 +194,11 @@ class RecordedEgressClient(_EgressHooks):
         )
 
 
-class EgressClient(RecordedEgressClient, ABC):
-    """One outbound API's transport: gate → request → record, with priority-based denial semantics.
+class RecordedEgressClient(_SyncEgressTransport):
+    """One outbound API's transport without a budget: request → record.
 
-    The algorithm is fixed here; subclasses supply the gate hooks. ``scope`` is the shared budget
-    owner's id in the API's own namespace (e.g. a GitHub App installation id); ``None`` means the
-    caller is identity-blind (a raw token with no shared budget), which skips the gate and records
-    request volume only.
+    Subclasses set ``observability`` and may override the headers or the recorders. ``scope`` is the
+    metric identity in the API's own namespace; ``None`` records request volume without the gauges.
     """
 
     def request(
@@ -203,13 +209,54 @@ class EgressClient(RecordedEgressClient, ABC):
         source: str,
         headers: dict[str, str] | None = None,
         scope: str | None = None,
+        endpoint: str | None = None,
         priority: Priority = Priority.CRITICAL,
+        timeout: float | tuple[float, float] | None = None,
+        session: requests.Session | None = None,
+        **kwargs: Any,
+    ) -> requests.Response:
+        return self._send(
+            method,
+            url,
+            source=source,
+            headers=headers,
+            scope=scope,
+            endpoint=endpoint,
+            priority=priority,
+            timeout=timeout,
+            session=session,
+            **kwargs,
+        )
+
+
+class EgressClient(_SyncEgressTransport, ABC):
+    """One outbound API's transport: gate → request → record, with priority-based denial semantics.
+
+    The algorithm is fixed here; subclasses supply the gate hooks. ``scope`` is the shared budget
+    owner's id in the API's own namespace (e.g. a GitHub App installation id). A call with no scope
+    raises, unless the subclass sets ``unscoped_calls_skip_gate`` because some of its callers are
+    identity-blind (a raw token with no shared budget); those calls skip the gate and record request
+    volume only. ``priority`` has no default, because the safe default differs per domain and
+    ``CRITICAL`` is never shed.
+    """
+
+    unscoped_calls_skip_gate: bool = False
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        *,
+        source: str,
+        headers: dict[str, str] | None = None,
+        scope: str | None = None,
+        priority: Priority,
         endpoint: str | None = None,
         timeout: float | tuple[float, float] | None = None,
         session: requests.Session | None = None,
         **kwargs: Any,
     ) -> requests.Response:
-        return super().request(
+        return self._send(
             method,
             url,
             source=source,
@@ -226,9 +273,11 @@ class EgressClient(RecordedEgressClient, ABC):
         self._gate(scope, source, priority, url)
 
     def _gate(self, scope: str | None, source: str, priority: Priority, url: str) -> None:
-        # Identity-blind callers have no shared budget to draw on — record volume only, never gate.
-        # An empty scope is no identity either: gating on it would key a phantom budget/metric series.
+        # An empty scope counts as none: gating on it would key a phantom budget/metric series.
         if not scope:
+            _refuse_unless_unscoped_calls_skip_gate(
+                egress_domain=self.egress_domain, unscoped_calls_skip_gate=self.unscoped_calls_skip_gate
+            )
             return
         granted = self._consume(scope, priority, source, url)
         _raise_if_denied(granted, priority, lambda: self._budget_exhausted_error(scope))
@@ -253,6 +302,8 @@ class AsyncEgressClient(_EgressHooks, ABC):
     instead of ``requests``'.
     """
 
+    unscoped_calls_skip_gate: bool = False
+
     async def request(
         self,
         session: aiohttp.ClientSession,
@@ -262,7 +313,7 @@ class AsyncEgressClient(_EgressHooks, ABC):
         source: str,
         headers: dict[str, str] | None = None,
         scope: str | None = None,
-        priority: Priority = Priority.CRITICAL,
+        priority: Priority,
         endpoint: str | None = None,
         **kwargs: Any,
     ) -> aiohttp.ClientResponse:
@@ -301,9 +352,11 @@ class AsyncEgressClient(_EgressHooks, ABC):
             return response
 
     async def _gate(self, scope: str | None, source: str, priority: Priority, url: str) -> None:
-        # Identity-blind callers have no shared budget to draw on — record volume only, never gate.
-        # An empty scope is no identity either: gating on it would key a phantom budget/metric series.
+        # An empty scope counts as none: gating on it would key a phantom budget/metric series.
         if not scope:
+            _refuse_unless_unscoped_calls_skip_gate(
+                egress_domain=self.egress_domain, unscoped_calls_skip_gate=self.unscoped_calls_skip_gate
+            )
             return
         granted = await self._consume(scope, priority, source, url)
         _raise_if_denied(granted, priority, lambda: self._budget_exhausted_error(scope))

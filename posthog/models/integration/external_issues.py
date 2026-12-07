@@ -1,5 +1,6 @@
 """URLs for issues created in an external tracker through an Integration."""
 
+import re
 from typing import Any
 
 from posthog.egress.limiter.policies import Priority
@@ -19,6 +20,19 @@ SUPPORTED_EXTERNAL_ISSUE_PROVIDERS = frozenset(
         model.Integration.IntegrationKind.JIRA,
     }
 )
+
+# The keys external_issue_url reads per provider, with the identifier type each expects.
+# Linking an issue that already exists stores only these, so a link never carries arbitrary client data.
+EXTERNAL_ISSUE_IDENTIFIER_FIELDS: dict[str, dict[str, type]] = {
+    model.Integration.IntegrationKind.GITHUB.value: {"repository": str, "number": int},
+    model.Integration.IntegrationKind.GITLAB.value: {"issue_id": int},
+    model.Integration.IntegrationKind.LINEAR.value: {"id": str},
+    model.Integration.IntegrationKind.JIRA.value: {"key": str},
+}
+
+
+class InvalidExternalIssueIdentifiers(ValueError):
+    pass
 
 
 def is_supported_external_issue_provider(kind: str) -> bool:
@@ -67,3 +81,44 @@ def external_issue_url(integration: IntegrationRecord, external_context: dict[st
         return f"{JiraIntegration(integration).site_url()}/browse/{issue_key}"
 
     return ""
+
+
+def clean_external_issue_identifiers(kind: str, external_context: Any) -> dict[str, Any]:
+    """The provider identifiers from a client-supplied context, checked so they are safe to put in a URL.
+
+    Raises InvalidExternalIssueIdentifiers when the provider is not supported or an identifier is
+    missing or malformed.
+    """
+    if not isinstance(external_context, dict):
+        raise InvalidExternalIssueIdentifiers("External context must be an object.")
+
+    required_fields = EXTERNAL_ISSUE_IDENTIFIER_FIELDS.get(kind)
+    if required_fields is None:
+        raise InvalidExternalIssueIdentifiers("Provider not supported")
+
+    error = InvalidExternalIssueIdentifiers(
+        f"Missing required external context fields for {kind}: {', '.join(required_fields)}."
+    )
+
+    cleaned: dict[str, Any] = {}
+    for field, expected_type in required_fields.items():
+        value = external_context.get(field)
+        # external_issue_url interpolates these into URLs, so enforce the identifier
+        # type each provider expects (digit strings are accepted for numeric identifiers),
+        # and restrict strings to URL-path-safe characters so a crafted value (e.g. a
+        # "repository" of "../../settings") cannot redirect the stored link.
+        if isinstance(value, str):
+            value = value.strip()
+        if expected_type is int:
+            # Explicit ASCII-digit check: str.isdigit() accepts values int() rejects (e.g. "²"),
+            # and the length bound avoids Python's large-int conversion limit.
+            if isinstance(value, str) and re.fullmatch(r"[0-9]{1,10}", value):
+                value = int(value)
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise error
+        elif not isinstance(value, str) or not re.fullmatch(r"(?!\.+$)[A-Za-z0-9._-]+", value):
+            # The lookahead rejects all-dot values ("." / ".."), which are URL path
+            # segments with traversal semantics.
+            raise error
+        cleaned[field] = value
+    return cleaned

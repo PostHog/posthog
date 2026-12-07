@@ -9,12 +9,16 @@ import { verticalSortableListCollisionDetection } from 'lib/sortable'
 import { ExperimentMetric, NewExperimentQueryResponse } from '~/queries/schema/schema-general'
 import { ExperimentStatsMethod } from '~/types'
 
+import { MAX_AXIS_RANGE } from 'products/experiments/frontend/components/MetricsView/new/constants'
+import {
+    type ExperimentVariantResult,
+    getDefaultMetricTitle,
+    getVariantInterval,
+} from 'products/experiments/frontend/components/MetricsView/shared/utils'
 import { isLaunched } from 'products/experiments/frontend/experimentStatus'
 
 import { experimentLogic } from '../../experimentLogic'
 import { experimentMetricsLogic } from '../../experimentMetricsLogic'
-import { type ExperimentVariantResult, getDefaultMetricTitle, getVariantInterval } from '../shared/utils'
-import { MAX_AXIS_RANGE } from './constants'
 import { MetricRowGroup } from './MetricRowGroup'
 import { SortableMetricRowGroup } from './SortableMetricRowGroup'
 import { TableHeader } from './TableHeader'
