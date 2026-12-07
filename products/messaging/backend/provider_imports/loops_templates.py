@@ -5,13 +5,15 @@ attributes listed there become HTML, and every value is escaped, so nothing in a
 Liquid that the author didn't write as a variable.
 
 Variables come in two spellings, the LMX one (`{contact.firstName}`, `{data.resetLink}`) and the editor one
-(`{firstName}`, `{DATA_VARIABLE:resetLink}`). Contact properties become person properties and data variables become
-the variables an app passes when it sends.
+(`{firstName}`, `{DATA_VARIABLE:resetLink}`). Data variables become the variables an app passes when it sends. Contact
+properties become person properties in a campaign, and variables under `contact` in a transactional email, because a send
+through the API can't read people.
 """
 
 import re
 import html
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from functools import partial
 from typing import Any, Literal
 
 # nosemgrep: python.lang.security.use-defused-xml.use-defused-xml (type only, all parsing goes through defusedxml)
@@ -26,17 +28,23 @@ EmailKind = Literal["transactional", "campaign"]
 
 # Loops caps an email well under this. A bigger body is malformed, and parsing it would hold the import worker.
 MAX_LMX_CHARS = 500_000
+# Liquid copies a fallback into every place its variable appears, so a small body with long fallbacks can still grow past
+# what a send renders.
+MAX_VARIABLE_CHARS = MAX_LMX_CHARS
+# Each level of blocks costs several Python frames to render, so a deeper body would pass the recursion limit.
+MAX_DEPTH = 50
+TOO_LARGE_NOTE = "This email is too large to convert. Copy its content from Loops by hand."
 _MAX_NOTED = 5
 # Doubled braces are another tool's syntax pasted into Loops, which Loops prints as text, so they aren't variables.
 _VARIABLE = re.compile(r"(?<!\{)\{\s*([A-Za-z_][\w.:\[\]-]{0,200})\s*\}(?!\})")
 _NAME = re.compile(r"^[A-Za-z_][\w-]*$")
 # Loops' default contact properties, read from the person properties the other importers fill.
 _PERSON_PROPERTIES = {"firstName": "first_name", "lastName": "last_name", "email": "email"}
-_SAFE_SCHEME = re.compile(r"^(?:https?:|mailto:|tel:)", re.IGNORECASE)
-_SAFE_URL = re.compile(r"^(?:https?:|mailto:|tel:|\{\{)", re.IGNORECASE)
-_DEFAULT = re.compile(r" \| default: '([^']*)'")
-_LIQUID_TAG = re.compile(r"\{\{.*?\}\}")
-_LEADING_TAGS = re.compile(r"^(?:\s*\{\{.*?\}\})+")
+_LINK_SCHEME = re.compile(r"^(?:https?:|mailto:|tel:)", re.IGNORECASE)
+_IMAGE_SCHEME = re.compile(r"^https?:", re.IGNORECASE)
+_ANY_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+# Browsers drop these characters before they read a URL's scheme, so `java\nscript:` opens as `javascript:`.
+_IGNORED_IN_URL = re.compile(r"[\x00-\x20\x7f]")
 _NUMERIC = re.compile(r"^-?\d{1,15}(?:\.\d{1,15})?$")
 # Section conditions from https://loops.so/docs/creating-emails/lmx. Each maps to a Liquid comparison of the variable,
 # and the ones that take an `ifValue` compare it as text or as a number.
@@ -87,17 +95,24 @@ class _SectionTags:
     closing: str
 
 
+class _TooLarge(Exception):
+    pass
+
+
 class _Variables:
     """Rewrites `{...}` variables to Liquid, collecting what the notes need to say."""
 
-    def __init__(self, message: Mapping[str, Any]) -> None:
+    def __init__(self, message: Mapping[str, Any], kind: EmailKind) -> None:
+        self.kind = kind
         self.contact_fallbacks = _string_map(message.get("contactPropertiesFallbacks"))
         self.data_fallbacks = _string_map(message.get("dataVariablesFallbacks"))
         self.data: list[str] = []
         self.contact: list[str] = []
         self.unsupported: list[str] = []
         self.dropped_fallbacks: list[str] = []
+        self.unsafe_fallbacks: list[str] = []
         self.loop_items: dict[str, str] = {}
+        self._chars = 0
 
     def text(self, value: str, *, is_html: bool = True) -> str:
         """`value` with its variables in Liquid, escaped as HTML unless it's a header such as the subject."""
@@ -105,19 +120,29 @@ class _Variables:
         position = 0
         for match in _VARIABLE.finditer(value):
             out.append(_escaped(value[position : match.start()], is_html))
-            out.append(self._variable(match.group(1), match.group(0), is_html))
+            out.append(self.variable(match.group(1), match.group(0), is_html))
             position = match.end()
         out.append(_escaped(value[position:], is_html))
         return "".join(out)
 
-    def _variable(self, name: str, original: str, is_html: bool) -> str:
-        resolved = self.path(name)
+    def variable(
+        self,
+        name: str,
+        original: str,
+        is_html: bool = True,
+        fallback_allowed: Callable[[str], bool] | None = None,
+    ) -> str:
+        resolved = self.path(name, fallback_allowed)
         if resolved is None:
             self.unsupported.append(original)
             return _escaped(original, is_html)
-        return f"{{{{ {resolved.path}{resolved.default} }}}}"
+        tag = f"{{{{ {resolved.path}{resolved.default} }}}}"
+        self._chars += len(tag)
+        if self._chars > MAX_VARIABLE_CHARS:
+            raise _TooLarge
+        return tag
 
-    def path(self, name: str) -> _Resolved | None:
+    def path(self, name: str, fallback_allowed: Callable[[str], bool] | None = None) -> _Resolved | None:
         """The Liquid path for a variable and its ` | default:` filter, or None when it has no PostHog equivalent."""
         prefix, _, rest = name.partition(".") if "." in name else ("", "", name)
         if name.startswith("DATA_VARIABLE:"):
@@ -132,22 +157,29 @@ class _Variables:
             return None
         if prefix == "data":
             self.data.append(rest)
-            return _Resolved(path=f"variables.{rest}", default=self._default(rest, self.data_fallbacks))
+            return _Resolved(
+                path=f"variables.{rest}", default=self._default(rest, self.data_fallbacks, fallback_allowed)
+            )
         if prefix in ("contact", ""):
             self.contact.append(rest)
-            return _Resolved(
-                path=f"person.properties.{_PERSON_PROPERTIES.get(rest, rest)}",
-                default=self._default(rest, self.contact_fallbacks),
+            path = (
+                f"variables.contact.{rest}"
+                if self.kind == "transactional"
+                else f"person.properties.{_PERSON_PROPERTIES.get(rest, rest)}"
             )
+            return _Resolved(path=path, default=self._default(rest, self.contact_fallbacks, fallback_allowed))
         return None
 
-    def _default(self, name: str, fallbacks: Mapping[str, str]) -> str:
+    def _default(self, name: str, fallbacks: Mapping[str, str], allowed: Callable[[str], bool] | None) -> str:
         fallback = fallbacks.get(name)
         if not fallback:
             return ""
         literal = _liquid_string(fallback)
         if literal is None:
             self.dropped_fallbacks.append(name)
+            return ""
+        if allowed is not None and not allowed(fallback):
+            self.unsafe_fallbacks.append(name)
             return ""
         return f" | default: {literal}"
 
@@ -161,9 +193,17 @@ def _escaped(text: str, is_html: bool = True) -> str:
 
 def _liquid_string(value: str) -> str | None:
     # Kept inside single quotes, in text and in a double-quoted attribute, so a value needing escapes is dropped.
-    if re.search(r"""['"\\<>&]|\{[{%]|[}%]\}""", value):
+    if re.search(r"""['"\\<>&\x00-\x1f\x7f]|\{[{%]|[}%]\}""", value):
         return None
     return f"'{value}'"
+
+
+def _opens_with(text: str, scheme: re.Pattern[str], *, after_variable: bool) -> bool:
+    """Whether a URL that starts with `text` has a scheme `scheme` allows. Text after a variable may be a path instead."""
+    compact = _IGNORED_IN_URL.sub("", text)
+    if scheme.match(compact):
+        return True
+    return after_variable and not _ANY_SCHEME.match(compact)
 
 
 def _string_map(value: Any) -> dict[str, str]:
@@ -179,7 +219,7 @@ class _Renderer:
         self.loops = 0
         self.unknown_tags: list[str] = []
         self.unsafe_links = 0
-        self.unsafe_fallbacks = 0
+        self.dropped_images = 0
 
     def blocks(self, element: Element) -> str:
         return "".join(self.block(child) for child in element)
@@ -247,21 +287,37 @@ class _Renderer:
         return self.inline(element)
 
     def _href(self, value: str | None) -> str:
-        converted = self.variables.text((value or "").strip())
-        if converted and not _SAFE_URL.match(converted):
+        url = self._url(value, _LINK_SCHEME)
+        if url is None:
             self.unsafe_links += 1
             return "#"
-        # A fallback is used as the whole link when the app leaves the variable out, so it needs a safe scheme too.
-        # The variables before any text decide the scheme when the app leaves them out, so their fallbacks need a safe one.
-        leading = _LEADING_TAGS.match(converted)
-        for tag in _LIQUID_TAG.findall(leading.group(0) if leading else ""):
-            default = _DEFAULT.search(tag)
-            if default and _SAFE_SCHEME.match(default.group(1)):
-                break
-            if default:
-                self.unsafe_fallbacks += 1
-                converted = converted.replace(tag, tag.replace(default.group(0), ""), 1)
-        return converted or "#"
+        return url or "#"
+
+    def _url(self, value: str | None, scheme: re.Pattern[str]) -> str | None:
+        """`value` with its variables in Liquid, or None when it can start with a scheme `scheme` doesn't allow.
+
+        When the app leaves out the variables a URL starts with, their fallbacks or the text after them start the URL
+        instead, so those must pass too. A value the app passes is its own choice, like a link it writes itself.
+        """
+        value = (value or "").strip()
+        out: list[str] = []
+        position = 0
+        opening = True
+        for match in _VARIABLE.finditer(value):
+            literal = value[position : match.start()]
+            if opening and _IGNORED_IN_URL.sub("", literal):
+                if not _opens_with(literal, scheme, after_variable=position > 0):
+                    return None
+                opening = False
+            allowed = partial(_opens_with, scheme=scheme, after_variable=False) if opening else None
+            out.append(_escaped(literal))
+            out.append(self.variables.variable(match.group(1), match.group(0), fallback_allowed=allowed))
+            position = match.end()
+        rest = value[position:]
+        if opening and _IGNORED_IN_URL.sub("", rest) and not _opens_with(rest, scheme, after_variable=position > 0):
+            return None
+        out.append(_escaped(rest))
+        return "".join(out)
 
     def _button(self, element: Element) -> str:
         styles = ["display:inline-block", "padding:12px 20px", "text-decoration:none", "border-radius:4px"]
@@ -273,13 +329,15 @@ class _Renderer:
         return f"<p{_align_style(element)}>{link}</p>"
 
     def _image(self, element: Element) -> str:
-        src = (element.get("src") or "").strip()
-        if not re.match(r"^https?://", src, re.IGNORECASE):
+        src = self._url(element.get("src"), _IMAGE_SCHEME)
+        if src is None:
+            self.dropped_images += 1
+        if not src:
             return ""
         width = element.get("width") or ""
         width_attr = f' width="{width}"' if _NUMBER.match(width) else ""
         alt = self.variables.text(element.get("alt") or "")
-        image = f'<img src="{_escaped(src)}" alt="{alt}"{width_attr} style="max-width:100%;height:auto" />'
+        image = f'<img src="{src}" alt="{alt}"{width_attr} style="max-width:100%;height:auto" />'
         if element.get("href"):
             image = f'<a href="{self._href(element.get("href"))}">{image}</a>'
         return f"<p{_align_style(element)}>{image}</p>"
@@ -308,7 +366,8 @@ class _Renderer:
         )
         if wrapper is None:
             self.uncertain_conditions += 1
-            return body
+            # Loops shows the section only to some recipients, so it stays hidden until the condition is added back.
+            return f"{{% if false %}}{body}{{% endif %}}"
         return f"{wrapper.opening}{body}{wrapper.closing}"
 
     def _loop(self, element: Element) -> str:
@@ -423,9 +482,26 @@ def _wrapped(body: str, style: Element | None) -> str:
     )
 
 
+def _depth(root: Element) -> int:
+    deepest = 0
+    pending = [(root, 0)]
+    while pending:
+        element, depth = pending.pop()
+        deepest = max(deepest, depth)
+        pending.extend((child, depth + 1) for child in element)
+    return deepest
+
+
 def convert_email(message: Mapping[str, Any], kind: EmailKind) -> ConvertedEmail:
     """The email's subject, preview text and HTML in Liquid, with notes on anything to review."""
-    variables = _Variables(message)
+    try:
+        return _convert(message, kind)
+    except _TooLarge:
+        return ConvertedEmail(subject="", preview_text="", html="", notes=(TOO_LARGE_NOTE,))
+
+
+def _convert(message: Mapping[str, Any], kind: EmailKind) -> ConvertedEmail:
+    variables = _Variables(message, kind)
     subject = variables.text(str(message.get("subject") or ""), is_html=False)
     preview_text = variables.text(str(message.get("previewText") or ""), is_html=False)
     notes: list[str] = []
@@ -436,13 +512,16 @@ def convert_email(message: Mapping[str, Any], kind: EmailKind) -> ConvertedEmail
     if not lmx.strip():
         notes.append("This email has no content in Loops yet. Add it here.")
     elif len(lmx) > MAX_LMX_CHARS:
-        notes.append("This email is too large to convert. Copy its content from Loops by hand.")
+        notes.append(TOO_LARGE_NOTE)
     else:
         try:
             root = ElementTree.fromstring(f"<Root>{lmx}</Root>")
         except (ElementTree.ParseError, DefusedXmlException):
             root = None
             notes.append("PostHog couldn't read this email's content. Copy it from Loops by hand.")
+        if root is not None and _depth(root) > MAX_DEPTH:
+            root = None
+            notes.append("This email's blocks are nested too deeply for PostHog to read. Copy it from Loops by hand.")
         if root is not None:
             style = root.find("Style")
             body = renderer.blocks(root)
@@ -460,20 +539,22 @@ def _render_notes(renderer: _Renderer, variables: _Variables, kind: EmailKind, n
     if renderer.components:
         note("This email uses saved components from Loops, which PostHog can't copy. Add that content here.")
     if renderer.uncertain_conditions:
-        note("Some sections have a condition PostHog can't convert, so they always show. Add the condition in Liquid.")
+        note("Some sections have a condition PostHog can't convert, so PostHog hid them. Add the condition in Liquid.")
     elif renderer.conditions:
         note("PostHog converted the conditional sections. Send yourself a test to check each one.")
     if renderer.loops:
         note("PostHog converted the repeated blocks to a Liquid loop. Send yourself a test with a list.")
     if renderer.unknown_tags:
         note(f"PostHog doesn't know the Loops blocks {_shown(renderer.unknown_tags)}, so they show as plain text.")
-    if renderer.unsafe_fallbacks:
+    if variables.unsafe_fallbacks:
         note(
-            "Some link fallbacks didn't start with http, https, mailto or tel, so PostHog removed the fallback. Add "
-            "a default again in Liquid."
+            f"PostHog removed the fallback for {_shown(variables.unsafe_fallbacks)}, because a link or image can't "
+            "start with it. Add a default again in Liquid."
         )
     if renderer.unsafe_links:
         note("Some links didn't start with http, https, mailto or tel, so PostHog removed them. Add them again.")
+    if renderer.dropped_images:
+        note("Some images didn't have an http or https address, so PostHog removed them. Add them again.")
     if variables.unsupported:
         note(f"PostHog can't convert {_shown(variables.unsupported)}, so it shows as plain text. Rewrite it in Liquid.")
     if variables.dropped_fallbacks:
@@ -487,8 +568,16 @@ def _render_notes(renderer: _Renderer, variables: _Variables, kind: EmailKind, n
 
 def _send_notes(variables: _Variables, kind: EmailKind) -> list[str]:
     send_notes: list[str] = []
-    if contact := [name for name in dict.fromkeys(variables.contact) if name not in _PERSON_PROPERTIES]:
-        send_notes.append(f"Set these person properties on your people or change the email: {_shown(contact)}.")
+    contact = list(dict.fromkeys(variables.contact))
+    if kind == "campaign" and (custom := [name for name in contact if name not in _PERSON_PROPERTIES]):
+        send_notes.append(f"Set these person properties on your people or change the email: {_shown(custom)}.")
+    if kind == "transactional" and contact:
+        send_notes.append(
+            f"Loops read {_shown(contact)} from the contact. A transactional send can't read people, so pass them in "
+            f'the send\'s variables under contact, for example "contact": {{"{contact[0]}": ...}}.'
+        )
+        if "contact" in variables.data:
+            send_notes.append("This email also has a data variable named contact. Rename it here and in your app.")
     if kind == "transactional":
         if missing := [name for name in dict.fromkeys(variables.data) if name not in variables.data_fallbacks]:
             send_notes.append(

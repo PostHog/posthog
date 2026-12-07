@@ -2,7 +2,7 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
-from products.messaging.backend.provider_imports.loops_templates import convert_email
+from products.messaging.backend.provider_imports.loops_templates import EmailKind, convert_email
 
 
 class TestLmxToLiquid(SimpleTestCase):
@@ -75,10 +75,28 @@ class TestLmxToLiquid(SimpleTestCase):
                 '<For variable="{data.a}"><For variable="{data.a}"><Paragraph>{data.a[].n}</Paragraph></For></For>',
                 "{% for item_2 in variables.a %}<p>{{ item_2.n }}</p>{% endfor %}",
             ),
+            (
+                "image source with a variable",
+                '<Image src="https://example.com/{data.id}.png" />',
+                '<img src="https://example.com/{{ variables.id }}.png"',
+            ),
+            (
+                "section with a condition that can't convert stays hidden",
+                '<Section if="{contact.n}" ifOperation="greater_than" ifValue="two"><Paragraph>x</Paragraph></Section>',
+                "{% if false %}<div><p>x</p></div>{% endif %}",
+            ),
+            (
+                "transactional contact property comes from the send's variables",
+                "<Paragraph>{contact.firstName}</Paragraph>",
+                "<p>{{ variables.contact.firstName }}</p>",
+                "transactional",
+            ),
         ]
     )
-    def test_lmx_becomes_html_with_liquid_variables(self, _name: str, lmx: str, expected: str) -> None:
-        assert expected in convert_email({"lmx": lmx}, "transactional").html
+    def test_lmx_becomes_html_with_liquid_variables(
+        self, _name: str, lmx: str, expected: str, kind: EmailKind = "campaign"
+    ) -> None:
+        assert expected in convert_email({"lmx": lmx}, kind).html
 
     @parameterized.expand(
         [
@@ -88,17 +106,45 @@ class TestLmxToLiquid(SimpleTestCase):
             (
                 "number condition with text",
                 '<Section if="{contact.n}" ifOperation="greater_than" ifValue="two"><Paragraph>x</Paragraph></Section>',
-                "always show",
+                "hid them",
             ),
             ("fallback with a quote", "<Paragraph>{data.n}</Paragraph>", "can't keep"),
-            ("unsafe fallback link", '<Paragraph><Link href="{data.u}">x</Link></Paragraph>', "removed the fallback"),
+            ("fallback with a line break", '<Paragraph><Link href="{data.nl}">x</Link></Paragraph>', "can't keep"),
+            (
+                "unsafe fallback link",
+                '<Paragraph><Link href="{data.u}">x</Link></Paragraph>',
+                "removed the fallback for u",
+            ),
+            (
+                "unsafe fallback after a safe one",
+                '<Paragraph><Link href="{data.safe}{data.u}">x</Link></Paragraph>',
+                "removed the fallback for u",
+            ),
+            (
+                "unsafe scheme after a variable",
+                '<Paragraph><Link href="{data.p}javascript:alert(1)">x</Link></Paragraph>',
+                "Some links didn't start",
+            ),
+            ("image without a web address", '<Image src="data:image/png;base64,AAAA" />', "Some images didn't"),
+            ("deep nesting", "<Section>" * 300 + "</Section>" * 300, "nested too deeply"),
+            (
+                "fallbacks that grow past the size cap",
+                "<Paragraph>" + "{data.big}" * 5000 + "</Paragraph>",
+                "too large",
+            ),
+            ("contact property", "<Paragraph>{contact.plan}</Paragraph>", "send's variables under contact"),
             ("no content", "", "no content in Loops"),
         ]
     )
     def test_what_does_not_carry_over_is_named_in_a_note(self, _name: str, lmx: str, note: str) -> None:
-        converted = convert_email(
-            {"lmx": lmx, "dataVariablesFallbacks": {"n": "it's", "u": "javascript:alert(1)"}}, "transactional"
-        )
+        fallbacks = {
+            "n": "it's",
+            "u": "javascript:alert(1)",
+            "nl": "java\nscript:alert(1)",
+            "safe": "https://example.com",
+            "big": "a" * 1000,
+        }
+        converted = convert_email({"lmx": lmx, "dataVariablesFallbacks": fallbacks}, "transactional")
 
         assert any(note in text for text in converted.notes), converted.notes
 
