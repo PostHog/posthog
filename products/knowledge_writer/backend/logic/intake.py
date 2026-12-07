@@ -164,6 +164,12 @@ def read_facts_source_diff(github: GitHubReader | None, source: SourceChange) ->
     return "".join(chunks) or None
 
 
+def is_launch_shadowed(request: DocsRequest, team: Team) -> bool:
+    if request.source == DocsRequestSource.FACTS_BRIEF and not is_facts_brief_flag_enabled(team):
+        return True
+    return not is_agent_launch_enabled(team)
+
+
 @frozen
 class QueuedLaunch:
     request: DocsRequest
@@ -241,12 +247,6 @@ def release_request(dedupe_id: str, writer: WriterSettings) -> None:
             task_id, writer.team_id, batched_request_state_key(dedupe_id), lambda _stored: (None, None)
         )
     tasks_facade.release_task_origin_key(writer.team_id, dedupe_id)
-
-
-def is_launch_shadowed(request: DocsRequest, team: Team) -> bool:
-    if request.source == DocsRequestSource.FACTS_BRIEF and not is_facts_brief_flag_enabled(team):
-        return True
-    return not is_agent_launch_enabled(team)
 
 
 def launch_refusal(

@@ -375,6 +375,19 @@ def publish_facts_branch_pull_request(
     return opened
 
 
+def is_facts_branch_absent(github: GitHubIntegration, facts_repository: str, head_branch: str) -> bool:
+    try:
+        response = github.api_request(
+            "GET",
+            f"/repos/{facts_repository}/git/ref/heads/{quote(head_branch, safe='/')}",
+            endpoint="/repos/{owner}/{repo}/git/ref/heads/{branch}",
+            timeout=COMMIT_TIMEOUT_SECONDS,
+        )
+    except GITHUB_READ_ERRORS:
+        return False
+    return response.status_code == 404
+
+
 def delete_stale_facts_branch(
     github: GitHubIntegration,
     facts_repository: str,
@@ -397,7 +410,9 @@ def delete_stale_facts_branch(
             exc_info=True,
         )
         return False
-    if response.status_code not in (204, 404, 422):
+    if response.status_code == 422:
+        return is_facts_branch_absent(github, facts_repository, head_branch)
+    if response.status_code not in (204, 404):
         logger.warning(
             "knowledge_writer_stale_facts_branch_delete_unexpected_status",
             repository=facts_repository,
