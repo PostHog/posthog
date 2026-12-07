@@ -18,13 +18,14 @@ from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
+from rest_framework.throttling import BaseThrottle
 
 from posthog.api.pagination import BoundedLimitOffsetPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.auth import ProjectSecretAPIKeyAuthentication
 from posthog.event_usage import groups
 from posthog.models.user import User
-from posthog.permissions import APIScopePermission, PostHogFeatureFlagPermission, get_authenticator_client
+from posthog.permissions import APIScopePermission, get_authenticator_client
 from posthog.rate_limit import BurstRateThrottle, SustainedRateThrottle
 from posthog.temporal.common.client import sync_connect
 
@@ -36,6 +37,7 @@ from ..constants import (
     BK_RERANK_REQUEST_TIMEOUT,
     BK_SEARCH_DEFAULT_LIMIT,
     BK_SEARCH_MAX_LIMIT,
+    BK_SEARCH_MAX_QUERY_CHARS,
     MAX_URLS_PER_SOURCE,
 )
 from ..file_parse import FileParseError
@@ -47,6 +49,7 @@ from ..models import AddedBy, GapStatus, KnowledgeDocument, KnowledgeGapSuggesti
 from ..models.constants import CrawlMode
 from ..temporal.coordinator import IngestSourceInputs, RefreshSourceInputs
 from ..usage import attach_source_citations, knowledge_usage
+from .notion_serializers import CreateNotionSourceSerializer
 from .serializers import (
     AggregatedGapSerializer,
     CreateCrawlSourceSerializer,
@@ -59,6 +62,7 @@ from .serializers import (
     KnowledgeAvailabilitySerializer,
     KnowledgeDocumentWindowSerializer,
     KnowledgeGapSuggestionSerializer,
+    KnowledgeSearchRequestSerializer,
     KnowledgeSearchResultSerializer,
     KnowledgeSourceDocumentSerializer,
     KnowledgeSourceSerializer,
@@ -68,7 +72,7 @@ from .serializers import (
     UpdateUrlSourceSerializer,
 )
 from .settings import CanonicalTeamTokenPermission, canonical_user_access_control
-from .throttles import KNOWLEDGE_THROTTLES
+from .throttles import KNOWLEDGE_THROTTLES, NotionSourceCreateThrottle
 
 logger = structlog.get_logger(__name__)
 
@@ -123,13 +127,18 @@ class KnowledgeSourceViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     scope_object = "business_knowledge"
     queryset = KnowledgeSource.objects.unscoped()
     serializer_class = KnowledgeSourceSerializer
-    permission_classes = [IsAuthenticated, APIScopePermission, PostHogFeatureFlagPermission]
+    permission_classes = [IsAuthenticated, APIScopePermission]
     parser_classes = [JSONParser, MultiPartParser, FormParser]
-    posthog_feature_flag = "product-business-knowledge"
     throttle_classes = [BurstRateThrottle, SustainedRateThrottle]
 
     def safely_get_queryset(self, queryset: QuerySet) -> QuerySet:
         return queryset.filter(team_id=self.team_id)
+
+    def get_throttles(self) -> list[BaseThrottle]:
+        throttles = super().get_throttles()
+        if self.action == "create" and self.request.data.get("crawl_mode") == CrawlMode.NOTION.value:
+            throttles.append(NotionSourceCreateThrottle())
+        return throttles
 
     @extend_schema(
         parameters=[
@@ -207,6 +216,8 @@ class KnowledgeSourceViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             return self._create_file_source(request)
         if source_type == SourceType.URL.value:
             crawl_mode = request.data.get("crawl_mode")
+            if crawl_mode == CrawlMode.NOTION.value:
+                return self._create_notion_source(request)
             if crawl_mode and crawl_mode != CrawlMode.SINGLE.value:
                 return self._create_crawl_source(request)
             return self._create_url_source(request)
@@ -274,6 +285,28 @@ class KnowledgeSourceViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             raise exceptions.PermissionDenied(detail="Knowledge source quota exceeded for this project.")
         return self._respond_claimed(source)
 
+    def _create_notion_source(self, request: Request) -> Response:
+        serializer = CreateNotionSourceSerializer(data=request.data, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        user = cast(User, request.user)
+        try:
+            source = logic.claim_notion_source(
+                team_id=self.team_id,
+                created_by_id=user.id,
+                name=serializer.validated_data["name"],
+                token=serializer.validated_data["notion_token"],
+                max_pages=serializer.validated_data["max_pages"],
+                refresh_interval=serializer.validated_data.get("refresh_interval"),
+                always_include=serializer.validated_data.get("always_include", False),
+            )
+        except logic.InvalidNotionTokenError as exc:
+            raise exceptions.ValidationError({"notion_token": str(exc)})
+        except logic.SourceBusyError:
+            raise _ConflictError("Another source is already being processed. Please wait and try again.")
+        except logic.QuotaExceededError:
+            raise exceptions.PermissionDenied(detail="Knowledge source quota exceeded for this project.")
+        return self._respond_claimed(source)
+
     def _respond_claimed(self, source: KnowledgeSource) -> Response:
         """
         Kick off background ingestion and return the just-claimed PROCESSING
@@ -306,6 +339,8 @@ class KnowledgeSourceViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             )
         except Exception:
             logger.exception("business_knowledge.ingest.workflow_start_failed", source_id=str(source.id))
+            if self._release_notion_claim(source):
+                return
             logic.ingest_source(source_id=source.id, team_id=self.team_id)
 
     def _create_file_source(self, request: Request) -> Response:
@@ -624,7 +659,21 @@ class KnowledgeSourceViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             )
         except Exception:
             logger.exception("business_knowledge.refresh.workflow_start_failed", source_id=str(source.id))
+            if self._release_notion_claim(source):
+                return
             logic.execute_refresh_source(source_id=source.id, team_id=self.team_id)
+
+    def _release_notion_claim(self, source: KnowledgeSource) -> bool:
+        """
+        A Notion sync waits on Notion's rate limit for minutes, so it never runs inside a request.
+        Without a worker to hand it to, the claim is released and the user retries with a refresh.
+        """
+        if source.crawl_mode != CrawlMode.NOTION:
+            return False
+        logic.release_failed_source(
+            source_id=source.id, team_id=self.team_id, claim_id=source.processing_claim_id, discard_documents=False
+        )
+        return True
 
     @extend_schema(responses={204: None})
     def destroy(self, request: Request, pk: str, **kwargs) -> Response:
@@ -654,8 +703,7 @@ class KnowledgeDocumentViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     authentication_classes = [ProjectSecretAPIKeyAuthentication]
     # Every action listed here must apply the key's library limit from `key_libraries`.
     psak_allowed_actions = ["search", "window"]
-    permission_classes = [IsAuthenticated, APIScopePermission, PostHogFeatureFlagPermission]
-    posthog_feature_flag = "product-business-knowledge"
+    permission_classes = [IsAuthenticated, APIScopePermission]
     throttle_classes = KNOWLEDGE_THROTTLES
 
     def safely_get_queryset(self, queryset: QuerySet) -> QuerySet:
@@ -724,13 +772,27 @@ class KnowledgeDocumentViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         return Response(KnowledgeDocumentWindowSerializer(instance=results, many=True).data)
 
     @extend_schema(
+        methods=["POST"],
+        summary="Search business knowledge with the query in the request body",
+        description=(
+            "The same search as the GET form. The query travels in the request body, so it does not appear in "
+            "request URLs or in the logs that record them."
+        ),
+        request=KnowledgeSearchRequestSerializer,
+        responses={200: KnowledgeSearchResultSerializer(many=True)},
+    )
+    @extend_schema(
+        methods=["GET"],
         parameters=[
             OpenApiParameter(
                 "query",
                 OpenApiTypes.STR,
                 location=OpenApiParameter.QUERY,
                 required=True,
-                description="Natural-language search query. Runs hybrid (semantic + full-text) retrieval over all SAFE, READY knowledge chunks in this project.",
+                description=(
+                    "Natural-language search query. Runs hybrid (semantic + full-text) retrieval over all SAFE, "
+                    f"READY knowledge chunks in this project. At most {BK_SEARCH_MAX_QUERY_CHARS} characters."
+                ),
             ),
             OpenApiParameter(
                 "limit",
@@ -767,23 +829,37 @@ class KnowledgeDocumentViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     )
     @action(
         detail=False,
-        methods=["get"],
+        methods=["get", "post"],
         url_path="search",
         pagination_class=None,
         required_scopes=["business_knowledge:read"],
     )
     def search(self, request: Request, **kwargs) -> Response:
-        query = request.query_params.get("query")
+        requested_library: UUID | None
+        if request.method == "POST":
+            body = KnowledgeSearchRequestSerializer(data=request.data)
+            body.is_valid(raise_exception=True)
+            query = body.validated_data["query"]
+            limit = body.validated_data["limit"]
+            rerank = body.validated_data["rerank"]
+            requested_library = body.validated_data["library_id"]
+        else:
+            query = request.query_params.get("query")
+            limit = self._parse_int_param(request, "limit", required=False, default=BK_SEARCH_DEFAULT_LIMIT)
+            rerank = self._parse_bool_param(request, "rerank", default=False)
+            requested_library = self._library_id_param(request)
         if not query or not query.strip():
             raise exceptions.ValidationError({"query": "This query parameter is required."})
-        limit = self._parse_int_param(request, "limit", required=False, default=BK_SEARCH_DEFAULT_LIMIT)
+        if len(query) > BK_SEARCH_MAX_QUERY_CHARS:
+            raise exceptions.ValidationError(
+                {"query": f"Ensure this field has no more than {BK_SEARCH_MAX_QUERY_CHARS} characters."}
+            )
         limit = max(1, min(limit, BK_SEARCH_MAX_LIMIT))
-        rerank = self._parse_bool_param(request, "rerank", default=False)
         if not _can_read_parent_knowledge(self, request):
             raise exceptions.PermissionDenied(
                 detail="You need access to business knowledge in this project to search it."
             )
-        library_id = self._search_library_id(request)
+        library_id = self._search_library_id(request, requested_library)
         search_limit = limit * 2 if rerank else limit
         trace = RetrievalTrace(surface="api")
         results = logic.search_knowledge_for_team(
@@ -818,14 +894,16 @@ class KnowledgeDocumentViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             logger.warning("business_knowledge_search_capture_failed", team_id=self.team_id, exc_info=True)
         return Response(KnowledgeSearchResultSerializer(instance=results, many=True).data)
 
-    def _search_library_id(self, request: Request) -> UUID | None:
+    def _library_id_param(self, request: Request) -> UUID | None:
         raw = request.query_params.get("library_id")
-        requested: UUID | None = None
-        if raw:
-            try:
-                requested = UUID(raw)
-            except (ValueError, DjangoValidationError):
-                raise exceptions.ValidationError({"library_id": "Must be a library id."}) from None
+        if not raw:
+            return None
+        try:
+            return UUID(raw)
+        except (ValueError, DjangoValidationError):
+            raise exceptions.ValidationError({"library_id": "Must be a library id."}) from None
+
+    def _search_library_id(self, request: Request, requested: UUID | None) -> UUID | None:
         library_id = readable_library_id(request, requested)
         if library_id is None:
             return None
@@ -867,8 +945,7 @@ class KnowledgeGapSuggestionViewSet(TeamAndOrgViewSetMixin, viewsets.GenericView
     scope_object = "business_knowledge"
     queryset = KnowledgeGapSuggestion.objects.unscoped()
     serializer_class = KnowledgeGapSuggestionSerializer
-    permission_classes = [IsAuthenticated, APIScopePermission, PostHogFeatureFlagPermission]
-    posthog_feature_flag = "product-business-knowledge"
+    permission_classes = [IsAuthenticated, APIScopePermission]
     throttle_classes = [BurstRateThrottle, SustainedRateThrottle]
 
     def safely_get_queryset(self, queryset: QuerySet) -> QuerySet:

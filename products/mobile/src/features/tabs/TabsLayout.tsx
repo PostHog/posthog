@@ -96,6 +96,7 @@ function CustomTabsLayout(): ReactElement {
                             <Tabs.Screen name="errors" />
                             <Tabs.Screen name="replay" />
                             <Tabs.Screen name="web-analytics" />
+                            <Tabs.Screen name="experiments" />
                         </Tabs>
                     </ScreenBlur>
                 </SceneFrame>

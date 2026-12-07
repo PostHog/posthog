@@ -23,6 +23,7 @@ from asgiref.sync import sync_to_async
 
 from posthog.exceptions_capture import capture_exception
 
+from products.batch_exports.backend.facade.destinations.postgres import PostgreSQLConnectionError
 from products.warehouse_sources.backend.models.external_data_schema import (
     SCHEMA_DELETED_JOB_ERROR,
     SYNC_DISABLED_JOB_ERROR,
@@ -45,8 +46,9 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.destinations_load.errors import (
     DESTINATION_CONFIGURATION_ERROR_MARKER,
+    DestinationDeliveryError,
 )
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor import (
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion import (
     INCOMPLETE_RUN_ERROR,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.table_handles import (
@@ -186,6 +188,28 @@ DELETION_ERROR_PATTERNS: tuple[str, ...] = (
     "ExternalDataJob matching query does not exist",
 )
 
+# The only sync type whose queued batches the loader still loads after their job failed
+# (see `_drainable_after_failure`).
+DRAINABLE_AFTER_FAILURE_SYNC_TYPE = "incremental"
+
+
+def loader_drains_failed_job(status: str, latest_error: str | None) -> bool:
+    """Whether the loader still loads the queued incremental batches of a job that ended this way.
+
+    The job finalizer reads this too, so it does not fail batches that the loader would load.
+    `_drainable_after_failure` explains each exclusion. A lock takeover is excluded as well: the
+    loader treats that job as alive, and the takeover needs every leftover batch failed.
+    """
+    error = latest_error or ""
+    if status != ExternalDataJobStatus.FAILED or error == LOCK_TAKEOVER_LATEST_ERROR:
+        return False
+    if error in DELIBERATE_STOP_ERRORS:
+        return False
+    if any(pattern in error for pattern in DISABLE_SCHEMA_ERROR_PATTERNS):
+        return False
+    return not any(pattern in error for pattern in DELETION_ERROR_PATTERNS)
+
+
 # Errors that fail identically on every attempt. Substring-matched because they
 # surface as generic exceptions; keep entries specific so transients can't match.
 # The disable set above, plus the permanent failures that must not stop the schedule: a deleted row
@@ -206,9 +230,36 @@ NON_RETRYABLE_ERROR_PATTERNS: tuple[str, ...] = (
     INCOMPLETE_RUN_ERROR,
 )
 
-# Subset of the non-retryable errors that are expected upstream/customer conditions rather than
-# pipeline bugs. The run still fails with an actionable message, but the engine skips
-# error-tracking capture for these so they don't drown real bugs. Kept deliberately narrow.
+# The specific upstream shapes of a destination connect exhausting its own internal retries
+# (PostgreSQLClient.connect, shared by the Postgres and Redshift writers) that are the
+# destination's own network or server being briefly unreachable — the same shapes
+# sources/postgres/postgres.py already treats as transient on the source side. Kept out of
+# NON_RETRYABLE_ERROR_PATTERNS so the next scheduled run still retries them.
+#
+# Deliberately not the client's generic "Failed to connect after {attempts} attempts..."
+# wrapper: that text also covers an OperationalError our own connect setup could raise (an
+# SSL root-cert file problem, a host-resolution failure), and matching it would hide a
+# regression in our code, not just the destination's own infra.
+#
+# This generic libpq/psycopg wording can also come from PostHog's own app DB or PgBouncer
+# (a Django ORM OperationalError, or another step in delivery.py that reads/writes it), so
+# is_expected_user_error only matches these against a DestinationDeliveryError, never any
+# exception — unlike the other EXPECTED_USER_ERROR_PATTERNS entries below, which are each
+# markers or messages only a destination-delivery or schema/job-deletion failure can carry.
+DESTINATION_CONNECT_EXHAUSTED_PATTERNS: tuple[str, ...] = (
+    # libpq's wording for the destination dropping the connection mid-handshake or mid-query.
+    "server closed the connection unexpectedly",
+    # writers/postgres.py's _client() rewrites a connect timeout and a connection closed during
+    # connect into these details (CONNECT_TIMEOUT_DETAIL, CONNECTION_CLOSED_DETAIL) before they
+    # reach DestinationDeliveryError, so the client's own text never survives to this point.
+    "The database did not answer on the host and port given",
+    "The database closed the connection before PostHog could connect",
+)
+
+# Errors that are expected upstream/customer conditions rather than pipeline bugs. The run still
+# fails with an actionable message, but the engine skips error-tracking capture for these so they
+# don't drown real bugs. Kept deliberately narrow. Most entries double as NON_RETRYABLE_ERROR_PATTERNS,
+# but an entry here need not be: is_retryable_error and is_expected_user_error are orthogonal.
 EXPECTED_USER_ERROR_PATTERNS: tuple[str, ...] = (
     # a source column's type changed upstream and no longer fits the stored Delta column
     # (SchemaColumnTypeChangedException) — delta-rs can't widen in place, so the fix is a
@@ -1112,7 +1163,7 @@ class DeltaBatchConsumerAdapter:
           the table, so draining into the one this run gave up on is wasted either way.
 
         ``incremental`` is left because its next run continues from a staged cursor that
-        only promotes on a Completed job (``load/processor.py``). The job stays Failed here,
+        only promotes on a Completed job (``load/run_completion.py``). The job stays Failed here,
         so the cursor does not advance, the next run re-extracts the same window, and its
         primary key makes that merge idempotent. Loading is therefore strictly progress.
 
@@ -1120,7 +1171,7 @@ class DeltaBatchConsumerAdapter:
         cursor and does not read those rows again, so this drain is the only way they land. That
         job may not complete while one of these batches is unloaded (``continued_job_ids``).
         """
-        if batch.sync_type != "incremental":
+        if batch.sync_type != DRAINABLE_AFTER_FAILURE_SYNC_TYPE:
             return False
 
         status_and_error = self._job_dead_cache_status.get(batch.job_id)
@@ -1128,14 +1179,7 @@ class DeltaBatchConsumerAdapter:
             return False
 
         status, error = status_and_error
-        error = error or ""
-        if error in DELIBERATE_STOP_ERRORS:
-            return False
-        if any(pattern in error for pattern in DISABLE_SCHEMA_ERROR_PATTERNS):
-            return False
-        if any(pattern in error for pattern in DELETION_ERROR_PATTERNS):
-            return False
-        return status == ExternalDataJobStatus.FAILED
+        return loader_drains_failed_job(status, error)
 
     async def _is_job_dead(self, batch: PendingBatch) -> bool:
         """Whether the batch's ExternalDataJob is in a terminal non-Completed state (e.g. cancelled)."""
@@ -1183,7 +1227,19 @@ class DeltaBatchConsumerAdapter:
 
     def is_expected_user_error(self, err: Exception) -> bool:
         message = str(err)
-        return any(pattern in message for pattern in EXPECTED_USER_ERROR_PATTERNS)
+        if any(pattern in message for pattern in EXPECTED_USER_ERROR_PATTERNS):
+            return True
+        # DestinationDeliveryError wraps every exception deliver_batch_to_destinations sees,
+        # including a Django ORM read against PostHog's own app DB (loading the destination's
+        # integration, the S3 writer's Team lookup, ...), not only a failed destination connect.
+        # Those reads raise a plain django.db OperationalError, which can carry this same libpq
+        # wording and must still reach error tracking, so the cause must be the destination
+        # connect's own PostgreSQLConnectionError, not merely the wrapper type.
+        return (
+            isinstance(err, DestinationDeliveryError)
+            and isinstance(err.cause, PostgreSQLConnectionError)
+            and any(pattern in message for pattern in DESTINATION_CONNECT_EXHAUSTED_PATTERNS)
+        )
 
     async def after_batch_processed(
         self,

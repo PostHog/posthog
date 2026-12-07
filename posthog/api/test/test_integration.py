@@ -479,6 +479,31 @@ class TestSlackIntegration:
 
         assert slack.get_user_by_id("U123") is None
 
+    # Linking a Slack thread reads it with the bot's access, so only someone who could read every
+    # public channel in Slack themselves counts.
+    @parameterized.expand(
+        [
+            ("workspace_member", {"user": {"id": "U1", "team_id": "T_HOME"}}, True),
+            ("guest", {"user": {"id": "U2", "team_id": "T_HOME", "is_restricted": True}}, False),
+            ("single_channel_guest", {"user": {"id": "U3", "team_id": "T_HOME", "is_ultra_restricted": True}}, False),
+            ("other_workspace", {"user": {"id": "U4", "team_id": "T_OTHER"}}, False),
+            ("no_one_with_that_email", SlackApiError("lookup failed", {"error": "users_not_found"}), False),
+        ]
+    )
+    @patch("posthog.models.integration.slack.WebClient")
+    def test_get_member_by_email_finds_only_full_members(self, _name, lookup, expected_found, mock_webclient_class):
+        mock_client = MagicMock()
+        mock_webclient_class.return_value = mock_client
+        if isinstance(lookup, Exception):
+            mock_client.users_lookupByEmail.side_effect = lookup
+        else:
+            mock_client.users_lookupByEmail.return_value = lookup
+        self.integration.integration_id = "T_HOME"
+
+        member = SlackIntegration(self.integration).get_member_by_email("member@example.com")
+
+        assert (member is not None) is expected_found
+
     @patch("posthog.models.integration.slack.WebClient")
     def test_list_channels_without_access(self, mock_webclient_class):
         mock_client = MagicMock()
@@ -1376,17 +1401,18 @@ def _read_timeout() -> Exception:
 
 
 @pytest.mark.parametrize(
-    "random_probe,error",
+    "random_probe,external_id,error",
     [
-        (_access_denied(), None),
-        ("allow", "allows access without a required external id"),
-        (ORGANIZATION_SHAPED_EXTERNAL_ID, "allows access without a required external id"),
-        (_read_timeout(), "internal error"),
+        (_access_denied(), "posthog-org-1", None),
+        ("allow", "posthog-org-1", "allows access without a required external id"),
+        (ORGANIZATION_SHAPED_EXTERNAL_ID, "posthog-org-1", "allows access without a required external id"),
+        (_read_timeout(), "posthog-org-1", "internal error"),
+        (_access_denied(), "posthog-org-2", "trust policy allows 'arn:aws:iam::1:role/ours'.*'posthog-org-2'"),
     ],
-    ids=["denied", "allowed", "organization_shaped_wildcard", "timed_out"],
+    ids=["denied", "allowed", "organization_shaped_wildcard", "timed_out", "our_external_id_refused"],
 )
 def test_validate_aws_role_arn_refuses_a_role_other_organizations_could_assume(
-    random_probe: Exception | str, error: str | None
+    random_probe: Exception | str, external_id: str, error: str | None
 ) -> None:
     from posthog.models.integration import IntegrationError
     from posthog.models.integration.aws import validate_aws_role_arn
@@ -1396,10 +1422,10 @@ def test_validate_aws_role_arn_refuses_a_role_other_organizations_could_assume(
     session.client.return_value = sts
     with patch("boto3.client", return_value=sts), patch("boto3.Session", return_value=session):
         if error is None:
-            validate_aws_role_arn("arn:aws:iam::123456789012:role/r", "arn:aws:iam::1:role/ours", "posthog-org-1")
+            validate_aws_role_arn("arn:aws:iam::123456789012:role/r", "arn:aws:iam::1:role/ours", external_id)
         else:
             with pytest.raises(IntegrationError, match=error):
-                validate_aws_role_arn("arn:aws:iam::123456789012:role/r", "arn:aws:iam::1:role/ours", "posthog-org-1")
+                validate_aws_role_arn("arn:aws:iam::123456789012:role/r", "arn:aws:iam::1:role/ours", external_id)
 
 
 class TestAWSRoleBasedIntegration:
@@ -1407,6 +1433,7 @@ class TestAWSRoleBasedIntegration:
         params=[
             (Integration.IntegrationKind.AWS_S3),
             (Integration.IntegrationKind.AWS_REDSHIFT),
+            (Integration.IntegrationKind.AWS_WAREHOUSE_SOURCES),
         ],
         ids=lambda kind: kind.value,
     )
@@ -1414,7 +1441,9 @@ class TestAWSRoleBasedIntegration:
         return request.param
 
     @pytest.fixture(autouse=True)
-    def setup_integration(self, db, aws_integration_kind):
+    def setup_integration(self, db, aws_integration_kind, settings):
+        settings.BATCH_EXPORT_S3_EXTERNAL_ROLE_ARN = "arn:aws:iam::111111111111:role/batch-exports"
+        settings.WAREHOUSE_SOURCES_AWS_ROLE_ARN = "arn:aws:iam::111111111111:role/warehouse-sources"
         self.organization = Organization.objects.create(name="Test Org")
         self.team = Team.objects.create(organization=self.organization, name="Test Team")
         self.user = User.objects.create_and_join(
@@ -1455,6 +1484,16 @@ class TestAWSRoleBasedIntegration:
         assert integration.integration_id == "prod-aws"
         assert integration.config == {"name": "prod-aws", "aws_role_arn": role, **self.extra_config}
         assert integration.sensitive_config == {}
+        our_role = (
+            "warehouse-sources"
+            if self.integration_kind == Integration.IntegrationKind.AWS_WAREHOUSE_SOURCES
+            else "batch-exports"
+        )
+        mock_validate.assert_called_once_with(
+            aws_role_arn=role,
+            our_aws_role_arn=f"arn:aws:iam::111111111111:role/{our_role}",
+            external_id=f"posthog-{self.organization.id}",
+        )
 
     @patch("posthog.models.integration.aws.validate_aws_role_arn")
     def test_create_rejects_invalid_role_arn(self, mock_validate, client: HttpClient):
@@ -1526,6 +1565,31 @@ class TestAWSRoleBasedIntegration:
         assert second.status_code == status.HTTP_400_BAD_REQUEST
         assert "An integration named 'prod-aws' already exists" in second.json()["detail"]
         assert Integration.objects.filter(team=self.team, integration_id="prod-aws").count() == 1
+
+
+@pytest.mark.django_db
+@patch("posthog.models.integration.aws.validate_aws_role_arn")
+def test_aws_warehouse_sources_integration_needs_our_role(mock_validate, client: HttpClient, settings):
+    settings.WAREHOUSE_SOURCES_AWS_ROLE_ARN = ""
+    organization = Organization.objects.create(name="Test Org")
+    team = Team.objects.create(organization=organization, name="Test Team")
+    user = User.objects.create_and_join(
+        organization, "test@posthog.com", "test", level=OrganizationMembership.Level.ADMIN
+    )
+    client.force_login(user)
+
+    response = client.post(
+        f"/api/environments/{team.pk}/integrations",
+        {
+            "kind": Integration.IntegrationKind.AWS_WAREHOUSE_SOURCES,
+            "config": {"name": "prod-aws", "aws_role_arn": "arn:aws:iam::123456789012:role/my-role"},
+        },
+        content_type="application/json",
+    )
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert "not available on this PostHog instance" in response.json()["detail"]
+    mock_validate.assert_not_called()
 
 
 S3_COMPATIBLE_ENDPOINT_IPS = {ipaddress.ip_address("93.184.216.34")}
@@ -2013,15 +2077,12 @@ class TestIntegrationAPIKeyAccess:
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["kind"] == "twilio"
 
-    @patch(
-        "posthog.credentials_service.instance_settings.get_instance_settings",
-        return_value={
-            "SLACK_APP_CLIENT_ID": "test-client-id",
-            "SLACK_APP_CLIENT_SECRET": "test-client-secret",
-            "SLACK_APP_SIGNING_SECRET": "test-signing-secret",
-        },
+    @override_settings(
+        SLACK_APP_CLIENT_ID="test-client-id",
+        SLACK_APP_CLIENT_SECRET="test-client-secret",
+        SLACK_APP_SIGNING_SECRET="test-signing-secret",
     )
-    def test_retrieve_slack_integration_with_scope_succeeds(self, _mock_settings, client: HttpClient):
+    def test_retrieve_slack_integration_with_scope_succeeds(self, client: HttpClient):
         slack_integration = Integration.objects.create(
             team=self.team,
             kind="slack",
@@ -7756,24 +7817,34 @@ class TestGitHubIntegrationUninstall:
         assert response.status_code == status.HTTP_204_NO_CONTENT
         assert not Integration.objects.filter(id=integration.id).exists()
 
+    @pytest.mark.parametrize(
+        "task_title,expected_runs",
+        [
+            ("Fix the login redirect", 'the in-progress background agent task "Fix the login redirect"'),
+            (
+                "[sandbox_prompt:signals_scout:signals-scout-first-report] Find a first report",
+                "an in-progress signals scout run",
+            ),
+            ("[sandbox_prompt:repo_selection] Select the repository", "an in-progress background agent task"),
+            (None, "an in-progress background agent task"),
+        ],
+    )
     @patch("posthog.api.integration.GitHubIntegration.uninstall_app_installation_status")
     @patch("posthog.api.integration.get_in_progress_runs_for_github_integration")
     def test_destroy_github_blocked_while_background_agent_runs_in_progress(
-        self, mock_count, _mock_uninstall, client: HttpClient
+        self, mock_count, _mock_uninstall, client: HttpClient, task_title: str | None, expected_runs: str
     ):
         integration = self._create_github_integration("12345")
         _mock_uninstall.return_value = "uninstalled"
         task_id = uuid4()
-        mock_count.return_value = InProgressGithubRunsDTO(
-            count=3, oldest_task_id=task_id, oldest_task_title="Fix the login redirect"
-        )
+        mock_count.return_value = InProgressGithubRunsDTO(count=3, oldest_task_id=task_id, oldest_task_title=task_title)
 
         client.force_login(self.user)
         response = client.delete(f"/api/environments/{self.team.pk}/integrations/{integration.id}/")
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json()["detail"] == (
-            'This GitHub integration is being used by the in-progress background agent task "Fix the login redirect" '
+            f"This GitHub integration is being used by {expected_runs} "
             f"({settings.SITE_URL}/project/{self.team.pk}/ai?task={task_id}) and 2 other runs. "
             "Wait for them to finish or cancel them before disconnecting it."
         )
@@ -8519,7 +8590,25 @@ class TestPosthogConnectAuthorize:
         response = self._authorize(client, region="EU", scopes="task:read,task:write")
         assert response.status_code == status.HTTP_302_FOUND
         assert response.headers["Location"].startswith("https://eu.posthog.com/oauth/authorize?")
-        assert client.cookies.get("ph_oauth_state") is not None
+        assert any(name.startswith("ph_oauth_state_") for name in client.cookies)
+
+    @override_settings(
+        POSTHOG_CONNECT_BASE_URL_EU="https://eu.posthog.com",
+        POSTHOG_CONNECT_OAUTH_CLIENT_ID_EU="eu-client-id",
+        POSTHOG_CONNECT_OAUTH_CLIENT_SECRET_EU="eu-secret",
+    )
+    def test_parallel_flows_keep_their_own_state_cookie(self, client: HttpClient):
+        client.force_login(self.user)
+        tokens = []
+        for _ in range(2):
+            response = self._authorize(client, region="EU", scopes="task:read")
+            assert response.status_code == status.HTTP_302_FOUND
+            state = parse_qs(urlparse(response.headers["Location"]).query)["state"][0]
+            tokens.append(parse_qs(state)["token"][0])
+
+        assert tokens[0] != tokens[1]
+        for token in tokens:
+            assert client.cookies[f"ph_oauth_state_{token[:16]}"].value == token
 
     @override_settings(
         POSTHOG_CONNECT_BASE_URL_EU="https://eu.posthog.com",
@@ -8593,13 +8682,10 @@ class TestIntegrationSerializerFilesWriteRequestable(APIBaseTest):
         config = {"team": {"name": "Test Workspace"}} if kind == "slack" else {"installation_id": "12345"}
         integration = Integration.objects.create(team=self.team, kind=kind, config=config)
         with (
-            patch(
-                "posthog.credentials_service.instance_settings.get_instance_settings",
-                return_value={
-                    "SLACK_APP_CLIENT_ID": "test-client-id",
-                    "SLACK_APP_CLIENT_SECRET": "test-client-secret",
-                    "SLACK_APP_SIGNING_SECRET": "test-signing-secret",
-                },
+            self.settings(
+                SLACK_APP_CLIENT_ID="test-client-id",
+                SLACK_APP_CLIENT_SECRET="test-client-secret",
+                SLACK_APP_SIGNING_SECRET="test-signing-secret",
             ),
             patch("posthog.api.integration.POSTHOG_SLACK_SCOPE", requested_scope),
         ):

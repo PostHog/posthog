@@ -42,15 +42,7 @@ import { IngestionOverflowMode } from '~/ingestion/config'
 import { TopHogRegistry, createTopHogWrapper } from '~/ingestion/framework/extensions/tophog'
 
 import { EventSubpipelineConfig, EventSubpipelineInput, createEventSubpipeline } from './event-subpipeline'
-import {
-    AsyncOutput,
-    EventOutput,
-    FlagEvaluationsOutput,
-    PersonDistinctIdsOutput,
-    PersonMergeEventsOutput,
-    PersonsOutput,
-    RealtimeOnlyEventsOutput,
-} from './outputs'
+import { AsyncOutput, EventOutput, FlagEvaluationsOutput, RealtimeOnlyEventsOutput } from './outputs'
 import {
     PostTeamPreprocessingSubpipelineConfig,
     createPostTeamPreprocessingSubpipeline,
@@ -74,9 +66,6 @@ export interface JoinedIngestionPipelineConfig {
         | OverflowOutput
         | AsyncOutput
         | GroupsOutput
-        | PersonsOutput
-        | PersonDistinctIdsOutput
-        | PersonMergeEventsOutput
         | AppMetricsOutput
     >
     perDistinctIdOptions: EventPipelineRunnerOptions

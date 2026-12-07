@@ -487,6 +487,16 @@ def test_auth_errors_fail_extraction(config: CrispSourceConfig, status: int) -> 
     assert result.rows == []
 
 
+def test_too_early_response_is_retried_instead_of_failing_the_sync(config: CrispSourceConfig) -> None:
+    result = SourceDriver(CrispSource(), config).run(
+        "people",
+        [ScriptedResponse(status=425, json={"error": True, "reason": "too_early"}), page([{"people_id": "1"}])],
+    )
+    assert result.raised is None
+    assert len(result.requests) == 2
+    assert [row["people_id"] for row in result.rows] == ["1"]
+
+
 @pytest.mark.parametrize(
     "body",
     [{"error": True, "reason": "failure", "data": []}, {"error": False, "reason": "listed", "unexpected": []}, {}],

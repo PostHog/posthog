@@ -12,7 +12,7 @@ be in memory when the generator resumes.
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import AsyncGenerator, Callable, Mapping
+from collections.abc import AsyncGenerator, Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from django.db import transaction
@@ -32,6 +32,8 @@ from posthog.sync import database_sync_to_async_pool
 
 from products.data_warehouse.backend.facade.api import aget_s3_client
 from products.warehouse_sources.backend.temporal.data_imports.cdc.batcher import (
+    CDC_CHANGE_SEQ_COLUMN,
+    CDC_FLUSH_MAX_FILLED_EVENTS,
     CDC_OP_COLUMN,
     CDC_SEQ_COLUMN,
     TOAST_OMITTED_COLUMN,
@@ -71,6 +73,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arr
     normalize_column_name,
     safe_parse_datetime,
 )
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.batcher import DEFAULT_CHUNK_SIZE
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.table import DeltaTableRef
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.helpers import resolve_table_and_folder_names
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.metrics import (
@@ -78,7 +81,6 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.batching import (
     DEFAULT_BATCH_BYTE_LIMIT,
-    DEFAULT_BATCH_ROW_LIMIT,
     TableBatcher,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.db import db_read_with_retry
@@ -380,6 +382,16 @@ def _history_transform(
     return _apply
 
 
+def _consolidated_transform(replay: ReplayFilter) -> Callable[[pa.Table], pa.Table]:
+    """The consolidated table keeps one row per key, so it has no use for a change's own position."""
+
+    def _apply(table: pa.Table) -> pa.Table:
+        table = replay.apply(table)
+        return table.drop_columns([CDC_CHANGE_SEQ_COLUMN]) if CDC_CHANGE_SEQ_COLUMN in table.column_names else table
+
+    return _apply
+
+
 def _seed_position(schema: ExternalDataSchema) -> LanePosition:
     """Where a history table that holds only its snapshot seed stops.
 
@@ -434,7 +446,9 @@ async def build_output_lanes(
                 name=lane.resource_name,
                 cdc_write_mode=lane.write_mode,
                 billable=index == 0,
-                transform=_history_transform(replay, keys, lane.history) if lane.history else replay.apply,
+                transform=_history_transform(replay, keys, lane.history)
+                if lane.history
+                else _consolidated_transform(replay),
             )
         )
     floor = None if any(p is None for p in positions) else min(p for p in positions if p is not None)
@@ -705,6 +719,39 @@ def _same_content(batch_row: dict[str, Any], held_row: dict[str, Any], skip: set
     return True
 
 
+def _filled_row_flags(table: pa.Table) -> list[bool] | None:
+    """Which rows the loader must fill from the Delta table: DELETEs and rows with TOAST-omitted columns."""
+    has_ops = CDC_OP_COLUMN in table.column_names
+    has_omitted = TOAST_OMITTED_COLUMN in table.column_names
+    if not has_ops and not has_omitted:
+        return None
+    ops = table.column(CDC_OP_COLUMN).to_pylist() if has_ops else [None] * table.num_rows
+    omitted = table.column(TOAST_OMITTED_COLUMN).to_pylist() if has_omitted else [None] * table.num_rows
+    return [op == "D" or bool(columns) for op, columns in zip(ops, omitted)]
+
+
+def _slices_within_fill_limit(table: pa.Table, fill_limit: int) -> Iterator[tuple[pa.Table, int]]:
+    """Cut `table` into position-ordered slices that each hold at most `fill_limit` filled rows.
+
+    Yields each slice with its filled-row count. Capture caps each buffer file at the same limit,
+    but the consumer does not rely on that, because files already in the buffer can exceed it.
+    """
+    flags = _filled_row_flags(table)
+    if flags is None:
+        yield table, 0
+        return
+    start = 0
+    filled = 0
+    for index, flag in enumerate(flags):
+        if not flag:
+            continue
+        if filled == fill_limit:
+            yield table.slice(start, index - start), filled
+            start, filled = index, 0
+        filled += 1
+    yield table.slice(start), filled
+
+
 class CDCSourceManager:
     """Reads one schema's buffered change events in position order, deleting what is settled."""
 
@@ -843,8 +890,9 @@ class CDCSourceManager:
     async def get_items(
         self,
         *,
-        batch_row_limit: int = DEFAULT_BATCH_ROW_LIMIT,
+        batch_row_limit: int = DEFAULT_CHUNK_SIZE,
         batch_byte_limit: int = DEFAULT_BATCH_BYTE_LIMIT,
+        batch_fill_limit: int = CDC_FLUSH_MAX_FILLED_EVENTS,
     ) -> AsyncGenerator[pa.Table]:
         """Every buffered change, once, in position order — for all of this schema's lanes.
 
@@ -854,12 +902,20 @@ class CDCSourceManager:
 
         Files every table has settled are deleted here, before they are read, so the run that
         proves them consumed is never the one that deletes them.
+
+        The pipeline does not coalesce CDC tables, so the row limit is the pipeline's own chunk size: a
+        stream of plain inserts still lands in batches as large as before.
+
+        A batch also closes at `batch_fill_limit` rows that the loader fills from the Delta table.
+        Those rows are only keys or partial rows here, so the row and byte limits cannot see that
+        the loader reads a full stored row back for each one.
         """
         listed_at = dt.datetime.now(tz=dt.UTC)
         files = await self._list_buffer_files()
         tail = _listing_tail(files)
         await self.stamp_listing(listed_at, tail)
         batch: TableBatcher[str] = TableBatcher(row_limit=batch_row_limit, byte_limit=batch_byte_limit)
+        batch_filled = 0
 
         async with aget_s3_client() as s3:
             for file in files:
@@ -884,9 +940,16 @@ class CDCSourceManager:
                 if table.num_rows == 0:
                     continue
 
-                if batch.add(table):
-                    yield self._finalize_batch(batch.tables)
-                    batch.reset()
+                for piece, piece_filled in _slices_within_fill_limit(table, batch_fill_limit):
+                    if batch and batch_filled + piece_filled > batch_fill_limit:
+                        yield self._finalize_batch(batch.tables)
+                        batch.reset()
+                        batch_filled = 0
+                    batch_filled += piece_filled
+                    if batch.add(piece):
+                        yield self._finalize_batch(batch.tables)
+                        batch.reset()
+                        batch_filled = 0
 
             if batch:
                 yield self._finalize_batch(batch.tables)

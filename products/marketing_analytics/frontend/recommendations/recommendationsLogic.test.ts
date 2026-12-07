@@ -187,7 +187,6 @@ describe('recommendationsLogic', () => {
     ])('$action with Setup $setup leaves the modal for $tab', ({ action, setup, tab, section }) => {
         featureFlagLogic.actions.setFeatureFlags([], {
             [FEATURE_FLAGS.MARKETING_ANALYTICS_SETUP]: setup,
-            [FEATURE_FLAGS.MARKETING_ANALYTICS_UTM_AUDIT]: true,
         })
         logic.actions.openRecommendations('review_campaign', 'button', 1)
         logic.actions.openDataGapTarget(action, 'modal_data_gaps')
@@ -224,13 +223,19 @@ describe('recommendationsLogic', () => {
         expect(logic.values.selectedGroup).toMatchObject({
             rule: 'spend_without_conversions',
             recommendations: [],
-            activeCount: 0,
+        })
+
+        logic.actions.setShowResolved(true)
+        expect(logic.values).toMatchObject({
+            showingResolved: true,
+            resolvedRecommendations: [{ key: RECOMMENDATION.key }],
         })
 
         await expectLogic(marketingAnalyticsLogic, () => logic.actions.selectRule('keyword_gap', 1)).toDispatchActions([
             marketingAnalyticsLogic.actionCreators.reportRecommendationsRuleSelected('keyword_gap', 1),
         ])
         expect(logic.values.groups.map((group) => group.rule)).toEqual(['keyword_gap'])
+        expect(logic.values.showingResolved).toBe(false)
     })
 
     it.each([

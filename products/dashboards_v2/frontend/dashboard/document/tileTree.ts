@@ -1,7 +1,22 @@
-import { type Dashboard, type Tile, isGridTab, isSection } from './dashboardTypes'
+import { inReadingOrder } from '../../grid/layout/gridTiles'
+import type { ColorThemeId, SavedPanel } from '../../panels/core/panelSchema'
+import { type Dashboard, type Tile, isGridTab, isSection, isSectionPanel } from './dashboardTypes'
 
 export function everyTile(tiles: Tile[]): Tile[] {
-    return tiles.flatMap((tile) => (isSection(tile) ? [tile, ...everyTile(tile.widget.tiles)] : [tile]))
+    return tiles.flatMap((tile) => (isSection(tile) ? [tile, ...everyTile(tile.panel.tiles)] : [tile]))
+}
+
+/** The tiles a slideshow steps through: every content tile in reading order, with a section's tiles in its place. */
+/** The content tiles in reading order, each with the color theme of the nearest section around it that picks one. */
+export function contentTilesInOrder(
+    tiles: Tile[],
+    sectionThemeId?: ColorThemeId
+): { id: string; panel: SavedPanel; sectionThemeId?: ColorThemeId }[] {
+    return inReadingOrder(tiles).flatMap(({ id, panel }) =>
+        isSectionPanel(panel)
+            ? contentTilesInOrder(panel.tiles, panel.appearance?.colorTheme ?? sectionThemeId)
+            : [{ id, panel, sectionThemeId }]
+    )
 }
 
 export function allTiles(dashboard: Dashboard): Tile[] {
@@ -16,7 +31,7 @@ function changeTiles(tiles: Tile[], matches: (tile: Tile) => boolean, change: (t
     return tiles.flatMap((tile) => {
         // A matching section's own tiles may match too, so they change first.
         const inner = isSection(tile)
-            ? { ...tile, widget: { ...tile.widget, tiles: changeTiles(tile.widget.tiles, matches, change) } }
+            ? { ...tile, panel: { ...tile.panel, tiles: changeTiles(tile.panel.tiles, matches, change) } }
             : tile
         if (!matches(tile)) {
             return [inner]

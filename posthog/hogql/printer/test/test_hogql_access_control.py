@@ -1,8 +1,11 @@
 from datetime import UTC, datetime, timedelta
-from typing import cast
+from enum import Enum
+from typing import Any, Literal, cast
 
 from posthog.test.base import BaseTest
 from unittest.mock import Mock, patch
+
+from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
@@ -12,11 +15,13 @@ from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database, system_table_denials
 from posthog.hogql.database.models import SavedQuery
+from posthog.hogql.database.s3_table import S3Table
 from posthog.hogql.database.schema.system import SystemTables
 from posthog.hogql.errors import QueryError, TableAccessDeniedError
 from posthog.hogql.printer import prepare_ast_for_printing, print_prepared_ast
 from posthog.hogql.printer.access_control import build_access_control_guard
 
+from posthog.dataclasses import frozen
 from posthog.hogql_queries.query_runner import get_query_runner
 from posthog.models import OrganizationMembership, User
 from posthog.models.sharing_configuration import SharingConfiguration
@@ -31,6 +36,295 @@ _CTE_SHADOWED_TRACE_READ = (
 
 _TAG_TRACE_READ = "SELECT name FROM <HogQLQuery query='SELECT name FROM posthog.trace_spans' />"
 _SCALAR_TAG_TRACE_READ = "SELECT <HogQLQuery query='SELECT any(name) FROM posthog.trace_spans' /> AS name"
+
+
+@frozen
+class _GateCase:
+    name: str
+    view_sql: str
+    denied: bool
+    access_level: str = "none"
+    # The product whose access level `access_level` sets.
+    resource: str = "tracing"
+    # The view's definition was edited after its copy was built.
+    edited_after_build: bool = False
+    # (source table, joined table) warehouse joins.
+    joins: tuple[tuple[str, str], ...] = ()
+    # A saved expression on `events`.
+    events_expression: str | None = None
+    # The joins were deleted and the expression rewritten after the build.
+    changed_after_build: bool = False
+    rebuilt_on_managed_warehouse: bool = False
+    # The name the reader queries: the view, or its backing table.
+    read_name: str = "slow_spans"
+    # A non-materialized `spans_src` view reading spans, left as it is or soft-deleted after the build.
+    upstream: Literal["none", "plain", "soft_deleted"] = "none"
+    refreshed_incrementally_after_change: bool = False
+    # The scopes a reader who is let through records. Defaults to `tracing` when the view names a trace table.
+    recorded: frozenset[str] | None = None
+
+
+_EVENTS = "SELECT event AS name FROM events"
+_SHOP_ORDERS = "SELECT id AS name FROM postgres.shop.orders"
+_TRACE_SUBQUERY = "(SELECT any(name) FROM posthog.trace_spans)"
+
+_GATE_CASES = [
+    _GateCase(name="tracing_none", view_sql="SELECT name FROM posthog.trace_spans", denied=True),
+    _GateCase(
+        name="tracing_viewer", view_sql="SELECT name FROM posthog.trace_spans", denied=False, access_level="viewer"
+    ),
+    _GateCase(name="cte_shadows_trace_table", view_sql=_CTE_SHADOWED_TRACE_READ, denied=True),
+    _GateCase(
+        name="cte_over_events",
+        view_sql="WITH base AS (SELECT event FROM events) SELECT event AS name FROM base",
+        denied=False,
+    ),
+    _GateCase(
+        name="cte_named_after_a_table_read_elsewhere",
+        view_sql=(
+            "SELECT events.event AS name FROM events "
+            "CROSS JOIN (WITH events AS (SELECT 1 AS x) SELECT x FROM events) AS dummy"
+        ),
+        denied=True,
+        joins=(("events", "posthog.trace_spans"),),
+    ),
+    _GateCase(name="edited_after_build", view_sql="SELECT '' AS name", denied=True, edited_after_build=True),
+    _GateCase(name="unedited_without_trace_read", view_sql="SELECT '' AS name", denied=False),
+    _GateCase(name="trace_read_in_a_query_tag", view_sql=_TAG_TRACE_READ, denied=True),
+    _GateCase(name="root_logs_table_read", view_sql="SELECT * FROM logs", denied=True, resource="logs"),
+    _GateCase(
+        name="root_logs_table_read_by_a_logs_viewer",
+        view_sql="SELECT * FROM logs",
+        denied=False,
+        access_level="viewer",
+        resource="logs",
+        recorded=frozenset({"logs"}),
+    ),
+    _GateCase(name="trace_read_in_a_scalar_query_tag", view_sql=_SCALAR_TAG_TRACE_READ, denied=True),
+    _GateCase(
+        name="trace_read_through_a_warehouse_join",
+        view_sql=_EVENTS,
+        denied=True,
+        joins=(("events", "posthog.trace_spans"),),
+    ),
+    _GateCase(
+        name="root_logs_read_through_a_warehouse_join",
+        view_sql=_EVENTS,
+        denied=True,
+        resource="logs",
+        joins=(("events", "logs"),),
+    ),
+    _GateCase(
+        name="join_source_stored_in_another_form",
+        view_sql="SELECT event AS name FROM posthog.events",
+        denied=True,
+        joins=(("events", "posthog.trace_spans"),),
+    ),
+    _GateCase(
+        name="trace_read_through_chained_joins",
+        view_sql=_EVENTS,
+        denied=True,
+        joins=(("events", "span_links"), ("span_links", "posthog.trace_spans")),
+    ),
+    _GateCase(
+        name="join_cycle_without_trace_read",
+        view_sql=_EVENTS,
+        denied=False,
+        joins=(("events", "sessions"), ("sessions", "events")),
+    ),
+    _GateCase(
+        name="trace_read_in_a_saved_expression", view_sql=_EVENTS, denied=True, events_expression=_TRACE_SUBQUERY
+    ),
+    _GateCase(
+        name="trace_read_through_a_join_inherited_from_persons",
+        view_sql=_EVENTS,
+        denied=True,
+        joins=(("persons", "posthog.trace_spans"),),
+    ),
+    _GateCase(name="trace_read_in_a_join_key", view_sql=_EVENTS, denied=True, joins=(("events", "persons"),)),
+    _GateCase(
+        name="action_match_in_a_saved_expression", view_sql=_EVENTS, denied=True, events_expression="matchesAction(1)"
+    ),
+    _GateCase(name="cohort_match_in_the_definition", view_sql=f"{_EVENTS} WHERE person_id IN COHORT 1", denied=True),
+    _GateCase(name="action_match_in_the_definition", view_sql=f"{_EVENTS} WHERE matchesAction(1)", denied=True),
+    _GateCase(
+        name="display_tag_in_a_saved_expression",
+        view_sql=_EVENTS,
+        denied=False,
+        events_expression="<a href='https://example.com'>link</a>",
+    ),
+    _GateCase(
+        name="trace_read_through_a_joined_view_sharing_a_read_table_name",
+        view_sql="SELECT event AS name FROM posthog.events",
+        denied=True,
+        joins=(("posthog.events", "models.events"),),
+    ),
+    _GateCase(
+        name="trace_read_through_a_foreign_key_to_a_joined_table",
+        view_sql=_SHOP_ORDERS,
+        denied=True,
+        joins=(("postgres.shop.customers", "posthog.trace_spans"),),
+    ),
+    _GateCase(
+        name="trace_read_through_a_join_to_a_renamed_view",
+        view_sql=_EVENTS,
+        denied=True,
+        joins=(("events", "renamed_away"),),
+    ),
+    _GateCase(
+        name="trace_read_through_a_foreign_key_to_a_deleted_table",
+        view_sql=_SHOP_ORDERS,
+        denied=True,
+        joins=(("postgres.shop.archived_customers", "posthog.trace_spans"),),
+    ),
+    _GateCase(
+        name="trace_read_through_a_foreign_key_to_a_saved_view",
+        view_sql=_SHOP_ORDERS,
+        denied=True,
+        joins=(("postgres.shop.unread", "models.postgres.shop.customers"),),
+    ),
+    _GateCase(
+        name="join_deleted_after_build",
+        view_sql=_EVENTS,
+        denied=True,
+        joins=(("events", "posthog.trace_spans"),),
+        changed_after_build=True,
+    ),
+    _GateCase(
+        name="expression_edited_after_build",
+        view_sql=_EVENTS,
+        denied=True,
+        events_expression=_TRACE_SUBQUERY,
+        changed_after_build=True,
+    ),
+    _GateCase(
+        name="expression_edited_then_refreshed_incrementally",
+        view_sql=_EVENTS,
+        denied=True,
+        events_expression=_TRACE_SUBQUERY,
+        changed_after_build=True,
+        refreshed_incrementally_after_change=True,
+    ),
+    _GateCase(
+        name="edited_then_built_only_on_managed_warehouse",
+        view_sql="SELECT '' AS name",
+        denied=True,
+        edited_after_build=True,
+        rebuilt_on_managed_warehouse=True,
+    ),
+    _GateCase(
+        name="backing_table_read_by_its_own_name",
+        view_sql="SELECT name FROM posthog.trace_spans",
+        denied=True,
+        read_name="slow_spans_backing",
+    ),
+    _GateCase(
+        name="trace_read_through_a_nested_view", view_sql="SELECT name FROM spans_src", denied=True, upstream="plain"
+    ),
+    _GateCase(
+        name="nested_view_read_by_a_tracing_viewer",
+        view_sql="SELECT name FROM spans_src",
+        denied=False,
+        access_level="viewer",
+        upstream="plain",
+        recorded=frozenset({"tracing"}),
+    ),
+    _GateCase(
+        name="upstream_soft_deleted_after_build",
+        view_sql="SELECT name FROM spans_src",
+        denied=True,
+        upstream="soft_deleted",
+    ),
+]
+
+
+class _Upstream(Enum):
+    # The upstream copy was built 20 minutes before this one and nothing else happened.
+    PLAIN = "plain"
+    # This copy read the stale upstream copy, and the upstream was fully rebuilt only afterwards.
+    REBUILT_AFTER = "rebuilt_after"
+    # The upstream copy is current, but a view it reads was edited after that copy was built.
+    READS_AN_EDITED_VIEW = "reads_an_edited_view"
+    # A table created under the old name after the build is not what the copy read.
+    REPLACED_BY_A_TABLE = "replaced_by_a_table"
+    # The upstream's rebuild started after its edit but finished only after this copy was built from the older copy.
+    REBUILD_IN_FLIGHT = "rebuild_in_flight"
+    # A different view was renamed onto the name this copy read.
+    RENAMED_ONTO_READ_NAME = "renamed_onto_read_name"
+    # The upstream was dematerialized after this copy read its stale copy, which clears its flag and run time.
+    DEMATERIALIZED = "dematerialized"
+    # This copy read the upstream's backing table by name, as a renamed view leaves it queryable under the old one.
+    READS_THE_BACKING_TABLE = "reads_the_backing_table"
+
+
+@frozen
+class _UpstreamCase:
+    name: str
+    view_sql: str
+    # When the upstream's definition was last edited, in minutes from this copy's build.
+    upstream_edited_minutes: int
+    denied: bool
+    scenario: _Upstream = _Upstream.PLAIN
+
+
+_SPANS_SRC = "SELECT name FROM spans_src"
+_OLD_SPANS_SRC = "SELECT name FROM old_spans_src"
+
+_UPSTREAM_CASES = [
+    _UpstreamCase(name="stale_upstream_copy", view_sql=_SPANS_SRC, upstream_edited_minutes=-10, denied=True),
+    _UpstreamCase(name="fresh_upstream_copy", view_sql=_SPANS_SRC, upstream_edited_minutes=-30, denied=False),
+    # The upstream view was renamed after this copy's build, so the name it read resolves to nothing.
+    _UpstreamCase(name="renamed_upstream_view", view_sql=_OLD_SPANS_SRC, upstream_edited_minutes=-30, denied=True),
+    _UpstreamCase(
+        name="upstream_rebuilt_after_this_copy",
+        view_sql=_SPANS_SRC,
+        upstream_edited_minutes=-10,
+        denied=True,
+        scenario=_Upstream.REBUILT_AFTER,
+    ),
+    _UpstreamCase(
+        name="view_under_the_upstream_edited",
+        view_sql=_SPANS_SRC,
+        upstream_edited_minutes=-30,
+        denied=True,
+        scenario=_Upstream.READS_AN_EDITED_VIEW,
+    ),
+    _UpstreamCase(
+        name="renamed_upstream_view_replaced_by_a_table",
+        view_sql=_OLD_SPANS_SRC,
+        upstream_edited_minutes=-30,
+        denied=True,
+        scenario=_Upstream.REPLACED_BY_A_TABLE,
+    ),
+    _UpstreamCase(
+        name="upstream_rebuild_in_flight",
+        view_sql=_SPANS_SRC,
+        upstream_edited_minutes=-10,
+        denied=True,
+        scenario=_Upstream.REBUILD_IN_FLIGHT,
+    ),
+    _UpstreamCase(
+        name="view_renamed_onto_the_read_name",
+        view_sql=_SPANS_SRC,
+        upstream_edited_minutes=-30,
+        denied=True,
+        scenario=_Upstream.RENAMED_ONTO_READ_NAME,
+    ),
+    _UpstreamCase(
+        name="upstream_backing_table_read_by_name",
+        view_sql="SELECT name FROM spans_src_backing",
+        upstream_edited_minutes=-30,
+        denied=True,
+        scenario=_Upstream.READS_THE_BACKING_TABLE,
+    ),
+    _UpstreamCase(
+        name="upstream_dematerialized",
+        view_sql=_SPANS_SRC,
+        upstream_edited_minutes=-10,
+        denied=True,
+        scenario=_Upstream.DEMATERIALIZED,
+    ),
+]
 
 
 class TestAccessControlSystemTables(BaseTest):
@@ -660,219 +954,18 @@ class TestDeniedTableError(BaseTest):
 
         assert ("trace_spans" not in database.tables.children["posthog"].children) is denied
 
-    @parameterized.expand(
-        [
-            ("tracing_none", "none", "SELECT name FROM posthog.trace_spans", False, [], None, False, True),
-            ("tracing_viewer", "viewer", "SELECT name FROM posthog.trace_spans", False, [], None, False, False),
-            ("cte_shadows_trace_table", "none", _CTE_SHADOWED_TRACE_READ, False, [], None, False, True),
-            ("edited_after_build", "none", "SELECT '' AS name", True, [], None, False, True),
-            ("unedited_without_trace_read", "none", "SELECT '' AS name", False, [], None, False, False),
-            ("trace_read_in_a_query_tag", "none", _TAG_TRACE_READ, False, [], None, False, True),
-            ("trace_read_in_a_scalar_query_tag", "none", _SCALAR_TAG_TRACE_READ, False, [], None, False, True),
-            (
-                "trace_read_through_a_warehouse_join",
-                "none",
-                "SELECT event AS name FROM events",
-                False,
-                [("events", "posthog.trace_spans")],
-                None,
-                False,
-                True,
-            ),
-            (
-                "join_source_stored_in_another_form",
-                "none",
-                "SELECT event AS name FROM posthog.events",
-                False,
-                [("events", "posthog.trace_spans")],
-                None,
-                False,
-                True,
-            ),
-            (
-                "trace_read_through_chained_joins",
-                "none",
-                "SELECT event AS name FROM events",
-                False,
-                [("events", "span_links"), ("span_links", "posthog.trace_spans")],
-                None,
-                False,
-                True,
-            ),
-            (
-                "trace_read_in_a_saved_expression",
-                "none",
-                "SELECT event AS name FROM events",
-                False,
-                [],
-                "(SELECT any(name) FROM posthog.trace_spans)",
-                False,
-                True,
-            ),
-            (
-                "trace_read_through_a_join_inherited_from_persons",
-                "none",
-                "SELECT event AS name FROM events",
-                False,
-                [("persons", "posthog.trace_spans")],
-                None,
-                False,
-                True,
-            ),
-            (
-                "trace_read_in_a_join_key",
-                "none",
-                "SELECT event AS name FROM events",
-                False,
-                [("events", "persons")],
-                None,
-                False,
-                True,
-            ),
-            (
-                "display_tag_in_a_saved_expression",
-                "none",
-                "SELECT event AS name FROM events",
-                False,
-                [],
-                "<a href='https://example.com'>link</a>",
-                False,
-                False,
-            ),
-            (
-                "trace_read_through_a_joined_view_sharing_a_read_table_name",
-                "none",
-                "SELECT event AS name FROM posthog.events",
-                False,
-                [("posthog.events", "models.events")],
-                None,
-                False,
-                True,
-            ),
-            (
-                "trace_read_through_a_foreign_key_to_a_joined_table",
-                "none",
-                "SELECT id AS name FROM postgres.shop.orders",
-                False,
-                [("postgres.shop.customers", "posthog.trace_spans")],
-                None,
-                False,
-                True,
-            ),
-            (
-                "trace_read_through_a_join_to_a_renamed_view",
-                "none",
-                "SELECT event AS name FROM events",
-                False,
-                [("events", "renamed_away")],
-                None,
-                False,
-                True,
-            ),
-            (
-                "trace_read_through_a_foreign_key_to_a_deleted_table",
-                "none",
-                "SELECT id AS name FROM postgres.shop.orders",
-                False,
-                [("postgres.shop.archived_customers", "posthog.trace_spans")],
-                None,
-                False,
-                True,
-            ),
-            (
-                "trace_read_through_a_foreign_key_to_a_saved_view",
-                "none",
-                "SELECT id AS name FROM postgres.shop.orders",
-                False,
-                [("postgres.shop.unread", "models.postgres.shop.customers")],
-                None,
-                False,
-                True,
-            ),
-            (
-                "join_deleted_after_build",
-                "none",
-                "SELECT event AS name FROM events",
-                False,
-                [("events", "posthog.trace_spans")],
-                None,
-                True,
-                True,
-            ),
-            (
-                "expression_edited_after_build",
-                "none",
-                "SELECT event AS name FROM events",
-                False,
-                [],
-                "(SELECT any(name) FROM posthog.trace_spans)",
-                True,
-                True,
-            ),
-            (
-                "edited_then_built_only_on_managed_warehouse",
-                "none",
-                "SELECT '' AS name",
-                True,
-                [],
-                None,
-                False,
-                True,
-                True,
-            ),
-            (
-                "backing_table_read_by_its_own_name",
-                "none",
-                "SELECT name FROM posthog.trace_spans",
-                False,
-                [],
-                None,
-                False,
-                True,
-                False,
-                "slow_spans_backing",
-            ),
-            (
-                "upstream_soft_deleted_after_build",
-                "none",
-                "SELECT name FROM spans_src",
-                False,
-                [],
-                None,
-                False,
-                True,
-                False,
-                "slow_spans",
-                True,
-            ),
-        ]
-    )
-    def test_materialized_view_over_trace_tables_follows_tracing_access(
-        self,
-        _name: str,
-        access_level: str,
-        view_sql: str,
-        edited_after_build: bool,
-        joins: list[tuple[str, str]],
-        events_expression: str | None,
-        changed_after_build: bool,
-        denied: bool,
-        rebuilt_on_managed_warehouse: bool = False,
-        read_name: str = "slow_spans",
-        upstream_soft_deleted_after_build: bool = False,
-    ) -> None:
+    @parameterized.expand([(case.name, case) for case in _GATE_CASES])
+    def test_materialized_view_over_trace_tables_follows_tracing_access(self, _name: str, case: "_GateCase") -> None:
         from posthog.hogql.database.database import read_posthog_table_scopes
         from posthog.hogql.parser import parse_select
-        from posthog.hogql.query import create_default_modifiers_for_team
         from posthog.hogql.resolver import resolve_types
 
-        from posthog.constants import AvailableFeature
         from posthog.models.scoping import team_scope
 
-        from products.access_control.backend.models.access_control import AccessControl
         from products.data_modeling.backend.facade.models import (
             DataModelingJob,
             DataModelingJobEngine,
+            DataModelingJobRunMode,
             DataModelingJobStatus,
             DataWarehouseSavedQuery,
         )
@@ -880,14 +973,7 @@ class TestDeniedTableError(BaseTest):
         from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSource
         from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
 
-        self.organization.available_product_features = [
-            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
-        ]
-        self.organization.save()
-        OrganizationMembership.objects.filter(user=self.user, organization=self.organization).update(
-            level=OrganizationMembership.Level.MEMBER
-        )
-        AccessControl.objects.create(team=self.team, resource="tracing", access_level=access_level)
+        self._restrict_resource(case.resource, case.access_level)
         backing_table = DataWarehouseTable.objects.create(
             team=self.team,
             name="slow_spans_backing",
@@ -908,9 +994,9 @@ class TestDeniedTableError(BaseTest):
                 joining_table_key="name",
                 field_name=f"{target.rsplit('.', 1)[-1]}_join",
             )
-            for source, target in joins
+            for source, target in case.joins
         ]
-        if any(source.startswith("postgres.") for source, _target in joins):
+        if any(source.startswith("postgres.") for source, _target in case.joins):
             # Two sources sharing the `postgres.shop` namespace, so foreign keys link their tables.
             for source_id, tables in (
                 ("shop", [("shop_postgres_orders", False)]),
@@ -934,7 +1020,7 @@ class TestDeniedTableError(BaseTest):
                         external_data_source=shop,
                         deleted=deleted,
                     )
-        for _source, target in joins:
+        for _source, target in case.joins:
             if target.startswith("models."):
                 DataWarehouseSavedQuery.objects.create(
                     team=self.team,
@@ -943,13 +1029,13 @@ class TestDeniedTableError(BaseTest):
                     columns={"name": "String"},
                 )
         expression = None
-        if events_expression is not None:
+        if case.events_expression is not None:
             with team_scope(self.team.id, canonical=True):
                 expression = DataWarehouseExpression.objects.create(
-                    team=self.team, table_name="events", field_name="span_name", expression=events_expression
+                    team=self.team, table_name="events", field_name="span_name", expression=case.events_expression
                 )
         built_at = datetime.now(UTC) - timedelta(minutes=5)
-        if upstream_soft_deleted_after_build:
+        if case.upstream != "none":
             upstream = DataWarehouseSavedQuery.objects.create(
                 team=self.team,
                 name="spans_src",
@@ -960,22 +1046,22 @@ class TestDeniedTableError(BaseTest):
         saved_query = DataWarehouseSavedQuery.objects.create(
             team=self.team,
             name="slow_spans",
-            query={"query": view_sql},
+            query={"query": case.view_sql},
             columns={"name": "String"},
             table=backing_table,
             is_materialized=True,
             status=DataWarehouseSavedQuery.Status.COMPLETED,
             last_run_at=built_at,
-            query_updated_at=built_at + timedelta(minutes=1) if edited_after_build else None,
+            query_updated_at=built_at + timedelta(minutes=1) if case.edited_after_build else None,
         )
-        if changed_after_build:
+        if case.changed_after_build:
             for join in created_joins:
                 join.delete()
             if expression is not None:
                 with team_scope(self.team.id, canonical=True):
                     expression.expression = "''"
                     expression.save()
-        if rebuilt_on_managed_warehouse:
+        if case.rebuilt_on_managed_warehouse:
             for engine, run_at in [
                 (DataModelingJobEngine.CLICKHOUSE, built_at),
                 (DataModelingJobEngine.MANAGED_WAREHOUSE, built_at + timedelta(minutes=2)),
@@ -988,20 +1074,363 @@ class TestDeniedTableError(BaseTest):
                     last_run_at=run_at,
                 )
                 DataModelingJob.objects.filter(id=job.id).update(created_at=run_at)
-        if upstream_soft_deleted_after_build:
+        if case.upstream == "soft_deleted":
             upstream.soft_delete()
-        modifiers = create_default_modifiers_for_team(self.team, HogQLQueryModifiers(useMaterializedViews=True))
-        database = Database.create_for(team=self.team, user=self.user, modifiers=modifiers)
-        context = HogQLContext(team_id=self.team.pk, database=database, modifiers=modifiers, enable_select_queries=True)
+        if case.refreshed_incrementally_after_change:
+            now = datetime.now(UTC)
+            for run_mode, run_at in [
+                (DataModelingJobRunMode.FULL_REFRESH, built_at),
+                (DataModelingJobRunMode.INCREMENTAL, now + timedelta(minutes=1)),
+            ]:
+                job = DataModelingJob.objects.create(
+                    team=self.team,
+                    saved_query=saved_query,
+                    status=DataModelingJobStatus.COMPLETED,
+                    engine=DataModelingJobEngine.CLICKHOUSE,
+                    run_mode=run_mode,
+                    last_run_at=run_at,
+                )
+                DataModelingJob.objects.filter(id=job.id).update(created_at=run_at)
+        context = self._materialized_views_context()
 
         with read_posthog_table_scopes() as read_scopes:
-            if denied:
+            if case.denied:
                 with self.assertRaises(TableAccessDeniedError):
-                    resolve_types(parse_select(f"SELECT name FROM {read_name}"), context, dialect="clickhouse")
+                    resolve_types(parse_select(f"SELECT name FROM {case.read_name}"), context, dialect="clickhouse")
             else:
-                resolve_types(parse_select(f"SELECT name FROM {read_name}"), context, dialect="clickhouse")
+                resolve_types(parse_select(f"SELECT name FROM {case.read_name}"), context, dialect="clickhouse")
                 # Caches and async statuses check later readers against this.
-                assert read_scopes == ({"tracing"} if "trace_spans" in view_sql else set())
+                expected = (
+                    case.recorded
+                    if case.recorded is not None
+                    else {"tracing"}
+                    if "trace_spans" in case.view_sql
+                    else set()
+                )
+                assert read_scopes == expected
+
+    @parameterized.expand([(case.name, case) for case in _UPSTREAM_CASES])
+    def test_materialized_view_built_from_an_upstream_copy(self, _name: str, case: "_UpstreamCase") -> None:
+        from posthog.hogql.parser import parse_select
+        from posthog.hogql.resolver import resolve_types
+
+        from posthog.models.activity_logging.activity_log import ActivityLog
+
+        from products.data_modeling.backend.facade.models import (
+            DataModelingJob,
+            DataModelingJobEngine,
+            DataModelingJobRunMode,
+            DataModelingJobStatus,
+            DataWarehouseSavedQuery,
+        )
+        from products.warehouse_sources.backend.facade.models import DataWarehouseTable
+
+        self._restrict_resource("tracing", "none")
+        built_at = datetime.now(UTC) - timedelta(minutes=5)
+
+        def backing(name: str) -> DataWarehouseTable:
+            return DataWarehouseTable.objects.create(
+                team=self.team,
+                name=name,
+                format="Parquet",
+                url_pattern=f"https://bucket.example.com/{name}/*",
+                columns={"name": "String"},
+            )
+
+        # Its copy was built 20 minutes before this one, from a definition that read spans. It now reads nothing.
+        upstream = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="spans_src",
+            query={
+                "query": "SELECT name FROM inner_src"
+                if case.scenario is _Upstream.READS_AN_EDITED_VIEW
+                else "SELECT '' AS name"
+            },
+            columns={"name": "String"},
+            table=backing("spans_src_backing"),
+            is_materialized=True,
+            status=DataWarehouseSavedQuery.Status.COMPLETED,
+            last_run_at=built_at - timedelta(minutes=20),
+            query_updated_at=built_at + timedelta(minutes=case.upstream_edited_minutes),
+        )
+        # Created well before both builds, so only the upstream copy's own age can mark this one stale.
+        DataWarehouseSavedQuery.objects.filter(id=upstream.id).update(created_at=built_at - timedelta(minutes=40))
+        DataWarehouseTable.objects.filter(team=self.team, name="spans_src_backing").update(
+            created_at=built_at - timedelta(minutes=40)
+        )
+        # (started, finished) minutes from this copy's build.
+        jobs = {
+            _Upstream.REBUILT_AFTER: [(-20, -20), (2, 2)],
+            _Upstream.REBUILD_IN_FLIGHT: [(-20, -20), (-8, 1)],
+            _Upstream.DEMATERIALIZED: [(-20, -20)],
+        }.get(case.scenario, [])
+        for started, finished in jobs:
+            job = DataModelingJob.objects.create(
+                team=self.team,
+                saved_query=upstream,
+                status=DataModelingJobStatus.COMPLETED,
+                engine=DataModelingJobEngine.CLICKHOUSE,
+                run_mode=DataModelingJobRunMode.FULL_REFRESH,
+                last_run_at=built_at + timedelta(minutes=finished),
+            )
+            DataModelingJob.objects.filter(id=job.id).update(created_at=built_at + timedelta(minutes=started))
+        if case.scenario is _Upstream.DEMATERIALIZED:
+            DataWarehouseSavedQuery.objects.filter(id=upstream.id).update(is_materialized=False, last_run_at=None)
+        if case.scenario is _Upstream.RENAMED_ONTO_READ_NAME:
+            ActivityLog.objects.create(
+                team_id=self.team.pk,
+                scope="DataWarehouseSavedQuery",
+                activity="updated",
+                item_id=str(upstream.id),
+                detail={
+                    "changes": [
+                        {
+                            "type": "DataWarehouseSavedQuery",
+                            "action": "changed",
+                            "field": "name",
+                            "before": "clean_src",
+                            "after": "spans_src",
+                        }
+                    ]
+                },
+            )
+        if case.scenario is _Upstream.READS_AN_EDITED_VIEW:
+            inner = DataWarehouseSavedQuery.objects.create(
+                team=self.team,
+                name="inner_src",
+                query={"query": "SELECT '' AS name"},
+                columns={"name": "String"},
+                query_updated_at=built_at - timedelta(minutes=10),
+            )
+            DataWarehouseSavedQuery.objects.filter(id=inner.id).update(created_at=built_at - timedelta(minutes=40))
+        if case.scenario is _Upstream.REPLACED_BY_A_TABLE:
+            backing("old_spans_src")
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="slow_spans",
+            query={"query": case.view_sql},
+            columns={"name": "String"},
+            table=backing("slow_spans_backing"),
+            is_materialized=True,
+            status=DataWarehouseSavedQuery.Status.COMPLETED,
+            last_run_at=built_at,
+        )
+        context = self._materialized_views_context()
+
+        if case.denied:
+            with self.assertRaises(TableAccessDeniedError):
+                resolve_types(parse_select("SELECT name FROM slow_spans"), context, dialect="clickhouse")
+        else:
+            resolve_types(parse_select("SELECT name FROM slow_spans"), context, dialect="clickhouse")
+
+    @parameterized.expand([("logs_none", "none", True), ("logs_viewer", "viewer", False)])
+    def test_stored_result_read_from_root_logs_follows_logs_access(
+        self, _name: str, access_level: str, denied: bool
+    ) -> None:
+        from rest_framework.exceptions import PermissionDenied
+
+        from posthog.query_status_access import assert_read_scopes_readable
+
+        self._restrict_resource("logs", access_level)
+
+        if denied:
+            with self.assertRaises(PermissionDenied):
+                assert_read_scopes_readable({"logs"}, self.team, self.user)
+        else:
+            assert_read_scopes_readable({"logs"}, self.team, self.user)
+
+    @parameterized.expand(
+        [
+            ("join_on_dotted_name_read_by_stored_name", None, "stripe_charge", "stripe.charge", "stripe_charge"),
+            ("join_on_stored_name_read_by_dotted_name", None, "stripe_charge", "stripe_charge", "stripe.charge"),
+            (
+                "prefixed_source_join_on_dotted_name_read_by_stored_name",
+                "acme",
+                "acme_stripe_charge",
+                "stripe.acme.charge",
+                "acme_stripe_charge",
+            ),
+            (
+                "prefixed_source_join_on_stored_name_read_by_dotted_name",
+                "acme",
+                "acme_stripe_charge",
+                "acme_stripe_charge",
+                "stripe.acme.charge",
+            ),
+        ]
+    )
+    def test_join_on_either_name_of_a_synced_table_gates_the_copy(
+        self, _name: str, prefix: str | None, table_name: str, join_source: str, read_name: str
+    ) -> None:
+        from posthog.hogql.parser import parse_select
+        from posthog.hogql.resolver import resolve_types
+
+        from products.data_tools.backend.facade.models import DataWarehouseJoin
+        from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSource
+
+        self._restrict_resource("tracing", "none")
+        source = ExternalDataSource.objects.create(
+            team=self.team,
+            source_id="src",
+            connection_id="conn",
+            destination_id="dest",
+            source_type="Stripe",
+            prefix=prefix,
+        )
+        DataWarehouseTable.objects.create(
+            team=self.team,
+            name=table_name,
+            format=DataWarehouseTable.TableFormat.Parquet,
+            external_data_source=source,
+            url_pattern="https://bucket.example.com/stripe_charge/*",
+            columns={"id": "String"},
+        )
+        DataWarehouseJoin.objects.create(
+            team=self.team,
+            source_table_name=join_source,
+            source_table_key="id",
+            joining_table_name="posthog.trace_spans",
+            joining_table_key="name",
+            field_name="spans",
+        )
+        self._materialized_view("charge_spans", f"SELECT id AS name FROM {read_name}", built_at=datetime.now(UTC))
+        context = self._materialized_views_context()
+
+        with self.assertRaises(TableAccessDeniedError):
+            resolve_types(parse_select("SELECT name FROM charge_spans"), context, dialect="clickhouse")
+
+    def test_one_materialized_views_upstream_edit_does_not_gate_another_view(self) -> None:
+        from posthog.hogql.database.database import read_posthog_table_scopes
+        from posthog.hogql.parser import parse_select
+        from posthog.hogql.resolver import resolve_types
+
+        from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
+
+        self._restrict_resource("tracing", "viewer")
+        built_at = datetime.now(UTC)
+        upstream_view = DataWarehouseSavedQuery.objects.create(
+            team=self.team, name="edited_src", query={"query": "SELECT '' AS name"}, columns={"name": "String"}
+        )
+        DataWarehouseSavedQuery.objects.filter(id=upstream_view.id).update(
+            created_at=built_at - timedelta(minutes=5), query_updated_at=built_at + timedelta(minutes=1)
+        )
+        self._materialized_view("stale_copy", "SELECT name FROM edited_src", built_at=built_at)
+        self._materialized_view("fresh_copy", "SELECT '' AS name", built_at=built_at)
+        context = self._materialized_views_context()
+
+        with read_posthog_table_scopes():
+            resolve_types(parse_select("SELECT name FROM stale_copy"), context, dialect="clickhouse")
+        with read_posthog_table_scopes() as read_scopes:
+            resolve_types(parse_select("SELECT name FROM fresh_copy"), context, dialect="clickhouse")
+
+        assert read_scopes == set()
+
+    def _restrict_resource(self, resource: str, access_level: str) -> None:
+        from posthog.constants import AvailableFeature
+
+        from products.access_control.backend.models.access_control import AccessControl
+
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        OrganizationMembership.objects.filter(user=self.user, organization=self.organization).update(
+            level=OrganizationMembership.Level.MEMBER
+        )
+        AccessControl.objects.create(team=self.team, resource=resource, access_level=access_level)
+
+    def _materialized_view(
+        self, name: str, sql: str, *, built_at: datetime, query_updated_at: datetime | None = None
+    ) -> Any:
+        from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
+        from products.warehouse_sources.backend.facade.models import DataWarehouseTable
+
+        backing_table = DataWarehouseTable.objects.create(
+            team=self.team,
+            name=f"{name}_backing",
+            format="Parquet",
+            url_pattern=f"https://bucket.example.com/{name}/*",
+            columns={"name": "String"},
+        )
+        return DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name=name,
+            query={"query": sql},
+            columns={"name": "String"},
+            table=backing_table,
+            is_materialized=True,
+            status=DataWarehouseSavedQuery.Status.COMPLETED,
+            last_run_at=built_at,
+            query_updated_at=query_updated_at,
+        )
+
+    def _materialized_views_context(self) -> HogQLContext:
+        from posthog.hogql.query import create_default_modifiers_for_team
+
+        modifiers = create_default_modifiers_for_team(self.team, HogQLQueryModifiers(useMaterializedViews=True))
+        database = Database.create_for(team=self.team, user=self.user, modifiers=modifiers)
+        return HogQLContext(team_id=self.team.pk, database=database, modifiers=modifiers, enable_select_queries=True)
+
+    def test_gate_query_count_does_not_grow_with_upstream_views(self) -> None:
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        from posthog.hogql_queries.access_controlled_resources import materialized_view_read_scopes
+
+        from products.data_modeling.backend.facade.models import (
+            DataModelingJob,
+            DataModelingJobEngine,
+            DataModelingJobRunMode,
+            DataModelingJobStatus,
+            DataWarehouseSavedQuery,
+        )
+        from products.warehouse_sources.backend.facade.models import DataWarehouseTable
+
+        built_at = datetime.now(UTC) - timedelta(minutes=5)
+
+        def materialized(name: str, sql: str, minutes_before: int) -> DataWarehouseSavedQuery:
+            view = DataWarehouseSavedQuery.objects.create(
+                team=self.team,
+                name=name,
+                query={"query": sql},
+                columns={"name": "String"},
+                table=DataWarehouseTable.objects.create(
+                    team=self.team,
+                    name=f"{name}_backing",
+                    format="Parquet",
+                    url_pattern=f"https://bucket.example.com/{name}/*",
+                    columns={"name": "String"},
+                ),
+                is_materialized=True,
+                status=DataWarehouseSavedQuery.Status.COMPLETED,
+            )
+            run_at = built_at - timedelta(minutes=minutes_before)
+            job = DataModelingJob.objects.create(
+                team=self.team,
+                saved_query=view,
+                status=DataModelingJobStatus.COMPLETED,
+                engine=DataModelingJobEngine.CLICKHOUSE,
+                run_mode=DataModelingJobRunMode.FULL_REFRESH,
+                last_run_at=run_at,
+            )
+            DataModelingJob.objects.filter(id=job.id).update(created_at=run_at)
+            DataWarehouseSavedQuery.objects.filter(id=view.id).update(created_at=run_at - timedelta(minutes=1))
+            return view
+
+        for index in range(3):
+            materialized(f"upstream_{index}", "SELECT '' AS name", 20)
+
+        def queries_to_gate(upstream_count: int) -> int:
+            sql = " UNION ALL ".join(f"SELECT name FROM upstream_{index}" for index in range(upstream_count))
+            materialized(f"over_{upstream_count}", sql, 0)
+            database = Database.create_for(team=self.team)
+            table = database.get_table(f"over_{upstream_count}")
+            assert isinstance(table, S3Table)
+            with CaptureQueriesContext(connection) as captured:
+                assert materialized_view_read_scopes(table, self.team) == frozenset()
+            return len(captured.captured_queries)
+
+        assert queries_to_gate(3) == queries_to_gate(1)
 
     @parameterized.expand(
         [
@@ -1117,8 +1546,7 @@ class TestDeniedTableError(BaseTest):
 
     @parameterized.expand([("name", True), ("row_count", False)])
     def test_table_rename_after_build_marks_copies_stale(self, field: str, stale: bool) -> None:
-        from posthog.hogql.database.database import _virtual_fields_changed_since
-
+        from posthog.hogql_queries.access_controlled_resources import _virtual_fields_changed_since
         from posthog.models.activity_logging.activity_log import ActivityLog
 
         built_at = datetime.now(UTC) - timedelta(minutes=5)
@@ -1140,6 +1568,20 @@ class TestDeniedTableError(BaseTest):
             database.get_table("system.nonexistent_table")
 
         assert "Unknown table" in str(cm.exception)
+
+
+class TestDeniedTableName(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("scoped_posthog_table", {"tracing"}, "posthog.trace_attributes"),
+            ("root_product_table", {"logs"}, "logs"),
+            ("product_without_a_root_table", {"metrics"}, "posthog.metrics"),
+        ]
+    )
+    def test_names_a_table_for_every_gated_resource(self, _name: str, scopes: set[str], expected: str) -> None:
+        from posthog.hogql.database.database import denied_table_name
+
+        assert denied_table_name(scopes) == expected
 
 
 class TestAccessControlIntegration(BaseTest):
@@ -1181,6 +1623,7 @@ class TestAccessControlIntegration(BaseTest):
             ("_ticket_tagged_items",),
             ("_ticket_assignments",),
             ("_ticket_assignee_roles",),
+            ("_replay_scanner_sweep_states",),
         ]
     )
     def test_query_without_user_fails_on_scoped_table(self, table: str) -> None:
@@ -1946,6 +2389,33 @@ class TestWarehouseViewAccessControl(BaseTest):
         assert "denied_view" not in database._denied_tables
         assert "system.dashboards" in database._denied_tables
 
+    @parameterized.expand([("denied", True), ("no_rule", False)])
+    def test_query_log_saved_query_ids_hides_denied_view_ids(self, _label: str, deny: bool):
+        from posthog.hogql.parser import parse_select
+
+        if deny:
+            self._create_ac(
+                resource="warehouse_view",
+                resource_id=str(self.denied_view.id),
+                access_level="none",
+                member=self._membership(),
+            )
+
+        database = Database.create_for(team=self.team, user=self.user)
+        context = HogQLContext(
+            team_id=self.team.pk, team=self.team, user=self.user, database=database, enable_select_queries=True
+        )
+        prepared = prepare_ast_for_printing(
+            parse_select("SELECT saved_query_ids FROM query_log"), context=context, dialect="clickhouse"
+        )
+        assert prepared is not None
+        sql = print_prepared_ast(prepared, context=context, dialect="clickhouse")
+
+        printed_values = list(context.values.values())
+        assert (str(self.denied_view.id) in printed_values) is deny
+        assert str(self.allowed_view.id) not in printed_values
+        assert ("arrayFilter" in sql) is deny
+
     def _materialize(self, view):
         """Attach a same-named backing DataWarehouseTable to a saved query, mirroring materialization."""
         from products.warehouse_sources.backend.facade.models import DataWarehouseCredential, DataWarehouseTable
@@ -2092,3 +2562,145 @@ class TestWarehouseViewAccessControl(BaseTest):
 
         assert "allowed_view" not in database._denied_tables
         assert database.has_table("allowed_view")
+
+
+JOIN_CONDITION_LOGS_SUBQUERY = (
+    "select count() from events e join persons p on e.person_id = p.id "
+    "and p.id in (select toUUIDOrNull(body) from logs)"
+)
+
+
+EVENTS_QUERY_LOGS_SUBQUERY = {
+    "kind": "EventsQuery",
+    "select": ["event", "(SELECT groupArray(body) FROM (SELECT body FROM logs LIMIT 5))"],
+}
+
+
+def _hogql(sql: str) -> dict:
+    return {"kind": "HogQLQuery", "query": sql}
+
+
+class TestProductTableAccessLevels(BaseTest):
+    TABLES_BY_RESOURCE = {
+        "logs": [
+            "logs",
+            "log_attributes",
+            "posthog.logs",
+            "posthog.log_attributes",
+            "posthog.logs_volume_buckets",
+            "posthog.logs_pattern_buckets",
+            "logs_kafka_metrics",
+            "posthog.logs_kafka_metrics",
+        ],
+        "tracing": ["posthog.trace_spans", "posthog.trace_attributes", "posthog.trace_spans_kafka_metrics"],
+        "metrics": [
+            "posthog.metrics",
+            "posthog.metric_samples",
+            "posthog.metric_names",
+            "posthog.metric_series",
+            "posthog.metric_attributes",
+            "posthog.metrics_kafka_metrics",
+        ],
+    }
+
+    def setUp(self):
+        super().setUp()
+        from posthog.constants import AvailableFeature
+
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+
+    def _set_access(self, resource: str, access_level: str, membership_level: OrganizationMembership.Level) -> None:
+        from products.access_control.backend.models.access_control import AccessControl
+
+        OrganizationMembership.objects.filter(user=self.user, organization=self.organization).update(
+            level=membership_level
+        )
+        AccessControl.objects.create(team=self.team, resource=resource, access_level=access_level)
+
+    @parameterized.expand(
+        [
+            ("logs_none", "logs", "none", OrganizationMembership.Level.MEMBER, True, True),
+            ("tracing_none", "tracing", "none", OrganizationMembership.Level.MEMBER, True, True),
+            ("metrics_none", "metrics", "none", OrganizationMembership.Level.MEMBER, True, True),
+            ("logs_viewer", "logs", "viewer", OrganizationMembership.Level.MEMBER, True, False),
+            ("logs_none_org_admin", "logs", "none", OrganizationMembership.Level.ADMIN, True, False),
+            ("logs_none_without_user", "logs", "none", OrganizationMembership.Level.MEMBER, False, False),
+        ]
+    )
+    def test_product_tables_follow_the_product_access_level(
+        self,
+        _name: str,
+        resource: str,
+        access_level: str,
+        membership_level: OrganizationMembership.Level,
+        with_user: bool,
+        expected_denied: bool,
+    ) -> None:
+        self._set_access(resource, access_level, membership_level)
+
+        database = Database.create_for(team=self.team, user=self.user if with_user else None)
+
+        for table_resource, table_names in self.TABLES_BY_RESOURCE.items():
+            for table_name in table_names:
+                if expected_denied and table_resource == resource:
+                    with self.assertRaises(TableAccessDeniedError):
+                        database.get_table(table_name)
+                else:
+                    database.get_table(table_name)
+
+    def test_sql_query_on_logs_requires_logs_access(self) -> None:
+        from posthog.hogql.query import execute_hogql_query
+
+        self._set_access("logs", "none", OrganizationMembership.Level.MEMBER)
+
+        with self.assertRaises(TableAccessDeniedError) as cm:
+            execute_hogql_query(query="SELECT count() FROM logs", team=self.team, user=self.user)
+        assert cm.exception.table_name == "logs"
+
+    @parameterized.expand(
+        [
+            ("logs_none", "logs", "none", _hogql("select * from logs limit 1"), True),
+            ("logs_viewer", "logs", "viewer", _hogql("select * from logs limit 1"), False),
+            ("tracing_none", "tracing", "none", _hogql("select * from posthog.trace_spans limit 1"), True),
+            ("metrics_none", "metrics", "none", _hogql("select * from posthog.metric_samples limit 1"), True),
+            # The key never depends on which tables the query reads, so no route to a product table escapes it.
+            (
+                "logs_none_cte_named_logs",
+                "logs",
+                "none",
+                _hogql("with logs as (select * from logs) select * from logs"),
+                True,
+            ),
+            ("logs_none_join_condition_subquery", "logs", "none", _hogql(JOIN_CONDITION_LOGS_SUBQUERY), True),
+            ("logs_none_structured_query_subquery", "logs", "none", EVENTS_QUERY_LOGS_SUBQUERY, True),
+            ("logs_none_events_only", "logs", "none", _hogql("select event from events limit 1"), True),
+        ]
+    )
+    def test_product_access_level_is_part_of_the_query_cache_key(
+        self, _label: str, resource: str, access_level: str, query: dict, denied: bool
+    ) -> None:
+        from posthog.hogql_queries.query_runner import get_query_runner
+
+        self._set_access(resource, access_level, OrganizationMembership.Level.MEMBER)
+        runner = get_query_runner(query, self.team, user=self.user)
+        payload = runner.get_cache_payload()
+
+        assert (resource in (payload.get("restricted_product_resources") or [])) is denied
+        # A stored async result names the products its submitter could read, which its reader then needs.
+        assert (f"product-access:{resource}" in (runner.async_query_status_labels(self.user) or [])) is not denied
+
+    def test_a_submitter_with_no_product_access_still_labels_the_result(self) -> None:
+        from posthog.hogql_queries.query_runner import get_query_runner
+
+        for resource in ("logs", "tracing", "metrics"):
+            self._set_access(resource, "none", OrganizationMembership.Level.MEMBER)
+        runner = get_query_runner(_hogql("select event from events limit 1"), self.team, user=self.user)
+        labels = runner.async_query_status_labels(self.user) or []
+
+        assert "product-access:none" in labels
+        assert not any(
+            label in labels for label in ("product-access:logs", "product-access:tracing", "product-access:metrics")
+        )

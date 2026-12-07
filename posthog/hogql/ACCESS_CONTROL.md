@@ -91,10 +91,15 @@ Synthetic and shared-link principals read them only when their scopes cover the 
 They also partition the query cache by their scope, including when a structured query names one in a warehouse node.
 A raw HogQL query with a placeholder in a `FROM` or `JOIN` position partitions on every scope, since the table it reads is unknown until the placeholder expands.
 A materialized view whose definition reads one of these tables, at any depth, is denied to the same users, even though it resolves to its stored copy.
+The gate follows warehouse joins transitively, including namespaced table names, and stops at cycles.
+Stored action, insight, and cohort calls written in a view definition require every product scope because their expanded reads are absent from its table names.
 Until the copy is rebuilt, it is gated on every product scope when its definition, or a view that definition reads, changed after its last build, because the copy still holds what the old definition read.
 It is also gated on every product scope when a definition it walks may read a table by no name: a HogQLX tag that expands to a query, anywhere in the definition, a warehouse join chain from a table it reads to a product table or a saved view, or a saved expression with a subquery or tag on such a table.
 The same query tags make a raw HogQL query partition the cache on every scope, as placeholders do.
 A change to the team's warehouse joins or saved expressions after the last build counts as a definition change, since the build read the ones that existed then.
+A copy is dated by its last full ClickHouse build, because an incremental run keeps the rows outside its window.
+So an incremental view that saw such a change stays gated until someone forces a full refresh: its scheduled runs stay incremental and never clear it.
+Managed-view synchronization updates `query_updated_at` when the query changes so the same stale-copy gate applies.
 
 ### Object-level access
 
@@ -208,6 +213,9 @@ They're masked when the query is printed to ClickHouse SQL, so a restricted read
 - **Narrowed exports.** A subquery whose `properties` column is only read by key exports a map of those keys instead of the blob — `posthog/hogql/transforms/exported_properties.py`. On the legacy table each map value extracts its key from the masked blob. On native event JSON the resolver declines a key that overlaps a restriction, so the subquery exports the masked document — `stored_key_json_text()` in `posthog/hogql/transforms/clickhouse_property_resolution.py`.
 
 Group restrictions retain their group type index, so a same-named property on another group type stays readable. The masking also applies to the Postgres-backed `system.groups.group_properties` field.
+
+`system.property_definitions` leaves out the rows of a restricted property.
+So does `system.property_definition_usage`, which holds how often queries used each property.
 
 Native event JSON keeps parsing diagnostics in `$unparseable_properties`, which can embed raw property values as a string. If an event or person property is restricted, the shared restriction resolver also restricts that class's diagnostic marker. Blob reads omit it, and direct or JSON-extraction reads cannot retrieve it. Unrestricted readers retain diagnostic access.
 

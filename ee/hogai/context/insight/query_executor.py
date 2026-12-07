@@ -305,6 +305,20 @@ class AssistantQueryExecutor:
             raise ValueError("The SQL preview budget must be at least 512 characters")
         self._max_sql_result_chars = max_sql_result_chars
 
+    def _assert_status_readable(self, query_status: dict[str, Any]) -> None:
+        """Raise unless this principal may read every gated `posthog.*` table the completed run read."""
+        # Deferred: keeps the hogql database module off this module's import path.
+        from posthog.hogql.database.database import denied_posthog_table_scopes, denied_table_name  # noqa: PLC0415
+
+        from posthog.query_status_access import read_scopes_from_labels  # noqa: PLC0415
+
+        read_scopes = read_scopes_from_labels(query_status.get("labels"))
+        if not read_scopes:
+            return
+        denied = denied_posthog_table_scopes(self._team, self._user) & read_scopes
+        if denied:
+            raise TableAccessDeniedError(denied_table_name(denied))
+
     async def arun_format_and_capture(
         self,
         query: AnyPydanticModelQuery | AnyAssistantGeneratedQuery,
@@ -460,7 +474,7 @@ class AssistantQueryExecutor:
         self,
         query: AnyPydanticModelQuery | AnyAssistantGeneratedQuery,
         execution_mode: Optional[ExecutionMode] = None,
-        debug_timing=False,
+        debug_timing: bool = False,
     ) -> dict:
         """
         Execute a query and return the response dict.
@@ -596,6 +610,9 @@ class AssistantQueryExecutor:
                 # Check for query execution errors before using results
                 if query_status.get("error"):
                     raise _query_status_tool_error(query_status)
+                # The run may be another principal's in-flight query that this one joined, so its rows are
+                # only used if this user, under this request's credential, may read the tables it read.
+                await database_sync_to_async(self._assert_status_readable, thread_sensitive=False)(query_status)
 
                 # Use the completed query results
                 response_dict = query_status["results"]

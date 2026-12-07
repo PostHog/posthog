@@ -14,19 +14,22 @@ from dataclasses import field
 from datetime import timedelta
 from typing import Any
 
+from rest_framework.exceptions import PermissionDenied
 from temporalio import activity, common, workflow
 
 from posthog.dataclasses import frozen
 from posthog.models.user import User
+from posthog.query_status_access import assert_read_scopes_readable
 from posthog.temporal.common.base import PostHogWorkflow
 
 from products.notebooks.backend.kernel_runtime import get_kernel_runtime
-from products.notebooks.backend.models import Notebook, NotebookNodeRun
+from products.notebooks.backend.models import KernelRuntime, Notebook, NotebookNodeRun
 from products.notebooks.backend.sql_v2 import SQLV2KernelNotRunning, dispatch_sql_v2_run
 from products.notebooks.backend.sql_v2_runs import (
     KERNEL_RUN_RESULT_GRACE_SECONDS,
     expire_stale_kernel_run,
     finish_node_run,
+    kernel_read_scopes,
     seconds_until_kernel_run_is_stale,
 )
 
@@ -70,33 +73,42 @@ def dispatch_sql_v2_run_activity(input: SQLV2RunInput) -> None:
         # where the cancellation is recorded, and this is the last point before the code
         # leaves for the kernel, so it is where the two have to meet.
         return
+
+    def authorize(runtime: KernelRuntime) -> None:
+        # Python and DuckDB code can read every frame the kernel cached and send it elsewhere, so
+        # refusing the result afterwards is too late. HogQL only goes through the data plane.
+        if input.node_type not in ("python", "duckdb"):
+            return
+        read_scopes = kernel_read_scopes(input.team_id, runtime.id)
+        assert_read_scopes_readable(read_scopes, notebook.team, user)
+        if not set(read_scopes).isdisjoint(run.credential_denied_scopes or ()):
+            raise PermissionDenied("This API key can't read data this notebook's kernel holds.")
+
+    def dispatch() -> None:
+        dispatch_sql_v2_run(
+            notebook,
+            user,
+            run,
+            input.code,
+            node_type=input.node_type,
+            output_name=input.output_name,
+            inputs=input.inputs,
+            variables=input.variables,
+            authorize=authorize,
+        )
+
     try:
-        dispatch_sql_v2_run(
-            notebook,
-            user,
-            run,
-            input.code,
-            node_type=input.node_type,
-            output_name=input.output_name,
-            inputs=input.inputs,
-            variables=input.variables,
-        )
-    except SQLV2KernelNotRunning:
-        # No running kernel: provision one and dispatch again — a kernel-lane run is the
-        # user's explicit ask for compute, so it must not dead-end on "press Start first".
-        # A provisioning failure raises out of the activity; Temporal retries, and
-        # exhaustion marks the run failed via the workflow's catch.
-        get_kernel_runtime(notebook, user).ensure()
-        dispatch_sql_v2_run(
-            notebook,
-            user,
-            run,
-            input.code,
-            node_type=input.node_type,
-            output_name=input.output_name,
-            inputs=input.inputs,
-            variables=input.variables,
-        )
+        try:
+            dispatch()
+        except SQLV2KernelNotRunning:
+            # No running kernel: provision one and dispatch again — a kernel-lane run is the
+            # user's explicit ask for compute, so it must not dead-end on "press Start first".
+            # A provisioning failure raises out of the activity; Temporal retries, and
+            # exhaustion marks the run failed via the workflow's catch.
+            get_kernel_runtime(notebook, user).ensure()
+            dispatch()
+    except PermissionDenied as err:
+        finish_node_run(run, NotebookNodeRun.Status.FAILED, error=f"{err.detail} Restart the kernel to run this cell.")
 
 
 @activity.defn(name="notebook-sandbox-cmd-mark-failed")

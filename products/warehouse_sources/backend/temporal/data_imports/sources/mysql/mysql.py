@@ -60,6 +60,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.mix
     DATABASE_HOST_NOT_ALLOWED_ERROR,
     DATABASE_HOST_NOT_ALLOWED_GUIDANCE,
     HostNotAllowedError,
+    SSHTunnelConnectError,
     check_oob_domain,
     check_resolved_addresses,
     host_lookup_is_skipped,
@@ -970,6 +971,36 @@ def _open_pymysql_connection(kwargs: dict[str, Any], team_id: int | None) -> pym
     return connection
 
 
+def _is_transient_connect_closed(e: BaseException) -> bool:
+    """Return True if the server or a proxy in front of it closed the connection mid-handshake."""
+    return (
+        _is_transient_connect_drop(e)
+        or _is_transient_connect_gone_away(e)
+        or _is_transient_connect_reset(e)
+        or _is_transient_connect_broken_pipe(e)
+        or _is_transient_packet_sequence_error(e)
+    )
+
+
+def _is_transient_connect_error(e: BaseException) -> bool:
+    """Return True for a connect failure that `_connect_with_transient_retry` retries.
+
+    `MySQLSource.validate_credentials` also reads this, so that the same transient failure is
+    not captured as an unexpected error after the retry budget runs out.
+    """
+    return (
+        _is_transient_connect_closed(e)
+        or _is_transient_connect_timeout(e)
+        or _is_transient_connect_dns_failure(e)
+        or _is_transient_vitess_dial_timeout(e)
+        or _is_transient_vitess_no_endpoints(e)
+        or _is_transient_tiproxy_unavailable(e)
+        or _is_transient_no_available_tidb_instances(e)
+        or _is_transient_too_many_connections(e)
+        or _is_transient_cant_create_thread(e)
+    )
+
+
 def _connect_with_transient_retry(kwargs: dict[str, Any], team_id: int | None) -> pymysql.Connection:
     """Open a pymysql connection, retrying a transient drop or timeout on connect.
 
@@ -986,21 +1017,7 @@ def _connect_with_transient_retry(kwargs: dict[str, Any], team_id: int | None) -
             return _open_pymysql_connection(kwargs, team_id)
         except pymysql.err.DatabaseError as e:
             attempt += 1
-            if attempt >= _MAX_CONNECT_ATTEMPTS or not (
-                _is_transient_connect_drop(e)
-                or _is_transient_connect_gone_away(e)
-                or _is_transient_connect_timeout(e)
-                or _is_transient_connect_dns_failure(e)
-                or _is_transient_connect_reset(e)
-                or _is_transient_connect_broken_pipe(e)
-                or _is_transient_packet_sequence_error(e)
-                or _is_transient_vitess_dial_timeout(e)
-                or _is_transient_vitess_no_endpoints(e)
-                or _is_transient_tiproxy_unavailable(e)
-                or _is_transient_no_available_tidb_instances(e)
-                or _is_transient_too_many_connections(e)
-                or _is_transient_cant_create_thread(e)
-            ):
+            if attempt >= _MAX_CONNECT_ATTEMPTS or not _is_transient_connect_error(e):
                 raise
             structlog.get_logger().warning(
                 "Transient MySQL connection error during connect; retrying",
@@ -1386,7 +1403,7 @@ class MySQLImplementation(SQLSourceImplementation[MySQLSourceConfig, pymysql.Con
             try:
                 host, port = stack.enter_context(open_ssh_tunnel(config, team_id))
             except EOFError as e:
-                raise Exception(_SSH_HANDSHAKE_EOF_ERROR) from e
+                raise SSHTunnelConnectError(_SSH_HANDSHAKE_EOF_ERROR) from e
             yield host, port
 
     # ------------------------------------------------------------------

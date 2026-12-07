@@ -12,11 +12,6 @@
 # justification. If you are not _certain_ there is _no other way_
 # to manage the risk you're thinking about, do not add an entry.
 
-# team-security's required reviews are not in this file. The `master` branch ruleset requires
-# them (Settings > Rules > Rulesets > master), so an edit to this file cannot remove them. They
-# cover the CI security scans, the pull_request_target workflows, the
-# authentication code, the Content Security Policy and the dev sandbox.
-
 /.github/CODEOWNERS @PostHog/team-devex
 
 # ClickHouse team owns Clickhouse migrations
@@ -62,11 +57,17 @@ rust/persons_migrations/** @PostHog/team-ingestion
 # probe only verifies liveness, so PR review is the vendor-identity gate.
 products/mcp_store/backend/catalog.py @PostHog/team-context-and-mcp
 
-# Adding a line here exempts a product from isolation, so the full Django backend suite
-# keeps running on every change it makes — a cost paid by everyone, not just its team.
-# `hogli product:bootstrap` scaffolds a sealed product, so a new one should never need an
-# entry. Removals are the mechanical result of a product sealing and are a rubber stamp.
-products/isolation_baseline.txt @PostHog/team-devex
+# Hoglint's policy decides which boundary findings block every PR and which products skip the
+# full Django suite. A loosening (a rule turned off, a new exception, a narrower watched set, a
+# changed pin) can let a boundary break or let a product skip tests it needs, and it reaches
+# every PR at once, so DevEx reviews it. The engine pin lives in pyproject.toml, which stays
+# open, but test_hoglint_map.py requires hoglint_map.py to pin the same version, so a pin change
+# reaches this gate through those two files. hoglint.ledger stays open: every PR records its own
+# findings there, and the hook already asks for a person on any ledger growth.
+/hoglint.toml @PostHog/team-devex
+/hoglint.exceptions.toml @PostHog/team-devex
+/tools/hoglint/ @PostHog/team-devex
+/.github/scripts/*hoglint*.py @PostHog/team-devex
 
 # Agent instructions and the PR description format apply to every PR in the repo. They have
 # changed back and forth many times, and each change undid an earlier lesson that the author
@@ -92,3 +93,33 @@ docs/internal/ci-things-already-tried.md @PostHog/team-devex
 .github/workflows/pr-rebuild-notify.yml @PostHog/team-devex
 .github/scripts/mobile-rebuild.mjs @PostHog/team-devex
 .github/scripts/mobile-rebuild.test.mjs @PostHog/team-devex
+
+# The hog release approver check decides who may approve a release of the signed hog CLI, and the
+# release workflow is what runs it. The workflow runs the checker as the last release tag has it, so a
+# weakened copy merged here would govern every later release. Both files need a review from the team
+# that owns hog.
+hog/release/check-approvers.sh @PostHog/team-growth
+.github/workflows/release-hog.yml @PostHog/team-growth
+
+/products/authorization/backend/facade/api.py @PostHog/team-platform-features
+
+# The `master` branch ruleset enforces team-security's required reviews (Settings > Rules >
+# Rulesets > master), so an edit to this file cannot remove them. The entries below mirror the
+# ruleset's file patterns, because GitHub shows a ruleset reviewer only in the expanded merge
+# box and shows a code owner in the reviewer list. Keep the two lists in sync: change the
+# ruleset first, then copy its patterns here. Read the ruleset's patterns with:
+#   gh api repos/PostHog/posthog/rules/branches/master --jq '.[] | select(.type == "pull_request") | .parameters.required_reviewers'
+# This block stays last in the file, because the last pattern that matches a path wins.
+.github/workflows/ci-security.yaml @PostHog/team-security
+.github/actions/semgrep-ci/** @PostHog/team-security
+.github/workflows/codeql.yml @PostHog/team-security
+.github/workflows/auto-assign-*.yml @PostHog/team-security
+*/api/authentication.py @PostHog/team-security
+posthog/api/sso.py @PostHog/team-security
+posthog/auth.py @PostHog/team-security
+posthog/api/scim/auth.py @PostHog/team-security
+posthog/csp_middleware.py @PostHog/team-security
+posthog/test/test_csp_middleware.py @PostHog/team-security
+.semgrep/rules/security/csp-header-outside-csp-middleware.* @PostHog/team-security
+bin/dev-sandbox* @PostHog/team-security
+.oss-scanner/** @PostHog/team-security

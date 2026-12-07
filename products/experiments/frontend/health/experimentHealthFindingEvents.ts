@@ -1,7 +1,10 @@
 import { dayjs } from 'lib/dayjs'
 import posthog from 'lib/posthog-typed'
-import type { ExperimentWarning, ExperimentWarningKey } from 'scenes/experiments/experimentLogic'
-import { isLegacyExperiment } from 'scenes/experiments/utils'
+import type {
+    ExperimentHealthLoadTrigger,
+    ExperimentWarning,
+    ExperimentWarningKey,
+} from 'scenes/experiments/experimentLogic'
 
 import type {
     ExperimentExposureCriteria,
@@ -10,6 +13,8 @@ import type {
     ExperimentExposureQueryResponse,
 } from '~/queries/schema/schema-general'
 import type { Experiment } from '~/types'
+
+import { isLegacyExperiment } from 'products/experiments/frontend/utils'
 
 import { EXPERIMENT_VARIANT_MULTIPLE } from '../constants'
 import { getExperimentStatus } from '../experimentStatus'
@@ -21,6 +26,7 @@ import type {
 import { getTotalExposures, hasSampleRatioMismatch } from './exposureHealth'
 import { healthCheckShowsDecidingValue } from './healthCheckValues'
 import { type HealthPanelCheck, countHealthChecks } from './healthPanelChecks'
+import { type HealthPanelFinding, healthIssues } from './healthPanelFindings'
 
 // pinned: `finding_code` property values. Insights group and filter on them, so a rename breaks those insights.
 export type ExperimentHealthFindingCode =
@@ -53,8 +59,11 @@ export type ExperimentHealthFindingCode =
     | 'early_significance'
     | 'metrics_not_matured'
     | 'result_ready'
+    | 'secondary_significance'
     | 'flag_shared'
     | 'stale_experiment'
+    | 'exposure_rows_left_out'
+    | 'pre_exposure_difference'
 
 export interface ExperimentHealthFinding {
     code: ExperimentHealthFindingCode
@@ -67,7 +76,11 @@ export interface ExperimentHealthFinding {
 }
 
 // pinned: `open_kind` property values, for the same reason as the codes above.
-export type ExperimentHealthFindingOpenKind = 'evidence' | 'docs' | 'why'
+// Every kind is a reader's choice. The `_issue` kinds are the panel's previous and next issue buttons, and `overview` is
+// a count on the overview. Insights that count clicks on a finding's list item read `why`. A finding that the panel
+// opens without a click sends `experiment health finding opened by default` instead, so this event keeps counting
+// choices only.
+export type ExperimentHealthFindingOpenKind = 'evidence' | 'docs' | 'why' | 'next_issue' | 'previous_issue' | 'overview'
 
 // pinned: `action_kind` property values, for the same reason as the codes above.
 export type ExperimentHealthFindingActionKind =
@@ -82,6 +95,10 @@ export type ExperimentHealthFindingActionKind =
     | 'end_experiment'
     | 'freeze_exposure'
     | 'move_start_date'
+    | 'show_setup_code'
+
+// pinned: `rating` property values, for the same reason as the codes above.
+export type ExperimentHealthFindingRating = 'up' | 'down'
 
 const EXPERIMENT_WARNING_FINDING_CODES: Record<ExperimentWarningKey, ExperimentHealthFindingCode> = {
     running_but_flag_disabled: 'flag_off_while_running',
@@ -96,7 +113,7 @@ const FLAG_STATE_FINDING_CODES: ReadonlySet<ExperimentHealthFindingCode> = new S
 )
 
 // pinned: `opened_from` property values of `experiment health checks opened`.
-export type ExperimentHealthChecksOpenedFrom = 'meta_bar' | 'tab'
+export type ExperimentHealthChecksOpenedFrom = 'meta_bar' | 'tab' | 'exposures_card'
 
 // pinned: `health_ui` property values. Insights compare the server's findings with the separate warnings on them.
 // 'panel' means the page shows the server's findings: in the health tab, with a count of the issues in the chip
@@ -209,6 +226,18 @@ export function captureExperimentHealthFindingOpened(
     })
 }
 
+export function captureExperimentHealthFindingOpenedByDefault(
+    experiment: Experiment,
+    finding: ExperimentHealthFinding,
+    healthUi: ExperimentHealthUi
+): void {
+    // pinned: analytics event name, so renaming it breaks insights
+    posthog.capture(
+        'experiment health finding opened by default',
+        healthFindingEventProperties(experiment, finding, healthUi)
+    )
+}
+
 export function captureExperimentHealthFindingActedOn(
     experiment: Experiment,
     finding: ExperimentHealthFinding,
@@ -224,10 +253,39 @@ export function captureExperimentHealthFindingActedOn(
     })
 }
 
+export function captureExperimentHealthFindingRated(
+    experiment: Experiment,
+    finding: ExperimentHealthFinding,
+    healthUi: ExperimentHealthUi,
+    rating: ExperimentHealthFindingRating
+): void {
+    // pinned: analytics event name, so renaming it breaks insights
+    posthog.capture('experiment health finding rated', {
+        ...healthFindingEventProperties(experiment, finding, healthUi),
+        rating,
+    })
+}
+
+/** The note a reader adds to a thumbs down. The `rated` event already counts the rating, so this one adds only the why. */
+export function captureExperimentHealthFindingNoteSent(
+    experiment: Experiment,
+    finding: ExperimentHealthFinding,
+    healthUi: ExperimentHealthUi,
+    note: string
+): void {
+    // pinned: analytics event name, so renaming it breaks insights
+    posthog.capture('experiment health finding note sent', {
+        ...healthFindingEventProperties(experiment, finding, healthUi),
+        // The reader's own words. It is the only free text on the finding events, and the reader chose to send it.
+        note,
+    })
+}
+
 export function captureExperimentHealthChecksOpened(
     experiment: Experiment,
     checks: HealthPanelCheck[],
-    findingCount: number,
+    findings: HealthPanelFinding[],
+    findingsLoaded: boolean,
     healthUi: ExperimentHealthUi,
     openedFrom: ExperimentHealthChecksOpenedFrom
 ): void {
@@ -236,7 +294,13 @@ export function captureExperimentHealthChecksOpened(
         experiment_id: experiment.id,
         experiment_status: getExperimentStatus(experiment),
         health_ui: healthUi,
-        health_finding_count: findingCount,
+        // Counts the notes too. Insights that ask whether the reader had a problem read `health_issue_count`.
+        health_finding_count: findings.length,
+        // pinned: property name
+        health_issue_count: healthIssues(findings).length,
+        // pinned: property name. False while the health answer or the exposure answer is still loading. The zero
+        // exposures finding comes from the exposure answer, so until it arrives the counts can miss it.
+        health_findings_loaded: findingsLoaded,
         checks_passed: countHealthChecks(checks, 'passed'),
         checks_finding: countHealthChecks(checks, 'finding'),
         checks_not_applicable: countHealthChecks(checks, 'not_applicable'),
@@ -246,10 +310,16 @@ export function captureExperimentHealthChecksOpened(
     })
 }
 
+// pinned: `open_kind` property values of `experiment health check expanded`. `list` is a click on the check in the list,
+// and `overview` is a count on the overview, which opens the first check with that outcome. Events from before the
+// overview counts carry none and mean the list.
+export type ExperimentHealthCheckOpenKind = 'list' | 'overview'
+
 export function captureExperimentHealthCheckExpanded(
     experiment: Experiment,
     check: HealthPanelCheck,
-    healthUi: ExperimentHealthUi
+    healthUi: ExperimentHealthUi,
+    openKind: ExperimentHealthCheckOpenKind
 ): void {
     // pinned: analytics event name, so renaming it breaks insights
     posthog.capture('experiment health check expanded', {
@@ -260,15 +330,21 @@ export function captureExperimentHealthCheckExpanded(
         check_status: check.status,
         // pinned: property name. It means that the check shows the value that decided its status.
         check_has_measurement: healthCheckShowsDecidingValue(check),
+        open_kind: openKind,
         surface: 'experiment_page',
     })
 }
 
-export function captureExperimentHealthOverviewOpened(
+// pinned: `summary_view` property values. Events from before the setup had its own entry carry none and mean the
+// overview, which showed the setup and analysis too.
+export type ExperimentHealthSummaryView = 'overview' | 'setup'
+
+export function captureExperimentHealthSummaryOpened(
     experiment: Experiment,
     checks: HealthPanelCheck[],
     findingCount: number,
-    healthUi: ExperimentHealthUi
+    healthUi: ExperimentHealthUi,
+    view: ExperimentHealthSummaryView
 ): void {
     // pinned: analytics event name, so renaming it breaks insights
     posthog.capture('experiment health summary opened', {
@@ -278,6 +354,26 @@ export function captureExperimentHealthOverviewOpened(
         health_finding_count: findingCount,
         checks_passed: countHealthChecks(checks, 'passed'),
         checks_finding: countHealthChecks(checks, 'finding'),
+        summary_view: view,
+        surface: 'experiment_page',
+    })
+}
+
+export function captureExperimentHealthCheckListToggled(
+    experiment: Experiment,
+    checks: HealthPanelCheck[],
+    expanded: boolean,
+    healthUi: ExperimentHealthUi
+): void {
+    // pinned: analytics event name, so renaming it breaks insights
+    posthog.capture('experiment health check list toggled', {
+        experiment_id: experiment.id,
+        experiment_status: getExperimentStatus(experiment),
+        health_ui: healthUi,
+        expanded,
+        checks_passed: countHealthChecks(checks, 'passed'),
+        checks_not_applicable: countHealthChecks(checks, 'not_applicable'),
+        checks_not_checked: countHealthChecks(checks, 'not_checked'),
         surface: 'experiment_page',
     })
 }
@@ -315,6 +411,7 @@ export function captureExperimentHealthChecked(
         health_findings: findings?.map(trackedHealthFinding) ?? null,
         health_finding_count: findings?.length ?? null,
         health_checks: trackedHealthChecks(health?.checks),
+        oldest_check_data_age_hours: oldestCheckDataAgeHours(health?.checks),
         flag_state_browser: browserWarning?.key ?? null,
         // The server sends the warning key as the subcode. A finding without one still differs from no finding.
         flag_state_server: flagStateFinding ? (flagStateFinding.subcode ?? flagStateFinding.code) : null,
@@ -323,12 +420,22 @@ export function captureExperimentHealthChecked(
     })
 }
 
+/** How many hours before now the oldest data that a check read ends. Null without checks. */
+function oldestCheckDataAgeHours(checks: ExperimentHealthCheckResultApi[] | undefined): number | null {
+    if (!checks?.length) {
+        return null
+    }
+    const oldest = Math.min(...checks.map(({ as_of }) => dayjs(as_of).valueOf()))
+    return Math.round(dayjs().diff(oldest, 'hour', true))
+}
+
 export function captureExperimentHealthRechecked(
     experiment: Experiment,
     before: ExperimentHealthApi | null,
     after: ExperimentHealthApi | null,
     healthUi: ExperimentHealthUi,
-    changedInputs: string[] | null
+    changedInputs: string[] | null,
+    trigger: ExperimentHealthLoadTrigger
 ): void {
     const keysBefore = before ? healthFindingKeys(before) : null
     const keysAfter = after ? healthFindingKeys(after) : null
@@ -338,6 +445,7 @@ export function captureExperimentHealthRechecked(
         experiment_status: getExperimentStatus(experiment),
         health_ui: healthUi,
         request_failed: after === null,
+        trigger,
         changed_inputs: changedInputs,
         health_findings: after?.findings.map(trackedHealthFinding) ?? null,
         resolved_findings: keysBefore && keysAfter ? keysBefore.filter((key) => !keysAfter.includes(key)) : null,

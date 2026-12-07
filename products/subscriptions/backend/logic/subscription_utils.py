@@ -1,17 +1,22 @@
 import datetime
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Union
 
 from django.conf import settings
 
 import structlog
+import posthoganalytics
 from celery import chain
 from prometheus_client import Histogram
 
 from posthog.dataclasses import frozen
 from posthog.models.sharing_configuration import SharingConfiguration
+from posthog.ph_client import feature_enabled_or_false
 from posthog.tasks import exporter
 from posthog.utils import wait_for_parallel_celery_group
 
+from products.exports.backend.facade.contracts import CREDENTIAL_DENIED_SCOPES_KEY
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.product_analytics.backend.facade.models import Insight
 from products.subscriptions.backend.facade.contracts import SharedInsightImage
@@ -42,6 +47,30 @@ SUBSCRIPTION_ASSET_GENERATION_TIMER = Histogram(
     labelnames=["execution_path"],
     buckets=(1, 5, 10, 30, 60, 120, 240, 300, 360, 420, 480, 540, 600, float("inf")),
 )
+
+
+@contextmanager
+def subscription_credential_denials(subscription: "Subscription") -> Iterator[None]:
+    """Applies the table denials of the credential that set up the subscription, for code that runs its queries.
+
+    Deliveries run later as the owner with no request, so without this a personal API key without
+    `tracing:read` could have the owner's access run and deliver what the key itself can't read.
+    """
+    from posthog.hogql.database.database import credential_denied_scopes  # noqa: PLC0415
+
+    config = subscription.delivery_config if isinstance(subscription.delivery_config, dict) else {}
+    with credential_denied_scopes(config.get(CREDENTIAL_DENIED_SCOPES_KEY) or ()):
+        yield
+
+
+def delivery_export_context(delivery_config: dict | None) -> dict:
+    """The export context for a delivery's assets: its image size, and the table denials of the credential that
+    set up the subscription, which the export worker applies to every query it runs as the owner."""
+    config = delivery_config or {}
+    context: dict = {"image_size": config.get("image_size", {})}
+    if denied := config.get(CREDENTIAL_DENIED_SCOPES_KEY):
+        context[CREDENTIAL_DENIED_SCOPES_KEY] = denied
+    return context
 
 
 def _has_asset_failed(asset: ExportedAsset) -> bool:
@@ -140,7 +169,7 @@ def generate_assets(
                 dashboard=resource.dashboard,
                 expires_after=expiry,
                 created_by=asset_created_by,
-                export_context={"image_size": resource.delivery_config.get("image_size", {})}
+                export_context=delivery_export_context(resource.delivery_config)
                 if isinstance(resource, Subscription)
                 else {},
             )
@@ -180,3 +209,15 @@ def shared_insight_image(sharing_configuration: SharingConfiguration) -> SharedI
     return SharedInsightImage(
         title=insights[0].name or insights[0].derived_name, image_url=image_url, alt_text=alt_text
     )
+
+
+def organization_flag_enabled(key: str, organization_id: object, distinct_id: str) -> bool:
+    org_id = str(organization_id)
+    with posthoganalytics.new_context(capture_exceptions=False):
+        posthoganalytics.tag("$update_person_last_seen_at", False)
+        return feature_enabled_or_false(
+            key,
+            distinct_id,
+            groups={"organization": org_id},
+            group_properties={"organization": {"id": org_id}},
+        )

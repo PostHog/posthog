@@ -26,13 +26,14 @@ from posthog.schema import (
 )
 
 from posthog.hogql.database.database import get_data_warehouse_table_name
-from posthog.hogql.database.postgres_table import PostgresTable
+from posthog.hogql.database.models import Table
 from posthog.hogql.database.schema.system import SystemTables
 from posthog.hogql.parser import parse_select
 
 from posthog.hogql_queries.access_controlled_resources import (
     _TRANSITIVE_SYSTEM_TABLE_SCOPES,
     _references_data_warehouse,
+    legacy_result_read_scopes,
     queried_access_controlled_resources,
     shared_warehouse_lookups,
 )
@@ -91,6 +92,11 @@ class TestQueriedAccessControlledResources(BaseTest):
                 "and e.event in (select name from posthog.trace_spans)",
                 {"tracing"},
             ),
+            (
+                "cte_shadowing_a_real_read",
+                "select * from posthog.trace_spans where 1 in (with `posthog.trace_spans` as (select 1 as a) select a from `posthog.trace_spans`)",
+                {"tracing"},
+            ),
             ("placeholder_table", "select * from {table}", None),
             ("placeholder_join", "select * from events join {table} on 1", None),
             ("placeholder_outside_from", "select * from events where {filters}", set()),
@@ -116,9 +122,9 @@ class TestQueriedAccessControlledResources(BaseTest):
                 "(with `system.accounts` as (select 1 as count) select count from `system.accounts`)",
                 {"account", "ticket"},
             ),
-            # Activity-log rows for canvases are limited to the canvases in `system.canvases`, so the
-            # rows follow the caller's canvas grants as well as their activity-log access.
-            ("activity_logs", "select * from system.activity_logs", {"activity_log", "canvas"}),
+            # Activity-log rows for canvases and v2 boards are limited to the ones the caller may read, so
+            # the rows follow the caller's canvas and dashboard grants as well as their activity-log access.
+            ("activity_logs", "select * from system.activity_logs", {"activity_log", "canvas", "dashboard"}),
             ("account_tagged_items", "select * from system._account_tagged_items", {"account"}),
             ("account_resource_notebooks", "select * from system._account_resource_notebooks", {"account"}),
             ("ticket_tagged_items", "select * from system._ticket_tagged_items", {"ticket"}),
@@ -357,6 +363,21 @@ class TestQueriedAccessControlledResources(BaseTest):
         result = queried_access_controlled_resources(HogQLQuery(query=f"select * from {queried_name}"), self.team)
         assert result == {"external_data_source", "warehouse_table"}
 
+    @parameterized.expand(
+        [
+            ("plain_events", "select count() from events", []),
+            ("trace_table", "select name from posthog.trace_spans", ["tracing"]),
+            # The view's definition may have changed since the entry was computed, so it can't vouch for it.
+            ("saved_view", "select * from legacy_view", ["tracing"]),
+            ("unparseable", "select from from", ["tracing"]),
+        ]
+    )
+    def test_legacy_result_read_scopes(self, _name, sql, expected):
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team, name="legacy_view", query={"kind": "HogQLQuery", "query": "select 1 as a"}
+        )
+        assert legacy_result_read_scopes(HogQLQuery(query=sql), self.team) == expected
+
     def test_warehouse_view_scope(self):
         DataWarehouseSavedQuery.objects.create(
             team=self.team, name="my_warehouse_view", query={"kind": "HogQLQuery", "query": "select 1 as a"}
@@ -394,6 +415,14 @@ class TestQueriedAccessControlledResources(BaseTest):
                 {"revenue": "select * from system.notebooks", "models.revenue": "select 1 as a"},
                 "select * from models.revenue",
                 {"warehouse_view", "warehouse_table", "external_data_source"},
+            ),
+            (
+                # CTE names carry no scope, so a CTE in one subquery must not hide a real read of the view elsewhere.
+                "cte_named_after_a_view_read_elsewhere",
+                {"notebook_view": "select * from system.notebooks"},
+                "select * from (with notebook_view as (select 1 as a) select a from notebook_view) "
+                "union all select 1 as a from notebook_view",
+                {"warehouse_view", "warehouse_table", "external_data_source", "notebook"},
             ),
         ]
     )
@@ -535,8 +564,8 @@ class TestHiddenSystemTableCachePartitioning(SimpleTestCase):
             name
             for name, node in SystemTables().children.items()
             if node.hidden
-            and isinstance(node.table, PostgresTable)
-            and node.table.access_scope is None
+            and isinstance(node.table, Table)
+            and getattr(node.table, "access_scope", None) is None
             and not _TRANSITIVE_SYSTEM_TABLE_SCOPES.get(f"system.{name}")
         )
         assert not unpartitioned, (

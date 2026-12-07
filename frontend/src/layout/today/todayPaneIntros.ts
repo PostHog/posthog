@@ -25,7 +25,7 @@ export const TODAY_PANE_INTROS: Record<TodayIntroPane, TodayPaneIntroCopy> = {
         description: 'Persons, cohorts and accounts, plus tickets to reach them.',
     },
     release: {
-        title: 'Change what users get, and check it worked',
+        title: 'Roll out changes and test them',
         description: 'Feature flags, experiments and early access features.',
     },
     monitor: {
@@ -48,10 +48,4 @@ export const TODAY_PANE_INTROS: Record<TodayIntroPane, TodayPaneIntroCopy> = {
         title: 'Set up PostHog',
         description: 'Settings for you, this project and your organization.',
     },
-}
-
-// pinned: keys in the user's server-side `has_seen_product_intro_for`. Renaming one shows that intro again to
-// everyone who dismissed it.
-export function todayPaneIntroKey(pane: TodayIntroPane): string {
-    return `today_pane_intro_${pane}`
 }

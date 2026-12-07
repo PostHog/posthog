@@ -2,7 +2,7 @@ import re
 import dataclasses
 from typing import Any, Optional
 
-from products.warehouse_sources.sources.kommo.settings import ENDPOINT_CONFIG, PAGE_LIMIT, KommoEndpoint
+from products.warehouse_sources.sources.kommo.settings import ENDPOINT_CONFIG, KommoEndpoint
 from products.warehouse_sources.sources.sdk import (
     BasePaginator,
     Endpoint,
@@ -70,7 +70,7 @@ def get_resource(name: str, should_use_incremental_field: bool) -> EndpointResou
 
     params: dict[str, Any] = dict(endpoint.params)
     if endpoint.paginated:
-        params["limit"] = PAGE_LIMIT
+        params["limit"] = endpoint.page_limit
 
     incremental_param = endpoint.incremental_param if should_use_incremental_field else None
     if incremental_param is not None:

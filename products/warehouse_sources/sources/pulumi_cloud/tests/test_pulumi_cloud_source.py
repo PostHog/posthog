@@ -29,6 +29,7 @@ class TestPulumiCloudSource:
             ("deployments", False, [], True),
             ("audit_logs", True, ["timestamp"], False),
             ("resources", False, [], True),
+            ("teams", False, [], False),
         ]
     )
     def test_incremental_support_per_endpoint(
@@ -39,7 +40,7 @@ class TestPulumiCloudSource:
         # Incremental runs re-pull an overlap window that merge dedupes; append would duplicate it.
         assert schema.supports_append is False
         assert [f["field"] for f in schema.incremental_fields] == incremental_fields
-        # audit_logs is tier-gated in Pulumi Cloud; defaulting it on would fail most first syncs.
+        # audit_logs and teams are tier-gated in Pulumi Cloud; defaulting them on would fail most first syncs.
         assert schema.should_sync_default is sync_default
 
     @parameterized.expand([("valid", True, True), ("invalid", False, False)])

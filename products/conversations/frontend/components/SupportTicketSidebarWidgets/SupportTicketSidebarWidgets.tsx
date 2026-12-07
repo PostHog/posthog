@@ -12,6 +12,7 @@ import { SessionRecordingPanel } from '../../scenes/ticket/SessionRecordingPanel
 import { StaffActionsPanel } from '../../scenes/ticket/StaffActionsPanel'
 import { supportTicketSceneLogic } from '../../scenes/ticket/supportTicketSceneLogic'
 import { TicketActivityPanel } from '../../scenes/ticket/TicketActivityPanel'
+import { TicketLinkedIssuesPanel } from '../TicketLinkedIssuesPanel/TicketLinkedIssuesPanel'
 import { TicketSidebarWidgetSlots } from '../TicketSidebarWidgets/ticketSidebarLayout'
 import { TicketSidebarWidgets } from '../TicketSidebarWidgets/TicketSidebarWidgets'
 
@@ -26,17 +27,22 @@ export function SupportTicketSidebarWidgets({ ticketId }: { ticketId: string }):
     const aiSuggestionsEnabled = !!currentTeam?.conversations_settings?.ai_suggestions_enabled
     const isWidgetTicket = ticket?.channel_source === 'widget'
 
+    const personUuid = person?.uuid ?? ticket?.person?.id
+
     const slots: TicketSidebarWidgetSlots = {
         related_groups: {
             content:
-                person?.uuid || ticket?.organization_id ? (
+                personUuid || ticket?.organization_id ? (
                     <RelatedGroupsPanel
-                        personUuid={person?.uuid}
+                        personUuid={personUuid}
                         organizationId={ticket?.organization_id}
                         organizationIdSource={ticket?.organization_id_source}
                     />
                 ) : null,
             unavailableReason: 'This ticket has no linked person or organization.',
+        },
+        linked_issues: {
+            content: ticket ? <TicketLinkedIssuesPanel ticket={ticket} /> : null,
         },
         ...(user?.is_staff ? { staff_actions: { content: ticket ? <StaffActionsPanel /> : null } } : {}),
         ai_triage: {

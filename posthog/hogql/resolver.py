@@ -15,16 +15,26 @@ from posthog.hogql.constants import SQL_TARGET_DIALECTS, HogQLDialect
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import (
     Database,
-    materialized_view_read_scopes,
+    is_collecting_read_scopes,
     record_posthog_table_read,
-    record_posthog_table_scopes,
+    record_read_scopes,
 )
 from posthog.hogql.database.direct_clickhouse_table import DirectClickHouseTable
-from posthog.hogql.database.models import FunctionCallTable, LazyTable, SavedQuery, StringJSONDatabaseField, Table
+from posthog.hogql.database.models import (
+    DateDatabaseField,
+    DateTimeDatabaseField,
+    FieldTraverser,
+    FunctionCallTable,
+    LazyTable,
+    SavedQuery,
+    StringJSONDatabaseField,
+    Table,
+)
 from posthog.hogql.database.s3_table import (
     DataWarehouseTable as HogQLDataWarehouseTable,
     S3Table,
 )
+from posthog.hogql.database.schema.document_embeddings import DocumentEmbeddingsTable, ModelSpecificEmbeddingTable
 from posthog.hogql.database.schema.duckdb_table_functions import (
     build_opaque_function_call_table,
     is_dangerous_table_function,
@@ -49,14 +59,13 @@ from posthog.hogql.errors import (
     ResolutionError,
     TableAccessDeniedError,
 )
-from posthog.hogql.escape_sql import safe_identifier
+from posthog.hogql.escape_sql import quote_hogql_identifier, safe_identifier
 from posthog.hogql.functions import find_hogql_posthog_function
 from posthog.hogql.functions.action import matches_action
-from posthog.hogql.functions.clickhouse.conversions import NUMERIC_CONVERSION_ALIASES
 from posthog.hogql.functions.cohort import cohort_query_node
 from posthog.hogql.functions.core import validate_function_args
 from posthog.hogql.functions.explain_csp_report import explain_csp_report
-from posthog.hogql.functions.mapping import HOGQL_CLICKHOUSE_FUNCTIONS
+from posthog.hogql.functions.mapping import FUNCTION_ALIASES, HOGQL_CLICKHOUSE_FUNCTIONS
 from posthog.hogql.functions.posthog import BOT_DETECTION_FUNCTIONS
 from posthog.hogql.functions.prompt_jev import PromptJevCall, is_decision_call
 from posthog.hogql.functions.recording_button import recording_button
@@ -126,6 +135,14 @@ _UUID_GUARDED_COMPARE_OPS = (
     ast.CompareOperationOp.GlobalNotIn,
 )
 
+_DATE_GUARDED_COMPARE_OPS = (
+    *_UUID_GUARDED_COMPARE_OPS,
+    ast.CompareOperationOp.Lt,
+    ast.CompareOperationOp.LtEq,
+    ast.CompareOperationOp.Gt,
+    ast.CompareOperationOp.GtEq,
+)
+
 
 def _canonical_uuid(value: str) -> str | None:
     """The canonical dashed-hex form ClickHouse can parse, or None if the value isn't a UUID at all.
@@ -140,6 +157,16 @@ def _canonical_uuid(value: str) -> str | None:
         return None
 
 
+def _compared_field_name(node: ast.Expr) -> str | None:
+    """The field as it would be written in HogQL, quoted where needed, such as `Ordered At`."""
+    # The resolver wraps each field it resolves in a hidden alias that carries the field's name.
+    if isinstance(node, ast.Alias):
+        return quote_hogql_identifier(node.alias)
+    if isinstance(node, ast.Field):
+        return ".".join(str(part) if isinstance(part, int) else quote_hogql_identifier(part) for part in node.chain)
+    return None
+
+
 def _string_constants(node: ast.Expr) -> list[ast.Constant]:
     if isinstance(node, ast.Constant):
         return [node] if isinstance(node.value, str) else []
@@ -152,11 +179,17 @@ def _string_constants(node: ast.Expr) -> list[ast.Constant]:
 # re-executed per shard of a distributed outer scan: sharded tables, and tables on another
 # cluster (log_entries is a Distributed over the aux cluster, so a plain IN makes every shard
 # of the outer query issue its own remote read against aux).
-_GLOBAL_IN_TABLES: tuple[type, ...] = (EventsTable, FlagEvaluationsTable, LogEntriesTable)
+_GLOBAL_IN_TABLES: tuple[type, ...] = (
+    EventsTable,
+    FlagEvaluationsTable,
+    LogEntriesTable,
+    ModelSpecificEmbeddingTable,
+)
 _GLOBAL_IN_LAZY_TABLES: tuple[type, ...] = (
     ReplayConsoleLogsLogEntriesTable,
     BatchExportLogEntriesTable,
     EventsWithFlagCallsTable,
+    DocumentEmbeddingsTable,
 )
 
 
@@ -1504,7 +1537,11 @@ class Resolver(CloningVisitor):
         """`body`, unresolved, with each `events` scan of flag calls that the swap accepts reading
         `posthog.flag_evaluations`. The swap checks the body as a query of its own."""
         # The enclosing query's CTEs are in scope in the body. The swap reads `FROM events` as the table.
-        if not self.swap_flag_calls_in_views or "events" in self.ctes or not swaps_flag_calls(body, self.context):
+        if (
+            not self.swap_flag_calls_in_views
+            or "events" in self.ctes
+            or not swaps_flag_calls(body, self.context, self.ctes)
+        ):
             return body
         # Each resolve below visits the views that this body reads. Without the cache, each of those views would rerun
         # its own swap. A chain of views would then cost twice as much at each level.
@@ -1547,7 +1584,7 @@ class Resolver(CloningVisitor):
         self._flag_call_view_bodies[key] = chosen_body
         return clone_expr(chosen_body)
 
-    def visit_join_expr(self, node: ast.JoinExpr):
+    def visit_join_expr(self, node: ast.JoinExpr) -> ast.JoinExpr:
         """Visit each FROM and JOIN table or subquery."""
 
         if len(self.scopes) == 0:
@@ -1704,7 +1741,10 @@ class Resolver(CloningVisitor):
             # `select table.* from something() as table`, and not with `select something().* from something()`.
             if node.column_aliases:
                 # Build alias→original mapping from the table's visible columns
-                asterisk_fields = list(database_table.get_asterisk().keys())
+                # A column-aliased table cannot resolve a join, so traversers stay out of the mapping.
+                asterisk_fields = [
+                    key for key, field in database_table.get_asterisk().items() if not isinstance(field, FieldTraverser)
+                ]
                 if len(node.column_aliases) > len(asterisk_fields):
                     raise QueryError(
                         f"Table has {len(asterisk_fields)} column(s) available for aliasing "
@@ -2251,7 +2291,7 @@ class Resolver(CloningVisitor):
         finally:
             self._inside_posthog_macro_expansion = False
 
-    def visit_call(self, node: ast.Call):
+    def visit_call(self, node: ast.Call) -> ast.Expr:
         """Visit function calls."""
 
         if is_decision_call(node.name):
@@ -2269,9 +2309,9 @@ class Resolver(CloningVisitor):
             node = self._copy(node)
             node.name = "toDate"
 
-        if node.name in NUMERIC_CONVERSION_ALIASES:
+        if node.name in FUNCTION_ALIASES:
             node = self._copy(node)
-            node.name = NUMERIC_CONVERSION_ALIASES[node.name]
+            node.name = FUNCTION_ALIASES[node.name]
 
         # Expand *COLUMNS(...) in function arguments
         expanded_args: list[ast.Expr] = []
@@ -3064,6 +3104,7 @@ class Resolver(CloningVisitor):
         node = super().visit_compare_operation(node)
         node.type = ast.BooleanType(nullable=False)
         self._raise_on_invalid_uuid_literal(node)
+        self._raise_on_invalid_date_literal(node)
 
         if (
             USE_GLOBAL_JOINS
@@ -3136,6 +3177,51 @@ class Resolver(CloningVisitor):
                     f"{constant.value!r} can never match {subject}, which holds UUIDs.{detail} "
                     f"Enter a full UUID, like '0198a4c2-8b3d-7e50-b4a1-2f9c6d8e0a1b'."
                 )
+
+    def _raise_on_invalid_date_literal(self, node: ast.CompareOperation) -> None:
+        """An empty or blank string compared against a Date or DateTime column fails the whole query
+        at execution time with ClickHouse's CANNOT_PARSE_DATE or CANNOT_PARSE_DATETIME. Other text is
+        left to ClickHouse, which parses DateTime best effort and accepts forms such as 'December'.
+
+        Only the ClickHouse dialect is checked. A direct query is resolved as HogQL and then runs on
+        its own database, such as Postgres.
+
+        Only table columns are checked. A property typed as DateTime is compared as text by a later
+        transform, so `properties.signed_up_at = ''` is valid and must not be rejected here."""
+        if self.dialect != "clickhouse":
+            return
+        if node.op not in _DATE_GUARDED_COMPARE_OPS:
+            return
+        for date_side, literal_side in ((node.left, node.right), (node.right, node.left)):
+            holds = self._date_column_values(date_side)
+            if holds is None:
+                continue
+            for constant in _string_constants(literal_side):
+                if constant.value.strip():
+                    continue
+                field_name = _compared_field_name(date_side)
+                subject = f"'{field_name}'" if field_name else "this column"
+                null_check = f"{field_name} IS NOT NULL" if field_name else "an IS NOT NULL check"
+                raise QueryError(
+                    f"{constant.value!r} can never match {subject}, which holds {holds}. "
+                    f"Compare it to a date, like '2026-01-31'. To skip empty values, use {null_check}."
+                )
+
+    def _date_column_values(self, node: ast.Expr) -> str | None:
+        field_type = node.type
+        while isinstance(field_type, ast.FieldAliasType):
+            field_type = field_type.type
+        if not isinstance(field_type, ast.FieldType):
+            return None
+        try:
+            database_field = field_type.resolve_database_field(self.context)
+        except Exception:
+            return None
+        if isinstance(database_field, DateTimeDatabaseField):
+            return "dates and times"
+        if isinstance(database_field, DateDatabaseField):
+            return "dates"
+        return None
 
     def _resolves_to_uuid(self, node: ast.Expr) -> bool:
         if node.type is None or isinstance(node, ast.Constant):
@@ -3266,9 +3352,12 @@ class Resolver(CloningVisitor):
 
     def _record_read(self, database_table: Table, table_name: str) -> None:
         if isinstance(database_table, SavedQuery):
-            self._record_saved_query_read(database_table.id, is_user_view=type(database_table) is SavedQuery)
+            if type(database_table) is SavedQuery:
+                self._record_saved_query_read(database_table.id)
+            else:
+                self.context.referenced_managed_view_ids.add(database_table.id)
         elif isinstance(database_table, S3Table) and database_table.saved_query_id is not None:
-            self._record_saved_query_read(database_table.saved_query_id, is_user_view=True)
+            self._record_saved_query_read(database_table.saved_query_id)
             self.context.materialized_saved_query_ids.add(database_table.saved_query_id)
         elif isinstance(database_table, S3Table) and database_table.table_id is not None:
             self.context.referenced_warehouse_table_ids.add(database_table.table_id)
@@ -3282,27 +3371,32 @@ class Resolver(CloningVisitor):
         The copy resolves as a plain S3 table, so the schema strip that hides the gated table never reaches it.
         """
         assert table.saved_query_id is not None
+        denied = self.database.denied_posthog_table_scopes() if self.database is not None else set()
+        # The walk costs several Postgres queries per view, so skip it when nothing would use its result.
+        if not denied and not is_collecting_read_scopes():
+            return
         scopes = self.context.materialized_view_read_scopes.get(table.saved_query_id)
         if scopes is None:
+            from posthog.hogql_queries.access_controlled_resources import (  # noqa: PLC0415
+                materialized_view_read_scopes,
+                warehouse_lookups,
+            )
             from posthog.models import Team  # noqa: PLC0415
 
             team = self.context.team or Team.objects.get(id=self.context.team_id)
             if self.context.materialized_view_lookups is None:
-                from posthog.hogql_queries.access_controlled_resources import warehouse_lookups  # noqa: PLC0415
-
                 self.context.materialized_view_lookups = warehouse_lookups(team.pk)
             scopes = materialized_view_read_scopes(table, team, self.context.materialized_view_lookups)
             self.context.materialized_view_read_scopes[table.saved_query_id] = scopes
         if not scopes:
             return
-        if self.database is not None and not scopes.isdisjoint(self.database.denied_posthog_table_scopes()):
+        if not scopes.isdisjoint(denied):
             raise TableAccessDeniedError(table_name)
-        record_posthog_table_scopes(scopes)
+        record_read_scopes(scopes)
 
-    def _record_saved_query_read(self, saved_query_id: str, *, is_user_view: bool) -> None:
+    def _record_saved_query_read(self, saved_query_id: str) -> None:
         self.context.referenced_saved_query_ids.add(saved_query_id)
-        if is_user_view:
-            self._record_direct_read(saved_query_id)
+        self._record_direct_read(saved_query_id)
 
     def _record_direct_read(self, read_id: str) -> None:
         if self.context.view_body_depth == 0:

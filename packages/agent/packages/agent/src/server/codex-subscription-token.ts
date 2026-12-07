@@ -28,12 +28,15 @@ interface CachedGrant {
   expiresAt: number;
 }
 
+export const CODEX_SUBSCRIPTION_SETTINGS_PATH =
+  "/settings/environment-ai-subscriptions#ai-subscription-codex";
+
 export const CODEX_SUBSCRIPTION_REFRESH_FAILED_MESSAGES: Record<
   CodexSubscriptionTokenErrorCode,
   string
 > = {
   reauth_required:
-    "Your ChatGPT login stopped working. Open Desktop, go to Settings > Harness, log in to ChatGPT again, then start the task again.",
+    "Your ChatGPT login stopped working. Log in to ChatGPT again in your subscription settings, then start the task again.",
   openai_unavailable:
     "OpenAI did not answer the ChatGPT token refresh. Try again in a few minutes.",
   forbidden:
@@ -42,12 +45,19 @@ export const CODEX_SUBSCRIPTION_REFRESH_FAILED_MESSAGES: Record<
     "This run could not get a new ChatGPT token. Start the task again.",
 };
 
-export function codexSubscriptionRefreshFailureMessage(error: unknown): string {
+export function codexSubscriptionRefreshFailureMessage(
+  error: unknown,
+  projectWebUrl?: string,
+): string {
   const code: CodexSubscriptionTokenErrorCode =
     error instanceof CodexSubscriptionTokenError
       ? error.code
       : "request_failed";
-  return CODEX_SUBSCRIPTION_REFRESH_FAILED_MESSAGES[code];
+  const message = CODEX_SUBSCRIPTION_REFRESH_FAILED_MESSAGES[code];
+  if (code === "reauth_required" && projectWebUrl) {
+    return `${message} ${projectWebUrl}${CODEX_SUBSCRIPTION_SETTINGS_PATH}`;
+  }
+  return message;
 }
 
 export function accessTokenFingerprint(accessToken: string): string {

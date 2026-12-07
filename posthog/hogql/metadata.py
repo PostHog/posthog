@@ -127,7 +127,7 @@ def get_hogql_metadata(
         response.errors = [HogQLNotice(message=INVALID_CONNECTION_ID_ERROR)]
         return response
 
-    if source:
+    if source and (database is None or database._connection_id != str(source.id)):
         database = Database.create_for(
             team=team,
             user=user,
@@ -585,6 +585,23 @@ def get_table_names(select_query: AST) -> list[str]:
     collector = TableCollector()
     collector.visit(select_query)
     return list(collector.table_names - collector.ctes)
+
+
+class ExpandingCallFinder(TraversingVisitor):
+    """Finds calls the resolver expands into a stored action's, insight's or cohort's HogQL, which can read any table."""
+
+    found = False
+
+    def visit_call(self, node: ast.Call) -> None:
+        if node.name in ("matchesAction", "matchesInsight", "cohort"):
+            self.found = True
+        super().visit_call(node)
+
+    def visit_compare_operation(self, node: ast.CompareOperation) -> None:
+        # With inline cohort calculation, a cohort's stored filters are expanded into the query.
+        if node.op in (ast.CompareOperationOp.InCohort, ast.CompareOperationOp.NotInCohort):
+            self.found = True
+        super().visit_compare_operation(node)
 
 
 class TableCollector(TraversingVisitor):

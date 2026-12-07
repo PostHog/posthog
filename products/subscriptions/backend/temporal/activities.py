@@ -5,6 +5,7 @@ import datetime as dt
 import dataclasses
 from datetime import datetime
 
+from django.conf import settings
 from django.db.models import Q
 from django.utils import timezone as tz
 
@@ -38,6 +39,9 @@ from products.subscriptions.backend.logic.subscription_utils import (
     ASSET_GENERATION_FAILED_MESSAGE,
     MAX_INSIGHTS,
     _has_asset_failed,
+    delivery_export_context,
+    organization_flag_enabled,
+    subscription_credential_denials,
 )
 from products.subscriptions.backend.logic.teams_subscriptions import build_teams_subscription_card
 from products.subscriptions.backend.models.subscription import Subscription, SubscriptionDelivery
@@ -71,6 +75,8 @@ from products.subscriptions.backend.temporal.types import (
 )
 
 LOGGER = get_logger(__name__)
+
+BATCH_IMAGE_RENDER_FEATURE_FLAG_KEY = "subscription-batch-image-render"
 
 # Used only as the recipient_results error message — `no_assets` doesn't auto-disable
 # (it indicates a transient resolve failure that retries can recover from).
@@ -280,6 +286,17 @@ async def validate_subscription_for_delivery(subscription_id: int) -> DeliveryAb
     )
 
 
+def _batch_render_chunk_size(subscription: Subscription, asset_count: int) -> int:
+    if asset_count < 2 or subscription.created_by is None:
+        return 0
+    enabled = organization_flag_enabled(
+        BATCH_IMAGE_RENDER_FEATURE_FLAG_KEY,
+        subscription.team.organization_id,
+        str(subscription.created_by.distinct_id),
+    )
+    return settings.SUBSCRIPTION_BATCH_RENDER_CHUNK_SIZE if enabled else 0
+
+
 @temporalio.activity.defn
 async def create_export_assets(inputs: CreateExportAssetsInputs) -> CreateExportAssetsResult:
     await LOGGER.ainfo(
@@ -364,7 +381,7 @@ async def create_export_assets(inputs: CreateExportAssetsInputs) -> CreateExport
             # The exporter runs the insight query as the asset's creator; without it the render is
             # userless and warehouse access control fails closed, breaking subscription deliveries.
             created_by=subscription.created_by,
-            export_context={"image_size": subscription.delivery_config.get("image_size", {})},
+            export_context=delivery_export_context(subscription.delivery_config),
         )
         for _tile, insight in export_pairs
     ]
@@ -372,16 +389,18 @@ async def create_export_assets(inputs: CreateExportAssetsInputs) -> CreateExport
 
     @database_sync_to_async(thread_sensitive=False)
     def build_insight_snapshots() -> list[dict[str, typing.Any]]:
-        return [
-            build_insight_delivery_snapshot(
-                insight=insight,
-                team=team,
-                dashboard=dashboard,
-                tile=tile,
-                user=subscription.created_by,
-            )
-            for tile, insight in export_pairs
-        ]
+        # These run each insight's query as the owner and keep the rows on the delivery record.
+        with subscription_credential_denials(subscription):
+            return [
+                build_insight_delivery_snapshot(
+                    insight=insight,
+                    team=team,
+                    dashboard=dashboard,
+                    tile=tile,
+                    user=subscription.created_by,
+                )
+                for tile, insight in export_pairs
+            ]
 
     insight_snapshots = await build_insight_snapshots()
 
@@ -405,11 +424,16 @@ async def create_export_assets(inputs: CreateExportAssetsInputs) -> CreateExport
             snapshot_bytes=snapshot_bytes,
         )
 
+    batch_render_chunk_size = await database_sync_to_async(_batch_render_chunk_size, thread_sensitive=False)(
+        subscription, len(assets)
+    )
+
     await LOGGER.ainfo(
         "create_export_assets.assets_created",
         subscription_id=inputs.subscription_id,
         asset_count=len(assets),
         total_insights=total_insight_count,
+        batch_render_chunk_size=batch_render_chunk_size,
     )
     return CreateExportAssetsResult(
         exported_asset_ids=[a.id for a in assets],
@@ -420,6 +444,7 @@ async def create_export_assets(inputs: CreateExportAssetsInputs) -> CreateExport
         available_insight_count=resolved_insights.available_insight_count,
         selected_insight_count=resolved_insights.selected_insight_count,
         insight_limit=max_asset_count,
+        batch_render_chunk_size=batch_render_chunk_size,
     )
 
 

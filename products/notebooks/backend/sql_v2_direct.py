@@ -39,7 +39,7 @@ from posthog.clickhouse.client.execute_async import (
     get_query_status,
 )
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
-from posthog.hogql_queries.access_controlled_resources import queried_access_controlled_resources
+from posthog.hogql_queries.access_controlled_resources import legacy_result_read_scopes
 from posthog.query_status_access import read_scopes_from_labels
 
 from products.notebooks.backend.models import NotebookNodeRun
@@ -291,9 +291,7 @@ def stored_run_read_scopes(run: NotebookNodeRun, team: Team) -> list[str]:
         # The callback stamps every kernel envelope, so one without the key predates recording,
         # and the kernel that produced it may have held any gated rows.
         return sorted(gated) if run.envelope is not None else []
-    queried = queried_access_controlled_resources(HogQLQuery(query=run.code), team)
-    # An unparseable query could read anything, so it is held to every gated resource.
-    return sorted(gated if queried is None else queried & gated)
+    return legacy_result_read_scopes(HogQLQuery(query=run.code), team)
 
 
 def sync_direct_run(run: NotebookNodeRun) -> list[list[Any]] | None:
