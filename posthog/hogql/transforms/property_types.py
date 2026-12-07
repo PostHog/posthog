@@ -217,6 +217,7 @@ class PropertySwapper(CloningVisitor):
         self.setTimeZones = setTimeZones
         self._inside_call_depth = 0
         self._inside_where_depth = 0
+        self._where_select_type: ast.SelectQueryType | None = None
         self._suppress_numeric_conversion = False
         self._ai_string_operand: ast.Expr | None = None
         self._string_compared_operand_ids: frozenset[int] = frozenset()
@@ -248,6 +249,7 @@ class PropertySwapper(CloningVisitor):
         # The CloningVisitor.visit_select_query visits fields in a fixed order.
         # We replicate that here, wrapping only where/prewhere with our flag.
         saved_where_depth = self._inside_where_depth
+        saved_where_select_type = self._where_select_type
         self._inside_where_depth = 0  # each SelectQuery gets its own scope
 
         # Visit everything except where/prewhere normally (depth=0, no stripping)
@@ -258,6 +260,7 @@ class PropertySwapper(CloningVisitor):
 
         # Visit where/prewhere with the flag set (depth=1, stripping enabled)
         self._inside_where_depth = 1
+        self._where_select_type = node.type if isinstance(node.type, ast.SelectQueryType) else None
         where = self.visit(node.where)
         prewhere = self.visit(node.prewhere)
         self._inside_where_depth = 0
@@ -269,6 +272,7 @@ class PropertySwapper(CloningVisitor):
         interpolate = [self.visit(expr) for expr in node.interpolate] if node.interpolate is not None else None
 
         self._inside_where_depth = saved_where_depth  # restore parent scope
+        self._where_select_type = saved_where_select_type
 
         return ast.SelectQuery(
             start=None if self.clear_locations else node.start,
@@ -780,10 +784,9 @@ class PropertySwapper(CloningVisitor):
         else:
             return ast.CompareOperation(left=parts.bare_field, right=tz_constant, op=node.op)
 
-    @staticmethod
-    def _extract_toTimeZone_parts(node: ast.CompareOperation) -> ToTimeZoneParts | None:
+    def _extract_toTimeZone_parts(self, node: ast.CompareOperation) -> ToTimeZoneParts | None:
         """Extract the bare field, timezone, other side and side from a comparison
-        where one side is toTimeZone(field, tz).
+        where one side is toTimeZone(field, tz), or a SELECT alias of a DateTime column.
 
         Returns None if the pattern doesn't match.
         swapped=True means the toTimeZone was on the right side.
@@ -804,8 +807,41 @@ class PropertySwapper(CloningVisitor):
                         other_side=other_side,
                         swapped=not left_is_tz,
                     )
+            column = self._datetime_column_behind_select_alias(inner)
+            if column is not None:
+                return ToTimeZoneParts(
+                    bare_field=column,
+                    timezone=self.timezone,
+                    other_side=other_side,
+                    swapped=not left_is_tz,
+                )
 
         return None
+
+    def _datetime_column_behind_select_alias(self, expr: ast.Expr) -> ast.Field | None:
+        """The DateTime column that a WHERE reference to an alias of the same SELECT stands for, or None.
+
+        The reference prints as the alias name, and ClickHouse replaces it with the alias expression, which
+        this pass wraps as toTimeZone(column, self.timezone). That is the comparison the toTimeZone branch
+        rewrites, so the column takes the same rewrite. Left alone, the minmax skip index on the column
+        evaluates the wrapped condition per granule on a path much slower than the one for the bare column.
+        """
+        select_type = self._where_select_type
+        if select_type is None or not isinstance(expr, ast.Field) or not isinstance(expr.type, ast.FieldAliasType):
+            return None
+        # The resolver wraps each column read in a hidden alias, and an alias can name another alias.
+        column_type: ast.Type = expr.type
+        while isinstance(column_type, ast.FieldAliasType):
+            column_type = column_type.type
+        # A scalar CTE is typed as an alias too, but its column belongs to the SELECT inside the CTE,
+        # so this WHERE cannot read that column.
+        if not isinstance(column_type, ast.FieldType) or not any(
+            column_type.table_type is table_type for table_type in select_type.tables.values()
+        ):
+            return None
+        if not isinstance(column_type.resolve_database_field(self.context), DateTimeDatabaseField):
+            return None
+        return ast.Field(chain=[column_type.name], type=column_type)
 
     @staticmethod
     def _anchor_to_timezone(expr: ast.Expr, tz: str) -> ast.Expr:

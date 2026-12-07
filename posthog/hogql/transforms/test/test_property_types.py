@@ -3184,16 +3184,25 @@ class TestTimezoneIndexPruning(ClickhouseTestMixin, BaseTest):
         assert primary_key is not None
         self._assert_primary_key_uses_timestamp_range(primary_key)
 
-    def test_toTimeZone_stripped_from_where_but_kept_in_select(self):
+    @parameterized.expand(
+        [
+            ("column", "timestamp", "timestamp"),
+            ("alias_with_column_name", "timestamp AS timestamp", "timestamp"),
+            ("alias", "timestamp AS ts", "ts"),
+        ]
+    )
+    def test_toTimeZone_stripped_from_where_but_kept_in_select(self, _name, select, where_field):
         """toTimeZone should be stripped from top-level WHERE range comparisons
         but preserved in SELECT expressions and inside function calls."""
         sql, _ = self._compile_hogql(
-            "SELECT timestamp FROM events WHERE timestamp >= '2024-03-01' AND timestamp < '2024-04-01'",
+            f"SELECT {select} FROM events WHERE {where_field} >= '2024-03-01' AND {where_field} < '2024-04-01'",
             timezone="America/New_York",
         )
         where_clause = sql.split("WHERE")[1]
         select_clause = sql.split("WHERE")[0]
         assert "toTimeZone" not in where_clause, f"Expected toTimeZone stripped from WHERE, got:\n{where_clause}"
+        assert re.search(r"greaterOrEquals\(events\.timestamp, toDateTime64", where_clause), where_clause
+        assert re.search(r"less\(events\.timestamp, toDateTime64", where_clause), where_clause
         assert "toTimeZone" in select_clause, f"Expected toTimeZone in SELECT for display, got:\n{select_clause}"
 
     @parameterized.expand(
@@ -3287,6 +3296,7 @@ class TestTimezoneIndexPruning(ClickhouseTestMixin, BaseTest):
                 "start_of_month",
                 "timestamp >= toStartOfMonth(toDateTime('2024-03-15 00:00:00')) AND timestamp < toDate('2024-03-02')",
             ),
+            ("to_date_on_select_alias", "ts >= toDate('2024-03-01') AND ts < toDate('2024-03-02')"),
         ]
     )
     def test_date_bounds_use_project_timezone(self, _name, where):
@@ -3307,7 +3317,7 @@ class TestTimezoneIndexPruning(ClickhouseTestMixin, BaseTest):
             _create_event(team=self.team, distinct_id="tokyo_user", event="tokyo_date_test", timestamp=timestamp)
         flush_persons_and_events()
 
-        hogql = f"SELECT count() FROM events WHERE event = 'tokyo_date_test' AND {where}"
+        hogql = f"SELECT count() FROM (SELECT timestamp AS ts FROM events WHERE event = 'tokyo_date_test' AND {where})"
         self._assert_correct_results(hogql, timezone="Asia/Tokyo", expected_count=2)
 
     def test_nanosecond_bound_keeps_its_precision(self):
@@ -3317,6 +3327,23 @@ class TestTimezoneIndexPruning(ClickhouseTestMixin, BaseTest):
 
         hogql = "SELECT count() FROM events WHERE event = 'nano_test' AND timestamp >= toDateTime64('2024-03-01 12:00:00.000000500', 9)"
         self._assert_correct_results(hogql, timezone="UTC", expected_count=1)
+
+    @parameterized.expand(
+        [
+            ("cte", "SELECT count() FROM events WHERE event = 'cte_test' AND latest >= '2024-03-03'"),
+            (
+                "select_alias_of_cte",
+                "SELECT count() FROM (SELECT latest AS l FROM events WHERE event = 'cte_test' AND l >= '2024-03-03')",
+            ),
+        ]
+    )
+    def test_scalar_cte_timestamp_in_where_keeps_its_own_value(self, _name, select):
+        for timestamp in (datetime(2024, 3, 1, 10, 0, 0), datetime(2024, 3, 5, 0, 0, 0)):
+            _create_event(team=self.team, distinct_id="cte_user", event="cte_test", timestamp=timestamp)
+        flush_persons_and_events()
+
+        latest = "SELECT timestamp FROM events WHERE event = 'cte_test' ORDER BY timestamp DESC LIMIT 1"
+        self._assert_correct_results(f"WITH ({latest}) AS latest {select}", timezone="UTC", expected_count=2)
 
     def test_positive_utc_offset_does_not_drop_events(self):
         """Asia/Tokyo (UTC+9): midnight Tokyo = 15:00 UTC the previous day."""

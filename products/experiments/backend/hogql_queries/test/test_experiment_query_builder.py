@@ -31,6 +31,7 @@ from posthog.schema import (
 
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
+from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer.utils import prepare_and_print_ast
 
@@ -433,3 +434,47 @@ class TestExperimentQueryBuilderSnapshots(BaseTest, QueryMatchingTest):
             assert read_sql.rstrip().endswith("SETTINGS load_balancing='random'")
         outer_settings = printed.rsplit("SETTINGS", 1)[1]
         assert "load_balancing='in_order'" in outer_settings
+
+    @parameterized.expand(
+        [
+            param("funnel", metric=_funnel(**SEVEN_DAYS)),
+            param("mean", metric=ExperimentMeanMetric(source=PURCHASE, **SEVEN_DAYS)),
+            param("retention", metric=_retention(**SEVEN_DAYS)),
+        ],
+        name_func=lambda func, _num, p: f"{func.__name__}_{p.args[0]}",
+    )
+    @time_machine.travel(NOW, tick=False)
+    def test_metric_events_write_filters_on_the_timestamp_column(self, _name: str, metric: Metric) -> None:
+        builder = self._builder(
+            metric,
+            breakdowns=None,
+            matured=False,
+            cuped=False,
+            activation=False,
+            entity_key="person_id",
+            multiple_variant_handling=MultipleVariantHandling.EXCLUDE,
+        )
+        query_string, placeholders = builder.get_metric_events_query_for_precomputation()
+        query = parse_select(
+            query_string,
+            placeholders={
+                **placeholders,
+                "time_window_min": ast.Constant(value=EXPERIMENT_START),
+                "time_window_max": ast.Constant(value=NOW),
+            },
+        )
+
+        printed, _ = prepare_and_print_ast(
+            query,
+            HogQLContext(
+                team_id=self.team.pk,
+                enable_select_queries=True,
+                modifiers=create_default_modifiers_for_team(self.team),
+            ),
+            "clickhouse",
+        )
+
+        # The write selects `timestamp AS timestamp`. A filter that prints that alias makes ClickHouse evaluate the
+        # timestamp skip index over toTimeZone(events.timestamp, ...) for each granule, on a slow path.
+        assert re.search(r"(?:greaterOrEquals|greater|lessOrEquals|less)\(timestamp,", printed) is None, printed
+        assert "greaterOrEquals(events.timestamp, " in printed, printed
