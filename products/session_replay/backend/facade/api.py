@@ -14,11 +14,12 @@ from products.authorization.backend.facade.contracts import Subject
 from products.session_replay.backend import data_retention
 from products.session_replay.backend.facade.contracts import (
     BumpStuckCounterInput,
+    ExternalReference,
     RecordingBlock,
     RecordingsSystemStatus,
     SavedFilterViews,
 )
-from products.session_replay.backend.logic import recordings
+from products.session_replay.backend.logic import external_references, recordings
 from products.session_replay.backend.recording_deletion_form import (
     RECENT_RUNS,
     describe_query,
@@ -235,4 +236,22 @@ def shared_recording_data(
     """The recording as the shared and exported player reads it, or None when it has no row and none is created."""
     return recordings.shared_recording_data(
         team_id, session_id, serializer_context=serializer_context, create_missing=create_missing
+    )
+
+
+def list_external_references(*, team_id: int, session_id: str) -> list[ExternalReference]:
+    """The issues linked to a recording, oldest first."""
+    return external_references.list_external_references(team_id=team_id, session_id=session_id)
+
+
+def create_external_reference(
+    *, team_id: int, session_id: str, integration_id: int, config: Mapping[str, JsonValue]
+) -> ExternalReference:
+    """Create an issue in the integration's tracker that links to the recording, and remember the link.
+
+    Raises `ExternalReferenceRejectedError` when the integration is not an issue tracker of this team
+    or the tracker refuses the issue.
+    """
+    return external_references.create_external_reference(
+        team_id=team_id, session_id=session_id, integration_id=integration_id, config=config
     )
