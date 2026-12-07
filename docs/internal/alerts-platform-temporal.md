@@ -104,7 +104,11 @@ These requirements apply to projects with routing enabled even when `platform-al
 
 - Sources can register a Slack renderer with `register_source_slack_renderer` through the delivery facade.
 - Insight alert firings use the same attachment and control builders as their HogFunction templates.
-- Sources without a custom renderer, and insight transitions other than firings, use the platform's default layout.
+- Error tracking issue notifications use an inbox-report-style card: issue title, change summary, alert/project links in compact metadata, and one issue navigation button. The layout applies to every project using Error tracking platform alerts; it does not change rollout targeting or legacy HogFunction templates.
+- Severity and assignee appear in an optional metadata row when available, and in notification/screen-reader fallback text. Severity comes from the matching change snapshot. Evaluation resolves that snapshot's user or role IDs in batches, scoped to the project's organization; missing users, former members, users without a display name, and foreign roles are omitted. Empty display names do not fall back to account emails. Delivery reads the recorded metadata without issue or identity lookups.
+- Long issue titles are clipped in the header and continued in the body. Dynamic names are escaped, and notification/screen-reader fallback text includes the issue, change, alert, and project when available.
+- Sources without a custom renderer, and insight transitions other than firings, use the platform's default layout. Error tracking also keeps that layout for check failures, delivery tests, unknown triggers, and notifications containing images.
+- Error tracking cards disable automatic URL linking in fallback text with `parse="none"`. The transport retains this renderer option through retries and root edits. Other renderers keep their existing parsing behavior. [Slack resets parsing on edits unless the option is supplied again](https://docs.slack.dev/reference/methods/chat.update/).
 - The Slack transport preserves attachments for later message updates. If Slack rejects a chart image, it retries without the image and retains the remaining content.
 - A renderer always sets `text`. A push notification and a screen reader read it, and an attachment does not carry it.
 - A renderer that raises is counted on `alerts_platform_slack_renderer_failures_total` and the message goes out in the platform's layout.

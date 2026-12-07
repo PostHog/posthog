@@ -2,7 +2,7 @@ from django.test.testcases import SimpleTestCase
 
 from parameterized import parameterized
 
-from products.session_replay.backend.api.session_recording_api import clean_referer_url
+from products.session_replay.backend.presentation.views.recordings import clean_referer_url
 
 
 class TestCleanRefererUrl(SimpleTestCase):

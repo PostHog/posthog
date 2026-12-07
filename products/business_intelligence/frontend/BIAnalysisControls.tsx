@@ -12,7 +12,7 @@ import { BIShelfCard } from './components/BIShelfCard'
 
 export function BIAnalysisControls(): JSX.Element {
     const { config } = useValues(biEditorLogic)
-    const { setTopN, setTotals, setMissingDates } = useActions(biEditorLogic)
+    const { setTopN, setTotals, setMissingDates, setPivotInitialState } = useActions(biEditorLogic)
     const dimensions = [...config.rows, ...config.columns].filter((field) => !isDateTimeBIField(field))
     const table = [ChartDisplayType.ActionsTable, ChartDisplayType.TwoDimensionalHeatmap].includes(config.chartType)
     return (
@@ -131,6 +131,23 @@ export function BIAnalysisControls(): JSX.Element {
                         {config.values.some((value) => value.tableCalculation) ? (
                             <span className="text-xs text-secondary">Table calculation cells are blank in totals.</span>
                         ) : null}
+                    </>
+                ) : null}
+                {isBIPivotTable(config) ? (
+                    <>
+                        <LemonLabel>Initial group state</LemonLabel>
+                        <LemonSelect
+                            size="xsmall"
+                            fullWidth
+                            aria-label="Initial group state"
+                            data-attr="bi-editor-pivot-initial-state"
+                            value={config.pivotInitialState ?? 'expanded'}
+                            options={[
+                                { value: 'expanded', label: 'Expanded' },
+                                { value: 'collapsed', label: 'Collapsed' },
+                            ]}
+                            onChange={setPivotInitialState}
+                        />
                     </>
                 ) : null}
             </div>

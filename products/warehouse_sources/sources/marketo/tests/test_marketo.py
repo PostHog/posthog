@@ -338,6 +338,15 @@ class TestMarketo:
         assert result.saved_states == [MarketoResumeConfig(next_page_token="t2")]
         assert result.final_state is None
 
+    @pytest.mark.parametrize("endpoint", ["activity_types", "custom_activity_types"])
+    def test_a_response_without_more_result_ends_the_read(self, endpoint: str) -> None:
+        result = _driver().run(endpoint, [_token_response(), _ok({"result": [{"id": 100001}, {"id": 100002}]})])
+
+        assert result.raised is None
+        assert len(result.requests) == 2
+        assert result.rows == [{"id": 100001}, {"id": 100002}]
+        assert result.saved_states == []
+
     def test_offset_paging_stops_on_the_first_short_page(self) -> None:
         full_page = [{"id": index} for index in range(200)]
         result = _driver().run(
@@ -794,6 +803,10 @@ class TestMarketo:
         [
             ("segmentations", {}, {}),
             ("email_templates", {}, {"offset": ("0",), "maxReturn": ("200",)}),
+            # No status filter, so draft versions sync next to the approved ones.
+            ("landing_page_templates", {}, {"offset": ("0",), "maxReturn": ("200",)}),
+            ("snippets", {}, {"offset": ("0",), "maxReturn": ("200",)}),
+            ("tag_types", {}, {"offset": ("0",), "maxReturn": ("200",)}),
             (
                 "smart_lists",
                 {"incremental_field": "updatedAt", "db_incremental_field_last_value": datetime(2024, 3, 1, tzinfo=UTC)},
