@@ -126,6 +126,19 @@ describe('marketing settings project changes', () => {
         logic.unmount()
     })
 
+    it('rolls brand names back to the server value when a save is rejected', async () => {
+        const logic = marketingAnalyticsSettingsLogic()
+        logic.mount()
+        await expectLogic(logic, () => logic.actions.updateBrandNames(['Acme'])).toFinishAllListeners()
+        useMocks({ patch: { '/api/environments/:team_id': () => [400, { detail: 'Rejected' }] } })
+
+        await expectLogic(logic, () => logic.actions.updateBrandNames(['Other'])).toFinishAllListeners()
+
+        expect(logic.values.marketingAnalyticsConfig?.brand_names).toEqual(['Acme'])
+        expect(logic.values.savedMarketingAnalyticsConfig.brand_names).toEqual(['Acme'])
+        logic.unmount()
+    })
+
     it('does not submit goals when changing the test-account filter', async () => {
         const logic = marketingAnalyticsSettingsLogic()
         logic.mount()

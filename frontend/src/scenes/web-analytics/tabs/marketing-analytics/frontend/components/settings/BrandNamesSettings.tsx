@@ -19,12 +19,16 @@ const MAX_BRAND_NAME_LENGTH = 80
 const BRAND_NAMES_DESCRIPTION =
     'Recommendations count searches with these names as brand searches, matching whole words and ignoring case and accents. Leave empty to use your Search Console domain.'
 
-function sameNames(a: string[], b: string[]): boolean {
+// Null means the Search Console domain, while an empty list means no brand names at all.
+function sameNames(a: string[] | null, b: string[] | null): boolean {
+    if (a === null || b === null) {
+        return a === b
+    }
     return a.length === b.length && a.every((name, index) => name === b[index])
 }
 
 export function BrandNamesSettings(): JSX.Element {
-    const { marketingAnalyticsConfig } = useValues(marketingAnalyticsSettingsLogic)
+    const { savedMarketingAnalyticsConfig } = useValues(marketingAnalyticsSettingsLogic)
     const { updateBrandNames } = useActions(marketingAnalyticsSettingsLogic)
     const { currentTeamLoading } = useValues(teamLogic)
     const restrictedReason = useRestrictedArea({
@@ -33,27 +37,28 @@ export function BrandNamesSettings(): JSX.Element {
     })
     const quillSurface = useQuillSurface()
 
-    const saved = marketingAnalyticsConfig?.brand_names ?? []
+    const saved = savedMarketingAnalyticsConfig.brand_names ?? null
     // The saved list is a new array on every config change, so the draft resets on its value.
-    const savedKey = saved.join('\n')
-    const [draft, setDraft] = useState<string[]>(saved)
+    const savedKey = (saved ?? []).join('\n')
+    const [draft, setDraft] = useState<string[]>(saved ?? [])
 
     useEffect(() => {
         setDraft(savedKey ? savedKey.split('\n') : [])
     }, [savedKey])
 
     const names = draft.map((name) => name.trim()).filter(Boolean)
+    // An empty list goes back to the Search Console domain instead of turning brand detection off.
+    const payload = names.length ? names : null
     const saveDisabledReason =
         restrictedReason ??
         (names.length > MAX_BRAND_NAMES
             ? `Add up to ${MAX_BRAND_NAMES} brand names`
             : names.some((name) => name.length > MAX_BRAND_NAME_LENGTH)
               ? `Brand names can be up to ${MAX_BRAND_NAME_LENGTH} characters`
-              : sameNames(names, saved)
+              : sameNames(payload, saved)
                 ? 'No changes to save'
                 : null)
-    // An empty list goes back to the Search Console domain instead of turning brand detection off.
-    const save = (): void => updateBrandNames(names.length ? names : null)
+    const save = (): void => updateBrandNames(payload)
 
     if (quillSurface) {
         return (
