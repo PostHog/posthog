@@ -1754,6 +1754,8 @@ class MetricsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             )
         except ConcurrencyLimitExceeded as exc:
             raise Throttled(wait=CONCURRENCY_LIMIT_RETRY_AFTER_SECONDS, detail=CONCURRENCY_LIMIT_USER_MESSAGE) from exc
+        except PromQLQueryTimeoutError as exc:
+            raise _PromQLQueryTimeout(str(exc)) from exc
         except ValueError as exc:
             raise ParseError(str(exc))
 

@@ -480,6 +480,14 @@ class TestMetricsVariableOptionsApi(APIBaseTest):
         assert response.status_code == status.HTTP_403_FORBIDDEN
         request.assert_not_called()
 
+    def test_a_promql_query_past_the_deadline_returns_504(self) -> None:
+        upstream = MagicMock(spec=requests.Response, status_code=422, headers={})
+        upstream.json.return_value = {"status": "error", "error": "read: context deadline exceeded"}
+        with patch("posthog.api.snuffle_proxy.internal_requests.request", return_value=upstream):
+            response = self._post({"source": "promql", "query": "query_result(slow_series)"})
+
+        assert (response.status_code, response.json()["code"]) == (status.HTTP_504_GATEWAY_TIMEOUT, "timeout")
+
     @parameterized.expand(
         [
             ("parent_without_value", {"source": "promql", "query": 'label_values(up{job="$job"}, instance)'}, "$job"),
@@ -610,29 +618,6 @@ class TestMetricsPromqlQueryApi(APIBaseTest):
         assert request.call_args.args[1] == "http://snuffle.test:9091/api/v1/query"
         assert [s["value"] for s in response.json()["results"]] == [3.0]
 
-    @parameterized.expand(
-        [
-            ("clickhouse_deadline", "read: context deadline exceeded", 504, "timeout"),
-            ("engine_deadline", "query timed out in expression evaluation", 504, "timeout"),
-            (
-                "clickhouse_down",
-                "dial tcp: connect: connection refused",
-                503,
-                "promql_backend_unavailable",
-            ),
-            ("bad_query", "parse error at char 5", 400, "parse_error"),
-        ]
-    )
-    def test_promql_execution_errors_keep_their_cause(
-        self, _name: str, error: str, status_code: int, code: str
-    ) -> None:
-        upstream = MagicMock(spec=requests.Response, status_code=422, headers={})
-        upstream.json.return_value = {"status": "error", "errorType": "execution", "error": error}
-        with patch("posthog.api.snuffle_proxy.internal_requests.request", return_value=upstream):
-            response = self._post({"promql": "up", "time": "-1h"})
-
-        assert (response.status_code, response.json()["code"]) == (status_code, code), response.json()
-
     def test_instant_promql_query_rejects_a_range_vector(self) -> None:
         upstream = self._snuffle({"resultType": "matrix", "result": []})
         with patch("posthog.api.snuffle_proxy.internal_requests.request", return_value=upstream):
@@ -725,20 +710,24 @@ class TestMetricsPromqlQueryApi(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("rejected_expression", 400, status.HTTP_400_BAD_REQUEST, "parse error at char 5"),
-            ("upstream_rate_limit", 429, status.HTTP_503_SERVICE_UNAVAILABLE, "parse error at char 5"),
-            ("upstream_failure", 502, status.HTTP_503_SERVICE_UNAVAILABLE, "Try again later"),
+            ("rejected_expression", 400, "parse error at char 5", 400, "parse_error", "parse error at char 5"),
+            ("upstream_rate_limit", 429, "parse error at char 5", 503, "promql_backend_unavailable", "parse error"),
+            ("upstream_failure", 502, "parse error at char 5", 503, "promql_backend_unavailable", "Try again later"),
+            ("bad_query", 422, "parse error at char 5", 400, "parse_error", "parse error at char 5"),
+            ("clickhouse_deadline", 422, "read: context deadline exceeded", 504, "timeout", "Narrow the date range"),
+            ("engine_deadline", 422, "query timed out in expression evaluation", 504, "timeout", "Narrow the date"),
+            ("clickhouse_down", 422, "dial tcp: connection refused", 503, "promql_backend_unavailable", "Try again"),
         ]
     )
     def test_promql_errors_keep_their_retry_class(
-        self, _name: str, upstream_status: int, expected_status: int, detail: str
+        self, _name: str, upstream_status: int, error: str, expected_status: int, code: str, detail: str
     ) -> None:
         upstream = MagicMock(spec=requests.Response, status_code=upstream_status, headers={})
-        upstream.json.return_value = {"status": "error", "error": "parse error at char 5"}
+        upstream.json.return_value = {"status": "error", "error": error}
         with patch("posthog.api.snuffle_proxy.internal_requests.request", return_value=upstream):
             response = self._post({"promql": "sum(("})
 
-        assert response.status_code == expected_status
+        assert (response.status_code, response.json()["code"]) == (expected_status, code), response.json()
         assert detail in response.json()["detail"]
 
     @parameterized.expand(
