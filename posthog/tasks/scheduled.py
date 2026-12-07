@@ -203,6 +203,8 @@ from products.workflows.backend.facade.tasks import (
     recheck_pending_email_senders,
     recompute_workflows_email_sending_tiers,
     reconcile_ses_tenant_states,
+    send_messaging_failure_digests,
+    sweep_failing_workflow_runs,
     sweep_workflow_email_deliverability,
     sync_sandbox_sender_tenant_state,
 )
@@ -1365,6 +1367,25 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         crontab(minute="35"),
         sweep_workflow_email_deliverability.s(),
         name="sweep workflow email deliverability",
+        expires_seconds=30 * 60,
+    )
+
+    # Both return at once until the messaging-failure-sweep flag is on. Each report and each digest then checks the
+    # messaging-failure-notices flag per team.
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="45"),
+        sweep_failing_workflow_runs.s(),
+        name="sweep failing workflow runs",
+        expires_seconds=30 * 60,
+    )
+
+    # Hourly, so a digest a report still held at the cutoff goes out on the next run.
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="7"),
+        send_messaging_failure_digests.s(),
+        name="send messaging failure digests",
         expires_seconds=30 * 60,
     )
 
