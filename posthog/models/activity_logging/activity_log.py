@@ -1357,7 +1357,7 @@ def apply_activity_visibility_restrictions(queryset: QuerySet, user: Union["User
 def load_activity(
     scope: ActivityScope,
     team_id: int,
-    item_ids: Optional[list[str]] = None,
+    item_ids: Optional[list[str] | QuerySet] = None,
     limit: int = 10,
     page: int = 1,
     user: Union["User", AnonymousUser, None] = None,

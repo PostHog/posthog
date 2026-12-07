@@ -4460,6 +4460,71 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             ],
         )
 
+    @parameterized.expand(
+        [
+            ("member", OrganizationMembership.Level.MEMBER, False, True, {"open", "soft-deleted"}, 403),
+            ("creator", OrganizationMembership.Level.MEMBER, True, True, {"open", "soft-deleted", "denied"}, 200),
+            (
+                "org_admin",
+                OrganizationMembership.Level.ADMIN,
+                False,
+                True,
+                {"open", "soft-deleted", "denied", "hard-deleted"},
+                200,
+            ),
+            (
+                "member_without_access_control",
+                OrganizationMembership.Level.MEMBER,
+                False,
+                False,
+                {"open", "soft-deleted", "denied", "hard-deleted"},
+                200,
+            ),
+        ]
+    )
+    def test_all_activity_returns_only_entries_for_flags_the_list_shows(
+        self, _name, level, is_creator, access_control, expected_keys, denied_detail_status
+    ):
+        from posthog.models.activity_logging.activity_log import Detail, log_activity
+
+        if access_control:
+            enable_access_control(self.organization, role_based=True)
+
+        caller = self._create_user("caller@posthog.com", level=level)
+        creator = caller if is_creator else self.user
+        flags = {
+            key: FeatureFlag.objects.create(team=self.team, created_by=creator, key=key, deleted=key == "soft-deleted")
+            for key in ("open", "denied", "soft-deleted", "hard-deleted")
+        }
+        AccessControl.objects.create(
+            resource="feature_flag", resource_id=flags["denied"].id, team=self.team, access_level="none"
+        )
+        for flag in flags.values():
+            log_activity(
+                organization_id=self.organization.id,
+                team_id=self.team.id,
+                user=self.user,
+                was_impersonated=False,
+                item_id=flag.id,
+                scope="FeatureFlag",
+                activity="updated",
+                detail=Detail(name=flag.key),
+            )
+        keys_by_item_id = {str(flag.id): key for key, flag in flags.items()}
+        flags["hard-deleted"].delete()
+
+        self.client.force_login(caller)
+        response = self.client.get(f"/api/projects/{self.team.id}/feature_flags/activity", {"limit": 100})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual({keys_by_item_id[entry["item_id"]] for entry in response.json()["results"]}, expected_keys)
+        flag_list = self.client.get(f"/api/projects/{self.team.id}/feature_flags/")
+        self.assertEqual(
+            {flag["key"] for flag in flag_list.json()["results"]}, expected_keys - {"soft-deleted", "hard-deleted"}
+        )
+        denied_detail = self.client.get(f"/api/projects/{self.team.id}/feature_flags/{flags['denied'].id}/activity")
+        self.assertEqual(denied_detail.status_code, denied_detail_status)
+
     def test_length_of_feature_flag_activity_does_not_change_number_of_db_queries(self):
         new_user = User.objects.create_and_join(
             organization=self.organization,

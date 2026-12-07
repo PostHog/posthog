@@ -24,7 +24,8 @@ from typing import TYPE_CHECKING, Any, NoReturn, Optional, cast
 from django.conf import settings
 from django.contrib.postgres.aggregates import ArrayAgg
 from django.db import IntegrityError, OperationalError, router, transaction
-from django.db.models import Count, Prefetch, Q, QuerySet, deletion
+from django.db.models import Count, Prefetch, Q, QuerySet, TextField, deletion
+from django.db.models.functions import Cast
 from django.http.request import RawPostDataException
 
 import grpc
@@ -7407,9 +7408,31 @@ class FeatureFlagViewSet(
         limit = request.validated_query_data["limit"]
         page = request.validated_query_data["page"]
 
-        activity_page = load_activity(scope="FeatureFlag", team_id=self.team_id, limit=limit, page=page)
+        activity_page = load_activity(
+            scope="FeatureFlag",
+            team_id=self.team_id,
+            item_ids=self._readable_activity_item_ids(),
+            limit=limit,
+            page=page,
+        )
 
         return activity_page_response(activity_page, limit, page, request)
+
+    def _readable_activity_item_ids(self) -> QuerySet | None:
+        """The item ids of the flags whose activity this caller may read, or None when they may read every entry.
+
+        An entry whose flag no longer exists has no access rules left to check.
+        Only callers that no access rule can restrict see those entries.
+        """
+        access = self.user_access_control
+        # The list filter ignores access rules in an organization without the access control feature.
+        if access.is_organization_admin or not access.access_controls_supported:
+            return None
+        return (
+            self.filter_queryset_as_list(FeatureFlag.objects_including_soft_deleted.all())
+            .annotate(item_id=Cast("id", output_field=TextField()))
+            .values("item_id")
+        )
 
     @extend_schema(
         responses={200: FeatureFlagStatusResponseSerializer},
