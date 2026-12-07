@@ -28,6 +28,7 @@ from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
 from products.workflows.backend.models.team_workflows_config import TeamWorkflowsConfig
 from products.workflows.backend.presentation.views.hog_flow import set_workflow_enabled
 from products.workflows.backend.services.ab_tests import (
+    _arm_actions,
     _goal_series,
     ab_test_judging_days,
     ab_test_metrics_hash,
@@ -836,18 +837,18 @@ class TestABTestSteps(APIBaseTest):
         [
             ("tracked_email", lambda g, c: None, None),
             ("engagement_events_off", None, "Capture email engagement events"),
-            ("holdout_that_sends", lambda g, c: c["arms"][1].update(holdout=True), "holdout arm"),
+            ("holdout_that_sends", lambda g, c: c["arms"][1].update(holdout=True), "holdout arm of 'Subject test'"),
             (
                 "email_without_clicks",
                 lambda g, c: g["actions"][3]["config"].update(click_tracking_enabled=False),
-                "click tracking off",
+                "An email in an arm of 'Subject test' has click tracking off",
             ),
             ("sensitive_email", lambda g, c: g["actions"][3]["config"].update(sensitive=True), "click tracking off"),
             ("test_sender_email", lambda g, c: g["actions"][3].update(type="email_sandbox"), "click tracking off"),
             (
                 "no_email_in_either_arm",
                 lambda g, c: [g["actions"][index].update(type="exit", config={}) for index in (3, 4)],
-                "needs an email",
+                "'Subject test' measures link clicks",
             ),
             (
                 "untracked_email_in_a_conversion_test",
@@ -938,6 +939,26 @@ class TestABTestExperimentShape(SimpleTestCase):
 
         assert days == 4
         assert peak < 5 * 1024 * 1024
+
+    def test_arm_walk_reads_each_edge_a_bounded_number_of_times(self):
+        reads = 0
+
+        class CountedEdge(dict):
+            def get(self, *args):
+                nonlocal reads
+                reads += 1
+                return super().get(*args)
+
+        step = {"id": STEP_ID, "config": {}}
+        delays = [{"id": f"wait_{i}", "type": "delay", "config": {}} for i in range(2000)]
+        edges: list[dict[str, Any]] = [CountedEdge({"from": STEP_ID, "to": "wait_0", "type": "branch", "index": 0})]
+        edges += [
+            CountedEdge({"from": f"wait_{i}", "to": f"wait_{i + 1}", "type": "continue"})
+            for i in range(len(delays) - 1)
+        ]
+
+        assert len(_arm_actions([step, *delays], edges, step, 0)) == len(delays)
+        assert reads < 10 * len(edges)
 
     def test_metrics_hash_ignores_what_experiments_regenerates(self):
         action = {"kind": "ActionsNode", "id": 7, "name": "Signed up"}
