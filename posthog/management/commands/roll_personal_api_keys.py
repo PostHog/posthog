@@ -1,3 +1,4 @@
+import re
 import argparse
 from collections import Counter
 from datetime import datetime
@@ -17,6 +18,9 @@ from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import PERSONAL_API_KEY_PREFIX, mask_key_value
 
 KEY_VALUE_PREFIXES = (PERSONAL_API_KEY_PREFIX, *NON_PERSONAL_SECRET_PREFIXES)
+# argparse quotes the arguments it cannot parse. A key value pasted among the ids can start with "-",
+# so argparse reads it as an option and would print it in the error.
+KEY_SHAPED_ARGUMENT = re.compile(r"[A-Za-z0-9_-]{20,}")
 
 
 class Outcome(StrEnum):
@@ -37,6 +41,18 @@ def _aware_datetime(value: str) -> datetime:
     return parsed
 
 
+def _without_key_values(message: str) -> str:
+    redacted = KEY_SHAPED_ARGUMENT.sub("<not shown>", message)
+    if redacted == message:
+        return message
+    return f'{redacted}. Ids that start with "-" go in --key-ids-file.'
+
+
+class KeyValueSafeCommandParser(CommandParser):
+    def error(self, message: str) -> Any:
+        return super().error(_without_key_values(message))
+
+
 def planned_outcome(key: PersonalAPIKey | None, skip_rolled_since: datetime | None, live: bool) -> Outcome:
     if key is None:
         return Outcome.NOT_FOUND
@@ -51,9 +67,19 @@ class Command(BaseCommand):
         "Dry run by default; pass --live to roll. Run it once in each region."
     )
 
+    def create_parser(self, prog_name: str, subcommand: str, **kwargs: Any) -> CommandParser:
+        parser = super().create_parser(prog_name, subcommand, **kwargs)
+        # Django builds the parser, so the subclass that hides key values in errors is swapped in afterwards.
+        parser.__class__ = KeyValueSafeCommandParser
+        return parser
+
     def add_arguments(self, parser: CommandParser) -> None:
         targets = parser.add_mutually_exclusive_group(required=True)
-        targets.add_argument("--key-ids", nargs="+", help="PersonalAPIKey.id values, not key values or masks.")
+        targets.add_argument(
+            "--key-ids",
+            nargs="+",
+            help='PersonalAPIKey.id values, not key values or masks. Ids that start with "-" go in --key-ids-file.',
+        )
         targets.add_argument("--key-ids-file", type=Path, help="File containing one PersonalAPIKey.id per line.")
         parser.add_argument(
             "--exposure-text",

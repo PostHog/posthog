@@ -18,7 +18,7 @@ from parameterized import parameterized
 
 from posthog.models import User
 from posthog.models.personal_api_key import PersonalAPIKey, find_personal_api_key
-from posthog.models.utils import generate_random_token_personal, hash_key_value, mask_key_value
+from posthog.models.utils import generate_random_token, generate_random_token_personal, hash_key_value, mask_key_value
 
 EXPOSURE_TEXT = "was used by someone other than you."
 REJECTED_EMAIL = "rejected-owner@example.com"
@@ -118,15 +118,25 @@ class TestRollPersonalAPIKeys(BaseTest):
         assert [message.to for message in mail.outbox] == [[self.user.email]]
         assert "rolled=1, skipped=0, not found=0, email failed=1" in out.getvalue()
 
-    def test_a_key_value_passed_as_an_id_is_refused_without_printing_it(self) -> None:
+    @parameterized.expand(
+        [
+            ("prefixed_value", None, "Key id number 2 looks like a key value"),
+            ("legacy_value_starting_with_a_dash", "-", "unrecognized arguments"),
+            ("legacy_value_starting_like_an_option", "-v", "argument -v/--verbosity"),
+        ]
+    )
+    def test_a_key_value_passed_as_an_id_is_refused_without_printing_it(
+        self, _name: str, legacy_start: str | None, reason: str
+    ) -> None:
         key, token = self._key()
+        value = token if legacy_start is None else legacy_start + generate_random_token()[len(legacy_start) :]
         out = StringIO()
 
         with self.assertRaises(CommandError) as raised:
-            self._run("--key-ids", key.id, token, "--live", stdout=out)
+            self._run("--key-ids", key.id, value, "--live", stdout=out)
 
-        assert "Key id number 2 looks like a key value" in str(raised.exception)
-        assert token not in str(raised.exception) + out.getvalue()
+        assert reason in str(raised.exception)
+        assert value[len(legacy_start or "") :] not in str(raised.exception) + out.getvalue()
         assert find_personal_api_key(token) is not None
 
     @override_settings(EMAIL_ENABLED=False)
