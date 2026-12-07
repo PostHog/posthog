@@ -10,8 +10,10 @@ COMPILED_KEYS = frozenset(
     {"bytecode", "bytecode_sig", "transpiled", "bytecode_contract", "bytecode_error", "input_deps"}
 )
 
-# The server compiles these keys and drops them from the request. The app's test panel sends back the compiled code
-# it loaded for filters and the function's own code, but never for inputs, so only keys on an input are counted.
+# The server compiles these keys and drops them from the request. The hog function test panel sends back the compiled
+# code it loaded for filters and the function's own code, but not for inputs, so only keys on an input are counted.
+# Two app paths can still send input code back and count here: the survey notification test, and a workflow test
+# while a step's template is not loaded.
 TEST_INVOCATIONS_WITH_CLIENT_COMPILED_KEYS = Counter(
     "cdp_test_invocations_with_client_compiled_keys_total",
     "Test invocations whose request body had compiled keys (bytecode, transpiled) on an input before the server "
