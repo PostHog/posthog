@@ -119,41 +119,147 @@ export function withHogVariables(doc: JSONContent): JSONContent {
     return { ...doc, content }
 }
 
-// Html blocks keep their markup as written, so a url can sit in double quotes, single quotes or no quotes at all.
-const URL_ATTRIBUTE = /\b(href|src|background)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi
+// Attributes a browser loads or follows. Links can also point at mail, a phone number or a part of the email.
+const LINK_ATTRIBUTES = new Set(['href', 'xlink:href', 'action', 'formaction'])
+const URL_ATTRIBUTES = new Set([
+    ...LINK_ATTRIBUTES,
+    'src',
+    'srcset',
+    'background',
+    'poster',
+    'data',
+    'cite',
+    'longdesc',
+    'lowsrc',
+    'dynsrc',
+    'ping',
+    'usemap',
+    'codebase',
+    'archive',
+    'manifest',
+    'icon',
+    'profile',
+])
 // Hog reads `\{` as a brace, not the start of a variable.
 const HOG_EXPRESSION = /((?<!\\)\{[^{}]*\})/
 // The whitespace a browser strips from the start of a url, written out or as a character reference.
 const LEADING_WHITESPACE = /^(?:\s|&#0*(?:9|10|12|13|32);|&#x0*(?:9|a|c|d|20);|&(?:Tab|NewLine);)+/i
-const CHECKED_URL = "{extractRegex(trim(f'"
-// A value that ends the attribute, or starts a tag, could add its own attributes to the link or image.
-const ATTRIBUTE_SAFE_REST = '[^\\x22\\x3c\\x3e]*'
+const CHECKED_VALUE = '{extractRegex('
+// A value that ends the attribute, or starts a tag, could add its own attributes or tags to the email.
+const ATTRIBUTE_SAFE = '[^\\x22\\x3c\\x3e]*'
+
+function hogString(value: string): string {
+    return value
+        .split(HOG_EXPRESSION)
+        .map((part, index) => (index % 2 === 1 ? part : part.replace(/\\(?!\{)/g, '\\\\').replace(/'/g, "\\'")))
+        .join('')
+}
+
+/** Rewrites one attribute whose value has a variable in it, so the send checks the value once it's filled in. */
+function checkedAttribute(name: string, value: string): string {
+    const key = name.toLowerCase()
+    const isUrl = URL_ATTRIBUTES.has(key)
+    const trimmed = isUrl ? value.replace(LEADING_WHITESPACE, '').trim() : value
+    // The check is written in double quotes, which a double quote in the value would end early.
+    if (trimmed.includes('"')) {
+        return `${name}=""`
+    }
+    const template = hogString(trimmed)
+    if (!isUrl) {
+        return `${name}="${CHECKED_VALUE}f'${template}', '^(${ATTRIBUTE_SAFE})$')}"`
+    }
+    const start = LINK_ATTRIBUTES.has(key) ? '(?i:https?:|mailto:|tel:)|#|/' : '(?i:https?:)|/'
+    // The value is filled in once and sent only if it matches, so the value checked is the value sent. The pattern has
+    // no < or >, which a later save would escape and so break.
+    return `${name}="${CHECKED_VALUE}trim(f'${template}'), '^((?:${start})${ATTRIBUTE_SAFE})$')}"`
+}
+
+/** Reads one start tag from `<` and rewrites the attributes that hold a variable, keeping everything else as written. */
+function checkedTag(html: string, from: number): { text: string; end: number } {
+    let text = ''
+    let i = from + 1
+    while (i < html.length && !/[\s/>]/.test(html[i])) {
+        i++
+    }
+    text += html.slice(from, i)
+    while (i < html.length) {
+        const spaceStart = i
+        while (i < html.length && /[\s/]/.test(html[i])) {
+            i++
+        }
+        text += html.slice(spaceStart, i)
+        if (i >= html.length || html[i] === '>') {
+            break
+        }
+        const attributeStart = i
+        while (i < html.length && !/[\s/>=]/.test(html[i])) {
+            i++
+        }
+        const name = html.slice(attributeStart, i)
+        let j = i
+        while (j < html.length && /\s/.test(html[j])) {
+            j++
+        }
+        if (html[j] !== '=') {
+            text += name
+            continue
+        }
+        j++
+        while (j < html.length && /\s/.test(html[j])) {
+            j++
+        }
+        let value: string
+        if (html[j] === '"' || html[j] === "'") {
+            const close = html.indexOf(html[j], j + 1)
+            const valueEnd = close === -1 ? html.length : close
+            value = html.slice(j + 1, valueEnd)
+            j = Math.min(html.length, valueEnd + 1)
+        } else {
+            const valueStart = j
+            while (j < html.length && !/[\s>]/.test(html[j])) {
+                j++
+            }
+            value = html.slice(valueStart, j)
+        }
+        const original = html.slice(attributeStart, j)
+        text += value.includes('{') && !value.startsWith(CHECKED_VALUE) ? checkedAttribute(name, value) : original
+        i = j
+    }
+    if (html[i] === '>') {
+        text += '>'
+        i++
+    }
+    return { text, end: i }
+}
 
 /**
- * A url with a variable in it takes whatever the variable holds, so the send checks the filled-in url the way the
- * editor checks a typed one, and leaves the attribute empty when it isn't safe.
+ * A variable's value is written into the email as it is, so an attribute that holds one could end early or, for a url,
+ * point anywhere. The send checks each such value once it's filled in, and leaves the attribute empty when it isn't
+ * safe. Text between tags is left alone.
  */
 export function withCheckedHogUrls(html: string): string {
-    return html.replace(
-        URL_ATTRIBUTE,
-        (match, name: string, doubleQuoted?: string, singleQuoted?: string, unquoted?: string) => {
-            const url = (doubleQuoted ?? singleQuoted ?? unquoted ?? '').replace(LEADING_WHITESPACE, '').trim()
-            if (!url.includes('{') || url.startsWith(CHECKED_URL)) {
-                return match
-            }
-            const attribute = name.toLowerCase()
-            // The check is written in double quotes, which a double quote inside the url would end early.
-            if (url.includes('"')) {
-                return `${attribute}=""`
-            }
-            const template = url
-                .split(HOG_EXPRESSION)
-                .map((part, index) => (index % 2 === 1 ? part : part.replace(/\\(?!\{)/g, '\\\\').replace(/'/g, "\\'")))
-                .join('')
-            const start = attribute === 'href' ? '(?i:https?:|mailto:|tel:)|#|/' : '(?i:https?:)|/'
-            // The url is filled in once and sent only if it matches, so the value checked is the value sent. The pattern
-            // has no < or >, which a later save would escape and so break.
-            return `${attribute}="${CHECKED_URL}${template}'), '^((?:${start})${ATTRIBUTE_SAFE_REST})$')}"`
+    let out = ''
+    let i = 0
+    while (i < html.length) {
+        const open = html.indexOf('<', i)
+        if (open === -1) {
+            out += html.slice(i)
+            break
         }
-    )
+        out += html.slice(i, open)
+        if (html.startsWith('<!--', open)) {
+            const close = html.indexOf('-->', open + 4)
+            const end = close === -1 ? html.length : close + 3
+            out += html.slice(open, end)
+            i = end
+        } else if (/[a-z]/i.test(html[open + 1] ?? '')) {
+            const tag = checkedTag(html, open)
+            out += tag.text
+            i = tag.end
+        } else {
+            out += '<'
+            i = open + 1
+        }
+    }
+    return out
 }

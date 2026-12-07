@@ -502,7 +502,9 @@ describe('emailTemplaterLogic', () => {
                             html:
                                 '<a href=\'{person.properties.url}\'>Profile</a><img src={person.properties.avatar} alt="">' +
                                 '<a href="&#32;{person.properties.url}">Padded</a>' +
-                                '<a href="https://example.com/{person.properties.slug}/\\{id}">Path</a>',
+                                '<a href="https://example.com/{person.properties.slug}/\\{id}">Path</a>' +
+                                '<a title="Use href=" href="https://example.com/{person.properties.slug}">Help</a>' +
+                                '<p title="Hi {person.properties.name}">Hi</p>',
                         },
                     },
                 ],
@@ -520,6 +522,12 @@ describe('emailTemplaterLogic', () => {
             expect(saved.html).toContain(`<a href="${checked('{person.properties.url}')}">Padded</a>`)
             expect(saved.html).toContain(
                 `<a href="${checked('https://example.com/{person.properties.slug}/\\{id}')}">Path</a>`
+            )
+            expect(saved.html).toContain(
+                `<a title="Use href=" href="${checked('https://example.com/{person.properties.slug}')}">Help</a>`
+            )
+            expect(saved.html).toContain(
+                `<p title="{extractRegex(f'Hi {person.properties.name}', '^([^\\x22\\x3c\\x3e]*)$')}">Hi</p>`
             )
             expect(withCheckedHogUrls(saved.html)).toEqual(saved.html)
             expect(saved.html).not.toContain('{{')
