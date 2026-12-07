@@ -1,4 +1,4 @@
-"""The commands the Dependency proof, Dependency scan, Revert proof and Timing manifest proof workflows run.
+"""The commands the Dependency proof, Dependency scan, Dependency approval, Revert proof and Timing manifest proof workflows run.
 
 This is the only module that reads the environment. Each command turns it into one typed value
 and passes that down.
@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from change_prover import prove, prove_revert, prove_timing, scan
+from change_prover import approval, prove, prove_revert, prove_timing, scan
 from change_prover.core import conclusion, identity
 from change_prover.core.policy import Refused
 
@@ -89,6 +89,25 @@ def scan_gate_request(env: Mapping[str, str]) -> scan.GateRequest:
         output_path=env["GITHUB_OUTPUT"],
         summary_path=env.get("GITHUB_STEP_SUMMARY"),
     )
+
+
+def approval_request(env: Mapping[str, str]) -> approval.ApprovalRequest:
+    return approval.ApprovalRequest(
+        base=env["BASE_SHA"],
+        head=env["HEAD_SHA"],
+        approved_commits=tuple(env.get("APPROVED_COMMITS", "").split()),
+        summary_path=env.get("GITHUB_STEP_SUMMARY"),
+    )
+
+
+def run_approval(request: approval.ApprovalRequest) -> int:
+    text, pending = approval.check(request)
+    token = secrets.token_hex(16)
+    log(f"::stop-commands::{token}")
+    for line in text.splitlines():
+        log(printable(line))
+    log(f"::{token}::")
+    return 1 if pending else 0
 
 
 def publish_inputs(env: Mapping[str, str], *, scanned: bool) -> conclusion.PublishInputs:
@@ -216,6 +235,8 @@ def main(argv: list[str], env: Mapping[str, str]) -> int:
         return scan.report(scan_report_request(env))
     if command == "scan-gate":
         return scan.gate(scan_gate_request(env))
+    if command == "dependency-approval":
+        return run_approval(approval_request(env))
     if command == "identify":
         return run_step("Dependency proof", NOT_DEPENDENCY_IDENTIFIED, lambda: identify_dependency(env), env)
     if command == "prove":

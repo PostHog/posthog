@@ -40,6 +40,12 @@ packages/owners-yaml/** @PostHog/team-devex
 /posthog/management/migration_analysis/atomic_false_acknowledged_migrations.txt @PostHog/team-devex
 /.github/scripts/migration-deletion-allowlist.txt @PostHog/team-devex
 
+# The Dependency approval check holds a pull request that adds a third-party package until a
+# team-devex member approves it. A pull request that edits these files could skip that check,
+# so DevEx has to approve every edit to them.
+/.github/workflows/dependency-approval.yml @PostHog/team-devex
+/tools/change-prover/change_prover/** @PostHog/team-devex
+
 # The scripts that the auto-assign-reviewers and auto-assign-labels workflows run on their
 # pull_request_target events, with a token that can write to the PR. They read data that a
 # fork PR controls, such as the title and the changed paths. DevEx maintains them and reviews

@@ -68,6 +68,19 @@ Recomputing the timings needs the Storybook JUnit artifacts, which expire after 
 A wrong number only makes the shards less even, because `test-sequencer.js` still runs every story file and `find-affected-stories` caps the shard count.
 The manifest matches no deny category, so the policy entry lifts nothing. The proof exists so that the bot's pull request passes `every_file_attested`.
 
+## The dependency approval check
+
+`dependency-approval.yml` posts `New dependencies approved`. It is a merge gate, not a proof for stamphog.
+It fails when the lockfiles at the head hold a package name that no lockfile on the base branch holds.
+A version change of a package that is already there is not a new name.
+Names under `@posthog/` on npm and `github.com/posthog/` in Go are first party and need no approval.
+
+A team-devex member approves a new name with a pull request review.
+The approval covers only the names that the lockfiles hold at the commit that the reviewer approved, so a later push that adds another name needs a new approval.
+The latest review of each reviewer counts, so a later request for changes or a dismissed review takes the approval away.
+The workflow also runs on `pull_request_review`, so the check updates when the approval arrives.
+It skips pull requests from forks and the merge queue's `trunk-merge/` branches.
+
 ## How it runs
 
 Two workflows split the work.

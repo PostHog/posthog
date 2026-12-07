@@ -1,0 +1,97 @@
+name: Dependency approval
+
+on:
+    pull_request:
+        types: [opened, synchronize, reopened, ready_for_review]
+    pull_request_review:
+        types: [submitted, dismissed]
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+jobs:
+    approval:
+        name: New dependencies approved
+        if: >-
+            github.event.pull_request.head.repo.full_name == github.repository
+            && !startsWith(github.head_ref, 'trunk-merge/')
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+        permissions:
+            contents: read
+            pull-requests: read
+        steps:
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+              with:
+                  persist-credentials: false
+                  fetch-depth: 2
+                  filter: blob:none
+                  sparse-checkout: |
+                      tools/change-prover
+                      .github/actions/setup-uv
+                  sparse-checkout-cone-mode: false
+
+            - name: Find changed lockfiles
+              id: lockfiles
+              run: |
+                  if git diff --quiet HEAD^1 HEAD -- ':(glob)**/pnpm-lock.yaml' ':(glob)**/uv.lock' ':(glob)**/Cargo.lock' ':(glob)**/go.mod'; then
+                    echo "No lockfile changed, so no package name was added."
+                    echo "changed=false" >> "$GITHUB_OUTPUT"
+                  else
+                    echo "changed=true" >> "$GITHUB_OUTPUT"
+                  fi
+
+            - uses: ./.github/actions/setup-uv
+              if: steps.lockfiles.outputs.changed == 'true'
+              with:
+                  enable-cache: false
+
+            - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+              id: team-token
+              if: steps.lockfiles.outputs.changed == 'true'
+              with:
+                  client-id: ${{ vars.GH_APP_POSTHOG_DEVEX_GENERAL_APP_ID }}
+                  private-key: ${{ secrets.GH_APP_POSTHOG_DEVEX_GENERAL_PRIVATE_KEY }}
+
+            - name: Find team-devex approvals
+              id: approvals
+              if: steps.lockfiles.outputs.changed == 'true'
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  TEAM_TOKEN: ${{ steps.team-token.outputs.token }}
+                  ORG: ${{ github.repository_owner }}
+                  REPOSITORY: ${{ github.repository }}
+                  PULL_REQUEST: ${{ github.event.pull_request.number }}
+              run: |
+                  set -euo pipefail
+                  if ! members=$(GH_TOKEN="$TEAM_TOKEN" gh api "orgs/${ORG}/teams/team-devex/members" --paginate --jq '.[].login | ascii_downcase'); then
+                    echo "::error::Could not read team-devex membership, so no approval counts."
+                    exit 1
+                  fi
+                  latest_approvals=$(gh api "repos/${REPOSITORY}/pulls/${PULL_REQUEST}/reviews" --paginate --slurp \
+                    | jq -r '[.[][] | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")]
+                      | group_by(.user.login | ascii_downcase) | map(last) | .[]
+                      | select(.state == "APPROVED") | "\(.user.login | ascii_downcase) \(.commit_id)"')
+                  commits=()
+                  while read -r login commit; do
+                    [ -n "$login" ] || continue
+                    grep -qxF "$login" <<<"$members" || continue
+                    if git -c core.hooksPath=/dev/null fetch --quiet --no-tags --depth=1 --filter=blob:none origin "$commit"; then
+                      echo "@${login} approved ${commit}"
+                      commits+=("$commit")
+                    else
+                      echo "@${login} approved ${commit}, which can no longer be fetched, so the approval does not count."
+                    fi
+                  done <<<"$latest_approvals"
+                  echo "commits=${commits[*]}" >> "$GITHUB_OUTPUT"
+
+            - name: Check new package names are approved
+              if: steps.lockfiles.outputs.changed == 'true'
+              env:
+                  APPROVED_COMMITS: ${{ steps.approvals.outputs.commits }}
+              run: |
+                  BASE_SHA=$(git rev-parse HEAD^1) HEAD_SHA=$(git rev-parse HEAD) \
+                    uv run --frozen --project tools/change-prover python -I tools/change-prover/change_prover/__main__.py dependency-approval
