@@ -1011,7 +1011,7 @@ def _drops_a_template_line(prompt_lines: Sequence[str], matched: Sequence[int], 
     # A dropped line would be frozen and miss its value on every delivery. Inside the template's block
     # no line may be skipped; further away, only a line that names one of its gaps counts, because
     # `<event name>` in an instruction is not a gap.
-    first, last = _paragraph_bounds(prompt_lines, matched[0], matched[-1])
+    paragraph = _paragraph(prompt_lines, matched[0], matched[-1])
     gap_names = _gap_names(slot_ids)
     kept = set(matched)
     for index, prompt_line in enumerate(prompt_lines):
@@ -1019,18 +1019,17 @@ def _drops_a_template_line(prompt_lines: Sequence[str], matched: Sequence[int], 
             continue
         if matched[0] < index < matched[-1]:
             return True
-        in_paragraph = first <= index <= last
-        if (in_paragraph and _PLACEHOLDER_TOKEN.search(prompt_line)) or _names_a_gap(prompt_line, gap_names):
+        if (index in paragraph and _PLACEHOLDER_TOKEN.search(prompt_line)) or _names_a_gap(prompt_line, gap_names):
             return True
     return False
 
 
-def _paragraph_bounds(lines: Sequence[str], first: int, last: int) -> tuple[int, int]:
+def _paragraph(lines: Sequence[str], first: int, last: int) -> range:
     while first > 0 and lines[first - 1]:
         first -= 1
     while last < len(lines) - 1 and lines[last + 1]:
         last += 1
-    return first, last
+    return range(first, last + 1)
 
 
 def _gap_names(slot_ids: Sequence[str]) -> set[str]:
