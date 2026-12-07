@@ -27,6 +27,7 @@ from products.alerts.backend.models.alert import AlertConfiguration
 
 MAX_HOGQL_ROWS = 50
 MAX_SERIES_POINTS = 120
+MAX_SAME_SLOT_WEEKS = 8
 
 _DATE_HELP = (
     "Accepts PostHog relative shorthands ('-7d', '-24h', 'now') — resolved to an "
@@ -71,6 +72,21 @@ class FetchMetricSeriesArgs(BaseModel):
             "Optional override for the series start. Accepts PostHog relative shorthands "
             "('-30d', '-14d') or an ISO date. If omitted, uses the insight's configured range."
         ),
+    )
+
+
+class CompareSameSlotArgs(BaseModel):
+    label: str = Field(
+        description=(
+            "Label of the triggered bucket, exactly as it appears in 'Triggered dates' or in the "
+            "labels from fetch_metric_series, e.g. '2024-04-01 01:00:00' or '2024-04-01'."
+        )
+    )
+    weeks: int = Field(
+        default=4,
+        description="How many earlier weeks to compare against.",
+        ge=1,
+        le=MAX_SAME_SLOT_WEEKS,
     )
 
 
@@ -260,6 +276,58 @@ class InvestigationToolkit:
         }
         return json.dumps(payload, default=str)
 
+    async def compare_same_slot(self, args: CompareSameSlotArgs) -> str:
+        """Return the alert's own values at the same weekday and hour as the triggered bucket in earlier weeks.
+
+        fetch_metric_series keeps only the last MAX_SERIES_POINTS points, which is five days of an
+        hourly series, so it cannot show the same slot in earlier weeks.
+        """
+        if self.alert is None or self.alert.insight_id is None:
+            return "Error: no insight bound to this investigation."
+        triggered_at = _parse_label(args.label)
+        if triggered_at is None:
+            return f"Error: {args.label!r} is not a date label."
+
+        sim = await sync_to_async(_run_detector_simulation, thread_sensitive=False)(
+            alert=self.alert,
+            team=self.team,
+            date_from=(triggered_at - timedelta(weeks=args.weeks, days=1)).strftime("%Y-%m-%d"),
+            alerted=self.alerted,
+            score=False,
+        )
+        if isinstance(sim, str):
+            return f"Error fetching series: {sim}"
+
+        interval = sim.get("interval")
+        if interval not in ("hour", "day"):
+            return f"Error: same-slot comparison needs an hourly or daily series, and this series is {interval!r}."
+
+        points: dict[datetime, tuple[str, Any]] = {}
+        for label, value in zip(sim.get("dates") or [], sim.get("data") or []):
+            parsed = _parse_label(str(label))
+            if parsed is not None:
+                points[parsed] = (str(label), value)
+        if triggered_at not in points:
+            return f"Error: {args.label!r} is not a bucket of the series."
+
+        same_slot = [
+            {"label": points[slot][0], "value": points[slot][1]}
+            for weeks_back in range(1, args.weeks + 1)
+            if (slot := triggered_at - timedelta(weeks=weeks_back)) in points
+        ]
+        triggered_value = points[triggered_at][1]
+        payload: dict[str, Any] = {
+            "interval": interval,
+            "triggered": {"label": points[triggered_at][0], "value": triggered_value},
+            "same_slot_earlier_weeks": same_slot,
+        }
+        values = [point["value"] for point in same_slot if isinstance(point["value"], int | float)]
+        if values and isinstance(triggered_value, int | float):
+            payload["same_slot_min"] = min(values)
+            payload["same_slot_max"] = max(values)
+            payload["triggered_within_same_slot_range"] = min(values) <= triggered_value <= max(values)
+        return json.dumps(payload, default=str)
+
     async def simulate_detector(self, args: SimulateDetectorArgs) -> str:
         """Run the alert's detector over a historical window and return scored points."""
         if self.alert is None or self.alert.insight_id is None:
@@ -301,6 +369,14 @@ def _escape_literal(value: str) -> str:
     # like \' doesn't survive as an escape sequence in HogQL's ANTLR lexer.
     escaped = value.replace("\\", "\\\\").replace("'", "''")
     return f"'{escaped}'"
+
+
+def _parse_label(label: str) -> datetime | None:
+    """A series label as wall-clock time, so a slot one week back matches across a DST change."""
+    try:
+        return datetime.fromisoformat(label.strip()).replace(tzinfo=None)
+    except ValueError:
+        return None
 
 
 def _resolve_date(value: str) -> str:

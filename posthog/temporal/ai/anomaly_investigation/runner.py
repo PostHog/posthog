@@ -29,6 +29,7 @@ from posthog.temporal.ai.anomaly_investigation.prompts import SYSTEM_PROMPT
 from posthog.temporal.ai.anomaly_investigation.report import InvestigationReport, salvage_report
 from posthog.temporal.ai.anomaly_investigation.tools import (
     AlertedSeries,
+    CompareSameSlotArgs,
     FetchMetricSeriesArgs,
     InvestigationToolkit,
     RecentEventsArgs,
@@ -331,6 +332,7 @@ async def run_investigation(
         "top_breakdowns": lambda raw: toolkit.top_breakdowns(TopBreakdownArgs.model_validate(raw)),
         "recent_events": lambda raw: toolkit.recent_events(RecentEventsArgs.model_validate(raw)),
         "fetch_metric_series": lambda raw: toolkit.fetch_metric_series(FetchMetricSeriesArgs.model_validate(raw)),
+        "compare_same_slot": lambda raw: toolkit.compare_same_slot(CompareSameSlotArgs.model_validate(raw)),
         "simulate_detector": lambda raw: toolkit.simulate_detector(SimulateDetectorArgs.model_validate(raw)),
     }
 
@@ -358,6 +360,15 @@ async def run_investigation(
                 "detector was scoring."
             ),
             FetchMetricSeriesArgs,
+        ),
+        (
+            "compare_same_slot",
+            (
+                "Return the alert's own metric at the same weekday (and the same hour, for an hourly "
+                "series) as the triggered bucket in earlier weeks, with the range of those values. "
+                "Use this for the weekly-seasonality check instead of writing HogQL."
+            ),
+            CompareSameSlotArgs,
         ),
         (
             "simulate_detector",
