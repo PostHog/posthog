@@ -32,9 +32,9 @@ def _get() -> requests.Response:
     return requests.get(_URL, headers={"Authorization": f"Bearer {_SECRET}"}, stream=True, timeout=5)
 
 
-def _reset_header_seconds(response: requests.Response) -> float | None:
+def _epoch_reset_header_seconds(response: requests.Response, now: float) -> float | None:
     value = response.headers.get("x-ratelimit-reset")
-    return float(value) if value is not None else None
+    return float(value) - now if value is not None else None
 
 
 class TestPatientCaller(SimpleTestCase):
@@ -95,18 +95,11 @@ class TestPatientCaller(SimpleTestCase):
             ("retry_after", RateLimitWaits(), {"Retry-After": "7"}, 7.0),
             (
                 "vendor_reset_header",
-                RateLimitWaits(read_wait_seconds=_reset_header_seconds),
-                {"x-ratelimit-reset": "12"},
+                RateLimitWaits(read_wait_seconds=_epoch_reset_header_seconds),
+                {"x-ratelimit-reset": "1772798412"},
                 12.0,
             ),
             ("retry_after_http_date", RateLimitWaits(), {"Retry-After": "Fri, 06 Mar 2026 12:00:20 GMT"}, 20.0),
-            ("epoch_reset_header", RateLimitWaits(), {"X-RateLimit-Reset": "1772798415"}, 15.0),
-            (
-                "anthropic_replenish_is_capped_at_the_longest_wait",
-                RateLimitWaits(max_wait_seconds=45.0),
-                {"anthropic-ratelimit-requests-reset": "2026-03-06T13:00:00Z"},
-                45.0,
-            ),
             ("wait_at_the_cap", RateLimitWaits(max_wait_seconds=60.0), {"Retry-After": "60"}, 60.0),
             ("no_header_backs_off", RateLimitWaits(), {}, _JITTER * 1.0),
         ]
@@ -127,7 +120,7 @@ class TestPatientCaller(SimpleTestCase):
         [
             ("rate_limited", 429, {"Retry-After": "61"}, 61.0),
             ("server_error", 503, {"Retry-After": "120"}, 120.0),
-            ("far_reset_header", 429, {"X-RateLimit-Reset": "1772799000"}, 600.0),
+            ("far_http_date", 429, {"Retry-After": "Fri, 06 Mar 2026 12:10:00 GMT"}, 600.0),
         ]
     )
     @responses.activate

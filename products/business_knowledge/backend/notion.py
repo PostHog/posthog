@@ -350,7 +350,7 @@ class NotionClient:
             rate_limit=RateLimitWaits(
                 max_waits=max_attempts - 1,
                 max_wait_seconds=NOTION_MAX_RETRY_AFTER_SECONDS,
-                read_wait_seconds=notion_retry_after_seconds,
+                read_wait_seconds=lambda response, _now: notion_retry_after_seconds(response),
             ),
             budget=BudgetWaits(max_waits=NOTION_MAX_BUDGET_WAITS, wait_seconds=lambda: NOTION_BUDGET_WAIT_SECONDS),
         )

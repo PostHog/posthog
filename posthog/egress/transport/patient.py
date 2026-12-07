@@ -57,14 +57,14 @@ class TransientRetries:
 
 @frozen
 class RateLimitWaits:
-    """Waits for a 429. The wait is the one the vendor asks for, read by
-    :func:`~posthog.egress.transport.retry_after.read_retry_after` unless the domain passes its own
-    ``read_wait_seconds``. A wait over ``max_wait_seconds`` fails the call at once, and so does one
-    that a 5xx asks for."""
+    """Waits for a 429. ``read_wait_seconds`` reads the wait the vendor asks for from the response
+    and the current UNIX time. The default reads ``Retry-After``, and a domain whose vendor sends
+    its own reset header passes its own reader. A wait over ``max_wait_seconds`` fails the call at
+    once, and so does one that a 5xx asks for."""
 
     max_waits: int = 3
     max_wait_seconds: float = 60.0
-    read_wait_seconds: Callable[[requests.Response], float | None] | None = None
+    read_wait_seconds: Callable[[requests.Response, float], float | None] = read_retry_after
 
 
 @frozen
@@ -188,15 +188,9 @@ class PatientCaller:
         capped = min(transient.backoff_base_seconds * 2.0 ** (retry - 1), transient.backoff_cap_seconds)
         return self._random_fraction() * capped
 
-    def _requested_wait_seconds(self, response: requests.Response) -> float | None:
-        rate_limit = self._policy.rate_limit
-        if rate_limit.read_wait_seconds is not None:
-            return rate_limit.read_wait_seconds(response)
-        return read_retry_after(response, now=self._clock(), replenish_cap_seconds=rate_limit.max_wait_seconds)
-
     def _vendor_wait_seconds(self, response: requests.Response, *, fallback: float) -> float:
         rate_limit = self._policy.rate_limit
-        asked = self._requested_wait_seconds(response)
+        asked = rate_limit.read_wait_seconds(response, self._clock())
         if asked is None:
             return fallback
         if asked > rate_limit.max_wait_seconds:
