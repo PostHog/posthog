@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use url::Url;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -490,11 +490,15 @@ fn get_branch_name(git_dir: &Path) -> Result<String> {
 
     // Parse HEAD content
     if head_content.starts_with("ref: refs/heads/") {
-        Ok(head_content
-            .trim_start_matches("ref: refs/heads/")
-            .trim()
-            .to_string())
-    } else if head_content.trim().len() == 40 || head_content.trim().len() == 64 {
+        let branch = head_content.trim_start_matches("ref: refs/heads/").trim();
+        if !Path::new(branch)
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+        {
+            anyhow::bail!("HEAD names an invalid branch")
+        }
+        Ok(branch.to_string())
+    } else if is_commit_id(head_content.trim()) {
         Ok("HEAD-detached".to_string())
     } else {
         anyhow::bail!("Unrecognized HEAD format")
@@ -528,7 +532,11 @@ fn get_commit_sha(paths: &GitRepositoryPaths, branch: &str) -> Result<String> {
             .read_to_string(&mut commit_id)
             .context("Failed to read branch reference file")?;
 
-        return Ok(commit_id.trim().to_string());
+        let commit_id = commit_id.trim();
+        if !is_commit_id(commit_id) {
+            anyhow::bail!("The branch reference at {ref_path:?} holds no commit ID")
+        }
+        return Ok(commit_id.to_string());
     }
 
     // Fall back to packed-refs — Git packs loose refs into this file during
@@ -538,6 +546,10 @@ fn get_commit_sha(paths: &GitRepositoryPaths, branch: &str) -> Result<String> {
     }
 
     anyhow::bail!("Could not determine commit ID")
+}
+
+fn is_commit_id(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn branch_ref_paths(paths: &GitRepositoryPaths, branch: &str) -> Vec<PathBuf> {

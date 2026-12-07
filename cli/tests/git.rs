@@ -147,6 +147,47 @@ fn test_get_commit_sha_from_loose_ref() {
 }
 
 #[test]
+fn test_get_git_info_fails_when_head_leads_to_a_file_without_a_commit_id() {
+    let _env_lock = lock_env();
+    let _env_guard = EnvVarGuard::clear(GIT_INFO_ENV_VARS);
+
+    let cases = [
+        (
+            "an absolute branch path",
+            "ref: refs/heads/{root}/notes.txt\n",
+            None,
+        ),
+        (
+            "a branch path that leaves .git",
+            "ref: refs/heads/../../../notes.txt\n",
+            None,
+        ),
+        (
+            "a branch file that holds no commit ID",
+            "ref: refs/heads/main\n",
+            Some("NOTES_SECRET\n"),
+        ),
+    ];
+
+    for (name, head, loose_ref) in cases {
+        let temp_root =
+            std::env::temp_dir().join(format!("posthog_cli_head_file_test_{}", Uuid::now_v7()));
+        let git_dir = temp_root.join(".git");
+        fs::create_dir_all(git_dir.join("refs/heads")).expect("failed to create refs directory");
+        fs::write(temp_root.join("notes.txt"), "NOTES_SECRET\n").expect("failed to write notes");
+        let head = head.replace("{root}", &temp_root.display().to_string());
+        fs::write(git_dir.join("HEAD"), head).expect("failed to write HEAD");
+        if let Some(contents) = loose_ref {
+            fs::write(git_dir.join("refs/heads/main"), contents).expect("failed to write ref");
+        }
+
+        let result = get_git_info(Some(temp_root.clone()));
+        let _ = fs::remove_dir_all(&temp_root);
+        assert!(result.is_err(), "{name}: expected an error, got {result:?}");
+    }
+}
+
+#[test]
 fn test_get_commit_sha_loose_ref_takes_precedence_over_packed_refs() {
     let _env_lock = lock_env();
     let _env_guard = EnvVarGuard::clear(GIT_INFO_ENV_VARS);
