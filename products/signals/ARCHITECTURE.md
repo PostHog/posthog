@@ -29,7 +29,7 @@ Several additional Signals workflows also exist but are not part of the main rep
 
 ### Activity decoration
 
-Every async Signals Temporal activity is decorated with `@scoped_temporal()` from `posthog/temporal/common/scoped.py` (not upstream `@posthoganalytics.scoped()`). It scopes `posthoganalytics.tag()` calls to the activity invocation and auto-captures uncaught exceptions into PostHog error tracking with the workflow's tags attached. The upstream decorator wraps `async def` in a sync wrapper, breaking Temporal's `iscoroutinefunction` dispatch — the worker returns the unawaited coroutine and crashes on JSON encoding. `scoped_temporal()` is the async-aware equivalent (sync helpers can keep using upstream `@posthoganalytics.scoped()`).
+Every async Signals Temporal activity is decorated with `@scoped_temporal()` from `posthog/temporal/common/scoped.py` (not upstream `@posthoganalytics.scoped()`). It scopes `posthoganalytics.tag()` calls to the activity invocation and captures uncaught exceptions into PostHog error tracking with the workflow's tags attached. Failures the activity interceptor treats as expected (see `is_expected_activity_failure`, e.g. cancellations, worker shutdown, and `NonReportableError` subclasses such as `NonReportableApplicationError`) are skipped, so they don't create error-tracking issues. The upstream decorator wraps `async def` in a sync wrapper, breaking Temporal's `iscoroutinefunction` dispatch — the worker returns the unawaited coroutine and crashes on JSON encoding. `scoped_temporal()` is the async-aware equivalent (sync helpers can keep using upstream `@posthoganalytics.scoped()`).
 
 ```python
 from posthog.temporal.common.scoped import scoped_temporal
