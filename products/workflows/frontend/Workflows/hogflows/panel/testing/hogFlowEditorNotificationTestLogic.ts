@@ -31,6 +31,7 @@ import { createExampleEvent } from '../../testEventFactory'
 import type { HogFlow, HogFlowAction } from '../../types'
 import { createGlobalsFromResponse } from './hogFlowEditorTestLogic'
 import type { HogflowTestInvocation } from './hogFlowEditorTestLogic'
+import { reportTestRunFailure } from './testRunFailure'
 
 // Time range constants for event search
 const STANDARD_SEARCH_RANGE = `-7d`
@@ -607,8 +608,10 @@ export const hogFlowEditorNotificationTestLogic = kea<hogFlowEditorNotificationT
 
                     return values.testInvocation
                 } catch (error: any) {
-                    console.error('Workflow test error:', error)
-                    lemonToast.error('Error testing workflow')
+                    reportTestRunFailure(
+                        error,
+                        testedWorkflow.actions?.find((action) => action.id === testedActionId)?.type ?? null
+                    )
                     throw error
                 }
             },

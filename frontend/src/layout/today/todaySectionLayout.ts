@@ -66,6 +66,7 @@ export function layoutTodaySections(
         if (leftover <= 0) {
             break
         }
+        // oxlint-disable-next-line react-doctor/js-index-maps
         const section = others.find((candidate) => candidate.id === id)
         if (!section || preferred[id] !== undefined) {
             continue

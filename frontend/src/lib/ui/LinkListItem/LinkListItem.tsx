@@ -67,6 +67,7 @@ function Content({
     return (
         <>
             {icon && (
+                // oxlint-disable-next-line react-doctor/no-transition-all
                 <span className="size-4 text-secondary opacity-50 group-hover:opacity-100 transition-all duration-50">
                     {icon}
                 </span>

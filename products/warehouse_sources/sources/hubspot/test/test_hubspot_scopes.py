@@ -17,9 +17,12 @@ from products.warehouse_sources.sources.hubspot.scopes import (
     scope_gated_object_for_url,
 )
 from products.warehouse_sources.sources.hubspot.settings import (
+    AUDIT_LOGS_SCOPE,
+    BLOG_POSTS_SCOPE,
     CONVERSATIONS_SCOPE,
     LEADS_SCOPE,
     MARKETING_CAMPAIGNS_SCOPE,
+    MARKETING_EVENTS_SCOPE,
     TEAMS_SCOPE,
     USERS_SCOPE,
 )
@@ -85,6 +88,22 @@ class TestScopeGatedObjectForUrl:
             # The teams route sits under /settings/users/, so the deepest segment must win.
             ("teams_under_users", "https://api.hubapi.com/settings/users/2026-03/teams", _GATED_TEAMS),
             ("teams_under_users_v3", "https://api.hubapi.com/settings/v3/users/teams", _GATED_TEAMS),
+            # These routes name the object differently from its table.
+            (
+                "marketing_events",
+                "https://api.hubapi.com/marketing/marketing-events/2026-09?limit=100",
+                ScopeGatedObject(endpoint="marketing_events", scope=MARKETING_EVENTS_SCOPE),
+            ),
+            (
+                "audit_logs",
+                "https://api.hubapi.com/account-info/v3/activity/audit-logs",
+                ScopeGatedObject(endpoint="audit_logs", scope=AUDIT_LOGS_SCOPE),
+            ),
+            (
+                "blog_posts",
+                "https://api.hubapi.com/cms/blogs/2026-09/posts",
+                ScopeGatedObject(endpoint="blog_posts", scope=BLOG_POSTS_SCOPE),
+            ),
         ]
     )
     def test_url_attribution(self, _name: str, url: str, expected: ScopeGatedObject | None) -> None:

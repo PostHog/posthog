@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from datetime import datetime, timedelta
 from enum import StrEnum
 
 from django.db import transaction
+from django.utils import timezone
 
 from pydantic import ValidationError
 
@@ -83,6 +85,11 @@ NON_PR_BEARING_TASK_RUN_TYPES = frozenset({TASK_RUN_TYPE_RESEARCH, TASK_RUN_TYPE
 _TERMINAL_RUN_STATUSES = frozenset({"completed", "failed", "cancelled"})
 
 _GITHUB_PR_URL_PREFIX = "https://github.com/"
+
+# The inbox creates an implementation task and starts its first run in a second request, so a task
+# with no run holds the slot while that run starts. A run that never starts, because the person left
+# the page between the two requests or the start failed, stops holding the slot after this.
+IMPLEMENTATION_RUN_START_GRACE = timedelta(minutes=2)
 
 
 class _ImplementationSlotClaim(StrEnum):
@@ -167,22 +174,25 @@ def signals_task_ids(*, report_id: str, type: str) -> list[str]:
 
 
 def _runs_claim_implementation_slot(
-    runs: Sequence[tuple[str | None, object]],
+    runs: Sequence[tuple[str | None, object]], *, task_created_at: datetime
 ) -> _ImplementationSlotClaim | None:
     """Why one implementation task's runs still claim its slot, or `None` once it released the slot.
 
-    A task with no runs yet claims the slot, because its first run is about to start; an empty
-    status marks such a task row, where no run joined. A run that has not reached a terminal
-    status claims the slot while it works. A run that shipped a GitHub PR claims it for good,
-    because the report is implemented. Everything else is a run that ended with nothing to show,
-    so the report can be tried again.
+    A task with no runs yet claims the slot for `IMPLEMENTATION_RUN_START_GRACE` after it was
+    created, because its first run is about to start; an empty status marks such a task row, where
+    no run joined. A run that has not reached a terminal status claims the slot while it works. A
+    run that shipped a GitHub PR claims it for good, because the report is implemented. Everything
+    else is a run that ended with nothing to show, or a first run that never started, so the
+    report can be tried again.
 
     A shipped PR outranks a live sibling run, because the PR is the more useful thing to send the
     person to.
     """
     has_runs = any(run_status is not None for run_status, _run_pr_url in runs)
     if not has_runs:
-        return _ImplementationSlotClaim.IN_FLIGHT
+        if task_created_at >= timezone.now() - IMPLEMENTATION_RUN_START_GRACE:
+            return _ImplementationSlotClaim.IN_FLIGHT
+        return None
     claim: _ImplementationSlotClaim | None = None
     for run_status, run_pr_url in runs:
         if run_status is None:
@@ -210,11 +220,14 @@ def _implementation_slot_claim(
     ).exclude(task__deleted=True)
     if exclude_task_id is not None:
         claimants = claimants.exclude(task_id=exclude_task_id)
-    rows = claimants.values_list("task_id", "task__runs__status", "task__runs__output__pr_url")
-    runs_by_task: dict[str, list[tuple[str | None, object]]] = {}
-    for task_id, status, pr_url in rows:
-        runs_by_task.setdefault(str(task_id), []).append((status, pr_url))
-    claims = {_runs_claim_implementation_slot(runs) for runs in runs_by_task.values()}
+    rows = claimants.values_list("task_id", "task__created_at", "task__runs__status", "task__runs__output__pr_url")
+    runs_by_task: dict[tuple[str, datetime], list[tuple[str | None, object]]] = {}
+    for task_id, created_at, status, pr_url in rows:
+        runs_by_task.setdefault((str(task_id), created_at), []).append((status, pr_url))
+    claims = {
+        _runs_claim_implementation_slot(runs, task_created_at=created_at)
+        for (_task_id, created_at), runs in runs_by_task.items()
+    }
     # A shipped PR is the better answer when one task shipped and another is still working.
     for claim in (_ImplementationSlotClaim.SHIPPED_PR, _ImplementationSlotClaim.IN_FLIGHT):
         if claim in claims:
@@ -234,15 +247,15 @@ def implementation_in_flight_report_ids(*, team_id: int, report_ids: Sequence[st
             team_id=team_id, report_id__in=report_ids, relationship=TASK_RUN_TYPE_IMPLEMENTATION
         )
         .exclude(task__deleted=True)
-        .values_list("report_id", "task_id", "task__runs__status", "task__runs__output__pr_url")
+        .values_list("report_id", "task_id", "task__created_at", "task__runs__status", "task__runs__output__pr_url")
     )
-    runs_by_task: dict[tuple[str, str], list[tuple[str | None, object]]] = {}
-    for report_id, task_id, status, pr_url in rows:
-        runs_by_task.setdefault((str(report_id), str(task_id)), []).append((status, pr_url))
+    runs_by_task: dict[tuple[str, str, datetime], list[tuple[str | None, object]]] = {}
+    for report_id, task_id, created_at, status, pr_url in rows:
+        runs_by_task.setdefault((str(report_id), str(task_id), created_at), []).append((status, pr_url))
     return {
         report_id
-        for (report_id, _task_id), runs in runs_by_task.items()
-        if _runs_claim_implementation_slot(runs) is _ImplementationSlotClaim.IN_FLIGHT
+        for (report_id, _task_id, created_at), runs in runs_by_task.items()
+        if _runs_claim_implementation_slot(runs, task_created_at=created_at) is _ImplementationSlotClaim.IN_FLIGHT
     }
 
 
@@ -258,14 +271,21 @@ def in_flight_implementation(*, team_id: int, report_id: str) -> InFlightImpleme
     rows = (
         SignalReportTask.objects.filter(team_id=team_id, report_id=report_id, relationship=TASK_RUN_TYPE_IMPLEMENTATION)
         .exclude(task__deleted=True)
-        .values_list("task_id", "task__runs__id", "task__runs__status", "task__runs__output__pr_url")
+        .values_list(
+            "task_id", "task__created_at", "task__runs__id", "task__runs__status", "task__runs__output__pr_url"
+        )
     )
-    runs_by_task: dict[str, list[tuple[str | None, str | None, object]]] = {}
-    for row_task_id, run_id, status, pr_url in rows:
-        runs_by_task.setdefault(str(row_task_id), []).append((str(run_id) if run_id else None, status, pr_url))
-    for task_id, runs in runs_by_task.items():
-        if _runs_claim_implementation_slot([(status, pr_url) for _, status, pr_url in runs]) is not (
-            _ImplementationSlotClaim.IN_FLIGHT
+    runs_by_task: dict[tuple[str, datetime], list[tuple[str | None, str | None, object]]] = {}
+    for row_task_id, created_at, run_id, status, pr_url in rows:
+        runs_by_task.setdefault((str(row_task_id), created_at), []).append(
+            (str(run_id) if run_id else None, status, pr_url)
+        )
+    for (task_id, created_at), runs in runs_by_task.items():
+        if (
+            _runs_claim_implementation_slot(
+                [(status, pr_url) for _, status, pr_url in runs], task_created_at=created_at
+            )
+            is not _ImplementationSlotClaim.IN_FLIGHT
         ):
             continue
         working = [run_id for run_id, status, _ in runs if status is not None and status not in _TERMINAL_RUN_STATUSES]
@@ -276,9 +296,10 @@ def in_flight_implementation(*, team_id: int, report_id: str) -> InFlightImpleme
 def _release_settled_task_claim(*, team_id: int, report_id: str, task_id: str) -> None:
     """Release a task claim whose implementation run ended without a PR, so another task can run again.
 
-    A task claim names no person, so nobody owns the report once that run settles. A run still
-    working keeps its claim, and so does one that shipped a PR. Creating a task releases any task
-    claim in `enforce_report_task_cap`, so only a rerun of an existing task needs this. The caller
+    A task claim names no person, so nobody owns the report once that run settles, or once its
+    first run has not started within the grace period. A run still working keeps its claim, and
+    so does one that shipped a PR. Creating a task releases any task claim in
+    `enforce_report_task_cap`, so only a rerun of an existing task needs this. The caller
     holds the report row lock.
     """
     claim = get_active_claim(team_id=team_id, report_id=report_id)
@@ -289,15 +310,18 @@ def _release_settled_task_claim(*, team_id: int, report_id: str, task_id: str) -
         or str(claim.actor_task_id) == task_id
     ):
         return
-    runs: list[tuple[str | None, object]] = list(
+    rows = list(
         SignalReportTask.objects.filter(
             team_id=team_id,
             report_id=report_id,
             task_id=claim.actor_task_id,
             relationship=TASK_RUN_TYPE_IMPLEMENTATION,
-        ).values_list("task__runs__status", "task__runs__output__pr_url")
+        ).values_list("task__created_at", "task__runs__status", "task__runs__output__pr_url")
     )
-    if not runs or _runs_claim_implementation_slot(runs) is not None:
+    if not rows:
+        return
+    runs = [(status, pr_url) for _created_at, status, pr_url in rows]
+    if _runs_claim_implementation_slot(runs, task_created_at=rows[0][0]) is not None:
         return
     release_claim(claim, ArtefactAttribution.from_task(task_id), takeover=True)
 
