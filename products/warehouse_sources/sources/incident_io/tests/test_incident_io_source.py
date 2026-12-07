@@ -42,8 +42,8 @@ class TestIncidentIoSource:
 
         assert {schema.name for schema in schemas} == set(ENDPOINTS)
         incremental = {schema.name for schema in schemas if schema.supports_incremental}
-        # Only lists with server-side timestamp filters and a stable oldest-first order are incremental.
-        assert incremental == {"incidents", "actions"}
+        # Only lists with a server-side timestamp filter and a stable order are incremental.
+        assert incremental == {"incidents", "actions", "workflow_runs"}
 
     @pytest.mark.parametrize(
         "pinned, expected_url",

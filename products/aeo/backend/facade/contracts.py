@@ -74,6 +74,7 @@ class CheckFrequency(LabeledStrEnum):
 
 AEO_CITATION_TRACKING_FLAG = "aeo-citation-tracking"
 AI_VISIBILITY_ACCESS_FLAG = "web-analytics-content-autopilot"
+AEO_DATAFORSEO_ENGINES_FLAG = "aeo-dataforseo-engines"
 DEFAULT_MAX_ACTIVE_PROMPTS = 100
 # A list page holds up to 100 checks, and an answer can run to tens of thousands of characters, so lists
 # carry this much of each answer, stored when the check is written.
@@ -945,7 +946,11 @@ class RankedBrand:
     answers_mentioning: int
     visibility: float | None
     previous_visibility: float | None
+    # Shares of the scored answers naming the brand, on the one base `sentiment_scored`. Each is None when it is 0.
+    sentiment_scored: int
     positive_share: float | None
+    neutral_share: float | None
+    negative_share: float | None
     # None for the project's own brand, and for a competitor no answer names next to it.
     head_to_head: HeadToHead | None
 

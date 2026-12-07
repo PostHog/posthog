@@ -92,6 +92,32 @@ def test_requests_and_pagination(
     ]
 
 
+@pytest.mark.parametrize("endpoint,path", [("purchase_orders", "purchase-orders"), ("comments", "comments")])
+def test_full_refresh_endpoints_page_by_id(endpoint: str, path: str) -> None:
+    result = driver().run(
+        endpoint,
+        [
+            ScriptedResponse(json={"error": False, "response": [{"id": 1}]}),
+            ScriptedResponse(json={"error": False, "response": [{"id": 2}]}),
+            ScriptedResponse(json={"error": False, "response": []}),
+        ],
+    )
+
+    assert result.raised is None
+    assert result.items == [[{"id": 1}], [{"id": 2}]]
+    assert result.params("page") == ["1", "2", "3"]
+    for request in result.requests:
+        assert request.path == "/stage/" + path
+        assert request.param("sort[0][attribute]") == "id"
+        assert not any(key.startswith("filter[") for key in request.query)
+    assert result.response is not None
+    assert result.response.sort_mode is None
+    assert result.saved_states == [
+        FieldpulseResumeConfig(page=2, lower_bound=None),
+        FieldpulseResumeConfig(page=3, lower_bound=None),
+    ]
+
+
 @pytest.mark.parametrize("endpoint", ["users", "job_status_workflows", "job_status_workflow_statuses", "timesheets"])
 @pytest.mark.parametrize(
     "pages,expected_items,expected_pages",

@@ -159,6 +159,7 @@ function exportEditorHtml(editor: Editor): Promise<{ html: string; design: JSONT
             let design = data.design
             try {
                 // A save drops the undefined keys Unlayer exports, so an unnormalized export never equals it.
+                // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
                 design = JSON.parse(JSON.stringify(design))
             } catch {}
             resolve({ ...data, design })

@@ -84,5 +84,6 @@ export function issueLabel(record: CampaignAuditResult): string {
 }
 
 export function formatNumber(value: number): string {
+    // oxlint-disable-next-line react-doctor/js-hoist-intl
     return new Intl.NumberFormat('en-US').format(value)
 }

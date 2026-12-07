@@ -600,6 +600,15 @@ RECALCULATION_REQUEST_TRIGGER_CHOICES: list[tuple[str, str]] = [
 RECALCULATION_TRIGGER_AGENT_MCP: str = ExperimentMetricsRecalculation.Trigger.AGENT_MCP.value
 
 
+def api_client_recalculation_trigger(requested_trigger: str) -> str:
+    """The trigger to record for a recalculation request that does not use a web session."""
+    from products.experiments.backend.recalculation import (  # noqa: PLC0415, these modules load temporalio, which must stay off the django.setup() path
+        admission,
+    )
+
+    return admission.api_client_trigger(requested_trigger)
+
+
 def start_metrics_recalculation(
     *, team_id: int, experiment_id: int, user_id: int, trigger: str
 ) -> RequestedRecalculation:
