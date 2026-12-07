@@ -170,7 +170,7 @@ class TestFileSystemAPI(APIBaseTest):
             ["weekly-pair", "team-wide", "solo"],
         )
         self.client.force_login(self.user)
-        self.assertEqual(self.client.get(url, {"days": 35, "type": "hog_function/destination"}).json(), [])
+        self.assertEqual(self.client.get(url, {"days": "35", "type": "hog_function/destination"}).json(), [])
 
     @time_machine.travel("2026-03-15T03:00:00Z", tick=False)
     def test_most_viewed_starts_the_window_on_the_projects_day(self) -> None:
