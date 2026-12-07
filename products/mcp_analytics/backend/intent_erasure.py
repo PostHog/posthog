@@ -46,6 +46,10 @@ ASSIGNMENTS = DeletionTarget(
     optional=True,
 )
 
+# Erasure decisions read rows that this module or a failed earlier attempt just wrote, such as
+# verify_sources. A read replica can lag behind those writes, so every read here uses the writer.
+_WRITER_DB = "default"
+
 ProviderKind = Literal["writers_drained", "storage_purge", "rollups_purge"]
 Provider = Callable[..., None]
 
@@ -88,12 +92,19 @@ def _assert_writers_drained(*, erasure: IntentErasure, cluster: ClickhouseCluste
 def _pg_state_exists(team_id: int) -> bool:
     with team_scope(team_id, canonical=True):
         return (
-            MCPIntentClusteringRun.objects.filter(team_id=team_id).exists()
-            or MCPIntentTopic.objects.filter(team_id=team_id).exists()
+            MCPIntentClusteringRun.objects.using(_WRITER_DB).filter(team_id=team_id).exists()
+            or MCPIntentTopic.objects.using(_WRITER_DB).filter(team_id=team_id).exists()
             # Sessions exist for ordinary MCP traffic; only the copied intent text is derived data.
-            or MCPSession.objects.filter(team_id=team_id).exclude(intent__isnull=True).exclude(intent="").exists()
-            or MCPIntentClusterSnapshot.objects.filter(team_id=team_id).exclude(clusters={}, error_message="").exists()
-            or MCPIntentEmbeddingCache.objects.filter(team_id=team_id).exists()
+            or MCPSession.objects.using(_WRITER_DB)
+            .filter(team_id=team_id)
+            .exclude(intent__isnull=True)
+            .exclude(intent="")
+            .exists()
+            or MCPIntentClusterSnapshot.objects.using(_WRITER_DB)
+            .filter(team_id=team_id)
+            .exclude(clusters={}, error_message="")
+            .exists()
+            or MCPIntentEmbeddingCache.objects.using(_WRITER_DB).filter(team_id=team_id).exists()
         )
 
 
@@ -134,14 +145,16 @@ def prepare(
     if not scope_fingerprint:
         raise ValueError("scope_fingerprint must identify the source deletion scope")
     cluster = get_cluster()
-    source = Team.objects.select_related("parent_team").filter(pk=source_team_id).first()
+    source = Team.objects.using(_WRITER_DB).select_related("parent_team").filter(pk=source_team_id).first()
     if source is None:
         # An erasure that this token opened on the project may already cover this deleted environment.
         # Resume it from the project, so the retry purges and reopens the whole stored scope.
-        for operation in MCPIntentErasure.objects.unscoped().filter(source_team_ids__contains=[source_team_id]):
+        for operation in (
+            MCPIntentErasure.objects.unscoped().using(_WRITER_DB).filter(source_team_ids__contains=[source_team_id])
+        ):
             if (
                 operation.pk == uuid5(invalidation_id, str(operation.team_id))
-                and Team.objects.filter(pk=operation.team_id).exists()
+                and Team.objects.using(_WRITER_DB).filter(pk=operation.team_id).exists()
             ):
                 return prepare(
                     source_team_id=operation.team_id,
@@ -199,7 +212,7 @@ def prepare(
         MCPIntentErasure.objects.filter(pk=erasure.invalidation_id, team_id=project.pk).update(
             prepared_at=timezone.now()
         )
-        return _handle(MCPIntentErasure.objects.get(pk=erasure.invalidation_id, team_id=project.pk))
+        return _handle(MCPIntentErasure.objects.using(_WRITER_DB).get(pk=erasure.invalidation_id, team_id=project.pk))
 
 
 def _require_source_verification(project: Team, erasure: IntentErasure) -> None:
@@ -224,18 +237,18 @@ def _purge_and_verify(*, erasure: IntentErasure, cluster: ClickhouseCluster) -> 
 
 def complete(*, erasure: IntentErasure) -> None:
     cluster = get_cluster()
-    project = Team.objects.filter(pk=erasure.project_id).first()
+    project = Team.objects.using(_WRITER_DB).filter(pk=erasure.project_id).first()
     if project is None:
         # No barrier row survives the team, but its ClickHouse copies do. Purge and verify them all the same.
         # The erasure record was deleted with the team, so the handle's scope cannot be checked against it.
         # Refuse a scope that names a live team, so a stale or malformed handle cannot purge another project.
-        if Team.objects.filter(pk__in=erasure.source_team_ids).exists():
+        if Team.objects.using(_WRITER_DB).filter(pk__in=erasure.source_team_ids).exists():
             raise IntentInvalidationConflict("The erasure scope names a team that still exists")
         _purge_and_verify(erasure=erasure, cluster=cluster)
         return
     failure: Exception | None = None
     with _locked_barrier(project) as barrier:
-        operation = MCPIntentErasure.objects.get(pk=erasure.invalidation_id, team_id=project.pk)
+        operation = MCPIntentErasure.objects.using(_WRITER_DB).get(pk=erasure.invalidation_id, team_id=project.pk)
         if operation.completed_at is not None:
             return
         if barrier.invalidation_id != erasure.invalidation_id or operation.prepared_at is None:
