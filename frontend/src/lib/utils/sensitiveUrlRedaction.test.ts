@@ -23,6 +23,11 @@ describe('redactSensitiveUrl', () => {
         ['an invite request', `/api/signup/${INVITE}/`, '/api/signup/:id/'],
         ['a reset request', `/api/reset/${USER}/?token=${TOKEN}`, `/api/reset/${USER}/?token=:token`],
         [
+            'an export render page',
+            `https://us.posthog.com/exporter?token=${TOKEN}&legend=true`,
+            'https://us.posthog.com/exporter?token=:token&legend=true',
+        ],
+        [
             'a reset request with a long parameter before the token',
             `/api/reset/${USER}/?x=${'a'.repeat(300)}&token=${TOKEN}`,
             `/api/reset/${USER}/?x=${'a'.repeat(300)}&token=:token`,
