@@ -153,8 +153,8 @@ class TestSearchReplayVisionObservationsTool(BaseTest):
             patch(_SYNC_EXECUTE_PATH) as mock_execute,
         ):
             content, artifact = await self._tool()._arun_impl(query="anything", scanner_id=str(scanner.id))
-        assert artifact["error"] == "ai_consent_required"
-        assert "AI data processing" in content
+        assert artifact["error"] == "no_ai_consent"
+        assert "AI analysis of recordings" in content
         mock_embed.assert_not_called()
         mock_execute.assert_not_called()
 
@@ -700,6 +700,19 @@ class TestCompareReplayVisionVariantsTool(BaseTest):
 
     @pytest.mark.django_db
     @pytest.mark.asyncio
+    async def test_a_scanner_the_user_cannot_read_answers_like_a_missing_one(self):
+        scanner = await sync_to_async(self._experiment_scanner)()
+        tool = self._tool()
+
+        with patch.object(type(tool), "user_access_control", new_callable=PropertyMock) as uac:
+            uac.return_value = MagicMock(check_access_level_for_object=MagicMock(return_value=False))
+            denied = await tool._arun_impl(scanner_id=str(scanner.id))
+        missing = await tool._arun_impl(scanner_id=str(uuid.uuid4()))
+
+        assert denied[1] == missing[1] == {"error": "not_found"}
+
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
     async def test_a_scanner_of_another_type_has_no_variants(self):
         scanner = await sync_to_async(ReplayScanner.objects.create)(
             team=self.team,
@@ -900,7 +913,7 @@ class TestScanReplayVisionSessionsOutcomes(BaseTest):
 
         assert "1 already had an answer" in content
         assert "1 were scanned before and got no answer" in content
-        assert "ineligible (too_short)" in content
+        assert "ineligible: The session was too short to analyze. Only 2s long." in content
         assert str(failed.id) in content
 
     @pytest.mark.django_db
@@ -917,7 +930,8 @@ class TestScanReplayVisionSessionsOutcomes(BaseTest):
         )
 
         assert artifact["status_counts"] == {"ineligible": 1, "running": 1}
-        assert "(session gone) ineligible (no_recording): No replay metadata found" in content
+        assert "(session gone) ineligible: No recording was found for this session." in content
+        assert "No replay metadata found" not in content
         assert "(session running) running" in content
         assert "(session never) no scan on record" in content
 
@@ -1000,7 +1014,7 @@ class TestScanReplayVisionSessionsOutcomes(BaseTest):
         )
 
         assert artifact["status_counts"] == {"skipped": 1}
-        assert "(session s1) skipped (skipped_limit)" in content
+        assert "(session s1) skipped: Too many Replay Vision scans were already running" in content
         assert "s2" not in content
 
     @pytest.mark.django_db
@@ -1017,7 +1031,7 @@ class TestScanReplayVisionSessionsOutcomes(BaseTest):
         with time_machine.travel(timezone.now() + APPLY_SCANNER_EXECUTION_TIMEOUT + timedelta(minutes=1)):
             content, _ = await self._tool(GetReplayVisionScanResultsTool)._arun_impl(scan_id=artifact["scan_id"])
 
-        assert "(session s1) lost" in content
+        assert "(session s1) lost: The scan ran out of time before it finished." in content
 
     @pytest.mark.django_db
     @pytest.mark.asyncio
