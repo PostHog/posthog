@@ -316,7 +316,7 @@ class TestPrecomputeComparisonForAlerts(ClickhouseTestMixin, APIBaseTest):
         assert (properties["outcome"], properties["max_abs_difference"]) == ("mismatch", float(added_to_stored_day))
         assert (properties["decision_changed"], properties["live_breached"]) == (
             decision_changed,
-            None if detector else bool(live.breaches),
+            bool(live.breaches) if decision_changed else None,
         )
 
     def test_a_failing_decision_replay_still_records_the_comparison(self) -> None:
@@ -719,7 +719,7 @@ class TestAsServedDecision(BaseTest):
             (
                 "every_bucket_stored",
                 _stored(PrecomputeAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER, _LATER}))),
-                (False, False, None, 2),
+                (False, None, None, 2),
             ),
             (
                 "bucket_read_partly_from_stored_values",
@@ -740,21 +740,39 @@ class TestAsServedDecision(BaseTest):
                     PrecomputeAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER})),
                     {_EARLIER: 18.0, _LATER: 20.0},
                 ),
-                (False, False, None, 1),
+                (False, None, None, 1),
             ),
             ("nothing_would_be_served", _stored(PrecomputeAsServed(settled_hours=6)), (None, None, "not_served", 0)),
+            (
+                "stored_buckets_only_before_the_checked_days",
+                _stored(PrecomputeAsServed(settled_hours=6, stored_buckets=frozenset({datetime(2024, 1, 12)}))),
+                (None, None, "not_served", 0),
+            ),
+            (
+                "bucket_read_partly_from_stored_values_that_the_check_did_not_return",
+                _stored(PrecomputeAsServed(settled_hours=6, split_bucket=datetime(2024, 1, 15))),
+                (None, None, "not_served", 0),
+            ),
+            (
+                "events_side_of_the_partly_stored_bucket_decides",
+                _stored(
+                    PrecomputeAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER}), split_bucket=_LATER),
+                    {_EARLIER: 8.0, _LATER: 23.0},
+                ),
+                (True, False, None, 2),
+            ),
             (
                 "compared_bucket_read_partly_from_stored_values_without_a_stored_value",
                 _stored(
                     PrecomputeAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER}), split_bucket=_LATER),
                     {_EARLIER: 8.0},
                 ),
-                (None, False, "split_bucket", 2),
+                (None, None, "split_bucket", 2),
             ),
             (
                 "bucket_without_a_stored_value_that_the_check_does_not_compare",
                 _stored(PrecomputeAsServed(settled_hours=6, split_bucket=_EARLIER), {_LATER: 20.0}),
-                (False, False, None, 1),
+                (False, None, None, 1),
                 {"type": "absolute", "bounds": {"upper": 100}},
                 "absolute_value",
             ),

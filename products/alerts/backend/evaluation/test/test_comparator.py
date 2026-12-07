@@ -51,6 +51,8 @@ def _single(value, label="A"):
         (INCREASE, 2, [1, 2]),
         (DECREASE, 1, [0, 1]),
         (INCREASE, 0, []),
+        (ABSOLUTE, -1, [2]),
+        (INCREASE, -1, []),
     ],
 )
 def test_only_the_compared_points_change_the_evaluated_value(condition, current_index, compared):
