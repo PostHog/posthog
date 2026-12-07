@@ -208,7 +208,7 @@ function rolloutLineWithoutReasoning(
   try {
     entry = JSON.parse(line);
   } catch {
-    return line;
+    throw new Error("Invalid JSON in rollout");
   }
   if (!entry || typeof entry !== "object") return line;
   if (entry.type === "response_item" && entry.payload?.type === "reasoning") {
@@ -1323,6 +1323,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
         {
           threadId: parentId,
           path: copyPath,
+          excludeTurns: true,
           model: this.config.model,
           cwd: this.workspaceDirectory,
           ...(this.serviceTier ? { serviceTier: this.serviceTier } : {}),
