@@ -16411,6 +16411,10 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
             ("set_model",),
             ("permission_response",),
             ("mcp_permission_response",),
+            ("get_messages",),
+            ("get_last_assistant_text",),
+            ("get_fork_messages",),
+            ("get_tree",),
         ]
     )
     @patch("products.tasks.backend.presentation.views.api.http_requests.post")
