@@ -19,6 +19,7 @@ export interface AnalyticsMetricCardProps extends Omit<
     'children' | 'series'
 > {
     title: ReactNode
+    compact?: boolean
     /** Render the change pill beside the headline value instead of in the title row. */
     changeBesideValue?: boolean
     loading?: boolean
@@ -45,6 +46,7 @@ export function AnalyticsMetricCard({
     className,
     dataAttr,
     title,
+    compact = false,
     changeBesideValue = false,
     ...metricProps
 }: AnalyticsMetricCardProps): JSX.Element {
@@ -52,7 +54,15 @@ export function AnalyticsMetricCard({
     const hasValue = metricProps.value != null || metricProps.data?.some(Number.isFinite)
     const label =
         title != null ? (
-            <span className={clsx('inline-flex items-center gap-1', selected && 'text-accent')}>{title}</span>
+            <span
+                className={clsx(
+                    'inline-flex items-center gap-1',
+                    compact && 'text-xs font-medium text-secondary',
+                    selected && 'text-accent'
+                )}
+            >
+                {title}
+            </span>
         ) : null
 
     return (
@@ -82,19 +92,22 @@ export function AnalyticsMetricCard({
                 aria-busy={loading}
                 data-attr={dataAttr}
                 className={clsx(
-                    'flex h-full w-full min-w-0 flex-col py-3 text-left',
+                    'flex h-full w-full min-w-0 flex-col text-left',
+                    compact ? 'py-2' : 'py-3',
                     onClick && 'cursor-pointer focus-visible:outline-none'
                 )}
             >
                 {loading ? (
                     <span className="flex w-full flex-col gap-2 px-3">
                         <LemonSkeleton className="h-3 w-16" />
-                        <LemonSkeleton className="h-9 w-24" />
-                        <LemonSkeleton className="h-3 w-20" />
+                        <LemonSkeleton className={compact ? 'h-6 w-16' : 'h-9 w-24'} />
+                        {!compact && <LemonSkeleton className="h-3 w-20" />}
                     </span>
                 ) : error || !hasValue ? (
                     <span className="flex flex-col px-3">
-                        {label && <span className="mb-2 text-sm font-medium">{label}</span>}
+                        {label && (
+                            <span className={clsx('text-sm font-medium', compact ? 'mb-0.5' : 'mb-2')}>{label}</span>
+                        )}
                         <span className={clsx('text-sm', error ? 'text-danger' : 'text-secondary')}>
                             {error || emptyMessage}
                         </span>
@@ -111,19 +124,30 @@ export function AnalyticsMetricCard({
                         {changeBesideValue ? (
                             <>
                                 {/* The headline shrinks with the card, so it shares one row with the pill at any width. */}
-                                <div className={clsx('@container flex items-center gap-2', label && 'mt-2')}>
-                                    <MetricValue className="text-2xl @[11rem]:text-3xl @[15rem]:text-4xl" />
+                                <div
+                                    className={clsx(
+                                        '@container flex items-center gap-2',
+                                        label && (compact ? 'mt-0.5' : 'mt-2')
+                                    )}
+                                >
+                                    <MetricValue
+                                        className={
+                                            compact
+                                                ? 'text-xl font-semibold'
+                                                : 'text-2xl @[11rem]:text-3xl @[15rem]:text-4xl'
+                                        }
+                                    />
                                     <MetricDelta className="ml-auto shrink-0" />
                                 </div>
                                 <MetricSubtitle className="mt-1 flex-1 truncate" />
                             </>
                         ) : (
                             <>
-                                <MetricValue className="mt-2" />
+                                <MetricValue className={compact ? 'mt-0.5 text-xl font-semibold' : 'mt-2'} />
                                 <MetricSubtitle className="mt-1" />
                             </>
                         )}
-                        <MetricSparkline className="-mx-3 -mb-3 mt-3" />
+                        <MetricSparkline className={clsx('-mx-3', compact ? '-mb-2 mt-2' : '-mb-3 mt-3')} />
                     </Metric>
                 )}
                 {onClick && selected === undefined && (

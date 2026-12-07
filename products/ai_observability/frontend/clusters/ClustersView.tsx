@@ -24,6 +24,7 @@ import { ClustersTable } from './ClustersTable'
 import { CLUSTERED_ITEM_LABELS } from './constants'
 import { EvaluationFilterBar } from './EvaluationFilterBar'
 import { PatternConfigurationPicker } from './PatternConfigurationPicker'
+import { PatternSummaryCards } from './PatternSummaryCards'
 
 export function ClustersView(): JSX.Element {
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
@@ -200,6 +201,7 @@ export function ClustersView(): JSX.Element {
                             )}
                         </div>
                     </div>
+                    <PatternSummaryCards />
                     {todayRailNav ? (
                         <Card size="sm" flush>
                             {results}

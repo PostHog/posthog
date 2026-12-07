@@ -96,6 +96,7 @@ export interface clustersLogicValues {
     evaluationItemAttributes: Record<string, EvaluationItemAttributes>
     expandedClusterIds: Set<number>
     filteredItemCount: number
+    visibleItemMetrics: { errorRate: number | null; p95Latency: number | null }
     filteredSortedClusters: Cluster[]
     hoveredClusterId: number | null
     isClusterExpanded: (clusterId: number) => boolean
@@ -284,6 +285,11 @@ export interface clustersLogicMeta {
             anyFiltersActive: boolean
         ) => Cluster[]
         filteredItemCount: (filteredSortedClusters: Cluster[]) => number
+        visibleItemMetrics: (
+            itemMetrics: Record<string, ItemMetrics>,
+            clusterMembershipPredicate: (id: string) => boolean,
+            anyFiltersActive: boolean
+        ) => { errorRate: number | null; p95Latency: number | null }
         totalItemCount: (sortedClusters: Cluster[]) => number
         isClusterExpanded: (expandedClusterIds: Set<number>) => (clusterId: number) => boolean
         scatterPlotSeries: (
@@ -837,6 +843,26 @@ export const clustersLogic = kea<clustersLogicType>([
         filteredItemCount: [
             (s) => [s.filteredSortedClusters],
             (clusters: Cluster[]): number => clusters.reduce((sum, c) => sum + c.size, 0),
+        ],
+
+        visibleItemMetrics: [
+            (s) => [s.itemMetrics, s.clusterMembershipPredicate, s.anyFiltersActive],
+            (itemMetrics: Record<string, ItemMetrics>, matches: (id: string) => boolean, filtering: boolean) => {
+                const measured = Object.values(itemMetrics).filter((item) => !filtering || matches(item.itemId))
+                const latencies = measured
+                    .map((item) => item.latency)
+                    .filter(
+                        (latency): latency is number => latency !== null && Number.isFinite(latency) && latency >= 0
+                    )
+                    .sort((a, b) => a - b)
+
+                return {
+                    errorRate: measured.length
+                        ? measured.filter((item) => item.errorCount > 0).length / measured.length
+                        : null,
+                    p95Latency: latencies[Math.ceil(latencies.length * 0.95) - 1] ?? null,
+                }
+            },
         ],
 
         totalItemCount: [

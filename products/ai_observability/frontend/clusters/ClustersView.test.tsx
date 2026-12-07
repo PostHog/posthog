@@ -342,6 +342,9 @@ describe('cluster setup and jobs', () => {
                 ).toFinishAllListeners()
             })
         }
+        const cards = within(screen.getByRole('region', { name: 'Pattern summary' }))
+        expect(await cards.findByText(filtered ? '75%' : '100%')).toBeVisible()
+        expect(cards.getByText(filtered ? '3' : '4')).toBeVisible()
         if (source === 'map') {
             const chart = await findChart({ seriesCount: 2 })
             await waitFor(() => {
