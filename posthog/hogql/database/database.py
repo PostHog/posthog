@@ -2694,8 +2694,7 @@ class Database(BaseModel):
                     queryset = queryset.filter(query__connectionId=str(connection_id))
                 all_saved_queries = list(queryset)
             if is_direct_query:
-                all_saved_queries = [sq for sq in all_saved_queries if sq.engine.is_connection_model]
-                saved_queries = all_saved_queries
+                saved_queries = [sq for sq in all_saved_queries if sq.engine.is_connection_model]
             else:
                 saved_queries = [
                     sq

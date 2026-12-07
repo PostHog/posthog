@@ -298,16 +298,19 @@ class TestSavedQuery(APIBaseTest):
         self.assertEqual(engine["target"], "connection")
         self.assertFalse(engine["capabilities"]["materialize"]["available"])
 
-    def _direct_postgres_source_with_orders(self) -> ExternalDataSource:
+    def _direct_postgres_source_with_orders(self, **overrides: Any) -> ExternalDataSource:
         source = ExternalDataSource.objects.create(
-            team=self.team,
-            source_id=str(uuid.uuid4()),
-            connection_id=str(uuid.uuid4()),
-            status=ExternalDataSource.Status.COMPLETED,
-            source_type="Postgres",
-            access_method=ExternalDataSource.AccessMethod.DIRECT,
-            prefix="shop",
-            job_inputs={"host": "localhost", "port": 5432, "database": "shop", "user": "u", "schema": "shop"},
+            **{
+                "team": self.team,
+                "source_id": str(uuid.uuid4()),
+                "connection_id": str(uuid.uuid4()),
+                "status": ExternalDataSource.Status.COMPLETED,
+                "source_type": "Postgres",
+                "access_method": ExternalDataSource.AccessMethod.DIRECT,
+                "prefix": "shop",
+                "job_inputs": {"host": "localhost", "port": 5432, "database": "shop", "user": "u", "schema": "shop"},
+                **overrides,
+            }
         )
         DataWarehouseTable.objects.create(
             name="orders",
@@ -315,7 +318,10 @@ class TestSavedQuery(APIBaseTest):
             team=self.team,
             external_data_source=source,
             url_pattern="",
-            columns={"id": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "valid": True}},
+            columns={
+                "id": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "valid": True},
+                "amount": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "valid": True},
+            },
         )
         return source
 
@@ -356,14 +362,23 @@ class TestSavedQuery(APIBaseTest):
         self.assertEqual(existing.query, {"kind": "HogQLQuery", "query": "SELECT 1 AS x"})
         self.assertFalse(Node.objects.filter(team=self.team).exists())
 
-    def _save_view_on_connection(self, source: ExternalDataSource, sql: str, name: str = "paid_orders") -> Any:
+    def _save_view_on_connection(
+        self, source: ExternalDataSource, sql: str, name: str = "paid_orders", columns: tuple[str, ...] = ("id",)
+    ) -> Any:
         return self.client.post(
             f"/api/environments/{self.team.id}/warehouse_saved_queries/",
             {
                 "name": name,
                 "query": {"kind": "HogQLQuery", "query": sql, "connectionId": str(source.pk)},
-                "types": [["id", "Int64"]],
+                "types": [[column, "Int64"] for column in columns],
             },
+            format="json",
+        )
+
+    def _update_view_on_connection(self, saved: Any, body: dict[str, Any]) -> Any:
+        return self.client.patch(
+            f"/api/environments/{self.team.id}/warehouse_saved_queries/{saved.json()['id']}",
+            {"edited_history_id": saved.json()["latest_history_id"], **body},
             format="json",
         )
 
@@ -420,18 +435,111 @@ class TestSavedQuery(APIBaseTest):
             {("shop.orders", "paid_orders"), ("paid_orders", "big_orders")},
         )
 
-    def test_a_view_on_a_direct_connection_cannot_read_posthog_tables(self) -> None:
+    @parameterized.expand(
+        [
+            ("posthog_table", {}, "SELECT orders.id FROM orders JOIN events ON events.event = 'x'"),
+            (
+                "introspected_function",
+                {"connection_metadata": {"available_functions": ["setval"]}},
+                "SELECT setval('orders_id_seq', 1) AS id FROM orders",
+            ),
+        ]
+    )
+    def test_a_view_on_a_direct_connection_is_refused(self, _name: str, source_fields: dict, sql: str) -> None:
+        source = self._direct_postgres_source_with_orders(**source_fields)
+
+        with patch(
+            "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG
+        ):
+            response = self._save_view_on_connection(source, sql)
+
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertFalse(DataWarehouseSavedQuery.objects.filter(team=self.team, name="paid_orders").exists())
+
+    def test_a_view_on_a_direct_connection_cannot_move_to_another_connection(self) -> None:
+        source = self._direct_postgres_source_with_orders()
+        other_source = self._direct_postgres_source_with_orders(prefix="archive")
+
+        with patch(
+            "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG
+        ):
+            saved = self._save_view_on_connection(source, "SELECT id FROM orders")
+            moved = self._update_view_on_connection(
+                saved,
+                {
+                    "query": {
+                        "kind": "HogQLQuery",
+                        "query": "SELECT id FROM orders",
+                        "connectionId": str(other_source.pk),
+                    },
+                    "types": [["id", "Int64"]],
+                },
+            )
+
+        self.assertEqual(moved.status_code, 400, moved.content)
+        self.assertEqual(
+            DataWarehouseSavedQuery.objects.get(pk=saved.json()["id"]).engine.connection_id, str(source.pk)
+        )
+
+    @parameterized.expand(
+        [("unused_column", "id", 200, None), ("used_column", "amount", 400, BREAKING_COLUMN_CHANGE_CODE)]
+    )
+    def test_removing_a_column_from_a_connection_view_checks_its_dependents(
+        self, _name: str, downstream_column: str, expected_status: int, expected_code: str | None
+    ) -> None:
         source = self._direct_postgres_source_with_orders()
 
         with patch(
             "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG
         ):
-            response = self._save_view_on_connection(
-                source, "SELECT orders.id FROM orders JOIN events ON events.event = 'x'"
+            upstream = self._save_view_on_connection(source, "SELECT id, amount FROM orders", columns=("id", "amount"))
+            self._save_view_on_connection(
+                source, f"SELECT {downstream_column} FROM paid_orders", name="big_orders", columns=(downstream_column,)
+            )
+            response = self._update_view_on_connection(
+                upstream,
+                {
+                    "query": {"kind": "HogQLQuery", "query": "SELECT id FROM orders", "connectionId": str(source.pk)},
+                    "types": [["id", "Int64"]],
+                },
             )
 
+        self.assertEqual((response.status_code, response.json().get("code")), (expected_status, expected_code))
+
+    def test_renaming_a_connection_view_that_another_reads_needs_a_plan(self) -> None:
+        source = self._direct_postgres_source_with_orders()
+
+        with patch(
+            "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG
+        ):
+            upstream = self._save_view_on_connection(source, "SELECT id FROM orders")
+            self._save_view_on_connection(source, "SELECT id FROM paid_orders", name="big_orders")
+            response = self._update_view_on_connection(upstream, {"name": "settled_orders"})
+
         self.assertEqual(response.status_code, 400, response.content)
-        self.assertFalse(DataWarehouseSavedQuery.objects.filter(team=self.team, name="paid_orders").exists())
+        self.assertEqual(DataWarehouseSavedQuery.objects.get(pk=upstream.json()["id"]).name, "paid_orders")
+
+    def test_views_on_two_connections_with_one_prefix_read_separate_source_nodes(self) -> None:
+        first_source = self._direct_postgres_source_with_orders()
+        second_source = self._direct_postgres_source_with_orders()
+
+        with patch(
+            "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG
+        ):
+            self._save_view_on_connection(first_source, "SELECT id FROM orders", name="paid_orders")
+            self._save_view_on_connection(second_source, "SELECT id FROM orders", name="big_orders")
+
+        parents = {
+            edge.target.name: edge.source.properties["warehouse_table_id"]
+            for edge in Edge.objects.filter(team=self.team).select_related("source", "target")
+        }
+        self.assertEqual(
+            parents,
+            {
+                "paid_orders": str(DataWarehouseTable.objects.get(external_data_source=first_source).id),
+                "big_orders": str(DataWarehouseTable.objects.get(external_data_source=second_source).id),
+            },
+        )
 
     @parameterized.expand(
         [

@@ -570,7 +570,10 @@ class DataWarehouseSavedQuerySerializer(
             return None
         # Dependency validation must not depend on which downstream views the editor can open.
         database = Database.create_for(
-            team=instance.team, bypass_warehouse_access_control=True, trigger="saved_query_breaking_change_check"
+            team=instance.team,
+            connection_id=instance.engine.connection_id,
+            bypass_warehouse_access_control=True,
+            trigger="saved_query_breaking_change_check",
         )
         current_outputs = {
             view.id: output
@@ -784,9 +787,13 @@ class DataWarehouseSavedQuerySerializer(
         inferred_columns: dict[str, dict[str, Any]] | None = None
         inferred_external_tables: list[str] | None = None
         # Switching would add or drop the view's DAG node, and the dependents that read it through HogQL.
-        if engine.has_lineage.available != instance.engine.has_lineage.available:
+        if (
+            engine.has_lineage.available != instance.engine.has_lineage.available
+            or engine.connection_id != instance.engine.connection_id
+        ):
             raise serializers.ValidationError(
-                "A view cannot switch to or from raw Trino SQL or a direct connection. Save it as a new view."
+                "A view cannot switch to or from raw Trino SQL or a direct connection, or move to another connection. "
+                "Save it as a new view."
             )
         if engine.column_source == ViewColumnSource.CLIENT_TYPES and "query" in validated_data and not soft_update:
             inferred_columns = self._columns_from_request_types()

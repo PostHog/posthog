@@ -240,10 +240,15 @@ def _compute_within_budget(
     refusal = _refusal(renamed)
     if refusal is not None:
         raise ModelRenameRefusedError(refusal)
+    connection_id = renamed.engine.connection_id
+    candidates = [candidate for candidate in candidates if candidate.engine.connection_id == connection_id]
     # Which names bind to the model is a fact about the team, so it must not depend on what the caller can read.
     # Each model reads as its query, not as its materialized table, so its name is the model's, not the table's.
     database = Database.create_for(
-        team=team, modifiers=HogQLQueryModifiers(useMaterializedViews=False), bypass_warehouse_access_control=True
+        team=team,
+        connection_id=connection_id,
+        modifiers=HogQLQueryModifiers(useMaterializedViews=False),
+        bypass_warehouse_access_control=True,
     )
     spellings = model_spellings(renamed, database)
     new_chain = new_name.split(".")
@@ -292,7 +297,9 @@ def _compute_within_budget(
         serving: dict[uuid.UUID, QueryBindings | None] = {}
         serving_database: Database | None = None
         if failed_expanded:
-            serving_database = Database.create_for(team=team, bypass_warehouse_access_control=True)
+            serving_database = Database.create_for(
+                team=team, connection_id=connection_id, bypass_warehouse_access_control=True
+            )
             for rewrite in failed_expanded:
                 try:
                     serving[rewrite.dependent.pk] = query_bindings(team, rewrite.before, serving_database)

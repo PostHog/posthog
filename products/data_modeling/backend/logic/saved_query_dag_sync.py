@@ -160,10 +160,16 @@ def _direct_table_node(team: "Team", dag: DAG, dependency_name: str, table: Dire
     )
     if warehouse_table is None:
         raise UnknownParentError(dependency_name, "")
+    tables = Node.objects.filter(team=team, dag=dag, type=NodeType.TABLE)
+    existing = tables.filter(properties__warehouse_table_id=str(warehouse_table.id)).first()
+    if existing is not None:
+        return existing
     source = warehouse_table.external_data_source
     assert source is not None
-    connection_label = source.prefix or source.source_type.lower()
-    return _warehouse_table_node(team, dag, f"{connection_label}.{dependency_name}", warehouse_table)
+    name = f"{source.prefix or source.source_type.lower()}.{dependency_name}"
+    if tables.filter(name=name).exists():
+        name = f"{name}.{warehouse_table.id.hex[:8]}"
+    return _warehouse_table_node(team, dag, name, warehouse_table)
 
 
 def _live_warehouse_table(team: "Team", **lookup: object) -> DataWarehouseTable | None:
