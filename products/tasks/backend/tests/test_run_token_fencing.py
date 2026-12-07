@@ -148,8 +148,8 @@ class TestRunTokenFencing(TestCase):
             ("run_that_ended_over_an_hour_ago", {"ended_ago": timedelta(hours=2)}, False),
             ("older_run_whose_revoke_failed_before", {"ended_ago": timedelta(hours=2), "revoke_pending": True}, True),
             ("failed_revoke_older_than_any_token", {"ended_ago": timedelta(hours=25), "revoke_pending": True}, False),
-            ("run_last_written_a_token_lifetime_ago", {"last_written_ago": timedelta(hours=24, minutes=1)}, True),
-            ("run_not_written_since_before_any_token", {"last_written_ago": timedelta(hours=25)}, False),
+            ("run_last_written_a_token_lifetime_ago", {"last_written_ago": timedelta(hours=24, minutes=30)}, True),
+            ("run_not_written_since_before_any_token", {"last_written_ago": timedelta(hours=26)}, False),
         ]
     )
     def test_fencing_revokes_only_tokens_of_recently_ended_cloud_runs(

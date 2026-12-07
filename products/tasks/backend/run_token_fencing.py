@@ -23,7 +23,7 @@ TOKEN_HASHES_STATE_KEY = "gateway_token_hashes"
 REVOKE_PENDING_STATE_KEY = "gateway_token_revoke_pending"
 ENDED_WITHIN = timedelta(hours=1)
 REVOKE_RETRY_WINDOW = timedelta(hours=24)
-CLOCK_SKEW_MARGIN = timedelta(minutes=5)
+CLOCK_SKEW_MARGIN = ENDED_WITHIN
 MAX_HASHES_PER_REVOKE = 100
 _ENDED_STATUSES = (TaskRun.Status.COMPLETED, TaskRun.Status.FAILED, TaskRun.Status.CANCELLED)
 _TOKEN_HASH = re.compile(r"[0-9a-f]{64}")
