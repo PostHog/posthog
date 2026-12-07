@@ -28,6 +28,7 @@ export const BULK_TAGS_MAX_TAGS = 100
 export const BULK_TAGS_MAX_TAG_LENGTH = 255
 // Each selected insight costs one lookup, so a large selection is capped rather than fired at once.
 const BULK_TAGS_LOOKUP_CONCURRENCY = 10
+const BULK_TAGS_WRITE_CONCURRENCY = 1
 
 /** The row id of an item in the list, which is also the key of its selection. */
 export function analyticsItemRowId(item: Pick<AnalyticsItem, 'type' | 'id'>): string {
@@ -223,12 +224,13 @@ export const analyticsSelectionLogic = kea<analyticsSelectionLogicType>([
                     )
                 ).filter((id): id is number => typeof id === 'number')
                 // One failed batch must not hide what the others changed, so every batch settles first.
+                const writes = new ConcurrencyController(BULK_TAGS_WRITE_CONCURRENCY)
                 const settled = await Promise.allSettled([
                     ...chunk(dashboardIds, tagCount).map((ids) =>
-                        dashboardsBulkUpdateTagsCreate(projectId, { ids, action, tags })
+                        writes.run({ fn: () => dashboardsBulkUpdateTagsCreate(projectId, { ids, action, tags }) })
                     ),
                     ...chunk(insightIds, tagCount).map((ids) =>
-                        insightsBulkUpdateTagsCreate(projectId, { ids, action, tags })
+                        writes.run({ fn: () => insightsBulkUpdateTagsCreate(projectId, { ids, action, tags }) })
                     ),
                 ])
                 const updated = settled.reduce(
