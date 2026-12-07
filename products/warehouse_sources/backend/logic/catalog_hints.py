@@ -293,7 +293,13 @@ def listed_source_tables(
     The result holds only the team's live sources and the tables that the subject may view. So a caller cannot
     tell a source or table without access from one that does not exist. ``subject=None`` means the request's user.
     """
-    sources = list(ExternalDataSource.objects.filter(team_id=team_id, id__in=list(names)).exclude(deleted=True))
+    # Only the fields that the access check reads, so no source decrypts its connection settings before the check.
+    sources = list(
+        ExternalDataSource.objects.select_related(None)
+        .only("id", "team_id", "created_by_id")
+        .filter(team_id=team_id, id__in=list(names))
+        .exclude(deleted=True)
+    )
     visible = {source.id for source in _viewable(sources, subject)}
     schemas = _listed_schemas(team_id, {source_id: names[source_id] for source_id in visible})
     # A table has its own access rules once it has synced. Before that, the source's rules cover it.
