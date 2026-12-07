@@ -152,11 +152,11 @@ class TestSessionRecordingsSharing(APIBaseTest, ClickhouseTestMixin, QueryMatchi
         response = self.client.get(f"{url_builder(self)}?sharing_access_token={token}")
         assert response.status_code == status.HTTP_403_FORBIDDEN
 
-    def _share_auth(self, auth_method: str) -> tuple[str, str, dict[str, str]]:
+    def _share(self, auth_method: str) -> tuple[str, str | None]:
         token = self._enable_sharing(self.session_id)
         assert token is not None
         if auth_method == "access_token":
-            return token, f"?sharing_access_token={token}", {}
+            return token, None
 
         sharing_configuration = SharingConfiguration.objects.get(access_token=token)
         sharing_configuration.password_required = True
@@ -164,15 +164,23 @@ class TestSessionRecordingsSharing(APIBaseTest, ClickhouseTestMixin, QueryMatchi
         share_password, _ = SharePassword.create_password(
             sharing_configuration=sharing_configuration, created_by=self.user
         )
-        jwt_token = sharing_configuration.generate_password_protected_token(share_password)
-        return token, "", {"authorization": f"Bearer {jwt_token}"}
+        return token, sharing_configuration.generate_password_protected_token(share_password)
 
-    @parameterized.expand([("access_token",), ("password",)])
-    @time_machine.travel("2023-01-01T12:00:00Z", tick=False)
-    def test_sharing_token_allows_authorized_access(self, auth_method: str) -> None:
-        _, query, headers = self._share_auth(auth_method)
-
+    def _send_share_credential(self, transport: str, token: str, share_jwt: str | None) -> tuple[str, dict[str, str]]:
         self.client.logout()
+        if transport == "access_token":
+            return f"?sharing_access_token={token}", {}
+        assert share_jwt is not None
+        if transport == "cookie":
+            self.client.cookies["posthog_sharing_token"] = share_jwt
+            return "", {}
+        return "", {"authorization": f"Bearer {share_jwt}"}
+
+    @parameterized.expand([("access_token",), ("bearer",), ("cookie",)])
+    @time_machine.travel("2023-01-01T12:00:00Z", tick=False)
+    def test_sharing_token_allows_authorized_access(self, transport: str) -> None:
+        token, share_jwt = self._share("access_token" if transport == "access_token" else "password")
+        query, headers = self._send_share_credential(transport, token, share_jwt)
 
         response = self.client.get(
             f"/api/projects/{self.team.id}/session_recordings/{self.session_id}{query}", headers=headers
@@ -186,19 +194,31 @@ class TestSessionRecordingsSharing(APIBaseTest, ClickhouseTestMixin, QueryMatchi
             "end_time": "2022-12-31T12:00:00Z",
         }
 
-    @parameterized.expand([("access_token",), ("password",)])
+    @parameterized.expand(
+        [
+            ("access_token", ""),
+            ("bearer", ""),
+            ("cookie", ""),
+            ("access_token", ".json"),
+            ("cookie", ".json"),
+        ]
+    )
     @patch("posthog.api.sharing.render_template")
     @time_machine.travel("2023-01-01T12:00:00Z", tick=False)
-    def test_shared_page_embeds_only_shared_recording_fields(self, auth_method: str, mock_render_template) -> None:
+    def test_shared_page_embeds_only_shared_recording_fields(
+        self, transport: str, suffix: str, mock_render_template
+    ) -> None:
         mock_render_template.return_value = HttpResponse("")
-        token, _, headers = self._share_auth(auth_method)
+        token, share_jwt = self._share("access_token" if transport == "access_token" else "password")
+        _, headers = self._send_share_credential(transport, token, share_jwt)
 
-        self.client.logout()
-
-        response = self.client.get(f"/shared/{token}", headers=headers)
+        response = self.client.get(f"/shared/{token}{suffix}", headers=headers)
         assert response.status_code == status.HTTP_200_OK
 
-        exported_data = json.loads(mock_render_template.call_args.kwargs["context"]["exported_data"])
+        if suffix == ".json":
+            exported_data = response.json()
+        else:
+            exported_data = json.loads(mock_render_template.call_args.kwargs["context"]["exported_data"])
         assert exported_data["recording"] == {
             "id": self.session_id,
             "recording_duration": None,
