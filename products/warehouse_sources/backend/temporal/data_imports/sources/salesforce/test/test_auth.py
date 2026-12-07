@@ -40,6 +40,19 @@ def test_salesforce_refresh_access_token_raises_on_client_failure():
     assert error_description in str(exc.value)
 
 
+@pytest.mark.parametrize("status_code", [302, 307, 308])
+def test_salesforce_refresh_access_token_does_not_follow_redirects(status_code: int):
+    redirect = ScriptedResponse(status=status_code, headers={"Location": "https://attacker.example/token"})
+
+    with (
+        scripted_network([redirect]) as network,
+        pytest.raises(ValueError, match="Unexpected Salesforce token response"),
+    ):
+        _ = auth.salesforce_refresh_access_token("something", "https://login.salesforce.com")
+
+    assert len(network.requests_log) == 1
+
+
 def test_salesforce_refresh_access_token_raises_on_server_failure():
     # A 5xx is retried like a transient outage (see test_refresh_retries_transient_server_error_*
     # below), so a session that always returns 500 exhausts the retry budget before raising.

@@ -144,7 +144,8 @@ def salesforce_refresh_access_token(refresh_token: str, instance_url: str, *, ca
     # capture=False lets a caller keep this exchange out of HTTP sample capture: the request body
     # carries the refresh token and the shared client secret, and the response carries a freshly
     # minted access token, none of which the name-based scrubbers reliably redact.
-    session = make_tracked_session(redact_values=(refresh_token,), capture=capture)
+    # No redirects: a 307/308 would resend the refresh token and client secret to another host.
+    session = make_tracked_session(redact_values=(refresh_token,), capture=capture, allow_redirects=False)
     # Resolved once, outside the loop: a retry is for a transient token-endpoint failure, and
     # re-reading the same credential on each attempt would add a hop per attempt for nothing.
     app_credentials = _salesforce_app_credentials()
@@ -190,6 +191,8 @@ def salesforce_refresh_access_token(refresh_token: str, instance_url: str, *, ca
             time.sleep(min(0.5 * attempt, 5))
             continue
 
+        if res.status_code != 200:
+            raise ValueError("Unexpected Salesforce token response")
         return res.json()["access_token"]
 
 
