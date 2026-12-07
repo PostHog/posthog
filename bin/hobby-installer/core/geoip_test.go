@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -62,9 +63,7 @@ func TestDownloadGeoIPReplacesAnEmptyFile(t *testing.T) {
 	if !bytes.Equal(got, completeMMDB) {
 		t.Errorf("GeoIP database = %q, want %q", got, completeMMDB)
 	}
-	if _, err := os.Stat(mmdbTmpFile); !os.IsNotExist(err) {
-		t.Errorf("temporary file still exists: %v", err)
-	}
+	assertShareHolds(t, "GeoLite2-City.json", "GeoLite2-City.mmdb")
 }
 
 func TestDownloadGeoIPLeavesNoFileWhenTheDownloadIsCutOff(t *testing.T) {
@@ -73,11 +72,7 @@ func TestDownloadGeoIPLeavesNoFileWhenTheDownloadIsCutOff(t *testing.T) {
 	if err := DownloadGeoIP(); err == nil {
 		t.Fatal("DownloadGeoIP() error = nil, want an error")
 	}
-	for _, path := range []string{mmdbFile, mmdbTmpFile, jsonFile} {
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Errorf("%s exists after a failed download: %v", path, err)
-		}
-	}
+	assertShareHolds(t)
 }
 
 // serveCompressed puts a fake curl on PATH that prints body compressed with the real brotli, so
@@ -114,5 +109,20 @@ func writeShareFile(t *testing.T, path string, content []byte) {
 	}
 	if err := os.WriteFile(path, content, 0644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func assertShareHolds(t *testing.T, want ...string) {
+	t.Helper()
+	entries, err := os.ReadDir(shareDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		got = append(got, entry.Name())
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("%s holds %q, want %q", shareDir, got, want)
 	}
 }

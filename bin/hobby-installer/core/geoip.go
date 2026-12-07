@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"time"
 )
 
@@ -13,9 +14,6 @@ const (
 	shareDir = "./share"
 	mmdbFile = "./share/GeoLite2-City.mmdb"
 	jsonFile = "./share/GeoLite2-City.json"
-	// The download goes here first and moves to mmdbFile by rename, so mmdbFile never holds a
-	// partial file. It is in shareDir because a rename cannot cross filesystems.
-	mmdbTmpFile = "./share/GeoLite2-City.mmdb.tmp"
 
 	// A MaxMind DB file ends with a metadata section that starts with this marker, and the format
 	// limits that section to 128 KiB. A file cut short loses the marker.
@@ -45,10 +43,17 @@ func DownloadGeoIP() error {
 
 	logger.WriteString("Downloading GeoIP database...\n")
 	logger.Debug("Downloading from %s", geoIPURL)
-	defer func() { _ = os.Remove(mmdbTmpFile) }()
-	// --force lets brotli write over a temporary file that an interrupted earlier run left.
+	// The download goes into a new private directory and moves to mmdbFile by rename, so mmdbFile
+	// never holds a partial file. The directory is in shareDir because a rename cannot cross
+	// filesystems, and being new it holds nothing for brotli to overwrite or follow.
+	tmpDir, err := os.MkdirTemp(shareDir, ".geoip-download-")
+	if err != nil {
+		return fmt.Errorf("failed to create a temporary directory for the GeoIP database: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+	mmdbTmpFile := filepath.Join(tmpDir, "GeoLite2-City.mmdb")
 	cmd := exec.Command("sh", "-c",
-		fmt.Sprintf("curl -L --fail '%s' --http1.1 | brotli --decompress --force --output=%s", geoIPURL, mmdbTmpFile))
+		fmt.Sprintf("curl -L --fail '%s' --http1.1 | brotli --decompress --output=%s", geoIPURL, mmdbTmpFile))
 	if err := cmd.Run(); err != nil {
 		logger.Debug("GeoIP download failed: %v", err)
 		return fmt.Errorf("failed to download GeoIP database: %w", err)
