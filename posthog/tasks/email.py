@@ -2225,6 +2225,8 @@ def send_personal_api_key_exposed(
     old_mask_value: str | None,
     more_info: str,
     exposure_text: str = PERSONAL_API_KEY_EXPOSED_TEXT,
+    *,
+    wait_for_delivery: bool = False,
 ) -> None:
     if not is_email_available(with_absolute_urls=True):
         return
@@ -2246,7 +2248,12 @@ def send_personal_api_key_exposed(
         },
     )
     message.add_user_recipient(user)
-    message.send()
+    if not wait_for_delivery:
+        message.send()
+        return
+    if message.send(send_async=False, retry=False):
+        raise EmailRecipientUndeliverableError("the exposed key email was refused as undeliverable")
+    raise_if_delivery_rejected(message.campaign_key, user.email)
 
 
 @shared_task(**EMAIL_TASK_KWARGS)

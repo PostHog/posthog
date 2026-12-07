@@ -2563,6 +2563,7 @@ class TestAdminConsoleApiKeys(BaseTest):
             old_mask_value,
             "This key was detected at https://example.com/leak.",
             exposure_text=PERSONAL_API_KEY_EXPOSED_TEXT,
+            wait_for_delivery=False,
         )
 
     @parameterized.expand([("roll-all",), ("revoke-all",)])

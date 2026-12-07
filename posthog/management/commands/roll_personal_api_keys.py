@@ -7,11 +7,16 @@ from typing import Any
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError, CommandParser
+from django.utils import timezone
 
-from posthog.api.personal_api_key import roll_personal_api_key_and_notify
+from posthog.api.personal_api_key import roll_personal_api_key_and_notify, rolled_since
+from posthog.api.secret_revocation import NON_PERSONAL_SECRET_PREFIXES
 from posthog.email import is_email_available
 from posthog.exceptions_capture import capture_exception
 from posthog.models.personal_api_key import PersonalAPIKey
+from posthog.models.utils import PERSONAL_API_KEY_PREFIX, mask_key_value
+
+KEY_VALUE_PREFIXES = (PERSONAL_API_KEY_PREFIX, *NON_PERSONAL_SECRET_PREFIXES)
 
 
 class Outcome(StrEnum):
@@ -35,7 +40,7 @@ def _aware_datetime(value: str) -> datetime:
 def planned_outcome(key: PersonalAPIKey | None, skip_rolled_since: datetime | None, live: bool) -> Outcome:
     if key is None:
         return Outcome.NOT_FOUND
-    if skip_rolled_since is not None and key.last_rolled_at is not None and key.last_rolled_at >= skip_rolled_since:
+    if rolled_since(key, skip_rolled_since):
         return Outcome.SKIPPED
     return Outcome.ROLLED if live else Outcome.WOULD_ROLL
 
@@ -73,20 +78,41 @@ class Command(BaseCommand):
         key_ids = list(dict.fromkeys(value.strip() for value in values or [] if value.strip()))
         if not key_ids:
             raise CommandError("At least one key id is required.")
+        for position, key_id in enumerate(key_ids, start=1):
+            if key_id.startswith(KEY_VALUE_PREFIXES):
+                raise CommandError(
+                    f"Key id number {position} looks like a key value, not a PersonalAPIKey.id. Nothing changed."
+                )
         return key_ids
 
-    def _roll(self, key: PersonalAPIKey, exposure_text: str, more_info: str, notify: bool) -> Outcome:
-        old_secure_value = key.secure_value
+    def _roll(
+        self,
+        key: PersonalAPIKey,
+        exposure_text: str,
+        more_info: str,
+        notify: bool,
+        skip_rolled_since: datetime | None,
+    ) -> Outcome:
+        started_at = timezone.now()
         try:
-            roll_personal_api_key_and_notify(key, more_info, exposure_text=exposure_text, notify=notify)
+            rolled = roll_personal_api_key_and_notify(
+                key,
+                more_info,
+                exposure_text=exposure_text,
+                notify=notify,
+                wait_for_delivery=True,
+                skip_if_rolled_since=skip_rolled_since,
+            )
+        except PersonalAPIKey.DoesNotExist:
+            return Outcome.NOT_FOUND
         except Exception as error:
-            # The helper saves the roll before it sends the email, so a key without its old hash failed in the email.
-            if PersonalAPIKey.objects.filter(pk=key.pk, secure_value=old_secure_value).exists():
+            # The roll commits before the email is sent, so a roll committed during this call means the email failed.
+            if not PersonalAPIKey.objects.filter(pk=key.pk, last_rolled_at__gte=started_at).exists():
                 raise
             capture_exception(error)
             self.stderr.write(f"key_id={key.id}: rolled, but the email failed with {type(error).__name__}")
             return Outcome.EMAIL_FAILED
-        return Outcome.ROLLED
+        return Outcome.ROLLED if rolled else Outcome.SKIPPED
 
     def handle(self, *args: Any, **options: Any) -> None:
         live: bool = options["live"]
@@ -117,14 +143,15 @@ class Command(BaseCommand):
             key = PersonalAPIKey.objects.filter(pk=key_id).first()
             outcome = planned_outcome(key, skip_rolled_since, live)
             if key is None:
-                self.stdout.write(f"key_id={key_id} outcome={outcome}")
+                # Masked because an unmatched input can be a legacy key value, which has no prefix to reject it by.
+                self.stdout.write(f"key_id={mask_key_value(key_id)} outcome={outcome}")
             else:
                 details = (
                     f"key_id={key.id} label={key.label!r} mask={key.mask_value} user_id={key.user_id} "
                     f"last_used_at={key.last_used_at} last_rolled_at={key.last_rolled_at}"
                 )
                 if outcome is Outcome.ROLLED:
-                    outcome = self._roll(key, exposure_text, more_info, notify)
+                    outcome = self._roll(key, exposure_text, more_info, notify, skip_rolled_since)
                 self.stdout.write(f"{details} outcome={outcome}")
             outcomes[outcome] += 1
 

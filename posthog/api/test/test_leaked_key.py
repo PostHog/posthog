@@ -101,6 +101,7 @@ class TestPublicLeakedKeyReport(APIBaseTest):
                     mask_key_value(token),
                     PUBLIC_REPORT_MORE_INFO,
                     exposure_text=PERSONAL_API_KEY_EXPOSED_TEXT,
+                    wait_for_delivery=False,
                 )
         elif kind == "legacy_personal_api_key":
             # Keys issued before the phx_ prefix are bare secrets.token_urlsafe(32) output
@@ -127,6 +128,7 @@ class TestPublicLeakedKeyReport(APIBaseTest):
                     mask_key_value(token),
                     PUBLIC_REPORT_MORE_INFO,
                     exposure_text=PERSONAL_API_KEY_EXPOSED_TEXT,
+                    wait_for_delivery=False,
                 )
         elif kind == "project_secret_api_key":
             project_secret_api_key, token = create_project_secret_api_key(team=self.team, created_by=self.user)
