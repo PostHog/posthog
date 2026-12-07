@@ -96,6 +96,8 @@ _LAZY = {
     "disable_saved_query_materialization": "logic.saved_query_materialization",
     "invalidate_materializations_for_warehouse_table": "logic.saved_query_materialization",
     "saved_query_blocked_by_mask_rebuild": "logic.saved_query_materialization",
+    "saved_query_blocked_for_trino_by_mask_rebuild": "logic.saved_query_materialization",
+    "trino_invalidated_saved_query_ids": "logic.saved_query_materialization",
     "link_table_if_materializing": "logic.saved_query_dag_sync",
     "unlink_table": "logic.saved_query_dag_sync",
     "saved_query_still_materializes": "logic.saved_query_materialization",

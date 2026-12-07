@@ -1225,10 +1225,10 @@ def warehouse_table_ids_with_mask_rebuild_state(team_id: int) -> list[contracts.
             "last_mask_rebuild_at",
             "materialization_invalidated_at",
         ],
-    ).values_list("table_id", "sync_type_config")
+    ).values_list("id", "table_id", "sync_type_config")
 
     result: list[contracts.TableMaskRebuildState] = []
-    for table_id, config in rows:
+    for schema_id, table_id, config in rows:
         if table_id is None or not isinstance(config, dict):
             continue
         pending = bool(config.get("mask_rebuild_pending"))
@@ -1243,5 +1243,9 @@ def warehouse_table_ids_with_mask_rebuild_state(team_id: int) -> list[contracts.
                 if rebuilt_at is None or parsed > rebuilt_at:
                     rebuilt_at = parsed
         if pending or rebuilt_at is not None:
-            result.append(contracts.TableMaskRebuildState(table_id=table_id, pending=pending, rebuilt_at=rebuilt_at))
+            result.append(
+                contracts.TableMaskRebuildState(
+                    schema_id=schema_id, table_id=table_id, pending=pending, rebuilt_at=rebuilt_at
+                )
+            )
     return result

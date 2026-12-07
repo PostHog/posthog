@@ -23,6 +23,7 @@ from products.data_modeling.backend.facade.api import (
     WritePlan,
     clear_incremental_state,
     resolve_write_plan,
+    saved_query_blocked_for_trino_by_mask_rebuild,
     set_incremental_state,
     unbuilt_upstream_saved_query_ids,
 )
@@ -320,6 +321,27 @@ async def _materialize_view_managed_warehouse(
 
         if inputs.use_trino:
             table_name = await database_sync_to_async_pool(get_data_modeling_table_name)(team.pk, saved_query.id)
+        if await database_sync_to_async_pool(saved_query_blocked_for_trino_by_mask_rebuild)(
+            team.pk, saved_query.id, inputs.job_id
+        ):
+            await database_sync_to_async_pool(clear_incremental_state)(saved_query, scope=TRINO_INCREMENTAL_SCOPE)
+            from products.managed_warehouse.backend.facade.client import request_model_alias_reconciliation
+
+            try:
+                await request_model_alias_reconciliation(team.pk, None)
+            except Exception as alias_error:
+                capture_exception(alias_error)
+            shadow_result = ManagedWarehouseShadowResult(
+                row_count=0,
+                duration_seconds=time.monotonic() - start_time,
+                schema_name=schema_name,
+                table_name=table_name,
+                error="Upstream warehouse table mask or column change is not yet available in Trino",
+                run_mode=UNKNOWN_RUN_MODE,
+                skipped=True,
+            )
+            await _resolve_managed_warehouse_job(inputs.job_id, shadow_result)
+            return shadow_result
         await logger.ainfo(
             "Starting managed warehouse shadow materialization",
             node_name=node.name,
@@ -341,6 +363,29 @@ async def _materialize_view_managed_warehouse(
                 on_processed_bytes=processed_bytes.append,
                 on_cpu_milliseconds=cpu_milliseconds.append,
             )
+            if await database_sync_to_async_pool(saved_query_blocked_for_trino_by_mask_rebuild)(
+                team.pk, saved_query.id, inputs.job_id
+            ):
+                await database_sync_to_async_pool(clear_incremental_state)(saved_query, scope=TRINO_INCREMENTAL_SCOPE)
+                from products.managed_warehouse.backend.facade.client import request_model_alias_reconciliation
+
+                try:
+                    await request_model_alias_reconciliation(team.pk, None)
+                except Exception as alias_error:
+                    capture_exception(alias_error)
+                shadow_result = ManagedWarehouseShadowResult(
+                    row_count=0,
+                    duration_seconds=time.monotonic() - start_time,
+                    schema_name=schema_name,
+                    table_name=table_name,
+                    error="Upstream warehouse table mask or column change invalidated this Trino build",
+                    run_mode=INCREMENTAL_RUN_MODE if result.merged else FULL_REFRESH_RUN_MODE,
+                    read_bytes=_total_read_bytes(processed_bytes),
+                    cpu_microseconds=_total_cpu_microseconds(cpu_milliseconds),
+                    skipped=True,
+                )
+                await _resolve_managed_warehouse_job(inputs.job_id, shadow_result)
+                return shadow_result
             if plan.config is not None:
                 # A quiet window writes nothing, so it records the run without moving the watermark.
                 await database_sync_to_async_pool(set_incremental_state)(
@@ -349,16 +394,6 @@ async def _materialize_view_managed_warehouse(
                     fingerprint=plan.fingerprint,
                     mode="incremental" if result.merged else "full_refresh",
                     scope=TRINO_INCREMENTAL_SCOPE,
-                )
-            from products.managed_warehouse.backend.facade.client import request_model_alias_reconciliation
-
-            try:
-                await request_model_alias_reconciliation(team.pk, str(saved_query.id))
-            except Exception as error:
-                capture_exception(error)
-                await logger.awarning(
-                    "Could not schedule Trino model aliases; retry alias reconciliation without rebuilding the model",
-                    team_id=team.pk,
                 )
         else:
             hogql_query = typing.cast(dict, saved_query.query)["query"]
@@ -396,6 +431,17 @@ async def _materialize_view_managed_warehouse(
             cpu_microseconds=_total_cpu_microseconds(cpu_milliseconds),
         )
         job_engine = await _resolve_managed_warehouse_job(inputs.job_id, shadow_result)
+        if inputs.use_trino:
+            from products.managed_warehouse.backend.facade.client import request_model_alias_reconciliation
+
+            try:
+                await request_model_alias_reconciliation(team.pk, str(saved_query.id))
+            except Exception as error:
+                capture_exception(error)
+                await logger.awarning(
+                    "Could not schedule Trino model aliases; retry alias reconciliation without rebuilding the model",
+                    team_id=team.pk,
+                )
         await clear_node_suspension_for_engine(
             node_id=inputs.node_id,
             team_id=inputs.team_id,

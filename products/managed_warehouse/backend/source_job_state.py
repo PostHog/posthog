@@ -105,3 +105,23 @@ def count_finished_source_jobs_by_day(
         ManagedWarehouseSourceJobDayCount(day=row["day"], completed=row["completed"], failed=row["failed"])
         for row in rows
     ]
+
+
+def source_schema_trino_ready_at(*, team_id: int, schema_id: UUID, after: datetime) -> datetime | None:
+    """When a completed managed-warehouse source sync starting at/after `after` landed in Trino."""
+    row = (
+        ManagedWarehouseSourceJob.objects.for_team(team_id)
+        .filter(
+            environment_id=team_id,
+            schema_id=schema_id,
+            status=ManagedWarehouseSourceJob.Status.COMPLETED,
+            started_at__gte=after,
+        )
+        .order_by("-started_at")
+        .values_list("started_at", "finished_at")
+        .first()
+    )
+    if row is None:
+        return None
+    started_at, finished_at = row
+    return finished_at or started_at

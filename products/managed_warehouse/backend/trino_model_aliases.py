@@ -5,7 +5,7 @@ import re
 import json
 import hashlib
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import replace
 from typing import TYPE_CHECKING, cast
 from uuid import UUID
@@ -101,8 +101,13 @@ class ModelAliasPublisher:
         return owned
 
     def reconcile(
-        self, models: list[ModelAlias], saved_query_ids: tuple[str, ...] | None = None
+        self,
+        models: list[ModelAlias],
+        saved_query_ids: tuple[str, ...] | None = None,
+        *,
+        invalidated_ids: Collection[UUID] = (),
     ) -> ModelAliasReconciliation:
+        invalidated = set(invalidated_ids)
         selected = (
             models
             if saved_query_ids is None
@@ -142,6 +147,8 @@ class ModelAliasPublisher:
                 columns.setdefault(table, []).append((column, data_type))
         else:
             for model in selected:
+                if model.saved_query_id in invalidated:
+                    continue
                 if relations.get(model.table_name) != "BASE TABLE":
                     continue
                 columns[model.table_name] = [
@@ -156,6 +163,8 @@ class ModelAliasPublisher:
         desired: dict[str, tuple[ModelAlias, str]] = {}
         errors: list[str] = []
         for model in selected:
+            if model.saved_query_id in invalidated:
+                continue
             if counts[model.name] > 1 or physical_counts[model.table_name] > 1:
                 errors.append(f"{model.saved_query_id}: model names collide; rename the conflicting model")
                 continue
@@ -176,10 +185,19 @@ class ModelAliasPublisher:
             desired[model.name] = (model, f"{self.owner_prefix}{model.saved_query_id}:{fingerprint}")
 
         removed = 0
-        stale = owned.keys() - desired.keys() if saved_query_ids is None else set()
+        invalidated_selected = [model for model in selected if model.saved_query_id in invalidated]
+        stale = (
+            owned.keys() - desired.keys()
+            if saved_query_ids is None
+            else {model.name for model in invalidated_selected if model.name in owned}
+        )
         for name in stale:
             self._execute(f"DROP VIEW IF EXISTS {self.schema}.{escape_trino_identifier(name)}")
             removed += 1
+        for model in invalidated_selected:
+            if relations.get(model.table_name) == "BASE TABLE":
+                self._execute(f"DROP TABLE IF EXISTS {self.schema}.{escape_trino_identifier(model.table_name)}")
+                removed += 1
 
         published = unchanged = 0
         for name, (model, comment) in desired.items():
@@ -229,6 +247,11 @@ def reconcile_trino_model_aliases(
     if not enabled:
         return ModelAliasReconciliation(active=False)
     models = _load_models(team_id, saved_query_ids)
+    from products.data_modeling.backend.facade.api import trino_invalidated_saved_query_ids
+
+    invalidated_ids = (
+        trino_invalidated_saved_query_ids(team_id, [model.saved_query_id for model in models]) if models else set()
+    )
     with connect_managed_warehouse_trino(
         str(organization_id),
         principal=f"posthog:trino-model-aliases:team:{team_id}",
@@ -240,7 +263,11 @@ def reconcile_trino_model_aliases(
         try:
             checkpoint()
             publisher = ModelAliasPublisher(cursor, connection.catalog, team_id, checkpoint)
-            result = publisher.reconcile(models, saved_query_ids)
+            result = (
+                publisher.reconcile(models, saved_query_ids, invalidated_ids=invalidated_ids)
+                if invalidated_ids
+                else publisher.reconcile(models, saved_query_ids)
+            )
             if saved_query_ids is None and not models:
                 return replace(result, active=False)
             return result

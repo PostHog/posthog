@@ -1,14 +1,15 @@
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any, Literal
 from uuid import UUID
 
 from django.db import transaction
-from django.db.models import Q, QuerySet
+from django.db.models import Max, Q, QuerySet
 
 import structlog
 
+from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 from posthog.models import User
 from posthog.models.activity_logging.activity_log import Change, Detail, Trigger, log_activity
@@ -344,6 +345,77 @@ def _log_materialization_enabled(
     )
 
 
+@frozen
+class _WarehouseJoinSources:
+    source_tables: set[str]
+    field_names: set[str]
+
+
+def _warehouse_join_sources(team_id: int, target_table_names: set[str]) -> _WarehouseJoinSources:
+    from products.data_tools.backend.facade.models import DataWarehouseJoin
+
+    joins = list(
+        DataWarehouseJoin.objects.filter(team_id=team_id)
+        .exclude(deleted=True)
+        .values_list("source_table_name", "joining_table_name", "field_name")
+    )
+    if not joins:
+        return _WarehouseJoinSources(source_tables=set(), field_names=set())
+
+    by_target: dict[str, list[tuple[str, str]]] = {}
+    for source_table_name, joining_table_name, field_name in joins:
+        if source_table_name and joining_table_name and field_name:
+            by_target.setdefault(joining_table_name, []).append((source_table_name, field_name))
+
+    seen_targets: set[str] = set()
+    frontier = set(target_table_names)
+    source_tables: set[str] = set()
+    field_names: set[str] = set()
+    while frontier:
+        batch = frontier - seen_targets
+        if not batch:
+            break
+        seen_targets.update(batch)
+        next_targets: set[str] = set()
+        for target in batch:
+            for source_table_name, field_name in by_target.get(target, ()):
+                source_tables.add(source_table_name)
+                field_names.add(field_name)
+                next_targets.add(source_table_name)
+        frontier = next_targets - seen_targets
+    return _WarehouseJoinSources(source_tables=source_tables, field_names=field_names)
+
+
+def _saved_query_references_field(sql: str | None, field_names: set[str]) -> bool:
+    if not sql or not field_names:
+        return False
+
+    from posthog.hogql import ast
+    from posthog.hogql.parser import parse_select
+    from posthog.hogql.visitor import TraversingVisitor
+
+    folded_fields = {name.lower() for name in field_names}
+
+    class _FieldChainFinder(TraversingVisitor):
+        def __init__(self) -> None:
+            super().__init__()
+            self.matched = False
+
+        def visit_field(self, node: ast.Field) -> None:
+            if not self.matched and any(isinstance(part, str) and part.lower() in folded_fields for part in node.chain):
+                self.matched = True
+
+    try:
+        parsed = parse_select(sql)
+    except Exception:
+        sql_lower = sql.lower()
+        return any(name in sql_lower for name in folded_fields)
+
+    finder = _FieldChainFinder()
+    finder.visit(parsed)
+    return finder.matched
+
+
 def _downstream_saved_queries_for_warehouse_table(team_id: int, table_id: UUID) -> set[UUID]:
     from products.warehouse_sources.backend.facade.api import warehouse_table_lookup_names
 
@@ -368,6 +440,48 @@ def _downstream_saved_queries_for_warehouse_table(team_id: int, table_id: UUID) 
 
     seen_table_names: set[str] = set()
     frontier_names = set(table_names)
+
+    join_sources = _warehouse_join_sources(team_id, table_names)
+    if join_sources.field_names:
+        candidate_ids: set[UUID] = set()
+        if join_sources.source_tables:
+            join_node_ids = {
+                str(node_id)
+                for node_id in Node.objects.filter(
+                    team_id=team_id, type=NodeType.TABLE, name__in=join_sources.source_tables
+                ).values_list("id", flat=True)
+            }
+            if join_node_ids:
+                reached_from_joins = reachable_node_ids(team_id, join_node_ids, upstream=False, max_depth=None)
+                if reached_from_joins:
+                    candidate_ids.update(
+                        Node.objects.filter(
+                            team_id=team_id, id__in=reached_from_joins, saved_query_id__isnull=False
+                        ).values_list("saved_query_id", flat=True)
+                    )
+        candidate_queries = (
+            DataWarehouseSavedQuery.objects.filter(team_id=team_id)
+            .filter(
+                Q(id__in=candidate_ids)
+                | Q(is_materialized=True)
+                | Q(table_id__isnull=False)
+                | Q(incremental_state__isnull=False)
+            )
+            .exclude(deleted=True)
+            .exclude(id__in=saved_query_ids)
+            .select_related("table")
+            .only("id", "name", "query", "table__name")
+        )
+        for saved_query in candidate_queries:
+            query_dict = saved_query.query or {}
+            sql = query_dict.get("query") if isinstance(query_dict, dict) else None
+            if _saved_query_references_field(sql, join_sources.field_names):
+                saved_query_ids.add(saved_query.id)
+                saved_query_ids.update(downstream_saved_query_ids(team_id, saved_query.id))
+                frontier_names.add(saved_query.name)
+                if saved_query.table is not None:
+                    frontier_names.add(saved_query.table.name)
+
     while frontier_names:
         batch_names = frontier_names - seen_table_names
         if not batch_names:
@@ -397,6 +511,26 @@ def _downstream_saved_queries_for_warehouse_table(team_id: int, table_id: UUID) 
     return saved_query_ids
 
 
+def _schedule_trino_alias_invalidation(team_id: int) -> None:
+    from asgiref.sync import async_to_sync
+
+    from products.managed_warehouse.backend.facade.api import get_org_id_for_team, has_provisioned_warehouse
+    from products.managed_warehouse.backend.facade.client import request_model_alias_reconciliation
+
+    try:
+        org_id = get_org_id_for_team(team_id)
+        if org_id is None or not has_provisioned_warehouse(org_id):
+            return
+        async_to_sync(request_model_alias_reconciliation)(team_id, None)
+    except Exception as error:
+        capture_exception(error)
+        logger.warning(
+            "failed_to_schedule_trino_alias_invalidation",
+            team_id=team_id,
+            error=str(error),
+        )
+
+
 def invalidate_materializations_for_warehouse_table(team_id: int, table_id: UUID | None) -> int:
     """Drop stale materialized backing tables downstream of a warehouse table whose masks changed.
 
@@ -411,23 +545,33 @@ def invalidate_materializations_for_warehouse_table(team_id: int, table_id: UUID
         return 0
 
     invalidated = 0
+    has_materialized_downstream = False
     with transaction.atomic():
         queries = (
             DataWarehouseSavedQuery.objects.select_for_update(of=("self",))
             .filter(team_id=team_id, id__in=saved_query_ids)
-            .filter(Q(table_id__isnull=False) | Q(incremental_state__isnull=False))
+            .filter(Q(table_id__isnull=False) | Q(incremental_state__isnull=False) | Q(is_materialized=True))
             .exclude(deleted=True)
             .select_related("table")
         )
         for saved_query in queries:
+            has_materialized_downstream = True
             if saved_query.table is not None:
                 saved_query.table.soft_delete(delete_joins=False)
-            saved_query.table_id = None
-            saved_query.incremental_state = None
-            saved_query.last_run_at = None
-            saved_query.status = None
-            saved_query.save(update_fields=["table_id", "incremental_state", "last_run_at", "status", "updated_at"])
-            invalidated += 1
+            if (
+                saved_query.table_id is not None
+                or saved_query.incremental_state is not None
+                or saved_query.last_run_at is not None
+                or saved_query.status is not None
+            ):
+                saved_query.table_id = None
+                saved_query.incremental_state = None
+                saved_query.last_run_at = None
+                saved_query.status = None
+                saved_query.save(update_fields=["table_id", "incremental_state", "last_run_at", "status", "updated_at"])
+                invalidated += 1
+    if has_materialized_downstream:
+        _schedule_trino_alias_invalidation(team_id)
     return invalidated
 
 
@@ -461,3 +605,96 @@ def saved_query_blocked_by_mask_rebuild(team_id: int, saved_query_id: UUID, job_
         if saved_query_id in _downstream_saved_queries_for_warehouse_table(team_id, state.table_id):
             return True
     return False
+
+
+def _trino_required_ready_at_by_saved_query(
+    team_id: int, target_saved_query_ids: set[UUID]
+) -> dict[UUID, datetime | None]:
+    """For each affected saved query, the earliest Trino source readiness timestamp required (None = still unavailable)."""
+    from products.managed_warehouse.backend.facade.api import source_schema_trino_ready_at
+    from products.warehouse_sources.backend.facade.api import warehouse_table_ids_with_mask_rebuild_state
+
+    if not target_saved_query_ids:
+        return {}
+    mask_states = warehouse_table_ids_with_mask_rebuild_state(team_id)
+    if not mask_states:
+        return {}
+
+    required: dict[UUID, datetime | None] = {}
+    for state in mask_states:
+        downstream = _downstream_saved_queries_for_warehouse_table(team_id, state.table_id)
+        affected = downstream & target_saved_query_ids
+        if not affected:
+            continue
+        trino_ready_at: datetime | None = None
+        if not state.pending and state.rebuilt_at is not None:
+            trino_ready_at = source_schema_trino_ready_at(
+                team_id=team_id, schema_id=state.schema_id, after=state.rebuilt_at
+            )
+        for saved_query_id in affected:
+            if saved_query_id not in required:
+                required[saved_query_id] = trino_ready_at
+            elif trino_ready_at is None or required[saved_query_id] is None:
+                required[saved_query_id] = None
+            else:
+                existing = required[saved_query_id]
+                if existing is not None and trino_ready_at > existing:
+                    required[saved_query_id] = trino_ready_at
+    return required
+
+
+def saved_query_blocked_for_trino_by_mask_rebuild(team_id: int, saved_query_id: UUID, job_id: str | None) -> bool:
+    """True when an upstream table's masked/narrowed generation is not yet ready in Trino for this job."""
+    from products.data_modeling.backend.models.data_modeling_job import DataModelingJob
+
+    required_map = _trino_required_ready_at_by_saved_query(team_id, {saved_query_id})
+    if saved_query_id not in required_map:
+        return False
+    trino_ready_at = required_map[saved_query_id]
+    if trino_ready_at is None:
+        return True
+
+    job_created_at: datetime | None = None
+    if job_id:
+        try:
+            parsed_job_id = UUID(str(job_id))
+        except ValueError:
+            parsed_job_id = None
+        if parsed_job_id is not None:
+            job_created_at = (
+                DataModelingJob.objects.filter(team_id=team_id, id=parsed_job_id)
+                .values_list("created_at", flat=True)
+                .first()
+            )
+    return job_created_at is None or job_created_at < trino_ready_at
+
+
+def trino_invalidated_saved_query_ids(team_id: int, saved_query_ids: Collection[UUID]) -> set[UUID]:
+    """Saved queries whose managed Trino copy must be unpublished until rebuilt from masked Trino source data."""
+    from products.data_modeling.backend.models.data_modeling_job import DataModelingJob
+
+    required_map = _trino_required_ready_at_by_saved_query(team_id, set(saved_query_ids))
+    if not required_map:
+        return set()
+
+    invalidated: set[UUID] = {sq_id for sq_id, ready_at in required_map.items() if ready_at is None}
+    ready_candidates = {sq_id: ready_at for sq_id, ready_at in required_map.items() if ready_at is not None}
+    if not ready_candidates:
+        return invalidated
+
+    latest_trino_job_created_by_sq = dict(
+        DataModelingJob.objects.filter(
+            team_id=team_id,
+            saved_query_id__in=ready_candidates.keys(),
+            engine=DataModelingJob.Engine.MANAGED_WAREHOUSE,
+            status=DataModelingJob.Status.COMPLETED,
+        )
+        .values("saved_query_id")
+        .annotate(latest_created_at=Max("created_at"))
+        .values_list("saved_query_id", "latest_created_at")
+    )
+    for sq_id, trino_ready_at in ready_candidates.items():
+        latest_created_at = latest_trino_job_created_by_sq.get(sq_id)
+        if latest_created_at is None or latest_created_at < trino_ready_at:
+            invalidated.add(sq_id)
+    return invalidated

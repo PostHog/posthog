@@ -893,6 +893,7 @@ class DestinationReferencingIntegration:
 
 @frozen
 class TableMaskRebuildState:
+    schema_id: UUID
     table_id: UUID
     pending: bool
     rebuilt_at: datetime | None

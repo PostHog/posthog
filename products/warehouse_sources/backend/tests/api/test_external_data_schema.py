@@ -6696,6 +6696,211 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         DataModelingJob.objects.filter(id=post_rebuild_job.id).update(created_at=timezone.now() + timedelta(seconds=1))
         assert saved_query_blocked_by_mask_rebuild(self.team.pk, saved_query.id, str(post_rebuild_job.id)) is False
 
+    def test_masking_column_invalidates_warehouse_link_dependent_models(self) -> None:
+        from django.utils import timezone
+
+        from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
+        from products.data_tools.backend.facade.models import DataWarehouseJoin
+
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.STRIPE)
+        source_table = DataWarehouseTable.objects.create(
+            name="stripe_customer",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/customer/*",
+            external_data_source=source,
+            columns={
+                "id": {"clickhouse": "String"},
+                "created": {"clickhouse": "Int64"},
+                "email": {"clickhouse": "Nullable(String)"},
+            },
+        )
+        schema = ExternalDataSchema.objects.create(
+            name="Customer",
+            team=self.team,
+            source=source,
+            table=source_table,
+            should_sync=True,
+            sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
+            sync_type_config={
+                "schema_metadata": {
+                    "columns": [
+                        {"name": "id", "data_type": "string", "is_nullable": False},
+                        {"name": "created", "data_type": "int64", "is_nullable": False},
+                        {"name": "email", "data_type": "string", "is_nullable": True},
+                    ]
+                }
+            },
+        )
+        DataWarehouseJoin.objects.create(
+            team=self.team,
+            source_table_name="events",
+            source_table_key="distinct_id",
+            joining_table_name="stripe.customer",
+            joining_table_key="id",
+            field_name="customer",
+        )
+        linked_backing_table = DataWarehouseTable.objects.create(
+            name="events_with_customer",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/linked/*",
+            columns={"email": {"clickhouse": "Nullable(String)"}},
+        )
+        linked_model = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="events_with_customer",
+            query={"kind": "HogQLQuery", "query": "SELECT e.customer.email FROM events AS e"},
+            external_tables=[],
+            is_materialized=True,
+            table=linked_backing_table,
+            last_run_at=timezone.now(),
+        )
+        unrelated_backing_table = DataWarehouseTable.objects.create(
+            name="events_only",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/unrelated/*",
+            columns={"event": {"clickhouse": "String"}},
+        )
+        unrelated_model = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="events_only",
+            query={"kind": "HogQLQuery", "query": "SELECT event FROM events"},
+            external_tables=[],
+            is_materialized=True,
+            table=unrelated_backing_table,
+            last_run_at=timezone.now(),
+        )
+
+        assert "stripe.customer" in linked_model.get_s3_tables()
+
+        with mock.patch(
+            "products.warehouse_sources.backend.presentation.views.external_data_schema.trigger_external_data_workflow"
+        ):
+            response = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+                data={"masked_columns": ["email"]},
+            )
+        assert response.status_code == 200, response.json()
+
+        linked_model.refresh_from_db()
+        linked_backing_table.refresh_from_db()
+        unrelated_model.refresh_from_db()
+        unrelated_backing_table.refresh_from_db()
+        assert linked_model.table_id is None
+        assert linked_backing_table.deleted is True
+        assert unrelated_model.table_id == unrelated_backing_table.id
+        assert unrelated_backing_table.deleted is False
+
+    def test_trino_model_stays_blocked_until_masked_source_lands_in_trino(self) -> None:
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from products.data_modeling.backend.facade.api import (
+            saved_query_blocked_for_trino_by_mask_rebuild,
+            trino_invalidated_saved_query_ids,
+        )
+        from products.data_modeling.backend.facade.models import (
+            DataModelingJob,
+            DataModelingJobEngine,
+            DataModelingJobStatus,
+            DataWarehouseSavedQuery,
+        )
+        from products.managed_warehouse.backend.facade.contracts import (
+            ManagedWarehouseSourceJobStatus,
+            ManagedWarehouseSourceJobUpdate,
+            ManagedWarehouseSourceJobWorkflow,
+        )
+        from products.managed_warehouse.backend.facade.testing import record_source_job_state
+        from products.warehouse_sources.backend.temporal.data_imports.pipelines.common.load import (
+            _invalidate_masked_materializations_for_schema,
+        )
+
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.STRIPE)
+        source_table = DataWarehouseTable.objects.create(
+            name="stripe_customer",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/customer/*",
+            external_data_source=source,
+            columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+        )
+        schema = ExternalDataSchema.objects.create(
+            name="Customer",
+            team=self.team,
+            source=source,
+            table=source_table,
+            should_sync=True,
+            sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
+            sync_type_config={
+                "schema_metadata": {
+                    "columns": [
+                        {"name": "id", "data_type": "string", "is_nullable": False},
+                        {"name": "email", "data_type": "string", "is_nullable": True},
+                    ]
+                }
+            },
+        )
+        saved_query = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="stripe.customer_revenue_view",
+            query={"kind": "HogQLQuery", "query": "SELECT id, email FROM stripe.customer"},
+            external_tables=["stripe_customer"],
+            is_materialized=True,
+        )
+
+        with mock.patch(
+            "products.warehouse_sources.backend.presentation.views.external_data_schema.trigger_external_data_workflow"
+        ):
+            response = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+                data={"masked_columns": ["email"]},
+            )
+        assert response.status_code == 200, response.json()
+        schema.refresh_from_db()
+
+        pre_s3_job = DataModelingJob.objects.create(
+            team=self.team, saved_query=saved_query, engine=DataModelingJobEngine.MANAGED_WAREHOUSE
+        )
+        assert saved_query.id in trino_invalidated_saved_query_ids(self.team.pk, [saved_query.id])
+        assert saved_query_blocked_for_trino_by_mask_rebuild(self.team.pk, saved_query.id, str(pre_s3_job.id)) is True
+
+        _invalidate_masked_materializations_for_schema(schema)
+        schema.refresh_from_db()
+        assert saved_query.id in trino_invalidated_saved_query_ids(self.team.pk, [saved_query.id])
+        assert saved_query_blocked_for_trino_by_mask_rebuild(self.team.pk, saved_query.id, str(pre_s3_job.id)) is True
+
+        trino_started_at = timezone.now() + timedelta(seconds=2)
+        trino_finished_at = timezone.now() + timedelta(seconds=5)
+        record_source_job_state(
+            ManagedWarehouseSourceJobUpdate(
+                team_id=self.team.pk,
+                schema_ids=[schema.id],
+                source_job_id="src-job-1",
+                attempt_id="attempt-1",
+                workflow_type=ManagedWarehouseSourceJobWorkflow.REGISTER,
+                status=ManagedWarehouseSourceJobStatus.COMPLETED,
+                started_at=trino_started_at,
+                finished_at=trino_finished_at,
+            )
+        )
+        assert saved_query_blocked_for_trino_by_mask_rebuild(self.team.pk, saved_query.id, str(pre_s3_job.id)) is True
+        assert saved_query.id in trino_invalidated_saved_query_ids(self.team.pk, [saved_query.id])
+
+        post_trino_job = DataModelingJob.objects.create(
+            team=self.team,
+            saved_query=saved_query,
+            engine=DataModelingJobEngine.MANAGED_WAREHOUSE,
+            status=DataModelingJobStatus.COMPLETED,
+        )
+        DataModelingJob.objects.filter(id=post_trino_job.id).update(created_at=trino_finished_at + timedelta(seconds=1))
+        assert (
+            saved_query_blocked_for_trino_by_mask_rebuild(self.team.pk, saved_query.id, str(post_trino_job.id)) is False
+        )
+        assert trino_invalidated_saved_query_ids(self.team.pk, [saved_query.id]) == set()
+
 
 class TestExternalDataSchemaRetrieveSource(APIBaseTest):
     def _create(

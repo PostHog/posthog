@@ -4,13 +4,16 @@ from collections import (
     Counter as TCounter,
 )
 from collections.abc import Iterable
-from typing import Any, Literal, Optional, Union, cast
+from typing import TYPE_CHECKING, Any, Literal, Optional, Union, cast
 
 from posthog.hogql import ast
 from posthog.hogql.database.s3_table import S3Table
 from posthog.hogql.escape_sql import escape_clickhouse_json_path
 from posthog.hogql.parser import parse_expr
 from posthog.hogql.visitor import TraversingVisitor
+
+if TYPE_CHECKING:
+    from posthog.hogql.context import HogQLContext
 
 from posthog.clickhouse.events_json import EVENTS_PROPERTIES_JSON_SUBCOLUMNS, PERSON_PROPERTIES_JSON_SUBCOLUMNS
 from posthog.clickhouse.kafka_engine import trim_quotes_expr
@@ -258,11 +261,37 @@ def clear_excess_levels(prop: Union["PropertyGroup", "Property"], skip=False):
 
 
 class S3TableVisitor(TraversingVisitor):
-    def __init__(self):
+    def __init__(self, context: Optional["HogQLContext"] = None) -> None:
         super().__init__()
-        self.tables = set()
+        self.tables: set[str] = set()
+        self._context = context
+        self._seen_types: set[int] = set()
 
-    def visit_table_type(self, node):
+    def visit_table_type(self, node: ast.TableType) -> None:
         if isinstance(node.table, S3Table):
             self.tables.add(node.table.name)
         super().visit_table_type(node)
+
+    def visit_field_type(self, node: ast.FieldType) -> None:
+        node_id = id(node)
+        if node_id in self._seen_types:
+            return
+        self._seen_types.add(node_id)
+        self.visit(node.table_type)
+
+    def visit_lazy_join_type(self, node: ast.LazyJoinType) -> None:
+        node_id = id(node)
+        if node_id in self._seen_types:
+            return
+        self._seen_types.add(node_id)
+        join_table = node.lazy_join.join_table
+        if isinstance(join_table, S3Table):
+            self.tables.add(join_table.name)
+        elif self._context is not None:
+            try:
+                resolved = node.lazy_join.resolve_table(self._context)
+            except Exception:
+                resolved = None
+            if isinstance(resolved, S3Table):
+                self.tables.add(resolved.name)
+        super().visit_lazy_join_type(node)

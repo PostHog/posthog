@@ -8,7 +8,7 @@ commands. Django models remain implementation details of the product.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -64,6 +64,7 @@ __all__ = [
     "reconcile_stored_bucket_config",
     "resolve_team_earliest_event_date",
     "setup_duckgres_session",
+    "source_schema_trino_ready_at",
     "update_team_earliest_event_date",
     "validate_schema_name",
 ]
@@ -320,3 +321,11 @@ def setup_duckgres_session(
     extensions: tuple[str, ...] = ("ducklake", "httpfs", "delta"),
 ) -> None:
     storage.setup_duckgres_session(conn, extensions)
+
+
+def source_schema_trino_ready_at(*, team_id: int, schema_id: UUID, after: datetime) -> datetime | None:
+    from products.managed_warehouse.backend.source_job_state import (
+        source_schema_trino_ready_at as _source_schema_trino_ready_at,
+    )
+
+    return _source_schema_trino_ready_at(team_id=team_id, schema_id=schema_id, after=after)
