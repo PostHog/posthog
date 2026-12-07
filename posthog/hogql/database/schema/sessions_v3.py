@@ -50,8 +50,7 @@ SESSIONS_V3_COVERAGE_START_BY_REGION: dict[str, datetime] = {
     "US": datetime(2026, 10, 1, tzinfo=UTC),
 }
 
-# The min_timestamp that marks a raw_sessions_v3 row as holding no event. It is the last second of the DateTime64
-# range ClickHouse supports, so it loses to every event under min(), and it is still a date a client can read.
+# min_timestamp of a raw row that holds no event: the last second DateTime64 supports, so it loses to every event.
 SESSIONS_V3_NO_EVENT_MIN_TIMESTAMP = "2299-12-31 23:59:59"
 
 RAW_SESSIONS_FIELDS: dict[str, FieldOrTable] = {
@@ -492,9 +491,7 @@ def select_from_sessions_table_v3(
     if extra_where is not None:
         where = ast.And(exprs=[where, extra_where]) if where is not None else extra_where
 
-    # A session is the set of events that share a session id. A session id whose rows hold no event is not a
-    # session, and it has no start or end to report.
-    has_events = ast.CompareOperation(
+    session_has_events = ast.CompareOperation(
         op=ast.CompareOperationOp.Lt,
         left=ast.Call(name="min", args=[ast.Field(chain=[table_name, "min_timestamp"])]),
         right=ast.Call(
@@ -512,7 +509,7 @@ def select_from_sessions_table_v3(
         select_from=ast.JoinExpr(table=ast.Field(chain=[table_name])),
         group_by=group_by_fields,
         where=where,
-        having=has_events,
+        having=session_has_events,
     )
 
 
