@@ -34,7 +34,7 @@ from products.data_catalog.backend.logic.definition_check import (
 )
 from products.data_catalog.backend.tests.threads import on_test_thread
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
-from products.data_tools.backend.facade.models import DataWarehouseExpression
+from products.data_tools.backend.facade.models import DataWarehouseExpression, DataWarehouseJoin
 
 
 class TestCheckOutcome(SimpleTestCase):
@@ -147,15 +147,29 @@ class TestCheckDefinitions(BaseTest):
             query={"kind": "HogQLQuery", "query": f"SELECT person_id FROM ({tag})"},
             columns={"person_id": {"hogql": "StringDatabaseField", "clickhouse": "String", "valid": True}},
         )
-        for name, expression in (("tagged_total", f"({tag})"), ("tagged_twice", "tagged_total + 1")):
+        for name, expression in (
+            ("tagged_total", f"({tag})"),
+            ("tagged_twice", "tagged_total + 1"),
+            ("tagged_view_size", "(SELECT count() FROM tagged_people)"),
+        ):
             DataWarehouseExpression.objects.for_team(self.team.id).create(
                 team=self.team, table_name="events", field_name=name, expression=expression
             )
+        DataWarehouseJoin.objects.create(
+            team=self.team,
+            source_table_name="events",
+            source_table_key="person_id",
+            joining_table_name="tagged_people",
+            joining_table_key="person_id",
+            field_name="tagged_link",
+        )
         definitions = {
             "direct": f"SELECT count() FROM ({tag})",
             "in_a_saved_view": "SELECT count() FROM tagged_people",
             "in_a_saved_expression": "SELECT sum(tagged_total) FROM events",
             "in_a_nested_saved_expression": "SELECT sum(tagged_twice) FROM events",
+            "in_a_view_that_a_saved_expression_reads": "SELECT sum(tagged_view_size) FROM events",
+            "in_a_view_that_a_view_link_joins": "SELECT count(tagged_link.person_id) FROM events",
         }
 
         with patch("posthog.hogql_queries.query_runner.get_query_runner") as get_query_runner:

@@ -6,6 +6,7 @@ that a person can save and run. A definition that runs out of time or memory is 
 
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import field
 from enum import StrEnum
 from typing import cast
 
@@ -14,7 +15,7 @@ from posthog.hogql.compilation import CompilationBudget, bounded_compilation, co
 from posthog.hogql.constants import HogQLGlobalSettings, LimitContext
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
-from posthog.hogql.database.models import SavedQuery
+from posthog.hogql.database.models import LazyJoin, SavedQuery
 from posthog.hogql.errors import BaseHogQLError, ImpossibleASTError, ServerConfigurationQueryError, TransientQueryError
 from posthog.hogql.functions.prompt_jev import is_decision_call
 from posthog.hogql.hogqlx import HOGQLX_COMPONENTS, HOGQLX_TAGS
@@ -130,54 +131,93 @@ class _QueryTagFinder(TraversingVisitor):
         super().visit_join_expr(node)
 
 
-def tagged_expression_names(team: Team) -> frozenset[str]:
-    """The names of the team's saved expressions that hold a query tag, also through another saved expression.
+@frozen
+class QueryTagSources:
+    """What the resolver puts into a query by name, besides the saved views that the query reads.
 
-    The resolver inlines a saved expression after the scan of the query text, so the scan matches these names. A name
-    that another table also uses matches too, which only fails a definition that would have run.
+    ``expressions`` holds the bodies of the saved expressions, and ``joined_views`` the bodies of the saved views that
+    a view link joins, each by the field name that a query uses.
     """
-    names_in: dict[str, set[str]] = {}
-    tagged: set[str] = set()
-    for field_name, expression in DataWarehouseExpression.objects.for_team(team.id).values_list(
-        "field_name", "expression"
-    ):
+
+    expressions: Mapping[str, tuple[ast.Expr, ...]] = field(default_factory=dict)
+    joined_views: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+
+
+def query_tag_sources(team: Team, database: Database) -> QueryTagSources:
+    """The team's saved expressions and view links, for the scan for query tags.
+
+    The scan matches a name in any field, so a name that another table also uses matches too. That only fails a
+    definition that would have run. The database reads only the active expressions of the default warehouse, and so
+    does this read.
+    """
+    expressions: dict[str, list[ast.Expr]] = {}
+    rows = (
+        DataWarehouseExpression.objects.for_team(team.id)
+        .filter(connection_id__isnull=True)
+        .exclude(deleted=True)
+        .values_list("field_name", "expression")
+    )
+    for field_name, expression in rows:
         try:
-            parsed = parse_expr(expression)
+            expressions.setdefault(field_name, []).append(parse_expr(expression))
         except BaseHogQLError:
             continue
-        finder = _QueryTagFinder()
-        finder.visit(parsed)
-        if finder.found:
-            tagged.add(field_name)
-        names_in[field_name] = finder.names
-    while reaching := {name for name, names in names_in.items() if name not in tagged and names & tagged}:
-        tagged |= reaching
-    return frozenset(tagged)
+    joined_views: dict[str, list[str]] = {}
+    for table_name in database.get_all_table_names():
+        try:
+            table = database.get_table(table_name)
+        except Exception:
+            continue
+        for field_name, table_field in table.fields.items():
+            if not isinstance(table_field, LazyJoin):
+                continue
+            joined = table_field.join_table
+            if isinstance(joined, str):
+                try:
+                    joined = database.get_table(joined)
+                except Exception:
+                    continue
+            if isinstance(joined, SavedQuery):
+                joined_views.setdefault(field_name, []).append(joined.query)
+    return QueryTagSources(
+        expressions={name: tuple(bodies) for name, bodies in expressions.items()},
+        joined_views={name: tuple(bodies) for name, bodies in joined_views.items()},
+    )
 
 
 @bounded_compilation
-def _expands_a_query_tag(query: ast.AST, database: Database, tagged_expressions: frozenset[str]) -> bool:
-    """Whether the query, a saved view that it reads, or a saved expression that it names holds a query tag.
+def _expands_a_query_tag(query: ast.AST, database: Database, sources: QueryTagSources) -> bool:
+    """Whether the query holds a query tag, or puts one in through a saved view, a saved expression or a view link.
 
-    The scan parses saved views before HogQL compiles the query, so it charges each view to the compilation budget.
+    The scan follows each body that it puts in, so it also finds a tag in a view that an expression reads. It parses
+    saved views before HogQL compiles the query, so it charges each view to the compilation budget.
     """
-    seen: set[str] = set()
-    queries = [query]
-    while queries:
+    budget = cast(CompilationBudget, compilation_budget.get())
+    seen_tables: set[str] = set()
+    seen_names: set[str] = set()
+    nodes: list[ast.AST] = [query]
+    while nodes:
         finder = _QueryTagFinder()
-        finder.visit(queries.pop())
-        if finder.found or finder.names & tagged_expressions:
+        finder.visit(nodes.pop())
+        if finder.found:
             return True
-        for name in finder.tables - seen:
-            seen.add(name)
+        views: list[str] = []
+        for name in finder.names - seen_names:
+            seen_names.add(name)
+            nodes.extend(sources.expressions.get(name, ()))
+            views.extend(sources.joined_views.get(name, ()))
+        for name in finder.tables - seen_tables:
+            seen_tables.add(name)
             try:
                 table = database.get_table(name)
             except Exception:
                 # An unknown table fails at resolution, before any tag in it can expand.
                 continue
             if isinstance(table, SavedQuery):
-                cast(CompilationBudget, compilation_budget.get()).expand_view(table.query)
-                queries.append(parse_select(table.query))
+                views.append(table.query)
+        for view in views:
+            budget.expand_view(view)
+            nodes.append(parse_select(view))
     return False
 
 
@@ -212,17 +252,17 @@ def _with_row_limit(query: ast.SelectQuery | ast.SelectSetQuery) -> ast.SelectQu
 
 
 def check_definition(
-    team: Team, database: Database, definition: str, tagged_expressions: frozenset[str] = frozenset()
+    team: Team, database: Database, definition: str, tag_sources: QueryTagSources | None = None
 ) -> DefinitionCheck:
     """Resolve the definition in the team's schema, then run it with a short time limit and a small row limit.
 
-    ``database`` is the team's HogQL database, built once for every check of a run. ``tagged_expressions`` holds the
-    names from ``tagged_expression_names``.
+    ``database`` is the team's HogQL database, and ``tag_sources`` comes from ``query_tag_sources``. A run builds both
+    once for all of its checks.
     """
     try:
         query = parse_select(definition)
         # A metric is plain SQL, so a definition that would run a query runner during resolution fails unresolved.
-        if _expands_a_query_tag(query, database, tagged_expressions):
+        if _expands_a_query_tag(query, database, tag_sources or QueryTagSources()):
             return DefinitionCheck(outcome=CheckOutcome.FAILED, error_type="QueryTag")
         # The run applies the team's modifiers, which can inline a cohort, so the resolution applies them too.
         modifiers = create_default_modifiers_for_team(team)
@@ -275,7 +315,7 @@ async def check_definitions(
     if not definitions:
         return {}
     database = await database_sync_to_async(_team_database, thread_sensitive=False)(team)
-    tagged_expressions = await database_sync_to_async(tagged_expression_names, thread_sensitive=False)(team)
+    tag_sources = await database_sync_to_async(query_tag_sources, thread_sensitive=False)(team, database)
     heartbeat()
     semaphore = asyncio.Semaphore(_CHECK_CONCURRENCY)
     checks: dict[str, DefinitionCheck] = {}
@@ -285,7 +325,7 @@ async def check_definitions(
             if may_continue is not None and not await may_continue():
                 return
             checks[key] = await database_sync_to_async(check_definition, thread_sensitive=False)(
-                team, database, definition, tagged_expressions
+                team, database, definition, tag_sources
             )
         heartbeat()
 
