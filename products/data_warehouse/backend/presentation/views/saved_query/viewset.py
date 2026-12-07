@@ -978,12 +978,18 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         The update does not change what those models compute, so none of them is rebuilt. Nothing is renamed
         when any of them is blocked.
         """
+        from products.data_modeling.backend.facade.api import assert_user_can_read_saved_query
+
         with self._reporting_rename("apply") as report:
             saved_query: DataWarehouseSavedQuery = self.get_object()
             body = SavedQueryRenameRequestSerializer(data=request.data)
             body.is_valid(raise_exception=True)
             old_name = saved_query.name
             new_name, context = self._validated_new_name(saved_query, body.validated_data["name"])
+            if saved_query.engine.can_materialize.available:
+                assert_user_can_read_saved_query(
+                    saved_query, cast(User, request.user), database=context.get("database")
+                )
 
             def authorize(plan: ModelRenamePlan) -> None:
                 report.plan = plan

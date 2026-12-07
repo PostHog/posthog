@@ -703,6 +703,23 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
         self.view.refresh_from_db()
         self.assertEqual((self.view.name, self.view.query["query"]), ("view_over_restricted", stored_sql))
 
+    def test_the_rename_action_refuses_a_view_that_reads_a_denied_property(self):
+        self._deny_event_property_to_editor("secret_field")
+        self.view.query = {"kind": "HogQLQuery", "query": "select properties.secret_field from events"}
+        self.view.save()
+        plan = self.client.post(f"{self._base()}/rename_plan/", {"name": "renamed_view"}, format="json")
+        self.assertEqual(plan.status_code, status.HTTP_200_OK, plan.content)
+
+        response = self.client.post(
+            f"{self._base()}/rename/",
+            {"name": "renamed_view", "plan_token": plan.json()["plan_token"]},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.content)
+        self.view.refresh_from_db()
+        self.assertEqual(self.view.name, "view_over_restricted")
+
     def test_creating_a_view_that_reads_a_denied_property_is_denied(self):
         self._deny_event_property_to_editor("secret_field")
 
