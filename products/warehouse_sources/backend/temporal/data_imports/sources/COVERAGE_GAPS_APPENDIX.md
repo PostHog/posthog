@@ -10984,10 +10984,10 @@ Note: Alert sub-resource paths confirmed against the vendor SDK reference at htt
 
 Re-audited 2026-11-19 against: <https://github.com/opsgenie/opsgenie-go-sdk-v2>
 
-- [ ] `Incident notes (GET /v1/incidents/{id}/notes)` — Responder commentary on incidents we sync, the incident-side twin of alert_notes (high)
-- [ ] `Incident logs (GET /v1/incidents/{id}/logs)` — State change history per incident, the basis of incident MTTR (high)
-- [ ] `User contacts (GET /v2/users/{identifier}/contacts)` — Contact methods per synced user, to see who is reachable by SMS, voice or email (medium)
-- [ ] `Alert policies (GET /v2/policies/alert)` — Alert processing rules that explain why alerts were suppressed or changed (medium)
+- [x] `Incident notes (GET /v1/incidents/{id}/notes)` — Responder commentary on incidents we sync, the incident-side twin of alert_notes (high) — shipped as `incident_notes`
+- [x] `Incident logs (GET /v1/incidents/{id}/logs)` — State change history per incident, the basis of incident MTTR (high) — shipped as `incident_logs`
+- [x] `User contacts (GET /v2/users/{identifier}/contacts)` — Contact methods per synced user, to see who is reachable by SMS, voice or email (medium) — shipped as `user_contacts`
+- [x] `Alert policies (GET /v2/policies/alert)` — Alert processing rules that explain why alerts were suppressed or changed (medium) — shipped as `alert_policies` (global policies; team policies need a `teamId` per team)
 - [ ] `Team routing rules (GET /v2/teams/{identifier}/routing-rules)` — How alerts route to each synced team (medium)
 - [ ] `Custom user roles (GET /v2/roles)` — Role definitions that resolve the role on synced users and team members (low)
 - [ ] `Team logs (GET /v2/teams/{identifier}/logs)` — Change log per team for membership and config audits (low)
