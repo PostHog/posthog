@@ -86,6 +86,7 @@ const TAB_TITLE_FONT = '600 32px system-ui, sans-serif'
 
 /** An image's size, read without decoding its pixels. */
 function imageSize(image: Blob): Promise<{ width: number; height: number }> {
+    // oxlint-disable-next-line react-doctor/no-create-object-url-without-revoke
     const url = URL.createObjectURL(image)
     const element = new Image()
     return new Promise<{ width: number; height: number }>((resolve, reject) => {

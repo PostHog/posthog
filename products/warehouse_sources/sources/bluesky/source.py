@@ -4,11 +4,11 @@ from products.warehouse_sources.sources.bluesky._config import BlueskySourceConf
 from products.warehouse_sources.sources.bluesky.bluesky import (
     BlueskyResumeConfig,
     bluesky_source,
+    fanout_rows,
     normalize_actor,
-    post_fanout_rows,
     validate_credentials as validate_bluesky_credentials,
 )
-from products.warehouse_sources.sources.bluesky.settings import ENDPOINTS, INCREMENTAL_FIELDS, POST_FANOUT_ENDPOINTS
+from products.warehouse_sources.sources.bluesky.settings import ENDPOINTS, FANOUT_ENDPOINTS, INCREMENTAL_FIELDS
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
     DataWarehouseSourceCategory,
@@ -28,9 +28,10 @@ from products.warehouse_sources.sources.sdk import (
     detect,
 )
 
-# Every table is keyed on the id the AT Protocol guarantees is globally unique: post AT-URIs are
-# scoped by the author's own DID, and account DIDs are unique across the whole network. Post
-# fan-out tables also carry the parent post's URI, since one account can like many posts.
+# Every table is keyed on the id the AT Protocol guarantees is globally unique: post and list
+# AT-URIs are scoped by the author's own DID, and account DIDs are unique across the whole network.
+# Fan-out tables also carry the parent's URI, since one account can like many posts, and the
+# feed can hold two posts of the same thread.
 PRIMARY_KEYS: dict[str, list[str]] = {
     "Profile": ["did"],
     "Posts": ["uri"],
@@ -38,19 +39,27 @@ PRIMARY_KEYS: dict[str, list[str]] = {
     "Follows": ["did"],
     "Likes": ["post_uri", "actor_did"],
     "Quotes": ["quoted_post_uri", "uri"],
+    "Reposts": ["post_uri", "did"],
+    "Replies": ["thread_post_uri", "uri"],
+    "Lists": ["uri"],
+    "ListMembers": ["list_uri", "uri"],
 }
 
 # Stable, top-level datetime fields only (see partition-key-stability guidance): `indexedAt` is
 # set once when the AppView first indexes a post and isn't documented to change after that, and
 # an account's own `createdAt` never changes. Nested fields (e.g. the post record's own
 # `createdAt`) are avoided here since this source doesn't rely on the pipeline's nested-column
-# flattening convention. Profile is a single row per sync, so it isn't partitioned.
+# flattening convention. Profile is a single row per sync, so it isn't partitioned, and a
+# ListMembers row has no top-level datetime field.
 PARTITION_FIELDS: dict[str, list[str]] = {
     "Posts": ["indexedAt"],
     "Followers": ["createdAt"],
     "Follows": ["createdAt"],
     "Likes": ["indexedAt"],
     "Quotes": ["indexedAt"],
+    "Reposts": ["createdAt"],
+    "Replies": ["indexedAt"],
+    "Lists": ["indexedAt"],
 }
 
 
@@ -123,12 +132,12 @@ class BlueskySource(ResumableSource[BlueskySourceConfig, BlueskyResumeConfig]):
     ) -> SourceResponse:
         actor = normalize_actor(config.actor)
         partition_keys = PARTITION_FIELDS.get(inputs.schema_name)
-        if inputs.schema_name in POST_FANOUT_ENDPOINTS:
+        if inputs.schema_name in FANOUT_ENDPOINTS:
             return SourceResponse(
                 name=inputs.schema_name,
-                items=lambda: post_fanout_rows(actor, inputs.schema_name, resumable_source_manager),
+                items=lambda: fanout_rows(actor, inputs.schema_name, resumable_source_manager),
                 primary_keys=PRIMARY_KEYS[inputs.schema_name],
-                partition_mode="datetime",
+                partition_mode="datetime" if partition_keys else None,
                 partition_keys=partition_keys,
             )
 
@@ -155,8 +164,8 @@ class BlueskySource(ResumableSource[BlueskySourceConfig, BlueskyResumeConfig]):
             category=DataWarehouseSourceCategory.MARKETING___EMAIL,
             label="Bluesky",
             caption=(
-                "Sync a Bluesky account's profile, posts, followers, follows, and the likes and quotes "
-                "on its posts. Uses Bluesky's "
+                "Sync a Bluesky account's profile, posts, followers, follows, lists and list members, "
+                "and the likes, reposts, quotes and replies on its posts. Uses Bluesky's "
                 "public AppView API, so you only need the handle or DID you want to track, not an "
                 "account password or app password."
             ),

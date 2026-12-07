@@ -304,6 +304,11 @@ def test_retry_on_transient_api_error_does_not_retry_non_transient():
         requests.exceptions.ConnectionError("Connection aborted."),
         requests.exceptions.ReadTimeout("Read timed out. (read timeout=120.0)"),
         requests.exceptions.ChunkedEncodingError("Connection broken: ConnectionResetError(104, ...)"),
+        # google-auth wraps a read timeout fetching our own service-account token the same way,
+        # as a `TransportError` rather than a raw `requests` exception.
+        google_auth_exceptions.TransportError(
+            "HTTPSConnectionPool(host='oauth2.googleapis.com', port=443): Read timed out. (read timeout=30.0)"
+        ),
     ],
 )
 def test_retry_on_transient_api_error_bubbles_network_error_after_max_retries(error):

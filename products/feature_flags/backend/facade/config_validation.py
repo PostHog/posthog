@@ -28,6 +28,7 @@ weights totalling 100, byte limits) come from its literal registry.
 import re
 import sys
 import json
+import math
 from collections.abc import Callable, Mapping
 from dataclasses import field
 from decimal import Decimal
@@ -108,6 +109,10 @@ _EXACT_OPERATORS = frozenset({"exact", "is_not"})
 # inside the list.
 _TEXT_COMPARISON_OPERATORS = _EXACT_OPERATORS | _STRING_VALUE_OPERATORS
 _TEXT_NUMBER_DETAIL = 'This operator compares text, so send a number as a string, such as "7".'
+# The contract schema's syntax for a gt, gte, lt or lte string. Python's `$` also matches before a final newline, so it
+# is checked with `fullmatch`; `float` alone would also read spaces, underscores, Unicode digits, "inf" and "nan".
+_NUMERIC_STRING = re.compile(r"^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$")
+_NUMERIC_DETAIL = 'Must be a number, or a string that holds a finite decimal number such as "7.5".'
 
 _ROOT_FIELDS = frozenset({"version", "return_type", "default_value", "rules", "aggregation_group_type_index"})
 # v1-only top-level keys a v2 document must never carry.
@@ -235,7 +240,7 @@ class ValidatedRule:
 class ValidatedConfig:
     """An admitted person-assigned config; the family is fixed, so only the evaluated fields vary."""
 
-    default_value: str | None  # canonical JSON text; None is a null default
+    default_value: str | None  # canonical JSON text; None is the null default of a non-boolean flag
     rules: tuple[ValidatedRule, ...]  # stored order, which is evaluation order
 
 
@@ -271,14 +276,14 @@ def validate_config(document: object, *, limits: ValidationLimits) -> ValidatedC
         value_check = _VALUE_CHECKS[document["return_type"]]
     if "default_value" not in document:
         errors.append(_required("filters.default_value"))
-    elif value_check is not None and document["default_value"] is not None:
+    elif value_check is not None:
         accepts, detail = value_check
-        if not accepts(document["default_value"]):
-            errors.append(
-                ConfigError(
-                    code="invalid", detail=f"{detail.removesuffix('.')}, or null.", attr="filters.default_value"
-                )
-            )
+        default = document["default_value"]
+        # A boolean flag's default is true or false; the other return types may delegate to the caller with null.
+        nullable = document["return_type"] != "boolean"
+        if not (accepts(default) or (nullable and default is None)):
+            detail = f"{detail.removesuffix('.')}, or null." if nullable else detail
+            errors.append(ConfigError(code="invalid", detail=detail, attr="filters.default_value"))
     if _field(document, "aggregation_group_type_index", "filters", errors, (_is_int, "Must be an integer."), False):
         errors.append(
             ConfigError(
@@ -577,8 +582,8 @@ def _property_value_error(operator: str, value: Any) -> str | None:
         return "Must be a date."
     if operator in _STRING_VALUE_OPERATORS and not isinstance(value, str):
         return "Must be a string."
-    if operator in _NUMERIC_COMPARISON_OPERATORS and not (isinstance(value, str) or _is_number(value)):
-        return "Must be a number or a string."
+    if operator in _NUMERIC_COMPARISON_OPERATORS and not (_is_number(value) or _is_numeric_string(value)):
+        return _NUMERIC_DETAIL
     if operator in _LIST_VALUE_OPERATORS and not isinstance(value, list):
         return "Must be an array."
     if operator in SEMVER_OPERATORS and not (
@@ -721,6 +726,10 @@ def _is_number(value: object) -> TypeGuard[int | float]:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return False
     return -sys.float_info.max <= value <= sys.float_info.max
+
+
+def _is_numeric_string(value: object) -> bool:
+    return isinstance(value, str) and _NUMERIC_STRING.fullmatch(value) is not None and math.isfinite(float(value))
 
 
 def _has_finite_numbers(value: object) -> bool:

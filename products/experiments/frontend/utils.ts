@@ -260,6 +260,7 @@ export function percentageDistribution(variantCount: number): number[] {
 
 export function isEvenlyDistributed(variants: MultivariateFlagVariant[]): boolean {
     const evenPercentages = percentageDistribution(variants.length)
+    // oxlint-disable-next-line react-doctor/js-length-check-first
     return variants.every((variant, index) => variant.rollout_percentage === evenPercentages[index])
 }
 

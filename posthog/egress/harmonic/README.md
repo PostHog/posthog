@@ -16,11 +16,12 @@ The default sits above that on purpose. The `BATCH` reserve floors to 4 of 15 un
 
 The default reserve ladder applies, and it matters here, because the lanes carry very different traffic:
 
-- `CRITICAL`: signup enrichment and the ICP re-enrichment sweep, inside a short Temporal activity budget.
-- `BATCH`: the Salesforce enrichment sweep, which yields to them.
+- `CRITICAL`: signup enrichment, its recheck, and the ICP re-enrichment sweep, inside a short Temporal activity budget.
+- `BATCH`: work that yields to them. These are the Salesforce enrichment sweep and its debug run, the daily enrichment status poll, and the `backfill_harmonic_ownership` command.
 
 The client is `ee/billing/salesforce_enrichment/harmonic_client.py`.
-Every caller passes its lane. A call to `harmonic_request` without one gets `NORMAL`, so it can be shed.
+`AsyncHarmonicClient` and `HarmonicEnrichmentProvider` take no default lane, so every caller passes one. A call to `harmonic_request` without one gets `NORMAL`, so it can be shed.
+The status poll lets a shed reach its Temporal activity retry. A batch that stays shed keeps its URNs for the next daily run.
 The bulk sweep paces with `pace_seconds_harmonic` and `admission_interval_harmonic` rather than getting denied.
 It keeps up to 24 company lookups in flight while each request draws from the shared budget.
 It paces every request, the `www.` fallback included, at 80% of the `BATCH` share.
@@ -35,7 +36,7 @@ Check a live response with the API key before you build a dashboard or tune the 
 Harmonic documents no reset header, so the domain declares no reset gauge.
 The counter is `harmonic_api_requests_total`.
 `harmonic_api_request_duration_seconds` measures the HTTP request through response headers after admission. It labels source, priority, endpoint, and response or exception outcome.
-`harmonic_api_admission_wait_seconds` measures the bulk client's pacing wait, including time queued behind its pacing lock. It labels source and priority.
+`harmonic_api_admission_wait_seconds` measures the bulk client's pacing wait, including time queued behind its pacing lock. It labels source and priority. A pacing caller records it through `record_admission_wait_harmonic` in `limiter.py`, next to the pacing helpers.
 Unknown sources and endpoints use an `other` label to keep the metric series bounded.
 
 ## Auth

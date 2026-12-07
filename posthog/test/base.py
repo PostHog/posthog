@@ -84,10 +84,6 @@ from posthog.clickhouse.query_log_archive import (
     SHARDED_QUERY_LOG_ARCHIVE_V3_TABLE_SQL,
     WRITABLE_QUERY_LOG_ARCHIVE_V3_TABLE_SQL,
 )
-from posthog.clickhouse.replay_metadata_purge import (
-    DROP_REPLAY_METADATA_PURGE_WORKLIST_TABLE_SQL,
-    REPLAY_METADATA_PURGE_WORKLIST_TABLE_SQL,
-)
 from posthog.cloud_utils import TEST_clear_instance_license_cache
 from posthog.dataclasses import frozen
 from posthog.errors import CHQueryErrorUnknownTable
@@ -235,8 +231,10 @@ from products.product_analytics.backend.facade.models import Insight
 from products.session_replay.backend.facade.clickhouse import (
     DISTRIBUTED_SESSION_REPLAY_EVENTS_TABLE_SQL,
     DROP_KAFKA_SESSION_REPLAY_EVENTS_TABLE_SQL,
+    DROP_REPLAY_METADATA_PURGE_WORKLIST_TABLE_SQL,
     DROP_SESSION_REPLAY_EVENTS_TABLE_SQL,
     KAFKA_SESSION_REPLAY_EVENTS_TABLE_SQL,
+    REPLAY_METADATA_PURGE_WORKLIST_TABLE_SQL,
     SESSION_REPLAY_EVENTS_TABLE_SQL,
 )
 

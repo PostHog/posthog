@@ -21,7 +21,7 @@ import { ApiClient } from '@/api/client'
 import { GuidanceEngine } from '@/hono/guidance/engine'
 import type { GuidanceRule } from '@/hono/guidance/rule-schema'
 import { MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG } from '@/hono/guidance/rules'
-import { MCP_GUIDANCE_REPLAY_VISION_FLAG, MCP_GUIDANCE_SQL_SCHEMA_FLAG } from '@/hono/guidance/rules/sql'
+import { MCP_GUIDANCE_REPLAY_VISION_FLAG } from '@/hono/guidance/rules/sql'
 import { withSelfDrivingStatusNotes } from '@/hono/guidance/self-driving-status-note'
 import { InstructionsBuilder } from '@/hono/instructions'
 import type { ResolvedState } from '@/hono/request-state-resolver'
@@ -75,7 +75,7 @@ describe('ToolExecutor guidance notices', () => {
     function setup(
         mode: string,
         sqlHandler: (args: unknown) => unknown,
-        flag: string,
+        flag: string | undefined,
         callFlags = '',
         toolResultTokenLimit?: number
     ): {
@@ -107,7 +107,7 @@ describe('ToolExecutor guidance notices', () => {
             useSingleExec: mode === 'exec',
             suppressAnalytics: false,
             aiConsentGiven: true,
-            toolFeatureFlags: { [flag]: true },
+            toolFeatureFlags: flag ? { [flag]: true } : {},
             ...(toolResultTokenLimit
                 ? {
                       clientProfile: {
@@ -332,7 +332,7 @@ describe('ToolExecutor guidance notices', () => {
             () => {
                 throw new Error('Unknown column')
             },
-            MCP_GUIDANCE_SQL_SCHEMA_FLAG
+            undefined
         )
         await callSql('select a from b')
         await callSql('select a from b')
@@ -354,7 +354,7 @@ describe('ToolExecutor guidance notices', () => {
                 ? { build: () => issuesList, meta: undefined, rawInputSchema: undefined, definition: undefined }
                 : undefined
         )
-        const emptyRule: GuidanceRule = {
+        const emptyRule: GuidanceRule & { flag: string } = {
             id: 'empty-result-rule',
             flag: 'mcp-guidance-empty-result',
             trigger: { tool: issuesList.name, resultEmpty: true, outcome: 'success', presets: ['user'] },

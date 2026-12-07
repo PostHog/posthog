@@ -39,6 +39,7 @@ export const renderWorkflowLogMessage = (
 
         if (matchesActionRegex) {
             const actionId = matchesActionRegex[1]
+            // oxlint-disable-next-line react-doctor/js-index-maps
             const action = workflow.actions.find((action) => action.id === actionId)
 
             const step = action ? getHogFlowStep(action, {}) : undefined

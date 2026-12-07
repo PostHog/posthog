@@ -128,6 +128,7 @@ Optional: to also sync the Notion Admin API tables, enter an organization bot to
 - `permission_groups` and `permission_group_members`: `permission-group:read`
 - `user_credit_usage`: `user:read`
 - `agent_credit_usage`: `workflows:read`
+- `credit_access_policies` and `credit_access_policy_assignments`: `credit-limit-policy:read`
 """,
             iconPath="/static/services/notion.png",
             docsUrl="https://posthog.com/docs/cdp/sources/notion",
@@ -149,7 +150,7 @@ Optional: to also sync the Notion Admin API tables, enter an organization bot to
                         required=False,
                         placeholder="",
                         secret=True,
-                        caption="Only for the permission group and credit usage tables. Leave empty to sync everything else.",
+                        caption="Only for the permission group, credit usage and credit access policy tables. Leave empty to sync everything else.",
                     ),
                 ],
             ),

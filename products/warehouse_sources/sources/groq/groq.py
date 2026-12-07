@@ -16,6 +16,7 @@ from products.warehouse_sources.sources.sdk import (
 )
 
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+GROQ_NATIVE_BASE_URL = "https://api.groq.com/v1"
 
 
 @frozen
@@ -35,7 +36,7 @@ def _get_headers(api_key: str) -> dict[str, str]:
 
 def _paginator_for(config: GroqEndpointConfig) -> BasePaginator:
     # Only `batches` paginates, via a body cursor in `paging.next_cursor` echoed back as the `cursor`
-    # query param. An empty/absent cursor (or a non-dict `paging`) ends pagination. files and models
+    # query param. An empty/absent cursor (or a non-dict `paging`) ends pagination. The other endpoints
     # are single flat `data` arrays with no documented pagination.
     if config.paginated:
         return JSONResponseCursorPaginator(cursor_path="paging.next_cursor", cursor_param="cursor")
@@ -53,7 +54,7 @@ def groq_source(
 
     rest_config: RESTAPIConfig = {
         "client": {
-            "base_url": GROQ_BASE_URL,
+            "base_url": GROQ_BASE_URL if config.openai_compatible else GROQ_NATIVE_BASE_URL,
             # Auth (Bearer) is supplied via the framework auth config so the token is redacted from
             # logs and raised error messages; only the non-secret Accept header is set here.
             "headers": {"Accept": "application/json"},
@@ -67,7 +68,7 @@ def groq_source(
                 "name": endpoint,
                 "endpoint": {
                     "path": config.path,
-                    # All three list endpoints wrap results as {"object": "list", "data": [...]}.
+                    # All list endpoints wrap results as {"object": "list", "data": [...]}.
                     "data_selector": "data",
                     # A 200 whose body isn't the expected shape (non-object, or `data` not a list) is
                     # treated as a transient malformation and retried, not ingested as a stray row.

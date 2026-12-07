@@ -76,4 +76,14 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         "docs_url": "https://help.fieldpulse.com/api-reference/items/retrieve-items-list",
         "columns": {},
     },
+    "purchase_orders": {
+        "description": "Purchase orders for materials from vendors, linked to customers, jobs, projects, and invoices.",
+        "docs_url": "https://help.fieldpulse.com/api-reference/purchase-orders/retrieve-purchase-orders-list",
+        "columns": {},
+    },
+    "comments": {
+        "description": "Comments that users add to customers, jobs, projects, invoices, and other records.",
+        "docs_url": "https://help.fieldpulse.com/api-reference/comments/retrieve-comments-list",
+        "columns": {},
+    },
 }
