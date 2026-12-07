@@ -1,4 +1,4 @@
-import { MakeLogicType, connect, kea, path, props } from 'kea'
+import { MakeLogicType, connect, kea, key, path, props } from 'kea'
 
 import { activityLogLogic } from 'lib/components/ActivityLog/activityLogLogic'
 
@@ -21,8 +21,9 @@ export interface queryHistoryLogicValues {
 export type queryHistoryLogicType = MakeLogicType<queryHistoryLogicValues, {}, QueryHistoryLogicProps>
 
 export const queryHistoryLogic = kea<queryHistoryLogicType>([
-    path(['scenes', 'data-warehouse', 'editor', 'queryHistoryLogic']),
     props({} as QueryHistoryLogicProps),
+    key((props) => props.id),
+    path((key) => ['scenes', 'data-warehouse', 'editor', 'queryHistoryLogic', key]),
     connect(({ id }: QueryHistoryLogicProps) => ({
         values: [
             activityLogLogic({ scope: ActivityScope.DATA_WAREHOUSE_SAVED_QUERY, id: id }),

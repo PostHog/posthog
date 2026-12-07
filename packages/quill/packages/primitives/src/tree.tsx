@@ -68,6 +68,11 @@ interface FlatRow<T extends TreeNode> {
 
 const TYPEAHEAD_TIMEOUT_MS = 500
 
+/** Quotes and backslashes are escaped as themselves; line breaks can't stand in a CSS string, so they become hex escapes. */
+function escapeAttributeValue(value: string): string {
+    return value.replace(/["\\]/g, '\\$&').replace(/[\n\r\f]/g, (char) => `\\${char.charCodeAt(0).toString(16)} `)
+}
+
 const TreeRowFocusedContext = React.createContext(true)
 
 function isBranchNode(node: TreeNode): boolean {
@@ -142,7 +147,7 @@ function TreeInner<T extends TreeNode>(
     const getRowElement = React.useCallback(
         (id: string): HTMLElement | undefined =>
             containerRef.current?.querySelector<HTMLElement>(
-                `[role="treeitem"][data-tree-item-id="${id.replace(/["\\]/g, '\\$&')}"]`
+                `[role="treeitem"][data-tree-item-id="${escapeAttributeValue(id)}"]`
             ) ?? undefined,
         []
     )

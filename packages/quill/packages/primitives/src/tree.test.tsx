@@ -8,6 +8,9 @@ interface Node extends TreeNode {
     children?: Node[]
 }
 
+// Ids come from user data such as property names, so keyboard moves must find rows whatever the id holds.
+const BREAD_ID = 'bread "loaf"\nslice\\'
+
 const ITEMS: Node[] = [
     {
         id: 'fruit',
@@ -22,7 +25,7 @@ const ITEMS: Node[] = [
         textValue: 'Vegetables',
         children: [{ id: 'carrot', textValue: 'Carrot' }],
     },
-    { id: 'bread', textValue: 'Bread' },
+    { id: BREAD_ID, textValue: 'Bread' },
     { id: 'lazy', textValue: 'Lazy', hasChildren: true },
 ]
 
@@ -91,7 +94,7 @@ describe('Tree', () => {
         expect(tabbable().map((element) => element.textContent)).toEqual(['Banana'])
     })
 
-    it('leaves the tree in one Tab, past the focused row\'s actions only', async () => {
+    it("leaves the tree in one Tab, past the focused row's actions only", async () => {
         render(
             <>
                 <Harness
@@ -196,7 +199,7 @@ describe('Tree', () => {
         expect(onAction).not.toHaveBeenCalled()
 
         await userEvent.keyboard('{Enter}')
-        expect(onAction).toHaveBeenCalledWith(expect.objectContaining({ id: 'bread' }))
+        expect(onAction).toHaveBeenCalledWith(expect.objectContaining({ id: BREAD_ID }))
     })
 
     it('expands every sibling with *', async () => {
