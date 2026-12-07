@@ -61,7 +61,6 @@ from products.notebooks.backend.sql_v2_runs import (
     kernel_read_scopes,
     record_kernel_read_scopes,
     run_credential_denied_scopes,
-    stored_credential_denied_scopes,
     touch_run_progress,
 )
 from products.notebooks.backend.sql_v2_serializers import NotebookSQLV2DataPlaneRequestSerializer
@@ -131,18 +130,18 @@ def _assert_kernel_data_still_readable(
 ) -> None:
     """Raise `PermissionDenied` when the kernel caches data the run may no longer read.
 
-    The kernel uses cached frames without another fetch, so a scope lost after dispatch is only
-    caught here. The token's kernel is the one running the cell, even after a retry repoints the run.
+    The kernel uses cached frames without another fetch, and other executions on the same kernel can add
+    frames after dispatch, so only this check catches either. The token's kernel is the one running the
+    cell, even after a retry repoints the run.
     """
     run = NotebookNodeRun.objects.for_team(team_id).filter(id=run_id).select_related("team", "user").first()
-    if run is None:
+    # HogQL cells run in the data plane, not the kernel, so they can't use its frames.
+    if run is None or run.node_type not in (NotebookNodeRun.NodeType.PYTHON, NotebookNodeRun.NodeType.DUCKDB):
         return
     read_scopes = kernel_read_scopes(team_id, UUID(token_runtime_id) if token_runtime_id else run.kernel_runtime_id)
-    # Dispatch kept the kernel clear of what the key was denied then, and legacy runs have no snapshot.
-    newly_denied = denied - stored_credential_denied_scopes(run.credential_denied_scopes)
-    if not newly_denied.isdisjoint(read_scopes):
+    if not denied.isdisjoint(read_scopes):
         raise PermissionDenied("The credential that started this run can't read data its kernel holds.")
-    if run.user is not None and run.node_type in (NotebookNodeRun.NodeType.PYTHON, NotebookNodeRun.NodeType.DUCKDB):
+    if run.user is not None:
         assert_read_scopes_readable(read_scopes, run.team, run.user)
 
 
@@ -157,12 +156,12 @@ def _interrupt_refused_run(team_id: int, run_id: str, runtime_id: str | None) ->
 
 
 def _send_refused_run_interrupt(team_id: int, run_id: str, runtime_id: str | None) -> bool:
-    run = (
-        NotebookNodeRun.objects.for_team(team_id)
-        .filter(id=run_id, status=NotebookNodeRun.Status.RUNNING)
-        .select_related("notebook", "user")
-        .first()
-    )
+    runs = NotebookNodeRun.objects.for_team(team_id).filter(id=run_id)
+    if not runtime_id:
+        runs = runs.filter(status=NotebookNodeRun.Status.RUNNING)
+    # With a signed runtime, a terminal row is still interrupted: a lost dispatch acknowledgement can fail the
+    # row while the kernel keeps executing the cell.
+    run = runs.select_related("notebook", "user").first()
     if run is None or run.node_type == NotebookNodeRun.NodeType.HOGQL:
         return False
     runtime = None

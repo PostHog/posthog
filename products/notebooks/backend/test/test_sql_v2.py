@@ -916,6 +916,8 @@ class TestSQLV2Run(APIBaseTest):
                 None,
                 403,
             ),
+            # Another execution on the same kernel can cache traces after this run's clean dispatch.
+            ("kernel_gained_traces_after_dispatch", ["notebook:write", "query:read"], "gain_cached", None, 403),
             ("key_deleted_after_dispatch", ["notebook:write", "query:read", "tracing:read"], "delete", None, 403),
             (
                 "owner_deactivated_after_dispatch",
@@ -977,7 +979,7 @@ class TestSQLV2Run(APIBaseTest):
             notebook=self.notebook,
             notebook_short_id=self.notebook.short_id,
             user=self.user,
-            read_scopes=["tracing"] if key_change == "narrow_cached" else [],
+            read_scopes=["tracing"] if key_change in ("narrow_cached", "gain_cached") else [],
         )
         NotebookNodeRun.objects.for_team(self.team.id).filter(id=run_id).update(kernel_runtime_id=runtime.id)
         # The sandbox holds only the data-plane token, and a session would let middleware answer for a deactivated org.
@@ -1045,10 +1047,11 @@ class TestSQLV2Run(APIBaseTest):
         self.assertEqual(denied_at_enqueue, [] if expected_denied is None else [frozenset(expected_denied)])
         status = self.client.get("/internal/notebooks/data_plane/query/q1/", HTTP_AUTHORIZATION=f"Bearer {token}")
         self.assertEqual(status.status_code, expected_status)
-        if key_change in ("narrow", "narrow_cached"):
+        if key_change in ("narrow", "narrow_cached", "gain_cached"):
+            refused = key_change != "narrow"
             with patch("products.notebooks.backend.sql_v2_data_plane.interrupt_sql_v2_run") as interrupt:
                 self.client.post("/api/notebooks/sandbox/heartbeat/", HTTP_AUTHORIZATION=f"Bearer {token}")
-            self.assertEqual(interrupt.call_count, 1 if key_change == "narrow_cached" else 0)
+            self.assertEqual(interrupt.call_count, 1 if refused else 0)
             with patch(
                 "products.notebooks.backend.sql_v2_data_plane.enqueue_process_query_task",
                 return_value=SimpleNamespace(id="q2"),
@@ -1059,14 +1062,14 @@ class TestSQLV2Run(APIBaseTest):
                     content_type="application/json",
                     HTTP_AUTHORIZATION=f"Bearer {token}",
                 )
-            self.assertEqual(ungated.status_code, 403 if key_change == "narrow_cached" else 202)
-            self.assertEqual(enqueue_ungated.call_count, 0 if key_change == "narrow_cached" else 1)
+            self.assertEqual(ungated.status_code, 403 if refused else 202)
+            self.assertEqual(enqueue_ungated.call_count, 0 if refused else 1)
             ungated_status = SimpleNamespace(**{**vars(_TRACE_STATUS), "labels": ["read-scopes-recorded"]})
             with patch("products.notebooks.backend.sql_v2_data_plane.get_query_status", return_value=ungated_status):
                 queued_before = self.client.get(
                     "/internal/notebooks/data_plane/query/q0/", HTTP_AUTHORIZATION=f"Bearer {token}"
                 )
-            self.assertEqual(queued_before.status_code, 403 if key_change == "narrow_cached" else 200)
+            self.assertEqual(queued_before.status_code, 403 if refused else 200)
 
     @patch("products.notebooks.backend.sql_v2_dispatch.start_sql_v2_run_workflow")
     def test_python_node_referencing_a_never_run_node_is_rejected(self, mock_start):
@@ -2571,6 +2574,16 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
                 "heartbeat",
                 NotebookNodeRun.Status.RUNNING,
                 True,
+                NotebookNodeRun.Status.FAILED,
+                False,
+                True,
+            ),
+            # A lost dispatch acknowledgement can fail the row while the kernel still runs the cell.
+            (
+                "heartbeat_of_a_failed_row_still_interrupts_its_kernel",
+                "heartbeat",
+                NotebookNodeRun.Status.FAILED,
+                False,
                 NotebookNodeRun.Status.FAILED,
                 False,
                 True,
