@@ -24,6 +24,7 @@ from products.tasks.backend.facade.github_readiness import get_team_github_readi
 
 RECOVERY_BATCH_SIZE = 25
 SWEEP_TEAM_BATCH_SIZE = 100
+SWEEP_DISPATCH_EXPIRY_SECONDS = 15 * 60
 
 
 @shared_task(queue=CeleryQueue.LONG_RUNNING.value, ignore_result=True, soft_time_limit=60, time_limit=90)
@@ -40,7 +41,9 @@ def sweep_github_outage_reports(after_team_id: int = 0) -> None:
         .distinct()[:SWEEP_TEAM_BATCH_SIZE]
     )
     for team_id in team_ids:
-        resume_github_blocked_reports.delay(team_id, temporary_only=True)
+        resume_github_blocked_reports.apply_async(
+            args=(team_id,), kwargs={"temporary_only": True}, expires=SWEEP_DISPATCH_EXPIRY_SECONDS
+        )
     if len(team_ids) == SWEEP_TEAM_BATCH_SIZE:
         sweep_github_outage_reports.delay(after_team_id=team_ids[-1])
 
