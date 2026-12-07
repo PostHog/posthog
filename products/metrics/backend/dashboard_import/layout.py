@@ -39,10 +39,10 @@ class GridPacker:
     def __init__(self) -> None:
         self._bottoms = [0] * GRID_COLUMNS
 
-    def place(self, *, x: int, w: int, h: int) -> GridLayout:
+    def place(self, *, x: int, w: int, h: int, floor: int = 0) -> GridLayout:
         width = min(max(w, 1), GRID_COLUMNS)
         left = min(max(x, 0), GRID_COLUMNS - width)
-        top = max(self._bottoms[left : left + width])
+        top = max(*self._bottoms[left : left + width], floor)
         height = max(h, 1)
         for column in range(left, left + width):
             self._bottoms[column] = top + height
@@ -130,7 +130,8 @@ def place_grafana_row(packer: GridPacker, boxes: list[RequestedBox]) -> dict[str
             cursor = start
             for offset in line:
                 box, width = row[group[offset]], widths[group[offset]]
-                placed[box.key] = packer.place(x=cursor, w=width, h=max(box.layout.h, box.min_h))
+                # The floor keeps a box in a column that is free above the group on the row of the group.
+                placed[box.key] = packer.place(x=cursor, w=width, h=max(box.layout.h, box.min_h), floor=top)
                 cursor += width
         left_limit = end
     return placed

@@ -191,6 +191,11 @@ def _grid_panel(panel_type: str, x: int, y: int, w: int, h: int) -> dict[str, An
             [(0, 0, 6), (6, 0, 6), (0, 2, 2), (2, 2, 2), (4, 2, 2), (0, 4, 2), (2, 4, 2), (4, 4, 2)],
             id="panels_below_the_minimum_width_wrap_beside_a_taller_panel",
         ),
+        pytest.param(
+            [_grid_panel("timeseries", 0, 0, 12, 8), *[_grid_panel("stat", 2 * index, 8, 2, 3) for index in range(6)]],
+            [(0, 0, 6), (0, 3, 2), (2, 3, 2), (4, 3, 2), (6, 3, 2), (8, 3, 2), (10, 3, 2)],
+            id="panels_that_move_apart_stay_below_the_panel_above_them",
+        ),
     ],
 )
 def test_grafana_panels_in_one_row_stay_side_by_side(

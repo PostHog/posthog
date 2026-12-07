@@ -153,8 +153,8 @@ def _text(value: Any, limit: int) -> str:
     return " ".join(value.split())[:limit]
 
 
-def _grid_order(panel: dict[str, Any]) -> tuple[int, int]:
-    return _grid_coordinate(panel, "y"), _grid_coordinate(panel, "x")
+def _reading_order(panels: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(panels, key=lambda panel: (_grid_coordinate(panel, "y"), _grid_coordinate(panel, "x")))
 
 
 def _requested_box(key: str, panel: dict[str, Any]) -> RequestedBox:
@@ -293,7 +293,7 @@ class GrafanaDashboardParser:
         items: list[tuple[dict[str, Any], GridLayout]] = []
         top_level = [panel for panel in _list(self._dashboard.get("panels")) if isinstance(panel, dict)]
         pending: list[dict[str, Any]] = []
-        for panel in sorted(top_level, key=_grid_order):
+        for panel in _reading_order(top_level):
             if panel.get("type") != "row":
                 pending.append(panel)
                 continue
@@ -305,7 +305,7 @@ class GrafanaDashboardParser:
                 packer.start_band()
             if panel.get("collapsed"):
                 children = [child for child in _list(panel.get("panels")) if isinstance(child, dict)]
-                items.extend(self._place_all(packer, sorted(children, key=_grid_order)))
+                items.extend(self._place_all(packer, _reading_order(children)))
         items.extend(self._place_all(packer, pending))
         return items
 
