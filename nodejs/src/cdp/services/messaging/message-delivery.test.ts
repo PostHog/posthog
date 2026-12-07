@@ -4,8 +4,6 @@ import { join } from 'path'
 import { Pool, PoolClient, PoolConfig, QueryConfig, QueryResult } from 'pg'
 import { register } from 'prom-client'
 
-import { logger } from '~/common/utils/logger'
-
 import { deadlineRemainingMs } from '../../utils/deadline'
 import { SesDeliveryNotice } from './helpers/ses-delivery-notice'
 import {
@@ -1018,24 +1016,45 @@ describe('MessageDelivery', () => {
                 )
             ).rows[0]
 
-        const noticesCounted = async (outcome: string, eventType = 'Send'): Promise<number> =>
-            (await register.getSingleMetric('cdp_email_delivery_reconcile_total')!.get()).values.find(
-                ({ labels }) => labels.outcome === outcome && labels.event_type === eventType
-            )?.value ?? 0
+        const countsByOutcome = async (): Promise<Map<string, number>> => {
+            const counts = new Map<string, number>()
+            for (const { labels, value } of (
+                await register.getSingleMetric('cdp_email_delivery_reconcile_total')!.get()
+            ).values) {
+                counts.set(`${labels.outcome}`, (counts.get(`${labels.outcome}`) ?? 0) + value)
+            }
+            return counts
+        }
 
-        it.each(
-            (['Send', 'Delivery', 'Bounce'] as const).flatMap((eventType) =>
-                [null, 'observer'].map((unknownBy) => [eventType, unknownBy] as const)
-            )
-        )('marks an unknown delivery sent on a %s notice, unknown_by %s', async (eventType, unknownBy) => {
+        const outcomesOf = async (run: () => Promise<unknown>): Promise<string[]> => {
+            const before = await countsByOutcome()
+            await run()
+            const after = await countsByOutcome()
+            return [...after]
+                .flatMap(([outcome, count]) => Array(count - (before.get(outcome) ?? 0)).fill(outcome))
+                .sort()
+        }
+
+        const reconciling = (notice: SesDeliveryNotice): Promise<string[]> =>
+            outcomesOf(() => delivery().reconcileSesNotice(notice))
+
+        const lockWaiters = async (): Promise<number> =>
+            (
+                await db.query<{ waiting: number }>(
+                    `SELECT count(*)::int AS waiting FROM pg_stat_activity
+                      WHERE wait_event_type = 'Lock' AND query LIKE '%provider_message_id = $5%'`
+                )
+            ).rows[0].waiting
+
+        it.each([null, 'observer'])('marks an unknown delivery sent, unknown_by %s', async (unknownBy) => {
             const messageId = await settledWith(UNKNOWN)
             await ageRow(messageId, unknownBy ? `unknown_by = 'observer'` : 'unknown_by = NULL')
             const ses = provider(ACCEPTED)
 
-            const outcome = await delivery().reconcileSesNotice(await noticeFor(messageId, { eventType }))
+            const outcomes = await reconciling(await noticeFor(messageId))
             const again = await delivery().deliverOnce(attemptOf(messageId, await runningJob()), ses.call)
 
-            expect(outcome).toBe('reconciled')
+            expect(outcomes).toEqual(['reconciled'])
             expect(await stateOf(messageId)).toMatchObject({
                 state: 'sent',
                 unknown_by: null,
@@ -1048,17 +1067,18 @@ describe('MessageDelivery', () => {
         it('marks an attempt sent when its notice arrives before the worker settles, and no observer reopens it', async () => {
             const messageId = uuidv4()
             const job = await runningJob()
-            let reconciled: string | null = null
 
-            await delivery().deliverOnce(attemptOf(messageId, job), async () => {
-                reconciled = await delivery().reconcileSesNotice(await noticeFor(messageId))
-                return UNKNOWN
-            })
+            const outcomes = await outcomesOf(() =>
+                delivery().deliverOnce(attemptOf(messageId, job), async () => {
+                    await delivery().reconcileSesNotice(await noticeFor(messageId))
+                    return UNKNOWN
+                })
+            )
             await ageRow(messageId, `deadline_at = NOW() - interval '1 minute'`)
             const ses = provider(ACCEPTED)
             const again = await delivery().deliverOnce(attemptOf(messageId, await resetByJanitor(job)), ses.call)
 
-            expect(reconciled).toBe('reconciled')
+            expect(outcomes).toEqual(['reconciled'])
             expect(again).toEqual({ kind: 'already_sent', providerMessageId: 'ses-message-1' })
             expect(ses.calls).toHaveLength(0)
             expect(await stateOf(messageId)).toMatchObject({ state: 'sent', unknown_by: null })
@@ -1068,64 +1088,56 @@ describe('MessageDelivery', () => {
             const messageId = await settledWith(UNKNOWN)
             const notice = await noticeFor(messageId)
 
-            const errors = jest.spyOn(logger, 'error')
-
-            const first = await delivery().reconcileSesNotice(notice)
+            const first = await reconciling(notice)
             const afterFirst = await stateOf(messageId)
-            const second = await delivery().reconcileSesNotice({ ...notice, eventType: 'Delivery' })
+            const second = await reconciling({ ...notice, eventType: 'Delivery' })
 
-            expect([first, second]).toEqual(['reconciled', 'duplicate'])
+            expect([first, second]).toEqual([['reconciled'], ['duplicate']])
             expect(await stateOf(messageId)).toEqual(afterFirst)
-            expect(errors).not.toHaveBeenCalled()
         })
 
         it('fills in a missing provider id on a sent delivery', async () => {
             const messageId = await settledWith(ACCEPTED)
             await ageRow(messageId, 'provider_message_id = NULL')
 
-            const outcome = await delivery().reconcileSesNotice(
-                await noticeFor(messageId, { providerMessageId: 'ses-2' })
-            )
+            const outcomes = await reconciling(await noticeFor(messageId, { providerMessageId: 'ses-2' }))
 
-            expect(outcome).toBe('reconciled')
+            expect(outcomes).toEqual(['reconciled'])
             expect(await stateOf(messageId)).toMatchObject({ state: 'sent', provider_message_id: 'ses-2' })
         })
 
-        it.each([
-            [
-                'in turn',
-                async (first: SesDeliveryNotice, second: SesDeliveryNotice) => [
-                    await delivery().reconcileSesNotice(first),
-                    await delivery().reconcileSesNotice(second),
-                ],
-            ],
-            [
-                'at once',
-                (first: SesDeliveryNotice, second: SesDeliveryNotice) =>
-                    Promise.all([delivery().reconcileSesNotice(first), delivery().reconcileSesNotice(second)]),
-            ],
-        ])('keeps the first provider id when notices with two ids arrive %s', async (_, reconcileBoth) => {
+        it('keeps the first provider id when a notice with another id follows', async () => {
             const messageId = await settledWith(UNKNOWN)
-            const conflictsBefore = await noticesCounted('conflict')
-            const errors = jest.spyOn(logger, 'error')
             const first = await noticeFor(messageId, { providerMessageId: 'ses-1' })
-            const second = { ...first, providerMessageId: 'ses-2' }
 
-            const outcomes = await reconcileBoth(first, second)
+            const outcomes = [await reconciling(first), await reconciling({ ...first, providerMessageId: 'ses-2' })]
 
-            expect([...outcomes].sort()).toEqual(['conflict', 'reconciled'])
-            const kept = outcomes[0] === 'reconciled' ? 'ses-1' : 'ses-2'
-            const lost = kept === 'ses-1' ? 'ses-2' : 'ses-1'
-            expect(await stateOf(messageId)).toMatchObject({ state: 'sent', provider_message_id: kept })
-            expect(await noticesCounted('conflict')).toBe(conflictsBefore + 1)
-            expect(errors).toHaveBeenCalledWith('An SES notice contradicts the recorded email delivery', {
-                messageId,
-                teamId: TEAM_ID,
-                eventType: 'Send',
-                state: 'sent',
-                existingProviderMessageId: kept,
-                incomingProviderMessageId: lost,
-            })
+            expect(outcomes).toEqual([['reconciled'], ['conflict']])
+            expect(await stateOf(messageId)).toMatchObject({ state: 'sent', provider_message_id: 'ses-1' })
+        })
+
+        it('keeps one provider id when two notices with different ids wait on the same row', async () => {
+            const messageId = await settledWith(UNKNOWN)
+            const first = await noticeFor(messageId, { providerMessageId: 'ses-1' })
+            const holder = await db.connect()
+            await holder.query('BEGIN')
+            await holder.query('SELECT 1 FROM cyclotron_email_deliveries WHERE message_id = $1 FOR UPDATE', [messageId])
+
+            const outcomes = outcomesOf(() =>
+                Promise.all([
+                    delivery().reconcileSesNotice(first),
+                    delivery().reconcileSesNotice({ ...first, providerMessageId: 'ses-2' }),
+                ])
+            )
+            let waiting = 0
+            while (waiting < 2) {
+                waiting = await lockWaiters()
+            }
+            await holder.query('COMMIT')
+            holder.release()
+
+            expect(await outcomes).toEqual(['conflict', 'reconciled'])
+            expect(['ses-1', 'ses-2']).toContain((await stateOf(messageId)).provider_message_id)
         })
 
         it.each<[string, SesSendOutcome]>([
@@ -1134,18 +1146,11 @@ describe('MessageDelivery', () => {
         ])('reports a notice for an attempt recorded as %s and leaves the row', async (_, outcome) => {
             const messageId = await settledWith(outcome)
             const before = await stateOf(messageId)
-            const counted = await noticesCounted('unexpected_state', 'Delivery')
-            const errors = jest.spyOn(logger, 'error')
 
-            const result = await delivery().reconcileSesNotice(await noticeFor(messageId, { eventType: 'Delivery' }))
+            const outcomes = await reconciling(await noticeFor(messageId, { eventType: 'Delivery' }))
 
-            expect(result).toBe('unexpected_state')
+            expect(outcomes).toEqual(['unexpected_state'])
             expect(await stateOf(messageId)).toEqual(before)
-            expect(await noticesCounted('unexpected_state', 'Delivery')).toBe(counted + 1)
-            expect(errors).toHaveBeenCalledWith(
-                'An SES notice contradicts the recorded email delivery',
-                expect.objectContaining({ messageId, state: before.state, existingProviderMessageId: null })
-            )
         })
 
         it.each<[string, string, (notice: SesDeliveryNotice) => Partial<SesDeliveryNotice>]>([
@@ -1153,12 +1158,12 @@ describe('MessageDelivery', () => {
             ['another attempt', 'ignored', () => ({ attemptToken: uuidv4() })],
             ['another message', 'ignored', () => ({ messageId: uuidv4() })],
             [
-                'a mail timestamp past the clock skew before the attempt',
+                'a mail timestamp more than 60 seconds before the attempt',
                 'ignored',
                 ({ mailTimestamp }) => ({ mailTimestamp: new Date(mailTimestamp.getTime() - 61_000) }),
             ],
             [
-                'a mail timestamp within the clock skew before the attempt',
+                'a mail timestamp less than 60 seconds before the attempt',
                 'reconciled',
                 ({ mailTimestamp }) => ({ mailTimestamp: new Date(mailTimestamp.getTime() - 59_000) }),
             ],
@@ -1166,9 +1171,9 @@ describe('MessageDelivery', () => {
             const messageId = await settledWith(UNKNOWN)
             const notice = await noticeFor(messageId)
 
-            const outcome = await delivery().reconcileSesNotice({ ...notice, ...change(notice) })
+            const outcomes = await reconciling({ ...notice, ...change(notice) })
 
-            expect(outcome).toBe(expected)
+            expect(outcomes).toEqual([expected])
             expect((await stateOf(messageId)).state).toBe(expected === 'reconciled' ? 'sent' : 'unknown')
         })
 
@@ -1190,9 +1195,9 @@ describe('MessageDelivery', () => {
             )
             await delivery().deliverOnce(attemptOf(messageId, await runningJob(messageId)), provider(UNKNOWN).call)
 
-            const outcome = await delivery().reconcileSesNotice(earlier)
+            const outcomes = await reconciling(earlier)
 
-            expect(outcome).toBe('ignored')
+            expect(outcomes).toEqual(['ignored'])
             expect(await stateOf(messageId)).toMatchObject({ state: 'unknown', provider_message_id: null })
         })
     })

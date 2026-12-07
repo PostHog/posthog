@@ -1,3 +1,5 @@
+import { UUID } from '~/common/utils/utils'
+
 import { SesEventRecord } from './ses-events'
 
 export const SES_MESSAGE_ID_TAG = 'ph_msg'
@@ -14,7 +16,6 @@ export type SesDeliveryNotice = {
     eventType: AcceptanceRecord['eventType']
 }
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const TEAM_ID = /^[1-9][0-9]{0,9}$/
 const MAX_TEAM_ID = 2_147_483_647
 const UTC_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/
@@ -24,7 +25,7 @@ export const isProviderAcceptance = (rec: SesEventRecord): rec is AcceptanceReco
 
 const uuidTag = (tags: Record<string, string[]> | undefined, name: string): string | null => {
     const values = tags?.[name]
-    return values?.length === 1 && UUID.test(values[0]) ? values[0] : null
+    return values?.length === 1 && UUID.validateString(values[0], false) ? values[0] : null
 }
 
 const teamIdOf = (signedTeamId: string): number | null => {

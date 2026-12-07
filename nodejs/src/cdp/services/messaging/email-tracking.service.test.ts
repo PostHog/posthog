@@ -2801,10 +2801,13 @@ describe('EmailTrackingService', () => {
             return new MessageDelivery({ pool })
         }
 
-        const trackingWith = (reconciler: MessageDelivery | null, topics = TOPIC): EmailTrackingService => {
+        const trackingWith = (
+            reconciler: MessageDelivery | null,
+            topics = TOPIC
+        ): { tracking: EmailTrackingService; suppression: EmailSuppressionService } => {
             process.env.SES_ALLOWED_SNS_TOPIC_ARNS = topics
             const services = createCdpCoreServices(hub, createCdpConsumerDeps(hub))
-            return new EmailTrackingService(
+            const tracking = new EmailTrackingService(
                 services.hogFunctionManager,
                 services.hogFlowManager,
                 services.hogFunctionMonitoringService,
@@ -2817,6 +2820,7 @@ describe('EmailTrackingService', () => {
                 services.outputs,
                 reconciler
             )
+            return { tracking, suppression: services.emailSuppressionService }
         }
 
         const unknownDelivery = async (): Promise<{ messageId: string; attemptToken: string }> => {
@@ -2885,11 +2889,7 @@ describe('EmailTrackingService', () => {
                 code = 'signed',
             }: Notification
         ): Promise<unknown> => {
-            const signedCode = signer.generate({
-                functionId: new UUIDT().toString(),
-                id: new UUIDT().toString(),
-                teamId: team.id,
-            })
+            const invocation = { functionId: new UUIDT().toString(), id: new UUIDT().toString(), teamId: team.id }
             return service.recordQueuedSesNotification({
                 Type: 'Notification',
                 MessageId: new UUIDT().toString(),
@@ -2901,13 +2901,11 @@ describe('EmailTrackingService', () => {
                         source: 'sender@posthog.com',
                         messageId: sesMessageId,
                         destination: ['user@example.com'],
-                        headers: [
-                            {
-                                name: TRACKING_CODE_HEADER_NAME,
-                                value: code === 'signed' ? signedCode : signedCode.split('.')[0],
-                            },
-                        ],
-                        tags,
+                        headers:
+                            code === 'signed'
+                                ? [{ name: TRACKING_CODE_HEADER_NAME, value: signer.generate(invocation) }]
+                                : [],
+                        tags: code === 'signed' ? tags : { ...tags, ph_id: [signer.generateShort(invocation)] },
                     },
                     ...DETAILS[eventType],
                 }),
@@ -2927,7 +2925,10 @@ describe('EmailTrackingService', () => {
         it.each(['Send', 'Delivery', 'Bounce'])('marks the attempt a trusted %s names as sent', async (eventType) => {
             const { messageId, attemptToken } = await unknownDelivery()
 
-            await record(trackingWith(deliveryOn(SCHEMA)), { eventType, tags: tagged({ messageId, attemptToken }) })
+            await record(trackingWith(deliveryOn(SCHEMA)).tracking, {
+                eventType,
+                tags: tagged({ messageId, attemptToken }),
+            })
 
             expect(await stateOf(messageId)).toBe('sent')
         })
@@ -2988,25 +2989,24 @@ describe('EmailTrackingService', () => {
             const ids = await unknownDelivery()
             const counted = await noticesCounted()
 
-            await record(trackingWith(deliveryOn(SCHEMA), topics), notification(ids))
+            await record(trackingWith(deliveryOn(SCHEMA), topics).tracking, notification(ids))
 
             expect(await stateOf(ids.messageId)).toBe('unknown')
             expect(await noticesCounted()).toBe(counted)
         })
 
         it('still records a hard bounce when the delivery database fails', async () => {
-            const service = trackingWith(deliveryOn(`missing_${SCHEMA}`))
-            const services = createCdpCoreServices(hub, createCdpConsumerDeps(hub))
+            const { tracking, suppression } = trackingWith(deliveryOn(`missing_${SCHEMA}`))
             const failures = await noticesCounted('error')
 
-            const recording = await record(service, {
+            const recording = await record(tracking, {
                 eventType: 'Bounce',
                 tags: { ph_msg: [new UUIDT().toString()], ph_tok: [new UUIDT().toString()] },
             })
 
             expect(recording).toMatchObject({ outcome: 'recorded' })
             expect(await noticesCounted('error')).toBe(failures + 1)
-            expect(await services.emailSuppressionService.isSuppressed(team.id, 'user@example.com')).toBe(true)
+            expect(await suppression.isSuppressed(team.id, 'user@example.com')).toBe(true)
         })
     })
 
