@@ -39,15 +39,11 @@ FACTS_PULL_REQUEST_STATE_KEY = "knowledge_writer_facts_pull_request"
 STAGED_FACTS_CHANGE_STATE_KEY = "knowledge_writer_staged_facts_change"
 # Written only by the held-request intake this release removed; delete once no task state holds it.
 LEGACY_HELD_REQUESTS_STATE_KEY = "knowledge_writer_held_requests"
-REQUEST_FIELDS_OLDER_RELEASES_REJECT = frozenset({"source_title"})
+REQUEST_FIELDS_OLDER_RELEASES_REJECT = frozenset(
+    {"product_slug", "facts_base_sha", "facts_branch", "triaged_facts", "source_paths", "source_title"}
+)
 SOURCE_CHANGE_FIELDS = frozenset(
-    {
-        "source_repository",
-        "source_commit_sha",
-        "source_author_login",
-        "source_paths",
-        *REQUEST_FIELDS_OLDER_RELEASES_REJECT,
-    }
+    {"source_repository", "source_commit_sha", "source_author_login", "source_paths", "source_title"}
 )
 CONVENTIONAL_COMMIT_PREFIX = re.compile(r"^\w+(\([^)]*\))?!?:\s*")
 
@@ -194,14 +190,17 @@ def older_release_request_json(request: DocsRequest) -> str:
 
 
 def withheld_fields(request: DocsRequest) -> dict[str, Any]:
-    return {name: getattr(request, name) for name in sorted(REQUEST_FIELDS_OLDER_RELEASES_REJECT)}
+    return request_json.dump_python(request, mode="json", include=set(REQUEST_FIELDS_OLDER_RELEASES_REJECT))
 
 
 def with_withheld_fields(request: DocsRequest, fields: object) -> DocsRequest:
     if not isinstance(fields, dict):
         return request
-    return replace(
-        request, **{name: value for name, value in fields.items() if name in REQUEST_FIELDS_OLDER_RELEASES_REJECT}
+    return request_json.validate_python(
+        {
+            **request_json.dump_python(request),
+            **{name: value for name, value in fields.items() if name in REQUEST_FIELDS_OLDER_RELEASES_REJECT},
+        }
     )
 
 

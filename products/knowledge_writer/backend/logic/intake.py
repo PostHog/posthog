@@ -33,6 +33,7 @@ from .caps import (
 from .grounding import UNREAD_PULL_REQUEST_NUMBER, read_source_diffs
 from .launch import docs_url_path_of, routed_page_keys_of, rules_file_paths, start_writer
 from .pull_requests import (
+    FREE_PAGES,
     GITHUB_READ_ERRORS,
     OpenDocsPullRequest,
     OpenPullRequestsUnavailable,
@@ -350,6 +351,8 @@ def is_retargeted_stack(listed: OpenDocsPullRequest, stacked_numbers: Collection
 def page_claim_of(
     routed_launch: RoutedLaunch, open_pull_requests: Sequence[OpenDocsPullRequest], writer: WriterSettings
 ) -> PageClaim:
+    if routed_launch.queued.request.product_slug:
+        return FREE_PAGES
     return open_pull_request_page_claim(
         routed_page_keys_of(routed_launch.routing, docs_url_path_of(writer)),
         open_pull_requests,
