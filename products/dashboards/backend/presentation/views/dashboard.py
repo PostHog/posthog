@@ -2928,6 +2928,13 @@ class DashboardSerializer(DashboardMetadataSerializer):
             DashboardSerializer._check_delivered_dashboard_filters_access(
                 user, instance, {"tiles": [{"filters_overrides": existing.filters_overrides}]}
             )
+            if insight is not None and isinstance(insight.query, dict):
+                restored = TileFilterChange(
+                    query=insight.query,
+                    before=TileFilters(dashboard=instance.filters),
+                    after=TileFilters(dashboard=instance.filters, overrides=existing.filters_overrides),
+                )
+                DashboardSerializer._check_filters_in_tile_queries(user, instance, [restored])
 
         marking_changed = any(
             getattr(existing, field) != tile_defaults[field]

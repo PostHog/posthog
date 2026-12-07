@@ -3235,6 +3235,7 @@ class TestSaveTimeAccessBlock(APIBaseTest):
         [
             ("tile_overrides", False, status.HTTP_400_BAD_REQUEST),
             ("tile_overrides_with_string_id", False, status.HTTP_400_BAD_REQUEST),
+            ("restored_tile", False, status.HTTP_400_BAD_REQUEST),
             ("dashboard_filters", False, status.HTTP_400_BAD_REQUEST),
             # The insight reads the table without the filter, so the filter adds nothing.
             ("tile_overrides", True, status.HTTP_200_OK),
@@ -3251,13 +3252,16 @@ class TestSaveTimeAccessBlock(APIBaseTest):
             created_by=self.user,
             query=insight_with_alias_query(reads_denied_table=insight_reads_denied_table),
         )
-        tile = DashboardTile.objects.create(dashboard=dashboard, insight=insight)
-        SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
         filters = {
             "properties": [
                 {"type": "hogql", "key": "shown != ''"} if insight_reads_denied_table else INSIGHT_SCOPED_DENIED_FILTER
             ]
         }
+        restored = target == "restored_tile"
+        tile = DashboardTile.objects.create(
+            dashboard=dashboard, insight=insight, deleted=restored, filters_overrides=filters if restored else {}
+        )
+        SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
 
         response = self.client.patch(
             f"/api/projects/{self.team.id}/dashboards/{dashboard.id}",
@@ -3267,7 +3271,7 @@ class TestSaveTimeAccessBlock(APIBaseTest):
                 "tiles": [
                     {
                         "id": str(tile.id) if target == "tile_overrides_with_string_id" else tile.id,
-                        "filters_overrides": filters,
+                        **({"deleted": False} if restored else {"filters_overrides": filters}),
                     }
                 ]
             },
