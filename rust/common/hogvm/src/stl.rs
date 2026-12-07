@@ -2565,7 +2565,6 @@ fn translate_clickhouse_format(format: &str) -> String {
     let mut i = 0;
     while i < chars.len() {
         if chars[i] == '%' {
-            // The reference drops a `%` that ends the format. chrono rejects one.
             i += 1;
             if let Some(token) = chars.get(i) {
                 out.push_str(translate_format_token(*token));
