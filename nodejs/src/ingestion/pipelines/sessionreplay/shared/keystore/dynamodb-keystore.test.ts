@@ -276,8 +276,7 @@ describe('DynamoDBKeyStore', () => {
     })
 
     describe('another consumer right after key creation', () => {
-        // Models DynamoDB: a conditional put sees every write, an eventually consistent read may not see a recent one.
-        const createTable = (): jest.Mocked<DynamoDBClient> => {
+        const createTableHidingRecentWritesFromEventualReads = (): jest.Mocked<DynamoDBClient> => {
             const items = new Map<string, Record<string, any>>()
             const itemKey = (key: Record<string, any>): string => `${key.team_id.N}:${key.session_id.S}`
             const send = jest.fn((command: unknown) => {
@@ -318,7 +317,7 @@ describe('DynamoDBKeyStore', () => {
                 (store: MemoryCachedKeyStore) => store.generateKey('session-123', 1, 30),
             ],
         ])('%s and gets the encrypted key', async (_name, resolve) => {
-            const table = createTable()
+            const table = createTableHidingRecentWritesFromEventualReads()
             const kms = createKms()
             const firstOwner = new DynamoDBKeyStore(table, kms)
             const nextOwner = new MemoryCachedKeyStore(new DynamoDBKeyStore(table, kms))

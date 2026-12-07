@@ -5,8 +5,6 @@ import { DeleteKeyResult, KeyStore, SessionKey } from '~/ingestion/pipelines/ses
 
 const MEMORY_CACHE_MAX_SIZE = 1_000_000
 const MEMORY_CACHE_TTL_MS = 24 * 60 * 60 * 1000 // 24 hours
-// Bounds a keyless session to one keystore read a minute, and picks up a key that appears later within a minute.
-// A recorder batch that holds the cleartext answer when the key appears drops that session's later messages until it flushes.
 const CLEARTEXT_CACHE_TTL_MS = 60 * 1000
 
 export class MemoryCachedKeyStore implements KeyStore {
@@ -57,8 +55,7 @@ export class MemoryCachedKeyStore implements KeyStore {
     }
 
     private store(sessionId: string, teamId: number, key: SessionKey): SessionKey {
-        // From DynamoDB a cleartext answer means no key was found. Holding it for the full TTL would keep the
-        // session unencrypted for a day after its key becomes readable, so it expires much sooner.
+        // From DynamoDB, cleartext means no key was found yet, so the answer must not outlive a key written later.
         if (key.sessionState === 'cleartext') {
             this.cache.set(this.cacheKey(sessionId, teamId), key, { ttl: this.cleartextTtlMs })
             return key

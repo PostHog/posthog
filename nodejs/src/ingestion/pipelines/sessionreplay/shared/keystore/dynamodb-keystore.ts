@@ -77,8 +77,7 @@ export class DynamoDBKeyStore implements KeyStore {
     }
 
     async getKey(sessionId: string, teamId: number): Promise<SessionKey> {
-        // A missing item reads as cleartext. An eventually consistent read can miss a key that another
-        // consumer or a concurrent generateKey wrote a moment ago, and the session would then be written unencrypted.
+        // A missing item reads as cleartext, so a stale read would leave a just-keyed session unencrypted.
         const result = await this.dynamoDBClient.send(
             new GetItemCommand({
                 TableName: KEYS_TABLE_NAME,
