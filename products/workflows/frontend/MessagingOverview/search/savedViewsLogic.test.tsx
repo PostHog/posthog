@@ -46,12 +46,16 @@ function everythingStored(): string {
 /**
  * Web Locks shared by every tab of the page, in memory. A name has one holder at a time, requests are granted in order
  * and never in the same task as the request, and a holder keeps the lock until its callback settles.
- * `hold` takes a lock for a writer the test controls, such as another tab in the middle of its own write.
+ * `pauseNextLock` stops the next request after it gets its lock and before its callback runs, so the test controls
+ * how long that writer holds the lock. It returns the function that lets the callback run.
  */
-function webLocks(): { hold: (name: string) => () => void } {
+function webLocks(): { pauseNextLock: () => () => void } {
     const tails = new Map<string, Promise<void>>()
+    let nextPause: Promise<void> | null = null
     const request = (name: string, callback: () => unknown): Promise<unknown> => {
-        const run = (tails.get(name) ?? Promise.resolve()).then(() => callback())
+        const pause = nextPause
+        nextPause = null
+        const run = (tails.get(name) ?? Promise.resolve()).then(() => pause).then(() => callback())
         tails.set(
             name,
             run.then(
@@ -63,34 +67,69 @@ function webLocks(): { hold: (name: string) => () => void } {
     }
     Object.defineProperty(navigator, 'locks', { configurable: true, value: { request } })
     return {
-        hold: (name) => {
+        pauseNextLock: () => {
             let release = (): void => {}
-            void request(
-                name,
-                () =>
-                    new Promise<void>((resolve) => {
-                        release = resolve
-                    })
-            )
+            nextPause = new Promise<void>((resolve) => {
+                release = resolve
+            })
             return () => release()
         },
     }
 }
 
 interface OtherTab {
-    actions: { saveView: (name: string, query: string) => void }
+    saveViewNamed: (name: string) => Promise<void>
+    savedTabNames: () => (string | null)[]
+    close: () => void
 }
 
-/** Another tab of the page: its own copy of the app, which shares only storage and Web Locks with this one. */
-function openOtherTab(table: SavedViewTable): OtherTab {
+/**
+ * Another tab of the page: its own copy of the app with its own saved view tabs, which shares only storage and
+ * Web Locks with this one. Its React, kea and testing library come from the same isolated copy, so its UI talks only
+ * to its own logic.
+ */
+function openOtherTab(table: SavedViewTable, query: string): OtherTab {
     let tab: OtherTab | null = null
     jest.isolateModules(() => {
         const { initKeaTests: initOtherTab } = require('~/test/init')
-        const { savedViewsLogic: otherTabLogic } = require('./savedViewsLogic')
+        const React = require('react')
+        const { Provider: OtherProvider } = require('kea')
+        const {
+            render: renderOther,
+            fireEvent: fireOther,
+            screen: otherScreen,
+        } = require('@testing-library/react/pure')
+        const { SavedViewTabs: OtherSavedViewTabs } = require('./SavedViewTabs')
         initOtherTab()
-        const logic = otherTabLogic({ table })
-        logic.mount()
-        tab = logic
+        const container = document.body.appendChild(document.createElement('div'))
+        const { unmount } = renderOther(
+            React.createElement(
+                OtherProvider,
+                null,
+                React.createElement(OtherSavedViewTabs, {
+                    table,
+                    builtIns: [{ id: 'all', name: 'All' }],
+                    activeViewId: 'all',
+                    query,
+                    onSelect: () => {},
+                })
+            ),
+            { container }
+        )
+        tab = {
+            saveViewNamed: async (name) => {
+                fireOther.click(container.querySelector(`[data-attr="messaging-hub-${table}-view-save"]`))
+                fireOther.change(await otherScreen.findByPlaceholderText('Name this view'), {
+                    target: { value: name },
+                })
+                fireOther.click(otherScreen.getByText('Submit'))
+            },
+            savedTabNames: () => savedTabNames(table, container),
+            close: () => {
+                unmount()
+                container.remove()
+            },
+        }
     })
     return tab as unknown as OtherTab
 }
@@ -116,10 +155,8 @@ function renderTabs(table: SavedViewTable = 'messages', query: string = ''): jes
     return onSelect
 }
 
-function savedTabNames(table: SavedViewTable = 'messages'): (string | null)[] {
-    return [...document.querySelectorAll(`[data-attr="messaging-hub-${table}-view-saved"]`)].map(
-        (tab) => tab.textContent
-    )
+function savedTabNames(table: SavedViewTable = 'messages', root: ParentNode = document): (string | null)[] {
+    return [...root.querySelectorAll(`[data-attr="messaging-hub-${table}-view-saved"]`)].map((tab) => tab.textContent)
 }
 
 async function saveViewNamed(name: string, table: SavedViewTable = 'messages'): Promise<void> {
@@ -234,26 +271,28 @@ describe('savedViewsLogic', () => {
     it('keeps the views of two tabs that save the same table at once', async () => {
         const locks = webLocks()
         renderTabs('messages', 'status:paused')
-        const otherTab = openOtherTab('messages')
-        const releaseThirdWrite = locks.hold(storageKey())
+        const otherTab = openOtherTab('messages', 'status:active')
+        const releaseThisTabWrite = locks.pauseNextLock()
 
         await saveViewNamed('This tab')
         await waitFor(() => expect(screen.queryByPlaceholderText('Name this view')).not.toBeInTheDocument())
-        otherTab.actions.saveView('Other tab', 'status:active')
-        releaseThirdWrite()
-        await waitFor(() => expect(savedTabNames()).toEqual(['This tab']))
-        await waitFor(() => expect(everyStoredView()).toHaveLength(2))
+        await otherTab.saveViewNamed('Other tab')
+        await waitFor(() => expect(screen.queryByPlaceholderText('Name this view')).not.toBeInTheDocument())
+        const whilePaused = savedTabNames()
+        releaseThisTabWrite()
+
+        await waitFor(() => expect(otherTab.savedTabNames()).toEqual(['This tab', 'Other tab']))
+        otherTab.close()
         cleanup()
         renderTabs('messages')
-
-        expect(savedTabNames()).toEqual(['This tab', 'Other tab'])
+        expect([whilePaused, savedTabNames()]).toEqual([[], ['This tab', 'Other tab']])
     })
 
     it("shows a table's new view while a write to another table is still held, and keeps both", async () => {
         const locks = webLocks()
         renderTabs('messages', 'status:paused')
         renderTabs('activity', 'status:bounced')
-        const releaseMessagesWrite = locks.hold(storageKey('messages'))
+        const releaseMessagesWrite = locks.pauseNextLock()
         await saveViewNamed('Paused', 'messages')
         await waitFor(() => expect(screen.queryByPlaceholderText('Name this view')).not.toBeInTheDocument())
 

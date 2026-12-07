@@ -2,7 +2,7 @@ import { MOCK_DEFAULT_TEAM, MOCK_TEAM_ID } from 'lib/api.mock'
 
 import '@testing-library/jest-dom'
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Provider, useActions, useValues } from 'kea'
 import { router } from 'kea-router'
@@ -213,7 +213,7 @@ describe('MessagingOverviewScene', () => {
     let reputationSearches: string[]
     let statsReply: Reply
     let serverTags: Record<string, string[]>
-    let tagSaves: { id: string; tags: string[]; release: () => void }[]
+    let tagSaves: { teamId: number; id: string; tags: string[]; release: () => void }[]
     let tagSaveFails: boolean
     const appContextBeforeTest = window.POSTHOG_APP_CONTEXT
 
@@ -338,7 +338,9 @@ describe('MessagingOverviewScene', () => {
                 '/api/projects/:team_id/hog_flows/:id/': async ({ request, params }) => {
                     const id = String(params.id)
                     const { tags } = (await request.json()) as { tags: string[] }
-                    await new Promise<void>((release) => tagSaves.push({ id, tags, release }))
+                    await new Promise<void>((release) =>
+                        tagSaves.push({ teamId: Number(params.team_id), id, tags, release })
+                    )
                     if (tagSaveFails) {
                         return [500, { detail: 'Server error' }]
                     }
@@ -404,38 +406,48 @@ describe('MessagingOverviewScene', () => {
     })
 
     it('checks no email domain on Overview until the person opens the channels, then each domain once', async () => {
-        const domainChecks: string[] = []
+        const checks: { beforeReveal: string[]; afterReveal: string[] } = { beforeReveal: [], afterReveal: [] }
+        let revealed = false
+        let integrationsServed = 0
         useMocks({
             get: {
-                '/api/projects/:team_id/integrations/': () => [
-                    200,
-                    {
-                        count: 2,
-                        next: null,
-                        previous: null,
-                        results: ['mail0.example.com', 'mail1.example.com'].map((domain, index) => ({
-                            id: index + 1,
-                            kind: 'email',
-                            config: { domain, email: `hello@${domain}`, name: 'Example' },
-                            display_name: `hello@${domain}`,
-                            errors: '',
-                            created_at: '2026-11-02T09:00:00Z',
-                            created_by: null,
-                        })),
-                    },
-                ],
+                '/api/projects/:team_id/integrations/': () => {
+                    integrationsServed += 1
+                    return [
+                        200,
+                        {
+                            count: 2,
+                            next: null,
+                            previous: null,
+                            results: ['mail0.example.com', 'mail1.example.com'].map((domain, index) => ({
+                                id: index + 1,
+                                kind: 'email',
+                                config: { domain, email: `hello@${domain}`, name: 'Example' },
+                                display_name: `hello@${domain}`,
+                                errors: '',
+                                created_at: '2026-11-02T09:00:00Z',
+                                created_by: null,
+                            })),
+                        },
+                    ]
+                },
                 '/api/projects/:team_id/integrations/:id/email/status/': ({ params }) => {
-                    domainChecks.push(String(params.id))
+                    ;(revealed ? checks.afterReveal : checks.beforeReveal).push(String(params.id))
                     return [200, { status: 'pending', verified: false, checked_at: null, steps: [], records: [] }]
                 },
             },
         })
         open('/messaging')
         await waitFor(() => element('messaging-hub-view-channels'))
-        // Any check that the loaded senders started early has answered by now, and a pending one would show in the rail.
+        await waitFor(() => expect(integrationsServed).toBe(1))
+        // A check that the loaded senders started early is asked from the listener that handles them.
         await expectLogic(integrationsLogic).toFinishAllListeners()
         await expectLogic(messagingChannelsLogic).toFinishAllListeners()
-        const beforeChannels = [[...domainChecks], screen.queryAllByText(/isn't verified$/).length]
+        await act(async () => {
+            await Promise.resolve()
+        })
+        const beforeReveal = [...checks.beforeReveal]
+        revealed = true
 
         fireEvent.click(element('messaging-hub-view-channels'))
         const sendersShownAtOnce = ['mail0.example.com', 'mail1.example.com'].map(
@@ -443,11 +455,12 @@ describe('MessagingOverviewScene', () => {
         )
 
         await waitFor(() => expect(screen.queryAllByText(/isn't verified$/)).toHaveLength(2))
-        expect([beforeChannels, sendersShownAtOnce, [...domainChecks].sort()]).toEqual([
-            [[], 0],
+        expect([beforeReveal, sendersShownAtOnce, [...checks.beforeReveal, ...checks.afterReveal].sort()]).toEqual([
+            [],
             [true, true],
             ['1', '2'],
         ])
+        expect(checks.afterReveal.sort()).toEqual(['1', '2'])
     })
 
     it('shows an error, not the last overview, when a refresh for new filters fails', async () => {
@@ -957,10 +970,83 @@ describe('MessagingOverviewScene', () => {
         tagSaves[3].release()
     })
 
-    it.each<[string, 'another view' | 'All, then a cleared search']>([
+    it("keeps a workflow's saved tags when a newer overview leaves the workflow out, so a later pick keeps them", async () => {
+        grantWorkflowEditing()
+        open('/messaging?section=messages')
+        await waitFor(() => element('messaging-hub-messages-table'))
+        fireEvent.click(within(messageRow('Welcome series')).getByLabelText('Add tags'))
+        const input = await screen.findByPlaceholderText('try "growth"')
+        await userEvent.type(input, 'alpha{Enter}')
+        await userEvent.type(input, 'beta{Enter}')
+        await userEvent.type(input, 'gamma{Enter}')
+        await waitFor(() => expect(tagSaves).toHaveLength(1))
+        await userEvent.click(document.body)
+        tagSaves[0].release()
+        await waitFor(() => expect(tagSaves).toHaveLength(2))
+        overviewReply = () => [200, overview({ messages: [MESSAGES[1]] })]
+
+        fireEvent.change(element('messaging-hub-messages-search-input'), { target: { value: 'status:paused ' } })
+        await waitFor(() => expect(screen.queryByText('Welcome series')).not.toBeInTheDocument())
+        tagSaveFails = true
+        tagSaves[1].release()
+
+        await screen.findByText("Couldn't save the tags: Server error")
+        await waitFor(() => expect(tagSaves).toHaveLength(3))
+        expect(tagSaves.map(({ tags }) => tags)).toEqual([['alpha'], ['alpha', 'beta'], ['alpha', 'gamma']])
+        tagSaves[2].release()
+    })
+
+    it("saves a project's queued tag picks to that project after a switch, and shows none of them in the new one", async () => {
+        grantWorkflowEditing()
+        open('/messaging?section=messages')
+        await waitFor(() => element('messaging-hub-messages-table'))
+        fireEvent.click(within(messageRow('Welcome series')).getByLabelText('Add tags'))
+        const input = await screen.findByPlaceholderText('try "growth"')
+        await userEvent.type(input, 'alpha{Enter}')
+        await userEvent.type(input, 'beta{Enter}')
+        await waitFor(() => expect(tagSaves).toHaveLength(1))
+        await userEvent.click(document.body)
+        overviewReply = () => [200, overview()]
+        teamLogic.actions.loadCurrentTeamSuccess({ ...MOCK_DEFAULT_TEAM, id: MOCK_TEAM_ID + 1 })
+        await waitFor(() => expect(overviewRequests).toHaveLength(2))
+        await waitFor(() => element('messaging-hub-messages-table'))
+
+        tagSaves[0].release()
+
+        await waitFor(() => expect(tagSaves).toHaveLength(2))
+        tagSaves[1].release()
+        await expectLogic(messagingOverviewLogic).toFinishAllListeners()
+        expect([
+            tagSaves.map(({ teamId, id, tags }) => ({ teamId, id, tags })),
+            ['alpha', 'beta'].map((tag) => within(messageRow('Welcome series')).queryByText(tag) !== null),
+            overviewRequests.length,
+        ]).toEqual([
+            [
+                { teamId: MOCK_TEAM_ID, id: WORKFLOW_ID, tags: ['alpha'] },
+                { teamId: MOCK_TEAM_ID, id: WORKFLOW_ID, tags: ['alpha', 'beta'] },
+            ],
+            [false, false],
+            2,
+        ])
+    })
+
+    it.each<[string, 'another view' | 'All, then a cleared search' | 'All in Messages from Overview']>([
         ['another saved view', 'another view'],
         ['All with its search cleared', 'All, then a cleared search'],
+        ['All in Messages on Overview', 'All in Messages from Overview'],
     ])('puts back the filters of the saved view that browser Back returns to from %s', async (_, leave) => {
+        const servedOverview = overviewReply
+        overviewReply = () => {
+            const [status, body] = servedOverview() as Reply
+            const served = body as MessagingOverviewApi
+            return [
+                status,
+                {
+                    ...served,
+                    attention: [{ ...served.messages[0], needs_attention: true, sent: 120, email_sent: 120 }],
+                },
+            ]
+        }
         withBrowserHistory()
         open('/messaging?section=messages')
         await waitFor(() => element('messaging-hub-messages-table'))
@@ -969,11 +1055,20 @@ describe('MessagingOverviewScene', () => {
         await waitFor(() => expect(overviewRequests.at(-1)?.getAll('filter')).toEqual(['tag:alpha']))
         await saveViewAs('Alpha')
         const alphaSearch = window.location.search
+        let requestsBeforeBack = 0
         if (leave === 'another view') {
             fireEvent.keyDown(search, { key: 'Backspace' })
             fireEvent.change(search, { target: { value: 'tag:beta ' } })
             await waitFor(() => expect(overviewRequests.at(-1)?.getAll('filter')).toEqual(['tag:beta']))
             await saveViewAs('Beta')
+        } else if (leave === 'All in Messages from Overview') {
+            fireEvent.click(element('messaging-hub-tab-overview'))
+            fireEvent.click(await waitFor(() => element('messaging-hub-alerts-see-all')))
+            await waitFor(() => expect(window.location.search).toContain('needs_attention'))
+            requestsBeforeBack = overviewRequests.length
+            // Back on Overview asks for the restored search already, so Back to Messages asks for nothing new.
+            window.history.back()
+            await waitFor(() => expect(window.location.search).not.toContain('needs_attention'))
         } else {
             const all = [...document.querySelectorAll('[data-attr="messaging-hub-messages-view-built-in"]')].find(
                 (tab) => tab.textContent?.startsWith('All')
@@ -983,7 +1078,7 @@ describe('MessagingOverviewScene', () => {
             fireEvent.keyDown(search, { key: 'Backspace' })
             await waitFor(() => expect(overviewRequests.at(-1)?.getAll('filter')).toEqual([]))
         }
-        const requestsBeforeBack = overviewRequests.length
+        requestsBeforeBack ||= overviewRequests.length
 
         window.history.back()
 

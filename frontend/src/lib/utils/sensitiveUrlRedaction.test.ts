@@ -10,6 +10,23 @@ const RESET_URL = `https://us.posthog.com/reset/${USER}/${TOKEN}`
 const INVITE_URL = `https://us.posthog.com/signup/${INVITE}`
 const REDACTED_BODY = '[SessionRecording] body redacted as might contain an invite'
 
+function redactWithinDecodeBudget(text: string, budget: number): string {
+    const replace = String.prototype.replace
+    let decoded = 0
+    String.prototype.replace = function (this: string, ...args: unknown[]): string {
+        decoded += this.length
+        if (decoded > budget) {
+            throw new Error(`Decoded more than ${budget} characters`)
+        }
+        return replace.apply(this, args as Parameters<typeof replace>)
+    } as typeof replace
+    try {
+        return redactSensitiveUrl(text)
+    } finally {
+        String.prototype.replace = replace
+    }
+}
+
 function capture(fields: Partial<CaptureResult>): CaptureResult {
     return { uuid: 'example', event: '$pageview', properties: {}, ...fields } as CaptureResult
 }
@@ -130,6 +147,16 @@ describe('redactSensitiveUrl', () => {
             `/project/2/messaging${'%2F%252f'.repeat(100)}#secret`,
             `/project/2/messaging${'%2F%252f'.repeat(100)}#:fragment`,
         ],
+        [
+            'a messaging hub search after a slash escaped twice',
+            '/project/1/messaging%25%32%46?mq=secret',
+            '/project/1/messaging%25%32%46?:query',
+        ],
+        [
+            'a messaging hub fragment after two slashes escaped twice',
+            '/messaging%25%32%46%25%32%46#frag',
+            '/messaging%25%32%46%25%32%46#:fragment',
+        ],
     ])('replaces the secret in %s', (_name, text, expected) => {
         expect(redactSensitiveUrl(text)).toBe(expected)
     })
@@ -150,17 +177,26 @@ describe('redactSensitiveUrl', () => {
         '/project/1/messaging',
         '/project/1/insights///?q=1',
         '/project/2/messaging-docs///?q=1',
+        '/project/1/insights%25%32%46?q=1',
+        '/messaging-docs%25%32%46?q=1',
     ])('keeps %s', (text) => {
         expect(redactSensitiveUrl(text)).toBe(text)
     })
 
+    // The scan decodes a bounded window before each separator. A window that grows with the text decodes a number of
+    // characters that grows with the square of its length, so a budget on the decoded characters catches it without a
+    // clock. The budget throws as soon as it runs out, so a regression fails at once instead of running for minutes.
     it.each([
         ['reset links', `/reset/${USER}/?next=`.repeat(20_000)],
         ['separators after runs of slashes', `/insights${'/%2F%252F'.repeat(100)}?`.repeat(2_000)],
-    ])('scans a long text of %s without a token in linear time', (_, text) => {
-        const start = performance.now()
-        expect(redactSensitiveUrl(text)).toBe(text)
-        expect(performance.now() - start).toBeLessThan(1000)
+        ...['/', '%2F', '%252F'].flatMap((slash) => [
+            [`${slash} before a kept search`, `/project/1/insights${slash.repeat(50_000)}?q=1`],
+            [`${slash} before a messaging hub search`, `/project/1/messaging${slash.repeat(50_000)}?mq=secret`],
+        ]),
+    ])('redacts a long text of %s and decodes each part of it a bounded number of times', (_, text) => {
+        const expected = text.replace('?mq=secret', '?:query')
+
+        expect(redactWithinDecodeBudget(text, 20 * text.length)).toBe(expected)
     })
 })
 
