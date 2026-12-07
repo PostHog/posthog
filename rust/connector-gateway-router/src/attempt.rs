@@ -31,12 +31,12 @@ pub enum BounceReason {
     /// The worker's HTTP/2 server refused the stream (`REFUSED_STREAM`), which
     /// guarantees it did not process the call.
     StreamRefused,
-    /// The worker answered `RESOURCE_EXHAUSTED`: all its slots are busy.
+    /// The worker refused the call with [`REFUSAL_MARKER`]`busy`: all its
+    /// slots are taken.
     WorkerBusy,
-    /// The worker answered `UNAVAILABLE`: it is draining, or busy. pyarrow
-    /// has no exception that maps to `RESOURCE_EXHAUSTED`, so a pyarrow worker
-    /// signals both with `FlightUnavailableError`.
-    WorkerUnavailable,
+    /// The worker refused the call with [`REFUSAL_MARKER`]`draining`: it is
+    /// leaving the pool.
+    WorkerDraining,
     /// The deadline passed before the call was sent.
     DeadlineExhausted,
 }
@@ -48,7 +48,7 @@ impl BounceReason {
             BounceReason::ConnectFailed => "bounced_connect_failed",
             BounceReason::StreamRefused => "bounced_stream_refused",
             BounceReason::WorkerBusy => "bounced_worker_busy",
-            BounceReason::WorkerUnavailable => "bounced_worker_unavailable",
+            BounceReason::WorkerDraining => "bounced_worker_draining",
             BounceReason::DeadlineExhausted => "bounced_deadline_exhausted",
         }
     }
@@ -58,6 +58,17 @@ impl BounceReason {
         !matches!(self, BounceReason::DeadlineExhausted)
     }
 }
+
+/// The status details a worker sends when it refuses a call before it starts
+/// it, followed by `busy` or `draining`, with the code `UNAVAILABLE` or
+/// `RESOURCE_EXHAUSTED`. A pyarrow worker sends them as the `extra_info` of a
+/// `FlightUnavailableError`, which travels as `grpc-status-details-bin`.
+/// Without the marker, the router cannot tell a refusal from a failure after
+/// the worker started, so it reports the call as possibly applied.
+pub const REFUSAL_MARKER: &[u8] = b"connector-gateway-refused:";
+
+/// The message tonic gives a response message above the decoder's limit.
+const DECODE_TOO_LARGE: &str = "Error, decoded message length too large";
 
 /// A worker's response: the first item, the rest of the stream, and the
 /// claim on the worker, which counts as in flight until it is dropped.
@@ -96,13 +107,18 @@ impl<T> AttemptOutcome<T> {
             AttemptOutcome::Delivered(_) => "ok",
             AttemptOutcome::Refused { .. } => "worker_error",
             AttemptOutcome::Bounced { reason, .. } => reason.as_str(),
-            AttemptOutcome::PossiblyApplied { status, .. }
-                if status.code() == Code::DeadlineExceeded =>
-            {
-                "deadline_exceeded"
-            }
-            AttemptOutcome::PossiblyApplied { .. } => "possibly_applied",
+            AttemptOutcome::PossiblyApplied { status, .. } => possibly_applied_label(status),
         }
+    }
+}
+
+/// The outcome label of a possibly applied call, by the status the router
+/// gives it.
+pub(crate) fn possibly_applied_label(status: &Status) -> &'static str {
+    match status.code() {
+        Code::DeadlineExceeded => "deadline_exceeded",
+        Code::ResourceExhausted => "response_too_large",
+        _ => "possibly_applied",
     }
 }
 
@@ -111,6 +127,8 @@ enum ErrorClass {
     Bounced(BounceReason),
     /// The router's own `grpc-timeout` on the outgoing call fired.
     TimedOut,
+    /// A response message was above the decoder's limit.
+    ResponseTooLarge,
     PossiblyApplied,
     Refused,
 }
@@ -122,9 +140,12 @@ enum ErrorClass {
 /// - One built from an HTTP/2 `REFUSED_STREAM`: the worker did not process it.
 /// - Any other status with a transport error as its source: the connection
 ///   broke after the send.
-/// - A status the worker sent: `RESOURCE_EXHAUSTED` means busy and
-///   `UNAVAILABLE` means busy or draining; the worker rejects those before
-///   it starts the call. Every other code is the worker's answer.
+/// - A status with [`REFUSAL_MARKER`]: the worker refused the call before it
+///   started it.
+/// - tonic's decoder error for a response message above the limit.
+/// - Any other `UNAVAILABLE`: no evidence that the call did not start, for
+///   example a proxy that answered HTTP 502.
+/// - Every other status is the worker's answer.
 fn classify(status: &Status) -> ErrorClass {
     match status.source() {
         Some(source) if source_chain_has::<tonic::ConnectError>(source) => {
@@ -135,11 +156,30 @@ fn classify(status: &Status) -> ErrorClass {
             ErrorClass::Bounced(BounceReason::StreamRefused)
         }
         Some(_) => ErrorClass::PossiblyApplied,
-        None => match status.code() {
-            Code::ResourceExhausted => ErrorClass::Bounced(BounceReason::WorkerBusy),
-            Code::Unavailable => ErrorClass::Bounced(BounceReason::WorkerUnavailable),
-            _ => ErrorClass::Refused,
-        },
+        None => {
+            if let Some(reason) = refusal(status) {
+                ErrorClass::Bounced(reason)
+            } else if status.code() == Code::OutOfRange
+                && status.message().starts_with(DECODE_TOO_LARGE)
+            {
+                ErrorClass::ResponseTooLarge
+            } else if status.code() == Code::Unavailable {
+                ErrorClass::PossiblyApplied
+            } else {
+                ErrorClass::Refused
+            }
+        }
+    }
+}
+
+fn refusal(status: &Status) -> Option<BounceReason> {
+    if !matches!(status.code(), Code::Unavailable | Code::ResourceExhausted) {
+        return None;
+    }
+    match status.details().strip_prefix(REFUSAL_MARKER)? {
+        b"busy" => Some(BounceReason::WorkerBusy),
+        b"draining" => Some(BounceReason::WorkerDraining),
+        _ => None,
     }
 }
 
@@ -149,8 +189,10 @@ pub(crate) fn classify_stream_error(status: &Status) -> (&'static str, bool) {
     let class = classify(status);
     let label = match class {
         ErrorClass::TimedOut => "deadline_exceeded",
-        _ if status.source().is_some() => "possibly_applied",
-        _ => "worker_error",
+        ErrorClass::ResponseTooLarge => "response_too_large",
+        ErrorClass::Refused => "worker_error",
+        // A refusal after the first result is not a refusal.
+        ErrorClass::Bounced(_) | ErrorClass::PossiblyApplied => "possibly_applied",
     };
     (label, is_worker_error(&class, status))
 }
@@ -184,7 +226,7 @@ fn is_worker_error(class: &ErrorClass, status: &Status) -> bool {
         ErrorClass::Bounced(reason) => *reason == BounceReason::ConnectFailed,
         // A worker that refuses streams is shutting down; probes and discovery
         // take it out of the pool.
-        ErrorClass::TimedOut => false,
+        ErrorClass::TimedOut | ErrorClass::ResponseTooLarge => false,
         ErrorClass::PossiblyApplied => true,
         ErrorClass::Refused => matches!(
             status.code(),
@@ -193,23 +235,17 @@ fn is_worker_error(class: &ErrorClass, status: &Status) -> bool {
     }
 }
 
-/// Make one attempt on a worker that is not in `tried`, and add that worker
-/// to `tried`.
+/// Make one attempt.
 ///
 /// `send` receives the worker's client and the time left before `deadline`,
 /// and makes the call. The registry learns the outcome here, except for a
 /// delivered stream, whose outcome the relay reports when the stream ends.
-pub async fn attempt<T, F, Fut>(
-    pool: &WorkerPool,
-    deadline: Instant,
-    tried: &mut Vec<WorkerId>,
-    send: F,
-) -> AttemptOutcome<T>
+pub async fn attempt<T, F, Fut>(pool: &WorkerPool, deadline: Instant, send: F) -> AttemptOutcome<T>
 where
     F: FnOnce(FlightServiceClient<Channel>, Duration) -> Fut,
     Fut: Future<Output = Result<Response<Streaming<T>>, Status>>,
 {
-    let Some(lease) = pool.pick_excluding(tried) else {
+    let Some(lease) = pool.pick() else {
         return AttemptOutcome::Bounced {
             reason: BounceReason::NoWorker,
             status: Status::unavailable("no connector worker is available"),
@@ -224,7 +260,6 @@ where
     }
 
     let worker = lease.worker().clone();
-    tried.push(worker.clone());
     let registry = pool.registry();
     let timed_out = || {
         registry.record_outcome(&worker, false);
@@ -238,9 +273,16 @@ where
         if matches!(class, ErrorClass::TimedOut) {
             return timed_out();
         }
+        if matches!(class, ErrorClass::ResponseTooLarge) {
+            registry.record_outcome(&worker, false);
+            return AttemptOutcome::PossiblyApplied {
+                worker: worker.clone(),
+                status: Status::resource_exhausted("a response message is above the size limit"),
+            };
+        }
         registry.record_outcome(&worker, is_worker_error(&class, &status));
         match class {
-            ErrorClass::TimedOut => unreachable!("handled above"),
+            ErrorClass::TimedOut | ErrorClass::ResponseTooLarge => unreachable!("handled above"),
             ErrorClass::Bounced(reason) => AttemptOutcome::Bounced { reason, status },
             ErrorClass::PossiblyApplied => AttemptOutcome::PossiblyApplied {
                 worker: worker.clone(),
@@ -280,27 +322,73 @@ mod tests {
 
     #[test]
     fn test_classify_worker_statuses() {
-        let cases = [
-            (Code::ResourceExhausted, "bounced_worker_busy", false),
-            (Code::Unavailable, "bounced_worker_unavailable", false),
-            (Code::InvalidArgument, "refused", false),
-            (Code::Unauthenticated, "refused", false),
-            (Code::DeadlineExceeded, "refused", false),
-            (Code::Internal, "refused", true),
-            (Code::Unknown, "refused", true),
+        // (code, status details, class, counts against the worker)
+        let cases: [(Code, &[u8], &str, bool); 13] = [
+            (
+                Code::Unavailable,
+                b"connector-gateway-refused:busy",
+                "bounced_worker_busy",
+                false,
+            ),
+            (
+                Code::Unavailable,
+                b"connector-gateway-refused:draining",
+                "bounced_worker_draining",
+                false,
+            ),
+            (
+                Code::ResourceExhausted,
+                b"connector-gateway-refused:busy",
+                "bounced_worker_busy",
+                false,
+            ),
+            (Code::Unavailable, b"", "possibly_applied", true),
+            (
+                Code::Unavailable,
+                b"connector-gateway-refused:other",
+                "possibly_applied",
+                true,
+            ),
+            (Code::ResourceExhausted, b"", "refused", false),
+            (
+                Code::Internal,
+                b"connector-gateway-refused:busy",
+                "refused",
+                true,
+            ),
+            (Code::OutOfRange, b"", "refused", false),
+            (Code::InvalidArgument, b"", "refused", false),
+            (Code::Unauthenticated, b"", "refused", false),
+            (Code::DeadlineExceeded, b"", "refused", false),
+            (Code::Internal, b"", "refused", true),
+            (Code::Unknown, b"", "refused", true),
         ];
-        for (code, expected, worker_error) in cases {
-            let status = Status::new(code, "x");
+        for (code, details, expected, worker_error) in cases {
+            let status = Status::with_details(code, "x", details.to_vec().into());
             let class = classify(&status);
             let label = match &class {
                 ErrorClass::Bounced(reason) => reason.as_str(),
                 ErrorClass::TimedOut => "timed_out",
+                ErrorClass::ResponseTooLarge => "response_too_large",
                 ErrorClass::PossiblyApplied => "possibly_applied",
                 ErrorClass::Refused => "refused",
             };
-            assert_eq!(label, expected, "{code:?}");
-            assert_eq!(is_worker_error(&class, &status), worker_error, "{code:?}");
+            assert_eq!(label, expected, "{code:?} {details:?}");
+            assert_eq!(
+                is_worker_error(&class, &status),
+                worker_error,
+                "{code:?} {details:?}"
+            );
         }
+
+        let too_large = Status::out_of_range(
+            "Error, decoded message length too large: found 20000000 bytes, the limit is: 16842752 bytes",
+        );
+        assert!(matches!(classify(&too_large), ErrorClass::ResponseTooLarge));
+        assert_eq!(
+            classify_stream_error(&too_large),
+            ("response_too_large", false)
+        );
     }
 
     #[test]

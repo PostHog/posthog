@@ -1,19 +1,20 @@
 //! The Flight service: `DoAction` and `ListActions` pass through to a worker,
 //! every other method answers `UNIMPLEMENTED`.
 //!
-//! Per call: size check, [`CallGate`], deadline, up to [`MAX_ATTEMPTS`]
-//! [`attempt`]s, then the worker's stream is relayed with the deadline and the
-//! response size limit applied to each item.
+//! Per call: size check, [`CallGate`], deadline, one [`attempt`], then the
+//! worker's stream is relayed with the deadline and the response size limit
+//! applied to each item.
 
+use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common_worker_routing::{WorkerId, WorkerRegistry};
+use common_worker_routing::WorkerRegistry;
 use futures::Stream;
 use metrics::{counter, histogram};
 use prost::Message;
-use tokio::sync::mpsc;
+use tokio::sync::Notify;
 use tokio::time::{timeout_at, Instant};
 use tonic::codec::Streaming;
 use tonic::metadata::{KeyAndValueRef, MetadataMap, MetadataValue};
@@ -23,10 +24,8 @@ use tonic::{Code, Request, Response, Status};
 use crate::attempt::{attempt, classify_stream_error, AttemptOutcome, BounceReason, Upstream};
 use crate::deadline::DeadlinePolicy;
 use crate::gate::{Admission, CallContext, CallGate, FlightMethod, OpenGate};
-use crate::headers::{outgoing_metadata, ACTION, IDEMPOTENT};
-use crate::metrics::{
-    action_label, REQUESTS_TOTAL, REQUEST_DURATION_SECONDS, RESPONSE_BYTES, RETRIES_TOTAL,
-};
+use crate::headers::{outgoing_metadata, ACTION};
+use crate::metrics::{action_label, REQUESTS_TOTAL, REQUEST_DURATION_SECONDS, RESPONSE_BYTES};
 use crate::pool::{Lease, WorkerPool};
 use crate::proto::flight_service_client::FlightServiceClient;
 use crate::proto::flight_service_server::{FlightService, FlightServiceServer};
@@ -39,37 +38,6 @@ use crate::proto::{
 /// a worker: `bounced` (no worker started it) or `possibly_applied` (it was
 /// sent, and a worker may have run it).
 pub const ATTEMPT_HEADER: &str = "x-connector-attempt";
-
-/// Attempts per call, the first one included.
-pub const MAX_ATTEMPTS: usize = 3;
-
-/// The actions that the contract marks as not idempotent
-/// (`ACTIONS` in
-/// `products/warehouse_sources/backend/connector_gateway/contract.py`).
-/// Keep this list the same as the contract.
-pub const NON_IDEMPOTENT_ACTIONS: [&str; 8] = [
-    "webhook.create",
-    "webhook.sync_events",
-    "webhook.delete",
-    "webhook.inputs_updated",
-    "cdc.setup_resources",
-    "cdc.cleanup_resources",
-    "cdc.recreate_stream",
-    "cdc.alter_tables",
-];
-
-/// Whether the call is safe to run twice: the caller sent
-/// `x-connector-idempotent: true`, and the contract does not mark the action
-/// as not idempotent. The token gate verifies that `action_type` is the
-/// action of the token, so a caller cannot make a non-idempotent action
-/// retryable with the header.
-pub fn is_idempotent(metadata: &MetadataMap, action_type: &str) -> bool {
-    let header_says_true = metadata
-        .get(IDEMPOTENT)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
-    header_says_true && !NON_IDEMPOTENT_ACTIONS.contains(&action_type)
-}
 
 /// Limits the router applies to every call.
 #[derive(Clone, Copy, Debug)]
@@ -126,47 +94,17 @@ impl ConnectorRouter {
             .max_encoding_message_size(s.max_response_bytes + 64 * 1024)
     }
 
-    /// The forward of one call, with its retries. This is the only place that
-    /// may send a call twice.
-    ///
-    /// - `Delivered` and `Refused` end the call: the worker answered, and an
-    ///   application error is never sent again.
-    /// - `Bounced` goes to another worker: no worker started the call.
-    /// - `PossiblyApplied` goes to another worker only when `idempotent`.
-    ///
-    /// Every attempt goes to a worker not tried before, with the time left
-    /// before `deadline`, and at most [`MAX_ATTEMPTS`] are made. When no other
-    /// worker is left, the caller gets the last worker's outcome.
-    async fn forward<T, F, Fut>(
-        &self,
-        deadline: Instant,
-        idempotent: bool,
-        send: F,
-    ) -> AttemptOutcome<T>
+    /// The forward of one call. The router makes a single attempt.
+    async fn forward<T, F, Fut>(&self, deadline: Instant, send: F) -> AttemptOutcome<T>
     where
         F: Fn(FlightServiceClient<Channel>, Duration) -> Fut,
         Fut: std::future::Future<Output = Result<Response<Streaming<T>>, Status>>,
     {
-        let mut tried: Vec<WorkerId> = Vec::with_capacity(MAX_ATTEMPTS);
-        let mut outcome = attempt(&self.pool, deadline, &mut tried, &send).await;
-        while tried.len() < MAX_ATTEMPTS && may_retry(&outcome, idempotent) {
-            if Instant::now() >= deadline {
-                break;
-            }
-            let next = attempt(&self.pool, deadline, &mut tried, &send).await;
-            if matches!(
-                next,
-                AttemptOutcome::Bounced {
-                    reason: BounceReason::NoWorker,
-                    ..
-                }
-            ) {
-                break;
-            }
-            counter!(RETRIES_TOTAL, "reason" => outcome.label()).increment(1);
-            outcome = next;
-        }
-        outcome
+        // R2: retry here. Send a `Bounced` call whose reason is retryable to
+        // another worker, and a `PossiblyApplied` one only when the call is
+        // idempotent, while the deadline allows. This is the only place that
+        // may send a call twice.
+        attempt(&self.pool, deadline, &send).await
     }
 
     /// Turn the outcome of the forward into the caller's response.
@@ -188,12 +126,11 @@ impl ConnectorRouter {
                     upstream: Some(*upstream),
                     registry: Arc::clone(self.pool.registry()),
                     call,
-                    _admission: admission,
                     deadline,
                     max_bytes: self.settings.max_response_bytes,
                     bytes: 0,
                 };
-                Ok(Response::new(relay.spawn()))
+                Ok(Response::new(relay.spawn(admission)))
             }
             AttemptOutcome::Refused { status, .. } => {
                 call.finish(label);
@@ -205,32 +142,14 @@ impl ConnectorRouter {
             }
             AttemptOutcome::PossiblyApplied { status, .. } => {
                 call.finish(label);
-                let mut out = if status.code() == Code::DeadlineExceeded {
-                    Status::deadline_exceeded("the worker did not answer before the deadline")
-                } else {
-                    Status::unavailable("the connection to the connector worker failed")
-                };
-                out.metadata_mut().insert(
-                    ATTEMPT_HEADER,
-                    MetadataValue::from_static("possibly_applied"),
-                );
-                Err(out)
+                Err(possibly_applied(match status.code() {
+                    Code::DeadlineExceeded => {
+                        Status::deadline_exceeded("the worker did not answer before the deadline")
+                    }
+                    Code::ResourceExhausted => status,
+                    _ => Status::unavailable("the call to the connector worker failed"),
+                }))
             }
-        }
-    }
-}
-
-/// Whether the call may go to another worker after `outcome`.
-fn may_retry<T>(outcome: &AttemptOutcome<T>, idempotent: bool) -> bool {
-    match outcome {
-        AttemptOutcome::Delivered(_) | AttemptOutcome::Refused { .. } => false,
-        // With no routable worker there is nothing else to try.
-        AttemptOutcome::Bounced { reason, .. } => {
-            reason.retryable() && *reason != BounceReason::NoWorker
-        }
-        // A timed-out attempt has used up the deadline.
-        AttemptOutcome::PossiblyApplied { status, .. } => {
-            idempotent && status.code() != Code::DeadlineExceeded
         }
     }
 }
@@ -271,9 +190,7 @@ fn bounced_status(reason: BounceReason) -> Status {
             Status::unavailable("could not connect to a connector worker")
         }
         BounceReason::WorkerBusy => Status::resource_exhausted("the connector worker is busy"),
-        BounceReason::WorkerUnavailable => {
-            Status::unavailable("the connector worker is busy or draining")
-        }
+        BounceReason::WorkerDraining => Status::unavailable("the connector worker is draining"),
         BounceReason::DeadlineExhausted => {
             Status::deadline_exceeded("deadline passed before the call was sent")
         }
@@ -284,17 +201,27 @@ fn bounced_status(reason: BounceReason) -> Status {
     status
 }
 
+/// Marks an error the router made for a call it sent: the worker may have run
+/// it.
+fn possibly_applied(mut status: Status) -> Status {
+    status.metadata_mut().insert(
+        ATTEMPT_HEADER,
+        MetadataValue::from_static("possibly_applied"),
+    );
+    status
+}
+
 /// Counts one call when it ends. A call dropped before it ends counts as
 /// `cancelled`.
 struct CallRecord {
     method: FlightMethod,
-    action: Arc<str>,
+    action: &'static str,
     start: Instant,
     done: bool,
 }
 
 impl CallRecord {
-    fn new(method: FlightMethod, action: Arc<str>, start: Instant) -> Self {
+    fn new(method: FlightMethod, action: &'static str, start: Instant) -> Self {
         Self {
             method,
             action,
@@ -313,9 +240,9 @@ impl CallRecord {
         }
         self.done = true;
         let method = self.method.as_str();
-        counter!(REQUESTS_TOTAL, "method" => method, "action" => self.action.clone(), "outcome" => outcome)
+        counter!(REQUESTS_TOTAL, "method" => method, "action" => self.action, "outcome" => outcome)
             .increment(1);
-        histogram!(REQUEST_DURATION_SECONDS, "method" => method, "action" => self.action.clone(), "outcome" => outcome)
+        histogram!(REQUEST_DURATION_SECONDS, "method" => method, "action" => self.action, "outcome" => outcome)
             .record(self.start.elapsed().as_secs_f64());
     }
 }
@@ -326,18 +253,152 @@ impl Drop for CallRecord {
     }
 }
 
-/// Items the relay may buffer ahead of a caller that reads slowly.
+const GRPC_ENVELOPE_BYTES: usize = 5;
+
+/// Items the relay may queue ahead of a caller that reads slowly. The relay
+/// stops at the response size limit, which also bounds the queued bytes.
 const RELAY_BUFFER: usize = 4;
 
+/// Results queued between the relay task and the caller's response body.
+struct Queue<T> {
+    state: Mutex<QueueState<T>>,
+    /// Wakes the response body when an item or the end arrives.
+    readable: Notify,
+    /// Wakes the relay when the response body takes an item or goes away.
+    writable: Notify,
+}
+
+struct QueueState<T> {
+    items: VecDeque<T>,
+    end: QueueEnd,
+    caller_gone: bool,
+}
+
+enum QueueEnd {
+    Open,
+    Done,
+    Failed(Status),
+    Reported,
+}
+
+impl<T> Queue<T> {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(QueueState {
+                items: VecDeque::new(),
+                end: QueueEnd::Open,
+                caller_gone: false,
+            }),
+            readable: Notify::new(),
+            writable: Notify::new(),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, QueueState<T>> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Queue an item once there is room. `false` when the caller went away.
+    async fn push(&self, item: T) -> bool {
+        let mut item = Some(item);
+        loop {
+            {
+                let mut state = self.lock();
+                if state.caller_gone {
+                    return false;
+                }
+                if state.items.len() < RELAY_BUFFER {
+                    state.items.extend(item.take());
+                    drop(state);
+                    self.readable.notify_one();
+                    return true;
+                }
+            }
+            self.writable.notified().await;
+        }
+    }
+
+    /// Wait until the caller took every queued item, or went away.
+    async fn drained(&self) {
+        loop {
+            {
+                let state = self.lock();
+                if state.items.is_empty() || state.caller_gone {
+                    return;
+                }
+            }
+            self.writable.notified().await;
+        }
+    }
+
+    async fn caller_gone(&self) {
+        while !self.lock().caller_gone {
+            self.writable.notified().await;
+        }
+    }
+
+    /// End the stream. A failure drops the queued items, so a caller that
+    /// stopped reading holds no results past the end.
+    fn finish(&self, failure: Option<Status>) {
+        let mut state = self.lock();
+        state.end = match failure {
+            Some(status) => {
+                state.items.clear();
+                QueueEnd::Failed(status)
+            }
+            None => QueueEnd::Done,
+        };
+        drop(state);
+        self.readable.notify_one();
+    }
+}
+
+/// The caller's response body. Holds the call's [`Admission`], so a limit
+/// counts the call until the body is gone.
+struct ResponseBody<T> {
+    queue: Arc<Queue<T>>,
+    _admission: Admission,
+}
+
+impl<T> ResponseBody<T> {
+    async fn next(&self) -> Option<Result<T, Status>> {
+        loop {
+            {
+                let mut state = self.queue.lock();
+                if let Some(item) = state.items.pop_front() {
+                    drop(state);
+                    self.queue.writable.notify_one();
+                    return Some(Ok(item));
+                }
+                match std::mem::replace(&mut state.end, QueueEnd::Reported) {
+                    QueueEnd::Open => state.end = QueueEnd::Open,
+                    QueueEnd::Failed(status) => return Some(Err(status)),
+                    QueueEnd::Done | QueueEnd::Reported => return None,
+                }
+            }
+            self.queue.readable.notified().await;
+        }
+    }
+}
+
+impl<T> Drop for ResponseBody<T> {
+    fn drop(&mut self) {
+        let mut state = self.queue.lock();
+        state.caller_gone = true;
+        state.items.clear();
+        drop(state);
+        self.queue.writable.notify_one();
+    }
+}
+
 /// Relays a worker's stream to the caller. Runs in its own task, so the
-/// deadline still ends the call, and frees the worker, when the caller stops
-/// reading.
+/// deadline still ends the call, frees the worker and drops the queued
+/// results when the caller stops reading.
 struct Relay<T> {
     /// `None` once the relay has ended, which also releases the worker.
     upstream: Option<Upstream<T>>,
     registry: Arc<WorkerRegistry>,
     call: CallRecord,
-    _admission: Admission,
     deadline: Instant,
     max_bytes: usize,
     bytes: usize,
@@ -347,52 +408,52 @@ impl<T> Relay<T>
 where
     T: Message + Send + 'static,
 {
-    fn spawn(self) -> ResponseStream<T> {
-        let (tx, rx) = mpsc::channel(RELAY_BUFFER);
-        // The error that ends the stream when the caller's buffer was full.
-        let last: Arc<Mutex<Option<Status>>> = Arc::default();
-        tokio::spawn(self.run(tx, Arc::clone(&last)));
-        Box::pin(futures::stream::unfold(
-            (rx, last),
-            |(mut rx, last)| async move {
-                match rx.recv().await {
-                    Some(item) => Some((item, (rx, last))),
-                    None => {
-                        let status = last.lock().unwrap_or_else(|p| p.into_inner()).take()?;
-                        Some((Err(status), (rx, last)))
-                    }
-                }
-            },
-        ))
+    fn spawn(self, admission: Admission) -> ResponseStream<T> {
+        let queue = Arc::new(Queue::new());
+        tokio::spawn(self.run(Arc::clone(&queue)));
+        let body = ResponseBody {
+            queue,
+            _admission: admission,
+        };
+        Box::pin(futures::stream::unfold(body, |body| async move {
+            let item = body.next().await?;
+            Some((item, body))
+        }))
     }
 
-    async fn run(mut self, tx: mpsc::Sender<Result<T, Status>>, last: Arc<Mutex<Option<Status>>>) {
+    async fn run(mut self, queue: Arc<Queue<T>>) {
         loop {
             let next = tokio::select! {
                 next = self.next_item() => next,
-                () = tx.closed() => {
+                () = queue.caller_gone() => {
                     self.end("cancelled", false);
                     return;
                 }
             };
-            let Some(item) = next else {
-                return;
+            let item = match next {
+                None => {
+                    // The deadline holds until the caller has read every result.
+                    return match timeout_at(self.deadline, queue.drained()).await {
+                        Ok(()) => queue.finish(None),
+                        Err(_) => queue.finish(Some(possibly_applied(Status::deadline_exceeded(
+                            "the caller did not read the response before the deadline",
+                        )))),
+                    };
+                }
+                Some(Err(status)) => return queue.finish(Some(status)),
+                Some(Ok(item)) => item,
             };
-            let is_last = item.is_err();
-            match timeout_at(self.deadline, tx.send(item)).await {
-                Ok(Ok(())) if is_last => return,
-                Ok(Ok(())) => {}
-                Ok(Err(_)) => {
+            match timeout_at(self.deadline, queue.push(item)).await {
+                Ok(true) => {}
+                Ok(false) => {
                     self.end("cancelled", false);
                     return;
                 }
                 Err(_) => {
                     self.end("deadline_exceeded", false);
-                    *last.lock().unwrap_or_else(|p| p.into_inner()) =
-                        Some(Status::deadline_exceeded(
-                            "the caller did not read the response before the deadline",
-                        ));
-                    return;
+                    return queue.finish(Some(possibly_applied(Status::deadline_exceeded(
+                        "the caller did not read the response before the deadline",
+                    ))));
                 }
             }
         }
@@ -407,9 +468,9 @@ where
                 Ok(next) => next,
                 Err(_) => {
                     self.end("deadline_exceeded", false);
-                    return Some(Err(Status::deadline_exceeded(
+                    return Some(Err(possibly_applied(Status::deadline_exceeded(
                         "the worker did not finish before the deadline",
-                    )));
+                    ))));
                 }
             }
         } else {
@@ -418,13 +479,14 @@ where
 
         match next {
             Ok(Some(item)) => {
-                self.bytes += item.encoded_len();
+                // The 5-byte gRPC envelope counts too, so empty results use budget.
+                self.bytes += item.encoded_len() + GRPC_ENVELOPE_BYTES;
                 if self.bytes > self.max_bytes {
                     self.end("response_too_large", false);
-                    return Some(Err(Status::resource_exhausted(format!(
+                    return Some(Err(possibly_applied(Status::resource_exhausted(format!(
                         "the response is above the {} byte limit",
                         self.max_bytes
-                    ))));
+                    )))));
                 }
                 Some(Ok(item))
             }
@@ -435,18 +497,17 @@ where
             Err(status) => {
                 let (outcome, worker_error) = classify_stream_error(&status);
                 self.end(outcome, worker_error);
-                Some(Err(if outcome == "deadline_exceeded" {
-                    Status::deadline_exceeded("the worker did not finish before the deadline")
-                } else if outcome == "possibly_applied" {
-                    let mut out =
-                        Status::unavailable("the connection to the connector worker failed");
-                    out.metadata_mut().insert(
-                        ATTEMPT_HEADER,
-                        MetadataValue::from_static("possibly_applied"),
-                    );
-                    out
-                } else {
-                    worker_status(&status)
+                Some(Err(match outcome {
+                    "deadline_exceeded" => possibly_applied(Status::deadline_exceeded(
+                        "the worker did not finish before the deadline",
+                    )),
+                    "response_too_large" => possibly_applied(Status::resource_exhausted(
+                        "a response message is above the size limit",
+                    )),
+                    "possibly_applied" => possibly_applied(Status::unavailable(
+                        "the call to the connector worker failed",
+                    )),
+                    _ => worker_status(&status),
                 }))
             }
         }
@@ -488,7 +549,7 @@ impl FlightService for ConnectorRouter {
         let start = Instant::now();
         let (metadata, _, action) = request.into_parts();
         let header_action = metadata.get(ACTION).and_then(|v| v.to_str().ok());
-        let label = action_label(header_action.or(Some(action.r#type.as_str())));
+        let label = action_label([header_action, Some(action.r#type.as_str())]);
         let call = CallRecord::new(FlightMethod::DoAction, label, start);
 
         if action.body.len() > self.settings.max_request_bytes {
@@ -504,7 +565,6 @@ impl FlightService for ConnectorRouter {
             method: FlightMethod::DoAction,
             metadata: &metadata,
             action_type: Some(&action.r#type),
-            body: Some(&action.body),
         };
         let admission = match self.gate.admit(&context).await {
             Ok(admission) => admission,
@@ -515,9 +575,8 @@ impl FlightService for ConnectorRouter {
         };
 
         let deadline = self.settings.deadline.deadline(start, &metadata);
-        let idempotent = is_idempotent(&metadata, &action.r#type);
         let outcome = self
-            .forward(deadline, idempotent, |mut client, remaining| {
+            .forward(deadline, |mut client, remaining| {
                 let mut request = Request::new(action.clone());
                 *request.metadata_mut() = outgoing_metadata(&metadata, remaining);
                 request.set_timeout(remaining);
@@ -533,13 +592,12 @@ impl FlightService for ConnectorRouter {
     ) -> Result<Response<Self::ListActionsStream>, Status> {
         let start = Instant::now();
         let metadata = request.into_parts().0;
-        let call = CallRecord::new(FlightMethod::ListActions, action_label(None), start);
+        let call = CallRecord::new(FlightMethod::ListActions, "unknown", start);
 
         let context = CallContext {
             method: FlightMethod::ListActions,
             metadata: &metadata,
             action_type: None,
-            body: None,
         };
         let admission = match self.gate.admit(&context).await {
             Ok(admission) => admission,
@@ -550,9 +608,8 @@ impl FlightService for ConnectorRouter {
         };
 
         let deadline = self.settings.deadline.deadline(start, &metadata);
-        // Listing the actions changes nothing on the worker.
         let outcome = self
-            .forward(deadline, true, |mut client, remaining| {
+            .forward(deadline, |mut client, remaining| {
                 let mut request = Request::new(Empty {});
                 *request.metadata_mut() = outgoing_metadata(&metadata, remaining);
                 request.set_timeout(remaining);
@@ -616,40 +673,5 @@ impl FlightService for ConnectorRouter {
         _request: Request<Streaming<FlightData>>,
     ) -> Result<Response<Self::DoExchangeStream>, Status> {
         unimplemented("DoExchange")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_is_idempotent() {
-        let cases = [
-            (Some("true"), "source.get_schemas", true),
-            (Some(" True "), "cdc.get_status", true),
-            (Some("false"), "source.get_schemas", false),
-            (Some("yes"), "source.get_schemas", false),
-            (None, "source.get_schemas", false),
-            (Some("true"), "webhook.create", false),
-            (Some("true"), "webhook.sync_events", false),
-            (Some("true"), "webhook.delete", false),
-            (Some("true"), "webhook.inputs_updated", false),
-            (Some("true"), "cdc.setup_resources", false),
-            (Some("true"), "cdc.cleanup_resources", false),
-            (Some("true"), "cdc.recreate_stream", false),
-            (Some("true"), "cdc.alter_tables", false),
-        ];
-        for (header, action, expected) in cases {
-            let mut metadata = MetadataMap::new();
-            if let Some(value) = header {
-                metadata.insert(IDEMPOTENT, value.parse().unwrap());
-            }
-            assert_eq!(
-                is_idempotent(&metadata, action),
-                expected,
-                "{header:?} {action}"
-            );
-        }
     }
 }

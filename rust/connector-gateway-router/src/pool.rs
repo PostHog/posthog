@@ -11,7 +11,7 @@ use common_worker_routing::{
 };
 use dashmap::DashMap;
 use metrics::{counter, gauge};
-use tonic::transport::{Channel, Endpoint};
+use tonic::transport::{Channel, ClientTlsConfig, Endpoint};
 use tracing::{info, warn};
 
 use crate::metrics::{BACKEND_CALLS_TOTAL, BACKEND_IN_FLIGHT, READY_BACKENDS};
@@ -28,17 +28,38 @@ pub struct ChannelSettings {
     pub keepalive_timeout: Duration,
     pub max_request_bytes: usize,
     pub max_response_bytes: usize,
+    /// TLS to the workers. `None` dials them in plaintext.
+    pub tls: Option<ClientTlsConfig>,
 }
 
 impl Default for ChannelSettings {
     fn default() -> Self {
         Self {
             connect_timeout: Duration::from_secs(1),
-            keepalive_interval: Some(Duration::from_secs(30)),
+            keepalive_interval: None,
             keepalive_timeout: Duration::from_secs(10),
             max_request_bytes: 1024 * 1024,
             max_response_bytes: 16 * 1024 * 1024,
+            tls: None,
         }
+    }
+}
+
+const TCP_KEEPALIVE: Duration = Duration::from_secs(30);
+
+/// The `https` URI of a worker for a TLS channel. Discovery names workers
+/// `http://{ip}:{port}`, and tonic uses TLS only for an `https` URI, so any
+/// other scheme would be dialled in plaintext: refuse it.
+pub fn tls_uri(worker: &str) -> Result<String, String> {
+    let (scheme, rest) = worker
+        .split_once("://")
+        .ok_or_else(|| format!("worker address {worker} has no scheme"))?;
+    if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
+        Ok(format!("https://{rest}"))
+    } else {
+        Err(format!(
+            "worker address {worker} must be http:// or https:// when worker TLS is on"
+        ))
     }
 }
 
@@ -109,16 +130,27 @@ impl Backends {
         Some(backend)
     }
 
-    fn endpoint(&self, worker: &WorkerId) -> Result<Endpoint, tonic::transport::Error> {
+    fn endpoint(&self, worker: &WorkerId) -> Result<Endpoint, String> {
         let s = &self.settings;
-        let mut endpoint = Endpoint::from_shared(worker.to_string())?
+        let uri = match &s.tls {
+            Some(_) => tls_uri(worker)?,
+            None => worker.to_string(),
+        };
+        let mut endpoint = Endpoint::from_shared(uri)
+            .map_err(|e| e.to_string())?
             .connect_timeout(s.connect_timeout)
-            .tcp_nodelay(true);
+            .tcp_nodelay(true)
+            .tcp_keepalive(Some(TCP_KEEPALIVE));
         if let Some(interval) = s.keepalive_interval {
             endpoint = endpoint
                 .http2_keep_alive_interval(interval)
                 .keep_alive_timeout(s.keepalive_timeout)
-                .keep_alive_while_idle(true);
+                .keep_alive_while_idle(false);
+        }
+        if let Some(tls) = &s.tls {
+            endpoint = endpoint
+                .tls_config(tls.clone())
+                .map_err(|e| e.to_string())?;
         }
         Ok(endpoint)
     }
@@ -221,14 +253,7 @@ impl WorkerPool {
     /// Pick a worker for one call by weighted power-of-two-choices on in-flight
     /// calls per slot. `None` when no worker is routable.
     pub fn pick(&self) -> Option<Lease> {
-        self.pick_excluding(&[])
-    }
-
-    /// [`WorkerPool::pick`], but never one of `tried`, so a retry goes to
-    /// another worker. `None` when no other worker is routable.
-    pub fn pick_excluding(&self, tried: &[WorkerId]) -> Option<Lease> {
-        let mut healthy = self.registry.healthy_workers();
-        healthy.retain(|w| !tried.contains(w));
+        let healthy = self.registry.healthy_workers();
         if healthy.is_empty() {
             return None;
         }

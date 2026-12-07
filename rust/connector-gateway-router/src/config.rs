@@ -8,15 +8,16 @@ use std::time::Duration;
 use common_worker_routing::{DiscoveryMode, HealthConfig};
 use envconfig::Envconfig;
 
-use crate::auth::SigningKeys;
 use crate::deadline::DeadlinePolicy;
-use crate::limits::{TeamCapOverrides, TeamLimits};
 use crate::pool::ChannelSettings;
 use crate::service::RouterSettings;
 
 /// How the router checks that a worker is ready.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProbeMode {
+    /// `Flight` when the router dials workers over TLS, else `Http`: the
+    /// Flight probe then checks the same certificate the calls rely on.
+    Auto,
     /// `GET http://{worker ip}:{HEALTH_PROBE_PORT}{HEALTH_PROBE_PATH}`.
     Http,
     /// The `health` Flight action on the worker's Flight port.
@@ -28,10 +29,11 @@ impl FromStr for ProbeMode {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_lowercase().as_str() {
+            "auto" => Ok(ProbeMode::Auto),
             "http" => Ok(ProbeMode::Http),
             "flight" => Ok(ProbeMode::Flight),
             other => Err(format!(
-                "unknown health probe mode '{other}' (expected 'http' or 'flight')"
+                "unknown health probe mode '{other}' (expected 'auto', 'http' or 'flight')"
             )),
         }
     }
@@ -39,8 +41,10 @@ impl FromStr for ProbeMode {
 
 #[derive(Envconfig, Clone, Debug)]
 pub struct Config {
-    /// Address of the Flight server.
-    #[envconfig(default = "0.0.0.0:8815")]
+    /// Address of the Flight server. Loopback by default, so a local run in
+    /// insecure mode is not reachable from the network; a deployment sets
+    /// `0.0.0.0:8815`.
+    #[envconfig(default = "127.0.0.1:8815")]
     pub grpc_address: SocketAddr,
 
     /// Port of `/_readiness`, `/_liveness` and `/metrics`.
@@ -73,8 +77,8 @@ pub struct Config {
     #[envconfig(default = "8")]
     pub worker_slots: NonZeroU64,
 
-    /// `http` or `flight`.
-    #[envconfig(default = "http")]
+    /// `auto`, `http` or `flight`.
+    #[envconfig(default = "auto")]
     pub health_probe_mode: ProbeMode,
 
     /// Worker HTTP port that serves the readiness path. HTTP probe only.
@@ -120,8 +124,11 @@ pub struct Config {
     #[envconfig(default = "1000")]
     pub worker_connect_timeout_ms: u64,
 
-    /// HTTP/2 keepalive interval to the workers (0 = off).
-    #[envconfig(default = "30")]
+    /// HTTP/2 keepalive interval to the workers (0 = off). Off by default:
+    /// a gRPC C++ server, such as pyarrow's, answers frequent pings on a call
+    /// that sends no data with `GOAWAY: too_many_pings`. TCP keepalive and the
+    /// call deadline still detect a dead worker.
+    #[envconfig(default = "0")]
     pub worker_keepalive_interval_secs: u64,
 
     #[envconfig(default = "10")]
@@ -170,23 +177,46 @@ pub struct Config {
     #[envconfig(default = "75")]
     pub global_shutdown_timeout_secs: u64,
 
-    /// Keys that verify the call tokens: comma-separated, newest first. The
-    /// same value as Django's and the worker's. Required.
+    /// PEM certificate chain of the Flight server. Required, with the key,
+    /// unless `CONNECTOR_GATEWAY_INSECURE_DEV` is set.
     #[envconfig(default = "")]
-    pub connector_gateway_jwt_secrets: SigningKeys,
+    pub grpc_tls_cert_path: String,
 
-    /// Calls one team may have in flight in the region, over all router
-    /// replicas. Each replica enforces this divided by `ROUTER_REPLICAS`.
-    #[envconfig(default = "60")]
-    pub team_concurrency_cap: usize,
-
-    /// Router replicas in the region, to divide the team caps.
-    #[envconfig(default = "3")]
-    pub router_replicas: usize,
-
-    /// Regional caps of single teams: `team_id:cap` pairs, comma-separated.
+    /// PEM private key of the Flight server.
     #[envconfig(default = "")]
-    pub team_concurrency_overrides: TeamCapOverrides,
+    pub grpc_tls_key_path: String,
+
+    /// PEM CA bundle that signs the worker certificates. Required unless
+    /// `CONNECTOR_GATEWAY_INSECURE_DEV` is set.
+    #[envconfig(default = "")]
+    pub worker_tls_ca_path: String,
+
+    /// Name every worker certificate must carry. The router dials workers by
+    /// pod IP, so it checks this name rather than the address.
+    #[envconfig(default = "")]
+    pub worker_tls_server_name: String,
+
+    /// `1` or `true` lets the router start without TLS and without a call
+    /// gate that checks callers. For local development only.
+    #[envconfig(default = "false")]
+    pub connector_gateway_insecure_dev: Flag,
+}
+
+/// A boolean environment flag: `1`, `true` or `yes` is on, `0`, `false`,
+/// `no` or empty is off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Flag(pub bool);
+
+impl FromStr for Flag {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_lowercase().as_str() {
+            "1" | "true" | "yes" => Ok(Flag(true)),
+            "0" | "false" | "no" | "" => Ok(Flag(false)),
+            other => Err(format!("unknown flag value '{other}' (expected 1 or 0)")),
+        }
+    }
 }
 
 fn non_zero(secs: u64) -> Option<Duration> {
@@ -217,12 +247,6 @@ impl Config {
         }
         if self.max_deadline_ms > self.worker_drain_timeout_ms {
             return Err("MAX_DEADLINE_MS must not be above WORKER_DRAIN_TIMEOUT_MS".to_string());
-        }
-        if self.connector_gateway_jwt_secrets.is_empty() {
-            return Err("CONNECTOR_GATEWAY_JWT_SECRETS is required".to_string());
-        }
-        if self.router_replicas == 0 {
-            return Err("ROUTER_REPLICAS must be at least 1".to_string());
         }
         if self.grpc_graceful_shutdown_secs >= self.global_shutdown_timeout_secs {
             return Err(
@@ -279,6 +303,7 @@ impl Config {
             keepalive_timeout: Duration::from_secs(self.worker_keepalive_timeout_secs),
             max_request_bytes: self.max_request_bytes,
             max_response_bytes: self.max_response_bytes,
+            tls: None,
         }
     }
 
@@ -292,15 +317,6 @@ impl Config {
             max_request_bytes: self.max_request_bytes,
             max_response_bytes: self.max_response_bytes,
         }
-    }
-
-    /// The per-team caps this replica enforces.
-    pub fn team_limits(&self) -> TeamLimits {
-        TeamLimits::new(
-            self.team_concurrency_cap,
-            &self.team_concurrency_overrides,
-            self.router_replicas,
-        )
     }
 
     pub fn grpc_max_connection_age(&self) -> Option<Duration> {
@@ -330,13 +346,11 @@ mod tests {
 
     use super::*;
 
-    /// The config from `pairs`, on top of the one required variable.
     fn config(pairs: &[(&str, &str)]) -> Result<Config, envconfig::Error> {
-        let mut env: HashMap<String, String> = HashMap::from([(
-            "CONNECTOR_GATEWAY_JWT_SECRETS".to_string(),
-            "test-key".to_string(),
-        )]);
-        env.extend(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        let env: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         Config::init_from_hashmap(&env)
     }
 
@@ -345,40 +359,17 @@ mod tests {
         let c = config(&[]).unwrap();
         assert!(c.validate().is_ok());
         assert_eq!(c.worker_discovery_mode, DiscoveryMode::EndpointSlice);
-        assert_eq!(c.health_probe_mode, ProbeMode::Http);
+        assert_eq!(c.health_probe_mode, ProbeMode::Auto);
         assert_eq!(c.health_probe_port, 8001);
         assert_eq!(c.health_probe_path, "/_readiness");
         assert_eq!(c.grpc_max_connection_age(), Some(Duration::from_secs(300)));
         assert_eq!(c.router_settings().max_request_bytes, 1024 * 1024);
         assert_eq!(c.router_settings().max_response_bytes, 16 * 1024 * 1024);
-        assert_eq!(c.team_limits().cap(1), 20);
-    }
-
-    #[test]
-    fn test_team_caps_are_divided_by_the_replicas() {
-        let c = config(&[
-            ("TEAM_CONCURRENCY_CAP", "100"),
-            ("ROUTER_REPLICAS", "4"),
-            ("TEAM_CONCURRENCY_OVERRIDES", "2:400,9:1"),
-        ])
-        .unwrap();
-        assert!(c.validate().is_ok());
-        let limits = c.team_limits();
-        assert_eq!(limits.cap(1), 25);
-        assert_eq!(limits.cap(2), 100);
-        assert_eq!(limits.cap(9), 1);
-        assert_eq!(
-            format!("{:?}", c.connector_gateway_jwt_secrets),
-            "SigningKeys(1 keys)"
-        );
     }
 
     #[test]
     fn test_validate_rejects() {
-        let cases: [&[(&str, &str)]; 10] = [
-            &[("CONNECTOR_GATEWAY_JWT_SECRETS", "")],
-            &[("CONNECTOR_GATEWAY_JWT_SECRETS", " , ")],
-            &[("ROUTER_REPLICAS", "0")],
+        let cases: [&[(&str, &str)]; 7] = [
             &[("WORKER_DISCOVERY_MODE", "static")],
             &[("WORKER_DISCOVERY_MODE", "static"), ("WORKER_URLS", " , ")],
             &[("WORKER_SERVICE_NAME", "")],
@@ -400,10 +391,8 @@ mod tests {
 
     #[test]
     fn test_parse_errors() {
-        let cases: [&[(&str, &str)]; 5] = [
+        let cases: [&[(&str, &str)]; 3] = [
             &[("WORKER_SLOTS", "0")],
-            &[("TEAM_CONCURRENCY_OVERRIDES", "2=10")],
-            &[("TEAM_CONCURRENCY_CAP", "-1")],
             &[("HEALTH_PROBE_MODE", "tcp")],
             &[("WORKER_DISCOVERY_MODE", "dns")],
         ];
