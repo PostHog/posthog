@@ -4486,6 +4486,7 @@ describe("AgentServer HTTP Mode", () => {
           method: string,
           params: Record<string, unknown>,
         ): Promise<unknown>;
+        cleanupSession(): Promise<void>;
       };
     }
 
@@ -4997,6 +4998,56 @@ describe("AgentServer HTTP Mode", () => {
       );
 
       testServer.session = null;
+    });
+
+    it("does not publish a refresh's bearer once its session starts closing", async () => {
+      const testServer = exposeRefresh(createServer());
+      let finishAdapter: () => void = () => {};
+      attachSession(
+        testServer,
+        vi.fn(
+          () =>
+            new Promise((resolve) => {
+              finishAdapter = () => resolve({ refreshed: true });
+            }),
+        ),
+      );
+      testServer.mcpRelayServer = null;
+      let finishFlush: () => void = () => {};
+      Object.assign(testServer.session as object, {
+        logWriter: {
+          flush: () =>
+            new Promise<void>((resolve) => {
+              finishFlush = resolve;
+            }),
+        },
+        acpConnection: { cleanup: async () => {} },
+      });
+      testServer.contextSelectionApiKey = "session-token";
+
+      const refresh = testServer.executeCommand("refresh_session", {
+        mcpServers: [
+          {
+            type: "http",
+            name: "posthog",
+            url: "https://mcp",
+            headers: [{ name: "Authorization", value: "Bearer late-token" }],
+          },
+        ],
+      });
+      await vi.waitFor(() =>
+        expect(
+          testServer.session?.clientConnection.extMethod,
+        ).toHaveBeenCalled(),
+      );
+      const cleanup = testServer.cleanupSession();
+      finishAdapter();
+      await Promise.allSettled([refresh]);
+      const keyDuringTeardown = testServer.contextSelectionApiKey;
+      finishFlush();
+      await cleanup;
+
+      expect(keyDuringTeardown).toBe("session-token");
     });
 
     it("does not duplicate a relay entry already present in the refresh list", async () => {
