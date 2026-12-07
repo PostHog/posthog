@@ -247,6 +247,34 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
             expected.design,
         )
 
+        flow = HogFlow.objects.get(pk=flow_id)
+        _stored_email_value(flow)["html"] = "<p>Edited in the old editor</p>"
+        flow.save()
+        resent = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_flows/{flow_id}/graph",
+            {
+                "operations": [
+                    {
+                        "op": "update_action",
+                        "id": "email_1",
+                        "patch": {
+                            "config": {
+                                "inputs": {
+                                    "email": {
+                                        "value": {"subject": "Changed", "design": {"emailDocument": {"doc": new_doc}}}
+                                    }
+                                }
+                            }
+                        },
+                    }
+                ]
+            },
+        )
+
+        assert resent.status_code == 200, resent.json()
+        kept = _stored_email_value(HogFlow.objects.get(pk=flow_id))
+        assert (kept["subject"], kept["html"]) == ("Changed", "<p>Edited in the old editor</p>")
+
     @patch(EMAIL_DOCUMENT_RENDERER, side_effect=fake_render_email_document)
     def test_plain_text_email_saved_by_the_editor_stays_plain_text(self, _renderer):
         action = _email_action()

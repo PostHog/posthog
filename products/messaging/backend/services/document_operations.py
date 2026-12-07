@@ -41,7 +41,9 @@ def apply_document_operations(doc: dict, operations: list[dict]) -> dict:
     for op in operations:
         kind = op["op"]
         if kind == "update_page":
-            attrs = doc.setdefault("attrs", {})
+            if not isinstance(doc.get("attrs"), dict):
+                doc["attrs"] = {}
+            attrs = doc["attrs"]
             if not isinstance(attrs.get("page"), dict):
                 attrs["page"] = {}
             _deep_merge(attrs["page"], deepcopy(op["patch"]))
