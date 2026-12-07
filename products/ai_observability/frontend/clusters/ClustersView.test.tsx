@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom'
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
@@ -8,6 +9,8 @@ import { findChart, getChartTooltip, setupChartTests } from '@posthog/quill-char
 
 import api from 'lib/api'
 import { ProductEmptyStateGate } from 'lib/components/ProductEmptyState/ProductEmptyStateGate'
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { useMocks } from '~/mocks/jest'
@@ -47,8 +50,7 @@ describe('ClustersView', () => {
         try {
             await expectLogic(logic).toFinishAllListeners()
             render(<ClustersView />)
-            expect(screen.getByText('Traces')).toBeVisible()
-            expect(screen.getByText('Generations')).toBeVisible()
+            expect(screen.getByRole('group', { name: 'Pattern configurations' })).toBeVisible()
             expect(screen.queryByText('Evaluations')).not.toBeInTheDocument()
             const toggle = await screen.findByLabelText('Patterns enabled')
             expect(toggle).toBeEnabled()
@@ -133,8 +135,44 @@ describe('cluster setup and jobs', () => {
                 : [],
         }))
         render(<ClustersView />)
-        expect(await screen.findByText(new RegExp(`${expectedName} · Jan 7, 2026`))).toBeVisible()
+        fireEvent.click(await screen.findByRole('button', { name: /Run date, Jan 7, 2026/ }))
+        expect(await screen.findByText(new RegExp(`Jan 7, 2026.* · ${expectedName}`))).toBeVisible()
     })
+
+    it.each([false, true])(
+        'opens a generation from a trace through the shared run date menu (Quill: %s)',
+        async (railEnabled) => {
+            const generationId = '019cb7f3-a126-7809-bffc-7f13bffe1326'
+            jobs.push({ ...allTraces, id: generationId, name: 'Issues', analysis_level: 'generation' })
+            const stamp = '2026-01-07T12:00:00Z'
+            query.mockImplementation(async (sql) => ({
+                results: String(sql).includes('ORDER BY timestamp DESC')
+                    ? [
+                          [`1_trace_20260107_120000_${jobId}`, stamp, stamp, jobId],
+                          [`1_generation_20260107_120000_${generationId}`, stamp, stamp, generationId],
+                      ]
+                    : [],
+            }))
+            render(<ClustersView />)
+            act(() =>
+                featureFlagLogic.actions.setFeatureFlags(railEnabled ? [FEATURE_FLAGS.TODAY_RAIL_NAV] : [], {
+                    [FEATURE_FLAGS.TODAY_RAIL_NAV]: railEnabled,
+                })
+            )
+            expect(await screen.findByRole('button', { name: 'Edit All traces' })).toBeVisible()
+            await userEvent.click(await screen.findByLabelText(/Run date, Jan 7/))
+            await userEvent.click(await screen.findByText(/Jan 7.* · Issues \(generation\)/))
+            expect(await screen.findByRole('button', { name: 'Issues' })).toHaveAttribute('aria-pressed', 'true')
+            expect(screen.getByRole('button', { name: 'Filter generations' })).toBeVisible()
+            expect(router.values.searchParams.configuration).toBe(generationId)
+            expect(
+                query.mock.calls.some(
+                    ([sql]) =>
+                        String(sql).includes('$ai_trace_clusters') && String(sql).includes('$ai_generation_clusters')
+                )
+            ).toBe(true)
+        }
+    )
 
     it.each(['cluster list', 'waiting screen'])(
         'keeps existing jobs and job creation reachable from the %s',

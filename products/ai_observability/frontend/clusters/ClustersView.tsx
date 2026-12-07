@@ -7,6 +7,8 @@ import { PropertyFilters } from 'lib/components/PropertyFilters/PropertyFilters'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 import { TestAccountFilterSwitch } from 'lib/components/TestAccountFiltersSwitch'
 import { dayjs } from 'lib/dayjs'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { groupsModel } from '~/models/groupsModel'
 
@@ -22,6 +24,7 @@ import { EvaluationFilterBar } from './EvaluationFilterBar'
 import { PatternConfigurationPicker } from './PatternConfigurationPicker'
 
 export function ClustersView(): JSX.Element {
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const {
         clusteringLevel,
         configurationId,
@@ -49,7 +52,7 @@ export function ClustersView(): JSX.Element {
                     Patterns is off. Enable it to include this project in scheduled runs.
                 </LemonBanner>
             )}
-            <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-start justify-between gap-2 flex-wrap">
                 <PatternConfigurationPicker />
                 <div className="flex items-center gap-2 flex-wrap">
                     <ClusteringEnabledSwitch />
@@ -79,19 +82,24 @@ export function ClustersView(): JSX.Element {
             )}
             {clusteringLevel !== 'evaluation' && (
                 <div className="flex gap-x-4 gap-y-2 items-center flex-wrap">
-                    <PropertyFilters
-                        buttonText={clusteringLevel === 'trace' ? 'Filter traces' : 'Filter generations'}
-                        propertyFilters={propertyFilters}
-                        taxonomicGroupTypes={[
-                            TaxonomicFilterGroupType.EventProperties,
-                            TaxonomicFilterGroupType.PersonProperties,
-                            ...groupsTaxonomicTypes,
-                            TaxonomicFilterGroupType.Cohorts,
-                            TaxonomicFilterGroupType.HogQLExpression,
-                        ]}
-                        onChange={setPropertyFilters}
-                        pageKey={`llm-analytics-clusters-${effectiveRunId || 'none'}`}
-                    />
+                    <div data-quill={todayRailNav ? '' : undefined}>
+                        <QuillSurfaceContext.Provider value={todayRailNav}>
+                            <PropertyFilters
+                                buttonSize="xsmall"
+                                buttonText={clusteringLevel === 'trace' ? 'Filter traces' : 'Filter generations'}
+                                propertyFilters={propertyFilters}
+                                taxonomicGroupTypes={[
+                                    TaxonomicFilterGroupType.EventProperties,
+                                    TaxonomicFilterGroupType.PersonProperties,
+                                    ...groupsTaxonomicTypes,
+                                    TaxonomicFilterGroupType.Cohorts,
+                                    TaxonomicFilterGroupType.HogQLExpression,
+                                ]}
+                                onChange={setPropertyFilters}
+                                pageKey={`llm-analytics-clusters-${effectiveRunId || 'none'}`}
+                            />
+                        </QuillSurfaceContext.Provider>
+                    </div>
                     <Tooltip title="Filter the items shown in this run by their properties. This does not change how patterns are found or affect future runs.">
                         <IconQuestion className="text-muted" />
                     </Tooltip>

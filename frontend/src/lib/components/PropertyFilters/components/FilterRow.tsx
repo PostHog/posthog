@@ -139,6 +139,7 @@ export const FilterRow = React.memo(function FilterRow({
                                 ) : (
                                     <Button
                                         variant="outline"
+                                        size={size === 'xsmall' ? 'xs' : undefined}
                                         className={clsx('new-prop-filter', labelClassName)}
                                         data-attr={'new-prop-filter-' + pageKey}
                                     >

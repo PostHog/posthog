@@ -2,24 +2,28 @@ import './PatternConfigurationPicker.scss'
 
 import { useActions, useValues } from 'kea'
 
-import { IconPencil } from '@posthog/icons'
-import { LemonButton, LemonSegmentedButton, LemonSelect, Spinner } from '@posthog/lemon-ui'
+import { IconCalendar, IconPencil } from '@posthog/icons'
+import { LemonButton, LemonSelect, Spinner } from '@posthog/lemon-ui'
+import { Button, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@posthog/quill'
 
 import { AccessControlAction } from 'lib/components/AccessControlAction'
+import { dayjs } from 'lib/dayjs'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 import { clusteringJobsLogic } from './clusteringJobsLogic'
 import { clustersLogic } from './clustersLogic'
 import { NewPatternConfigurationButton } from './NewPatternConfigurationButton'
-import { getJobIdFromRunId } from './types'
+import { getJobIdFromRunId, getLevelFromRunId } from './types'
 
 export function PatternConfigurationPicker(): JSX.Element {
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const { jobs } = useValues(clusteringJobsLogic)
     const { openJobsPanel } = useActions(clusteringJobsLogic)
     const {
         clusteringLevel,
-        visibleRuns,
+        clusteringRuns,
         clusteringRunsLoading,
         currentRun,
         currentRunLoading,
@@ -27,88 +31,136 @@ export function PatternConfigurationPicker(): JSX.Element {
         configurationId,
     } = useValues(clustersLogic)
     const { setClusteringLevel, setSelectedRunId } = useActions(clustersLogic)
-    const selectedRun = visibleRuns.find((run) => run.runId === effectiveRunId)
-    const activeId =
-        configurationId ||
-        selectedRun?.jobId ||
-        (currentRun?.runId === effectiveRunId && currentRun?.jobId) ||
-        (effectiveRunId && getJobIdFromRunId(effectiveRunId))
+    const runs = [...clusteringRuns]
+    if (currentRun && currentRun.runId === effectiveRunId && !runs.some((run) => run.runId === effectiveRunId)) {
+        runs.unshift({
+            runId: currentRun.runId,
+            jobId: currentRun.jobId,
+            windowEnd: currentRun.windowEnd,
+            label: dayjs(currentRun.timestamp).format('MMM D, YYYY h:mm A'),
+        })
+    }
+    const selectedRun = runs.find((run) => run.runId === effectiveRunId)
+    const activeId = configurationId || selectedRun?.jobId || (effectiveRunId && getJobIdFromRunId(effectiveRunId))
     const selectedJob = jobs.find((job) => job.id === activeId)
-    const scope = clusteringLevel === 'evaluation' ? undefined : clusteringLevel
-    const options = visibleRuns.map((run) => {
+    const options = runs.map((run) => {
         const jobId = run.jobId || getJobIdFromRunId(run.runId)
         const name =
             jobs.find((job) => job.id === jobId)?.name ||
             run.jobName ||
             (jobId ? `Configuration ${jobId.slice(0, 8)}` : 'Unassigned run')
-        return { value: run.runId, label: configurationId ? run.label : `${name} · ${run.label}` }
+        const level = getLevelFromRunId(run.runId)
+        return { value: run.runId, label: `${run.label} · ${name} (${level})` }
     })
-    if (configurationId && scope) {
-        options.push({ value: 'all', label: 'Show runs from all configurations' })
+    const selectRun = (runId: string | null): void => {
+        const run = runs.find((item) => item.runId === runId)
+        if (run) {
+            setSelectedRunId(run.runId, run.jobId || getJobIdFromRunId(run.runId))
+        }
     }
+    const date = selectedRun?.label || (clusteringRunsLoading ? 'Loading dates…' : 'Select a run date')
+    const disabledReason = options.length ? undefined : 'No pattern runs yet'
+    const editLabel = `Edit ${selectedJob?.name}`
 
     return (
-        <div className="min-w-0 flex-1 space-y-3">
-            <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Pattern configurations">
-                {jobs.map((job) => (
-                    <LemonButton
-                        key={job.id}
-                        size="small"
-                        type="secondary"
-                        className="pattern-configuration-pill max-w-full"
-                        truncate
-                        aria-label={job.name}
-                        aria-pressed={job.id === activeId}
-                        active={job.id === activeId}
-                        tooltip={`${job.analysis_level === 'trace' ? 'Traces' : 'Generations'}${job.enabled ? '' : ' · Disabled'}`}
-                        onClick={() => setClusteringLevel(job.analysis_level, job.id)}
-                    >
-                        {job.name}
-                    </LemonButton>
-                ))}
-                <NewPatternConfigurationButton scope={scope} />
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-                <LemonSegmentedButton
-                    value={scope}
-                    onChange={(level) => setClusteringLevel(level)}
-                    options={[
-                        { value: 'trace', label: 'Traces' },
-                        { value: 'generation', label: 'Generations' },
-                    ]}
-                    size="small"
-                    data-attr="clusters-level-toggle"
-                />
-                <LemonSelect
-                    size="small"
-                    value={effectiveRunId || undefined}
-                    onChange={(value) =>
-                        value === 'all' && scope ? setClusteringLevel(scope) : setSelectedRunId(value || null)
-                    }
-                    options={options}
-                    placeholder={clusteringRunsLoading ? 'Loading runs…' : 'Select a run'}
-                    loading={clusteringRunsLoading}
-                    disabledReason={!options.length ? 'No pattern runs yet' : undefined}
-                    data-attr="clusters-run-select"
-                />
+        <div data-quill={todayRailNav ? '' : undefined} className="min-w-0 flex-1 space-y-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+                {todayRailNav ? (
+                    <Select items={options} value={effectiveRunId} onValueChange={selectRun}>
+                        <SelectTrigger
+                            render={<Button variant="outline" size="xs" disabledReason={disabledReason} />}
+                            aria-label={`Run date, ${date}`}
+                            data-attr="clusters-run-select"
+                        >
+                            <IconCalendar />
+                            <SelectValue>{date}</SelectValue>
+                        </SelectTrigger>
+                        <SelectContent>
+                            {options.map((option) => (
+                                <SelectItem key={option.value} value={option.value}>
+                                    {option.label}
+                                </SelectItem>
+                            ))}
+                        </SelectContent>
+                    </Select>
+                ) : (
+                    <LemonSelect
+                        size="xsmall"
+                        type="tertiary"
+                        value={effectiveRunId || undefined}
+                        icon={<IconCalendar />}
+                        aria-label={`Run date, ${date}`}
+                        onChange={selectRun}
+                        options={options}
+                        renderButtonContent={() => date}
+                        disabledReason={disabledReason}
+                        data-attr="clusters-run-select"
+                    />
+                )}
                 {selectedJob && (
                     <AccessControlAction
                         resourceType={AccessControlResourceType.AiObservabilityClusters}
                         minAccessLevel={AccessControlLevel.Editor}
                     >
-                        <LemonButton
-                            type="secondary"
-                            size="small"
-                            icon={<IconPencil />}
-                            className="max-w-full"
-                            truncate
-                            onClick={() => openJobsPanel(selectedJob)}
-                        >
-                            Edit {selectedJob.name}
-                        </LemonButton>
+                        {todayRailNav ? (
+                            <Button
+                                variant="secondary"
+                                size="xs"
+                                aria-label={editLabel}
+                                tooltip={editLabel}
+                                onClick={() => openJobsPanel(selectedJob)}
+                            >
+                                <IconPencil />
+                                Edit
+                            </Button>
+                        ) : (
+                            <LemonButton
+                                type="tertiary"
+                                size="xsmall"
+                                icon={<IconPencil />}
+                                aria-label={editLabel}
+                                tooltip={editLabel}
+                                onClick={() => openJobsPanel(selectedJob)}
+                            >
+                                Edit
+                            </LemonButton>
+                        )}
                     </AccessControlAction>
                 )}
-                {(clusteringRunsLoading || currentRunLoading) && <Spinner className="text-base" captureTime />}
+                {(clusteringRunsLoading || currentRunLoading) && <Spinner className="text-xs" captureTime />}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Pattern configurations">
+                {jobs.map((job) => {
+                    const props = {
+                        'aria-label': job.name,
+                        'aria-pressed': job.id === activeId,
+                        tooltip: `${job.analysis_level === 'trace' ? 'Traces' : 'Generations'}${job.enabled ? '' : ' · Disabled'}`,
+                        onClick: () => setClusteringLevel(job.analysis_level, job.id),
+                    }
+                    return todayRailNav ? (
+                        <Button
+                            key={job.id}
+                            size="xs"
+                            variant="outline"
+                            className="pattern-configuration-pill max-w-full"
+                            {...props}
+                        >
+                            <span className="truncate">{job.name}</span>
+                        </Button>
+                    ) : (
+                        <LemonButton
+                            key={job.id}
+                            size="xxsmall"
+                            type="tertiary"
+                            className="pattern-configuration-pill max-w-full"
+                            truncate
+                            {...props}
+                        >
+                            {job.name}
+                        </LemonButton>
+                    )
+                })}
+                <NewPatternConfigurationButton scope={clusteringLevel === 'evaluation' ? undefined : clusteringLevel} />
             </div>
         </div>
     )

@@ -70,6 +70,8 @@ describe('cluster level navigation', () => {
     it.each(['list', 'run'])('ignores a late generation %s response after switching back to traces', async (stage) => {
         initKeaTests()
         let releaseGeneration: () => void = () => {}
+        const traceJob = '019cb7f3-a126-7809-bffc-7f13bffe1325'
+        const generationJob = '019cb7f3-a126-7809-bffc-7f13bffe1326'
         const generationGate = new Promise<void>((resolve) => {
             releaseGeneration = resolve
         })
@@ -79,27 +81,28 @@ describe('cluster level navigation', () => {
         })
         const query = jest.spyOn(api, 'queryHogQL').mockImplementation(async (sql) => {
             const isRun = String(sql).includes('$ai_clusters')
-            const level = String(sql).includes('$ai_generation_clusters') ? 'generation' : 'trace'
+            const level = String(sql).includes(generationJob) ? 'generation' : 'trace'
             if (level === 'generation' && isRun === (stage === 'run')) {
                 startedGeneration()
                 await generationGate
             }
-            const runId = `1_${level}_20260107_120000`
+            const jobId = level === 'generation' ? generationJob : traceJob
+            const runId = `1_${level}_20260107_120000_${jobId}`
             return {
                 results: isRun
                     ? [[runId, '2026-01-01', '2026-01-07', 0, '[]', '2026-01-07T12:00:00Z', null, level]]
-                    : [[runId, '2026-01-07', '2026-01-07T12:00:00Z']],
+                    : [[runId, '2026-01-07', '2026-01-07T12:00:00Z', jobId]],
             }
         })
         const logic = clustersLogic()
         logic.mount()
         try {
             await expectLogic(logic).toFinishAllListeners()
-            logic.actions.setSelectedRunId('1_trace_20260107_120000')
+            logic.actions.setSelectedRunId(`1_trace_20260107_120000_${traceJob}`)
             await expectLogic(logic).toFinishAllListeners()
-            logic.actions.setClusteringLevel('generation')
+            logic.actions.setClusteringLevel('generation', generationJob)
             await generationStarted
-            await expectLogic(logic, () => logic.actions.setClusteringLevel('trace')).toDispatchActions([
+            await expectLogic(logic, () => logic.actions.setClusteringLevel('trace', traceJob)).toDispatchActions([
                 'loadClusteringRunsSuccess',
                 'loadClusteringRunSuccess',
             ])
@@ -107,8 +110,8 @@ describe('cluster level navigation', () => {
             await expectLogic(logic).toFinishAllListeners()
 
             expect(logic.values.clusteringLevel).toBe('trace')
-            expect(logic.values.currentRun?.runId).toBe('1_trace_20260107_120000')
-            expect(logic.values.clusteringRuns.map(({ runId }) => runId)).toEqual(['1_trace_20260107_120000'])
+            expect(logic.values.currentRun?.runId).toBe(`1_trace_20260107_120000_${traceJob}`)
+            expect(logic.values.visibleRuns.map(({ runId }) => runId)).toEqual([`1_trace_20260107_120000_${traceJob}`])
             expect(router.values.location.pathname).toBe(`/project/997${urls.aiObservabilityClusters()}`)
             expect(logic.values.selectedRunId).toBeNull()
         } finally {

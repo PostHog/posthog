@@ -1,16 +1,35 @@
-.LemonButton.pattern-configuration-pill,
-.LemonButton.pattern-configuration-add {
+.pattern-configuration-pill,
+.pattern-configuration-add {
     --lemon-button-radius: 9999px;
+    --lemon-button-padding-horizontal: 0.5rem;
+
+    background: var(--color-bg-surface-primary);
+    border: 1px solid var(--secondary-3000-button-border);
+    border-radius: 9999px;
+
+    &[aria-pressed='true'] {
+        --lemon-button-color: var(--primary-3000);
+
+        color: var(--primary-3000);
+        background: color-mix(in sRGB, var(--primary-3000) 9%, var(--color-bg-surface-primary));
+        border-color: currentColor;
+    }
+
+    &[data-slot='button'] {
+        color: var(--foreground);
+        background: var(--background);
+        border-color: var(--border);
+
+        &[aria-pressed='true'] {
+            color: var(--primary);
+            background: color-mix(in sRGB, var(--primary) 9%, var(--background));
+            border-color: currentColor;
+        }
+    }
 }
 
-.LemonButton.pattern-configuration-pill[aria-pressed='true'] .LemonButton__chrome {
-    --button-border-color: var(--primary-3000-button-border);
-    --lemon-button-border-color-hover: var(--primary-3000-button-border);
-    --lemon-button-bg-color: color-mix(in sRGB, var(--primary-3000-button-border) 16%, var(--color-bg-surface-primary));
-    --lemon-button-bg-color-active: var(--lemon-button-bg-color);
-}
-
-.LemonButton.pattern-configuration-add .LemonButton__chrome::before,
-.LemonButton.pattern-configuration-add .LemonButton__chrome::after {
+.pattern-configuration-add,
+.pattern-configuration-add[data-slot='button'] {
+    background: transparent;
     border-style: dashed;
 }

@@ -218,8 +218,12 @@ export interface clustersLogicActions {
     setMapSizeBy: (sizeBy: ClusterMapSize) => {
         sizeBy: ClusterMapSize
     }
-    setSelectedRunId: (runId: string | null) => {
+    setSelectedRunId: (
+        runId: string | null,
+        configurationId?: string | null
+    ) => {
         runId: string | null
+        configurationId?: string | null
     }
     setTraceSummaries: (summaries: Record<string, TraceSummary>) => {
         summaries: Record<string, TraceSummary>
@@ -324,7 +328,7 @@ export const clustersLogic = kea<clustersLogicType>([
         // every call site to pass a placeholder argument.
         loadPropertyFilteredItemIds: true,
         syncClusteringLevelFromRun: (level: ClusteringLevel) => ({ level }),
-        setSelectedRunId: (runId: string | null) => ({ runId }),
+        setSelectedRunId: (runId: string | null, configurationId?: string | null) => ({ runId, configurationId }),
         toggleClusterExpanded: (clusterId: number) => ({ clusterId }),
         toggleScatterPlotExpanded: true,
         setHoveredClusterId: (clusterId: number | null) => ({ clusterId }),
@@ -378,6 +382,8 @@ export const clustersLogic = kea<clustersLogicType>([
             {
                 setClusteringLevel: (_, { configurationId }) => configurationId,
                 syncConfigurationId: (_, { configurationId }) => configurationId,
+                setSelectedRunId: (state, { configurationId }) =>
+                    configurationId === undefined ? state : configurationId,
             },
         ],
         selectedRunId: [
@@ -506,11 +512,14 @@ export const clustersLogic = kea<clustersLogicType>([
             [] as ClusteringRunOption[],
             {
                 loadClusteringRuns: async (_: void, breakpoint): Promise<ClusteringRunOption[]> => {
-                    const eventName = eventNameForLevel(values.clusteringLevel)
+                    const eventNames =
+                        values.clusteringLevel === 'evaluation'
+                            ? [eventNameForLevel('evaluation')]
+                            : [eventNameForLevel('trace'), eventNameForLevel('generation')]
                     const jobId = values.configurationId
-                    const jobFilter = jobId
-                        ? hogql`AND (job_id = ${jobId} OR (empty(coalesce(job_id, '')) AND has(splitByChar('_', coalesce(run_id, '')), ${jobId})))`
-                        : hogql` `
+                    const historyGroup = jobId
+                        ? hogql`event, (coalesce(job_id, '') = ${jobId} OR (empty(coalesce(job_id, '')) AND has(splitByChar('_', coalesce(run_id, '')), ${jobId})))`
+                        : hogql`event`
 
                     // Look back a wide window rather than a hard 7 days: scheduled runs are
                     // emitted ~daily but a team can go several days without a fresh one, and a
@@ -525,11 +534,10 @@ export const clustersLogic = kea<clustersLogicType>([
                                 properties.$ai_clustering_job_id as job_id,
                                 properties.$ai_clustering_job_name as job_name
                             FROM events
-                            WHERE event = ${eventName}
-                                ${hogql.raw(jobFilter)}
+                            WHERE event IN ${eventNames}
                                 AND timestamp >= now() - INTERVAL ${hogql.raw(String(CLUSTERING_RUNS_LOOKBACK_DAYS))} DAY
-                            ORDER BY timestamp DESC
-                            LIMIT ${MAX_CLUSTERING_RUNS}
+                            ORDER BY timestamp DESC, run_id DESC
+                            LIMIT ${MAX_CLUSTERING_RUNS} BY ${hogql.raw(historyGroup)}
                         `,
                         { productKey: 'llm_analytics', scene: 'AIObservabilityClusters' },
                         {
@@ -1063,9 +1071,12 @@ export const clustersLogic = kea<clustersLogicType>([
             // Sync clusteringLevel with the loaded run's level (without triggering reload)
             // This handles direct URL navigation to a run with a different level
             if (currentRun?.level && currentRun.level !== values.clusteringLevel) {
+                const evaluationHistoryChanged =
+                    currentRun.level === 'evaluation' || values.clusteringLevel === 'evaluation'
                 actions.syncClusteringLevelFromRun(currentRun.level)
-                // Reload runs for the correct level so the dropdown shows proper labels
-                actions.loadClusteringRuns()
+                if (evaluationHistoryChanged) {
+                    actions.loadClusteringRuns()
+                }
             }
             // Load all trace summaries when a run is loaded for scatter plot tooltips
             if (currentRun) {
@@ -1125,11 +1136,14 @@ export const clustersLogic = kea<clustersLogicType>([
             })
         },
 
-        setSelectedRunId: ({ runId }) => {
+        setSelectedRunId: ({ runId, configurationId }) => {
             if (runId) {
                 const level = getLevelFromRunId(runId)
+                const evaluationHistoryChanged = (level === 'evaluation') !== (values.clusteringLevel === 'evaluation')
                 if (level !== values.clusteringLevel) {
                     actions.syncClusteringLevelFromRun(level)
+                }
+                if (evaluationHistoryChanged || configurationId !== undefined) {
                     actions.loadClusteringRuns()
                 }
                 posthog.capture('llma clusters run selected', { run_id: runId })
@@ -1185,7 +1199,7 @@ export const clustersLogic = kea<clustersLogicType>([
                 configurationId ? { ...filters, configuration: configurationId, scope: level } : filters,
             ]
         },
-        setSelectedRunId: () => {
+        setSelectedRunId: ({ configurationId }) => {
             // Preserve any search params already on the URL — `setPropertyFilters` (in the
             // shared logic) writes `?filters=...` and `?filter_test_accounts=...`, and the
             // route handler immediately echoes that back through `setSelectedRunId(currentRunId)`.
@@ -1194,6 +1208,15 @@ export const clustersLogic = kea<clustersLogicType>([
             const pathname = values.selectedRunId
                 ? urls.aiObservabilityClusters(values.selectedRunId)
                 : urls.aiObservabilityClusters()
+            if (configurationId !== undefined && values.selectedRunId) {
+                const { configuration: _id, scope: _scope, ...filters } = router.values.searchParams
+                return [
+                    pathname,
+                    configurationId
+                        ? { ...filters, configuration: configurationId, scope: getLevelFromRunId(values.selectedRunId) }
+                        : filters,
+                ]
+            }
             return [pathname, router.values.searchParams]
         },
     })),

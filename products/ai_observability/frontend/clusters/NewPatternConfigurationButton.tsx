@@ -3,8 +3,10 @@ import posthog from 'posthog-js'
 
 import { IconPlus } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
+import { Button } from '@posthog/quill'
 
 import { AccessControlAction } from 'lib/components/AccessControlAction'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
@@ -20,6 +22,7 @@ export function NewPatternConfigurationButton({
     scope?: ClusteringTarget
     inPanel?: boolean
 }): JSX.Element {
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const { jobs, jobsLoading } = useValues(clusteringJobsLogic)
     const { openJobsPanel, setEditingJob } = useActions(clusteringJobsLogic)
     const limitMessage =
@@ -33,20 +36,13 @@ export function NewPatternConfigurationButton({
                 resourceType={AccessControlResourceType.AiObservabilityClusters}
                 minAccessLevel={AccessControlLevel.Editor}
             >
-                {({ disabledReason }) => (
-                    <LemonButton
-                        type="secondary"
-                        size="small"
-                        icon={<IconPlus />}
-                        aria-label="New configuration"
-                        data-attr="llma-clustering-job-add"
-                        className={inPanel ? undefined : 'pattern-configuration-add'}
-                        fullWidth={inPanel}
-                        center
-                        disabledReason={
-                            disabledReason || limitMessage || (jobsLoading ? 'Loading configurations' : undefined)
-                        }
-                        onClick={() => {
+                {({ disabledReason }) => {
+                    const props = {
+                        'aria-label': 'New configuration',
+                        'data-attr': 'llma-clustering-job-add',
+                        disabledReason:
+                            disabledReason || limitMessage || (jobsLoading ? 'Loading configurations' : undefined),
+                        onClick: () => {
                             posthog.capture('pattern configuration creation started')
                             const draft = scope ? { analysis_level: scope } : {}
                             if (inPanel) {
@@ -54,11 +50,30 @@ export function NewPatternConfigurationButton({
                             } else {
                                 openJobsPanel(draft)
                             }
-                        }}
-                    >
-                        {inPanel ? 'New configuration' : 'Configuration'}
-                    </LemonButton>
-                )}
+                        },
+                    }
+                    if (!inPanel && todayRailNav) {
+                        return (
+                            <Button size="xs" variant="secondary" className="pattern-configuration-add" {...props}>
+                                <IconPlus />
+                                Configuration
+                            </Button>
+                        )
+                    }
+                    return (
+                        <LemonButton
+                            type={inPanel ? 'secondary' : 'tertiary'}
+                            size={inPanel ? 'small' : 'xxsmall'}
+                            icon={<IconPlus />}
+                            className={inPanel ? undefined : 'pattern-configuration-add'}
+                            fullWidth={inPanel}
+                            center
+                            {...props}
+                        >
+                            {inPanel ? 'New configuration' : 'Configuration'}
+                        </LemonButton>
+                    )
+                }}
             </AccessControlAction>
             {limitMessage && (
                 <span className="text-xs text-muted" role="status">
