@@ -135,6 +135,10 @@ export const DEFAULT_MODEL_PRICES: readonly ModelPriceRule[] = [
     price: { input: 1.4, output: 4.4, cacheRead: 0.14, cacheWrite: 1.4 },
   },
   {
+    match: /kimi-k3\.1-pro-highspeed/i,
+    price: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 4 },
+  },
+  {
     match: /kimi-k3\.1-pro/i,
     price: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2 },
   },
