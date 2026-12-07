@@ -4,6 +4,18 @@
 # Git passes the pushed refs on stdin. Two steps below read them, so read them once.
 push_refs=$(cat)
 
+# Each line is "<local ref> <local sha> <remote ref> <remote sha>". The local ref is the source as
+# typed, so it can hold spaces (`HEAD@{1 minute ago}`), while the other three fields never do.
+# Splitting from the right keeps every field in its place.
+split_push_line() {
+    remote_sha=${1##* }
+    push_rest=${1% *}
+    remote_ref=${push_rest##* }
+    push_rest=${push_rest% *}
+    local_sha=${push_rest##* }
+    local_ref=${push_rest% *}
+}
+
 protected_branch='master'
 current_branch=$(git branch --show-current)
 
@@ -27,8 +39,10 @@ then
     repo=$(printf '%s' "$2" | sed -E 's#^.*github\.com[:/]##; s#\.git$##')
     if [ -n "$repo" ] && [ "$repo" != "$2" ]
     then
-        while read -r local_ref local_sha remote_ref remote_sha
+        while IFS= read -r push_line
         do
+            [ -n "$push_line" ] || continue
+            split_push_line "$push_line"
             case "$remote_ref" in
                 refs/heads/*) branch="${remote_ref#refs/heads/}" ;;
                 *) continue ;;
@@ -143,8 +157,16 @@ fi
 hoglint_python="$(dirname "${hoglint_bin:-.}")/python"
 [ -x "$hoglint_python" ] || hoglint_python=python3
 checked_shas=''
-while read -r local_ref local_sha remote_ref remote_sha
+while IFS= read -r push_line
 do
+    [ -n "$push_line" ] || continue
+    split_push_line "$push_line"
+    case "$local_sha" in
+        '' | *[!0-9a-f]*)
+            echo "pre-push: hoglint could not read the pushed ref line '$push_line', so this push stops."
+            exit 1
+            ;;
+    esac
     case "$remote_ref" in
         refs/heads/*) ;;
         *) continue ;;
@@ -170,7 +192,7 @@ do
     hoglint_json="$(mktemp)"
     hoglint_status=0
     "$hoglint_bin" compare --base "$merge_base" --head "$local_sha" --json-out "$hoglint_json" </dev/null || hoglint_status=$?
-    "$hoglint_python" .github/scripts/hoglint_hook_telemetry.py "$hoglint_json" --hook pre-push --status "$hoglint_status" --base "$merge_base" --head "$local_sha" --started-ns "$hoglint_started_ns" --telemetry-opt-out "${POSTHOG_TELEMETRY_OPT_OUT:-}" </dev/null || true
+    "$hoglint_python" .github/scripts/hoglint_hook_telemetry.py "$hoglint_json" --hook pre-push --status "$hoglint_status" --base "$merge_base" --head "$local_sha" --ref "$local_ref" --started-ns "$hoglint_started_ns" --telemetry-opt-out "${POSTHOG_TELEMETRY_OPT_OUT:-}" </dev/null || true
     rm -f "$hoglint_json"
     if [ "$hoglint_status" -ne 0 ]; then
         echo "pre-push: hoglint stopped the push of ${remote_ref#refs/heads/} (exit $hoglint_status). Fix what it lists above, commit, and push again."
