@@ -588,6 +588,13 @@ def _raise_if_run_stopping(state: dict[str, Any] | None, status: str | None) -> 
         raise ApplicationError(RUN_STOPPING_MESSAGE, non_retryable=True)
 
 
+def _raise_if_run_stopped_since(run_id: str) -> None:
+    current = TaskRun.objects.filter(id=run_id).values("state", "status").first()
+    if current is None:
+        raise ApplicationError(RUN_STOPPING_MESSAGE, non_retryable=True)
+    _raise_if_run_stopping(current["state"], current["status"])
+
+
 def _send_refresh_with_retry(
     task_run: TaskRun, mcp_servers: list[dict[str, Any]], auth_token: str | None
 ) -> tuple[CommandResult, int]:
@@ -597,8 +604,8 @@ def _send_refresh_with_retry(
     while True:
         attempts += 1
         result = send_refresh_session(task_run, mcp_servers, auth_token=auth_token, timeout=REFRESH_TIMEOUT_SECONDS)
-        transient = result.retryable or TEMPORARY_DNS_FAILURE_ERROR in (result.error or "")
-        if result.success or not transient or time.monotonic() + delay > deadline:
+        local_dns_failure = result.status_code == 0 and TEMPORARY_DNS_FAILURE_ERROR in (result.error or "")
+        if result.success or not (result.retryable or local_dns_failure) or time.monotonic() + delay > deadline:
             return result, attempts
         logger.info(
             "refresh_mcp_retrying",
@@ -609,10 +616,7 @@ def _send_refresh_with_retry(
         )
         time.sleep(delay)
         delay = min(delay * 2, REFRESH_RETRY_MAX_DELAY_SECONDS)
-        current = TaskRun.objects.filter(id=task_run.id).values("state", "status").first()
-        if current is None:
-            raise ApplicationError(RUN_STOPPING_MESSAGE, non_retryable=True)
-        _raise_if_run_stopping(current["state"], current["status"])
+        _raise_if_run_stopped_since(str(task_run.id))
 
 
 def _refresh_sandbox_mcp(
@@ -741,6 +745,8 @@ def _refresh_sandbox_mcp(
     if result.success:
         mark_sandbox_mcp_session(scope, actor_user.id)
         logger.info("refresh_mcp_delivered", run_id=run_id, attempts=attempts)
+        if attempts > 1:
+            _raise_if_run_stopped_since(run_id)
         return None
 
     logger.warning(

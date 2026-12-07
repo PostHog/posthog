@@ -403,7 +403,7 @@ class TestRefreshSandboxMcpRetryWindow(BaseTest):
         assert mock_send_refresh.call_count == 1
         assert get_sandbox_mcp_session_user(str(self.task_run.id)) is None
 
-    def test_a_stop_recorded_while_the_last_try_runs_withholds_the_rebind(
+    def test_a_stop_recorded_while_the_last_try_runs_withholds_the_follow_up(
         self, mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh, mock_sleep
     ):
         _arm_success(mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh)
@@ -423,7 +423,7 @@ class TestRefreshSandboxMcpRetryWindow(BaseTest):
             self._refresh()
 
         assert str(excinfo.value) == RUN_STOPPING_MESSAGE
-        assert get_sandbox_mcp_session_user(str(self.task_run.id)) is None
+        assert get_sandbox_mcp_session_user(str(self.task_run.id)) == self.user.id
 
 
 @patch("products.tasks.backend.temporal.process_task.activities.send_followup_to_sandbox.send_refresh_session")
