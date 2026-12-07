@@ -497,7 +497,7 @@ describe('dashboardV2Logic', () => {
             await expectLogic(logic, () => logic.actions.selectTileGroupTab('group-target')).toFinishAllListeners()
 
             expect(streamSignals[0].aborted).toBe(true)
-            expect(cancelledQueryIds).toHaveLength(1)
+            expect(cancelledQueryIds).toEqual([])
             expect(logic.values.waitingTileRefresh?.tileIds).toEqual(
                 expect.arrayContaining(leftTiles.map((tile) => tile.id))
             )

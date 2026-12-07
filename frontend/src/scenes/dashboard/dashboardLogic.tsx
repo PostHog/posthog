@@ -1064,12 +1064,14 @@ export interface dashboardLogicActions {
         queryStartTime: number
         shortId: InsightShortId
         skipCancel?: boolean
+        stoppedWithStream?: boolean
     }) => {
         deferred?: boolean
         queryId: string
         queryStartTime: number
         shortId: InsightShortId
         skipCancel?: boolean
+        stoppedWithStream?: boolean
     }
     addTileGroup: (title?: string) => {
         title: string
@@ -2503,6 +2505,7 @@ export const dashboardLogic = kea<dashboardLogicType>([
             deferred?: boolean
             /** Another abortQuery already cancelled this queryId, so this one only updates the tile's state. */
             skipCancel?: boolean
+            stoppedWithStream?: boolean
         }) => payload,
         abortAnyRunningQuery: true,
         cancelDashboardRefresh: true,
@@ -6209,6 +6212,7 @@ export const dashboardLogic = kea<dashboardLogicType>([
                             shortId: tile.insight.short_id,
                             deferred: true,
                             skipCancel: index > 0,
+                            stoppedWithStream: true,
                         })
                         settleTile(tile, 'deferred')
                     })
@@ -6384,6 +6388,7 @@ export const dashboardLogic = kea<dashboardLogicType>([
                                     queryId: batchQueryId,
                                     queryStartTime: startedAt,
                                     shortId: tile.insight.short_id,
+                                    stoppedWithStream: true,
                                 })
                                 settleTile(tile, 'deferred')
                             }
@@ -7195,15 +7200,17 @@ export const dashboardLogic = kea<dashboardLogicType>([
             cache.disposables.dispose('stoppedTileLoadsReload')
             cache.stoppedTileLoadsSettled = undefined
         },
-        abortQuery: async ({ queryId, queryStartTime, skipCancel }) => {
+        abortQuery: async ({ queryId, queryStartTime, skipCancel, stoppedWithStream }) => {
             if (skipCancel) {
                 return
             }
             const { currentTeamId, dashboardLoadData } = values
-            try {
-                await api.insights.cancelQuery(queryId, currentTeamId ?? undefined)
-            } catch (e) {
-                console.warn('Failed cancelling query', e)
+            if (!stoppedWithStream) {
+                try {
+                    await api.insights.cancelQuery(queryId, currentTeamId ?? undefined)
+                } catch (e) {
+                    console.warn('Failed cancelling query', e)
+                }
             }
 
             const { dashboardQueryId } = dashboardLoadData
