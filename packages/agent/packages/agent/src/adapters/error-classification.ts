@@ -1,4 +1,5 @@
 import {
+  classifyGatewayLimitError,
   getErrorMessage,
   isUpstreamRequestRejected,
 } from "@posthog/agent-contracts";
@@ -13,6 +14,7 @@ export type AgentErrorClassification =
   | "turn_ended_without_response"
   | "subscription_usage_limit"
   | "task_spend_limit"
+  | "gateway_usage_limit"
   | "upstream_request_rejected"
   | "agent_error";
 
@@ -50,6 +52,8 @@ const TURN_ENDED_WITHOUT_RESPONSE_PATTERN =
 // loosely rather than a fixed string. Update this if the real wording turns
 // out to differ.
 const SUBSCRIPTION_USAGE_LIMIT_PATTERN = /usage limit/i;
+const GATEWAY_PAYMENT_REQUIRED_PATTERN =
+  /\b(?:API Error:|unexpected status)\s*402\b/i;
 
 /**
  * Classify error strings surfaced by agent adapters. Transient upstream
@@ -113,6 +117,12 @@ export function classifyAgentError(
   }
   if (SUBSCRIPTION_USAGE_LIMIT_PATTERN.test(text)) {
     return "subscription_usage_limit";
+  }
+  if (
+    GATEWAY_PAYMENT_REQUIRED_PATTERN.test(text) ||
+    classifyGatewayLimitError(text) === "org_limit"
+  ) {
+    return "gateway_usage_limit";
   }
   if (isUpstreamRequestRejected(text)) {
     return "upstream_request_rejected";

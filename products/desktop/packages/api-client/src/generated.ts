@@ -9707,6 +9707,7 @@ export namespace Schemas {
      * * `turn_ended_without_response` - turn_ended_without_response
      * * `subscription_usage_limit` - subscription_usage_limit
      * * `task_spend_limit` - task_spend_limit
+     * * `gateway_usage_limit` - gateway_usage_limit
      * * `agent_error` - agent_error
      * * `ActiveSessionCapError` - ActiveSessionCapError
      */
@@ -9727,6 +9728,7 @@ export namespace Schemas {
         | "turn_ended_without_response"
         | "subscription_usage_limit"
         | "task_spend_limit"
+        | "gateway_usage_limit"
         | "agent_error"
         | "ActiveSessionCapError";
     /**

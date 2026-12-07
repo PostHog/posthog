@@ -50161,6 +50161,7 @@ export namespace Schemas {
      * * `turn_ended_without_response` - turn_ended_without_response
      * * `subscription_usage_limit` - subscription_usage_limit
      * * `task_spend_limit` - task_spend_limit
+     * * `gateway_usage_limit` - gateway_usage_limit
      * * `agent_error` - agent_error
      * * `ActiveSessionCapError` - ActiveSessionCapError
      */
@@ -50184,6 +50185,7 @@ export namespace Schemas {
       TurnEndedWithoutResponse: 'turn_ended_without_response',
       SubscriptionUsageLimit: 'subscription_usage_limit',
       TaskSpendLimit: 'task_spend_limit',
+      GatewayUsageLimit: 'gateway_usage_limit',
       AgentError: 'agent_error',
       ActiveSessionCapError: 'ActiveSessionCapError',
     } as const;
@@ -105482,6 +105484,7 @@ export namespace Schemas {
        * * `turn_ended_without_response` - turn_ended_without_response
        * * `subscription_usage_limit` - subscription_usage_limit
        * * `task_spend_limit` - task_spend_limit
+       * * `gateway_usage_limit` - gateway_usage_limit
        * * `agent_error` - agent_error
        * * `ActiveSessionCapError` - ActiveSessionCapError */
       error_type?: ErrorTypeEnum | null;
