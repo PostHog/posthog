@@ -153,7 +153,7 @@ describe('cluster setup and jobs', () => {
     })
 
     it.each([false, true])(
-        'opens a generation from a trace through the shared run date menu (Quill: %s)',
+        'scopes dates to the active configuration on entry and after switching pills (Quill: %s)',
         async (railEnabled) => {
             const generationId = '019cb7f3-a126-7809-bffc-7f13bffe1326'
             jobs.push({ ...allTraces, id: generationId, name: 'Issues', analysis_level: 'generation' })
@@ -163,6 +163,9 @@ describe('cluster setup and jobs', () => {
                     ? [
                           [`1_trace_20260107_120000_${jobId}`, stamp, stamp, jobId],
                           [`1_generation_20260107_120000_${generationId}`, stamp, stamp, generationId],
+                          ['1_trace_20260107_110000', stamp, stamp, 'another-job', 'Other traces'],
+                          ['1_generation_20260107_100000', stamp, stamp],
+                          [`1_generation_20260106_120000_${generationId}`, '2026-01-06', '2026-01-06T12:00:00Z'],
                       ]
                     : [],
             }))
@@ -174,8 +177,17 @@ describe('cluster setup and jobs', () => {
             )
             expect(await screen.findByRole('button', { name: 'Edit All traces' })).toBeVisible()
             await userEvent.click(await screen.findByLabelText(/Run date, Jan 7/))
-            await userEvent.click(await screen.findByText(/Jan 7.* · Issues \(generation\)/))
+            expect(screen.queryByText(/ · Issues \(generation\)/)).not.toBeInTheDocument()
+            expect(screen.queryByText(/ · Other traces/)).not.toBeInTheDocument()
+            await userEvent.click(await screen.findByText(/Jan 7.* · All traces \(trace\)/))
+            await userEvent.click(screen.getByRole('button', { name: 'Issues' }))
             expect(await screen.findByRole('button', { name: 'Issues' })).toHaveAttribute('aria-pressed', 'true')
+            await userEvent.click(await screen.findByLabelText('Run date, Jan 7, 2026'))
+            expect(await screen.findByText(/Jan 7.* · Issues \(generation\)/)).toBeVisible()
+            expect(screen.queryByText(/ · All traces \(trace\)/)).not.toBeInTheDocument()
+            expect(screen.queryByText(/ · Unassigned run/)).not.toBeInTheDocument()
+            await userEvent.click(await screen.findByText(/Jan 6.* · Issues \(generation\)/))
+            expect(await screen.findByLabelText('Run date, Jan 6, 2026')).toBeVisible()
             expect(screen.queryByRole('button', { name: 'Filter generations' })).not.toBeInTheDocument()
             expect(screen.queryByText('Filter out internal and test users')).not.toBeInTheDocument()
             expect(router.values.searchParams.configuration).toBe(generationId)

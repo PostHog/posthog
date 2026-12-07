@@ -40,6 +40,7 @@ import {
     ClusteringRun,
     ClusteringRunOption,
     ClusteringTarget,
+    RUN_JOB_ID_PATTERN,
     TraceSummary,
     getJobIdFromRunId,
     getLevelFromRunId,
@@ -227,7 +228,12 @@ export interface clustersLogicActions {
 export interface clustersLogicMeta {
     __keaTypeGenInternalSelectorTypes: {
         effectiveRunId: (selectedRunId: string | null, clusteringRuns: ClusteringRunOption[]) => string | null
-        visibleRuns: (runs: ClusteringRunOption[], configurationId: string | null) => ClusteringRunOption[]
+        visibleRuns: (
+            runs: ClusteringRunOption[],
+            configurationId: string | null,
+            selectedRunId: string | null,
+            currentRun: ClusteringRun | null
+        ) => ClusteringRunOption[]
         currentRunMatchesLevel: (
             currentRun: ClusteringRun | null,
             clusteringLevel: ClusteringLevel,
@@ -458,9 +464,7 @@ export const clustersLogic = kea<clustersLogicType>([
                             ? [eventNameForLevel('evaluation')]
                             : [eventNameForLevel('trace'), eventNameForLevel('generation')]
                     const jobId = values.configurationId
-                    const historyGroup = jobId
-                        ? hogql`event, (coalesce(job_id, '') = ${jobId} OR (empty(coalesce(job_id, '')) AND has(splitByChar('_', coalesce(run_id, '')), ${jobId})))`
-                        : hogql`event`
+                    const configurationFilter = jobId ? hogql`AND job_id = ${jobId}` : ''
 
                     // Look back a wide window rather than a hard 7 days: scheduled runs are
                     // emitted ~daily but a team can go several days without a fresh one, and a
@@ -472,13 +476,17 @@ export const clustersLogic = kea<clustersLogicType>([
                                 properties.$ai_clustering_run_id as run_id,
                                 properties.$ai_window_end as window_end,
                                 timestamp,
-                                properties.$ai_clustering_job_id as job_id,
+                                coalesce(
+                                    nullIf(properties.$ai_clustering_job_id, ''),
+                                    extract(coalesce(run_id, ''), ${`(?i)${RUN_JOB_ID_PATTERN.source}`})
+                                ) as job_id,
                                 properties.$ai_clustering_job_name as job_name
                             FROM events
                             WHERE event IN ${eventNames}
                                 AND timestamp >= now() - INTERVAL ${hogql.raw(String(CLUSTERING_RUNS_LOOKBACK_DAYS))} DAY
+                                ${hogql.raw(configurationFilter)}
                             ORDER BY timestamp DESC, run_id DESC
-                            LIMIT ${MAX_CLUSTERING_RUNS} BY ${hogql.raw(historyGroup)}
+                            LIMIT ${MAX_CLUSTERING_RUNS} BY event, job_id
                         `,
                         { productKey: 'llm_analytics', scene: 'AIObservabilityClusters' },
                         {
@@ -493,7 +501,7 @@ export const clustersLogic = kea<clustersLogicType>([
                         runId: row[0],
                         windowEnd: row[1] || row[2],
                         label: dayjs(row[2]).format('MMM D, YYYY h:mm A'),
-                        jobId: row[3] || null,
+                        jobId: row[3] || getJobIdFromRunId(row[0]),
                         jobName: row[4] || null,
                     }))
                 },
@@ -606,11 +614,31 @@ export const clustersLogic = kea<clustersLogicType>([
         ],
 
         visibleRuns: [
-            (s) => [s.clusteringRuns, s.configurationId],
-            (runs: ClusteringRunOption[], configurationId: string | null) =>
-                configurationId
-                    ? runs.filter((run) => (run.jobId || getJobIdFromRunId(run.runId)) === configurationId)
-                    : runs,
+            (s) => [s.clusteringRuns, s.configurationId, s.selectedRunId, s.currentRun],
+            (
+                runs: ClusteringRunOption[],
+                configurationId: string | null,
+                selectedRunId: string | null,
+                currentRun: ClusteringRun | null
+            ): ClusteringRunOption[] => {
+                let selected = selectedRunId ? runs.find((run) => run.runId === selectedRunId) : runs[0]
+                if (!selected && currentRun && currentRun.runId === selectedRunId) {
+                    selected = {
+                        runId: currentRun.runId,
+                        jobId: currentRun.jobId,
+                        windowEnd: currentRun.windowEnd || currentRun.timestamp,
+                        label: dayjs(currentRun.timestamp).format('MMM D, YYYY h:mm A'),
+                    }
+                    runs = [selected, ...runs]
+                }
+                const activeJobId =
+                    configurationId || selected?.jobId || (selectedRunId && getJobIdFromRunId(selectedRunId))
+                return runs.filter((run) =>
+                    activeJobId
+                        ? run.jobId === activeJobId
+                        : !run.jobId && selected && getLevelFromRunId(run.runId) === getLevelFromRunId(selected.runId)
+                )
+            },
         ],
 
         effectiveRunId: [

@@ -21,30 +21,14 @@ export function PatternConfigurationPicker(): JSX.Element {
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const { jobs } = useValues(clusteringJobsLogic)
     const { openJobsPanel } = useActions(clusteringJobsLogic)
-    const {
-        clusteringLevel,
-        clusteringRuns,
-        clusteringRunsLoading,
-        currentRun,
-        currentRunLoading,
-        effectiveRunId,
-        configurationId,
-    } = useValues(clustersLogic)
+    const { clusteringLevel, visibleRuns, clusteringRunsLoading, currentRunLoading, effectiveRunId, configurationId } =
+        useValues(clustersLogic)
     const { setClusteringLevel, setSelectedRunId } = useActions(clustersLogic)
-    const runs = [...clusteringRuns]
-    if (currentRun && currentRun.runId === effectiveRunId && !runs.some((run) => run.runId === effectiveRunId)) {
-        runs.unshift({
-            runId: currentRun.runId,
-            jobId: currentRun.jobId,
-            windowEnd: currentRun.windowEnd || currentRun.timestamp,
-            label: dayjs(currentRun.timestamp).format('MMM D, YYYY h:mm A'),
-        })
-    }
-    const selectedRun = runs.find((run) => run.runId === effectiveRunId)
+    const selectedRun = visibleRuns.find((run) => run.runId === effectiveRunId)
     const activeId = configurationId || selectedRun?.jobId || (effectiveRunId && getJobIdFromRunId(effectiveRunId))
     const selectedJob = jobs.find((job) => job.id === activeId)
-    const options = runs.map((run) => {
-        const jobId = run.jobId || getJobIdFromRunId(run.runId)
+    const options = visibleRuns.map((run) => {
+        const jobId = run.jobId
         const name =
             jobs.find((job) => job.id === jobId)?.name ||
             run.jobName ||
@@ -53,9 +37,9 @@ export function PatternConfigurationPicker(): JSX.Element {
         return { value: run.runId, label: `${run.label} · ${name} (${level})` }
     })
     const selectRun = (runId: string | null): void => {
-        const run = runs.find((item) => item.runId === runId)
+        const run = visibleRuns.find((item) => item.runId === runId)
         if (run) {
-            setSelectedRunId(run.runId, run.jobId || getJobIdFromRunId(run.runId))
+            setSelectedRunId(run.runId, run.jobId ?? null)
         }
     }
     const date = selectedRun
