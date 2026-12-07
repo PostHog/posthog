@@ -4972,7 +4972,7 @@ model-crossings	products.event_definitions.backend.models.event_definition.Event
 model-crossings	products.event_definitions.backend.models.event_definition.EventDefinition	products.experiments.backend.metric_validation	instance-many(filter)	1
 model-crossings	products.event_definitions.backend.models.event_definition.EventDefinition	products.marketing_analytics.backend.services.conversion_recommendations	instance-many(exclude)	1
 model-crossings	products.event_definitions.backend.models.event_definition.EventDefinition	products.marketing_analytics.backend.services.conversion_recommendations	passed-as-class(definition_read_db_alias)	1
-model-crossings	products.event_definitions.backend.models.event_definition.EventDefinition	products.replay_vision.backend.scanner_draft	instance-many(exclude)	1
+model-crossings	products.event_definitions.backend.models.event_definition.EventDefinition	products.replay_vision.backend.scanner_draft.goal_matching	instance-many(exclude)	1
 model-crossings	products.event_definitions.backend.models.event_definition.EventDefinition	products.tasks.backend.repository_readiness	instance-many(filter)	1
 model-crossings	products.event_definitions.backend.models.event_property.EventProperty	posthog.management.commands.setup_dev	write(create)	2
 model-crossings	products.event_definitions.backend.models.event_property.EventProperty	posthog.taxonomy.property_definition_api	instance-many(filter)	1
@@ -5053,7 +5053,6 @@ model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	pos
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	posthog.temporal.exports.activities	other(Attribute:objects_including_ttl_deleted)	2
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.logs.backend.presentation.views.api	write(create)	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.replay_vision.backend.media_expiry	write(update)	1
-model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.replay_vision.backend.temporal.activities.call_scanner_provider	instance-single	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.replay_vision.backend.temporal.activities.ensure_session_asset	instance-many(filter)	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.replay_vision.backend.temporal.activities.ensure_session_asset	write(acreate)	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.replay_vision.backend.temporal.activities.observation_media	instance-many(aget)	1

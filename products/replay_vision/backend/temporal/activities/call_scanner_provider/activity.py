@@ -10,7 +10,7 @@ from temporalio import activity
 from posthog.models import Team
 from posthog.temporal.common.heartbeat import Heartbeater
 
-from products.exports.backend.models.exported_asset import ExportedAsset
+from products.exports.backend.facade.api import get_export_asset
 from products.replay_vision.backend.consent import is_ai_data_processing_approved
 from products.replay_vision.backend.core.scanners.base import BaseScanner
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
@@ -113,7 +113,7 @@ def _load_render(
     exists to prevent and an invisible one. The durations settle it: a video as long as its session lost
     nothing. Refuse rather than emit timestamps we know we cannot place.
     """
-    asset = ExportedAsset.objects.filter(team_id=team_id, pk=exported_asset_id).first()
+    asset = get_export_asset(team_id=team_id, asset_id=exported_asset_id)
     export_context = asset.export_context if asset else None
     navigation = navigation_from_export_context(export_context)
     clock = video_clock_from_export_context(export_context)
