@@ -6,7 +6,7 @@ import type { FeatureFlagsSet } from 'lib/logic/featureFlagLogic'
 
 import type { HogFunctionTemplateType, TeamPublicType, TeamType } from '~/types'
 
-import { PERSON_DEPENDENT_ACTION_TYPES } from '../workflowLogic'
+import { PERSON_DEPENDENT_ACTION_TYPES, TriggerAction, triggerAlwaysHasPerson } from '../workflowLogic'
 import type { CreateActionType } from './hogFlowEditorLogic'
 import { destinationPickerFilter } from './panel/destinationPickerFilter'
 import { getRegisteredActionNodeCategories } from './registry/actions/actionNodeRegistry'
@@ -157,6 +157,20 @@ const LOGIC_NODES_TO_SHOW: CreateActionType[] = [
     },
 ]
 
+const AB_TEST_NODE: CreateActionType = {
+    type: 'ab_test',
+    name: 'A/B test',
+    description: 'Split people between control and a challenger, and keep each person in one arm.',
+    branchEdges: 2,
+    config: {
+        arms: [
+            { key: 'control', weight: 50 },
+            { key: 'challenger', weight: 50 },
+        ],
+        metric: 'clicks',
+    },
+}
+
 const POSTHOG_NODES_TO_SHOW: CreateActionType[] = [
     {
         type: 'function',
@@ -212,6 +226,7 @@ export interface StepCatalogContext {
     featureFlags: FeatureFlagsSet
     currentTeam: Pick<TeamPublicType | TeamType, 'id' | 'project_id'> | null
     isRowScopedTrigger: boolean
+    trigger: TriggerAction['config'] | undefined
 }
 
 export interface StepCatalogSection {
@@ -265,7 +280,20 @@ export function workflowStepSections(context: StepCatalogContext): StepCatalogSe
         { key: 'dispatch', title: 'Dispatch', steps: dispatchSteps(context) },
         { key: 'ai', title: 'AI', steps: aiSteps(context) },
         { key: 'delays', title: 'Delays', steps: forTrigger(DELAY_NODES_TO_SHOW, context.isRowScopedTrigger) },
-        { key: 'split', title: 'Audience split', steps: forTrigger(LOGIC_NODES_TO_SHOW, context.isRowScopedTrigger) },
+        {
+            key: 'split',
+            title: 'Audience split',
+            steps: forTrigger(
+                [
+                    ...LOGIC_NODES_TO_SHOW,
+                    ...(context.featureFlags[FEATURE_FLAGS.WORKFLOWS_AB_TESTS] &&
+                    triggerAlwaysHasPerson(context.trigger)
+                        ? [AB_TEST_NODE]
+                        : []),
+                ],
+                context.isRowScopedTrigger
+            ),
+        },
         { key: 'posthog', title: 'PostHog actions', steps: posthogSteps() },
         ...getRegisteredActionNodeCategories(context.featureFlags).map((category) => ({
             key: category.label,
@@ -295,6 +323,7 @@ const ALL_CATALOG_STEPS: CreateActionType[] = [
     CLASSIFY_ACTION_NODE,
     REPLAY_VISION_ACTION_NODE,
     SLACK_TEAM_MEMBER_STEP,
+    AB_TEST_NODE,
 ]
 
 /** Destinations already offered as their own step stay out of the destination list. */

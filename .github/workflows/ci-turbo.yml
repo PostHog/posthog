@@ -15,7 +15,7 @@ jobs:
         timeout-minutes: 30
         name: Turbo Affected
         # Keep merge-queue runs on Depot to avoid hosted-runner queue delays.
-        runs-on: ${{ startsWith(github.head_ref, 'trunk-merge/') && 'depot-ubuntu-22.04-4' || 'ubuntu-22.04' }}
+        runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'trunk-merge/') && 'depot-ubuntu-22.04-4' || 'ubuntu-22.04' }}
         permissions:
             contents: read
 

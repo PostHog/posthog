@@ -238,6 +238,25 @@ class TestReportSearchAPI(ClickhouseTestMixin, APIBaseTest):
         # Without a status filter, dismissed reports are searched too, so an agent sees what a person closed.
         assert {row["status"] for row in unfiltered.json()["results"]} == {SignalReport.Status.SUPPRESSED}
 
+    def test_searches_the_last_30_days_unless_created_after_is_earlier(self) -> None:
+        older = self._report("Checkout button does nothing")
+        older.created_at -= datetime.timedelta(days=40)
+        older.save(update_fields=["created_at"])
+        self._embed(older, _vector(1.0, 0.0))
+
+        default = self._search(query="checkout button")
+        widened = self._search(
+            query="checkout button",
+            created_after=(datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=60)).isoformat(),
+        )
+
+        assert default.status_code == 200, default.json()
+        assert default.json()["results"] == []
+        assert widened.status_code == 200, widened.json()
+        assert [(row["id"], row["match_kinds"]) for row in widened.json()["results"]] == [
+            (str(older.id), ["keyword", "semantic"])
+        ]
+
     def test_returns_404_when_the_flag_is_off(self) -> None:
         with patch(f"{SEARCH}.feature_enabled_or_false", return_value=False):
             assert self._search(query="checkout").status_code == 404

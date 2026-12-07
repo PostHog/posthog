@@ -1496,6 +1496,26 @@ class TestSnowflakeValidateCredentials:
         assert "snowflakecomputing.com" not in message
         mock_capture.assert_not_called()
 
+    def test_keypair_mismatch_returns_friendly_message_without_capture(self, source):
+        error = DatabaseError(
+            msg="250001 (08001): None: Failed to connect to DB: acme-xy123.snowflakecomputing.com:443. "
+            "JWT token is invalid. [00000000-0000-0000-0000-000000000000]",
+            errno=250001,
+            sqlstate="08001",
+        )
+        with (
+            patch.object(source, "get_schemas", side_effect=error),
+            patch(
+                "products.warehouse_sources.backend.temporal.data_imports.sources.snowflake.source.capture_exception"
+            ) as mock_capture,
+        ):
+            ok, message = source.validate_credentials(_make_config("keypair"), team_id=1)
+
+        assert ok is False
+        assert message is not None and "public key" in message
+        assert "snowflakecomputing.com" not in message
+        mock_capture.assert_not_called()
+
     def test_invalid_account_identifier_returns_friendly_message_without_capture(self, source):
         # The connector's own `_validate_account` rejects the account id (e.g. a pasted URL or
         # hostname) before any request reaches Snowflake. This is a user config error, not an

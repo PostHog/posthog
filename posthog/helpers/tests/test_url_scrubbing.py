@@ -26,6 +26,11 @@ TEXT_CASES = [
     *PENDING_RUST_CASES["text"],
     ["password=b'fake-secret-value' ok", "password=b'[REDACTED]' ok"],
     ['token: B"fake0token0value0x1" ok', 'token: B"[REDACTED]" ok'],
+    [
+        "GET https://x.example.com/?access_token=[REDACTED]&page=2",
+        "GET https://x.example.com/?access_token=[REDACTED]&page=2",
+    ],
+    ["Authorization: [REDACTED] page=2", "Authorization: [REDACTED] page=2"],
 ]
 FIELD_CASES = [
     *SHARED_CASES["fields"],

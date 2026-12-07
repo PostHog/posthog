@@ -193,6 +193,7 @@ export function Chart<Meta = unknown>({
         pinnable: pinnableTooltip = false,
         resolveClickToNearestSeries = false,
         placement: tooltipPlacement = 'follow-data',
+        showWhenSynced = false,
         ...defaultTooltipOptions
     } = tooltipConfig ?? {}
 
@@ -308,7 +309,7 @@ export function Chart<Meta = unknown>({
         }
     }, [drawStatic, tickMarkCoords, theme])
 
-    const { hoverIndex, hoverPosition, tooltipCtx, dragRect, handlers } = useChartInteraction<Meta>({
+    const { hoverIndex, hoverPosition, tooltipCtx, dragRect, handlers, buildCtxAt } = useChartInteraction<Meta>({
         scales,
         dimensions,
         labels,
@@ -344,21 +345,70 @@ export function Chart<Meta = unknown>({
     }, [showCrosshair, theme.crosshairColor, theme.crosshairDashPattern, axisOrientation, labelToCoord, drawHover])
 
     // Inside a <ChartHoverSync>, another chart's hover draws a bare crosshair here while this chart
-    // isn't hovered itself. Its tooltip and point highlights stay on the hovered chart.
+    // isn't hovered itself. Its tooltip and point highlights stay on the hovered chart unless
+    // `tooltip.showWhenSynced` asks every chart to read out its own values there.
     const syncedIndex = useHoverSync(labels, hoverIndex >= 0 ? (labels[hoverIndex] ?? null) : null, syncHover)
     const showSyncedCrosshair = hoverIndex < 0 && syncedIndex >= 0
     const syncedCrosshairColor = theme.crosshairColor ?? resolveAxisLineColor(theme) ?? DEFAULT_AXIS_COLOR
-    const drawSyncedCrosshair = useMemo(
-        () =>
-            composeDrawHoverWithCrosshair(DRAW_NOTHING, {
-                crosshairColor: syncedCrosshairColor,
-                crosshairDash: theme.crosshairDashPattern,
-                showCrosshair: true,
-                axisOrientation,
-                labelToCoord,
-            }),
+    const syncedCrosshair = useMemo(
+        () => ({
+            crosshairColor: syncedCrosshairColor,
+            crosshairDash: theme.crosshairDashPattern,
+            showCrosshair: true,
+            axisOrientation,
+            labelToCoord,
+        }),
         [syncedCrosshairColor, theme.crosshairDashPattern, axisOrientation, labelToCoord]
     )
+    const drawSyncedCrosshair = useMemo(
+        () => composeDrawHoverWithCrosshair(DRAW_NOTHING, syncedCrosshair),
+        [syncedCrosshair]
+    )
+    const drawSyncedHighlights = useMemo(
+        () => composeDrawHoverWithCrosshair(drawHover, syncedCrosshair),
+        [drawHover, syncedCrosshair]
+    )
+
+    const syncedTooltipCtx = useMemo(() => {
+        if (!showSyncedCrosshair || !showWhenSynced || !showTooltip || !dimensions) {
+            return null
+        }
+        const coord = (labelToCoord ?? scales?.x)?.(labels[syncedIndex])
+        if (coord == null) {
+            return null
+        }
+        const { plotLeft, plotTop, plotHeight } = dimensions
+        const mid = plotTop + plotHeight / 2
+        const ctx = buildCtxAt(
+            syncedIndex,
+            axisOrientation === 'horizontal' ? { x: plotLeft, y: coord } : { x: coord, y: mid }
+        )
+        if (!ctx) {
+            return null
+        }
+        // A clamped tooltip from a hidden data point would float over other content. jsdom lacks elementFromPoint.
+        const atPoint = document.elementFromPoint?.(
+            ctx.canvasBounds.left + ctx.position.x,
+            ctx.canvasBounds.top + ctx.position.y
+        )
+        if (atPoint !== undefined && !(atPoint && wrapperRef.current?.contains(atPoint))) {
+            return null
+        }
+        // Without a cursor, bar tooltips read the whole column rather than one segment.
+        return { ...ctx, hoverPosition: null }
+    }, [
+        showSyncedCrosshair,
+        showWhenSynced,
+        showTooltip,
+        dimensions,
+        labelToCoord,
+        scales,
+        labels,
+        syncedIndex,
+        buildCtxAt,
+        axisOrientation,
+    ])
+    const drawSynced = syncedTooltipCtx ? drawSyncedHighlights : drawSyncedCrosshair
 
     useChartDraw({
         ctx,
@@ -372,7 +422,7 @@ export function Chart<Meta = unknown>({
         theme,
         dragRect,
         drawStatic: drawStaticWithTicks,
-        drawHover: showSyncedCrosshair ? drawSyncedCrosshair : composedDrawHover,
+        drawHover: showSyncedCrosshair ? drawSynced : composedDrawHover,
         hoverAnimationMs,
     })
 
@@ -474,6 +524,14 @@ export function Chart<Meta = unknown>({
 
                     {tooltipCtx && showTooltip && (
                         <Tooltip context={tooltipCtx} renderTooltip={renderTooltip} placement={tooltipPlacement} />
+                    )}
+                    {!tooltipCtx && syncedTooltipCtx && (
+                        <Tooltip
+                            context={syncedTooltipCtx}
+                            renderTooltip={renderTooltip}
+                            placement={tooltipPlacement}
+                            behind
+                        />
                     )}
                 </ChartShell>
             </ChartHoverContext.Provider>

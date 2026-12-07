@@ -343,46 +343,6 @@ async fn sub_batches_reach_the_worker_in_enqueue_order() {
     assert_eq!(seqs, vec![1, 2, 3], "seq is per-stream monotonic from 1");
 }
 
-#[tokio::test]
-async fn out_of_order_acks_resolve_the_right_sends() {
-    let (ack_tx, ack_rx) = mpsc::unbounded_channel();
-    let mock = start_mock(AckMode::Manual, Some(ack_rx)).await;
-    let transport = GrpcTransport::new(GrpcPort::Fixed(mock.addr.port()), Duration::from_secs(30));
-    let url = worker_url(mock.addr);
-
-    let first = transport.begin_send(&url, "batch-1", vec![msg("d1", 1), msg("d1", 2)], false);
-    let second = transport.begin_send(&url, "batch-2", vec![msg("d2", 3)], false);
-
-    // Ack seq 2 before seq 1.
-    wait_for_received(&mock, 2).await;
-    ack_tx
-        .send(ManualAck::Ok {
-            seq: 2,
-            accepted: 1,
-        })
-        .unwrap();
-    let second = tokio::spawn(second.wait());
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(
-        !second.is_finished(),
-        "a later ack must wait for every earlier seq"
-    );
-    ack_tx
-        .send(ManualAck::Ok {
-            seq: 1,
-            accepted: 2,
-        })
-        .unwrap();
-    assert!(matches!(
-        first.wait().await.expect("first ack"),
-        SendOutcome::Accepted(2)
-    ));
-    assert!(matches!(
-        second.await.unwrap().expect("second ack"),
-        SendOutcome::Accepted(1)
-    ));
-}
-
 async fn wait_for_received(mock: &MockHandle, count: usize) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while mock.received.lock().await.len() < count {
@@ -604,13 +564,15 @@ async fn a_budget_rides_only_a_single_frame_send(
 }
 
 #[rstest]
-#[case::ok(ManualAck::Ok { seq: 2, accepted: 2 })]
-#[case::partial(ManualAck::Ack(partial_ack(2, 1, &[3])))]
+#[case::ok(ManualAck::Ok { seq: 2, accepted: 2 }, (2, vec![]))]
+#[case::partial(ManualAck::Ack(partial_ack(2, 1, &[3])), (1, vec![3]))]
 #[tokio::test]
-async fn a_failure_fences_a_later_sub_batch_the_worker_already_acked(
+async fn an_ack_resolves_its_send_while_an_earlier_send_is_still_open(
     #[case] second_ack: ManualAck,
+    #[case] expected: (u32, Vec<i64>),
 ) {
-    // Else seq 2's keys would release and replay ahead of seq 1's.
+    // A send held behind an earlier one keeps its keys and its worker slot, and
+    // a fence of the earlier one would replay work the worker already finished.
     let (ack_tx, ack_rx) = mpsc::unbounded_channel();
     let mock = start_mock(AckMode::Manual, Some(ack_rx)).await;
     let transport = GrpcTransport::new(GrpcPort::Fixed(mock.addr.port()), Duration::from_secs(30));
@@ -622,31 +584,40 @@ async fn a_failure_fences_a_later_sub_batch_the_worker_already_acked(
 
     let first = transport.begin_send(&url, "batch-1", vec![msg("d1", 1)], false);
     let second =
-        transport.begin_send_with(&url, "batch-2", vec![msg("d1", 2), msg("d1", 3)], budgeted);
-    wait_for_received(&mock, 2).await;
+        transport.begin_send_with(&url, "batch-2", vec![msg("d2", 2), msg("d2", 3)], budgeted);
+    let third = transport.begin_send(&url, "batch-3", vec![msg("d3", 4)], false);
+    wait_for_received(&mock, 3).await;
 
     ack_tx.send(second_ack).unwrap();
-    let second = tokio::spawn(second.wait());
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(!second.is_finished(), "seq 2 must wait for seq 1");
-
-    ack_tx.send(ManualAck::Nack(1)).unwrap();
-    let first_err = first.wait().await.expect_err("nacked send must fail");
-    assert_eq!(first_err.messages[0].offset, 1);
-    assert!(matches!(
-        first_err.error,
-        TransportError::WorkerStreamFailed(_)
-    ));
-    let second_err = second
+    let outcome = tokio::time::timeout(Duration::from_secs(5), second.wait())
         .await
-        .unwrap()
-        .expect_err("an acked send behind a failure must fence with it");
-    let offsets: Vec<i64> = second_err
-        .messages
-        .iter()
-        .map(|message| message.offset)
-        .collect();
-    assert_eq!(offsets, vec![2, 3], "every message comes back for deferral");
+        .expect("seq 2 resolves without waiting for seq 1")
+        .expect("an acked send succeeds");
+    let resolved = match outcome {
+        SendOutcome::Accepted(accepted) => (accepted, vec![]),
+        SendOutcome::Partial {
+            accepted,
+            unfinished,
+        } => (
+            accepted,
+            unfinished.iter().map(|message| message.offset).collect(),
+        ),
+    };
+    assert_eq!(resolved, expected);
+
+    for seq in [3, 1] {
+        ack_tx.send(ManualAck::Ok { seq, accepted: 1 }).unwrap();
+    }
+    for pending in [third, first] {
+        assert!(matches!(
+            pending
+                .wait()
+                .await
+                .expect("the sends around the gap resolve on their own acks"),
+            SendOutcome::Accepted(1)
+        ));
+    }
+    assert_eq!(mock.hellos.lock().await.len(), 1, "no fence, no reconnect");
 }
 
 #[tokio::test]
@@ -753,15 +724,15 @@ async fn chunks_acked_out_of_order_then_fenced_hand_back_messages_in_send_order(
 
 #[tokio::test]
 async fn a_nack_fences_everything_outstanding_in_order() {
-    // A surviving later sub-batch would overtake the failed one.
     let mock = start_mock(AckMode::NackSeq(1), None).await;
     let transport = GrpcTransport::new(GrpcPort::Fixed(mock.addr.port()), Duration::from_secs(30));
     let url = worker_url(mock.addr);
 
-    // All three ride the stream at once; the first's nack fences the other two in order.
+    // All three ride the stream at once; the first's nack arrives before the
+    // other two acks, so it fences them in order.
     let first = transport.begin_send(&url, "batch-1", vec![msg("d1", 1)], false);
-    let second = transport.begin_send(&url, "batch-2", vec![msg("d1", 2)], false);
-    let third = transport.begin_send(&url, "batch-3", vec![msg("d2", 3)], false);
+    let second = transport.begin_send(&url, "batch-2", vec![msg("d2", 2)], false);
+    let third = transport.begin_send(&url, "batch-3", vec![msg("d3", 3)], false);
 
     let first_err = first.wait().await.expect_err("nacked send must fail");
     assert_eq!(first_err.messages.len(), 1);

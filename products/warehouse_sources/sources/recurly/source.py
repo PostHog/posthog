@@ -6,11 +6,7 @@ from products.warehouse_sources.sources.recurly.recurly import (
     recurly_source,
     validate_credentials as validate_recurly_credentials,
 )
-from products.warehouse_sources.sources.recurly.settings import (
-    INCREMENTAL_FIELDS,
-    RECURLY_ENDPOINTS,
-    RECURLY_PARTITION_KEY,
-)
+from products.warehouse_sources.sources.recurly.settings import INCREMENTAL_FIELDS, RECURLY_ENDPOINTS
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
     DataWarehouseSourceCategory,
@@ -122,16 +118,18 @@ class RecurlySource(ResumableSource[RecurlySourceConfig, RecurlyResumeConfig]):
             if inputs.should_use_incremental_field
             else None,
         )
+        endpoint = RECURLY_ENDPOINTS[inputs.schema_name]
+        partitioned = endpoint.partition_key is not None
         return SourceResponse(
             name=resource.name,
             items=lambda: resource,
-            primary_keys=list(RECURLY_ENDPOINTS[inputs.schema_name].primary_keys),
+            primary_keys=list(endpoint.primary_keys),
             column_hints=resource.column_hints,
-            partition_count=1,
-            partition_size=1,
-            partition_mode="datetime",
-            partition_format="week",
-            partition_keys=[RECURLY_PARTITION_KEY],
+            partition_count=1 if partitioned else None,
+            partition_size=1 if partitioned else None,
+            partition_mode="datetime" if partitioned else None,
+            partition_format="week" if partitioned else None,
+            partition_keys=[endpoint.partition_key] if endpoint.partition_key is not None else None,
             sort_mode="asc",
         )
 

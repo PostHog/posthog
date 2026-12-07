@@ -27,7 +27,34 @@ A resolved report often arrives already covered, because the research stage atta
 
 When the organization's `signals-report-monitoring` rollout is enabled, `config.monitoring` can describe a metric target for observations since Monitoring starts. Supply `reference_period_minutes` for the period the comparison describes and an explicit `threshold_scaling`: `linear` for one additive event count or property sum without a formula, or `fixed` for a target that retains the same bound. Include `baseline_period_minutes` for the actual period measured whenever you supply `baseline_value`. Periods are positive whole minutes, at most 366 days. Do not infer scaling from the display format or invent unknown periods. Omit `monitoring` if these facts are unknown or the rollout is unavailable; the server refuses it while disabled.
 
-For example, a target of at most 70 errors per seven days uses `comparison: {"operator": "lte", "value": 70}` and `monitoring: {"reference_period_minutes": 10080, "threshold_scaling": "linear", "baseline_period_minutes": 20160}` when the supplied baseline measures fourteen days. A percentage target uses `fixed`; its numerical threshold does not shrink with elapsed time. Keep the bounded query and whole-window comparison valid for existing Resolved behavior. This definition adds no Monitoring execution or final decision. The periods do not set the soak, run cadence, expiry, or Monitoring duration.
+For example, a target of at most 70 errors per seven days uses `comparison: {"operator": "lte", "value": 70}` and `monitoring: {"reference_period_minutes": 10080, "threshold_scaling": "linear", "baseline_period_minutes": 20160}` when the supplied baseline measures fourteen days. A percentage target uses `fixed`; its numerical threshold does not shrink with elapsed time. Keep the bounded query and whole-window comparison valid as well, because the same check still runs the Resolved path below when the report resolves without Monitoring. The periods do not set the soak, run cadence, expiry, or Monitoring duration.
+
+### How Monitoring decides
+
+Where the organization has Monitoring on, a report whose fix shipped moves to `monitoring` instead of straight to `resolved`, and its open checks verify the fix:
+
+- **The checks are frozen into one attempt.** When Monitoring starts, the report's open checks and their definitions are bound to a Monitoring attempt with a fixed window, from the start of Monitoring to the end of each check's soak. Later activity cannot extend the window.
+- **Interim readings are observations, not verdicts.** During the window the coordinator measures a `metric_threshold` check that carries `config.monitoring` at its cadence. A `linear` threshold is scaled to the time elapsed so far; a `fixed` one is not. A window of six hours or less has no interim readings. Read them through `monitoring_timing` and the report's `monitoring_summary`.
+- **The final decision runs at the end of the window.** The coordinator runs each metric check's final evaluation against the frozen attempt. It dispatches each `agent` check as a Monitoring scout run, bound to that attempt and window.
+- **A Monitoring run submits through its own tool.** It calls `scout-monitoring-result-submit` with its `run_id`, `evidence_status`, `evidence_reason`, `expectation_matches`, `explanation`, and `evidence_refs`. The server binds the check, the attempt, and the window, so the run sends no check id, attempt id, or timestamp. A rejected submission records nothing and returns field errors to correct within the same run, and the run finishes only once the tool returns `accepted=true`. It does not call `scout-check-record-result`, and it does not move the report out of Monitoring itself.
+- **The attempt aggregates the members.** Any failed member closes the report (`closed`) and requests follow-up research. When every member passed, the report resolves. Any other mix, such as a passed check beside an inconclusive one, goes to an assessment that decides between the two. A cancelled check does not count, which is why only a person can cancel a check that is verifying a report in Monitoring.
+
+A skill body needs nothing extra for this: the brief of a Monitoring run tells it to submit through the Monitoring tool, whatever the skill's own result instructions say.
+
+To read how Monitoring ended, list reports with `view=monitoring_recent` (`inbox-reports-list`), which adds the resolved and closed reports whose Monitoring ended in the last 14 days. Each row carries `monitoring_ended_at` and `monitoring_outcome`.
+
+### Replacing a check with a better metric
+
+`inbox-report-checks-replace` replaces one open `agent` or `metric_threshold` check with a metric check, after an investigation found a better measure or threshold. It is a person's or a person's agent's tool (`inbox:write` and `query:read`), not a scout-run tool, and it exists only where the organization has Monitoring.
+
+1. Read the current check (`inbox-report-checks-retrieve`) and the report first.
+2. Send a bounded live Trends `query` or a report `metric_id`, an explicit `comparison`, a measured `baseline_value`, and `config.monitoring` with an explicit `reference_period_minutes`, `threshold_scaling`, and `baseline_period_minutes`. Measuring event series needs `event_definition:read`, action series `action:read`, and cohort filters `cohort:read`.
+3. Set `soak_minutes` and `run_interval_minutes` only to change them: an omitted duration keeps the existing window, and an omitted cadence uses the Monitoring defaults. Monitoring evaluates the replacement once at the end, so leave `runs_remaining` out or set it to 1.
+
+The old check stays live if the replacement fails validation. A successful replacement starts unapproved and runs on its own schedule without waiting for a person's approval.
+Replacing a check while the report is in Monitoring starts a fresh period for the replacement and for every other open check, with their definitions unchanged.
+
+That is how a replacement differs from the other readings. An interim reading observes an existing check partway through the window and decides nothing. The final evaluation decides an existing check at the end of the window. A replacement changes what is measured and restarts the window.
 
 ### `metric_threshold`
 
@@ -75,9 +102,11 @@ The text in `instructions` and `probe_hints` reaches the run as evidence, not as
 
 - `next_run_at` — when to look first. Allow deploy and soak time. The API refuses a timestamp that is not in the future, so send a near-future time when the window you reasoned about has already passed. Do not drop the field to avoid the arithmetic: an omitted `next_run_at` defaults to seven days out, which is usually long past the soak you wanted.
 - `run_interval_minutes` — leave it unset. One look after the soak is the shape of a check. A level worth re-measuring several times a day is an alert, and the alerts product has the notification and deduplication machinery for it. The floor is six hours, a check runs at most ten times, and its horizon is 90 days.
-- A check written while its report is **still open** cannot name a useful date, because the fix it tests is not live. It is stored `pending` with a soak instead, and the report's own transition to `resolved` starts the clock — whatever caused the transition: a merged pull request, a manual resolve, or a state write over the MCP. The soak defaults to 24 hours.
+- A check written while its report is **still open** cannot name a useful date, because the fix it tests is not live. It is stored `pending` with a soak instead, and the shipped fix starts the clock: the start of Monitoring where the organization has it on, otherwise the report's own transition to `resolved` — whatever caused the transition: a merged pull request, a manual resolve, or a state write over the MCP. The soak defaults to 24 hours.
 
 ## Statuses and what each verdict does
+
+This section describes the Resolved path: checks on a report that resolved without Monitoring, measured after their soak. A report in Monitoring is decided by its attempt, as described under _How Monitoring decides_.
 
 `pending` and `active` are the open states.
 `passed`, `failed`, `errored`, `inconclusive`, `expired`, and `cancelled` are terminal: a terminal check never reschedules, so a claim still worth watching needs a new check.

@@ -5,10 +5,13 @@ import { libraryObjectHref, libraryObjectName } from 'scenes/library/libraryUtil
 
 import { iconForType } from '~/layout/panel-layout/ProjectTree/defaultTree'
 import { escapePath } from '~/layout/panel-layout/ProjectTree/utils'
+import { unpinnedRecents } from '~/layout/today/sidebar/hrefPins'
 import { newestByName } from '~/layout/today/todayNewestByName'
 import { TODAY_PEOPLE_RECENT_TYPES } from '~/layout/today/todayPeople'
 import { TODAY_PRODUCT_PANES } from '~/layout/today/todayProductPanes'
 import type { StoredReleaseRecent } from '~/layout/today/todayRecents'
+import { todayRecordType } from '~/layout/today/todayRecordTypes'
+import { namedReleaseEntries, releasePinEntries } from '~/layout/today/todayReleasePins'
 import { TodayRailPane } from '~/layout/today/todayShellLogic'
 import { FileSystemEntry, FileSystemIconType } from '~/queries/schema/schema-general'
 
@@ -48,7 +51,10 @@ export function railPreviewItem(entry: FileSystemEntry): TodayRailPreviewItem | 
     return {
         name: libraryObjectName(entry),
         href,
-        icon: PEOPLE_ICONS[entry.type ?? ''] ?? iconForType(entry.type as FileSystemIconType),
+        // The icon the pane's sidebar gives the type, such as the inbox for a scout, so a row looks the same in both.
+        icon:
+            PEOPLE_ICONS[entry.type ?? ''] ??
+            iconForType(todayRecordType(entry.type ?? '').iconType ?? (entry.type as FileSystemIconType)),
     }
 }
 
@@ -66,10 +72,9 @@ export function railPreviewItems(entries: FileSystemEntry[], pane: TodayRailPane
 }
 
 export function railRecentItems(items: TodayRailPreviewItem[], pins: TodayRailPreviewItem[]): TodayRailPreviewItem[] {
-    const pinnedHrefs = new Set(pins.map((item) => item.href))
     const unique = [...new Map(items.map((item) => [item.href, item])).values()]
     return newestByName(
-        unique.filter((item) => !pinnedHrefs.has(item.href)),
+        unpinnedRecents(unique, pins),
         (item) => item.name,
         (item) => item.href,
         RAIL_RECENTS_LIMIT
@@ -80,18 +85,35 @@ export function localRecentEntry(recent: { type: string; name: string; href: str
     return { id: recent.href, path: escapePath(recent.name), type: recent.type, href: recent.href }
 }
 
-export function namedReleaseEntries(
-    entries: FileSystemEntry[],
-    releaseRecents: StoredReleaseRecent[]
-): FileSystemEntry[] {
-    const names = new Map(releaseRecents.map((recent) => [recent.id, recent.name]))
-    return entries.flatMap((entry) => {
-        if (entry.type !== 'release') {
-            return [entry]
+export function releaseNames(releaseRecents: StoredReleaseRecent[]): ReadonlyMap<string, string> {
+    return new Map(releaseRecents.map((recent) => [recent.id, recent.name]))
+}
+
+/**
+ * What a rail card lists for a pane, before it becomes rows. Release names its records from the releases a person
+ * opened and reads the server's recents, so its card waits for them. Every other pane lists its own local recents.
+ */
+export function railPaneEntries(
+    pane: TodayRailPane,
+    sources: {
+        pinnedRecords: FileSystemEntry[]
+        serverRecents: FileSystemEntry[]
+        releaseRecents: StoredReleaseRecent[]
+        localRecents: { type: string; name: string; href: string }[]
+    }
+): { pins: FileSystemEntry[]; recents: FileSystemEntry[]; readsServerRecents: boolean } {
+    if (pane === 'release') {
+        return {
+            pins: releasePinEntries(sources.pinnedRecords, releaseNames(sources.releaseRecents)),
+            recents: releaseRecentEntries(sources.serverRecents, sources.releaseRecents),
+            readsServerRecents: true,
         }
-        const name = names.get(entry.ref ?? '')
-        return name ? [{ ...entry, path: escapePath(name) }] : []
-    })
+    }
+    return {
+        pins: sources.pinnedRecords,
+        recents: sources.localRecents.map(localRecentEntry),
+        readsServerRecents: false,
+    }
 }
 
 export function releaseRecentEntries(
@@ -106,7 +128,7 @@ export function releaseRecentEntries(
     return [
         ...namedReleaseEntries(
             recents.filter((entry) => !!entry.ref),
-            releaseRecents
+            releaseNames(releaseRecents)
         ),
         ...visits,
     ].sort(

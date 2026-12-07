@@ -1064,6 +1064,7 @@ export type ProjectCreateRequestApiConversationsSettings = { [key: string]: unkn
 /**
  * * `30d` - 30 Days
  * * `90d` - 90 Days
+ * * `6m` - 6 Months
  * * `1y` - 1 Year
  * * `5y` - 5 Years
  */
@@ -1073,6 +1074,7 @@ export type SessionRecordingRetentionPeriodEnumApi =
 export const SessionRecordingRetentionPeriodEnumApi = {
     '30d': '30d',
     '90d': '90d',
+    '6m': '6m',
     '1y': '1y',
     '5y': '5y',
 } as const
@@ -2961,10 +2963,11 @@ export interface ProjectCreateRequestApi {
     session_recording_trigger_match_type_config?: string | null
     /** V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields. */
     session_recording_trigger_groups?: unknown
-    /** How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan).
+    /** How long to keep new session recordings. Availability depends on plan.
      *
      * * `30d` - 30 Days
      * * `90d` - 90 Days
+     * * `6m` - 6 Months
      * * `1y` - 1 Year
      * * `5y` - 5 Years */
     session_recording_retention_period?: SessionRecordingRetentionPeriodEnumApi
@@ -4004,10 +4007,11 @@ export interface ProjectBackwardCompatApi {
     session_recording_trigger_match_type_config?: string | null
     /** V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields. */
     session_recording_trigger_groups?: unknown
-    /** How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan).
+    /** How long to keep new session recordings. Availability depends on plan.
      *
      * * `30d` - 30 Days
      * * `90d` - 90 Days
+     * * `6m` - 6 Months
      * * `1y` - 1 Year
      * * `5y` - 5 Years */
     session_recording_retention_period?: SessionRecordingRetentionPeriodEnumApi
@@ -4903,10 +4907,11 @@ export interface PatchedProjectBackwardCompatApi {
     session_recording_trigger_match_type_config?: string | null
     /** V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields. */
     session_recording_trigger_groups?: unknown
-    /** How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan).
+    /** How long to keep new session recordings. Availability depends on plan.
      *
      * * `30d` - 30 Days
      * * `90d` - 90 Days
+     * * `6m` - 6 Months
      * * `1y` - 1 Year
      * * `5y` - 5 Years */
     session_recording_retention_period?: SessionRecordingRetentionPeriodEnumApi
@@ -7766,6 +7771,13 @@ export interface UserGitHubLinkStartRequestApi {
     team_id?: number | null
     /** Optional client hint (e.g. posthog_code) for return routing after OAuth. */
     connect_from?: string
+    /** Sign in with GitHub and link the installations the account can already access, instead of opening GitHub's install page. That page never returns to PostHog for an account that already has the App installed. When the account can access no installation, the flow continues to the install page. */
+    discover?: boolean
+    /**
+     * Relative path on this site to return to after linking. Only used with `discover`.
+     * @maxLength 2048
+     */
+    next?: string
 }
 
 export interface UserGitHubLinkStartResponseApi {

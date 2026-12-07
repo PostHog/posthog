@@ -28,6 +28,23 @@ const collectAlwaysAvailableToolNames = (): string[] =>
         .map(([name]) => name)
 
 describe('Tool Filtering - Features', () => {
+    it.each([
+        { scopes: ['alert:read', 'error_tracking:read'], flag: true, read: true, write: false },
+        { scopes: ['alert:write', 'error_tracking:write'], flag: true, read: true, write: true },
+        { scopes: ['alert:write', 'external_data_source:write'], flag: true, read: false, write: false },
+        { scopes: ['alert:write', 'error_tracking:write'], flag: false, read: false, write: false },
+    ])('gates native Error tracking alerts by source access and rollout: %j', async ({ scopes, flag, read, write }) => {
+        const tools = await getToolsFromContext(createMockContext(scopes), {
+            featureFlags: { 'platform-alerts-source-error-tracking': flag, 'platform-alerts-source-warehouse': true },
+        })
+        const names = tools.map(({ name }) => name)
+        expect(names.includes('error-tracking-platform-alerts-list')).toBe(read)
+        expect(names.includes('error-tracking-platform-alerts-destinations-list')).toBe(read)
+        expect(names.includes('error-tracking-platform-alerts-create')).toBe(write)
+        expect(names.includes('error-tracking-platform-alerts-partial-update')).toBe(write)
+        expect(names.includes('error-tracking-platform-alerts-destinations-create')).toBe(write)
+    })
+
     it('email sender tools need no rollout flag', async () => {
         const tools = await getToolsFromContext(createMockContext(['integration:write']), { featureFlags: {} })
         const names = tools.map((tool) => tool.name)
@@ -900,19 +917,29 @@ describe('Tool Filtering - Scoped Teams', () => {
     // `organization_member:*`, etc.) scope can't be exercised with a
     // project-scoped key — the backend 403s them. Hide from `tools/list` for
     // sessions whose token carries `scoped_teams`, surface them otherwise.
-    it('hides tools requiring an org-scoped scope when scopedTeams is non-empty', () => {
-        const tools = getToolsForFeatures({ scopedTeams: [42] })
+    it('hides tools the backend refuses for a project-scoped token when scopedTeams is non-empty', () => {
+        const tools = getToolsForFeatures({
+            scopedTeams: [42],
+            featureFlags: { 'organization-billing-api': true, 'cross-project-dashboards': true },
+        })
         expect(tools).not.toContain('roles-list') // organization:read
         expect(tools).not.toContain('org-members-list') // organization_member:read
         expect(tools).not.toContain('organizations-list') // organization:read
         expect(tools).not.toContain('organization-get') // organization:read
         expect(tools).not.toContain('projects-get') // organization:read
+        expect(tools).not.toContain('billing-usage-timeseries-get') // organization route, billing:read
+        expect(tools).not.toContain('cross-project-dashboards-list') // organization route, cross_project_dashboard:read
     })
 
     it('keeps project-scoped tools visible when scopedTeams is non-empty', () => {
-        const tools = getToolsForFeatures({ scopedTeams: [42], featureFlags: { 'context-layer': true } })
+        const tools = getToolsForFeatures({
+            scopedTeams: [42],
+            featureFlags: { 'context-layer': true, 'organization-billing-api': true },
+        })
         expect(tools).toContain('dashboard-get')
         expect(tools).toContain('feature-flag-get-all')
+        expect(tools).toContain('billing-project-usage-timeseries-get')
+        expect(tools).toContain('project-get') // under the organization, but the URL names the project
         expect(tools).not.toContain('context-wiki-channel-resolve')
         expect(tools).not.toContain('context-wiki-page-retrieve')
         expect(tools).not.toContain('context-wiki-page-update')
@@ -922,10 +949,14 @@ describe('Tool Filtering - Scoped Teams', () => {
     })
 
     it('keeps org-scope tools visible when scopedTeams is empty (unscoped token)', () => {
-        const tools = getToolsForFeatures({ scopedTeams: [], featureFlags: { 'context-layer': true } })
+        const tools = getToolsForFeatures({
+            scopedTeams: [],
+            featureFlags: { 'context-layer': true, 'organization-billing-api': true },
+        })
         expect(tools).toContain('roles-list')
         expect(tools).toContain('organization-get')
         expect(tools).toContain('context-wiki-page-update')
+        expect(tools).toContain('billing-usage-timeseries-get')
     })
 
     it('keeps org-scope tools visible when scopedTeams is undefined', () => {
@@ -1080,13 +1111,19 @@ describe('Tool Filtering - Feature Flags', () => {
         }
     })
 
-    it('organization-billing-api flag gates the tools that call the organization billing API', () => {
+    it('organization-billing-api flag gates the tools that call the organization and project billing routes', () => {
         const gated = [
             'billing-subscription-get',
             'billing-usage-status-get',
             'billing-usage-timeseries-get',
             'billing-spend-timeseries-get',
             'billing-projects-list',
+            'billing-project-usage-summary-get',
+            'billing-project-usage-timeseries-get',
+            'billing-project-spend-timeseries-get',
+            'billing-project-features-get',
+            'billing-project-products-summary-get',
+            'billing-project-usage-status-get',
         ]
         const off = getToolsForFeatures({ featureFlags: { 'organization-billing-api': false } })
         for (const tool of gated) {
@@ -1150,7 +1187,6 @@ describe('Tool Filtering - Feature Flags', () => {
             'managed-warehouse-trino-query',
             'workflows-destination-suggestion',
             'marketing-analytics-conversion-setup-ai',
-            'marketing-analytics-recommendations',
             'insight-data-checks',
             'activity-summary',
             'personal-inbox-ranking',
@@ -1164,6 +1200,7 @@ describe('Tool Filtering - Feature Flags', () => {
             'warehouse-migration-import',
             'mcp-feature-flag-restore-version',
             'platform-alerts-source-warehouse',
+            'platform-alerts-source-error-tracking',
             'dwh-custom-source-ai-builder',
             'data-warehouse-rename-saved-view',
             'signals-source-filters',

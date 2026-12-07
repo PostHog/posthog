@@ -104,4 +104,28 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "status": "Change that publishing applies to the page: added, updated, or removed.",
         },
     },
+    "DeploymentIssues": {
+        "description": "Optimization issues reported for each deployment of the site on the active branch.",
+        "docs_url": "https://www.framer.com/developers/server-api-reference",
+        "columns": {
+            "deploymentId": "Id of the deployment the issue belongs to.",
+            "issueIndex": "Position of the issue in the deployment's issue list.",
+            "severity": "Severity of the issue: warning or error.",
+            "message": "Description of the issue.",
+            "nodeId": "Id of the node the issue concerns, when the issue is tied to one.",
+        },
+    },
+    "Branches": {
+        "description": "Branches of the project, used for parallel design work.",
+        "docs_url": "https://www.framer.com/developers/server-api-reference",
+        "columns": {
+            "id": "Unique identifier of the branch.",
+            "title": "User-visible title of the branch.",
+            "url": "Editor URL that opens the branch.",
+            "baseId": "Id of the branch this branch was created from. Null for the main branch.",
+            "joined": "Whether the user who owns the API key is a contributor to the branch.",
+            "lastEditedAt": "When the branch was last edited directly.",
+            "createdBy": "The user who created the branch, or null when they are no longer in the project.",
+        },
+    },
 }

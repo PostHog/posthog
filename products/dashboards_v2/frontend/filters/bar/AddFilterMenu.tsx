@@ -1,6 +1,6 @@
 import './AddFilterMenu.css'
 
-import { useRef, useState } from 'react'
+import { Fragment, useRef, useState } from 'react'
 
 import { IconPlus } from '@posthog/icons'
 import {
@@ -23,12 +23,14 @@ import { type AddFilterOption, hasFilterOn } from '../filterSpec'
 function addable(
     filters: SavedFilter[],
     kinds: FilterDefinition[]
-): { items: (AddFilterOption & { type: string })[]; pickers: FilterDefinition[] } {
+): { items: (AddFilterOption & { type: string; group?: string })[]; pickers: FilterDefinition[] } {
     return {
         // A breakdown has its own button in the row.
         items: kinds
             .filter((kind) => !kind.splits)
-            .flatMap(({ type, addFilterOptions }) => addFilterOptions.map((item) => ({ type, ...item })))
+            .flatMap(({ type, addFilterOptions, addMenuGroup }) =>
+                addFilterOptions.map((item) => ({ type, group: addMenuGroup, ...item }))
+            )
             .filter(({ create }) => !hasFilterOn(filters, create(), kinds)),
         pickers: kinds.filter((type) => type.Picker && type.pickerLabel),
     }
@@ -50,9 +52,11 @@ export function AddFilterMenu({
     const triggerRef = useRef<HTMLButtonElement>(null)
     const [picking, setPicking] = useState<FilterDefinition | null>(null)
     // A filter the dashboard already has is offered under "Suggested" or already shows, so it isn't listed again.
-    const { items, pickers } = onAdd ? addable(filters, kinds) : { items: [], pickers: [] }
+    const { items: all, pickers } = onAdd ? addable(filters, kinds) : { items: [], pickers: [] }
+    const items = all.filter((item) => !item.group)
+    const groups = [...new Set(all.flatMap((item) => (item.group ? [item.group] : [])))]
     const offered = suggested?.filters ?? []
-    if (items.length === 0 && pickers.length === 0 && offered.length === 0) {
+    if (all.length === 0 && pickers.length === 0 && offered.length === 0) {
         return null
     }
     const disabledReason = (filter: Omit<SavedFilter, 'id'>): string | undefined =>
@@ -107,6 +111,21 @@ export function AddFilterMenu({
                         >
                             {type.pickerLabel}
                         </DropdownMenuItem>
+                    ))}
+                    {groups.map((group) => (
+                        <Fragment key={group}>
+                            {(items.length > 0 || pickers.length > 0) && <DropdownMenuSeparator />}
+                            <DropdownMenuGroup>
+                                <DropdownMenuLabel>{group}</DropdownMenuLabel>
+                                {all
+                                    .filter((item) => item.group === group)
+                                    .map(({ type, label, create }) => (
+                                        <DropdownMenuItem key={`${type}-${label}`} onClick={() => onAdd?.(create())}>
+                                            {label}
+                                        </DropdownMenuItem>
+                                    ))}
+                            </DropdownMenuGroup>
+                        </Fragment>
                     ))}
                 </DropdownMenuContent>
             </DropdownMenu>
