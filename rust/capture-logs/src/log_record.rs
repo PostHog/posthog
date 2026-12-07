@@ -238,6 +238,11 @@ pub fn override_timestamp_with_past_limit(
 
 pub const ORIGINAL_TIMESTAMP_ATTRIBUTE: &str = "posthog.original_timestamp";
 
+/// Attribute values are JSON, and ClickHouse decodes them with `JSONExtractString`.
+pub(crate) fn original_timestamp_value(original: DateTime<Utc>) -> String {
+    JsonValue::String(original.to_rfc3339()).to_string()
+}
+
 /// `override_timestamp` plus the `ORIGINAL_TIMESTAMP_ATTRIBUTE` the consumer reads back; every intake
 /// goes through here so the attribute name and format stay one contract.
 pub(crate) fn apply_timestamp_override(
@@ -256,7 +261,7 @@ pub(crate) fn apply_timestamp_override_with_past_limit(
     if let Some(original) = original {
         attributes.insert(
             ORIGINAL_TIMESTAMP_ATTRIBUTE.to_string(),
-            original.to_rfc3339(),
+            original_timestamp_value(original),
         );
     }
     (timestamp, original.is_some())

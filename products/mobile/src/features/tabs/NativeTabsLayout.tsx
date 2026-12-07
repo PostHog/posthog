@@ -8,7 +8,7 @@ import { track } from '@/lib/analytics'
 import { useMobileProductFlags } from '@/lib/featureFlags'
 import { nativeIcons } from '@/ui/icons/nativeIcons'
 import { useNavigationOverlayStore } from '@/ui/overlayDismiss'
-import { useColors } from '@/ui/theme'
+import { useTheme } from '@/ui/theme'
 import { useNativeRail } from '@/ui/useNativeRail'
 import { isNavPin, NAV_PINS, useNavPins } from './navPinStore'
 import { type TabKey, useTabHeaderStore } from './tabHeaderStore'
@@ -23,6 +23,7 @@ const LABELS: Record<TabKey, string> = {
     errors: 'Errors',
     replay: 'Sessions',
     web_analytics: 'Web analytics',
+    experiments: 'Experiments',
 }
 const ICONS = {
     live: nativeIcons.home,
@@ -32,6 +33,7 @@ const ICONS = {
     errors: nativeIcons.errors,
     replay: nativeIcons.replay,
     web_analytics: nativeIcons.webAnalytics,
+    experiments: nativeIcons.experiments,
 } satisfies Record<TabKey, unknown>
 const TEST_IDS: Record<TabKey, string> = {
     live: 'inbox-nav-home',
@@ -41,10 +43,11 @@ const TEST_IDS: Record<TabKey, string> = {
     errors: 'nav-pin-errors',
     replay: 'nav-pin-replay',
     web_analytics: 'nav-pin-web_analytics',
+    experiments: 'nav-pin-experiments',
 }
 
 export function NativeTabsLayout(): ReactElement {
-    const colors = useColors()
+    const { colors, scheme } = useTheme()
     const nativeRail = useNativeRail()
     const blocked = useNavigationOverlayStore((state) => state.keys.length > 0)
     const lastFocused = useRef<TabKey | null>(null)
@@ -67,7 +70,6 @@ export function NativeTabsLayout(): ReactElement {
             disableHiddenAnimation
             tintColor={colors.ink}
             iconColor={colors.ink}
-            badgeBackgroundColor={colors.blue}
             preferredPlacement="tabBar"
             screenListeners={({ route }) => ({
                 focus: () => {
@@ -88,13 +90,15 @@ export function NativeTabsLayout(): ReactElement {
                     disabled={blocked}
                     hidden={isNavPin(tab) && !shownPins.includes(tab)}
                     testID={TEST_IDS[tab]}
-                    accessibilityLabel={LABELS[tab]}
+                    accessibilityLabel={tab === 'inbox' && inboxUnread ? 'Inbox, unread reports' : LABELS[tab]}
                     disableAutomaticContentInsets
                     disablePopToTop
                 >
-                    <NativeTabs.Trigger.Icon src={ICONS[tab]} renderingMode="template" />
+                    <NativeTabs.Trigger.Icon
+                        src={tab === 'inbox' && inboxUnread ? nativeIcons.inboxUnread[scheme] : ICONS[tab]}
+                        renderingMode={tab === 'inbox' && inboxUnread ? 'original' : 'template'}
+                    />
                     <NativeTabs.Trigger.Label hidden>{LABELS[tab]}</NativeTabs.Trigger.Label>
-                    {tab === 'inbox' && inboxUnread ? <NativeTabs.Trigger.Badge /> : null}
                 </NativeTabs.Trigger>
             ))}
         </NativeTabs>

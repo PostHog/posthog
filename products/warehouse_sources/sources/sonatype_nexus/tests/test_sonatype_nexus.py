@@ -10,6 +10,7 @@ from products.warehouse_sources.sources.sdk.testing import DriveResult, Script, 
 from products.warehouse_sources.sources.sonatype_nexus._config import SonatypeNexusSourceConfig
 from products.warehouse_sources.sources.sonatype_nexus.settings import ENDPOINTS, SONATYPE_NEXUS_ENDPOINTS
 from products.warehouse_sources.sources.sonatype_nexus.sonatype_nexus import (
+    SonatypeNexusLicenseRequiredError,
     SonatypeNexusPaginationError,
     SonatypeNexusResponseTimeoutError,
     SonatypeNexusResponseTooLargeError,
@@ -129,14 +130,29 @@ class TestFetchPage:
         with pytest.raises(SonatypeNexusRetryableError):
             _fetch_undecorated(session, "https://x", mock.MagicMock())
 
-    @pytest.mark.parametrize("status_code", [400, 401, 403, 404])
-    def test_client_errors_raise_for_status(self, status_code):
+    @pytest.mark.parametrize(
+        "status_code, not_found_ok, expected_level",
+        [
+            (400, False, "error"),
+            (401, False, "error"),
+            (403, False, "error"),
+            (404, False, "error"),
+            # Only a caller that skips the 404 downgrades it; other statuses stay errors.
+            (404, True, "warning"),
+            (403, True, "error"),
+        ],
+    )
+    def test_client_errors_raise_for_status(self, status_code, not_found_ok, expected_level):
         session = mock.MagicMock()
+        logger = mock.MagicMock()
         resp = _response({}, status_code=status_code)
         resp.raise_for_status.side_effect = requests.HTTPError(f"{status_code} Client Error", response=resp)
         session.get.return_value = resp
         with pytest.raises(requests.HTTPError):
-            _fetch_undecorated(session, "https://x", mock.MagicMock())
+            _fetch_undecorated(session, "https://x", logger, not_found_ok=not_found_ok)
+
+        assert getattr(logger, expected_level).call_count == 1
+        assert getattr(logger, "warning" if expected_level == "error" else "error").call_count == 0
 
 
 class TestReadBounded:
@@ -162,6 +178,25 @@ class TestGetRowsTopLevel:
         assert result.saved_states == []
         assert len(result.requests) == 1
         assert result.urls[0] == "https://n.example.com/service/rest/v1/repositories"
+
+    @pytest.mark.parametrize(
+        "endpoint, status_code, expected_error, non_retryable",
+        [
+            # An unlicensed or pre-3.70.0 instance does not serve the licensed-only endpoint. The sync
+            # must fail, because an empty run would keep the rows of an earlier licensed sync.
+            ("cleanup_policies", 404, SonatypeNexusLicenseRequiredError, True),
+            ("cleanup_policies", 403, requests.HTTPError, True),
+            # Only licensed-only endpoints turn a 404 into the license error.
+            ("privileges", 404, requests.HTTPError, False),
+        ],
+    )
+    def test_unpaginated_endpoint_error_mapping(self, endpoint, status_code, expected_error, non_retryable):
+        result = _run(endpoint, [_page({}, status_code=status_code)])
+
+        assert result.rows == []
+        assert type(result.raised) is expected_error
+        non_retryable_keys = SonatypeNexusSource().get_non_retryable_errors()
+        assert any(key in str(result.raised) for key in non_retryable_keys) is non_retryable
 
     def test_tasks_resumes_from_saved_token(self):
         result = _run(

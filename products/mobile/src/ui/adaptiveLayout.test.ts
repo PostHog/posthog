@@ -60,6 +60,17 @@ test.each([0, 84])('leaves the rail to native navigation with a %spt leading saf
 })
 
 test.each([
+    { width: 716, height: 669, paired: false },
+    { width: 740, height: 480, paired: true },
+    { width: 740, height: 479, paired: false },
+])('fits both panes into a measured native tab at $width × $height', ({ width, height, paired }) => {
+    expect(adaptiveLayout(800, 669, 0, 0, [], true, { width, height })).toMatchObject({
+        contentWidth: width,
+        paired,
+    })
+})
+
+test.each([
     {
         width: 600,
         height: 669,

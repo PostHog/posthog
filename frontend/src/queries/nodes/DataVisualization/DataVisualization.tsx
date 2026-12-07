@@ -384,7 +384,7 @@ function DataTableVisualizationContent({
         [biConfig, effectiveVisualizationType]
     )
 
-    const { toggleChartSettingsPanel, setSideBarTab } = useActions(dataVisualizationLogic)
+    const { toggleChartSettingsPanel, setSideBarTab, loadData } = useActions(dataVisualizationLogic)
 
     const { queryId, pollResponse } = useValues(dataNodeLogic)
 
@@ -519,6 +519,7 @@ function DataTableVisualizationContent({
                 <InsightErrorState
                     query={props.query}
                     excludeDetail
+                    onRetry={() => loadData('force_blocking')}
                     title={
                         queryCancelled
                             ? 'The query was cancelled'
@@ -618,7 +619,7 @@ function DataTableVisualizationContent({
                 context={props.context}
                 cachedResults={props.cachedResults as HogQLQueryResponse | undefined}
                 embedded={props.embedded}
-                onInspect={canDrill ? inspect : undefined}
+                onInspect={props.context?.onSelectResultRow ?? (canDrill ? inspect : undefined)}
             />
         )
     } else if (sqlChartData) {

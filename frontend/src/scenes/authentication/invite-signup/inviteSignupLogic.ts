@@ -369,7 +369,8 @@ export const inviteSignupLogic = kea<inviteSignupLogicType>([
                     // so one existing now was created by this submit — send them to login, not a
                     // misleading signup error.
                     const targetEmail = values.invite?.target_email
-                    if ((error.status === undefined || error.status >= 500) && targetEmail) {
+                    const isUnexpected = error.status === undefined || error.status >= 500
+                    if (isUnexpected && targetEmail) {
                         try {
                             // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. No generated function covers this endpoint yet. Find out why the generated client skips it (no schema, no product tag, or excluded from the spec) and fix that first.
                             await api.create('api/signup/precheck', { email: targetEmail })
@@ -383,7 +384,17 @@ export const inviteSignupLogic = kea<inviteSignupLogicType>([
                     }
 
                     actions.resetChallenge()
-                    posthog.captureException(e)
+                    // A 4xx is input validation (e.g. a breached password) the form already shows
+                    if (isUnexpected) {
+                        posthog.captureException(e)
+                    } else {
+                        posthog.capture('invite signup rejected', {
+                            status: error.status,
+                            error_code: error.code,
+                            error_attr: error.attr,
+                            error_detail: error.detail,
+                        })
+                    }
                     actions.setSignupManualErrors({ generic: signupGenericError(e) })
                     throw e
                 }

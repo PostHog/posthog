@@ -22,7 +22,6 @@ import { cohortsEmptyState } from 'products/cohorts/frontend/emptyState/cohortsE
 import { supportEmptyState } from 'products/conversations/frontend/emptyState/supportEmptyState'
 import { customerAnalyticsEmptyState } from 'products/customer_analytics/frontend/emptyState/customerAnalyticsEmptyState'
 import { dashboardsEmptyState } from 'products/dashboards/frontend/emptyState/dashboardsEmptyState'
-import { dataCatalogEmptyState } from 'products/data_catalog/frontend/emptyState/dataCatalogEmptyState'
 import { dataWarehouseEmptyState } from 'products/data_warehouse/frontend/emptyState/dataWarehouseEmptyState'
 import { earlyAccessFeaturesEmptyState } from 'products/early_access_features/frontend/emptyState/earlyAccessFeaturesEmptyState'
 import { endpointsEmptyState } from 'products/endpoints/frontend/emptyState/endpointsEmptyState'
@@ -36,10 +35,9 @@ import { mcpAnalyticsEmptyState } from 'products/mcp_analytics/frontend/emptySta
 import { metricsEmptyState } from 'products/metrics/frontend/emptyState/metricsEmptyState'
 import { notebooksEmptyState } from 'products/notebooks/frontend/emptyState/notebooksEmptyState'
 import { productAnalyticsEmptyState } from 'products/product_analytics/frontend/emptyState/productAnalyticsEmptyState'
-import { productToursEmptyState } from 'products/product_tours/frontend/emptyState/productToursEmptyState'
 import { pulseEmptyState } from 'products/pulse/frontend/emptyState/pulseEmptyState'
-import { sessionReplayEmptyState } from 'products/replay/frontend/emptyState/sessionReplayEmptyState'
 import { replayVisionEmptyState } from 'products/replay_vision/frontend/emptyState/replayVisionEmptyState'
+import { sessionReplayEmptyState } from 'products/session_replay/frontend/emptyState/sessionReplayEmptyState'
 import { llmSkillsEmptyState } from 'products/skills/frontend/emptyState/llmSkillsEmptyState'
 import { subscriptionsEmptyState } from 'products/subscriptions/frontend/emptyState/subscriptionsEmptyState'
 import { surveysEmptyState } from 'products/surveys/frontend/emptyState/surveysEmptyState'
@@ -219,12 +217,10 @@ const businessKnowledgeNeedsSetup = productEmptyStateStory(businessKnowledgeEmpt
         },
     },
 })
-// With the flag on, the setup card also shows the step that connects a customer's own agent.
 export const BusinessKnowledgeNeedsSetup: ProductEmptyStateStory = {
     ...businessKnowledgeNeedsSetup,
     parameters: {
         ...businessKnowledgeNeedsSetup.parameters,
-        featureFlags: [FEATURE_FLAGS.BUSINESS_KNOWLEDGE_MCP],
         testOptions: {
             ...businessKnowledgeNeedsSetup.parameters?.testOptions,
             // The suggested address comes from a mocked query after the first render.
@@ -236,12 +232,6 @@ export const BusinessKnowledgeNeedsSetup: ProductEmptyStateStory = {
 export const EndpointsNeedsSetup: ProductEmptyStateStory = productEmptyStateStory(endpointsEmptyState, 'needs-setup', {
     mocks: { get: { '/api/projects/:team_id/endpoints/': [200, emptyEntityList] } },
 })
-
-export const ProductToursNeedsSetup: ProductEmptyStateStory = productEmptyStateStory(
-    productToursEmptyState,
-    'needs-setup',
-    { mocks: { get: { '/api/projects/:team_id/product_tours/': [200, emptyEntityList] } } }
-)
 
 export const SupportNeedsSetup: ProductEmptyStateStory = productEmptyStateStory(supportEmptyState, 'needs-setup', {
     mocks: { get: { '/api/projects/:team_id/conversations/tickets/': [200, emptyEntityList] } },
@@ -461,13 +451,6 @@ export const SubscriptionsNeedsSetup: ProductEmptyStateStory = productEmptyState
     subscriptionsEmptyState,
     'needs-setup',
     { mocks: { get: { '/api/projects/:team_id/subscriptions/': [200, emptyEntityList] } } }
-)
-
-// Data catalog detection counts metrics on mount - answer "none yet".
-export const DataCatalogNeedsSetup: ProductEmptyStateStory = productEmptyStateStory(
-    dataCatalogEmptyState,
-    'needs-setup',
-    { mocks: { get: { '/api/projects/:team_id/data_catalog/metrics/': [200, emptyEntityList] } } }
 )
 
 // Notebooks detection counts notebooks on mount - answer "none yet".

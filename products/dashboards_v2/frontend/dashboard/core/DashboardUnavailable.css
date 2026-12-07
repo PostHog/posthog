@@ -1,0 +1,56 @@
+.DashboardUnavailable {
+    height: 100%;
+}
+
+.DashboardUnavailable__media img {
+    width: 8rem;
+    height: 8rem;
+}
+
+.DashboardUnavailable__details {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    align-items: center;
+    width: 100%;
+    max-width: 36rem;
+}
+
+.DashboardUnavailable__panel {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    width: 100%;
+    padding: 0.75rem;
+    text-align: left;
+    background: var(--color-bg-surface-primary);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+}
+
+.DashboardUnavailable__problems {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
+}
+
+.DashboardUnavailable__problem {
+    display: flex;
+    flex-direction: column;
+}
+
+.DashboardUnavailable__location {
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+    color: var(--muted-foreground);
+}
+
+.DashboardUnavailable__path {
+    font-family: var(--font-mono);
+}
+
+.DashboardUnavailable__copy {
+    align-self: flex-start;
+}

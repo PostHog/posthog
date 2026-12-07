@@ -50,6 +50,7 @@ tools:
                 - grouping
                 - labels
                 - annotations
+                - send_resolved
                 - platform_owned
                 - next_check_at
                 - last_notified_at
@@ -181,6 +182,7 @@ tools:
                 - grouping
                 - labels
                 - annotations
+                - send_resolved
                 - platform_owned
                 - created_at
                 - updated_at
@@ -227,6 +229,7 @@ tools:
                 - grouping
                 - labels
                 - annotations
+                - send_resolved
                 - platform_owned
                 - next_check_at
                 - last_notified_at
@@ -267,6 +270,7 @@ tools:
                 - grouping
                 - labels
                 - annotations
+                - send_resolved
                 - platform_owned
                 - next_check_at
                 - last_notified_at

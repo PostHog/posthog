@@ -27,9 +27,20 @@
             "minimum": 1,
             "type": "number"
         },
-        "offset": {
-            "default": 0,
-            "description": "Zero-based offset into the filtered log entries",
+        "output": {
+            "default": "json",
+            "description": "Response format. Leave it as json, the only format this tool returns.",
+            "enum": ["jsonl", "json"],
+            "type": "string"
+        },
+        "scope": {
+            "default": "chain",
+            "description": "'chain' returns the run's whole history: the logs of the runs it continues, oldest first, then its own log. 'run' returns only this run's own log. It applies to the full log, every slice and every page.\n\n* `chain` - chain\n* `run` - run",
+            "enum": ["chain", "run"],
+            "type": "string"
+        },
+        "start": {
+            "description": "Zero-based index of the first event to return (default 0). With a filter, it counts only the matching events.",
             "minimum": 0,
             "type": "number"
         },

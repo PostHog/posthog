@@ -6,6 +6,8 @@ use hogvm::Program;
 
 use crate::js::{json_stringify, JsObject, JsValue};
 
+use super::filter::LogFilter;
+
 pub const TRANSFORMATION_LOG_TYPE: &str = "transformation_log";
 
 #[derive(Clone)]
@@ -27,6 +29,7 @@ pub struct HogFunction {
     pub inputs: Vec<HogFunctionInput>,
     pub inputs_reference_record: bool,
     pub sensitive_values: Vec<String>,
+    pub filter: LogFilter,
 }
 
 /// Bytecode stays a `serde_json` value, so integral numbers must become integers for the VM's token decode.
@@ -115,6 +118,7 @@ pub struct HogFunctionRow {
     pub bytecode: JsValue,
     pub inputs: JsValue,
     pub encrypted_inputs: Option<JsValue>,
+    pub filters: JsValue,
 }
 
 impl HogFunction {
@@ -175,6 +179,7 @@ impl HogFunction {
             }
         }
         HogFunction {
+            filter: LogFilter::compile(&row.filters),
             bytecode: load_program(&row.bytecode),
             id: row.id,
             team_id: row.team_id,
@@ -253,5 +258,6 @@ pub fn row_from_js(value: &JsValue) -> HogFunctionRow {
         encrypted_inputs: field(value, "encrypted_inputs")
             .filter(|v| matches!(v, JsValue::Object(_)))
             .cloned(),
+        filters: field(value, "filters").cloned().unwrap_or(JsValue::Null),
     }
 }

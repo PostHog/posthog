@@ -53,6 +53,9 @@ export interface CustomizedSidebarProps {
         lists: Partial<Record<AnalyticsListSourceApi, SidebarNavigationItem[]>>
         /** Lists whose rows can be dragged into a new order. Indexes refer to the list as given. */
         reorder?: Partial<Record<AnalyticsListSourceApi, (fromIndex: number, toIndex: number) => void>>
+        footers?: Partial<Record<AnalyticsListSourceApi, JSX.Element | null>>
+        /** Full list sizes, shown next to a collapsed heading, for lists that show only a page of their rows. */
+        counts?: Partial<Record<AnalyticsListSourceApi, number>>
         metric: (item: AnalyticsFragmentMetricApi, value: string) => JSX.Element
     }
     customization: { prompt: string; event: string }
@@ -79,11 +82,16 @@ export function CustomizedSidebar(props: CustomizedSidebarProps): JSX.Element {
     const renderList = (source: AnalyticsListSourceApi, key: string): JSX.Element[] => {
         const rows = props.navigation.lists[source] ?? []
         const onReorder = props.navigation.reorder?.[source]
+        const footer = props.navigation.footers?.[source]
+        const footerRows = footer ? [<Fragment key={`${key}:footer`}>{footer}</Fragment>] : []
         // A filtered list hides rows, so a drop there has no clear place in the full order.
         if (onReorder && rows.length > 1 && !props.search.query.trim()) {
-            return [<SortableSidebarList key={key} rows={rows} renderRow={renderRow} onReorder={onReorder} />]
+            return [
+                <SortableSidebarList key={key} rows={rows} renderRow={renderRow} onReorder={onReorder} />,
+                ...footerRows,
+            ]
         }
-        return rows.filter((row) => matches(row.label)).map(renderRow)
+        return [...rows.filter((row) => matches(row.label)).map(renderRow), ...footerRows]
     }
     return (
         <div className="TodayPane group/colorful-product-icons colorful-product-icons-true" data-quill>
@@ -96,6 +104,7 @@ export function CustomizedSidebar(props: CustomizedSidebarProps): JSX.Element {
                 <SidebarLayoutSections
                     sections={sidebarLayout.sections}
                     renderIcon={(icon) => SIDEBAR_ICONS[icon] ?? null}
+                    listCounts={props.navigation.counts}
                     isSectionOpen={props.sections.isOpen}
                     toggleSection={props.sections.toggle}
                     dataAttrPrefix={props.sections.dataAttrPrefix}

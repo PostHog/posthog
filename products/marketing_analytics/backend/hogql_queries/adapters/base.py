@@ -3,6 +3,7 @@
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Generic, Optional, TypeVar, cast
 
 import structlog
@@ -242,6 +243,27 @@ class MarketingSourceAdapter(ABC, Generic[ConfigType]):
     def get_source_id(self) -> str:
         """Return the source ID for filtering purposes"""
         return self.config.source_id
+
+    def cost_data_synced_at(self) -> datetime | None:
+        """When a warehouse sync last finished writing rows to a table that this level's cost rows read.
+
+        Reads `last_full_run`, not `last_synced_at`: that one is the start of the run, so a job built while
+        the sync was still loading would pass for one that saw its rows. None when no sync writes the
+        tables (a self-managed table), so only the clock can age its rows.
+        """
+        finished = (
+            schema.last_full_run
+            for table in self._cost_source_tables()
+            for schema in table.externaldataschema_set.all()
+        )
+        return max((stamp for stamp in finished if stamp is not None), default=None)
+
+    def _cost_source_tables(self) -> list[DataWarehouseTable]:
+        if self._has_hierarchical_config():
+            return [self._level_tables().stats_table]
+        if isinstance(self.config, ExternalConfig):
+            return [self.config.table]
+        return []
 
     @abstractmethod
     def validate(self) -> ValidationResult:
@@ -544,6 +566,11 @@ class MarketingSourceAdapter(ABC, Generic[ConfigType]):
             entity_id_output_column=self._campaign_pk_column,
         )
 
+    def _stats_date_field(self, table_name: str) -> ast.Expr:
+        """Stats row date that the WHERE range, the materialization window, the cost date and the currency rate read.
+        Override when `toDate`/`toDateTime` cannot parse the raw column."""
+        return ast.Field(chain=[table_name, self._stats_date_column])
+
     def _get_where_conditions(self) -> list[ast.Expr]:
         """Default: filter the current level's stats table by `date_range` against the
         `_stats_date_column` column. Adapters with a non-standard WHERE override this."""
@@ -551,7 +578,7 @@ class MarketingSourceAdapter(ABC, Generic[ConfigType]):
         if not self.context.date_range:
             return conditions
         stats_table_name = self._level_tables().stats_table.name
-        date_field = ast.Call(name="toDateTime", args=[ast.Field(chain=[stats_table_name, self._stats_date_column])])
+        date_field = ast.Call(name="toDateTime", args=[self._stats_date_field(stats_table_name)])
         from_date = ast.Call(name="toDateTime", args=[ast.Constant(value=self.context.date_range.date_from_str)])
         to_date = ast.Call(name="toDateTime", args=[ast.Constant(value=self.context.date_range.date_to_str)])
         conditions.append(ast.CompareOperation(left=date_field, op=ast.CompareOperationOp.GtEq, right=from_date))
@@ -765,7 +792,7 @@ class MarketingSourceAdapter(ABC, Generic[ConfigType]):
         stats_date = ast.Call(
             name="coalesce",
             args=[
-                ast.Call(name="toDate", args=[ast.Field(chain=[table_name, self._stats_date_column])]),
+                ast.Call(name="toDate", args=[self._stats_date_field(table_name)]),
                 ast.Call(name="today", args=[]),
             ],
         )
@@ -870,18 +897,19 @@ class MarketingSourceAdapter(ABC, Generic[ConfigType]):
     def _cost_date_expr(self) -> ast.Expr:
         """Per-day cost date (`toDate` of the source's stats date column) for the materialized table."""
         stats_table_name = self._level_tables().stats_table.name
-        return ast.Call(name="toDate", args=[ast.Field(chain=[stats_table_name, self._stats_date_column])])
+        return ast.Call(name="toDate", args=[self._stats_date_field(stats_table_name)])
 
-    def _materialization_date_where(self) -> ast.Expr:
+    def _materialization_date_where(self, stats_table_name: str | None = None) -> ast.Expr:
         """Date filter using `time_window_min`/`time_window_max` placeholders so the lazy framework
         resolves the per-job window (unlike the read-time WHERE, which bakes in the request's range).
         The window is half-open `[min, max)` to match the framework convention — using `<=` on the
         upper bound double-counts boundary days that fall in two adjacent job windows."""
-        stats_table_name = self._level_tables().stats_table.name
+        if stats_table_name is None:
+            stats_table_name = self._level_tables().stats_table.name
         date_field = ast.Call(
             name="toDateTime",
             # Job windows are UTC days; the team timezone would shift day D into window D-1 east of UTC.
-            args=[ast.Field(chain=[stats_table_name, self._stats_date_column]), ast.Constant(value="UTC")],
+            args=[self._stats_date_field(stats_table_name), ast.Constant(value="UTC")],
         )
         return ast.And(
             exprs=[

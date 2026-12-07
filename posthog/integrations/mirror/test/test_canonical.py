@@ -3,6 +3,7 @@ import json
 import base64
 import struct
 import hashlib
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -31,14 +32,7 @@ def _hmac_hex(salt: bytes, message: str) -> str:
 
 
 def _replace(**changes: Any) -> DigestParts:
-    fields = {
-        "config": PARTS.config,
-        "errors": PARTS.errors,
-        "external_id": PARTS.external_id,
-        "sensitive_config": PARTS.sensitive_config,
-        "unreadable_keys": PARTS.unreadable_keys,
-    }
-    return DigestParts(**{**fields, **changes})
+    return replace(PARTS, **changes)
 
 
 def test_fixture_has_value_and_parts_vectors() -> None:

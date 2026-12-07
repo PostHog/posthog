@@ -9,7 +9,8 @@ import psycopg
 import aioboto3
 import pytest_asyncio
 
-from products.batch_exports.backend.temporal.destinations.redshift_batch_export import AWSCredentials
+from posthog.storage.customer_s3 import AWSCredentials
+
 from products.batch_exports.backend.tests.temporal.destinations.redshift.utils import MISSING_REQUIRED_ENV_VARS
 
 

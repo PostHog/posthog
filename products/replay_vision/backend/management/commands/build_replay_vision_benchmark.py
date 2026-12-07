@@ -5,8 +5,8 @@ from asgiref.sync import async_to_sync
 
 from posthog.temporal.common.client import sync_connect
 
+from products.replay_vision.backend.core.constants import BUILD_BENCHMARK_WORKFLOW_NAME
 from products.replay_vision.backend.temporal.benchmark_types import BuildBenchmarkInputs
-from products.replay_vision.backend.temporal.constants import BUILD_BENCHMARK_WORKFLOW_NAME
 
 
 class Command(BaseCommand):

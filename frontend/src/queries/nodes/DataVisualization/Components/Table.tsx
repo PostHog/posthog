@@ -311,6 +311,7 @@ export const Table = (props: TableProps): JSX.Element => {
         isColumnPinned,
         isPinningEnabled,
         isTransposed,
+        isTextWrapped,
         hasSortedTable,
         hasMoreData,
         hogVm,
@@ -460,6 +461,7 @@ export const Table = (props: TableProps): JSX.Element => {
                 }
 
                 if (props.onInspect) {
+                    const tableSelection = props.context?.onSelectResultRow
                     const sourceRowIndex = isTransposed ? index - 1 : data.rowIndex
                     const sourceColumns = isTransposed ? sourceTabularColumns : tabularColumns
                     return (
@@ -467,14 +469,16 @@ export const Table = (props: TableProps): JSX.Element => {
                             type="tertiary"
                             size="xsmall"
                             // The negative margin cancels the button padding, so the value lines up with the header text
-                            className="-mx-1.5 max-w-[calc(100%+0.75rem)] !text-inherit"
-                            tooltip="Explore this result"
+                            className="ph-no-capture -mx-1.5 max-w-[calc(100%+0.75rem)] !text-inherit"
+                            tooltip={tableSelection ? 'Select this row' : 'Explore this result'}
                             onClick={() =>
                                 props.onInspect?.(
                                     Object.fromEntries(
                                         sourceColumns.map((column, index) => [
                                             column.column.name,
-                                            getSourceTableCell(sourceRowIndex, index).value,
+                                            tableSelection
+                                                ? tableResults[sourceRowIndex][column.column.dataIndex]
+                                                : getSourceTableCell(sourceRowIndex, index).value,
                                         ])
                                     )
                                 )
@@ -489,7 +493,10 @@ export const Table = (props: TableProps): JSX.Element => {
                 const columnFormat = getColumnFormat(response, sourceColumnName)
 
                 const content = (
-                    <div className="truncate" title={getCellTitle(cell)}>
+                    <div
+                        className={isTextWrapped ? 'w-max max-w-full whitespace-pre-wrap break-words' : 'truncate'}
+                        title={getCellTitle(cell)}
+                    >
                         {renderColumn(
                             sourceColumnName,
                             cell.formattedValue,
@@ -547,7 +554,11 @@ export const Table = (props: TableProps): JSX.Element => {
                 </LemonBanner>
             )}
             <LemonTable
-                className={cn('DataVisualizationTable', !props.embedded && '[&>.ScrollableShadows]:max-h-[70vh]')}
+                className={cn(
+                    'DataVisualizationTable',
+                    isTextWrapped && 'DataVisualizationTable--wrap-text',
+                    !props.embedded && '[&>.ScrollableShadows]:max-h-[70vh]'
+                )}
                 stickyHeader
                 rowKey="rowIndex"
                 dataSource={tableRows}

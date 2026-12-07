@@ -83,6 +83,28 @@ const resources = [
         project_name: 'Website',
         created_at: '2026-10-20T10:00:00Z',
     },
+    {
+        id: 'mcp_shared_connection:0b9d',
+        resource_id: '0b9d',
+        kind: 'mcp_shared_connection',
+        name: 'Linear',
+        url: '/project/1/mcp-servers',
+        password_protected: false,
+        team_id: 1,
+        project_name: 'Website',
+        agent_name: null,
+    },
+    {
+        id: 'mcp_agent_grant:4c1e',
+        resource_id: '4c1e',
+        kind: 'mcp_agent_grant',
+        name: 'GitHub',
+        url: '/project/2/mcp-servers',
+        password_protected: false,
+        team_id: 2,
+        project_name: 'App',
+        agent_name: 'Support agent',
+    },
 ]
 
 async function openMemberOffboarding(): Promise<void> {

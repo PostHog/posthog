@@ -361,7 +361,6 @@ export const DASHBOARD_WIDGET_CATALOG = {
         description: 'One row per label value, such as each endpoint, with a sparkline for each metric.',
         headerTitle: 'Metrics table',
         productAccess: 'metrics',
-        featureFlag: FEATURE_FLAGS.METRICS,
         defaultConfig: metricsTableWidgetConfigSchema.parse({
             dateRange: { date_from: '-1h' },
         }),

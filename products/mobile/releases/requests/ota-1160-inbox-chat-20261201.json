@@ -1,0 +1,8 @@
+{
+    "schemaVersion": 1,
+    "id": "ota-1160-inbox-chat-20261201",
+    "kind": "ota",
+    "runtimeVersion": "1.16.0",
+    "previousRelease": "ota-1160-dashboard-refresh-live-preferences",
+    "notes": "Choose Compact or Detailed in Settings to control how much text you see in the Inbox. The native Inbox unread dot stays at icon scale. Cloud report links open in a browser, and copying a chat message again keeps the checkmark visible."
+}

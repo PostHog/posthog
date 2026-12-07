@@ -13,6 +13,7 @@ from products.warehouse_sources.sources.sdk.testing import (
     ScriptedResponse,
     SourceDriver,
     always,
+    error_message_matches,
     route,
     scripted_network,
 )
@@ -294,6 +295,18 @@ class TestRedirectsRefused:
         assert "Unexpected redirect" in str(result.raised) and "refusing to follow" in str(result.raised)
         assert [request.origin for request in result.requests] == [SPRIG_API_BASE_URL]
         assert result.requests[0].headers["authorization"] == "Bearer key"
+
+        # A redirect is a vendor edge condition, so it stays retryable. Once retries run out, the job
+        # shows the redirect copy instead of the raw error.
+        source = SprigSource()
+        error = str(result.raised)
+        assert error_message_matches(error, source.get_retryable_errors())
+        messages = [
+            message
+            for pattern, message in source.get_retry_exhausted_errors().items()
+            if error_message_matches(error, [pattern])
+        ]
+        assert len(messages) == 1
 
     def test_validate_credentials_refuses_redirect_instead_of_reporting_a_valid_key(self) -> None:
         script = [

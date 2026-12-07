@@ -14,7 +14,14 @@ import {
     parseIneligibleReason,
 } from '../replay_scanners/types'
 import { citedTextToPlainText, parseCitedSegments } from '../utils/citations'
-import { VERDICT_LABEL, confidenceLevel, isSummaryScannerType, readReasoning } from '../utils/observation'
+import {
+    VERDICT_LABEL,
+    confidenceLevel,
+    isSummaryScannerType,
+    type ModelOutput,
+    readModelOutput,
+    readReasoning,
+} from '../utils/observation'
 import { LabeledRow } from './LabeledRow'
 import { TimestampCitation } from './TimestampCitation'
 
@@ -73,11 +80,6 @@ export function ObservationStatusTag({
     return <LemonTag type="default">Pending</LemonTag>
 }
 
-export function readResult(observation: ReplayObservationApi): Record<string, unknown> | null {
-    const output = observation.scanner_result?.model_output
-    return output && typeof output === 'object' ? (output as Record<string, unknown>) : null
-}
-
 /** Dumb renderer for parsed citation segments. Pass `onSeek` to make citation chips interactive; omit for plain-text timestamps. */
 export function CitedText({
     text,
@@ -130,7 +132,7 @@ export function ObservationPrimaryOutput({
     largeTitle?: boolean
 }): JSX.Element | null {
     const snapshot = observation.scanner_snapshot
-    const result = readResult(observation)
+    const result = readModelOutput(observation)
     if (!snapshot || !result) {
         return null
     }
@@ -151,16 +153,8 @@ export function ObservationPrimaryOutput({
     if (scannerType === 'monitor') {
         const verdict = result.verdict
         // Neutral accent, not success-green: a "yes" verdict isn't inherently good.
-        const tagType =
-            verdict === 'yes'
-                ? 'highlight'
-                : verdict === 'no'
-                  ? 'default'
-                  : verdict === 'inconclusive'
-                    ? 'muted'
-                    : 'muted'
-        const tagLabel =
-            verdict === 'yes' || verdict === 'no' || verdict === 'inconclusive' ? VERDICT_LABEL[verdict] : '—'
+        const tagType = verdict === 'yes' ? 'highlight' : verdict === 'no' ? 'default' : 'muted'
+        const tagLabel = verdict ? VERDICT_LABEL[verdict] : '—'
         return (
             <div className="flex flex-col gap-1">
                 <Tooltip title={resultTooltip}>
@@ -174,8 +168,8 @@ export function ObservationPrimaryOutput({
     }
 
     if (isSummaryScannerType(scannerType)) {
-        const title = typeof result.title === 'string' ? result.title : null
-        const summary = typeof result.summary === 'string' ? result.summary : null
+        const title = result.title ?? null
+        const summary = result.summary ?? null
         const showCopy = copyable && summary !== null
         return (
             <div className="flex flex-col gap-1">
@@ -215,8 +209,8 @@ export function ObservationPrimaryOutput({
     }
 
     if (scannerType === 'classifier') {
-        const fixedTags = Array.isArray(result.tags) ? (result.tags as string[]) : []
-        const freeformTags = Array.isArray(result.tags_freeform) ? (result.tags_freeform as string[]) : []
+        const fixedTags = result.tags ?? []
+        const freeformTags = result.tags_freeform ?? []
         const classifierConfig = config as ClassifierScannerConfig | null
         const configuredTags = Array.isArray(classifierConfig?.tags) ? classifierConfig.tags : []
         const chosen = new Set(fixedTags)
@@ -282,8 +276,8 @@ export function ObservationPrimaryOutput({
     }
 
     if (scannerType === 'scorer') {
-        const score = typeof result.score === 'number' ? result.score : null
-        const resultLabel = typeof result.label === 'string' ? result.label : null
+        const score = result.score ?? null
+        const resultLabel = result.label ?? null
         const scale = (config as ScorerScannerConfig | null)?.scale ?? null
         const scaleMax = typeof scale?.max === 'number' ? scale.max : null
         const scaleLabel = typeof scale?.label === 'string' ? scale.label : null
@@ -303,18 +297,10 @@ export function ObservationPrimaryOutput({
         )
     }
 
-    // Unknown / generic fallback (also covers summarizers, whose body is `summary`).
-    const summary = typeof result.summary === 'string' ? result.summary : null
-    const userType = typeof result.user_type === 'string' ? result.user_type : null
+    // Unknown scanner type fallback.
     return (
         <div className="flex flex-col gap-1">
-            {summary && <span className={bodyClass}>{summary}</span>}
-            {userType && (
-                <span className="text-muted text-xs">
-                    <span className="font-medium">User: </span>
-                    {userType}
-                </span>
-            )}
+            {result.summary && <span className={bodyClass}>{result.summary}</span>}
         </div>
     )
 }
@@ -322,8 +308,8 @@ export function ObservationPrimaryOutput({
 // A reader opens an observation for the result, not the prompt they configured. Collapse the prompt to one
 // peek line so the verdict and reasoning stay above the fold, but keep it in view so the verdict has context.
 /** Names the metric in the tag, for surfaces with no "Confidence" label of their own. */
-export function ObservationConfidence({ result }: { result: Record<string, unknown> }): JSX.Element | null {
-    if (typeof result.confidence !== 'number') {
+export function ObservationConfidence({ result }: { result: ModelOutput }): JSX.Element | null {
+    if (result.confidence === undefined) {
         return null
     }
     const { type, label } = confidenceLevel(result.confidence)
@@ -339,7 +325,7 @@ export function ObservationResultSummary({ observation }: { observation: ReplayO
         return <span className="text-muted text-sm">—</span>
     }
     const snapshot = observation.scanner_snapshot
-    const result = readResult(observation)
+    const result = readModelOutput(observation)
     if (!snapshot || !result) {
         return <span className="text-muted text-sm">—</span>
     }

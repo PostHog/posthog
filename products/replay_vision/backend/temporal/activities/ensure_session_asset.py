@@ -1,10 +1,7 @@
 from django.db.models import QuerySet
 from django.utils.timezone import now
 
-from temporalio import activity
-
 from products.exports.backend.models.exported_asset import ExportedAsset
-from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.types import EnsureSessionAssetInputs, EnsureSessionAssetOutput
 
 # `mouse_tail=False` for cleaner LLM input.
@@ -38,12 +35,6 @@ def analysis_assets(team_id: int, session_id: str) -> "QuerySet[ExportedAsset]":
         is_system=True,
         **{f"export_context__{key}": value for key, value in context.items()},
     )
-
-
-@activity.defn
-@track_activity()
-async def ensure_session_asset_activity(inputs: EnsureSessionAssetInputs) -> EnsureSessionAssetOutput:
-    return await ensure_session_asset(inputs)
 
 
 async def ensure_session_asset(inputs: EnsureSessionAssetInputs) -> EnsureSessionAssetOutput:

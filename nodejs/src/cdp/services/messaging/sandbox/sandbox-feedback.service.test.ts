@@ -504,6 +504,7 @@ describe('POST /public/m/ses_sandbox_webhook', () => {
             ['a non-numeric team tag', () => sandboxTags(team.id, { ph_sbx_team: [`${team.id}abc`] })],
             ['two team tag values', () => sandboxTags(team.id, { ph_sbx_team: [String(team.id), '43'] })],
             ['a flow tag that is not a UUID', () => sandboxTags(team.id, { ph_sbx_flow: ['not-a-uuid'] })],
+            ['an unsaved flow tag on live mail', () => sandboxTags(team.id, { ph_sbx_flow: ['new'] })],
             ['a run tag that is not a UUID', () => sandboxTags(team.id, { ph_sbx_run: ['run'] })],
             ['an action tag with a forbidden character', () => sandboxTags(team.id, { ph_sbx_action: ['action.1'] })],
             ['a non-numeric version tag', () => sandboxTags(team.id, { ph_sbx_version: ['v3'] })],
@@ -624,6 +625,29 @@ describe('POST /public/m/ses_sandbox_webhook', () => {
             }
         )
 
+        it('counts a delivery that names no recipients without resetting the bounce counter or the global entry', async () => {
+            startApi()
+            await post(notification(sesRecord(team.id, transientBounce())))
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                `INSERT INTO posthog_emailhardbounce (email, first_bounced_at, last_bounced_at) VALUES ($1, NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 hour')`,
+                [RECIPIENT],
+                'test-seed-sandbox-global-bounce'
+            )
+            const unlisted = { eventType: 'Delivery', delivery: { timestamp: secondsFromNow(1) } }
+
+            const res = await post(
+                notification(sesRecord(team.id, unlisted, { destination: [`"Recipient" <${RECIPIENT}>`] }))
+            )
+
+            expect(res.status).toBe(200)
+            expect(await suppressionRows()).toMatchObject([{ identifier: RECIPIENT, transient_bounce_count: 1 }])
+            expect(await globalHardBounces()).toEqual([RECIPIENT])
+            await waitForExpect(() => {
+                expect(sandboxMetrics().map((m) => m.metric_name)).toContain('email_sandbox_delivered')
+            })
+        })
+
         it.each([
             ['a "not-spam" complaint', () => complaint('not-spam')],
             ['a bounce naming an address the email was not sent to', () => permanentBounce('other@example.com')],
@@ -654,9 +678,16 @@ describe('POST /public/m/ses_sandbox_webhook', () => {
             { label: 'a transient bounce', event: transientBounce, kind: 'bounced', global: [] },
             { label: 'a complaint', event: complaint, kind: 'complained', global: [] },
             { label: 'a delivery', event: delivery, kind: 'delivered', global: [RECIPIENT] },
+            {
+                label: 'a delivery of an unsaved workflow',
+                event: delivery,
+                kind: 'delivered',
+                global: [RECIPIENT],
+                flow: 'new',
+            },
         ])(
             'leaves the suppression list alone after a test send, and reports $label as an event only',
-            async ({ event, kind, global }) => {
+            async ({ event, kind, global, flow = FLOW_ID }) => {
                 if (global.length > 0) {
                     await hub.postgres.query(
                         PostgresUse.COMMON_WRITE,
@@ -665,7 +696,7 @@ describe('POST /public/m/ses_sandbox_webhook', () => {
                         'test-seed-sandbox-global-bounce'
                     )
                 }
-                const tags = sandboxTags(team.id, { ph_sbx_test: ['true'] })
+                const tags = sandboxTags(team.id, { ph_sbx_test: ['true'], ph_sbx_flow: [flow] })
 
                 const res = await post(notification(sesRecord(team.id, event(), { tags })))
 
@@ -676,7 +707,7 @@ describe('POST /public/m/ses_sandbox_webhook', () => {
                     expect(capturedEvents()).toEqual([
                         expect.objectContaining({
                             event: `workflows sandbox email ${kind}`,
-                            properties: expect.objectContaining({ is_test: true }),
+                            properties: expect.objectContaining({ is_test: true, workflow_id: flow }),
                         }),
                     ])
                 })

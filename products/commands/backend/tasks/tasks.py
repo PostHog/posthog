@@ -23,6 +23,8 @@ def run_comment_command(
     verb: str,
     argument: str,
     ambiguous: bool,
+    # A default, so a task queued before the argument existed still runs.
+    app_slug: str = "",
 ) -> None:
     dispatch_comment_command(
         CommentCommandRequest(
@@ -36,6 +38,7 @@ def run_comment_command(
             verb=verb,
             argument=argument,
             ambiguous=ambiguous,
+            app_slug=app_slug,
         )
     )
 

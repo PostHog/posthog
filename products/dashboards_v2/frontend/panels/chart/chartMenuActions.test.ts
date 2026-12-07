@@ -4,13 +4,13 @@ import { chartMenuActions } from './chartMenuActions'
 import type { ChartConfig } from './chartSpec'
 import { barSpec } from './viz/bar/barSpec'
 import { lineSpec } from './viz/line/lineSpec'
-import { statSpec } from './viz/stat/statSpec'
+import { metricSpec } from './viz/metric/metricSpec'
 
 const query = { language: 'hogql', query: 'select 1' } as const
 
 function select(panel: ContentPanel<ChartConfig>, path: string[]): ChartConfig | undefined {
     let saved: ChartConfig | undefined
-    let entries: MenuAction[] = chartMenuActions([statSpec, lineSpec, barSpec], {
+    let entries: MenuAction[] = chartMenuActions([metricSpec, lineSpec, barSpec], {
         panel,
         setConfig: (config) => (saved = config),
         disabledReason: null,
@@ -41,12 +41,42 @@ describe('chartMenuActions', () => {
             expected: { type: 'bar', options: { stack: true } },
         },
         {
+            name: 'switches the kind of chart and keeps the options the new kind also has',
+            viz: { type: 'bar', options: { stack: true, legend: { position: 'right' } } },
+            path: ['chart-type', 'line'],
+            expected: { type: 'line', options: { legend: { position: 'right' } } },
+        },
+        {
+            name: 'turns on an option and keeps the others',
+            viz: { type: 'bar', options: { stack: true } },
+            path: ['chart-options', 'valueLabels'],
+            expected: { type: 'bar', options: { stack: true, valueLabels: true } },
+        },
+        {
             name: 'picks a value for an enum option',
-            viz: { type: 'stat' },
+            viz: { type: 'metric' },
             path: ['chart-options', 'format', 'currency'],
-            expected: { type: 'stat', options: { format: 'currency' } },
+            expected: { type: 'metric', options: { format: 'currency' } },
         },
     ])('$name', ({ viz, path, expected }) => {
         expect(select({ type: 'chart', config: { query, viz } }, path)).toEqual({ query, viz: expected })
+    })
+
+    test('lists the main options only, and leaves out the ones a horizontal bar chart does not draw with', () => {
+        const optionKeys = (options?: object): string[] | undefined =>
+            chartMenuActions([barSpec], {
+                panel: { type: 'chart', config: { query, viz: { type: 'bar', options } } },
+                setConfig: () => {},
+                disabledReason: null,
+            })
+                .find((entry) => entry.key === 'chart-options')
+                ?.submenu?.map((entry) => entry.key)
+        expect(optionKeys()).toEqual(['stack', 'orientation', 'valueLabels'])
+        expect(optionKeys({ orientation: 'horizontal' })).toEqual(['orientation'])
+    })
+
+    test('keeps the options when the kind of chart already shown is picked again', () => {
+        const viz = { type: 'bar', options: { stack: true } }
+        expect(select({ type: 'chart', config: { query, viz } }, ['chart-type', 'bar'])).toBeUndefined()
     })
 })

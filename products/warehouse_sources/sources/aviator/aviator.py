@@ -85,6 +85,7 @@ def _fetch(
     params: Optional[dict[str, Any]] = None,
     json_body: Optional[dict[str, Any]] = None,
     none_on_not_found: bool = False,
+    as_text: bool = False,
 ) -> Any:
     response = session.get(url, headers=headers, params=params, json=json_body, timeout=60)
 
@@ -100,6 +101,12 @@ def _fetch(
         # into application logs where access is broader than the source data itself.
         logger.error(f"Aviator API error: status={response.status_code}, url={url}")
         response.raise_for_status()
+
+    if as_text:
+        # requests falls back to ISO-8859-1 for text/* bodies with no charset, which garbles UTF-8 YAML.
+        if "charset" not in response.headers.get("Content-Type", "").lower():
+            response.encoding = "utf-8"
+        return response.text
 
     return response.json()
 
@@ -317,6 +324,22 @@ def _extract_fan_out_rows(
                     pr.get("number") for pr in payload.get("pull_requests", []) if pr.get("number") is not None
                 ],
             }
+        return
+
+    if endpoint == "repository_configs":
+        # The endpoint returns the config as raw YAML text, not JSON.
+        config_yaml = _fetch(
+            session,
+            url,
+            headers,
+            logger,
+            params={"org": org, "repo": name},
+            none_on_not_found=True,
+            as_text=True,
+        )
+        # GET /repo can list repositories with no saved config; skip them instead of failing the table.
+        if config_yaml is not None:
+            yield {"org": org, "repo": name, "config": config_yaml}
         return
 
     if endpoint == "config_history":

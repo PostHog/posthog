@@ -16,15 +16,16 @@ import { AnyPropertyFilter, PropertyFilterType, PropertyOperator } from '~/types
 import type { TraceListApi } from '../../generated/api.schemas'
 import { listFiltersLogic } from '../lists/listFiltersLogic'
 import { shellScopeLogic } from '../shell/shellScopeLogic'
+import { traceReviewChangesLogic } from '../trace/traceReviewChangesLogic'
 import { makeTraceListPage } from './testFixtures'
 import { TRACES_LIST_FILTERS, tracesListLogic } from './tracesListLogic'
 
 const TRACES_URL = '/api/projects/:team_id/ai_observability/traces/'
 const LIST_PATH = urls.aiObservabilityTraces()
-const COUNTS = { total: 3, errors: 1, feedback: 0 }
+const COUNTS = { total: 3, errors: 1, feedback: 0, needsReview: 1 }
 const FIRST_PAGE = makeTraceListPage(['trace-a', 'trace-b'], { counts: COUNTS, nextCursor: 'cursor-2' })
 const SECOND_PAGE = makeTraceListPage(['trace-c'])
-const FIRST_PAGE_PARAMS = { date_from: '-7d', filter_test_accounts: 'false', limit: '50' }
+const FIRST_PAGE_PARAMS = { date_from: '-24h', filter_test_accounts: 'false', limit: '50' }
 const SEARCH_FLAG = FEATURE_FLAGS.LLM_OBSERVABILITY_TRACE_SEARCH
 const MODEL_FILTER: AnyPropertyFilter = {
     key: '$ai_model',
@@ -98,10 +99,95 @@ describe('tracesListLogic', () => {
         })
     })
 
+    it('reads the first page and its counts again when a review is saved or removed', async () => {
+        await mountAt(`${LIST_PATH}?view=needs_review`)
+
+        traceReviewChangesLogic.actions.reviewChanged('trace-a')
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(requests).toEqual([
+            { ...FIRST_PAGE_PARAMS, view: 'needs_review' },
+            { ...FIRST_PAGE_PARAMS, view: 'needs_review' },
+        ])
+    })
+
+    it('keeps the rows under an open drawer when a review changes, refreshes the counts, keeps them across a next page, and reads the rows once it closes', async () => {
+        const reviewed = { ...COUNTS, needsReview: 0 }
+        await mountAt(`${LIST_PATH}?view=needs_review&trace=trace-a&ts=2026-09-01T10:15:00Z`)
+        answer = (params) => [
+            200,
+            params.get('cursor') === 'cursor-2' ? SECOND_PAGE : makeTraceListPage(['trace-b'], { counts: reviewed }),
+        ]
+
+        traceReviewChangesLogic.actions.reviewChanged('trace-a')
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(requests.at(-1)).toEqual({ ...FIRST_PAGE_PARAMS, view: 'needs_review', limit: '1' })
+        expect(ids()).toEqual(['trace-a', 'trace-b'])
+        expect(logic.values.counts).toEqual(reviewed)
+
+        logic.actions.showNextPage()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(requests.at(-1)).toEqual({ ...FIRST_PAGE_PARAMS, view: 'needs_review', cursor: 'cursor-2' })
+        expect(ids()).toEqual(['trace-c'])
+        expect(logic.values.counts).toEqual(reviewed)
+
+        router.actions.push(`${LIST_PATH}?view=needs_review`)
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(requests.at(-1)).toEqual({ ...FIRST_PAGE_PARAMS, view: 'needs_review' })
+        expect(ids()).toEqual(['trace-b'])
+        expect(logic.values.counts).toEqual(reviewed)
+    })
+
+    it('drops a counts refresh that the selection changed under, so the old counts never show', async () => {
+        const stale = { ...COUNTS, needsReview: 0 }
+        const counts = deferred()
+        await mountAt(`${LIST_PATH}?view=needs_review&trace=trace-a&ts=2026-09-01T10:15:00Z`)
+        answer = async (params) => {
+            if (params.get('limit') === '1') {
+                await counts.promise
+                return [200, makeTraceListPage(['trace-b'], { counts: stale })]
+            }
+            return [200, FIRST_PAGE]
+        }
+
+        traceReviewChangesLogic.actions.reviewChanged('trace-a')
+        await waitFor(() => expect(requests.at(-1)?.limit).toBe('1'))
+        shellScopeLogic.actions.setDateRange('-7d', null)
+        await expectLogic(logic).toFinishAllListeners()
+        counts.resolve()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(requests.at(-1)).toMatchObject({ view: 'needs_review', date_from: '-7d', limit: '50' })
+        expect(logic.values.counts).toEqual(COUNTS)
+    })
+
     it('reads once from the filters in the url at mount', async () => {
         await mountAt(`${LIST_PATH}?filters=${encodeURIComponent(JSON.stringify([MODEL_FILTER]))}&view=errors`)
 
         expect(requests).toEqual([{ ...FIRST_PAGE_PARAMS, properties: JSON.stringify([MODEL_FILTER]), view: 'errors' }])
+    })
+
+    it('sends the first scope in the url it accepts', async () => {
+        await mountAt(`${LIST_PATH}?tool=search_docs&person=p1`)
+
+        expect(requests).toEqual([{ ...FIRST_PAGE_PARAMS, person_id: 'p1' }])
+    })
+
+    it('drops the pages and reads page one without the scope once it is cleared', async () => {
+        await mountAt(`${LIST_PATH}?error=a%25b%0Ac`)
+        expect(requests).toEqual([{ ...FIRST_PAGE_PARAMS, error: 'a%b\nc' }])
+        logic.actions.showNextPage()
+        await expectLogic(logic).toFinishAllListeners()
+
+        filtersLogic().actions.clearScope()
+        expect(logic.values).toMatchObject({ items: [], state: 'loading', pageIndex: 0 })
+
+        await expectLogic(logic).toFinishAllListeners()
+        expect(requests.at(-1)).toEqual(FIRST_PAGE_PARAMS)
+        expect(router.values.location.search).toEqual('')
     })
 
     it('reads a page it has not shown yet and keeps the pages it has', async () => {
@@ -130,8 +216,8 @@ describe('tracesListLogic', () => {
         ],
         [
             'the date range',
-            () => shellScopeLogic.actions.setDateRange('-24h', null),
-            { ...FIRST_PAGE_PARAMS, date_from: '-24h' },
+            () => shellScopeLogic.actions.setDateRange('-7d', null),
+            { ...FIRST_PAGE_PARAMS, date_from: '-7d' },
         ],
         [
             "the shell's test accounts switch",
@@ -289,6 +375,7 @@ describe('tracesListLogic', () => {
         ['a search is on', 'trace_search=invoice', 'empty-filtered'],
         ['a quick filter is on', 'view=errors', 'empty-filtered'],
         ['test accounts are filtered out', 'filter_test_accounts=true', 'empty-filtered'],
+        ['a scope is on', 'tool=search_docs', 'empty-filtered'],
     ])('shows an empty first page as %s', async (_name, query, state) => {
         answer = () => [200, makeTraceListPage([])]
 
@@ -316,7 +403,7 @@ describe('tracesListLogic', () => {
                 {
                     rows_wait_ms: expect.any(Number),
                     row_count: 2,
-                    date_from: '-7d',
+                    date_from: '-24h',
                     quick_filter: null,
                     searched: false,
                 },

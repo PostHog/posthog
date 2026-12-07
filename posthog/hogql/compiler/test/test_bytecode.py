@@ -1,6 +1,8 @@
 import pytest
 from posthog.test.base import BaseTest
 
+from django.test import SimpleTestCase
+
 from parameterized import parameterized
 
 from posthog.hogql.compiler.bytecode import create_bytecode, execute_hog, to_bytecode
@@ -15,7 +17,7 @@ from common.hogvm.python.operation import (
 )
 
 
-class TestBytecode(BaseTest):
+class TestBytecode(SimpleTestCase):
     def test_bytecode_create(self):
         self.assertEqual(to_bytecode("1 + 2"), [_H, HOGQL_BYTECODE_VERSION, op.INTEGER, 2, op.INTEGER, 1, op.PLUS])
         self.assertEqual(to_bytecode("1 and 2"), [_H, HOGQL_BYTECODE_VERSION, op.INTEGER, 1, op.INTEGER, 2, op.AND, 2])
@@ -548,6 +550,13 @@ class TestBytecode(BaseTest):
             ],
         )
 
+    def test_cohort_condition_rejects_boolean_id_that_equals_an_allowed_id(self):
+        with self.assertRaises(QueryError) as e:
+            create_bytecode(
+                parse_expr("person.id in cohort true"), cohort_membership_supported=True, allowed_cohort_ids={1}
+            )
+        assert "Cohort conditions require a constant cohort id." in str(e.exception)
+
     def test_bytecode_create_query_error(self):
         with self.assertRaises(QueryError) as e:
             to_bytecode("1 in cohort 2")
@@ -613,6 +622,18 @@ class TestBytecode(BaseTest):
         self.assertNotIn("isnull", bytecode)
         self.assertEqual(context.errors, [])
 
+    def test_bytecode_in_repl(self):
+        self.assertEqual(
+            create_bytecode(parse_program("let a:=1"), in_repl=False).bytecode,
+            [_H, HOGQL_BYTECODE_VERSION, op.INTEGER, 1, op.POP],
+        )
+        self.assertEqual(
+            create_bytecode(parse_program("let a:=1"), in_repl=True).bytecode,
+            [_H, HOGQL_BYTECODE_VERSION, op.INTEGER, 1],
+        )
+
+
+class TestBytecodeExecution(BaseTest):
     def test_bytecode_declared_function_wins_over_a_library_function_in_another_case(self):
         self.assertEqual(
             execute_hog("fun COALESCE(a, b) { return 'own' }\nreturn COALESCE(null, 'library')", team=self.team).result,
@@ -649,16 +670,6 @@ class TestBytecode(BaseTest):
                 team=self.team,
             ).result,
             8,
-        )
-
-    def test_bytecode_in_repl(self):
-        self.assertEqual(
-            create_bytecode(parse_program("let a:=1"), in_repl=False).bytecode,
-            [_H, HOGQL_BYTECODE_VERSION, op.INTEGER, 1, op.POP],
-        )
-        self.assertEqual(
-            create_bytecode(parse_program("let a:=1"), in_repl=True).bytecode,
-            [_H, HOGQL_BYTECODE_VERSION, op.INTEGER, 1],
         )
 
     def test_bytecode_hogqlx(self):

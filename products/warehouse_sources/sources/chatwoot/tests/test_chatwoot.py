@@ -196,6 +196,10 @@ class TestGetRowsPaged:
             ("custom_attribute_definitions", [{"id": 4}], [4]),
             ("labels", {"payload": [{"id": 5}]}, [5]),
             ("inboxes", {"payload": [{"id": 6}]}, [6]),
+            ("campaigns", [{"id": 7, "campaign_type": "ongoing"}], [7]),
+            ("canned_responses", [{"id": 8, "short_code": "hi"}], [8]),
+            ("automation_rules", {"payload": [{"id": 9, "event_name": "message_created"}]}, [9]),
+            ("agent_bots", [{"id": 10, "system_bot": True}], [10]),
         ],
     )
     def test_single_endpoints_yield_once_without_pagination(self, endpoint, payload, expected_ids):
@@ -204,6 +208,19 @@ class TestGetRowsPaged:
         assert [item["id"] for item in result.rows] == expected_ids
         assert len(result.requests) == 1
         assert result.saved_states == []
+
+    @pytest.mark.parametrize(
+        "bot",
+        [
+            {"id": 11, "name": "Triage", "access_token": "fake-bot-token", "secret": "fake-bot-secret"},
+            {"id": 12, "name": "Router", "access_token": "fake-bot-token"},
+            {"id": 13, "name": "System", "system_bot": True},
+        ],
+    )
+    def test_agent_bot_credentials_are_not_stored(self, bot):
+        result = _driver().run("agent_bots", [ScriptedResponse(json=[bot])])
+
+        assert result.rows == [{k: v for k, v in bot.items() if k not in ("access_token", "secret")}]
 
     def test_plain_http_host_raises(self):
         driver = SourceDriver(
@@ -473,20 +490,27 @@ class TestRetryExhaustion:
                     "Cloudflare rejected the TLS certificate of your Chatwoot server (HTTP 526). Install a valid certificate on your Chatwoot server, then turn syncing back on."
                 ],
             ),
-            # An ordinary server error stays retryable on the next schedule.
+            # Rate limits and ordinary server errors stay retryable on the next schedule.
+            (429, []),
+            (500, []),
             (503, []),
         ],
     )
-    def test_origin_tls_failures_are_non_retryable_after_retries_run_out(self, status, expected_messages):
+    def test_error_classification_after_retries_run_out(self, status, expected_messages):
         result = _driver().run("teams", always(ScriptedResponse(status=status, body=b"<html>error</html>")))
 
         assert result.raised is not None
+        source = ChatwootSource()
         matches = [
             message
-            for pattern, message in ChatwootSource().get_non_retryable_errors().items()
+            for pattern, message in source.get_non_retryable_errors().items()
             if error_message_matches(str(result.raised), [pattern])
         ]
         assert matches == expected_messages
+        # The non-retryable map is checked first. An error that misses it must match a retryable
+        # pattern, or every upstream outage is reported to error tracking as a new exception.
+        if not expected_messages:
+            assert error_message_matches(str(result.raised), source.get_retryable_errors())
 
 
 class TestGetRowsAuditLogs:

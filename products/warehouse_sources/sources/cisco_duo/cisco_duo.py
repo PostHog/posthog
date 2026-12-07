@@ -410,14 +410,17 @@ def _get_list_v1_rows(
         items = data.get("response") or []
         metadata = data.get("metadata") or {}
 
+        raw_next_offset = metadata.get("next_offset")
+        next_offset = None if raw_next_offset is None or raw_next_offset in ("", []) else int(raw_next_offset)
+        if next_offset is not None:
+            resumable_source_manager.save_state(CiscoDuoResumeConfig(offset=next_offset))
+
         if items:
             yield _redact(items, config)
 
-        raw_next_offset = metadata.get("next_offset")
-        if raw_next_offset is None or raw_next_offset in ("", []):
+        if next_offset is None:
             break
-        offset = int(raw_next_offset)
-        resumable_source_manager.save_state(CiscoDuoResumeConfig(offset=offset))
+        offset = next_offset
 
 
 def _first_parent_id(parents: list[dict[str, Any]], id_field: str) -> str | None:

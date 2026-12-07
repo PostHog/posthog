@@ -1,9 +1,12 @@
 #!/bin/sh
 # shellcheck disable=SC2006
 echo `# <#` >/dev/null
-# Installs hog, the PostHog command line, on macOS and Linux.
+# Adds PostHog to the project you're working on, in two steps:
+#   1. This script installs hog, the PostHog command line, on macOS and Linux.
+#   2. Run `hog setup` in the project's folder, and follow its steps until it reports that
+#      PostHog is set up ("status": "connected").
 #
-# The line above opens a PowerShell block comment, which the marker after `exit` at the end closes.
+# The `echo` line above opens a PowerShell block comment, which the marker after `exit` at the end closes.
 # So `irm .../install.sh | iex` in PowerShell skips the sh code and prints the right command instead
 # of parse errors. Nothing above that marker may contain it, or PowerShell reads sh code.
 #

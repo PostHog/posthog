@@ -19,7 +19,8 @@ use crate::{
     ingestion_warnings::SdkAttribution,
     payload::{extract_and_record_metadata, extract_payload_bytes, EventQuery},
     router,
-    utils::extract_and_verify_token,
+    token::LoggableToken,
+    utils::{extract_and_verify_token, forwarded_for_for_logs},
     v0_request::{ProcessingContext, RawRequest},
 };
 
@@ -27,7 +28,16 @@ use crate::{
 /// /i/v0/e/, /batch/, /e/, /capture/, /track/, and /engage/ endpoints
 #[instrument(
     skip_all,
-    fields(method, path, token, ip, historical_migration, compression, batch_size)
+    fields(
+        method,
+        path,
+        token,
+        ip,
+        forwarded_for,
+        historical_migration,
+        compression,
+        batch_size
+    )
 )]
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_event_payload(
@@ -110,7 +120,10 @@ pub async fn handle_event_payload(
             return Err(err);
         }
     };
-    Span::current().record("token", &token);
+
+    Span::current().record("token", tracing::field::display(LoggableToken(&token)));
+    Span::current().record("ip", tracing::field::display(ip));
+    Span::current().record("forwarded_for", forwarded_for_for_logs(headers));
 
     counter!("capture_events_received_total").increment(events.len() as u64);
 

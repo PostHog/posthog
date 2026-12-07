@@ -12,15 +12,16 @@ from posthog.clickhouse.query_tagging import Product, tag_queries, tags_context
 from posthog.clickhouse.workload import Workload
 from posthog.dataclasses import frozen
 from posthog.models import Team, User
-from posthog.temporal.ai_observability.trace_clustering.constants import DEFAULT_LOOKBACK_DAYS, EVENT_NAME
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 
+from ..clustering.constants import TRACE_CLUSTERS_EVENT, TRACE_LOOKBACK_DAYS
+
 CLUSTER_RUNS_LIMIT = 100
 # Runs pick items by when their summary was embedded, so a run can list a trace long after the trace started.
-# The embedding lands within a day of the trace, a scheduled run looks back DEFAULT_LOOKBACK_DAYS from its end,
+# The embedding lands within a day of the trace, a scheduled run looks back TRACE_LOOKBACK_DAYS from its end,
 # and the run is emitted within an hour of its end. The reach covers that sum with most of a day to spare.
-CLUSTER_RUN_REACH = timedelta(days=DEFAULT_LOOKBACK_DAYS + 2)
+CLUSTER_RUN_REACH = timedelta(days=TRACE_LOOKBACK_DAYS + 2)
 # Every JSON serializer on the write and read paths writes these characters verbatim, so the raw text contains the id.
 _VERBATIM_SAFE_ID = re.compile(r"[A-Za-z0-9_:-]+")
 
@@ -55,7 +56,7 @@ def _runs_query(trace_id: str, window: ClusterRunWindow) -> ast.SelectQuery:
         ast.CompareOperation(
             op=ast.CompareOperationOp.Eq,
             left=ast.Field(chain=["event"]),
-            right=ast.Constant(value=EVENT_NAME),
+            right=ast.Constant(value=TRACE_CLUSTERS_EVENT),
         ),
         ast.CompareOperation(
             op=ast.CompareOperationOp.GtEq, left=ast.Field(chain=["timestamp"]), right=ast.Constant(value=window.start)

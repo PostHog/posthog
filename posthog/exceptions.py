@@ -151,6 +151,7 @@ class ClickHouseBytesLimitExceeded(ValidationError):
 class ClickHouseQueryTimeOut(APIException):
     user_safe = True
     status_code = 504
+    default_code = "query_timeout"
     default_detail = "Query has hit the max execution time before completing. See our docs for how to improve your query performance. You may need to materialize."
 
 

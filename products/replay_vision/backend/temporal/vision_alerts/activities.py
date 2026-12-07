@@ -5,6 +5,7 @@ Phase layout copies the Logs alert engine: evaluate (no side effects) -> dispatc
 outcomes whose notification never reached the broker) -> save (one transaction).
 """
 
+import time
 import dataclasses
 from datetime import UTC, datetime, timedelta
 from itertools import batched
@@ -66,6 +67,7 @@ from products.replay_vision.backend.temporal.query_budget import bounded_queries
 from products.replay_vision.backend.temporal.vision_alerts.constants import (
     ACTIVITY_TIMEOUT,
     CLEANUP_BATCH_SIZE,
+    DRAIN_CANDIDATE_WALK_BUDGET,
     MATCH_DESCRIPTOR_MAX_CHARS,
     MATCH_EXPLANATION_MAX_CHARS,
     MATCH_SUMMARY_LINES,
@@ -192,7 +194,7 @@ def _evaluate_batch(inputs: EvaluateAlertBatchInput) -> EvaluateAlertBatchOutput
     now = datetime.now(UTC)
     alerts = list(
         VisionAlertConfiguration.all_teams.filter(id__in=inputs.alert_ids, kind=VisionAlertKind.METRIC)
-        .select_related("team", "scanner")
+        .select_related("team", "scanner__team")
         .order_by("id")
     )
 
@@ -222,8 +224,9 @@ def _observation_window_qs(
     alert: VisionAlertConfiguration, window_start: datetime, window_end: datetime
 ) -> QuerySet[ReplayObservation]:
     selection: dict[str, Any] = alert.selection or {}
+    # The alert row's team is the project's main environment, but observations keep the scanner's.
     queryset = ReplayObservation.objects.filter(
-        team_id=alert.team_id,
+        team_id=alert.scanner.team_id,
         scanner_id=alert.scanner_id,
         status=ObservationStatus.SUCCEEDED,
         completed_at__gte=window_start,
@@ -300,13 +303,13 @@ def _dispatch_for_alert(evaluation: _AlertEvaluation, now: datetime) -> _Dispatc
         with transaction.atomic():
             current_alert = (
                 VisionAlertConfiguration.all_teams.select_for_update(of=("self",))
-                .select_related("team")
+                .select_related("scanner__team")
                 .get(id=evaluation.alert.id)
             )
             try:
                 next_check_at = next_allowed_check_at(
                     now,
-                    team_timezone=current_alert.team.timezone,
+                    team_timezone=current_alert.scanner.team.timezone,
                     schedule_restriction=current_alert.schedule_restriction,
                 )
             except Exception as e:
@@ -423,7 +426,7 @@ def _stage_alert_for_save(dispatched: _DispatchedAlert, now: datetime) -> tuple[
     try:
         alert.next_check_at = next_allowed_check_at(
             next_check_at,
-            team_timezone=alert.team.timezone,
+            team_timezone=alert.scanner.team.timezone,
             schedule_restriction=alert.schedule_restriction,
         )
     except Exception as e:
@@ -646,74 +649,39 @@ class _DrainedBundle:
     produce_result: ProduceResult | None
 
 
-def _drain_matches(inputs: DrainMatchesInput) -> DrainMatchesOutput:
-    """Bundle undelivered match rows into one notification per alert and stamp them
-    delivered only after the producer acks.
-
-    No alert-row locks are taken here: match alerts have no lifecycle state to mutate,
-    and holding one across produce/flush would stall the observation-completion hook's
-    FK inserts against the same alert row. Stamping targets the explicitly drained row
-    IDs, never `delivered_at IS NULL`, so rows inserted mid-drain wait for the next tick.
-    """
-    now = datetime.now(UTC)
-    # Per-alert fairness: pick the alerts with the oldest undelivered rows, then bound
-    # each bundle separately, so one high-volume alert cannot fill a global slice and
-    # starve the rest. Disabled and snoozed alerts are excluded in SQL so their held
-    # rows cannot occupy the alert budget either.
-    with bounded_queries(ACTIVITY_TIMEOUT):
-        due_alert_ids = list(
-            VisionAlertMatch.all_teams.filter(delivered_at__isnull=True, alert__enabled=True)
-            .exclude(alert__snooze_until__gt=now)
-            .values("alert_id")
-            .annotate(oldest=Min("created_at"))
-            .order_by("oldest")
-            .values_list("alert_id", flat=True)[:MAX_DRAIN_ALERTS_PER_TICK]
+def _drain_holds_alert(alert: VisionAlertConfiguration, now: datetime) -> bool:
+    if not alert.enabled:
+        return True  # Cleanup reaps the rows; delivering for a disabled alert is wrong.
+    if alert.snooze_until is not None and alert.snooze_until > now:
+        return True  # Hold: matches accumulate and deliver as one bundle after the snooze.
+    try:
+        # Quiet hours: hold until the window ends.
+        return is_utc_datetime_blocked(
+            now, alert.scanner.team.timezone, parse_blocked_windows_tuples(alert.schedule_restriction)
         )
-    if not due_alert_ids:
-        return DrainMatchesOutput()
+    except Exception as e:
+        logger.exception("vision_alert.drain_invalid_quiet_hours", alert_id=str(alert.id), error=str(e))
+        return True
 
-    alerts = (
-        VisionAlertConfiguration.all_teams.filter(id__in=due_alert_ids, kind=VisionAlertKind.MATCH)
-        .select_related("team", "scanner")
-        .order_by("id")
+
+def _emit_bundle(alert: VisionAlertConfiguration, now: datetime) -> _DrainedBundle | None:
+    # A huge backlog splits across ticks: an oversized event payload would fail the
+    # produce forever, and the leftovers keep their created_at order.
+    rows = list(
+        VisionAlertMatch.all_teams.filter(alert_id=alert.id, delivered_at__isnull=True)
+        .order_by("created_at", "id")
+        .values_list("id", "observation_id")[:MAX_MATCHES_PER_BUNDLE]
+    )
+    if not rows:
+        return None
+    return _DrainedBundle(
+        alert=alert,
+        match_ids=[row_id for row_id, _ in rows],
+        produce_result=_emit_match_event(alert, rows, now),
     )
 
-    bundles: list[_DrainedBundle] = []
-    for alert in alerts:
-        if not alert.enabled:
-            continue  # Cleanup reaps the rows; delivering for a disabled alert is wrong.
-        if alert.snooze_until is not None and alert.snooze_until > now:
-            continue  # Hold: matches accumulate and deliver as one bundle after the snooze.
-        try:
-            if is_utc_datetime_blocked(
-                now, alert.team.timezone, parse_blocked_windows_tuples(alert.schedule_restriction)
-            ):
-                continue  # Quiet hours: hold until the window ends.
-        except Exception as e:
-            logger.exception("vision_alert.drain_invalid_quiet_hours", alert_id=str(alert.id), error=str(e))
-            continue
 
-        # A huge backlog splits across ticks: an oversized event payload would fail the
-        # produce forever, and the leftovers keep their created_at order.
-        rows = list(
-            VisionAlertMatch.all_teams.filter(alert_id=alert.id, delivered_at__isnull=True)
-            .order_by("created_at", "id")
-            .values_list("id", "observation_id")[:MAX_MATCHES_PER_BUNDLE]
-        )
-        if not rows:
-            continue
-        produce_result = _emit_match_event(alert, rows, now)
-        bundles.append(
-            _DrainedBundle(
-                alert=alert,
-                match_ids=[row_id for row_id, _ in rows],
-                produce_result=produce_result,
-            )
-        )
-
-    if any(b.produce_result is not None for b in bundles):
-        flush_alert_internal_events(NOTIFICATION_FLUSH_TIMEOUT_SECONDS)
-
+def _stamp_delivered(bundles: list[_DrainedBundle], now: datetime) -> DrainMatchesOutput:
     output = DrainMatchesOutput()
     for bundle in bundles:
         if bundle.produce_result is None:
@@ -731,12 +699,64 @@ def _drain_matches(inputs: DrainMatchesInput) -> DrainMatchesOutput:
     return output
 
 
+def _drain_matches(inputs: DrainMatchesInput) -> DrainMatchesOutput:
+    """Bundle undelivered match rows into one notification per alert and stamp them
+    delivered only after the producer acks.
+
+    No alert-row locks are taken here: match alerts have no lifecycle state to mutate,
+    and holding one across produce/flush would stall the observation-completion hook's
+    FK inserts against the same alert row. Stamping targets the explicitly drained row
+    IDs, never `delivered_at IS NULL`, so rows inserted mid-drain wait for the next tick.
+    """
+    now = datetime.now(UTC)
+    # Per-alert fairness: pick the alerts with the oldest undelivered rows, then bound
+    # each bundle separately, so one high-volume alert cannot fill a global slice and
+    # starve the rest. Disabled and snoozed alerts are excluded in SQL so their held
+    # rows cannot occupy the alert budget either. Quiet hours depend on each team's timezone, so
+    # they are checked in Python, and the walk pages past every alert they hold.
+    deadline = time.monotonic() + DRAIN_CANDIDATE_WALK_BUDGET.total_seconds()
+    with bounded_queries(ACTIVITY_TIMEOUT):
+        due_alert_ids = list(
+            VisionAlertMatch.all_teams.filter(delivered_at__isnull=True, alert__enabled=True)
+            .exclude(alert__snooze_until__gt=now)
+            .values("alert_id")
+            .annotate(oldest=Min("created_at"))
+            .order_by("oldest")
+            .values_list("alert_id", flat=True)
+        )
+
+    bundles: list[_DrainedBundle] = []
+    for chunk in batched(due_alert_ids, MAX_DRAIN_ALERTS_PER_TICK, strict=False):
+        if len(bundles) >= MAX_DRAIN_ALERTS_PER_TICK or time.monotonic() > deadline:
+            break
+        by_id = {
+            alert.id: alert
+            for alert in VisionAlertConfiguration.all_teams.filter(
+                id__in=chunk, kind=VisionAlertKind.MATCH
+            ).select_related("team", "scanner__team")
+        }
+
+        # Oldest backlog first, so the bundle cap cuts the newest work rather than whatever sorts last by id.
+        for alert in (by_id[alert_id] for alert_id in chunk if alert_id in by_id):
+            if len(bundles) >= MAX_DRAIN_ALERTS_PER_TICK:
+                break
+            if _drain_holds_alert(alert, now):
+                continue
+            bundle = _emit_bundle(alert, now)
+            if bundle is not None:
+                bundles.append(bundle)
+
+    if any(b.produce_result is not None for b in bundles):
+        flush_alert_internal_events(NOTIFICATION_FLUSH_TIMEOUT_SECONDS)
+    return _stamp_delivered(bundles, now)
+
+
 def _emit_match_event(
     alert: VisionAlertConfiguration, rows: list[tuple[Any, Any]], now: datetime
 ) -> ProduceResult | None:
     observation_ids = [str(observation_id) for _, observation_id in rows]
     summary_rows = ReplayObservation.objects.filter(
-        team_id=alert.team_id, id__in=observation_ids[:MATCH_SUMMARY_LINES]
+        team_id=alert.scanner.team_id, id__in=observation_ids[:MATCH_SUMMARY_LINES]
     ).values_list("id", "scanner_result", "completed_at")
     by_id = {str(row_id): (scanner_result, completed_at) for row_id, scanner_result, completed_at in summary_rows}
     lines: list[str] = []
@@ -756,7 +776,7 @@ def _emit_match_event(
         body = f"{descriptor}: {explanation}" if explanation else descriptor
         line = f"- {stamp}{body}"
         # The link is appended after escaping, which would otherwise mangle its <url|label> syntax.
-        mrkdwn_line = f"{escape_slack_mrkdwn(line)} <{observation_url(alert.team_id, observation_id)}|View>"
+        mrkdwn_line = f"{escape_slack_mrkdwn(line)} <{observation_url(alert.scanner.team_id, observation_id)}|View>"
         # The Slack copy is what has to fit the block, so the budget measures the escaped length.
         cost = len(mrkdwn_line) + 1
         if cost > budget:

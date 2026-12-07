@@ -21,7 +21,9 @@ and fills its option only when that option is unset.
 
 from __future__ import annotations
 
+import json
 import time
+import random
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -31,7 +33,6 @@ from uuid import uuid4
 
 import structlog
 from prometheus_client import Counter
-from requests.adapters import HTTPAdapter, Retry
 from requests.exceptions import RequestException
 
 from posthog.dataclasses import frozen
@@ -45,7 +46,7 @@ from posthog.settings.ingestion import (
     CAPTURE_V1_INTERNAL_ENDPOINT,
     CAPTURE_V1_INTERNAL_MAX_ATTEMPTS,
     CAPTURE_V1_INTERNAL_RETRY_AFTER_CAP_SECONDS,
-    CAPTURE_V1_INTERNAL_TRANSPORT_RETRIES,
+    CAPTURE_V1_INTERNAL_RETRY_BASE_SECONDS,
 )
 
 logger = structlog.get_logger(__name__)
@@ -79,6 +80,8 @@ _MAX_REPORTED_REASON_CHARS = 64
 
 _KNOWN_RESULT_STATUSES = frozenset({"ok", "drop", "warning", "retry"})
 
+_RETRYABLE_STATUSES = frozenset({404, 408, 429, 500, 502, 503, 504})
+
 # --------------------------------------------------------------------------- #
 # Metrics
 # --------------------------------------------------------------------------- #
@@ -106,6 +109,11 @@ CAPTURE_V1_EVENT_RESULT = Counter(
 CAPTURE_V1_REQUEST_FAILED = Counter(
     "capture_v1_internal_request_failed",
     "Whole-request failures from capture v1 endpoint.",
+    labelnames=["event_source", "status_code", "lane"],
+)
+CAPTURE_V1_REQUEST_RETRIED = Counter(
+    "capture_v1_internal_request_retried",
+    "Whole requests retried after a retryable status or a transport error",
     labelnames=["event_source", "status_code", "lane"],
 )
 CAPTURE_V1_RESUBMIT = Counter(
@@ -237,15 +245,28 @@ def _reported_reason(details: Any) -> str:
 # --------------------------------------------------------------------------- #
 
 
-def _build_v1_headers(token: str, attempt: int) -> dict[str, str]:
+def _utc_timestamp(dt: datetime) -> str:
+    """RFC 3339 in UTC. Microseconds are always written: capture v1 wants at least three digits."""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC).isoformat(timespec="microseconds")
+
+
+def _retry_wait(attempt: int, retry_after: Optional[str]) -> float:
+    """Capture v1 backoff: the base doubled per attempt, ±25% jitter, raised to a capped Retry-After."""
+    backoff = CAPTURE_V1_INTERNAL_RETRY_BASE_SECONDS * (2 ** (attempt - 1)) * random.uniform(0.75, 1.25)
+    return max(backoff, _parse_retry_after(retry_after))
+
+
+def _build_v1_headers(token: str, attempt: int, request_id: str) -> dict[str, str]:
     return {
         "Authorization": f"Bearer {token}",
         "Content-Type": "application/json",
         "User-Agent": SDK_INFO,
         "PostHog-Sdk-Info": SDK_INFO,
         "PostHog-Attempt": str(attempt),
-        "PostHog-Request-Id": str(uuid4()),
-        "PostHog-Request-Timestamp": datetime.now(UTC).isoformat(),
+        "PostHog-Request-Id": request_id,
+        "PostHog-Request-Timestamp": _utc_timestamp(datetime.now(UTC)),
     }
 
 
@@ -270,6 +291,51 @@ def _resolve_scalar(
             CAPTURE_V1_OPTION_CONFLICT.labels(event_source=event_source, field=field).inc()
         return explicit
     return legacy
+
+
+def _pop_string_property(props: dict[str, Any], key: str) -> Optional[str]:
+    """Remove and return ``props[key]`` only when it is a string.
+
+    Capture v1 rejects the whole request when a top-level ``session_id`` or ``window_id``
+    is not a string, so any other value stays in ``properties``, as legacy capture kept it.
+    """
+    value = props.get(key)
+    if not isinstance(value, str):
+        return None
+    del props[key]
+    return value
+
+
+def _resolve_string_field(
+    explicit: Any,
+    props: dict[str, Any],
+    prop_key: str,
+    *,
+    field: str,
+    event_source: str,
+) -> Optional[str]:
+    """Resolve a top-level field that capture v1 requires to be a string.
+
+    The explicit field wins over the ``prop_key`` property. A winner that is not a string
+    goes into ``properties`` instead, for the same reason as in ``_pop_string_property``.
+    """
+    resolved = _resolve_scalar(explicit, _pop_string_property(props, prop_key), field=field, event_source=event_source)
+    if resolved is None or isinstance(resolved, str):
+        return resolved
+    props[prop_key] = resolved
+    return None
+
+
+def _distinct_id_text(value: Any) -> str:
+    """Return ``value`` as capture v1's string ``distinct_id``.
+
+    Capture v1 rejects the whole request when ``distinct_id`` is not a string. Any other
+    JSON value becomes its JSON text with sorted keys, as legacy capture stored it.
+    Raises ``TypeError`` or ``ValueError`` when the value is not JSON.
+    """
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
 
 
 @frozen
@@ -314,17 +380,11 @@ def _normalize_options_and_properties(
         if resolved is not None:
             options[opt_key] = resolved
 
-    session_id: Optional[str] = _resolve_scalar(
-        event_dict.get("session_id"),
-        props.pop("$session_id", None),
-        field="session_id",
-        event_source=event_source,
+    session_id = _resolve_string_field(
+        event_dict.get("session_id"), props, "$session_id", field="session_id", event_source=event_source
     )
-    window_id: Optional[str] = _resolve_scalar(
-        event_dict.get("window_id"),
-        props.pop("$window_id", None),
-        field="window_id",
-        event_source=event_source,
+    window_id = _resolve_string_field(
+        event_dict.get("window_id"), props, "$window_id", field="window_id", event_source=event_source
     )
 
     # Function-level override: when the caller says no person processing,
@@ -388,12 +448,17 @@ def _validate_event(ev: dict[str, Any], *, event_source: str, ai_lane: bool) -> 
         if value is not None and not isinstance(value, dict):
             raise CaptureInternalError(f"{fn} ({event_source}, {event_name}): {key} must be a dict")
 
-    distinct_id: str = ev.get("distinct_id", "")
-    if not distinct_id:
-        props = ev.get("properties") or {}
-        distinct_id = props.get("distinct_id", "")
-    if not distinct_id:
+    raw_distinct_id: Any = ev.get("distinct_id")
+    if raw_distinct_id in (None, ""):
+        raw_distinct_id = (ev.get("properties") or {}).get("distinct_id")
+    if raw_distinct_id in (None, ""):
         raise CaptureInternalError(f"{fn} ({event_source}, {event_name}): distinct_id is required")
+    try:
+        distinct_id = _distinct_id_text(raw_distinct_id)
+    except (TypeError, ValueError) as err:
+        raise CaptureInternalError(
+            f"{fn} ({event_source}, {event_name}): distinct_id must be a string or JSON value"
+        ) from err
 
     return EventIdentity(event_name=event_name, distinct_id=distinct_id)
 
@@ -442,11 +507,9 @@ def prepare_capture_internal_batch(
 
         raw_ts: Any = ev.get("timestamp", "")
         if not raw_ts:
-            timestamp_str = datetime.now(UTC).isoformat()
+            timestamp_str = _utc_timestamp(datetime.now(UTC))
         elif isinstance(raw_ts, datetime):
-            if raw_ts.tzinfo is None:
-                raw_ts = raw_ts.replace(tzinfo=UTC)
-            timestamp_str = raw_ts.astimezone(UTC).isoformat()
+            timestamp_str = _utc_timestamp(raw_ts)
         else:
             timestamp_str = str(raw_ts)
 
@@ -477,7 +540,7 @@ def prepare_capture_internal_batch(
         batch.append(entry)
 
     payload: dict[str, Any] = {
-        "created_at": datetime.now(UTC).isoformat(),
+        "created_at": _utc_timestamp(datetime.now(UTC)),
         "capture_internal": True,
         "historical_migration": historical_migration,
         "batch": batch,
@@ -557,21 +620,12 @@ def _submit_batch_chunk(
                 result.unaccounted.append(uid)
         return result
 
+    # Capture v1 retries keep one PostHog-Request-Id and restamp PostHog-Attempt and
+    # PostHog-Request-Timestamp, so retries stay in this loop, never in an HTTP library.
     with internal_requests_session() as session:
-        session.mount(
-            url,
-            HTTPAdapter(
-                max_retries=Retry(
-                    total=CAPTURE_V1_INTERNAL_TRANSPORT_RETRIES,
-                    backoff_factor=0.1,
-                    status_forcelist=[500, 502, 503, 504],
-                    allowed_methods={"POST"},
-                )
-            ),
-        )
-
+        request_id = str(uuid4())
         while True:
-            headers = _build_v1_headers(token, attempt)
+            headers = _build_v1_headers(token, attempt, request_id)
             submit_payload: dict[str, Any] = {
                 "created_at": payload["created_at"],
                 "capture_internal": payload["capture_internal"],
@@ -583,18 +637,33 @@ def _submit_batch_chunk(
             try:
                 resp = session.post(url, json=submit_payload, headers=headers, timeout=timeout)
             except RequestException as exc:
+                if attempt < max_attempts:
+                    CAPTURE_V1_REQUEST_RETRIED.labels(
+                        event_source=event_source, status_code="transport", lane=lane
+                    ).inc()
+                    _sleep(_retry_wait(attempt, None))
+                    attempt += 1
+                    continue
                 CAPTURE_V1_REQUEST_FAILED.labels(event_source=event_source, status_code="transport", lane=lane).inc()
                 logger.warning(
                     "capture_internal_transport_error",
                     event_source=event_source,
                     lane=lane,
                     request_id=headers.get("PostHog-Request-Id", ""),
+                    attempts=attempt,
                     batch_size=len(pending_batch),
                     error=str(exc),
                 )
                 return _finalize(0, {"error": "transport_error", "error_description": str(exc)})
 
             if resp.status_code != 200:
+                if resp.status_code in _RETRYABLE_STATUSES and attempt < max_attempts:
+                    CAPTURE_V1_REQUEST_RETRIED.labels(
+                        event_source=event_source, status_code=str(resp.status_code), lane=lane
+                    ).inc()
+                    _sleep(_retry_wait(attempt, resp.headers.get("Retry-After")))
+                    attempt += 1
+                    continue
                 CAPTURE_V1_REQUEST_FAILED.labels(
                     event_source=event_source,
                     status_code=str(resp.status_code),
@@ -613,6 +682,7 @@ def _submit_batch_chunk(
                     lane=lane,
                     request_id=headers.get("PostHog-Request-Id", ""),
                     status_code=resp.status_code,
+                    attempts=attempt,
                     batch_size=len(pending_batch),
                     error=error_body.get("error", "unknown"),
                 )
@@ -659,9 +729,7 @@ def _submit_batch_chunk(
 
             # --- resubmit retry-uuids ---
             CAPTURE_V1_RESUBMIT.labels(event_source=event_source).inc()
-            retry_after = _parse_retry_after(resp.headers.get("Retry-After"))
-            if retry_after > 0:
-                time.sleep(retry_after)
+            _sleep(_retry_wait(attempt, resp.headers.get("Retry-After")))
 
             pending_batch = [uuid_to_event[uid] for uid in retry_uuids]
             attempt += 1
@@ -925,6 +993,11 @@ def capture_batch_internal(
     │ window_id               │ $window_id                 │ None/omitted │
     └─────────────────────────┴────────────────────────────┴──────────────┘
 
+    Capture v1 rejects the whole request when one of these fields is not a string, so a
+    ``$session_id`` or ``$window_id`` property moves only when it is a string, and a
+    non-string ``session_id`` or ``window_id`` field goes into ``properties`` under that
+    property instead. A non-string ``distinct_id`` is sent as its JSON text.
+
     When an option and its legacy $-property are both set, the option wins and
     ``capture_v1_internal_option_conflict`` counts the conflict; nothing is logged.  The
     legacy property is always removed from ``properties``, and it fills the option only
@@ -941,7 +1014,8 @@ def capture_batch_internal(
     Args:
         events: list of event dicts to capture. Each MUST include:
             - ``event`` (str): event name
-            - ``distinct_id`` (str): required; may alternatively appear in ``properties``
+            - ``distinct_id`` (str, or a JSON value sent as its JSON text): required; may
+              alternatively appear in ``properties``
             - ``properties`` (dict): event properties (required; can be empty)
             Optional per-event fields:
             - ``timestamp`` (str | datetime): defaults to now UTC if absent
@@ -984,6 +1058,11 @@ def capture_batch_internal(
         timeout=timeout,
         ai_lane=False,
     )
+
+
+def _sleep(seconds: float) -> None:
+    if seconds > 0:
+        time.sleep(seconds)
 
 
 def _parse_retry_after(header_value: Optional[str]) -> float:
@@ -1166,8 +1245,8 @@ def capture_ai_internal(
     Same arguments, return value, retry behaviour and per-event result semantics as
     capture_internal — see its docstring.  The difference is the destination:
     `/i/v1/ai/events` on capture-ai rather than `/i/v1/analytics/events` on
-    capture-analytics.  That deployment is configured for AI traffic: an 8MiB per-event
-    ceiling instead of 983040 bytes, and a direct produce to the AI topic.
+    capture-analytics.  That deployment is configured for AI traffic: a per-event ceiling of
+    `max_event_bytes_default` (12 MB) instead of 983040 bytes, and a direct produce to the AI topic.
 
     A non-`$ai_` name passed here goes to the analytics lane, and an `$ai_` name
     passed to capture_internal goes to the AI lane; each reroute is counted

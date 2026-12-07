@@ -1,23 +1,38 @@
-from typing import Any, Optional
+import dataclasses
+from typing import Any, Optional, cast
 from urllib.parse import parse_qs, urlsplit
 
 from requests import Request, Response
 
-from products.warehouse_sources.sources.clever.settings import CLEVER_ENDPOINTS, CLEVER_PAGE_SIZE, clever_base_url
+from products.warehouse_sources.sources.clever.settings import (
+    CLEVER_ENDPOINTS,
+    CLEVER_FANOUT_PARENT_PAGE_SIZE,
+    CLEVER_PAGE_SIZE,
+    clever_base_url,
+)
 from products.warehouse_sources.sources.sdk import (
     BasePaginator,
+    ClientConfig,
+    Endpoint,
     Resource,
     RESTAPIConfig,
     ResumableSourceManager,
+    build_dependent_resource,
     frozen,
     make_tracked_session,
     rest_api_resource,
 )
 
+# Every Clever object is double-wrapped: the list envelope's `data` array holds one
+# `{"data": {...fields...}, "links": [...]}` entry per row.
+_DATA_SELECTOR = "data[*].data"
+
 
 @frozen
 class CleverResumeConfig:
-    starting_after: str
+    starting_after: Optional[str] = None
+    # `build_dependent_resource` checkpoint for a fan-out table.
+    fan_out: Optional[dict[str, Any]] = None
 
 
 class CleverPaginator(BasePaginator):
@@ -77,6 +92,62 @@ class CleverPaginator(BasePaginator):
             self._has_next_page = True
 
 
+def _client_config(bearer_token: str, api_version: str) -> ClientConfig:
+    return {
+        "base_url": clever_base_url(api_version),
+        "auth": {"type": "bearer", "token": bearer_token},
+        "paginator": CleverPaginator(),
+        # Clever responses carry student, guardian, and staff PII (names, DOBs, contact
+        # info, addresses) that the name-based sample scrubbers aren't guaranteed to catch,
+        # so keep raw bodies out of HTTP sample capture even where an operator enables it.
+        "capture": False,
+    }
+
+
+def _fan_out_resource(
+    endpoint: str,
+    client_config: ClientConfig,
+    team_id: int,
+    job_id: str,
+    resumable_source_manager: ResumableSourceManager[CleverResumeConfig],
+) -> Resource:
+    config = CLEVER_ENDPOINTS[endpoint]
+    assert config.fanout is not None
+    parent = CLEVER_ENDPOINTS[config.fanout.parent_name]
+    fanout = dataclasses.replace(
+        config.fanout, parent_params={**parent.extra_params, "limit": CLEVER_FANOUT_PARENT_PAGE_SIZE}
+    )
+
+    initial_paginator_state: Optional[dict[str, Any]] = None
+    if resumable_source_manager.can_resume():
+        resume = resumable_source_manager.load_state()
+        if resume is not None and resume.fan_out:
+            initial_paginator_state = resume.fan_out
+
+    def save_checkpoint(state: Optional[dict[str, Any]]) -> None:
+        resumable_source_manager.save_state(CleverResumeConfig(fan_out=state))
+
+    selector: Endpoint = {"data_selector": _DATA_SELECTOR}
+    return cast(
+        Resource,
+        build_dependent_resource(
+            endpoint_configs=CLEVER_ENDPOINTS,
+            child_endpoint=endpoint,
+            fanout=fanout,
+            client_config=client_config,
+            path_format_values={},
+            team_id=team_id,
+            job_id=job_id,
+            db_incremental_field_last_value=None,
+            parent_endpoint_extra=selector,
+            child_endpoint_extra=selector,
+            resume_hook=save_checkpoint,
+            initial_paginator_state=initial_paginator_state,
+            resume_parent_pagination=True,
+        ),
+    )
+
+
 def clever_source(
     bearer_token: str,
     api_version: str,
@@ -88,20 +159,16 @@ def clever_source(
     db_incremental_field_last_value: Optional[Any],
 ) -> Resource:
     config = CLEVER_ENDPOINTS[endpoint]
+    client_config = _client_config(bearer_token, api_version)
+
+    if config.fanout is not None:
+        return _fan_out_resource(endpoint, client_config, team_id, job_id, resumable_source_manager)
 
     params: dict[str, Any] = {"limit": CLEVER_PAGE_SIZE}
     params.update(config.extra_params)
 
     rest_config: RESTAPIConfig = {
-        "client": {
-            "base_url": clever_base_url(api_version),
-            "auth": {"type": "bearer", "token": bearer_token},
-            "paginator": CleverPaginator(),
-            # Clever responses carry student, guardian, and staff PII (names, DOBs, contact
-            # info, addresses) that the name-based sample scrubbers aren't guaranteed to catch,
-            # so keep raw bodies out of HTTP sample capture even where an operator enables it.
-            "capture": False,
-        },
+        "client": client_config,
         "resource_defaults": {
             "write_disposition": {
                 "disposition": "merge",
@@ -117,9 +184,7 @@ def clever_source(
                 "endpoint": {
                     "path": config.path,
                     "params": params,
-                    # Every Clever object is double-wrapped: the list envelope's `data` array
-                    # holds one `{"data": {...fields...}, "links": [...]}` entry per row.
-                    "data_selector": "data[*].data",
+                    "data_selector": _DATA_SELECTOR,
                 },
             }
         ],
@@ -128,7 +193,7 @@ def clever_source(
     initial_paginator_state: Optional[dict[str, Any]] = None
     if resumable_source_manager.can_resume():
         resume = resumable_source_manager.load_state()
-        if resume is not None:
+        if resume is not None and resume.starting_after is not None:
             initial_paginator_state = {"starting_after": resume.starting_after}
     elif should_use_incremental_field and db_incremental_field_last_value:
         # `starting_after` is both the pagination cursor and the cross-sync incremental

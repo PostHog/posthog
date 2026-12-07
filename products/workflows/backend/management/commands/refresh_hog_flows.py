@@ -118,6 +118,7 @@ class Command(BaseCommand):
                             "request": request,
                             "team_id": hog_flow.team_id,
                             "get_team": get_team_func,
+                            "skip_liquid_validation": True,
                         }
 
                         # Stored actions hold no secret inputs. Resend each live secret as the

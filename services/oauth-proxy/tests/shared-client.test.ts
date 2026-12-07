@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { handleAuthorize } from '@/handlers/authorize'
 import { handleCallback } from '@/handlers/callback'
 import { handleToken } from '@/handlers/token'
-import { hashKey } from '@/lib/kv'
+import { hashKey, putPendingCallback } from '@/lib/kv'
 
 import { createInMemoryKV } from './helpers'
 
@@ -21,6 +21,10 @@ const MAPPING = {
     created_at: 0,
 }
 
+// The example pair from RFC 7636, appendix B.
+const CODE_VERIFIER = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk'
+const CODE_CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM'
+
 type Region = 'us' | 'eu'
 
 function stubRegions(issued: Record<string, Region>): ReturnType<typeof vi.fn> {
@@ -31,10 +35,15 @@ function stubRegions(issued: Record<string, Region>): ReturnType<typeof vi.fn> {
         const credential = body.get('code') ?? body.get('refresh_token') ?? ''
         const expectedClient = region === 'eu' ? MAPPING.eu_client_id : MAPPING.us_client_id
         if (issued[credential] === region && body.get('client_id') === expectedClient) {
-            return new Response(JSON.stringify({ access_token: `pha_${region}_${credential}`, token_type: 'bearer' }), {
-                status: 200,
-                headers: { 'Content-Type': 'application/json' },
-            })
+            return new Response(
+                JSON.stringify({
+                    access_token: `pha_${region}_${credential}`,
+                    token_type: 'bearer',
+                    refresh_token: body.get('refresh_token') ?? `rt_${region}`,
+                    posthog_region: region,
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
         }
         return new Response(JSON.stringify({ error: 'invalid_grant' }), {
             status: 400,
@@ -45,19 +54,26 @@ function stubRegions(issued: Record<string, Region>): ReturnType<typeof vi.fn> {
     return fetchMock
 }
 
-async function authorize(kv: KVNamespace, region: Region, state: string): Promise<string> {
+interface PendingFlow {
+    nonce: string
+    callbackUrl: string
+}
+
+async function authorize(kv: KVNamespace, region: Region, state: string): Promise<PendingFlow> {
     const response = await handleAuthorize(
         new Request(
             `https://oauth.posthog.com/oauth/authorize/?client_id=${PROXY_CLIENT_ID}` +
-                `&redirect_uri=${encodeURIComponent(CLIENT_REDIRECT_URI)}&response_type=code&state=${state}&_region=${region}`
+                `&redirect_uri=${encodeURIComponent(CLIENT_REDIRECT_URI)}&response_type=code&state=${state}&_region=${region}` +
+                `&code_challenge=${CODE_CHALLENGE}&code_challenge_method=S256`
         ),
         kv
     )
-    return new URL(response.headers.get('location')!).searchParams.get('state')!
+    const regionalParams = new URL(response.headers.get('location')!).searchParams
+    return { nonce: regionalParams.get('state')!, callbackUrl: regionalParams.get('redirect_uri')! }
 }
 
-async function callback(kv: KVNamespace, nonce: string, code: string): Promise<Response> {
-    return handleCallback(new Request(`https://oauth.posthog.com/oauth/callback/?code=${code}&state=${nonce}`), kv)
+async function callback(kv: KVNamespace, flow: PendingFlow, query: string): Promise<Response> {
+    return handleCallback(new Request(`${flow.callbackUrl}?${query}&state=${flow.nonce}`), kv)
 }
 
 async function token(kv: KVNamespace, params: Record<string, string>): Promise<Response> {
@@ -89,10 +105,10 @@ describe('a client shared by users in both regions', () => {
 
         // The EU user starts first, then a US user starts before the EU user finishes,
         // overwriting the client_id selection with "us".
-        const euNonce = await authorize(kv, 'eu', 'eu_state')
-        const usNonce = await authorize(kv, 'us', 'us_state')
-        await callback(kv, euNonce, 'code_eu')
-        await callback(kv, usNonce, 'code_us')
+        const euFlow = await authorize(kv, 'eu', 'eu_state')
+        const usFlow = await authorize(kv, 'us', 'us_state')
+        await callback(kv, euFlow, 'code=code_eu')
+        await callback(kv, usFlow, 'code=code_us')
 
         const euResponse = await token(kv, {
             grant_type: 'authorization_code',
@@ -115,7 +131,7 @@ describe('a client shared by users in both regions', () => {
         expect(String(fetchMock.mock.calls[0]![0])).toMatch(/^https:\/\/eu\.posthog\.com/)
         expect(euCall.get('client_id')).toBe('shared_eu_client')
         expect(euCall.get('client_secret')).toBe('eu_secret')
-        expect(euCall.get('redirect_uri')).toBe('https://oauth.posthog.com/oauth/callback/')
+        expect(euCall.get('redirect_uri')).toBe('https://oauth.posthog.com/oauth/callback/shared_eu_client/')
     })
 
     it("retries a refresh in the other region when the client_id selection names another user's region", async () => {
@@ -155,15 +171,18 @@ describe('a client shared by users in both regions', () => {
 
     it('falls back to the client_id selection for a code whose flow predates per-code routing', async () => {
         const fetchMock = stubRegions({ legacy_code: 'eu' })
-        const nonce = 'legacy_nonce'
-        await kv.put(
-            `pending_callback:${await hashKey(nonce)}`,
-            JSON.stringify({ redirect_uri: CLIENT_REDIRECT_URI, state: 'orig' })
-        )
+        const flow = {
+            nonce: 'legacy_nonce',
+            callbackUrl: 'https://oauth.posthog.com/oauth/callback/shared_eu_client/',
+        }
+        await putPendingCallback(kv, new URL(flow.callbackUrl).pathname, flow.nonce, {
+            redirect_uri: CLIENT_REDIRECT_URI,
+            state: 'orig',
+        })
         await kv.put(`region:${await hashKey(PROXY_CLIENT_ID)}`, 'eu')
         await kv.put(`callback:${await hashKey(PROXY_CLIENT_ID)}`, CLIENT_REDIRECT_URI)
 
-        await callback(kv, nonce, 'legacy_code')
+        await callback(kv, flow, 'code=legacy_code')
         expect(await kv.get(`code_route:${await hashKey('legacy_code')}`)).toBeNull()
 
         const response = await token(kv, {
@@ -178,14 +197,17 @@ describe('a client shared by users in both regions', () => {
     it('ignores a code route recorded by a flow for a different client', async () => {
         const fetchMock = stubRegions({ victim_code: 'us' })
         await kv.put(`client:other_client`, JSON.stringify({ ...MAPPING, us_client_id: 'other_client' }))
-        const attackerNonce = await handleAuthorize(
+        const attackerFlow = await handleAuthorize(
             new Request(
                 `https://oauth.posthog.com/oauth/authorize/?client_id=other_client` +
                     `&redirect_uri=${encodeURIComponent(CLIENT_REDIRECT_URI)}&response_type=code&state=x&_region=eu`
             ),
             kv
-        ).then((r) => new URL(r.headers.get('location')!).searchParams.get('state')!)
-        await callback(kv, attackerNonce, 'victim_code')
+        ).then((r) => {
+            const regionalParams = new URL(r.headers.get('location')!).searchParams
+            return { nonce: regionalParams.get('state')!, callbackUrl: regionalParams.get('redirect_uri')! }
+        })
+        await callback(kv, attackerFlow, 'code=victim_code')
         await kv.put(`region:${await hashKey(PROXY_CLIENT_ID)}`, 'us')
         await kv.put(`callback:${await hashKey(PROXY_CLIENT_ID)}`, CLIENT_REDIRECT_URI)
 
@@ -199,12 +221,44 @@ describe('a client shared by users in both regions', () => {
         expect(String(fetchMock.mock.calls[0]![0])).toMatch(/^https:\/\/us\.posthog\.com/)
     })
 
+    it('keeps a client with a mapping off the per-flow and per-token routes', async () => {
+        const fetchMock = stubRegions({ code_eu: 'eu', rt_eu: 'eu' })
+        const flow = await authorize(kv, 'eu', 'eu_state')
+        await callback(kv, flow, 'code=code_eu')
+
+        const exchanged = await token(kv, {
+            grant_type: 'authorization_code',
+            code: 'code_eu',
+            redirect_uri: CLIENT_REDIRECT_URI,
+            code_verifier: CODE_VERIFIER,
+        })
+        expect(exchanged.status).toBe(200)
+        const refreshed = await token(kv, { grant_type: 'refresh_token', refresh_token: 'rt_eu' })
+        expect(refreshed.status).toBe(200)
+
+        expect(new URLSearchParams(String(fetchMock.mock.lastCall![1]!.body)).get('client_id')).toBe('shared_eu_client')
+        const puts = vi.mocked(kv.put).mock.calls.map(([key]) => key as string)
+        expect(puts.filter((key) => key.startsWith('pkce_route:') || key.startsWith('refresh_route:'))).toEqual([])
+    })
+
+    it('routes a refresh through the client mapping even when the token has a recorded route', async () => {
+        stubRegions({ rt_eu: 'eu' })
+        const viaRegionalClientId = await token(kv, {
+            client_id: MAPPING.eu_client_id,
+            client_secret: MAPPING.eu_client_secret,
+            grant_type: 'refresh_token',
+            refresh_token: 'rt_eu',
+        })
+        expect(viaRegionalClientId.status).toBe(200)
+
+        const response = await token(kv, { grant_type: 'refresh_token', refresh_token: 'rt_eu' })
+
+        expect(response.status).toBe(200)
+    })
+
     it('records nothing for a callback that carries an error instead of a code', async () => {
-        const nonce = await authorize(kv, 'eu', 'denied_state')
-        const response = await handleCallback(
-            new Request(`https://oauth.posthog.com/oauth/callback/?error=access_denied&state=${nonce}`),
-            kv
-        )
+        const flow = await authorize(kv, 'eu', 'denied_state')
+        const response = await callback(kv, flow, 'error=access_denied')
 
         expect(response.status).toBe(302)
         expect(new URL(response.headers.get('location')!).searchParams.get('error')).toBe('access_denied')

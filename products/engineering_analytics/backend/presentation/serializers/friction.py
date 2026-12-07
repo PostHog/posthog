@@ -152,8 +152,8 @@ class PullRequestFrictionBreakdownSerializer(DataclassSerializer):
             "pushes_after_approval": {"help_text": "Pushes after the first approval. Null without an approval."},
             "queue_seconds": {"help_text": "Time in the merge queue. Null when the pull request never entered it."},
             "kickout_count": {
-                "help_text": "Merge queue attempts where at least one workflow run failed. A failed check the queue "
-                "does not require leaves the pull request in the queue, so this is an upper bound on the times "
+                "help_text": "Merge queue attempts where a workflow run failed, or where a job failed in a run that "
+                "did not succeed. A failed check the queue does not require leaves the pull request in the queue, so this is an upper bound on the times "
                 "the queue removed it. Null when the pull request never entered the merge queue."
             },
         }

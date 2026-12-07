@@ -14,7 +14,7 @@ jest.mock('../generated/api', () => ({
 }))
 
 const NO_SEARCH: AEOEngineSettingApi = {
-    engine: 'claude-no-search',
+    engine: 'openai-no-search',
     mode: 'no_search',
     available: true,
     enabled: false,
@@ -46,10 +46,10 @@ describe('aiVisibilityEnginesLogic', () => {
             save.mockRejectedValue(new Error('boom'))
         }
 
-        logic.actions.updateEngine('claude-no-search', { enabled: true, frequency: 'weekly' })
+        logic.actions.updateEngine('openai-no-search', { enabled: true, frequency: 'weekly' })
 
         await expectLogic(logic).toDispatchActions([succeeds ? 'updateEngineSuccess' : 'updateEngineFailure'])
-        expect(save).toHaveBeenCalledWith(String(MOCK_DEFAULT_TEAM.id), 'claude-no-search', {
+        expect(save).toHaveBeenCalledWith(String(MOCK_DEFAULT_TEAM.id), 'openai-no-search', {
             enabled: true,
             frequency: 'weekly',
         })

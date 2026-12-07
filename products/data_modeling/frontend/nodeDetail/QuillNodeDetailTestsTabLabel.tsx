@@ -5,9 +5,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
 
 import { pluralize } from 'lib/utils/strings'
 
+import type { DataQualitySubjectType } from 'products/data_quality/frontend/checksApi'
 import { dataQualityChecksLogic } from 'products/data_quality/frontend/dataQualityChecksLogic'
-
-import type { NodeDetailTestsSubjectType } from './NodeDetailTests'
 
 const TONES: Record<string, string> = {
     failing: 'text-destructive-foreground',
@@ -19,7 +18,7 @@ export function QuillNodeDetailTestsTabLabel({
     subjectType,
     subjectId,
 }: {
-    subjectType: NodeDetailTestsSubjectType
+    subjectType: DataQualitySubjectType
     subjectId: string
 }): JSX.Element {
     const { health } = useValues(dataQualityChecksLogic({ subjectType, subjectId }))

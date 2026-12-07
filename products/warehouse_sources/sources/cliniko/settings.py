@@ -11,6 +11,7 @@ ENDPOINTS = (
     "attendees",
     "billable_items",
     "businesses",
+    "communications",
     "concession_types",
     "contacts",
     "daily_availabilities",
@@ -25,6 +26,7 @@ ENDPOINTS = (
     "products",
     "referral_source_types",
     "referral_sources",
+    "stock_adjustments",
     "treatment_notes",
     "users",
 )

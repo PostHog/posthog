@@ -1,13 +1,15 @@
 import re
 import datetime
+import threading
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, Optional, cast
+from typing import TYPE_CHECKING, Any, Literal, Optional, Self, cast
 from uuid import UUID
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field as PydanticField,
+    model_validator,
 )
 
 from posthog.hogql.base import Expr
@@ -268,7 +270,20 @@ class Table(FieldOrTable):
     # When True, a persons join from this table applies personIdPushdown when the modifier is unset.
     person_id_pushdown_default: bool = False
     workload: Optional[Workload] = None
+    # `FieldTraverser` keys that `SELECT *` returns. Each one makes every `SELECT *` on the table run its join.
+    asterisk_traversers: list[str] = []
     model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def _check_asterisk_traversers(self) -> Self:
+        for key in self.asterisk_traversers:
+            field_ = self.fields.get(key)
+            if not isinstance(field_, FieldTraverser) or str(field_.chain[-1]) != key:
+                raise ValueError(
+                    f"asterisk_traversers: {key!r} must be a FieldTraverser to a column also named {key!r}, "
+                    "because HogQL names a traversed column after its target"
+                )
+        return self
 
     def has_field(self, name: str | int) -> bool:
         return str(name) in self.fields
@@ -306,7 +321,9 @@ class Table(FieldOrTable):
         for key, field_ in self.fields.items():
             if key in fields_to_avoid:
                 continue
-            if isinstance(field_, Table) or isinstance(field_, LazyJoin) or isinstance(field_, FieldTraverser):
+            if isinstance(field_, FieldTraverser) and key in self.asterisk_traversers:
+                asterisk[key] = field_
+            elif isinstance(field_, Table) or isinstance(field_, LazyJoin) or isinstance(field_, FieldTraverser):
                 pass  # ignore virtual tables and columns for now
             elif isinstance(field_, DatabaseField):
                 if not field_.hidden:  # Skip over hidden field
@@ -327,6 +344,8 @@ class EventsRetentionTable(Table):
 
 
 _CI_INDEX_CACHE_KEY = "_case_insensitive_index_cache"
+_COPY_ON_WRITE_KEY = "_children_copy_on_write"
+_copy_on_write_lock = threading.RLock()
 
 
 class TableNode(BaseModel):
@@ -409,12 +428,56 @@ class TableNode(BaseModel):
 
         return child.get_child(rest_of_path)
 
+    def copy_children_on_write(self) -> None:
+        """Make add_child on this node and every node below it swap in a new `children` dict instead of changing it,
+        for a catalog that concurrent queries share. A query that registers a table at resolution time, or a deferred
+        graft that merges into a nested node, then cannot break another query that is iterating the tree. Set after
+        the build, which adds a child per table and would otherwise copy a dict each time. Children added later
+        inherit it."""
+        nodes = [self]
+        while nodes:
+            node = nodes.pop()
+            object.__setattr__(node, _COPY_ON_WRITE_KEY, True)
+            nodes.extend(node.children.values())
+
     def add_child(
         self,
         child: "TableNode",
         *,
         table_conflict_mode: Literal["override", "ignore"] = "ignore",
         children_conflict_mode: Literal["override", "merge", "ignore"] = "merge",
+    ):
+        if not self.__dict__.get(_COPY_ON_WRITE_KEY):
+            self._add_child(
+                child, table_conflict_mode=table_conflict_mode, children_conflict_mode=children_conflict_mode
+            )
+            return
+        # Marked before it becomes reachable, so later writes into the new subtree are copy-on-write too.
+        child.copy_children_on_write()
+        # Reentrant: a merge into an existing child calls add_child on that child.
+        with _copy_on_write_lock:
+            self.__dict__.pop(_CI_INDEX_CACHE_KEY, None)
+            existing = self.children.get(child.name)
+            if existing is not None:
+                if children_conflict_mode == "merge":
+                    # Leaves this node's dict alone: the child's own dicts are copy-on-write.
+                    existing.merge_with(
+                        child, table_conflict_mode=table_conflict_mode, children_conflict_mode=children_conflict_mode
+                    )
+                    return
+                if children_conflict_mode == "ignore":
+                    return
+            # The copy is complete before it is swapped in, so no reader can iterate it while it changes.
+            children = dict(self.children)
+            children[child.name] = child
+            object.__setattr__(self, "children", children)
+
+    def _add_child(
+        self,
+        child: "TableNode",
+        *,
+        table_conflict_mode: Literal["override", "ignore"],
+        children_conflict_mode: Literal["override", "merge", "ignore"],
     ):
         # A same-name replacement changes neither the `children` dict nor its length, so the
         # lookup cache cannot detect it. Drop the cache here.

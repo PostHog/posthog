@@ -968,22 +968,6 @@ class TestCheckActionability:
         assert is_actionable is True
 
     @pytest.mark.asyncio
-    async def test_passes_team_attribution_headers(self):
-        mock_client = MagicMock()
-        mock_client.messages.create = AsyncMock(return_value=_make_llm_response("ACTIONABLE"))
-
-        output = _make_output(source_id="42")
-        await check_actionability(mock_client, 7, output, "Is this actionable? {description}")
-
-        call_kwargs = mock_client.messages.create.call_args.kwargs
-        assert call_kwargs["metadata"]["user_id"] == "team-7"
-        properties = json.loads(call_kwargs["extra_headers"]["X-PostHog-Properties"])
-        assert properties["ai_stage"] == "actionability"
-        assert properties["source_product"] == output.source_product
-        assert properties["source_type"] == output.source_type
-        assert properties["team_id"] == "7"
-
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "model,expected_output_config,trial",
         [
@@ -1371,6 +1355,16 @@ class TestExistingSourceOnlyOutputs:
             content=Dismissal(state="suppressed", reason="already_fixed").model_dump_json(),
         )
 
+        open_dismissals = {}
+        for reason in ("other", "wontfix_intentional"):
+            open_dismissals[reason] = SignalReport.objects.create(team=team, status=SignalReport.Status.SUPPRESSED)
+            SignalReportArtefact.objects.create(
+                team=team,
+                report=open_dismissals[reason],
+                type=SignalReportArtefact.ArtefactType.DISMISSAL,
+                content=Dismissal(state="suppressed", reason=reason).model_dump_json(),
+            )
+
         merge_survivor = SignalReport.objects.create(team=team, status=SignalReport.Status.READY)
         merged_source = SignalReport.objects.create(team=team, status=SignalReport.Status.SUPPRESSED)
         SignalReportArtefact.objects.create(
@@ -1406,13 +1400,19 @@ class TestExistingSourceOnlyOutputs:
             {
                 str(resolved.id),
                 str(fixed_dismissal.id),
+                *(str(report.id) for report in open_dismissals.values()),
                 str(merged_source.id),
                 str(recurrence_parent.id),
                 str(failed.id),
             },
         )
 
-        assert closed == {str(resolved.id), str(fixed_dismissal.id), str(failed.id)}
+        assert closed == {
+            str(resolved.id),
+            str(fixed_dismissal.id),
+            str(open_dismissals["other"].id),
+            str(failed.id),
+        }
 
         direct_reports = SignalReport.objects.bulk_create(
             [SignalReport(team=team, status=SignalReport.Status.RESOLVED) for _ in range(20)]

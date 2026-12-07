@@ -12,6 +12,7 @@
             "subject_kinds": ["error_tracking_issue"],
             "refuses_forks": true,
             "channels": ["github", "slack"],
+            "accepts_app_authored": true,
             "access": {
                 "resource": "error_tracking",
                 "level": "editor"
@@ -28,11 +29,13 @@
                 "name": "note",
                 "required": false,
                 "help": "What should change in the docs. The writer gets it as your instruction.",
-                "verbatim": true
+                "verbatim": true,
+                "trusted_from_app": false
             },
             "subject_kinds": ["pull_request"],
             "refuses_forks": true,
             "channels": ["github", "slack"],
+            "accepts_app_authored": false,
             "access": {
                 "resource": "task",
                 "level": "editor"
@@ -49,6 +52,7 @@
             "subject_kinds": ["pull_request", "error_tracking_issue"],
             "refuses_forks": false,
             "channels": ["github", "slack"],
+            "accepts_app_authored": true,
             "access": null,
             "usage": "@posthog help"
         },
@@ -62,11 +66,13 @@
                 "name": "name",
                 "required": true,
                 "help": "The loop's name.",
-                "verbatim": true
+                "verbatim": true,
+                "trusted_from_app": true
             },
             "subject_kinds": ["pull_request"],
             "refuses_forks": true,
             "channels": ["github", "slack"],
+            "accepts_app_authored": true,
             "access": {
                 "resource": "loop",
                 "level": "editor"
@@ -83,11 +89,13 @@
                 "name": "focus",
                 "required": false,
                 "help": "What to focus on. The agent gets it as your instruction.",
-                "verbatim": true
+                "verbatim": true,
+                "trusted_from_app": false
             },
             "subject_kinds": ["pull_request"],
             "refuses_forks": true,
             "channels": ["github", "slack"],
+            "accepts_app_authored": false,
             "access": {
                 "resource": "task",
                 "level": "editor"
@@ -106,13 +114,15 @@
                     "kind": "flag",
                     "choices": null,
                     "default": false,
-                    "help": "Also submit the new pull request to the merge queue, when the repository has Trunk's label."
+                    "help": "Also submit the new pull request to the merge queue, when the repository has Trunk's label.",
+                    "trusted_from_app": false
                 }
             ],
             "text": null,
             "subject_kinds": ["pull_request"],
             "refuses_forks": false,
             "channels": ["github"],
+            "accepts_app_authored": true,
             "access": {
                 "resource": "code_review",
                 "level": "editor"
@@ -129,6 +139,7 @@
             "subject_kinds": ["error_tracking_issue"],
             "refuses_forks": true,
             "channels": ["github", "slack"],
+            "accepts_app_authored": true,
             "access": {
                 "resource": "error_tracking",
                 "level": "editor"
@@ -147,7 +158,8 @@
                     "kind": "flag",
                     "choices": null,
                     "default": false,
-                    "help": "Run a Deep review instead of the default Standard review."
+                    "help": "Run a Deep review instead of the default Standard review.",
+                    "trusted_from_app": true
                 },
                 {
                     "name": "no_resolve",
@@ -155,13 +167,15 @@
                     "kind": "flag",
                     "choices": null,
                     "default": false,
-                    "help": "Don't resolve review comments after a Deep review. By default the pull request owner's setting decides."
+                    "help": "Don't resolve review comments after a Deep review. By default the pull request owner's setting decides.",
+                    "trusted_from_app": true
                 }
             ],
             "text": null,
             "subject_kinds": ["pull_request"],
             "refuses_forks": true,
             "channels": ["github", "slack"],
+            "accepts_app_authored": true,
             "access": {
                 "resource": "code_review",
                 "level": "editor"
@@ -180,18 +194,21 @@
                     "kind": "flag",
                     "choices": null,
                     "default": false,
-                    "help": "Also ask people in the repository's Slack channel to review if Stamphog doesn't approve."
+                    "help": "Also ask people in the repository's Slack channel to review if Stamphog doesn't approve.",
+                    "trusted_from_app": false
                 }
             ],
             "text": {
                 "name": "note",
                 "required": false,
                 "help": "A note for the people you ask, with `--allow-broadcast`. Slack only, because pull request comments are public.",
-                "verbatim": true
+                "verbatim": true,
+                "trusted_from_app": false
             },
             "subject_kinds": ["pull_request"],
             "refuses_forks": true,
             "channels": ["github", "slack"],
+            "accepts_app_authored": true,
             "access": {
                 "resource": "code_review_approval",
                 "level": "editor"

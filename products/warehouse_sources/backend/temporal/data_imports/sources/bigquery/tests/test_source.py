@@ -49,6 +49,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.bigquery.b
     BIGQUERY_MISSING_KEY_FILE_FIELDS_ERROR,
     BIGQUERY_NO_CREDENTIALS_ERROR,
     BIGQUERY_POSTHOG_CREDENTIALS_ERROR,
+    BIGQUERY_PROJECT_NOT_FOUND_ERROR,
     BIGQUERY_QUERY_CREATE_RETRY,
     BIGQUERY_QUERY_JOB_RETRY,
     BIGQUERY_READ_ROWS_RETRY,
@@ -540,6 +541,38 @@ def test_bigquery_get_rows_to_sync_skips_capture_when_table_missing():
     mock_capture.assert_not_called()
 
 
+def test_bigquery_get_rows_to_sync_skips_capture_when_permission_denied():
+    # A service account without the right BigQuery/Drive/IAM grant makes the COUNT query raise a
+    # terminal Forbidden. The main read path already surfaces this non-retryably, so the
+    # best-effort probe must fall back to 0 without capturing error-tracking noise.
+    table = mock.MagicMock(project="proj", dataset_id="ds", table_id="t")
+    table.schema = [SimpleNamespace(name="age", field_type="INTEGER")]
+    client = mock.MagicMock()
+    job = mock.MagicMock()
+    job.result.side_effect = Forbidden(
+        "403 GET https://bigquery.googleapis.com/bigquery/v2/projects/proj/queries/abc123: "
+        "Access Denied: BigQuery BigQuery: Permission denied while getting Drive credentials."
+    )
+    client.query.return_value = job
+
+    with mock.patch(
+        "products.warehouse_sources.backend.temporal.data_imports.sources.bigquery.bigquery.capture_exception"
+    ) as mock_capture:
+        result = _get_rows_to_sync(
+            table=table,
+            client=client,
+            should_use_incremental_field=False,
+            db_incremental_field_last_value=None,
+            logger=mock.MagicMock(),
+            row_filters=[
+                ValidatedRowFilter(column="age", operator="IN", value=[21, 30], category=ColumnTypeCategory.INTEGER)
+            ],
+        )
+
+    assert result == 0
+    mock_capture.assert_not_called()
+
+
 def test_bigquery_get_rows_to_sync_captures_unexpected_error():
     # A NotFound is only skipped for the missing-table/region wording; an unrelated failure must
     # still be captured so genuine bugs stay visible.
@@ -968,6 +1001,17 @@ def test_bigquery_rejects_non_google_token_uri_before_building_credentials(token
             False,
         ),
         (
+            # The project itself does not exist or was deleted, not only the dataset. Distinct
+            # from the dataset-not-found case above, which names an existing project.
+            NotFound(
+                "GET https://bigquery.googleapis.com/bigquery/v2/projects/my-project/datasets/"
+                "my_dataset/tables?prettyPrint=false: Project my-project is not found. Make sure "
+                "it references valid GCP project that hasn't been deleted.; Project id: my-project"
+            ),
+            BIGQUERY_PROJECT_NOT_FOUND_ERROR,
+            False,
+        ),
+        (
             Forbidden("403 Access Denied: Table my-project:my_dataset.t"),
             BIGQUERY_VALIDATION_PERMISSION_DENIED_ERROR,
             False,
@@ -1130,6 +1174,19 @@ def test_non_retryable_errors_match_permission_denied(observed_error):
             ),
             "bigquery.connections.use",
             "connection",
+        ),
+        # Querying an external table backed by a Google Sheet or Drive file that isn't shared with
+        # the service account — a Drive sharing problem, not a BigQuery IAM grant.
+        (
+            str(
+                Forbidden(
+                    "GET https://bigquery.googleapis.com/bigquery/v2/projects/proj/queries/job?maxResults=0"
+                    "&location=US&prettyPrint=false: Access Denied: BigQuery BigQuery: Permission denied "
+                    "while getting Drive credentials."
+                )
+            ),
+            "Permission denied while getting Drive credentials",
+            "Share the file",
         ),
     ],
 )

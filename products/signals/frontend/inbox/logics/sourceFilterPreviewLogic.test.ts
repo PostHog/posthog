@@ -54,6 +54,7 @@ function okPreview(passingCount: number, lookbackDays = 7): SourceFilterPreviewR
         malformed_count: 0,
         passing: [],
         excluded: [],
+        skipped_table_count: 0,
     }
 }
 
@@ -183,6 +184,7 @@ describe('sourceFilterPreviewLogic', () => {
             malformed_count: 0,
             passing: [],
             excluded: [],
+            skipped_table_count: 0,
         })
     })
 

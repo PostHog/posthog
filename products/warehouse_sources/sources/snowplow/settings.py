@@ -24,6 +24,8 @@ class SnowplowEndpointConfig:
     fan_out_over_runs: bool = False
     # When True the endpoint is called once per pipeline discovered via GET /pipelines/v1.
     fan_out_over_pipelines: bool = False
+    # When True the endpoint is called once per data structure discovered via GET /data-structures/v1.
+    fan_out_over_data_structures: bool = False
     # Whether the table is selected for sync by default in the schema picker.
     should_sync_default: bool = True
 
@@ -136,6 +138,33 @@ SNOWPLOW_ENDPOINTS: dict[str, SnowplowEndpointConfig] = {
                 "field_type": IncrementalFieldType.DateTime,
             },
         ],
+    ),
+    "failed_event_details": SnowplowEndpointConfig(
+        name="failed_event_details",
+        path="/metrics/v1/pipelines/{pipelineId}/failed-events/{errorId}",
+        # One row per (pipeline, failed-event error) seen in the API's default one-week range.
+        primary_keys=["pipelineId", "errorId"],
+        fan_out_over_pipelines=True,
+        # One extra request per error on top of the per-pipeline listing.
+        should_sync_default=False,
+    ),
+    "pipeline_enrichments": SnowplowEndpointConfig(
+        name="pipeline_enrichments",
+        path="/pipelines/v1/{pipelineId}/enrichments",
+        # Enrichment names are unique only within a pipeline.
+        primary_keys=["pipelineId", "name"],
+        fan_out_over_pipelines=True,
+    ),
+    "data_structure_deployments": SnowplowEndpointConfig(
+        name="data_structure_deployments",
+        path="/data-structures/v1/{schemaHash}/deployments",
+        # The full deployment history of each schema: the same version and patch level can be
+        # deployed to an environment more than once, so the deployment time is part of the key.
+        primary_keys=["schemaHash", "env", "version", "patchLevel", "ts"],
+        partition_key="ts",
+        fan_out_over_data_structures=True,
+        # One request per data structure.
+        should_sync_default=False,
     ),
 }
 

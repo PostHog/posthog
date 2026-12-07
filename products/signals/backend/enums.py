@@ -71,6 +71,14 @@ class ToolPreset(LabeledStrEnum):
     SUPPORT_NOTES = "support_notes", "Support notes"
 
 
+class SlackScoutGoal(LabeledStrEnum):
+    # What a Slack channel scout reports. Each goal has its own preset text in `slack_channel_scouts.py`.
+    PROBLEMS = "problems", "Problems and requests"
+    HIGHLIGHTS = "highlights", "Highlights and announcements"
+    UNANSWERED_QUESTIONS = "unanswered_questions", "Unanswered questions"
+    CUSTOM = "custom", "Custom"
+
+
 class SuggestedSourceProduct(LabeledStrEnum):
     # Products a report can suggest the team turn on because the report would have had better
     # evidence with them. Each value must equal a `ProductKey` whose data freshness spec says

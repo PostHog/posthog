@@ -122,7 +122,12 @@ export function QuillSummarizeButton({
             data-ph-capture-attribute-summarizer={defaultSummarizer ? 'configured' : 'built-in'}
         >
             <IconNotebook />
-            <span className="truncate">{dataProcessingAccepted ? label : 'Allow AI analysis and summarize'}</span>
+            <span className="truncate @max-[48rem]/title-bar:hidden">
+                {dataProcessingAccepted ? label : 'Allow AI analysis and summarize'}
+            </span>
+            <span className="hidden @max-[48rem]/title-bar:inline">
+                {summarizePending ? 'Summarizing…' : 'Summarize'}
+            </span>
         </Button>
     )
 

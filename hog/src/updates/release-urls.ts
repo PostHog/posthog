@@ -9,8 +9,14 @@ export function releasesUrl(runtime: Pick<Runtime, 'env'>): string {
     return (runtime.env.HOG_RELEASES_URL ?? RELEASES_URL).replace(/\/+$/, '')
 }
 
-export function manifestUrl(runtime: Pick<Runtime, 'env'>, version?: string): string {
-    return version === undefined
-        ? `${releasesUrl(runtime)}/latest/manifest.json`
-        : `${releasesUrl(runtime)}/v${version.replace(/^v/, '')}/manifest.json`
+// latest names the newest stable release, and beta the newest release of any kind.
+export function manifestUrl(
+    runtime: Pick<Runtime, 'env'>,
+    version?: string,
+    channel: 'stable' | 'beta' = 'stable'
+): string {
+    if (version !== undefined) {
+        return `${releasesUrl(runtime)}/v${version.replace(/^v/, '')}/manifest.json`
+    }
+    return `${releasesUrl(runtime)}/${channel === 'beta' ? 'beta' : 'latest'}/manifest.json`
 }

@@ -6,10 +6,19 @@ import { setTimeout as sleep } from 'timers/promises'
 import { EmailTrackingCodeSigner } from '~/cdp/services/messaging/helpers/tracking-code'
 import { parseJSON } from '~/common/utils/json-parse'
 
+import { durationMs } from '../duration'
 import { createCertificates } from './certificates'
-import { CardFault, FaultList, FaultRule, SesAnswer, SesStatusAnswer, hitOf, ruleOf } from './faults'
-import { SIGNING_CERT_PATH, SnsSigner, hardBounceOf, postFeedback } from './feedback'
-import { PgProxy, startPgProxy } from './postgres'
+import { CardFault, FaultList, FaultRule, SesAnswer, SesStatusAnswer, hitOf, isReadAnswer, ruleOf } from './faults'
+import {
+    FeedbackEvent,
+    FeedbackPlan,
+    FeedbackShares,
+    SIGNING_CERT_PATH,
+    SnsSigner,
+    notificationOf,
+    postFeedback,
+} from './feedback'
+import { NO_PG_FAULTS, PgProxy, startPgProxy } from './postgres'
 import { problemsOf } from './problems'
 import { Proxy, serveConnect } from './proxy'
 import {
@@ -24,7 +33,14 @@ import {
 import { TRUTH_PAGE_LIMIT, Truth, truthMessageOf } from './truth'
 
 export type { CardFault, FaultRule } from './faults'
-export { AmbiguousParams, SesRejectParams, SesThrottleParams } from './faults'
+export { FeedbackShares } from './feedback'
+export {
+    AmbiguousParams,
+    ReadPoolExhaustedParams,
+    ReadThrottleParams,
+    SesRejectParams,
+    SesThrottleParams,
+} from './faults'
 export type { SesAttachment, SesMessage } from './ses'
 export { UNIT_EMAIL_DOMAIN } from './ses'
 export type { TruthAttachment, TruthHead, TruthMessage, TruthPage, TruthRecord } from './truth'
@@ -79,13 +95,23 @@ async function appliedBefore(
     }
 }
 
-export function holdOf(fault: HeldFault): FaultHold {
+// A read fault meets reads that a role makes on its own schedule, so it counts as observed anywhere in its hold.
+export const observedWithinMsOf = (rule: FaultRule): number =>
+    isReadAnswer(rule.answer) ? (rule.for === undefined ? Infinity : durationMs(rule.for)) : FAULT_OBSERVED_WITHIN_MS
+
+export function holdOf(fault: HeldFault, observedWithinMs = FAULT_OBSERVED_WITHIN_MS): FaultHold {
+    const released = new AbortController()
     return {
-        observed: async (holdEnds) =>
-            !holdEnds?.aborted && (await appliedBefore(fault, holdEnds, Date.now() + FAULT_OBSERVED_WITHIN_MS)),
+        observed: async (holdEnds) => {
+            const ends = holdEnds ? AbortSignal.any([holdEnds, released.signal]) : released.signal
+            return !ends.aborted && (await appliedBefore(fault, ends, Date.now() + observedWithinMs))
+        },
         accepted: (until) => appliedBefore(fault, until, Infinity),
         hits: () => fault.hits?.() ?? Promise.resolve([]),
-        release: () => fault.remove(),
+        release: () => {
+            released.abort()
+            return fault.remove()
+        },
     }
 }
 
@@ -103,6 +129,8 @@ export type ProviderEdge = {
     url: string
     caCertPath?: string
     pgProxyOf(upstream: string): Promise<string>
+    pgReaderOf(upstream: string): Promise<string>
+    pgReadBytes(): Promise<{ at: number; bytes: number }>
     sent: readonly SesMessage[]
     addFault(rule: FaultRule): string
     firstAppliedAt(faultId: string): number | undefined
@@ -110,6 +138,7 @@ export type ProviderEdge = {
     removeFault(faultId: string): void
     hold(rule: FaultRule): FaultHold
     clearFaults(): void
+    setConfigurationSets(configurationSets: ConfigurationSets): void
     close(): Promise<void>
 }
 
@@ -142,6 +171,10 @@ function parseBody(raw: string): unknown {
     }
 }
 
+const LONGEST_TIMER_MS = 2 ** 31 - 1
+
+export const headWaitOf = (waitMs: string | null): number => Math.min(integerAtLeast(waitMs, 0, 0), LONGEST_TIMER_MS)
+
 function integerAtLeast(value: string | null, min: number, fallback: number): number {
     const parsed = Number(value ?? fallback)
     return Number.isInteger(parsed) && parsed >= min ? parsed : fallback
@@ -151,6 +184,7 @@ type Feedback = { signer: SnsSigner; url: string }
 
 export async function startProviderEdge(options: ProviderEdgeOptions): Promise<ProviderEdge> {
     const truth = options.truth ?? new Truth()
+    let configurationSets = options.configurationSets
     const sent: SesMessage[] = []
     const faults = new FaultList()
     const trackingSigner = options.trackingKeys ? new EmailTrackingCodeSigner(options.trackingKeys, '') : undefined
@@ -163,7 +197,7 @@ export async function startProviderEdge(options: ProviderEdgeOptions): Promise<P
     }
 
     const sendEmail = (body: unknown): Reply | Silence | Held => {
-        const request = readSendEmail(body, options.configurationSets)
+        const request = readSendEmail(body, configurationSets)
         if ('error' in request) {
             truth.append({ kind: 'ses.send', status: request.error.status, detail: { error: request.error.message } })
             return sesError(request.error)
@@ -174,6 +208,7 @@ export async function startProviderEdge(options: ProviderEdgeOptions): Promise<P
         const addresses = addressesOf([...message.to, ...(message.cc ?? []), ...(message.bcc ?? [])])
         const fault = faults.takeSes(addresses, hitOf(correlation.unitId, [...addresses].sort().join(',')))
         if (fault?.answer.kind === 'ambiguous' && !fault.answer.accepted) {
+            truth.append({ kind: 'ses.send', status: 0, fault: fault.name, ...correlation, detail: {} })
             return 'drop-connection'
         }
         const silence = fault && silenceOf(fault.answer)
@@ -203,7 +238,12 @@ export async function startProviderEdge(options: ProviderEdgeOptions): Promise<P
             detail: { message: truthMessageOf(accepted) },
         })
         if (fault?.answer.kind === 'bounce' && feedback) {
-            setImmediate(() => void sendFeedback(feedback, accepted, fault.name, correlation.unitId))
+            postInBackground(() => sendFeedback(feedback, accepted, ['hardBounce'], correlation.unitId, fault.name))
+        } else if (plan && feedback && accepted.configurationSet !== undefined) {
+            const events = plan.eventsOfNextSend(accepted.tracked !== false)
+            if (events.length > 0) {
+                postInBackground(() => sendFeedback(feedback, accepted, events, correlation.unitId))
+            }
         }
         if (fault?.answer.kind === 'accepted-then-status') {
             return sesError(fault.answer.answer)
@@ -215,11 +255,29 @@ export async function startProviderEdge(options: ProviderEdgeOptions): Promise<P
         return fault?.answer.kind === 'ambiguous' ? 'drop-connection' : reply
     }
 
+    const posting = new Set<Promise<void>>()
+
+    const postInBackground = (post: () => Promise<void>): void => {
+        const posted = new Promise<void>((resolve) => setImmediate(resolve)).then(post)
+        posting.add(posted)
+        void posted.finally(() => posting.delete(posted))
+    }
+
+    const postedOrDeadline = async (until: number): Promise<void> => {
+        const deadline = new AbortController()
+        await Promise.race([
+            Promise.allSettled(posting),
+            sleep(until - performance.now(), undefined, { signal: deadline.signal }).catch(() => undefined),
+        ])
+        deadline.abort()
+    }
+
     const sendFeedback = async (
         { signer, url }: Feedback,
         message: SesMessage,
-        fault: string,
-        unitId: string | undefined
+        events: FeedbackEvent[],
+        unitId: string | undefined,
+        fault?: string
     ): Promise<void> => {
         if (message.configurationSet === undefined) {
             truth.append({
@@ -231,18 +289,47 @@ export async function startProviderEdge(options: ProviderEdgeOptions): Promise<P
             })
             return
         }
-        const { envelope, bouncedRecipients } = hardBounceOf(message, signer)
-        const answer = await postFeedback(url, envelope)
-        truth.append({
-            kind: 'ses.feedback',
-            status: answer.status,
-            fault,
-            unitId,
-            detail: {
-                error: answer.error,
-                feedback: { snsMessageId: envelope.MessageId, sesMessageId: message.messageId, bouncedRecipients },
-            },
-        })
+        for (const event of events) {
+            const { envelope, eventType, bouncedRecipients } = notificationOf(message, event, signer)
+            const postedAt = new Date().toISOString()
+            const started = performance.now()
+            const answer = await postFeedback(url, envelope)
+            truth.append({
+                kind: 'ses.feedback',
+                status: answer.status,
+                fault,
+                unitId,
+                detail: {
+                    error: answer.error,
+                    feedback: {
+                        eventType,
+                        snsMessageId: envelope.MessageId,
+                        sesMessageId: message.messageId,
+                        postedAt,
+                        durationMs: performance.now() - started,
+                        ...(answer.bodyUnread ? { bodyUnread: true as const } : {}),
+                        ...(bouncedRecipients ? { bouncedRecipients } : {}),
+                    },
+                },
+            })
+        }
+    }
+
+    let plan: FeedbackPlan | undefined
+
+    const missingForFeedback = (): string =>
+        signer ? 'no feedback URL' : 'no certificate directory to sign feedback with'
+
+    const planFeedback = (body: unknown): Reply => {
+        const parsed = FeedbackShares.safeParse(body)
+        if (!parsed.success) {
+            return { status: 400, body: { problems: problemsOf(parsed.error, 'feedback') } }
+        }
+        if (!feedback) {
+            return { status: 400, body: { problems: [`feedback: the edge has ${missingForFeedback()}`] } }
+        }
+        plan = new FeedbackPlan(parsed.data)
+        return { status: 204 }
     }
 
     const addCardFault = (body: unknown): Reply => {
@@ -286,7 +373,7 @@ export async function startProviderEdge(options: ProviderEdgeOptions): Promise<P
             case `POST ${SEND_EMAIL_PATH}`:
                 return sendEmail(body)
             case 'GET /_truth/head':
-                return { status: 200, body: truth.head() }
+                return { status: 200, body: { ...truth.head(), feedbackInFlight: posting.size } }
             case 'GET /_health':
                 return { status: 200, body: { ok: true } }
             case 'GET /_truth':
@@ -299,6 +386,11 @@ export async function startProviderEdge(options: ProviderEdgeOptions): Promise<P
                 }
             case 'POST /_faults':
                 return addCardFault(body)
+            case 'PUT /_feedback':
+                return planFeedback(body)
+            case 'DELETE /_feedback':
+                plan = undefined
+                return { status: 204 }
             case 'DELETE /_faults':
                 clearFaults()
                 return { status: 204 }
@@ -323,6 +415,12 @@ export async function startProviderEdge(options: ProviderEdgeOptions): Promise<P
         if (url === null) {
             respond(res, { status: 400, body: { message: 'The request target is not a URL.' } })
             return
+        }
+        if (req.method === 'GET' && url.pathname === '/_truth/head') {
+            const until = performance.now() + headWaitOf(url.searchParams.get('waitMs'))
+            while (posting.size > 0 && performance.now() < until) {
+                await postedOrDeadline(until)
+            }
         }
         const reply = route(req, url, body)
         if (reply === 'drop-connection') {
@@ -405,35 +503,57 @@ export async function startProviderEdge(options: ProviderEdgeOptions): Promise<P
     const { port } = server.address() as AddressInfo
     // One proxy per Cyclotron database, opened when a card first routes roles through the edge to it.
     const pgProxies = new Map<string, Promise<PgProxy>>()
-    const pgProxyOf = (upstream: string): Promise<PgProxy> => {
-        const proxy = pgProxies.get(upstream) ?? startPgProxy(upstream, faults)
-        pgProxies.set(upstream, proxy)
-        proxy.catch(() => pgProxies.delete(upstream))
+    const opened = (proxies: Map<string, Promise<PgProxy>>, upstream: string, start: () => Promise<PgProxy>) => {
+        const proxy = proxies.get(upstream) ?? start()
+        proxies.set(upstream, proxy)
+        proxy.catch(() => proxies.delete(upstream))
         return proxy
     }
+    const pgProxyOf = (upstream: string): Promise<PgProxy> =>
+        opened(pgProxies, upstream, () => startPgProxy(upstream, faults))
+    // One proxy per read database, opened when a card first routes the events consumer's reads through the edge.
+    const pgReaders = new Map<string, Promise<PgProxy>>()
+    const pgReaderOf = (upstream: string): Promise<PgProxy> =>
+        opened(pgReaders, upstream, () =>
+            startPgProxy(upstream, NO_PG_FAULTS, {
+                throttle: () => faults.pgReadThrottle(),
+                poolExhausted: () => faults.pgReadPoolExhausted(),
+            })
+        )
 
     return {
         url: `http://127.0.0.1:${port}`,
         caCertPath: certificates?.caCertPath,
         pgProxyOf: async (upstream) => (await pgProxyOf(upstream)).url,
+        pgReaderOf: async (upstream) => (await pgReaderOf(upstream)).url,
+        pgReadBytes: async () => {
+            const readers = await Promise.all(pgReaders.values())
+            return { at: Date.now(), bytes: readers.reduce((sum, reader) => sum + reader.bytesSent(), 0) }
+        },
         sent,
         addFault: (rule) => faults.add(rule),
+        setConfigurationSets: (sets) => {
+            configurationSets = sets
+        },
         firstAppliedAt: (faultId) => faults.firstAppliedAt(faultId),
         hitsOf: (faultId) => faults.hitsOf(faultId),
         removeFault: (faultId) => void removeFault(faultId),
         hold: (rule) => {
             const id = faults.add(rule)
-            return holdOf({
-                firstAppliedAt: () => Promise.resolve(faults.firstAppliedAt(id)),
-                hits: () => Promise.resolve(faults.hitsOf(id)),
-                remove: () => Promise.resolve(void removeFault(id)),
-            })
+            return holdOf(
+                {
+                    firstAppliedAt: () => Promise.resolve(faults.firstAppliedAt(id)),
+                    hits: () => Promise.resolve(faults.hitsOf(id)),
+                    remove: () => Promise.resolve(void removeFault(id)),
+                },
+                observedWithinMsOf(rule)
+            )
         },
         clearFaults,
         close: async () => {
             proxy?.close()
             await Promise.all(
-                [...pgProxies.values()].map((pg) =>
+                [...pgProxies.values(), ...pgReaders.values()].map((pg) =>
                     pg.then(
                         (started) => started.close(),
                         () => undefined

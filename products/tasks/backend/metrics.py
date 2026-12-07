@@ -86,6 +86,12 @@ ENDED_RUN_CREDENTIAL_USED_TOTAL = Counter(
     labelnames=["surface"],
 )
 
+ENDED_RUN_TOKENS_REVOKED_AT_CLEANUP_TOTAL = Counter(
+    "posthog_tasks_ended_run_gateway_tokens_revoked_at_cleanup_total",
+    "Gateway tokens of an ended TaskRun that the sandbox cleanup revoked",
+    labelnames=["profile"],
+)
+
 TASK_STATUS_OUTSIDE_TRANSITIONS_TOTAL = Counter(
     "posthog_tasks_status_outside_transitions_total",
     "Task status changes mirrored from a run that the task status transition table does not allow",
@@ -96,6 +102,12 @@ TASK_CONTRACT_VIOLATION_TOTAL = Counter(
     "posthog_tasks_contract_violation_total",
     "Task profile checks that a call failed. A profile that enforces the check refuses the call. Any other profile only counts it.",
     labelnames=["check", "profile"],
+)
+
+TASK_RUN_STATE_PATCH_UNLISTED_KEYS_TOTAL = Counter(
+    "posthog_tasks_run_state_patch_unlisted_keys_total",
+    "Run state PATCH requests that set, remove or append a key outside the listed client and agent keys.",
+    labelnames=["caller"],
 )
 
 TASK_RUN_WORKFLOW_START_TOTAL = Counter(
@@ -680,33 +692,41 @@ def observe_ended_run_credential_used(*, surface: str) -> None:
     ENDED_RUN_CREDENTIAL_USED_TOTAL.labels(surface=surface).inc()
 
 
+def observe_ended_run_tokens_revoked_at_cleanup(*, profile: str, count: int) -> None:
+    ENDED_RUN_TOKENS_REVOKED_AT_CLEANUP_TOTAL.labels(profile=profile).inc(count)
+
+
 def observe_task_status_outside_transitions(*, from_status: str, to_status: str) -> None:
     TASK_STATUS_OUTSIDE_TRANSITIONS_TOTAL.labels(from_status=from_status, to_status=to_status).inc()
 
 
 TASK_DONE_TOTAL = Counter(
     "posthog_tasks_done_total",
-    "Tasks moved to done, or that would move under shadow mode, by profile, reason and done mode",
-    labelnames=["profile", "reason", "mode"],
+    "Tasks moved to done, by profile and reason",
+    labelnames=["profile", "reason"],
 )
 
 TASK_WAKE_REFUSED_TOTAL = Counter(
     "posthog_tasks_wake_refused_total",
-    "Wakes refused because the task is done, or that would be refused under shadow mode",
-    labelnames=["profile", "source", "mode"],
+    "Wakes refused because the task is done, by profile and source",
+    labelnames=["profile", "source"],
 )
 
 
-def observe_task_done(*, profile: str, reason: str, mode: str) -> None:
-    TASK_DONE_TOTAL.labels(profile=profile, reason=reason, mode=mode).inc()
+def observe_task_done(*, profile: str, reason: str) -> None:
+    TASK_DONE_TOTAL.labels(profile=profile, reason=reason).inc()
 
 
-def observe_task_wake_refused(*, profile: str, source: str, mode: str) -> None:
-    TASK_WAKE_REFUSED_TOTAL.labels(profile=profile, source=source, mode=mode).inc()
+def observe_task_wake_refused(*, profile: str, source: str) -> None:
+    TASK_WAKE_REFUSED_TOTAL.labels(profile=profile, source=source).inc()
 
 
 def observe_contract_violation(*, check: str, profile: str) -> None:
     TASK_CONTRACT_VIOLATION_TOTAL.labels(check=check, profile=profile).inc()
+
+
+def observe_run_state_patch_unlisted_keys(*, caller: str) -> None:
+    TASK_RUN_STATE_PATCH_UNLISTED_KEYS_TOTAL.labels(caller=caller).inc()
 
 
 def observe_sandbox_run_start(*, endpoint: str, outcome: str) -> None:

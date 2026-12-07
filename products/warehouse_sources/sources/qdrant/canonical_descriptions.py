@@ -113,6 +113,20 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "value": "Value of the metric at the timestamp.",
         },
     },
+    "cluster_alerts": {
+        "description": "Alerts that Qdrant raised for each cluster, in all states. Qdrant gives each new firing of an alert a new ID.",
+        "docs_url": "https://github.com/qdrant/qdrant-cloud-public-api/blob/main/proto/qdrant/cloud/monitoring/v1/monitoring.proto",
+        "columns": {
+            "id": "Identifier of this firing instance of the alert.",
+            "cluster_id": "Identifier of the cluster that the alert is for.",
+            "type": "Alert category, such as disk or memory overutilization.",
+            "severity": "Severity tier that Qdrant derives from the alert type.",
+            "title": "Short alert title.",
+            "description": "Alert description.",
+            "last_firing_at": "Time of the most recent firing observation for this alert instance.",
+            "state": "Alert state: firing or resolved.",
+        },
+    },
     "cluster_inference_metrics": {
         "description": "Daily inference token usage for each cluster and inference model, one row per daily bucket.",
         "docs_url": "https://github.com/qdrant/qdrant-cloud-public-api/blob/main/proto/qdrant/cloud/monitoring/v1/monitoring.proto",
