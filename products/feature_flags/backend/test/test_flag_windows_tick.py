@@ -17,6 +17,7 @@ from posthog.models import Organization, Team
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.temporal.common.registration import validate_registration
 
+from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.facade.temporal import TEMPORAL
 from products.feature_flags.backend.flag_windows.tick import parse_watched_team_ids, tick_team, watched_team_ids
 from products.feature_flags.backend.flag_windows.window import WEB_WINDOW_PARAMETERS
@@ -121,6 +122,17 @@ class TestTickTeam(BaseTest):
         tick_team(self.team.pk, STARTED_AT + 2 * HOUR)
 
         assert self._windows() == []
+
+    def test_a_flag_that_an_experiment_takes_over_closes_its_window(self) -> None:
+        flag = self._flag(10)
+        tick_team(self.team.pk, STARTED_AT)
+        self._edit(flag, 10, 25, STARTED_AT + HOUR)
+        tick_team(self.team.pk, STARTED_AT + 2 * HOUR)
+        create_experiment(team_id=self.team.pk, feature_flag_id=flag.id, name="New checkout")
+
+        tick_team(self.team.pk, STARTED_AT + 3 * HOUR)
+
+        assert self._windows() == ["10% to 25%: closed excluded"]
 
     @patch("products.feature_flags.backend.flag_windows.tick.get_instance_region", return_value="US")
     @patch("products.feature_flags.backend.flag_windows.tick.posthoganalytics.get_feature_flag_payload")
