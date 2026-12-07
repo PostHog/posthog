@@ -615,8 +615,8 @@ export class PluginServer implements NodeServer {
         this.pubsub = new PubSub(this.redisPool)
         await this.pubsub.start()
 
-        // The CDP consumers fail the batch on a retriable lookup error, so an un-absorbed blip
-        // restarts the pod. The hog function and hog flow managers already retry in place.
+        // The CDP consumers hold the batch on a retriable lookup error, so an un-absorbed blip
+        // stalls the batch. The hog function and hog flow managers already retry in place.
         const teamManager = new TeamManager(this.postgres, { loaderRetry: DEFAULT_LOADER_RETRY })
 
         return { teamManager }
