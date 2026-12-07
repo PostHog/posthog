@@ -379,9 +379,9 @@ def delete_stale_facts_branch(
     github: GitHubIntegration,
     facts_repository: str,
     head_branch: str | None,
-) -> None:
+) -> bool:
     if not head_branch or not head_branch.startswith("knowledge-writer/"):
-        return
+        return True
     try:
         response = github.api_request(
             "DELETE",
@@ -396,7 +396,7 @@ def delete_stale_facts_branch(
             head_branch=head_branch,
             exc_info=True,
         )
-        return
+        return False
     if response.status_code not in (204, 404, 422):
         logger.warning(
             "knowledge_writer_stale_facts_branch_delete_unexpected_status",
@@ -404,3 +404,5 @@ def delete_stale_facts_branch(
             head_branch=head_branch,
             status_code=response.status_code,
         )
+        return False
+    return True

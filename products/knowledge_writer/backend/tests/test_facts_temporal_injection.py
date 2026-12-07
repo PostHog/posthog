@@ -608,12 +608,18 @@ def test_settle_derived_register_reads_seaweed_pointer_and_opens_pr_not_main_pus
 
 
 @contextmanager
-def _launched_facts_run(facts_writes_state: bool | None) -> Iterator[SimpleNamespace]:
+def _launched_facts_run(
+    facts_writes_state: bool | None, publish_stage: str | None = "queued"
+) -> Iterator[SimpleNamespace]:
     task_run_id, task_id = uuid4(), uuid4()
     run = SimpleNamespace(
         id=task_run_id, task_id=task_id, task_origin_product=tasks_facade.TaskOriginProduct.KNOWLEDGE_WRITER
     )
-    stored_state = {PRODUCT_SLUG_STATE_KEY: "sample-product", PUBLISH_STAGE_STATE_KEY: "queued"}
+    stored_state = {
+        PRODUCT_SLUG_STATE_KEY: "sample-product",
+        PUBLISH_STAGE_STATE_KEY: publish_stage,
+        FACTS_HEAD_BRANCH_STATE_KEY: "knowledge-writer/facts-x",
+    }
     pointer = SimpleNamespace(facts_repository="acme/register", facts_head_branch="knowledge-writer/facts-x")
     facts_gh = MagicMock(spec=GitHubIntegration)
     with (
@@ -632,6 +638,8 @@ def _launched_facts_run(facts_writes_state: bool | None) -> Iterator[SimpleNames
             facts_settle, "find_pending_derived_run", return_value=SimpleNamespace(task_id=task_id, pointer=pointer)
         ),
         patch.object(facts_settle, "docs_github", return_value=facts_gh),
+        patch.object(pull_requests, "docs_github", return_value=facts_gh),
+        patch.object(pull_requests, "delete_stale_facts_branch") as withdraw_branch,
         patch.object(facts_settle, "transition_staged_pointer") as transition,
         patch.object(facts_settle, "delete_stale_facts_branch") as delete_branch,
         patch.object(facts_settle, "_execute_settle_in_workspace") as settle_register,
@@ -644,21 +652,45 @@ def _launched_facts_run(facts_writes_state: bool | None) -> Iterator[SimpleNames
             docs_only_publish=docs_only_publish,
             transition=transition,
             delete_branch=delete_branch,
+            withdraw_branch=withdraw_branch,
             settle_register=settle_register,
         )
 
 
-def test_facts_writes_flag_off_publishes_docs_only_and_aborts_the_staged_register_change() -> None:
-    with _launched_facts_run(facts_writes_state=False) as launched:
+@pytest.mark.parametrize("publish_stage", [None, "queued", "publishing_facts", "failed"])
+def test_facts_writes_flag_off_publishes_docs_only_and_aborts_the_staged_register_change(
+    publish_stage: str | None,
+) -> None:
+    with _launched_facts_run(facts_writes_state=False, publish_stage=publish_stage) as launched:
         pull_requests.open_pull_request_for_run(launched.task_run_id, team_id=2)
         settled = facts_settle.settle_derived_register_if_staged(2, "acme/docs", 305, merged=True)
 
     launched.derived_publish.assert_not_called()
     launched.docs_only_publish.assert_called_once()
+    launched.withdraw_branch.assert_called_once_with(launched.facts_gh, "acme/register", "knowledge-writer/facts-x")
     assert settled is None
     launched.settle_register.assert_not_called()
     launched.transition.assert_called_once_with(launched.task_id, 2, status="aborted", error="facts_writes_disabled")
     launched.delete_branch.assert_called_once_with(launched.facts_gh, "acme/register", "knowledge-writer/facts-x")
+
+
+def test_facts_writes_flag_off_retries_publish_when_the_facts_branch_cannot_be_withdrawn() -> None:
+    with _launched_facts_run(facts_writes_state=False, publish_stage="publishing_facts") as launched:
+        launched.withdraw_branch.return_value = False
+        with pytest.raises(WriterPullRequestFailed):
+            pull_requests.open_pull_request_for_run(launched.task_run_id, team_id=2)
+
+    launched.docs_only_publish.assert_not_called()
+    launched.derived_publish.assert_not_called()
+
+
+def test_facts_writes_flag_off_keeps_an_already_published_facts_run_on_the_derived_publisher() -> None:
+    with _launched_facts_run(facts_writes_state=False, publish_stage="published") as launched:
+        pull_requests.open_pull_request_for_run(launched.task_run_id, team_id=2)
+
+    launched.derived_publish.assert_called_once()
+    launched.withdraw_branch.assert_not_called()
+    launched.docs_only_publish.assert_not_called()
 
 
 def test_unreadable_facts_writes_flag_retries_publish_and_settle() -> None:

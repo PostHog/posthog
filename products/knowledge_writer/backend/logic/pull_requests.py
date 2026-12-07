@@ -28,7 +28,9 @@ from ..facade.contracts import DocsRequest
 from ..feature_flags import facts_writes_flag_state, open_pull_requests_flag_state
 from ..settings import WriterSettings
 from .docs_pages import CompanionCheck, decoded_text, extra_pages
+from .facts_github import delete_stale_facts_branch
 from .facts_guard import FactsChangeRefused
+from .facts_limits import MAX_FACTS_BLOB_BYTES
 from .facts_publish import publish_two_repo_change
 from .facts_settle import settle_derived_register_if_staged
 from .github_prs import (
@@ -88,6 +90,7 @@ from .product_scope import facts_repository_from_env
 from .records import (
     BASE_SHA_STATE_KEY,
     DRAFT_CONTENT_STATE_KEY,
+    FACTS_HEAD_BRANCH_STATE_KEY,
     HEAD_BRANCH_STATE_KEY,
     PRODUCT_SLUG_STATE_KEY,
     PUBLISH_STAGE_STATE_KEY,
@@ -297,24 +300,39 @@ def open_pull_request_for_run(
         )
     product_slug = tasks_facade.read_task_state_entry(run.task_id, team_id, PRODUCT_SLUG_STATE_KEY)
     facts_repo = writer.facts_repository or facts_repository_from_env()
-    if isinstance(product_slug, str) and product_slug and facts_repo and _is_publishing_facts(run, team_id):
-        return _publish_derived_run(
-            run,
-            team_id=team_id,
-            writer=writer,
-            facts_repo=facts_repo,
-            is_final_attempt=is_final_attempt,
-        )
+    if isinstance(product_slug, str) and product_slug and facts_repo:
+        if _is_facts_publication_delivered(run, team_id) or _is_facts_writes_on(team_id):
+            return _publish_derived_run(
+                run,
+                team_id=team_id,
+                writer=writer,
+                facts_repo=facts_repo,
+                is_final_attempt=is_final_attempt,
+            )
+        _withdraw_facts_branch(run, team_id, facts_repo)
     return publish_change(run, team_id, writer, is_final_attempt=is_final_attempt)
 
 
-def _is_publishing_facts(run: TaskRunDTO, team_id: int) -> bool:
-    if tasks_facade.read_task_state_entry(run.task_id, team_id, PUBLISH_STAGE_STATE_KEY) != "queued":
-        return True
+def _is_facts_publication_delivered(run: TaskRunDTO, team_id: int) -> bool:
+    return tasks_facade.read_task_state_entry(run.task_id, team_id, PUBLISH_STAGE_STATE_KEY) == "published"
+
+
+def _is_facts_writes_on(team_id: int) -> bool:
     is_facts_writes_on = facts_writes_flag_state(Team.objects.get(id=team_id))
     if is_facts_writes_on is None:
         raise WriterPullRequestFailed("knowledge writer could not read the facts writes flag")
     return is_facts_writes_on
+
+
+def _withdraw_facts_branch(run: TaskRunDTO, team_id: int, facts_repository: str) -> None:
+    facts_head_branch = tasks_facade.read_task_state_entry(run.task_id, team_id, FACTS_HEAD_BRANCH_STATE_KEY)
+    if not isinstance(facts_head_branch, str):
+        return
+    facts_gh = docs_github(team_id, facts_repository.split("/", 1)[0], priority=Priority.CRITICAL)
+    if facts_gh is None:
+        raise WriterPullRequestFailed("knowledge writer lost its facts GitHub integration before withdrawing facts")
+    if not delete_stale_facts_branch(facts_gh, facts_repository, facts_head_branch):
+        raise WriterPullRequestFailed("knowledge writer could not withdraw the facts branch")
 
 
 def log_skipped_publication(task_run_id: UUID, team_id: int, reason: str) -> None:
@@ -440,7 +458,7 @@ def _prepare_single_repo_draft(
     if not change.paths:
         refuse_draft(draft, "no_changes")
         return None
-    tree = base_tree(github, writer.docs_repository, base_sha, change.paths)
+    tree = base_tree(github, writer.docs_repository, base_sha, change.paths, max_text_bytes=MAX_FACTS_BLOB_BYTES)
     try:
         changed_files = changed_files_for(change, tree)
     except WriterChangeRefused as refused:
