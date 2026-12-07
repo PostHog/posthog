@@ -137,7 +137,7 @@ Rules:
 - Handlers take no event, because a result picked from a search has none to give. Keep an item's render free of side effects, because the index renders it with the page, before anyone opens the menu.
 - `searchLabel` sets the text an item is found by, when its children hold more than the label.
 - A menu hides while none of its items render, so gate items, not menus.
-- `folded` puts every menu into one "Menu" as submenus. A parent can fold the bar with CSS instead: show `[data-slot=searchable-menubar-fold]` and hide `[data-slot=searchable-menubar-trigger]`. `PageHeader` does this below 768px, and hides `[data-slot=searchable-menubar-fold-label]` below 576px to keep only the icon.
+- `folded` puts every menu into one "Menu" as submenus. `folded="icon"` keeps only the button's icon, for a very narrow row. `PageHeaderMenus` sets it from the header's width.
 - Menu labels are unique in a bar, because they name the groups of search results.
 
 ## SwitcherMenu

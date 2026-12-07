@@ -267,7 +267,7 @@ function SearchableContent({
 
 export interface SearchableMenubarProps extends Omit<React.ComponentProps<typeof Menubar>, 'children'> {
     children: React.ReactNode
-    folded?: boolean
+    folded?: boolean | 'icon'
 }
 
 export const SearchableMenubar = React.forwardRef<HTMLDivElement, SearchableMenubarProps>(function SearchableMenubar(
@@ -297,7 +297,12 @@ export const SearchableMenubar = React.forwardRef<HTMLDivElement, SearchableMenu
                             )}
                         >
                             <MenuIcon className="size-3.5" aria-hidden />
-                            <span data-slot="searchable-menubar-fold-label">Menu</span>
+                            <span
+                                data-slot="searchable-menubar-fold-label"
+                                className={folded === 'icon' ? 'sr-only' : undefined}
+                            >
+                                Menu
+                            </span>
                         </MenubarTrigger>
                         <SearchableContent currentMenu={null} query={query}>
                             <FoldContext.Provider value={true}>{children}</FoldContext.Provider>

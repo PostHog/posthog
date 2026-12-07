@@ -1,10 +1,9 @@
 import type { Meta, StoryObj } from '@storybook/react'
-import { ChevronsUpDownIcon, LayoutDashboardIcon, PlusIcon, RefreshCwIcon } from 'lucide-react'
+import { BellIcon, ChevronsUpDownIcon, LayoutDashboardIcon, PlusIcon, RefreshCwIcon } from 'lucide-react'
 import { useState } from 'react'
 
 import {
     EditableText,
-    SearchableMenubar,
     SearchableMenubarCheckboxItem,
     SearchableMenubarItem,
     SearchableMenubarMenu,
@@ -44,7 +43,6 @@ const meta: Meta<typeof PageHeader> = {
 }
 
 export default meta
-type Story = StoryObj<typeof meta>
 
 const DASHBOARDS = [
     { value: 'growth', label: 'Weekly growth' },
@@ -52,13 +50,46 @@ const DASHBOARDS = [
     { value: 'retention', label: 'Retention by plan' },
 ]
 
-function DashboardHeader({ className }: { className?: string }): React.ReactElement {
+const TAB_ACTIONS = [
+    { label: 'Refresh', icon: <RefreshCwIcon /> },
+    { label: 'Add insight', icon: <PlusIcon /> },
+    { label: 'Subscribe', icon: <BellIcon /> },
+]
+
+interface DashboardHeaderOptions {
+    name: string
+    description: boolean
+    switcher: boolean
+    menus: boolean
+    secondaryAction: boolean
+    primaryAction: boolean
+    tabs: boolean
+    tabActions: number
+}
+
+const ALL_PARTS: DashboardHeaderOptions = {
+    name: 'Weekly growth',
+    description: true,
+    switcher: true,
+    menus: true,
+    secondaryAction: true,
+    primaryAction: true,
+    tabs: true,
+    tabActions: 2,
+}
+
+function DashboardHeader({
+    className,
+    ...options
+}: Partial<DashboardHeaderOptions> & { className?: string }): React.ReactElement {
+    const parts = { ...ALL_PARTS, ...options }
     const [dashboard, setDashboard] = useState('growth')
     const [names, setNames] = useState<Record<string, string>>({})
     const [description, setDescription] = useState('How many teams signed up and stayed, week by week.')
     const [tab, setTab] = useState('overview')
     const [pinned, setPinned] = useState(false)
-    const name = names[dashboard] ?? DASHBOARDS.find((item) => item.value === dashboard)?.label ?? ''
+    const label = DASHBOARDS.find((item) => item.value === dashboard)?.label ?? ''
+    const name = names[dashboard] ?? (dashboard === 'growth' ? parts.name : label)
 
     return (
         <PageHeader className={className}>
@@ -83,22 +114,24 @@ function DashboardHeader({ className }: { className?: string }): React.ReactElem
                             </BreadcrumbItem>
                         </BreadcrumbList>
                     </Breadcrumb>
-                    <SwitcherMenu
-                        trigger={
-                            <Button size="icon-sm" aria-label="Switch dashboard">
-                                <ChevronsUpDownIcon />
-                            </Button>
-                        }
-                        groups={[{ label: 'Dashboards', items: DASHBOARDS }]}
-                        actions={[{ value: 'new', label: 'New dashboard', icon: <PlusIcon />, onSelect: () => {} }]}
-                        value={dashboard}
-                        onSelect={setDashboard}
-                        searchPlaceholder="Search dashboards"
-                        emptyLabel="No dashboard matches"
-                    />
+                    {parts.switcher && (
+                        <SwitcherMenu
+                            trigger={
+                                <Button size="icon-sm" aria-label="Switch dashboard">
+                                    <ChevronsUpDownIcon />
+                                </Button>
+                            }
+                            groups={[{ label: 'Dashboards', items: DASHBOARDS }]}
+                            actions={[{ value: 'new', label: 'New dashboard', icon: <PlusIcon />, onSelect: () => {} }]}
+                            value={dashboard}
+                            onSelect={setDashboard}
+                            searchPlaceholder="Search dashboards"
+                            emptyLabel="No dashboard matches"
+                        />
+                    )}
                 </PageHeaderTitle>
-                <PageHeaderMenus>
-                    <SearchableMenubar>
+                {parts.menus && (
+                    <PageHeaderMenus>
                         <SearchableMenubarMenu label="File">
                             <SearchableMenubarItem>Duplicate</SearchableMenubarItem>
                             <SearchableMenubarSub label="Export">
@@ -114,67 +147,77 @@ function DashboardHeader({ className }: { className?: string }): React.ReactElem
                                 Pinned
                             </SearchableMenubarCheckboxItem>
                         </SearchableMenubarMenu>
-                    </SearchableMenubar>
-                </PageHeaderMenus>
-                <PageHeaderActions>
-                    <Button variant="outline">Share</Button>
-                    <Button variant="primary">Edit layout</Button>
-                </PageHeaderActions>
+                    </PageHeaderMenus>
+                )}
+                {(parts.secondaryAction || parts.primaryAction) && (
+                    <PageHeaderActions>
+                        {parts.secondaryAction && <Button variant="outline">Share</Button>}
+                        {parts.primaryAction && <Button variant="primary">Edit layout</Button>}
+                    </PageHeaderActions>
+                )}
             </PageHeaderTitleRow>
-            <PageHeaderDescription>
-                <EditableText
-                    aria-label="Description"
-                    size="sm"
-                    value={description}
-                    onSave={setDescription}
-                    placeholder="Add a description"
-                />
-            </PageHeaderDescription>
-            <PageHeaderTabRow>
-                <PageHeaderTabs value={tab} onValueChange={(value: string) => setTab(value)}>
-                    <TabsTrigger value="overview">Overview</TabsTrigger>
-                    <TabsTrigger value="insights">Insights</TabsTrigger>
-                    <TabsTrigger value="alerts">Alerts</TabsTrigger>
-                    <TabsTrigger value="subscriptions">Subscriptions</TabsTrigger>
-                    <TabsTrigger value="history">History</TabsTrigger>
-                </PageHeaderTabs>
-                <PageHeaderTabActions>
-                    <PageHeaderAction label="Refresh" icon={<RefreshCwIcon />} />
-                    <PageHeaderAction label="Add insight" icon={<PlusIcon />} />
-                </PageHeaderTabActions>
-            </PageHeaderTabRow>
+            {parts.description && (
+                <PageHeaderDescription>
+                    <EditableText
+                        aria-label="Description"
+                        size="sm"
+                        value={description}
+                        onSave={setDescription}
+                        placeholder="Add a description"
+                    />
+                </PageHeaderDescription>
+            )}
+            {parts.tabs && (
+                <PageHeaderTabRow>
+                    <PageHeaderTabs value={tab} onValueChange={(value: string) => setTab(value)}>
+                        <TabsTrigger value="overview">Overview</TabsTrigger>
+                        <TabsTrigger value="insights">Insights</TabsTrigger>
+                        <TabsTrigger value="alerts">Alerts</TabsTrigger>
+                        <TabsTrigger value="subscriptions">Subscriptions</TabsTrigger>
+                        <TabsTrigger value="history">History</TabsTrigger>
+                    </PageHeaderTabs>
+                    {parts.tabActions > 0 && (
+                        <PageHeaderTabActions>
+                            {TAB_ACTIONS.slice(0, parts.tabActions).map((action) => (
+                                <PageHeaderAction key={action.label} label={action.label} icon={action.icon} />
+                            ))}
+                        </PageHeaderTabActions>
+                    )}
+                </PageHeaderTabRow>
+            )}
         </PageHeader>
     )
 }
 
-/** A dashboard's header, with every part in use. */
-export const Default: Story = {
-    render: () => <DashboardHeader />,
+const WIDTHS = {
+    'Full width': 'w-full',
+    '1024px': 'w-256',
+    '720px': 'w-180',
+    '480px': 'w-120',
+    '360px': 'w-90',
 }
 
-const ANATOMY = [
-    '[&_[data-slot^=page-header-]]:relative [&_[data-slot^=page-header-]]:outline-1 [&_[data-slot^=page-header-]]:-outline-offset-1 [&_[data-slot^=page-header-]]:outline-dashed [&_[data-slot^=page-header-]]:outline-info-foreground/60',
-    '[&_[data-slot^=page-header-]]:after:pointer-events-none [&_[data-slot^=page-header-]]:after:absolute [&_[data-slot^=page-header-]]:after:-top-2 [&_[data-slot^=page-header-]]:after:start-1 [&_[data-slot^=page-header-]]:after:rounded-xs [&_[data-slot^=page-header-]]:after:bg-background [&_[data-slot^=page-header-]]:after:px-1 [&_[data-slot^=page-header-]]:after:text-[10px] [&_[data-slot^=page-header-]]:after:leading-4 [&_[data-slot^=page-header-]]:after:text-info-foreground',
-    "[&_[data-slot=page-header-title-row]]:after:content-['TitleRow'] [&_[data-slot=page-header-title]]:after:content-['Title'] [&_[data-slot=page-header-menus]]:after:content-['Menus'] [&_[data-slot=page-header-actions]]:after:content-['Actions']",
-    '[&_[data-slot=page-header-title-row]]:after:start-auto! [&_[data-slot=page-header-title-row]]:after:end-1',
-    '[&_:is([data-slot=page-header-description],[data-slot=page-header-tab-row])]:after:start-auto! [&_:is([data-slot=page-header-description],[data-slot=page-header-tab-row])]:after:end-1 [&_:is([data-slot=page-header-description],[data-slot=page-header-tab-row])]:after:top-auto! [&_:is([data-slot=page-header-description],[data-slot=page-header-tab-row])]:after:-bottom-2',
-    "[&_[data-slot=page-header-description]]:after:content-['Description'] [&_[data-slot=page-header-tab-row]]:after:content-['TabRow'] [&_[data-slot=page-header-tabs]]:after:content-['Tabs'] [&_[data-slot=page-header-tab-actions]]:after:content-['TabActions']",
-].join(' ')
+type PlaygroundArgs = DashboardHeaderOptions & { width: keyof typeof WIDTHS }
 
-/** The parts, each outlined and named. Every part is a `PageHeader` export with that name after the prefix. */
-export const Anatomy: Story = {
-    render: () => (
-        <div className="py-4">
-            <DashboardHeader className={ANATOMY} />
+/** A dashboard's header. Use the controls to drop parts and change the width; it folds below 768px and 576px. */
+export const Default: StoryObj<PlaygroundArgs> = {
+    args: { ...ALL_PARTS, width: 'Full width' },
+    argTypes: {
+        width: { control: 'select', options: Object.keys(WIDTHS) },
+        tabActions: { control: { type: 'range', min: 0, max: TAB_ACTIONS.length, step: 1 } },
+    },
+    render: ({ width, ...options }) => (
+        <div className={`max-w-full border-e ${WIDTHS[width]}`}>
+            <DashboardHeader {...options} />
         </div>
     ),
 }
 
 /**
- * The header folds by its own width. Below 768px a crumb keeps its icon and the menus fold into one "Menu". Below
- * 576px the title row keeps only its primary action, and the tab actions move into a ⋮ menu.
+ * The header folds by its own width. Below 768px the menus fold into one "Menu". Below 576px the title row keeps only
+ * its primary action beside an icon-only "Menu", and the tab actions move into a ⋮ menu.
  */
-export const Folds: Story = {
+export const Folds: StoryObj<typeof meta> = {
     render: () => (
         <div className="flex flex-col gap-6 p-4">
             {[

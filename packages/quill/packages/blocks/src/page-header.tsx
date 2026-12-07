@@ -1,6 +1,7 @@
 import { EllipsisVerticalIcon } from 'lucide-react'
 import * as React from 'react'
 
+import { SearchableMenubar, type SearchableMenubarProps } from '@posthog/quill-components'
 import {
     Button,
     cn,
@@ -13,32 +14,62 @@ import {
     TabsScroller,
 } from '@posthog/quill-primitives'
 
-// One height per row: 28px controls in the title row and 24px controls in the tab row, whatever size a caller passed.
-// An icon-only button stays square. Tailwind reads class names from the source text, so these stay written out whole.
-const TITLE_ROW_CONTROLS =
-    '[&_:is([data-slot=button],[data-slot=toggle],[data-slot=toggle-group-item],[data-slot=select-trigger])]:h-7 [&_[data-slot=button][data-size^=icon]]:w-7'
-const TAB_ROW_CONTROLS =
-    '[&_:is([data-slot=button],[data-slot=toggle],[data-slot=toggle-group-item],[data-slot=select-trigger])]:h-6 [&_[data-slot=button][data-size^=icon]]:w-6'
+type Fold = 'none' | 'menus' | 'narrow'
 
-const COMPACT = cn(
-    '@max-3xl/page-header:[&_[data-slot=breadcrumb-link]:has(svg)_[data-slot=breadcrumb-text]]:sr-only',
-    '@max-3xl/page-header:[&_[data-slot=searchable-menubar-trigger]]:hidden',
-    '@max-3xl/page-header:[&_[data-slot=searchable-menubar-fold]]:flex'
-)
-const NARROW = '@max-[36rem]/page-header:[&_[data-slot=searchable-menubar-fold-label]]:sr-only'
+const FOLD_MENUS_BELOW = 768
+const FOLD_NARROW_BELOW = 576
+
+function foldFor(width: number): Fold {
+    if (width < FOLD_NARROW_BELOW) {
+        return 'narrow'
+    }
+    return width < FOLD_MENUS_BELOW ? 'menus' : 'none'
+}
+
+const FoldContext = React.createContext<Fold>('none')
 
 export const PageHeader = React.forwardRef<HTMLElement, React.ComponentProps<'header'>>(function PageHeader(
     { className, ...props },
     ref
 ) {
+    const [element, setElement] = React.useState<HTMLElement | null>(null)
+    const [fold, setFold] = React.useState<Fold>('none')
+    const setRef = React.useCallback(
+        (node: HTMLElement | null) => {
+            setElement(node)
+            if (typeof ref === 'function') {
+                ref(node)
+            } else if (ref) {
+                ref.current = node
+            }
+        },
+        [ref]
+    )
+
+    // The header folds by its own width, not the viewport's, so it folds the same way beside a side panel.
+    // It measures before paint, so a narrow header never shows unfolded first.
+    React.useLayoutEffect(() => {
+        if (!element) {
+            return
+        }
+        const measure = (): void => setFold(foldFor(element.getBoundingClientRect().width))
+        measure()
+        const observer = new ResizeObserver(measure)
+        observer.observe(element)
+        return () => observer.disconnect()
+    }, [element])
+
     return (
-        <header
-            ref={ref}
-            data-quill
-            data-slot="page-header"
-            className={cn('@container/page-header flex flex-col border-b', COMPACT, NARROW, className)}
-            {...props}
-        />
+        <FoldContext.Provider value={fold}>
+            <header
+                ref={setRef}
+                data-quill
+                data-slot="page-header"
+                data-fold={fold}
+                className={cn('flex flex-col border-b', className)}
+                {...props}
+            />
+        </FoldContext.Provider>
     )
 })
 
@@ -59,45 +90,47 @@ export const PageHeaderTitle = React.forwardRef<HTMLDivElement, React.ComponentP
     { className, ...props },
     ref
 ) {
+    const fold = React.useContext(FoldContext)
     return (
         <div
             ref={ref}
             data-slot="page-header-title"
-            className={cn('flex min-w-0 items-center gap-0.5', className)}
+            className={cn('flex min-w-0 items-center gap-0.5', fold === 'narrow' && 'me-auto', className)}
             {...props}
         />
     )
 })
 
-export const PageHeaderMenus = React.forwardRef<HTMLDivElement, React.ComponentProps<'div'>>(function PageHeaderMenus(
+export type PageHeaderMenusProps = Omit<SearchableMenubarProps, 'folded'>
+
+export const PageHeaderMenus = React.forwardRef<HTMLDivElement, PageHeaderMenusProps>(function PageHeaderMenus(
     { className, ...props },
     ref
 ) {
+    const fold = React.useContext(FoldContext)
     return (
-        <div
+        <SearchableMenubar
             ref={ref}
-            data-slot="page-header-menus"
-            className={cn('ms-1 flex shrink-0 items-center @max-[36rem]/page-header:ms-auto', className)}
+            folded={fold === 'narrow' ? 'icon' : fold === 'menus'}
+            className={cn('shrink-0', fold !== 'narrow' && 'ms-1', className)}
             {...props}
         />
     )
 })
 
 export const PageHeaderActions = React.forwardRef<HTMLDivElement, React.ComponentProps<'div'>>(
-    function PageHeaderActions({ className, ...props }, ref) {
+    function PageHeaderActions({ className, children, ...props }, ref) {
+        const fold = React.useContext(FoldContext)
+        const actions = React.Children.toArray(children)
         return (
             <div
                 ref={ref}
                 data-slot="page-header-actions"
-                className={cn(
-                    'ms-auto flex shrink-0 items-center gap-1',
-                    TITLE_ROW_CONTROLS,
-                    '@max-[36rem]/page-header:[&>:not(:last-child)]:hidden',
-                    '@max-[36rem]/page-header:[[data-slot=page-header-menus]~&]:ms-0',
-                    className
-                )}
+                className={cn('flex shrink-0 items-center gap-1', fold !== 'narrow' && 'ms-auto', className)}
                 {...props}
-            />
+            >
+                {fold === 'narrow' ? actions.slice(-1) : actions}
+            </div>
         )
     }
 )
@@ -155,6 +188,7 @@ export interface PageHeaderTabActionsProps extends React.ComponentProps<'div'> {
 
 export const PageHeaderTabActions = React.forwardRef<HTMLDivElement, PageHeaderTabActionsProps>(
     function PageHeaderTabActions({ className, children, menuLabel = 'More actions', ...props }, ref) {
+        const fold = React.useContext(FoldContext)
         const menuItems = React.Children.toArray(children).filter(
             (child) => React.isValidElement(child) && child.type === PageHeaderAction
         )
@@ -162,24 +196,23 @@ export const PageHeaderTabActions = React.forwardRef<HTMLDivElement, PageHeaderT
             <div
                 ref={ref}
                 data-slot="page-header-tab-actions"
-                className={cn('flex shrink-0 items-center gap-1', TAB_ROW_CONTROLS, className)}
+                className={cn('flex shrink-0 items-center gap-1', className)}
                 {...props}
             >
-                <div className="flex items-center gap-1 @max-[36rem]/page-header:hidden">{children}</div>
-                {menuItems.length > 0 && (
-                    <div className="hidden @max-[36rem]/page-header:flex">
-                        <DropdownMenu>
-                            <DropdownMenuTrigger render={<Button size="icon-sm" aria-label={menuLabel} />}>
-                                <EllipsisVerticalIcon />
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end">
-                                <TabActionsMenuContext.Provider value={true}>
-                                    {menuItems}
-                                </TabActionsMenuContext.Provider>
-                            </DropdownMenuContent>
-                        </DropdownMenu>
-                    </div>
-                )}
+                {fold !== 'narrow'
+                    ? children
+                    : menuItems.length > 0 && (
+                          <DropdownMenu>
+                              <DropdownMenuTrigger render={<Button size="icon-sm" aria-label={menuLabel} />}>
+                                  <EllipsisVerticalIcon />
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end">
+                                  <TabActionsMenuContext.Provider value={true}>
+                                      {menuItems}
+                                  </TabActionsMenuContext.Provider>
+                              </DropdownMenuContent>
+                          </DropdownMenu>
+                      )}
             </div>
         )
     }

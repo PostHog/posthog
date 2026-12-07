@@ -36,9 +36,7 @@ A block is an opinionated shape that every product surface shares, such as a pag
         emptyLabel="No dashboard matches"
       />
     </PageHeaderTitle>
-    <PageHeaderMenus>
-      <SearchableMenubar>{/* SearchableMenubarMenu per menu */}</SearchableMenubar>
-    </PageHeaderMenus>
+    <PageHeaderMenus>{/* SearchableMenubarMenu per menu */}</PageHeaderMenus>
     <PageHeaderActions>
       <Button variant="outline">Share</Button>
       <Button variant="primary">Edit layout</Button>
@@ -69,14 +67,14 @@ Rules:
 
 - Use the parts in this order, and leave out any the page does not need. A page with no tabs has no `PageHeaderTabRow`, and a page with no description has no `PageHeaderDescription`.
 - The title row is 42px, or 68px with a description. The tab row is 38px. The header draws borders between its rows and under itself. Add no other borders or separators.
-- Controls in a row share one height, whatever size they were given: 28px in the title row and 24px in the tab row. An icon-only button stays square.
+- Give title row buttons the default size (28px) and the switcher `size="icon-sm"`. Write tab actions as `PageHeaderAction`, which is 24px.
 - Put the primary action last in `PageHeaderActions`, and at most one.
-- The header folds by its own width, not the viewport's, so it folds the same way beside a side panel:
-  - Below 768px, a crumb with an icon keeps only the icon, and the `SearchableMenubar` folds into one "Menu".
-  - Below 576px, the title row keeps only its last action, and the "Menu" button moves beside it. Put every other action in the menus too, so it stays reachable.
-  - Below 576px, the `PageHeaderAction` children of `PageHeaderTabActions` move into a ⋮ menu. Other children of it hide at that width, so write tab actions as `PageHeaderAction`.
+- The header measures its own width, not the viewport's, so it folds the same way beside a side panel. Each part reads the fold from the header, with no CSS reaching into it:
+  - Below 768px, the menus fold into one "Menu".
+  - Below 576px, "Menu" keeps only its icon and moves beside the last action, which is the only one the title row keeps. Put every other action in the menus too, so it stays reachable.
+  - Below 576px, the `PageHeaderAction` children of `PageHeaderTabActions` move into a ⋮ menu. Other children of it hide at that width.
 - The tabs scroll sideways when the row runs out of room. They only pick a value: render the selected tab's content below the header, or route to it.
-- Write the header's menus with `SearchableMenubar`, the name with `EditableText` and the switcher with `SwitcherMenu`. The folds target their `data-slot` attributes.
+- Write the menus as `SearchableMenubarMenu` children of `PageHeaderMenus`, the name with `EditableText` and the switcher with `SwitcherMenu`.
 
 ## Maintenance
 
