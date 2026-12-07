@@ -4463,7 +4463,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             ):
                 self._record_person_turn(request, task_id)
             if agent_response.ok:
-                if success and _agent_applied_command(response_data) and not _command_is_read_only(method, params):
+                if _agent_applied_command(response_data) and not _command_is_read_only(method, params):
                     tasks_facade.signal_task_run_client_activity(pk, task_id, self.team_id)
                 return Response(response_data)
 

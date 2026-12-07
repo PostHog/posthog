@@ -16533,7 +16533,14 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
     @parameterized.expand(
         [
             *[
-                (f"pi_{read_type}", Task.Runtime.PI, "pi/rpc", {"command": {"id": "c1", "type": read_type}}, False)
+                (
+                    f"pi_{read_type}",
+                    Task.Runtime.PI,
+                    "pi/rpc",
+                    {"command": {"id": "c1", "type": read_type}},
+                    {"jsonrpc": "2.0", "id": "c1", "result": {}},
+                    False,
+                )
                 for read_type in (
                     "get_state",
                     "get_session_stats",
@@ -16547,55 +16554,38 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
                     "get_tree",
                 )
             ],
-            ("pi_queue_get", Task.Runtime.PI, "queue_get", {}, False),
+            ("pi_queue_get", Task.Runtime.PI, "queue_get", {}, {"jsonrpc": "2.0", "id": "c1", "result": {}}, False),
             (
                 "pi_prompt",
                 Task.Runtime.PI,
                 "pi/rpc",
                 {"command": {"id": "c1", "type": "prompt", "message": "go"}},
+                {"jsonrpc": "2.0", "id": "c1", "result": {}},
                 True,
             ),
-            ("pi_abort", Task.Runtime.PI, "pi/rpc", {"command": {"id": "c1", "type": "abort"}}, True),
-            ("set_config_option", Task.Runtime.ACP, "set_config_option", {"configId": "effort", "value": "high"}, True),
-        ]
-    )
-    @override_settings(SANDBOX_JWT_PRIVATE_KEY=TEST_RSA_PRIVATE_KEY)
-    @patch("posthog.temporal.common.client.sync_connect")
-    @patch("products.tasks.backend.presentation.views.api.http_requests.post")
-    def test_command_counts_as_client_activity_only_when_it_acts_on_the_run(
-        self,
-        _name: str,
-        runtime: Task.Runtime,
-        method: str,
-        params: dict,
-        counts_as_activity: bool,
-        mock_post: MagicMock,
-        mock_connect: MagicMock,
-    ) -> None:
-        reset_sandbox_jwt_key_cache()
-        mock_connect.return_value.get_workflow_handle.return_value.signal = AsyncMock()
-        self._mock_agent_response(mock_post, {"jsonrpc": "2.0", "id": "c1", "result": {}})
-        task = self.create_task(runtime=runtime)
-        run = self._create_run_with_sandbox(task)
-
-        response = self.client.post(
-            self._command_url(task, run),
-            {"jsonrpc": "2.0", "method": method, "id": "c1", "params": params},
-            format="json",
-        )
-
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        run.refresh_from_db()
-        self.assertEqual(run.last_heartbeat_at is not None, counts_as_activity)
-
-    @parameterized.expand(
-        [
             (
-                "acp_config_rpc_error",
+                "pi_abort",
+                Task.Runtime.PI,
+                "pi/rpc",
+                {"command": {"id": "c1", "type": "abort"}},
+                {"jsonrpc": "2.0", "id": "c1", "result": {"type": "response", "command": "abort", "success": True}},
+                True,
+            ),
+            (
+                "set_config_option",
+                Task.Runtime.ACP,
+                "set_config_option",
+                {"configId": "effort", "value": "high"},
+                {"jsonrpc": "2.0", "id": "c1", "result": {}},
+                True,
+            ),
+            (
+                "set_config_option_rpc_error",
                 Task.Runtime.ACP,
                 "set_config_option",
                 {"configId": "effort", "value": "high"},
                 {"jsonrpc": "2.0", "id": "c1", "error": {"code": -32000, "message": "Unknown config option"}},
+                False,
             ),
             (
                 "pi_stale_permission_rpc_error",
@@ -16603,6 +16593,7 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
                 "pi/rpc",
                 {"command": {"id": "c1", "type": "mcp_permission_response", "requestId": "p1", "decision": "allow"}},
                 {"jsonrpc": "2.0", "id": "c1", "error": {"code": -32000, "message": "No pending request"}},
+                False,
             ),
             (
                 "pi_command_not_applied",
@@ -16614,19 +16605,21 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
                     "id": "c1",
                     "result": {"type": "response", "command": "set_model", "success": False, "error": "Unknown model"},
                 },
+                False,
             ),
         ]
     )
     @override_settings(SANDBOX_JWT_PRIVATE_KEY=TEST_RSA_PRIVATE_KEY)
     @patch("posthog.temporal.common.client.sync_connect")
     @patch("products.tasks.backend.presentation.views.api.http_requests.post")
-    def test_rejected_command_does_not_count_as_client_activity(
+    def test_command_counts_as_client_activity_only_when_it_acts_on_the_run(
         self,
         _name: str,
         runtime: Task.Runtime,
         method: str,
         params: dict,
         agent_body: dict,
+        counts_as_activity: bool,
         mock_post: MagicMock,
         mock_connect: MagicMock,
     ) -> None:
@@ -16645,7 +16638,7 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json(), agent_body)
         run.refresh_from_db()
-        self.assertIsNone(run.last_heartbeat_at)
+        self.assertEqual(run.last_heartbeat_at is not None, counts_as_activity)
 
     @parameterized.expand(
         [
