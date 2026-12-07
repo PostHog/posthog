@@ -2784,6 +2784,15 @@ export interface SavedQueryPlanClampApi {
     at: string
 }
 
+export interface SavedQueryScheduleOverrunApi {
+    /** The refresh interval, in seconds, of the run's schedule. */
+    interval_seconds: number
+    /** How long the run took, in seconds. */
+    duration_seconds: number
+    /** When the run started. */
+    at: string
+}
+
 /**
  * Shared methods for DataWarehouseSavedQuery serializers.
  *
@@ -2831,6 +2840,8 @@ export interface DataWarehouseSavedQueryApi {
     readonly sync_frequency_bounds: SyncFrequencyBoundsApi
     /** Set when a scheduled run slowed this view's refresh interval to the fastest one the organization's plan allows. Saving a different interval clears it. Null when no such rewrite stands. */
     readonly plan_clamp: SavedQueryPlanClampApi | null
+    /** Set when a scheduled run that refreshed this view took longer than its refresh interval, so the schedule skipped the next refresh. Changing the interval clears it. Null when no such run happened in the last day. */
+    readonly schedule_overrun: SavedQueryScheduleOverrunApi | null
     readonly columns: readonly DataWarehouseSavedQueryApiColumnsItem[]
     readonly status: DataWarehouseSavedQueryStatusEnumApi | null
     /** @nullable */
@@ -2961,6 +2972,8 @@ export interface PatchedDataWarehouseSavedQueryApi {
     readonly sync_frequency_bounds?: SyncFrequencyBoundsApi
     /** Set when a scheduled run slowed this view's refresh interval to the fastest one the organization's plan allows. Saving a different interval clears it. Null when no such rewrite stands. */
     readonly plan_clamp?: SavedQueryPlanClampApi | null
+    /** Set when a scheduled run that refreshed this view took longer than its refresh interval, so the schedule skipped the next refresh. Changing the interval clears it. Null when no such run happened in the last day. */
+    readonly schedule_overrun?: SavedQueryScheduleOverrunApi | null
     readonly columns?: readonly PatchedDataWarehouseSavedQueryApiColumnsItem[]
     readonly status?: DataWarehouseSavedQueryStatusEnumApi | null
     /** @nullable */

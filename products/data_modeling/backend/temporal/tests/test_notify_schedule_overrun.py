@@ -1,0 +1,137 @@
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import pytest
+import unittest.mock
+
+from temporalio.testing import ActivityEnvironment
+
+from posthog.models import Organization, Team, User
+from posthog.sync import database_sync_to_async
+
+from products.data_modeling.backend.facade.models import DAG, DataWarehouseSavedQuery, Node, NodeType
+from products.data_modeling.backend.logic.node_frequency import node_states_by_saved_query
+from products.data_modeling.backend.temporal.activities import (
+    RecordScheduleOverrunInputs,
+    record_schedule_overrun_activity,
+)
+from products.notifications.backend.facade.api import TargetType
+
+ACTIVITY_MODULE = "products.data_modeling.backend.temporal.activities.notify_schedule_overrun"
+ACCESS_MODULE = "products.data_modeling.backend.temporal.activities.notify_materialization_failure"
+
+
+async def _view_node(ateam: Team, adag: DAG, auser: User, name: str) -> Node:
+    saved_query = await database_sync_to_async(DataWarehouseSavedQuery.objects.create)(
+        team=ateam, name=name, query={"query": "SELECT 1", "kind": "HogQLQuery"}, created_by=auser
+    )
+    return await database_sync_to_async(Node.objects.create)(
+        team=ateam, saved_query=saved_query, dag=adag, name=name, type=NodeType.MAT_VIEW
+    )
+
+
+def _inputs(
+    ateam: Team, adag: DAG, nodes: list[Node], slowest: Node, *, run_started_at: str
+) -> RecordScheduleOverrunInputs:
+    return RecordScheduleOverrunInputs(
+        team_id=ateam.pk,
+        dag_id=str(adag.id),
+        interval_seconds=900,
+        duration_seconds=41 * 60,
+        run_started_at=run_started_at,
+        node_ids=[str(node.id) for node in nodes],
+        slowest_node_id=str(slowest.id),
+    )
+
+
+def _access_allowing(allowed: set[int]) -> type:
+    class FakeAccess:
+        def __init__(self, user: User, team: Team) -> None:
+            self._user_id = user.id
+
+        is_organization_admin = False
+
+        def check_access_level_for_object(self, obj: object, required_level: str) -> bool:
+            return self._user_id in allowed
+
+    return FakeAccess
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db
+class TestRecordScheduleOverrun:
+    async def test_marks_every_node_of_the_run_and_names_the_slowest_view(
+        self, activity_environment: ActivityEnvironment, ateam: Team, adag: DAG, auser: User
+    ) -> None:
+        slow = await _view_node(ateam, adag, auser, "slow_orders")
+        quick = await _view_node(ateam, adag, auser, "quick_orders")
+        started_at = datetime.now(UTC) - timedelta(minutes=41)
+
+        with unittest.mock.patch(f"{ACTIVITY_MODULE}.create_notification") as mock_create:
+            await activity_environment.run(
+                record_schedule_overrun_activity,
+                _inputs(ateam, adag, [slow, quick], slow, run_started_at=started_at.isoformat()),
+            )
+
+        states = await database_sync_to_async(node_states_by_saved_query)(
+            ateam.pk, [slow.saved_query_id, quick.saved_query_id]
+        )
+        for state in states.values():
+            assert state.schedule_overrun is not None
+            assert (state.schedule_overrun.interval, state.schedule_overrun.duration) == (
+                timedelta(minutes=15),
+                timedelta(minutes=41),
+            )
+        data = mock_create.call_args.args[0]
+        assert data.title == "Models set to refresh every 15 minutes took 41 minutes to run"
+        assert "slow_orders took the longest" in data.body
+        assert data.source_url == f"/project/{ateam.pk}/models/{slow.id}"
+
+    async def test_one_notification_a_day_per_schedule(
+        self, activity_environment: ActivityEnvironment, ateam: Team, adag: DAG, auser: User
+    ) -> None:
+        node = await _view_node(ateam, adag, auser, "orders")
+
+        with unittest.mock.patch(f"{ACTIVITY_MODULE}.create_notification") as mock_create:
+            for run_started_at in (
+                "2026-08-12T10:00:00+00:00",
+                "2026-08-12T10:45:00+00:00",
+                "2026-08-13T10:00:00+00:00",
+            ):
+                await activity_environment.run(
+                    record_schedule_overrun_activity, _inputs(ateam, adag, [node], node, run_started_at=run_started_at)
+                )
+
+        first, same_day, next_day = (call.args[0].idempotency_key for call in mock_create.call_args_list)
+        assert first == same_day
+        assert first != next_day
+
+    async def test_a_member_who_cannot_open_the_slowest_view_is_not_told(
+        self,
+        activity_environment: ActivityEnvironment,
+        ateam: Team,
+        adag: DAG,
+        auser: User,
+        aorganization: Organization,
+    ) -> None:
+        allowed = await database_sync_to_async(User.objects.create_and_join)(
+            aorganization, f"allowed-{uuid4()}@posthog.com", None
+        )
+        denied = await database_sync_to_async(User.objects.create_and_join)(
+            aorganization, f"denied-{uuid4()}@posthog.com", None
+        )
+        node = await _view_node(ateam, adag, auser, "salaries")
+
+        with (
+            unittest.mock.patch(f"{ACCESS_MODULE}.UserAccessControl", _access_allowing({allowed.id})),
+            unittest.mock.patch(f"{ACTIVITY_MODULE}.create_notification") as mock_create,
+        ):
+            await activity_environment.run(
+                record_schedule_overrun_activity,
+                _inputs(ateam, adag, [node], node, run_started_at=datetime.now(UTC).isoformat()),
+            )
+            data = mock_create.call_args.args[0]
+            recipients = await database_sync_to_async(data.resolver.resolve)(TargetType.TEAM, str(ateam.pk), ateam.pk)
+
+        assert allowed.id in recipients
+        assert denied.id not in recipients

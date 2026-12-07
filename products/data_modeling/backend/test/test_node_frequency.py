@@ -4,11 +4,12 @@ from datetime import datetime, timedelta
 import pytest
 from posthog.test.base import BaseTest
 
+from django.test import SimpleTestCase
 from django.utils import timezone
 
 from parameterized import parameterized
 
-from products.data_modeling.backend.facade.contracts import UnsatisfiableFrequencyError
+from products.data_modeling.backend.facade.contracts import ScheduleOverrun, UnsatisfiableFrequencyError
 from products.data_modeling.backend.logic.freshness import (
     STREAMING,
     all_source_floor_bounds,
@@ -20,6 +21,8 @@ from products.data_modeling.backend.logic.node_frequency import (
     build_frequency_graph,
     get_declared_anchor,
     get_declared_target,
+    get_schedule_overrun,
+    latest_schedule_overrun,
     persist_seed_targets,
     resolve_source_intervals,
     saved_query_schedules,
@@ -28,6 +31,7 @@ from products.data_modeling.backend.logic.node_frequency import (
     set_declared_anchor,
     set_declared_pin,
     set_declared_target,
+    stage_schedule_overrun,
 )
 from products.data_modeling.backend.logic.node_suspension import mark_node_suspended
 from products.data_modeling.backend.models import DataModelingJob, DataModelingJobEngine, DataModelingJobStatus
@@ -96,6 +100,45 @@ class TestFrequencyTargetAccessors(BaseTest):
     def test_anchor_out_of_range_is_rejected(self, _name, anchor):
         with self.assertRaises(ValueError):
             set_declared_anchor(self._node(), anchor)
+
+    @parameterized.expand([("same_target", M15, True), ("new_target", H1, False)])
+    def test_a_schedule_overrun_survives_only_a_save_that_keeps_the_target(
+        self, _name: str, saved_target: timedelta, kept: bool
+    ) -> None:
+        node = self._node()
+        set_declared_target(node, M15)
+        stage_schedule_overrun(node, ScheduleOverrun(interval=M15, duration=M45, at=timezone.now()))
+
+        set_declared_target(node, saved_target)
+
+        node.refresh_from_db()
+        self.assertEqual(get_schedule_overrun(node.properties) is not None, kept)
+
+
+class TestLatestScheduleOverrun(SimpleTestCase):
+    @staticmethod
+    def _properties(age: timedelta) -> dict:
+        node = Node(properties={})
+        stage_schedule_overrun(node, ScheduleOverrun(interval=M15, duration=M45, at=timezone.now() - age))
+        return node.properties
+
+    @parameterized.expand(
+        [
+            ("an_hour_old", [timedelta(hours=1)], timedelta(hours=1)),
+            ("two_days_old", [timedelta(days=2)], None),
+            ("newest_of_several", [timedelta(days=2), timedelta(hours=3), timedelta(hours=1)], timedelta(hours=1)),
+        ]
+    )
+    def test_only_the_newest_overrun_from_the_last_day_is_shown(
+        self, _name: str, ages: list[timedelta], expected_age: timedelta | None
+    ) -> None:
+        latest = latest_schedule_overrun(self._properties(age) for age in ages)
+
+        if expected_age is None:
+            self.assertIsNone(latest)
+        else:
+            assert latest is not None
+            self.assertAlmostEqual(latest.at, timezone.now() - expected_age, delta=timedelta(minutes=1))
 
 
 @pytest.mark.django_db

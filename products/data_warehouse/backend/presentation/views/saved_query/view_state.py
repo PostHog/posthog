@@ -52,6 +52,19 @@ class SavedQueryPlanClampSerializer(serializers.Serializer):
     at = serializers.DateTimeField(help_text="When the refresh interval was rewritten.")
 
 
+class SavedQueryScheduleOverrunSerializer(serializers.Serializer):
+    interval_seconds = serializers.IntegerField(help_text="The refresh interval, in seconds, of the run's schedule.")
+    duration_seconds = serializers.IntegerField(help_text="How long the run took, in seconds.")
+    at = serializers.DateTimeField(help_text="When the run started.")
+
+
+SCHEDULE_OVERRUN_HELP_TEXT = (
+    "Set when a scheduled run that refreshed this view took longer than its refresh interval, so the "
+    "schedule skipped the next refresh. Changing the interval clears it. Null when no such run happened "
+    "in the last day."
+)
+
+
 PLAN_CLAMP_HELP_TEXT = (
     "Set when a scheduled run slowed this view's refresh interval to the fastest one the organization's "
     "plan allows. Saving a different interval clears it. Null when no such rewrite stands."
@@ -187,6 +200,20 @@ class DataWarehouseSavedQuerySerializerMixin:
         state = rendered_node_states.rendered_node_states(self.root, view).get(str(view.pk))  # type: ignore[attr-defined]
         suspended = state.suspended if state is not None else {}
         return {engine: SavedQuerySuspensionSerializer(marker).data for engine, marker in suspended.items()}
+
+    @extend_schema_field(SavedQueryScheduleOverrunSerializer(allow_null=True, help_text=SCHEDULE_OVERRUN_HELP_TEXT))
+    def get_schedule_overrun(self, view: DataWarehouseSavedQuery) -> dict[str, Any] | None:
+        state = rendered_node_states.rendered_node_states(self.root, view).get(str(view.pk))  # type: ignore[attr-defined]
+        overrun = state.schedule_overrun if state is not None else None
+        if overrun is None:
+            return None
+        return SavedQueryScheduleOverrunSerializer(
+            {
+                "interval_seconds": int(overrun.interval.total_seconds()),
+                "duration_seconds": int(overrun.duration.total_seconds()),
+                "at": overrun.at,
+            }
+        ).data
 
     @extend_schema_field(SavedQueryPlanClampSerializer(allow_null=True, help_text=PLAN_CLAMP_HELP_TEXT))
     def get_plan_clamp(self, view: DataWarehouseSavedQuery) -> dict[str, Any] | None:

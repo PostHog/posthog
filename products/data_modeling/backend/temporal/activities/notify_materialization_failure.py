@@ -97,7 +97,7 @@ def _viewers_of(accesses: list[tuple[int, UserAccessControl]], saved_query: Data
     return viewers
 
 
-class _SavedQueryViewers(RecipientsResolver):
+class SavedQueryViewers(RecipientsResolver):
     """Narrow team recipients to the members allowed to open one specific view.
 
     Both gates run: this one narrows, the shared one in `create_notification` narrows again.
@@ -159,7 +159,7 @@ def maybe_notify_materialization_failure(
         _failure_notification(
             team_id=team_id,
             views=[_FailedView(job=job, saved_query=saved_query)],
-            resolver=_SavedQueryViewers(saved_query),
+            resolver=SavedQueryViewers(saved_query),
             source_id=str(job.id),
             recipient_id=runner_id,
             # A critical notification also raises a toast that does not close on its own, which is
@@ -197,7 +197,7 @@ def notify_node_suspended(
             # A retry of the suspending run sends again, so this dedupes it. Sharing the failure
             # notification's key also means one run never produces both.
             idempotency_key=_dedupe_key([_FailedView(job=job, saved_query=saved_query)]),
-            resolver=_SavedQueryViewers(saved_query),
+            resolver=SavedQueryViewers(saved_query),
         )
     )
 

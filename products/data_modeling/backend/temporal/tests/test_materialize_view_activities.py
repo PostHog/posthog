@@ -112,7 +112,7 @@ from products.data_modeling.backend.temporal.activities.materialize_view_managed
     check_managed_warehouse_shadow_eligibility_activity,
     materialize_view_managed_warehouse_activity,
 )
-from products.data_modeling.backend.temporal.activities.notify_materialization_failure import _SavedQueryViewers
+from products.data_modeling.backend.temporal.activities.notify_materialization_failure import SavedQueryViewers
 from products.data_modeling.backend.temporal.activities.prepare_queryable_table import staged_size_mib
 from products.data_modeling.backend.temporal.workflows.materialize_view import NON_RETRYABLE_ERRORS
 from products.data_quality.backend.facade.enums import (
@@ -822,7 +822,7 @@ class TestFailMaterializationActivity:
             "products.data_modeling.backend.temporal.activities.notify_materialization_failure.UserAccessControl",
             FakeAccess,
         ):
-            resolved = await database_sync_to_async(_SavedQueryViewers(asaved_query).resolve)(
+            resolved = await database_sync_to_async(SavedQueryViewers(asaved_query).resolve)(
                 TargetType.TEAM, str(ateam.pk), ateam.pk
             )
 
@@ -853,7 +853,7 @@ class TestFailMaterializationActivity:
             "products.data_modeling.backend.temporal.activities.notify_materialization_failure.UserAccessControl",
             FakeAccess,
         ):
-            resolve = database_sync_to_async(_SavedQueryViewers(asaved_query).resolve)
+            resolve = database_sync_to_async(SavedQueryViewers(asaved_query).resolve)
             kept = await resolve(TargetType.USER, str(member.pk), ateam.pk)
             dropped = await resolve(TargetType.USER, str(outsider.pk), ateam.pk)
 
@@ -905,7 +905,7 @@ class TestFailMaterializationActivity:
             await activity_environment.run(fail_materialization_activity, inputs)
 
         resolver = mock_create.call_args.args[0].resolver
-        assert isinstance(resolver, _SavedQueryViewers)
+        assert isinstance(resolver, SavedQueryViewers)
 
 
 class TestQualityBlockMaterializationActivity:

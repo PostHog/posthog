@@ -16,11 +16,13 @@ from posthog.temporal.common.base import PostHogWorkflow
 
 from products.data_modeling.backend.facade.enums import MaterializationRunTrigger
 from products.data_modeling.backend.facade.models import DataModelingJobEngine
+from products.data_modeling.backend.logic.cohort_scheduling import overran_tier
 from products.data_modeling.backend.temporal.activities import (
     UPSTREAM_NAMES_IN_SKIP_REASON,
     GetDAGStructureInputs,
     NotifyDAGMaterializationFailuresInputs,
     PreemptDAGRunInputs,
+    RecordScheduleOverrunInputs,
     RecordSkippedDataModelingJobsInputs,
     SkippedDataModelingNode,
     check_team_managed_warehouse_shadow_eligibility_activity,
@@ -28,6 +30,7 @@ from products.data_modeling.backend.temporal.activities import (
     get_dag_structure_activity,
     notify_dag_materialization_failures_activity,
     preempt_dag_run_activity,
+    record_schedule_overrun_activity,
     record_skipped_data_modeling_jobs_activity,
 )
 from products.data_modeling.backend.temporal.activities.utils import strip_hostname_from_error
@@ -69,6 +72,7 @@ KILL_SWITCH_MAX_CONCURRENT_CHILDREN = {"off": MAX_CONCURRENT_CHILDREN, "light": 
 KILL_SWITCH_RECHECK_INTERVAL = dt.timedelta(minutes=2)
 
 TRINO_SHADOW_DAG_RUN_PATCH = "data-modeling-trino-shadow-dag-run"
+SCHEDULE_OVERRUN_PATCH = "data-modeling-schedule-overrun-notice"
 # Under a day, so a run that uses its whole budget still ends before the next daily shadow starts.
 TRINO_SHADOW_RUN_TIMEOUT = dt.timedelta(hours=23)
 
@@ -280,6 +284,26 @@ class ExecuteDAGResult:
     skipped_nodes: int
     duration_seconds: float
     node_results: list[NodeResult]
+
+
+def _schedule_overrun_inputs(
+    inputs: ExecuteDAGInputs,
+    tier: str,
+    duration_seconds: float,
+    start_time: dt.datetime,
+    node_results: list[NodeResult],
+) -> RecordScheduleOverrunInputs:
+    timed = [result for result in node_results if result.duration_seconds is not None]
+    slowest = max(timed, key=lambda result: result.duration_seconds or 0, default=None)
+    return RecordScheduleOverrunInputs(
+        team_id=inputs.team_id,
+        dag_id=inputs.dag_id,
+        interval_seconds=int(tier),
+        duration_seconds=duration_seconds,
+        run_started_at=start_time.isoformat(),
+        node_ids=[result.node_id for result in node_results],
+        slowest_node_id=slowest.node_id if slowest is not None else None,
+    )
 
 
 def _get_edge_lookup(edges: list[tuple[str, str]]):
@@ -781,6 +805,18 @@ class ExecuteDAGWorkflow(PostHogWorkflow):
                     parent_workflow_id=temporalio.workflow.info().workflow_id,
                     run_started_at=start_time.isoformat(),
                 ),
+                start_to_close_timeout=dt.timedelta(minutes=5),
+                retry_policy=temporalio.common.RetryPolicy(maximum_attempts=3),
+            )
+
+        if (
+            not inputs.shadow
+            and temporalio.workflow.patched(SCHEDULE_OVERRUN_PATCH)
+            and overran_tier(tier, duration_seconds)
+        ):
+            await temporalio.workflow.execute_activity(
+                record_schedule_overrun_activity,
+                _schedule_overrun_inputs(inputs, tier, duration_seconds, start_time, node_results),
                 start_to_close_timeout=dt.timedelta(minutes=5),
                 retry_policy=temporalio.common.RetryPolicy(maximum_attempts=3),
             )

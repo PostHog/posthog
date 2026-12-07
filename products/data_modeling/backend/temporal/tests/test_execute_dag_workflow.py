@@ -36,10 +36,12 @@ from products.data_modeling.backend.temporal.activities import (
     GetDAGStructureInputs,
     NotifyDAGMaterializationFailuresInputs,
     PreemptDAGRunInputs,
+    RecordScheduleOverrunInputs,
     RecordSkippedDataModelingJobsInputs,
     check_team_managed_warehouse_shadow_eligibility_activity,
     get_dag_structure_activity,
     preempt_dag_run_activity,
+    record_schedule_overrun_activity,
 )
 from products.data_modeling.backend.temporal.activities.get_dag_structure import DAG as DAGPlan
 from products.data_modeling.backend.temporal.tests.recorded_metrics import (
@@ -67,6 +69,8 @@ from products.data_quality.backend.facade.contracts import MATERIALIZATION_GATE_
 from products.warehouse_sources.backend.facade.types import DataWarehouseManagedViewSetKind
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.django_db]
+
+FIFTEEN_MINUTE_TIER_RUN = "execute-dag-0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b:900-2026-01-01T00:00:00Z"
 
 
 @frozen(slots=False)
@@ -1169,8 +1173,11 @@ class TestTrinoShadowRun:
         shadow_start_error: Exception | None = None,
         failing_node_ids: frozenset[str] = frozenset(),
         patched: bool = True,
+        duration: dt.timedelta = dt.timedelta(0),
     ) -> ShadowRunOutcome:
         plan = DAGPlan(nodes=["a", "b"], executable_nodes=["a", "b"], edges=[])
+        started_at = dt.datetime(2026, 1, 1, tzinfo=dt.UTC)
+        clock = iter([started_at])
 
         async def start_child(workflow: object, child_inputs: object, **kwargs: object) -> object:
             if isinstance(child_inputs, ExecuteDAGInputs):
@@ -1187,7 +1194,7 @@ class TestTrinoShadowRun:
                         job_id=f"job-{child_inputs.node_id}",
                         node_id=child_inputs.node_id,
                         rows_materialized=10,
-                        duration_seconds=1,
+                        duration_seconds=2 if child_inputs.node_id == "b" else 1,
                     )
                 )
             return future
@@ -1208,7 +1215,7 @@ class TestTrinoShadowRun:
         with (
             patch.object(temporal_workflow, "execute_activity", new=execute_activity_mock),
             patch.object(temporal_workflow, "start_child_workflow", new=start_child_mock),
-            patch.object(temporal_workflow, "now", return_value=dt.datetime(2026, 1, 1, tzinfo=dt.UTC)),
+            patch.object(temporal_workflow, "now", side_effect=lambda: next(clock, started_at + duration)),
             patch.object(temporal_workflow, "info", return_value=info),
             recorded_workflow_metrics() as metrics,
             patch.object(temporal_workflow, "logger"),
@@ -1421,6 +1428,69 @@ class TestTrinoShadowRun:
         assert outcome.result.failed_nodes == 1
         assert (MATERIALIZATION_GATE_ACTIVITY_NAME in started) is not shadow
         assert ("notify_dag_materialization_failures_activity" in started) is not shadow
+
+    @pytest.mark.parametrize(
+        "workflow_id,inputs,duration,patched",
+        [
+            pytest.param(
+                FIFTEEN_MINUTE_TIER_RUN,
+                ExecuteDAGInputs(team_id=7, dag_id="dag"),
+                dt.timedelta(minutes=14),
+                True,
+                id="within_its_interval",
+            ),
+            pytest.param(
+                FIFTEEN_MINUTE_TIER_RUN,
+                ExecuteDAGInputs(team_id=7, dag_id="dag", managed_warehouse_only=True, shadow=True),
+                dt.timedelta(minutes=41),
+                True,
+                id="shadow_run",
+            ),
+            pytest.param(
+                "execute-dag-ad-hoc",
+                ExecuteDAGInputs(team_id=7, dag_id="dag"),
+                dt.timedelta(minutes=41),
+                True,
+                id="ad_hoc_run",
+            ),
+            pytest.param(
+                FIFTEEN_MINUTE_TIER_RUN,
+                ExecuteDAGInputs(team_id=7, dag_id="dag"),
+                dt.timedelta(minutes=41),
+                False,
+                id="history_before_the_patch",
+            ),
+        ],
+    )
+    async def test_no_schedule_overrun_is_recorded(
+        self, workflow_id: str, inputs: ExecuteDAGInputs, duration: dt.timedelta, patched: bool
+    ) -> None:
+        outcome = await self._run(inputs, workflow_id=workflow_id, eligible=False, duration=duration, patched=patched)
+
+        assert "record_schedule_overrun_activity" not in self._activity_names(outcome.execute_activity)
+
+    async def test_a_tier_run_longer_than_its_interval_records_the_overrun_with_its_slowest_node(self) -> None:
+        outcome = await self._run(
+            ExecuteDAGInputs(team_id=7, dag_id="dag"),
+            workflow_id=FIFTEEN_MINUTE_TIER_RUN,
+            eligible=False,
+            duration=dt.timedelta(minutes=41),
+        )
+
+        recorded = next(
+            call.args[1]
+            for call in outcome.execute_activity.await_args_list
+            if call.args[0] == record_schedule_overrun_activity
+        )
+        assert recorded == RecordScheduleOverrunInputs(
+            team_id=7,
+            dag_id="dag",
+            interval_seconds=900,
+            duration_seconds=41 * 60,
+            run_started_at="2026-01-01T00:00:00+00:00",
+            node_ids=["a", "b"],
+            slowest_node_id="b",
+        )
 
     @pytest.mark.parametrize(
         "managed_warehouse_only,engine",

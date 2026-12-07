@@ -30,6 +30,7 @@ from .notify_materialization_failure import (
     NotifyDAGMaterializationFailuresInputs,
     notify_dag_materialization_failures_activity,
 )
+from .notify_schedule_overrun import RecordScheduleOverrunInputs, record_schedule_overrun_activity
 from .preempt_dag_run import PreemptDAGRunInputs, preempt_dag_run_activity
 from .prepare_queryable_table import (
     PrepareQueryableTableInputs,
@@ -66,6 +67,7 @@ __all__ = [
     "PrepareQueryableTableInputs",
     "PrepareQueryableTableResult",
     "PublishQueryableTableInputs",
+    "RecordScheduleOverrunInputs",
     "QualityBlockMaterializationInputs",
     "StageQueryableFilesResult",
     "SucceedMaterializationInputs",
@@ -75,6 +77,7 @@ __all__ = [
     "check_team_managed_warehouse_shadow_eligibility_activity",
     "clear_cdp_staging_activity",
     "create_data_modeling_job_activity",
+    "record_schedule_overrun_activity",
     "record_skipped_data_modeling_jobs_activity",
     "enrich_view_semantics_activity",
     "fail_materialization_activity",

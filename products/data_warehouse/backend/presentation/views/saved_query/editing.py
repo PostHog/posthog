@@ -264,6 +264,9 @@ class DataWarehouseSavedQuerySerializer(
         read_only=True, help_text=sync_cadence.SYNC_FREQUENCY_BOUNDS_HELP_TEXT
     )
     plan_clamp = serializers.SerializerMethodField(read_only=True, help_text=view_state.PLAN_CLAMP_HELP_TEXT)
+    schedule_overrun = serializers.SerializerMethodField(
+        read_only=True, help_text=view_state.SCHEDULE_OVERRUN_HELP_TEXT
+    )
     latest_history_id = serializers.UUIDField(
         source="query_revision",
         read_only=True,
@@ -349,6 +352,7 @@ class DataWarehouseSavedQuerySerializer(
             "sync_frequency",
             "sync_frequency_bounds",
             "plan_clamp",
+            "schedule_overrun",
             "columns",
             "status",
             "last_run_at",
@@ -383,6 +387,7 @@ class DataWarehouseSavedQuerySerializer(
             "managed_viewset_kind",
             "sync_frequency_bounds",
             "plan_clamp",
+            "schedule_overrun",
             "folder_name",
             "latest_error",
             "latest_history_id",

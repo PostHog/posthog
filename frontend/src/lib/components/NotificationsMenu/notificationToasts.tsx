@@ -34,6 +34,7 @@ const NOTIFICATION_TYPE_ICONS: Record<string, { Icon: ComponentType<{ className?
     pipeline_failure: { Icon: IconPlug, color: 'text-danger' },
     alert_destination_refused: { Icon: IconWarning, color: 'text-danger' },
     materialization_failure: { Icon: IconDatabase, color: 'text-danger' },
+    materialization_overrun: { Icon: IconDatabase, color: 'text-warning' },
     issue_assigned: { Icon: IconBug, color: 'text-primary' },
     experiment_concluded: { Icon: IconFlask, color: 'text-primary' },
     project_created: { Icon: IconFolder, color: 'text-primary' },

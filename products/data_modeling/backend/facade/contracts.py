@@ -199,12 +199,20 @@ class PlanFloorClamp:
 
 
 @dataclass(frozen=True)
+class ScheduleOverrun:
+    interval: timedelta
+    duration: timedelta
+    at: datetime
+
+
+@dataclass(frozen=True)
 class SavedQueryNodeState:
     """What a saved query's DAG nodes record about its schedule."""
 
     declared_target: timedelta | None
     suspended: dict[str, SuspensionMarker]
     plan_clamp: PlanFloorClamp | None
+    schedule_overrun: ScheduleOverrun | None
 
 
 @dataclass(frozen=True)

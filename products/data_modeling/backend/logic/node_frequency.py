@@ -10,7 +10,7 @@ typed column.
 import uuid
 import dataclasses
 from collections.abc import Collection, Iterable, Mapping
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from django.db.models import OuterRef, Q, QuerySet, Subquery
@@ -23,6 +23,7 @@ from products.data_modeling.backend.facade.contracts import (
     SavedQueryFrequencyBounds,
     SavedQueryNodeState,
     SavedQuerySchedule,
+    ScheduleOverrun,
     SuspensionMarker,
     TargetBounds,
     TargetOption,
@@ -62,6 +63,8 @@ _TARGET_SECONDS_KEY = "target_seconds"
 _ANCHOR_MINUTES_KEY = "anchor_minutes"
 _PINNED_KEY = "pinned"
 _PLAN_CLAMP_KEY = "plan_clamp"
+_SCHEDULE_OVERRUN_KEY = "schedule_overrun"
+SCHEDULE_OVERRUN_NOTICE_TTL = timedelta(days=1)
 
 # `resolve_dependency_to_node` stamps this on source (TABLE) nodes at creation.
 _ORIGIN_KEY = "origin"
@@ -165,6 +168,7 @@ def node_states_by_saved_query(
                 for engine, marker in merged_suspension_state(nodes).items()
             },
             plan_clamp=plan_floor_clamp_from_properties(node.properties for node in nodes),
+            schedule_overrun=latest_schedule_overrun(node.properties for node in nodes),
         )
         for query_id, nodes in nodes_by_query.items()
     }
@@ -182,7 +186,10 @@ def set_declared_target(node: Node, target: timedelta | None) -> None:
 def stage_declared_target(node: Node, target: timedelta | None) -> None:
     """`set_declared_target` without the save, for callers that write many nodes in one update."""
     properties = node.properties or {}
-    frequency = properties.setdefault(_SYSTEM_KEY, {}).setdefault(_FREQUENCY_KEY, {})
+    system = properties.setdefault(_SYSTEM_KEY, {})
+    if target != get_declared_target(node):
+        system.pop(_SCHEDULE_OVERRUN_KEY, None)
+    frequency = system.setdefault(_FREQUENCY_KEY, {})
     if target is None:
         frequency.pop(_TARGET_SECONDS_KEY, None)
         frequency.pop(_PINNED_KEY, None)
@@ -226,6 +233,35 @@ def get_plan_floor_clamp(properties: Mapping[str, Any] | None) -> PlanFloorClamp
 
 def plan_floor_clamp_from_properties(properties: Iterable[Mapping[str, Any] | None]) -> PlanFloorClamp | None:
     return next((clamp for props in properties if (clamp := get_plan_floor_clamp(props)) is not None), None)
+
+
+def stage_schedule_overrun(node: Node, overrun: ScheduleOverrun) -> None:
+    properties = node.properties or {}
+    properties.setdefault(_SYSTEM_KEY, {})[_SCHEDULE_OVERRUN_KEY] = {
+        "interval_seconds": int(overrun.interval.total_seconds()),
+        "duration_seconds": int(overrun.duration.total_seconds()),
+        "at": overrun.at.isoformat(),
+    }
+    node.properties = properties
+
+
+def get_schedule_overrun(properties: Mapping[str, Any] | None) -> ScheduleOverrun | None:
+    overrun = (properties or {}).get(_SYSTEM_KEY, {}).get(_SCHEDULE_OVERRUN_KEY)
+    if not overrun:
+        return None
+    return ScheduleOverrun(
+        interval=timedelta(seconds=overrun["interval_seconds"]),
+        duration=timedelta(seconds=overrun["duration_seconds"]),
+        at=datetime.fromisoformat(overrun["at"]),
+    )
+
+
+def latest_schedule_overrun(properties: Iterable[Mapping[str, Any] | None]) -> ScheduleOverrun | None:
+    overruns = [overrun for props in properties if (overrun := get_schedule_overrun(props)) is not None]
+    latest = max(overruns, key=lambda overrun: overrun.at, default=None)
+    if latest is None or latest.at < datetime.now(UTC) - SCHEDULE_OVERRUN_NOTICE_TTL:
+        return None
+    return latest
 
 
 def get_plan_floor_clamp_by_saved_query(team_id: int, saved_query_id: str | uuid.UUID) -> PlanFloorClamp | None:
