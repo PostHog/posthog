@@ -173,23 +173,8 @@ def _candidates(signature: InteractionSignature, data_attributes: list[str]) -> 
         # takes the place of the container, so the clicked element's tag stays part of the identity and a label
         # attribute can still name the control inside it.
         container = identifier
-    if identifier_on_control:
-        identity: dict[str, str] = {"control": identifier}
-    elif label:
-        identity = label
-    elif href:
-        identity = {"href": href}
-    elif container:
-        # Only the element the control sits in names it, and that element holds other controls too.
-        identity = (
-            {"ancestor": container, "tag_name": signature.target_tag}
-            if signature.target_tag
-            else {"ancestor": container}
-        )
-    elif signature.event_type == "submit":
-        # A form rarely has an identifier, a text or a link, but a page seldom has more than one form to submit.
-        identity = {"tag_name": signature.target_tag} if signature.target_tag else {}
-    else:
+    identity = _identity(signature, identifier if identifier_on_control else None, label, href, container)
+    if identity is None:
         return []
     extras: dict[str, dict[str, str] | None] = {
         # The clicked element's tag is a refinement, not part of the identity, because a redesign can swap it, such
@@ -219,6 +204,34 @@ def _candidates(signature: InteractionSignature, data_attributes: list[str]) -> 
             if _anchored(constraints, identifier_on_control):
                 candidates.append(constraints)
     return candidates
+
+
+def _identity(
+    signature: InteractionSignature,
+    control: str | None,
+    label: dict[str, str] | None,
+    href: str | None,
+    container: str | None,
+) -> dict[str, str] | None:
+    """The constraints that pick out the control itself, from the most to the least direct evidence, or None when
+    nothing does. `control` is an identifier on the clicked element, not on something it sits in."""
+    if control:
+        return {"control": control}
+    if label:
+        return label
+    if href:
+        return {"href": href}
+    if container:
+        # Only the element the control sits in names it, and that element holds other controls too.
+        return (
+            {"ancestor": container, "tag_name": signature.target_tag}
+            if signature.target_tag
+            else {"ancestor": container}
+        )
+    if signature.event_type == "submit":
+        # A form rarely has an identifier, a text or a link, but a page seldom has more than one form to submit.
+        return {"tag_name": signature.target_tag} if signature.target_tag else {}
+    return None
 
 
 def _step(signature: InteractionSignature, constraints: dict[str, str], members: list[int]) -> ProposedActionStep:

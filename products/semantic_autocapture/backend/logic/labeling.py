@@ -370,6 +370,13 @@ def merge_near_duplicates(
                 merged_into[candidate] = anchor
                 reasons[candidate] = reason
 
+    return _apply_merges(labels, merged_into, reasons)
+
+
+def _apply_merges(
+    labels: list[ClusterLabel], merged_into: dict[int, int], reasons: dict[int, str]
+) -> list[ClusterLabel]:
+    """Labels in order, each anchor combined with the events merged into it, and every merged event dropped."""
     absorbed: dict[int, list[int]] = {}
     for candidate in sorted(merged_into):
         absorbed.setdefault(merged_into[candidate], []).append(candidate)
