@@ -10,6 +10,7 @@ from products.marketing_analytics.backend.hogql_queries.brand_matcher import Bra
 BRAND_CAMPAIGN_NAME = re.compile(r"(^|[^a-z])(brand|branded|marca)([^a-z]|$)")
 # A campaign that bids on competitors' brands, such as "Competitor brand" or "Marca competencia", buys their names.
 COMPETITOR_CAMPAIGN_NAME = re.compile(r"compet|conquest")
+NON_BRAND_CAMPAIGN_NAME = re.compile(r"(^|[^a-z])(non|no|sin)[^a-z]*(brand|branded|marca)")
 BRAND_CAMPAIGN_TERMS_SUGGESTED = 3
 MAX_SUGGESTIONS = 5
 
@@ -39,7 +40,9 @@ def _brand_campaign_terms(campaign_names: Mapping[str, str], terms: Sequence[Sea
     brand_campaigns = {
         campaign_id
         for campaign_id, name in campaign_names.items()
-        if BRAND_CAMPAIGN_NAME.search(name.lower()) and not COMPETITOR_CAMPAIGN_NAME.search(name.lower())
+        if BRAND_CAMPAIGN_NAME.search(name.lower())
+        and not COMPETITOR_CAMPAIGN_NAME.search(name.lower())
+        and not NON_BRAND_CAMPAIGN_NAME.search(name.lower())
     }
     cost: dict[str, float] = defaultdict(float)
     for row in terms:

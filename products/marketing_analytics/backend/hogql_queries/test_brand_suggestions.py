@@ -47,13 +47,22 @@ class TestBrandSuggestions(SimpleTestCase):
                 [],
                 [("acme", BrandSuggestionSource.BRAND_CAMPAIGN, 0.5)],
             ),
-            (
-                "competitor_campaign_is_not_a_brand_campaign",
-                "sc-domain:useacme.com",
-                "Marca competencia",
-                TERMS,
-                [],
-                [],
+            *(
+                (
+                    f"{kind}_campaign_is_not_a_brand_campaign_{campaign_name}",
+                    "sc-domain:useacme.com",
+                    campaign_name,
+                    TERMS,
+                    [],
+                    [],
+                )
+                for kind, campaign_name in (
+                    ("competitor", "Marca competencia"),
+                    ("non_brand", "Non-brand"),
+                    ("non_brand", "Non Brand"),
+                    ("non_brand", "Non_brand"),
+                    ("non_brand", "Sin marca"),
+                )
             ),
             (
                 "shorter_brand_search_wins_over_one_that_names_it",
