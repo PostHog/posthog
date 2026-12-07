@@ -10,7 +10,8 @@ client used to hand-roll:
 
 - it waits and sends again when the domain's budget sheds the call;
 - it retries a connection error, an allowed timeout, and a transient status (5xx by default) with
-  a capped exponential backoff;
+  a capped exponential backoff and full jitter, so workers that failed together do not retry
+  together;
 - it waits for the vendor's 429, for the time the vendor asks for. When the vendor asks for more
   than the cap, it raises :class:`RequestedWaitTooLong` at once, so the caller or its task retries
   later instead of sending again inside the vendor's window.
@@ -22,6 +23,7 @@ the body.
 """
 
 import time
+import random
 from collections.abc import Callable
 from typing import cast
 
@@ -131,7 +133,7 @@ class PatientCaller:
     ``sleep`` has no default, so every wait is one the caller chose. A caller with a deadline
     passes a ``sleep`` that raises when the wait would pass it. ``before_send`` runs before each
     send, for pacing that the caller owns. ``clock`` gives the UNIX time that a reset header is
-    measured against.
+    measured against, and ``random_fraction`` a number in [0, 1) that scales each backoff.
     """
 
     def __init__(
@@ -141,11 +143,13 @@ class PatientCaller:
         sleep: Callable[[float], None],
         before_send: Callable[[], None] | None = None,
         clock: Callable[[], float] = time.time,
+        random_fraction: Callable[[], float] = random.random,
     ) -> None:
         self._policy = policy
         self._sleep = sleep
         self._before_send = before_send
         self._clock = clock
+        self._random_fraction = random_fraction
 
     def _wait(self, seconds: float) -> None:
         if seconds > 0:
@@ -181,7 +185,8 @@ class PatientCaller:
 
     def _backoff_seconds(self, retry: int) -> float:
         transient = self._policy.transient
-        return min(transient.backoff_base_seconds * 2.0 ** (retry - 1), transient.backoff_cap_seconds)
+        capped = min(transient.backoff_base_seconds * 2.0 ** (retry - 1), transient.backoff_cap_seconds)
+        return self._random_fraction() * capped
 
     def _requested_wait_seconds(self, response: requests.Response) -> float | None:
         rate_limit = self._policy.rate_limit

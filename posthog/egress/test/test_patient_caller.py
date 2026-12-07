@@ -23,6 +23,9 @@ _SECRET = "sk_live_secret_value"
 _URL = f"https://api.example.com/v1/items?token={_SECRET}"
 # 2026-03-06T12:00:00Z
 _NOW = 1_772_798_400.0
+# A backoff is scaled by a random fraction. A fixed one keeps the waits exact, and one under 1 shows
+# which waits are jittered.
+_JITTER = 0.5
 
 
 def _get() -> requests.Response:
@@ -39,7 +42,7 @@ class TestPatientCaller(SimpleTestCase):
         self.sleeps: list[float] = []
 
     def _caller(self, policy: PatiencePolicy) -> PatientCaller:
-        return PatientCaller(policy, sleep=self.sleeps.append, clock=lambda: _NOW)
+        return PatientCaller(policy, sleep=self.sleeps.append, clock=lambda: _NOW, random_fraction=lambda: _JITTER)
 
     @parameterized.expand(
         [
@@ -57,7 +60,7 @@ class TestPatientCaller(SimpleTestCase):
         response = caller.send(_get)
 
         assert response.status_code == 200
-        assert self.sleeps == [1.0]
+        assert self.sleeps == [_JITTER * 1.0]
 
     @parameterized.expand(
         [
@@ -85,7 +88,7 @@ class TestPatientCaller(SimpleTestCase):
         assert "example.com" not in logged
         assert error.request is None and error.response is None
         assert len(responses.calls) == 4
-        assert self.sleeps == [1.0, 2.0, 3.0]
+        assert self.sleeps == [_JITTER * 1.0, _JITTER * 2.0, _JITTER * 3.0]
 
     @parameterized.expand(
         [
@@ -105,7 +108,7 @@ class TestPatientCaller(SimpleTestCase):
                 45.0,
             ),
             ("wait_at_the_cap", RateLimitWaits(max_wait_seconds=60.0), {"Retry-After": "60"}, 60.0),
-            ("no_header_backs_off", RateLimitWaits(), {}, 1.0),
+            ("no_header_backs_off", RateLimitWaits(), {}, _JITTER * 1.0),
         ]
     )
     @responses.activate
