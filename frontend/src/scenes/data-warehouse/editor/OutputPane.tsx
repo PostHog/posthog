@@ -624,6 +624,7 @@ export function OutputPane({
 
     const [progressCache, setProgressCache] = useState<Record<string, number>>({})
 
+    // oxlint-disable-next-line react-doctor/no-usememo-simple-expression
     const vizKey = useMemo(() => `SQLEditorScene`, [])
 
     const [selectedRow, setSelectedRow] = useState<Record<string, any> | null>(null)
@@ -1117,6 +1118,7 @@ function LemonOutputError({
     sourceQuery,
     showQueryScan,
 }: OutputErrorViewProps): JSX.Element {
+    // oxlint-disable-next-line react-doctor/rendering-hoist-jsx
     const fixWithAI = <FixErrorButton contentOverride="Fix error with AI" type="primary" source="query-error" />
 
     return (

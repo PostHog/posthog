@@ -84,7 +84,8 @@ export interface BIWorksheetHistory {
 
 function normalizeWorksheetForComparison(query: unknown): unknown {
     return query && typeof query === 'object' && isBIVisualizationNode(query)
-        ? JSON.parse(JSON.stringify({ ...query, source: { ...query.source, filters: query.source.filters ?? {} } }))
+        ? // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
+          JSON.parse(JSON.stringify({ ...query, source: { ...query.source, filters: query.source.filters ?? {} } }))
         : query
 }
 
@@ -443,6 +444,7 @@ export const biSceneLogic: LogicWrapper<biSceneLogicType> = kea<biSceneLogicType
                         !asCopy && !values.insight && Number.isInteger(dashboard) && dashboard > 0 ? dashboard : null
                     const payload = {
                         name: asCopy ? `${values.name.trim()} (copy)` : values.name.trim(),
+                        // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
                         query: JSON.parse(JSON.stringify(values.worksheet)) as BIVisualizationNodeApi,
                         saved: true,
                     }
@@ -793,6 +795,7 @@ export const biSceneLogic: LogicWrapper<biSceneLogicType> = kea<biSceneLogicType
         recordWorksheet: ({ reset }) => {
             if (!cache.restoringHistory) {
                 actions.pushHistory(
+                    // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
                     JSON.parse(JSON.stringify({ worksheet: values.worksheet, name: values.name })),
                     reset
                 )

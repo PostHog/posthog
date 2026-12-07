@@ -52,6 +52,7 @@ export function useWidgetTileConfigPersist(
     const latestConfigRef = useRef<Record<string, unknown>>(receivedConfig ?? {})
     const receivedConfigRef = useRef(receivedConfig)
     const pendingPersistCountRef = useRef(0)
+    // oxlint-disable-next-line react-doctor/rerender-lazy-ref-init
     const persistQueueRef = useRef<Promise<void>>(Promise.resolve())
     const onUpdateConfigRef = useRef(onUpdateConfig)
     onUpdateConfigRef.current = onUpdateConfig

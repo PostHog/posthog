@@ -13,8 +13,6 @@ import {
     InputGroupAddon,
 } from '@posthog/quill'
 
-import { teamLogic } from 'scenes/teamLogic'
-
 import { dashboardsModel } from '~/models/dashboardsModel'
 
 import { TodayPrimaryDashboardPickerSource, todayPrimaryDashboardLogic } from './todayPrimaryDashboardLogic'
@@ -28,13 +26,13 @@ export function TodayPrimaryDashboardPicker({
     trigger: JSX.Element
     source: TodayPrimaryDashboardPickerSource
 }): JSX.Element {
-    const { currentTeam } = useValues(teamLogic)
+    const { primaryDashboardId } = useValues(todayPrimaryDashboardLogic)
     const { primaryDashboardPickerOpened, setPrimaryDashboard } = useActions(todayPrimaryDashboardLogic)
     const { nameSortedDashboards, dashboardsLoading } = useValues(dashboardsModel)
     const { loadDashboardsIfNeeded } = useActions(dashboardsModel)
     const triggerRef = useRef<HTMLButtonElement>(null)
     const [search, setSearch] = useState('')
-    const primaryId = currentTeam?.primary_dashboard ?? null
+    const primaryId = primaryDashboardId
 
     const nameById = useMemo(
         () => new Map(nameSortedDashboards.filter((d) => !d.deleted).map((d) => [String(d.id), d.name || 'Untitled'])),

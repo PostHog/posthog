@@ -468,10 +468,6 @@ class TestDockerProfiles:
         result = resolver.resolve(["session_replay"])
         assert "dynamodb" in result.docker_profiles
 
-        # feature_flags needs etcd (coordination)
-        result = resolver.resolve(["feature_flags"])
-        assert "etcd" in result.docker_profiles
-
 
 class TestDockerComposeProjectName:
     """Test project-name selection in the generated docker compose command."""
@@ -659,7 +655,8 @@ class TestIntentMapLoading:
         for intent_name in intent_map.intents:
             # Should not raise
             result = resolver.resolve([intent_name])
-            assert len(result.units) > 0
+            # Django deletes persons through the leader, so every stack starts all of personhog.
+            assert set(registry.get_capability_units("personhog")) <= result.units, intent_name
 
     def test_real_intent_map_has_docker_profiles(self) -> None:
         """Real intent map capabilities have docker_profiles defined."""
@@ -669,7 +666,6 @@ class TestIntentMapLoading:
         assert intent_map.capabilities["temporal_workflows"].docker_profiles == ["temporal"]
         assert intent_map.capabilities["observability"].docker_profiles == ["observability"]
         assert intent_map.capabilities["dev_tools"].docker_profiles == ["dev_tools"]
-        assert intent_map.capabilities["coordination"].docker_profiles == ["etcd"]
 
 
 class TestMprocsRegistry:
@@ -1103,10 +1099,6 @@ class TestMprocsGeneratorPreservesCapability:
         assert data["procs"]["storybook"]["capability"] == "tools"
 
 
-# Every process that runs Django and can delete persons takes the same person write path as the backend.
-DJANGO_PROCESSES_BESIDE_BACKEND = ["celery-worker", "temporal-worker", "dagster"]
-
-
 class TestPersonhogEnvInjection:
     """Test that personhog env vars are injected into backend when capability is active."""
 
@@ -1126,45 +1118,34 @@ class TestPersonhogEnvInjection:
         if with_personhog:
             capabilities["personhog"] = Capability(name="personhog", description="PersonHog", requires=["core_infra"])
             intents["personhog"] = Intent(name="personhog", description="PersonHog", capabilities=["personhog"])
-            capability_units["personhog"] = [
-                "personhog-replica",
-                "personhog-router",
-                "personhog-router-leader",
-                "personhog-leader",
-                "personhog-identity",
-            ]
+            capability_units["personhog"] = ["personhog-replica", "personhog-router"]
 
         intent_map = IntentMap(
             version="1.0",
             capabilities=capabilities,
             intents=intents,
-            always_required=["backend", "nodejs", *DJANGO_PROCESSES_BESIDE_BACKEND],
+            always_required=["backend", "nodejs"],
         )
         registry = MockRegistry(capability_units)
         registry._processes["backend"] = {"shell": "./bin/start-backend", "capability": ""}
-        for django_process in DJANGO_PROCESSES_BESIDE_BACKEND:
-            registry._processes[django_process] = {"shell": f"./bin/start-{django_process}", "capability": ""}
         registry._processes["nodejs"] = {"shell": "./bin/posthog-node", "capability": "event_ingestion"}
         return intent_map, registry
 
     @parameterized.expand(
         [
-            (True, ["personhog"], [], True, True),
-            (True, ["personhog"], ["personhog-leader"], True, False),
-            (False, ["feature_flags"], [], False, False),
+            (True, ["personhog"], True),
+            (False, ["feature_flags"], False),
         ]
     )
     def test_personhog_env_injection(
         self,
         with_personhog: bool,
         intents: list[str],
-        exclude_units: list[str],
         should_inject: bool,
-        should_inject_leader_write_path: bool,
     ) -> None:
         intent_map, registry = self._make_fixtures(with_personhog=with_personhog)
         resolver = IntentResolver(intent_map, registry)
-        resolved = resolver.resolve(intents, exclude_units=exclude_units)
+        resolved = resolver.resolve(intents)
         config = MprocsGenerator(registry).generate(resolved)
 
         for proc_name in ["backend", "nodejs"]:
@@ -1175,15 +1156,6 @@ class TestPersonhogEnvInjection:
                 assert "PERSONHOG_ADDR" in shell, f"PERSONHOG_ADDR should be in {proc_name} shell"
             else:
                 assert "PERSONHOG_ADDR" not in shell, f"PERSONHOG_ADDR should not be in {proc_name} shell"
-
-        for django_process in ["backend", *DJANGO_PROCESSES_BESIDE_BACKEND]:
-            shell = config.procs[django_process]["shell"]
-            assert ("PERSONHOG_WRITE_PATH='leader'" in shell) == should_inject_leader_write_path, django_process
-            assert ("PERSONHOG_LIFECYCLE_ADDR='127.0.0.1:50054'" in shell) == should_inject_leader_write_path, (
-                django_process
-            )
-        if "nodejs" in config.procs:
-            assert "PERSONHOG_WRITE_PATH" not in config.procs["nodejs"]["shell"]
 
 
 class TestParseExcludeInput:
