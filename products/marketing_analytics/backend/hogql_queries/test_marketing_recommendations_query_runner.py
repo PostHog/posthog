@@ -856,16 +856,13 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             "1,11,crm pricing,ENABLED,PHRASE\n"
             "1,12,crm demo,ENABLED,EXACT\n"
             "1,13,free trial,ENABLED,BROAD\n"
-            # A paused keyword shows no ads either way.
             "1,11,crm trial,PAUSED,BROAD\n",
         )
         ad_group_table_columns = {"ad_group_id": "Int64", "ad_group_status": "String"}
         ad_groups = self._table(
             "ad_group",
             ad_group_table_columns,
-            ",".join(ad_group_table_columns) + "\n11,ENABLED\n12,ENABLED\n"
-            # A keyword in a paused ad group shows no ads either way.
-            "13,PAUSED\n",
+            ",".join(ad_group_table_columns) + "\n11,ENABLED\n12,ENABLED\n13,PAUSED\n",
         )
         campaign_columns = {
             "campaign_id": "Int64",
@@ -881,7 +878,6 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             ",".join(campaign_columns) + "\n"
             "1,KEYWORD,ENABLED,true,free,BROAD\n"
             "1,KEYWORD,ENABLED,true,trial,BROAD\n"
-            # A positive criterion and a location exclusion are not negative keywords.
             "1,KEYWORD,ENABLED,false,pricing,BROAD\n"
             "1,LOCATION,ENABLED,true,,\n",
         )
