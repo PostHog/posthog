@@ -228,6 +228,32 @@ class TestExternalDataSchema(APIBaseTest):
         assert {k: v for k, v in schema.sync_type_config.items() if k != MANUAL_RUN_REQUESTED_AT_KEY} == expected
         assert schema.manual_sync_pending is True
 
+    def test_sync_now_of_a_paused_source_type_is_refused_and_leaves_the_schema_alone(self) -> None:
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.STRIPE)
+        schema = ExternalDataSchema.objects.create(
+            name="Charge",
+            team=self.team,
+            source=source,
+            should_sync=True,
+            status=ExternalDataSchema.Status.COMPLETED,
+        )
+
+        with (
+            mock.patch(
+                "posthoganalytics.feature_enabled",
+                side_effect=lambda flag, *_, **__: flag == "warehouse-sources-paused",
+            ),
+            mock.patch(
+                "products.warehouse_sources.backend.presentation.views.external_data_schema._trigger_schema_sync"
+            ) as trigger,
+        ):
+            response = self.client.post(f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}/reload/")
+
+        assert response.status_code == 400, response.content
+        trigger.assert_not_called()
+        schema.refresh_from_db()
+        assert schema.status == ExternalDataSchema.Status.COMPLETED
+
     @parameterized.expand(
         [("flag_off", False, True, False), ("flag_on", True, True, True), ("unsupported", True, False, False)]
     )

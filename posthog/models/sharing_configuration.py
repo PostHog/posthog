@@ -5,6 +5,8 @@ from typing import TYPE_CHECKING, Any, cast
 if TYPE_CHECKING:
     from posthog.models.share_password import SharePassword
 
+    from products.access_control.backend.facade.contracts import ObjectAccessRef
+
 from django.conf import settings
 from django.db import models, transaction
 from django.utils import timezone
@@ -283,6 +285,15 @@ class SharingConfiguration(models.Model):
             expiry_delta=timedelta(hours=24),  # 24-hour session duration
             audience=PosthogJwtAudience.SHARING_PASSWORD_PROTECTED,
         )
+
+    def can_access_ref(self, ref: "ObjectAccessRef") -> bool:
+        """Whether the share covers a record a view read through a facade, named by its access reference.
+
+        Only a shared recording is read that way, so any other resource is refused.
+        """
+        if ref.team_id != self.team_id or ref.resource != "session_recording" or self.recording is None:
+            return False
+        return str(self.recording.pk) == ref.id
 
     def can_access_object(self, obj: models.Model):
         if obj.team_id != self.team_id:  # type: ignore

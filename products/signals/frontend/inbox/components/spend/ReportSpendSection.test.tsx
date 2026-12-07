@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { initKeaTests } from '~/test/init'
 
@@ -47,6 +48,15 @@ describe('ReportSpendSection', () => {
             notTracked: 1,
         },
         {
+            name: 'scout-authored report without a scout run receipt, on the Quill page',
+            scoutAuthored: true,
+            scoutSpend: null,
+            header: null,
+            generationRow: false,
+            notTracked: 1,
+            quill: true,
+        },
+        {
             name: 'pipeline report without generation receipts',
             scoutAuthored: false,
             scoutSpend: null,
@@ -54,16 +64,20 @@ describe('ReportSpendSection', () => {
             generationRow: true,
             notTracked: 2,
         },
-    ])('$name', async ({ scoutAuthored, scoutSpend, header, generationRow, notTracked }) => {
+    ])('$name', async ({ scoutAuthored, scoutSpend, header, generationRow, notTracked, quill = false }) => {
         jest.spyOn(api, 'signalsReportSpend').mockResolvedValue({
             generation: amount(null),
             implementation: amount(null),
             shared_scout_runs: amount(scoutSpend),
             scout_authored: scoutAuthored,
         })
-        render(<ReportSpendSection reportId="report-1" />)
+        render(
+            <QuillSurfaceContext.Provider value={quill}>
+                <ReportSpendSection reportId="report-1" />
+            </QuillSurfaceContext.Provider>
+        )
 
-        await userEvent.click(screen.getByText('Usage'))
+        await userEvent.click(screen.getByText(quill ? 'Spend' : 'Usage'))
         await waitFor(() => expect(document.querySelector('[data-attr="report-spend"]')).toBeInTheDocument())
 
         expect(document.querySelector('[data-attr="report-spend-total"]')?.textContent ?? null).toBe(header)

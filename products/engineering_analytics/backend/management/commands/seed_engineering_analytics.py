@@ -1212,12 +1212,12 @@ def _seed_ci_failure_logs(team: Team, jobs: list[dict[str, Any]]) -> int:
 
 
 def _warehouse_endpoint() -> str:
-    # ClickHouse runs in docker, so it reaches a localhost object-storage endpoint through the docker host.
+    # ClickHouse runs in docker-compose, and the host publishes object storage on loopback only.
     endpoint = settings.OBJECT_STORAGE_ENDPOINT.rstrip("/")
     parsed = urlparse(endpoint)
     if parsed.hostname not in {"localhost", "127.0.0.1"}:
         return endpoint
-    netloc = f"host.docker.internal:{parsed.port}" if parsed.port else "host.docker.internal"
+    netloc = f"objectstorage:{parsed.port}" if parsed.port else "objectstorage"
     return urlunparse(parsed._replace(netloc=netloc))
 
 

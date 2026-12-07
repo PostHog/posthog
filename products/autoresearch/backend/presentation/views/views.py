@@ -74,6 +74,7 @@ from .serializers import (
     OnlinePerformanceSerializer,
     OpenTrainingRunSerializer,
     ProjectLimitsSerializer,
+    ProjectLimitsUpdateSerializer,
     RecordIterationSerializer,
     ResolvedTemplateSerializer,
     ResolveTemplateRequestSerializer,
@@ -191,6 +192,7 @@ class AutoresearchPipelineViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet)
         "archive",
         "pause",
         "resume",
+        "update_limits",
     ]
     permission_classes = [AutoresearchAccessPermission]
     serializer_class = AutoresearchPipelineSerializer
@@ -206,6 +208,11 @@ class AutoresearchPipelineViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet)
         if self.action == "start_training":
             raise PermissionDenied(
                 "Training cannot be started from inside a sandbox. Start training from the pipeline's page in PostHog."
+            )
+        # The training spend cap bounds what sandboxes cost, so no sandbox agent may change it.
+        if self.action == "update_limits":
+            raise PermissionDenied(
+                "The training budget cannot be changed from inside a sandbox. Change it in PostHog instead."
             )
         # A sandbox token carries team-wide autoresearch:write, and the training agent writes only
         # through its run, so a confused or injected agent must not reach pipeline writes. A
@@ -356,6 +363,39 @@ class AutoresearchPipelineViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet)
     @action(detail=False, methods=["get"], url_path="limits", pagination_class=None)
     def limits(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         return Response(ProjectLimitsSerializer(instance=api.get_project_limits(self.team_id)).data)
+
+    @validated_request(
+        request_serializer=ProjectLimitsUpdateSerializer,
+        responses={
+            200: OpenApiResponse(
+                response=ProjectLimitsSerializer, description="The project's limits after the change."
+            ),
+            400: OpenApiResponse(
+                description=(
+                    "The budget is above training_spend_ceiling_usd_per_month, which the error names, "
+                    "or the body names a limit only staff can change."
+                )
+            ),
+            403: OpenApiResponse(description="The request came from inside a sandbox."),
+        },
+        operation_id="autoresearch_limits_partial_update",
+        summary="Change the project's training budget",
+        description=(
+            "Set the project's own monthly budget for sandbox training, in whole US dollars, up to the ceiling that "
+            "the limits endpoint reports. At the budget a new training run is refused, a run in progress finishes, "
+            "and scoring continues. The month is the UTC calendar month. Null clears the project's budget, so the "
+            "ceiling applies. The other limits can only be changed by staff. The change is recorded in the activity log."
+        ),
+    )
+    @limits.mapping.patch
+    def update_limits(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        try:
+            project_limits = api.set_project_training_spend_cap(
+                self.team_id, request.validated_data["max_training_spend_usd_per_month"]
+            )
+        except AutoresearchConflict as exc:
+            raise ValidationError({"max_training_spend_usd_per_month": str(exc)}) from exc
+        return Response(ProjectLimitsSerializer(instance=project_limits).data)
 
     @validated_request(
         request_serializer=ResolveTemplateRequestSerializer,
@@ -1298,6 +1338,8 @@ class AutoresearchSuggestionViewSet(TeamAndOrgViewSetMixin, viewsets.GenericView
                 priority=data.get("priority", "consider"),
                 # The permission class rejects anonymous callers, so this is always a real user.
                 created_by=cast(User, request.user),
+                from_training_agent=is_sandbox_origin_request(request)
+                and _is_training_agent_sandbox(request, self.team_id),
             )
         except PipelineNotFound as exc:
             raise NotFound(str(exc)) from exc

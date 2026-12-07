@@ -81,6 +81,7 @@ export function QuillProductAccessRules({
 
     return (
         <QuillAccessDetailSection title="Products" description={`The access this ${subjectNoun} has to each product.`}>
+            {/* oxlint-disable-next-line react-doctor/context-provider-value-from-unmemoized-local-literal */}
             <ProductRowEditingContext.Provider value={rowEditing}>
                 <DataTable
                     className="rounded-md border border-border"
