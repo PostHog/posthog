@@ -1055,7 +1055,7 @@ class VercelIntegration:
         return None
 
     @staticmethod
-    def _authenticate_and_login_user(request, claims: VercelUserClaims, resource_id: str | None) -> User:
+    def _authenticate_and_login_user(request: HttpRequest, claims: VercelUserClaims, resource_id: str | None) -> User:
         try:
             user = VercelIntegration._find_sso_user(claims)
         except ExclusiveMembershipError:
