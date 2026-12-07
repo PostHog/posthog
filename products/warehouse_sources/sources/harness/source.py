@@ -67,7 +67,8 @@ class HarnessSource(ResumableSource[HarnessSourceConfig, HarnessResumeConfig]):
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        return build_endpoint_schemas(ENDPOINTS, {}, names)
+        # License usage reads the whole account, and a Harness user reported HTTP 500 from its route, so a user must select it.
+        return build_endpoint_schemas(ENDPOINTS, {}, names, should_sync_default={"license_usage": False})
 
     def validate_credentials(
         self,

@@ -10,8 +10,13 @@ REGIONS = {
 }
 
 AUTH_ERROR = "Harness rejected your API key. Create a new token and reconnect."
-PERMISSION_ERROR = "Your Harness token needs view permission for this table in the selected project."
+PERMISSION_ERROR = (
+    "Your Harness token needs view permission for this table. Grant it in the selected project, "
+    "or in your account for the organizations, projects, and license usage tables."
+)
+LICENSE_USAGE_ERROR = "Harness returned no Continuous Delivery license usage. Check that your account has a CD license."
 REGION_ERROR = "Select a supported Harness region."
+LICENSE_USAGE_MODULE = "CD"
 
 
 @frozen
@@ -99,7 +104,7 @@ ENDPOINTS = {
         ),
     ),
     "license_usage": HarnessEndpoint(
-        path="/ng/api/usage/CD",
+        path=f"/ng/api/usage/{LICENSE_USAGE_MODULE}",
         primary_keys=("module", "cdLicenseType"),
         scope="account",
         paginated=False,

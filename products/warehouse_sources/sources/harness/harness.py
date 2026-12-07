@@ -7,6 +7,8 @@ from requests.exceptions import HTTPError
 from products.warehouse_sources.sources.harness.settings import (
     AUTH_ERROR,
     ENDPOINTS,
+    LICENSE_USAGE_ERROR,
+    LICENSE_USAGE_MODULE,
     PERMISSION_ERROR,
     REGION_ERROR,
     REGIONS,
@@ -103,9 +105,13 @@ def make_client(config: "HarnessSourceConfig") -> RESTClient:
     )
 
 
-def license_usage_params(license_type: str) -> dict[str, Any]:
+def license_usage_params(license_type: str, timestamp: int) -> dict[str, Any]:
+    return {"CDLicenseType": license_type, "timestamp": timestamp}
+
+
+def now_ms() -> int:
     # Harness reports the usage as of `timestamp`, in milliseconds since the Unix epoch.
-    return {"CDLicenseType": license_type, "timestamp": to_epoch(datetime.now(UTC), "ms")}
+    return to_epoch(datetime.now(UTC), "ms")
 
 
 def validate_credentials(config: "HarnessSourceConfig", schema_name: str | None = None) -> tuple[bool, str | None]:
@@ -125,9 +131,9 @@ def validate_credentials(config: "HarnessSourceConfig", schema_name: str | None 
     if probe.paginated:
         params[probe.page_param] = 0
     if probe.license_types:
-        params.update(license_usage_params(probe.license_types[0]))
+        params.update(license_usage_params(probe.license_types[0], now_ms()))
     try:
-        next(
+        page = next(
             client.paginate(
                 path=endpoint["path"] or "",
                 method=endpoint["method"] or "GET",
@@ -147,6 +153,8 @@ def validate_credentials(config: "HarnessSourceConfig", schema_name: str | None 
         if status in (400, 404):
             return False, "Check your Harness account, organization, project, and region."
         raise
+    if probe.license_types and not page:
+        return False, LICENSE_USAGE_ERROR
     return True, None
 
 
@@ -173,14 +181,22 @@ def license_usage_rows(config: "HarnessSourceConfig", name: str) -> Iterator[lis
     request = endpoint_config(config, name)
     normalize_row = row_normalizer(name)
     client = make_client(config)
+    timestamp = now_ms()
     for license_type in endpoint.license_types:
-        for page in client.paginate(
-            path=endpoint.path,
-            params={**(request["params"] or {}), **license_usage_params(license_type)},
-            data_selector=endpoint.data_selector,
-            data_selector_required=True,
-        ):
-            yield [normalize_row({**row, "cdLicenseType": license_type}) for row in page]
+        rows = [
+            row
+            for page in client.paginate(
+                path=endpoint.path,
+                params={**(request["params"] or {}), **license_usage_params(license_type, timestamp)},
+                data_selector=endpoint.data_selector,
+                data_selector_required=True,
+            )
+            for row in page
+        ]
+        # A full refresh with a missing license type would delete that type's row from the last sync.
+        if len(rows) != 1:
+            raise ValueError(f"Harness returned {len(rows)} license usage objects for {license_type}, expected 1.")
+        yield [normalize_row({"module": LICENSE_USAGE_MODULE, **rows[0], "cdLicenseType": license_type})]
 
 
 def harness_source(
