@@ -35,6 +35,13 @@ HEADER_AUTHORIZATION = "authorization"
 HEADER_ACTION = "x-connector-action"
 HEADER_IDEMPOTENT = "x-connector-idempotent"
 HEADER_REQUEST_ID = "x-request-id"
+# The router's remaining time budget for the call, in milliseconds. The service cannot read gRPC's own
+# deadline, so the router sends it again in this header.
+HEADER_DEADLINE_MS = "x-connector-deadline-ms"
+
+
+# What `json.loads` can return. A result must be one, because it crosses the wire as JSON.
+type JsonValue = None | bool | int | float | str | list[JsonValue] | dict[str, JsonValue]
 
 
 class ContractError(ValueError):
@@ -234,7 +241,7 @@ class ActionResponse:
     contract_version: int = CONTRACT_VERSION
     ok: bool
     # A result can hold secrets or customer rows, for example a webhook signing secret or preview rows.
-    result: Any | None = field(repr=False)
+    result: JsonValue = field(repr=False)
     error: GatewayError | None
     duration_ms: int
 
