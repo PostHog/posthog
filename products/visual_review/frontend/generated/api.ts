@@ -91,7 +91,7 @@ export const getVisualReviewReposCreateUrl = (projectId: string) => {
 }
 
 /**
- * Create a new repo.
+ * Create a new repo. The project's GitHub integration must cover it, and no other project may have it.
  */
 export const visualReviewReposCreate = async (
     projectId: string,

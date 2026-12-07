@@ -10,7 +10,7 @@
 import * as zod from 'zod'
 
 /**
- * Create a new repo.
+ * Create a new repo. The project's GitHub integration must cover it, and no other project may have it.
  */
 export const VisualReviewReposCreateBody = /* @__PURE__ */ zod.object({
     repo_full_name: zod.string(),
