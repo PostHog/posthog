@@ -5303,12 +5303,11 @@ class HogFlowInvocationSerializer(serializers.Serializer):
     )
     globals = serializers.DictField(
         write_only=True,
-        required=False,
         help_text=(
-            "Test trigger payload, typically {event, person, groups}. Shape it like the trigger's real payload: "
-            "an event matching the trigger filters for event triggers, or for an internal-event trigger an event "
-            "named in its filters.events (e.g. $slack_message_received with Slack properties like channel, user, "
-            "text, ts) and no person."
+            "Test trigger payload: {event, person, groups}. event is required for every trigger type. Shape it like "
+            "the trigger's real payload: an event matching the trigger filters for event triggers, or for an "
+            "internal-event trigger an event named in its filters.events (e.g. $slack_message_received with Slack "
+            "properties like channel, user, text, ts) and no person."
         ),
     )
     mock_async_functions = serializers.BooleanField(
@@ -5343,6 +5342,16 @@ class HogFlowInvocationSerializer(serializers.Serializer):
             "returns a non-null 'draft'; it can't be combined with an explicit configuration override."
         ),
     )
+
+    def validate_globals(self, value: dict[str, Any]) -> dict[str, Any]:
+        # The executor refuses a test run without an event, so refuse it here with a reason the caller can act on.
+        if not isinstance(value.get("event"), dict):
+            raise serializers.ValidationError(
+                "globals.event is required for every trigger type: an object like {event, distinct_id, properties}. "
+                "For an event trigger, use an event that matches the trigger filters.",
+                code="missing_event",
+            )
+        return value
 
 
 class HogFlowPublishRequestSerializer(serializers.Serializer):

@@ -13429,6 +13429,8 @@ export namespace Schemas {
       scatter?: ScatterChartSettings | null;
       seriesBreakdownColumn?: string | null;
       showAnnotations?: boolean | null;
+      /** Dashes each line and area series into its last point, for a last row whose period is still in progress. */
+      showLastPointAsIncomplete?: boolean | null;
       showLegend?: boolean | null;
       showMovingAverage?: boolean | null;
       showNullsAsZero?: boolean | null;
@@ -13697,6 +13699,14 @@ export namespace Schemas {
       referenceLines?: ReferenceLines | null;
     }
 
+    export type PivotInitialState = typeof PivotInitialState[keyof typeof PivotInitialState];
+
+
+    export const PivotInitialState = {
+      Expanded: 'expanded',
+      Collapsed: 'collapsed',
+    } as const;
+
     export type Operator1 = typeof Operator1[keyof typeof Operator1];
 
 
@@ -13846,6 +13856,8 @@ export namespace Schemas {
       missingDates?: MissingDates | null;
       /** Split the returned groups into charts using these ordered dimension IDs. */
       panes?: BIPaneSettings | null;
+      /** Initial state of row and column groups, including on dashboard tiles. Unset means expanded. */
+      pivotInitialState?: PivotInitialState | null;
       /** Executable catalog query snapshot. Dates and grouping belong to the definition, not the shelves. */
       querySnapshot?: HogQLQuery | null;
       resultFilterGroup?: BIConditionGroup | null;
@@ -41996,6 +42008,10 @@ export namespace Schemas {
       readonly gate: RunGateEnum;
       /** How many open approvals this run rests on have a baseline that changed after the approval, because another pull request merged a different picture for the same snapshot. A run that would pass gets a failing commit status while this is above 0. Update the branch and review the new run. Only for current `commit_status` pull request runs, and only on the single-run read: 0 elsewhere and in lists. */
       readonly stale_approval_count: number;
+      /** The identifiers of the snapshots counted in `stale_approval_count`, sorted. Empty wherever `stale_approval_count` is 0. */
+      readonly stale_approval_identifiers: readonly string[];
+      /** Whether a finalize leaves the run red because of stale approvals. False when finalizing replaces each of them, which happens when another merge landed the same picture this run shows for the snapshot. When true, update the branch and review the new run instead. */
+      readonly stale_approvals_block_finalize: boolean;
       id: string;
       repo_id: string;
       status: string;
@@ -64318,7 +64334,7 @@ export namespace Schemas {
     }
 
     /**
-     * Test trigger payload, typically {event, person, groups}. Shape it like the trigger's real payload: an event matching the trigger filters for event triggers, or for an internal-event trigger an event named in its filters.events (e.g. $slack_message_received with Slack properties like channel, user, text, ts) and no person.
+     * Test trigger payload: {event, person, groups}. event is required for every trigger type. Shape it like the trigger's real payload: an event matching the trigger filters for event triggers, or for an internal-event trigger an event named in its filters.events (e.g. $slack_message_received with Slack properties like channel, user, text, ts) and no person.
      */
     export type HogFlowInvocationGlobals = { [key: string]: unknown };
 
@@ -64442,8 +64458,8 @@ export namespace Schemas {
     export interface HogFlowInvocation {
       /** Optional override; omit to use saved definition. */
       configuration?: HogFlowTestConfiguration;
-      /** Test trigger payload, typically {event, person, groups}. Shape it like the trigger's real payload: an event matching the trigger filters for event triggers, or for an internal-event trigger an event named in its filters.events (e.g. $slack_message_received with Slack properties like channel, user, text, ts) and no person. */
-      globals?: HogFlowInvocationGlobals;
+      /** Test trigger payload: {event, person, groups}. event is required for every trigger type. Shape it like the trigger's real payload: an event matching the trigger filters for event triggers, or for an internal-event trigger an event named in its filters.events (e.g. $slack_message_received with Slack properties like channel, user, text, ts) and no person. */
+      globals: HogFlowInvocationGlobals;
       /** True (default) mocks HTTP/email/SMS. False fires real side effects. */
       mock_async_functions?: boolean;
       /** Start execution from this action ID instead of the trigger. Each test run executes a single node and returns the next action id. */
@@ -66253,6 +66269,7 @@ export namespace Schemas {
       StrikingDistance: 'striking_distance',
       KeywordTracking: 'keyword_tracking',
       ConversionMismatch: 'conversion_mismatch',
+      SearchSettings: 'search_settings',
     } as const;
 
     export type MarketingAnalyticsRecommendationIdentitySourceType = typeof MarketingAnalyticsRecommendationIdentitySourceType[keyof typeof MarketingAnalyticsRecommendationIdentitySourceType];
@@ -67115,6 +67132,14 @@ export namespace Schemas {
       Connect: 'connect',
     } as const;
 
+    export type MetricsStatGoodDirection = typeof MetricsStatGoodDirection[keyof typeof MetricsStatGoodDirection];
+
+
+    export const MetricsStatGoodDirection = {
+      Up: 'up',
+      Down: 'down',
+    } as const;
+
     export type MetricsStatSummary = typeof MetricsStatSummary[keyof typeof MetricsStatSummary];
 
 
@@ -67171,6 +67196,8 @@ export namespace Schemas {
       nullMode?: MetricsNullMode | null;
       /** How scalar panels and legend calcs collapse a series to one number. */
       reduce?: MetricsReducer | null;
+      /** `stat` display only: which direction of change counts as good, which sets the change pill's color. */
+      statGoodDirection?: MetricsStatGoodDirection | null;
       /** `stat` display only: whether a graph of the series shows under the value. */
       statSparkline?: boolean | null;
       /** `stat` display only: which summary the headline value shows. */
@@ -70481,6 +70508,11 @@ export namespace Schemas {
       title: string;
       /** Project-specific evidence for this suggestion, in prose. */
       why_here: string;
+      /**
+         * One plain sentence saying what the scout would do. Blank on batches stored before the field existed, so a client falls back to `description`, then to the first sentence of `why_here`.
+         * @maxLength 200
+         */
+      goal?: string;
       /** Custom only: the one-line description the scout would be created with. */
       description: string;
       /** Custom only: the complete skill body the scout would be created with. */
@@ -90178,6 +90210,29 @@ export namespace Schemas {
       readonly steps: readonly ReportPlanStep[];
     }
 
+    export interface ReportOpenCheck {
+      /** The follow-up check's ID. */
+      id: string;
+      /** Short label for what the check expects after the fix ships. */
+      title: string;
+      /** `metric_threshold` compares one query result with a target. `agent` has a scout judge the claim.
+       *
+       * * `metric_threshold` - Metric Threshold
+       * * `agent` - Agent */
+      kind: SignalReportCheckKindEnum;
+      /** `pending` waits for the fix to ship: for Monitoring to start where the organization has it on, otherwise for the report to resolve. `active` is scheduled to run.
+       *
+       * * `pending` - Pending
+       * * `active` - Active
+       * * `passed` - Passed
+       * * `failed` - Failed
+       * * `errored` - Errored
+       * * `inconclusive` - Inconclusive
+       * * `expired` - Expired
+       * * `cancelled` - Cancelled */
+      status: SignalReportCheckStatusEnum;
+    }
+
     export interface ReportMonitoringSummary {
       /** Where the Monitoring period stands. `not_on_track`: a check's latest interim reading misses its target. `awaiting_reading`: a metric check has no interim reading yet. `readings_hidden`: this viewer may not read the data of a metric check whose readings would decide the state. `on_track`: every metric check's latest reading meets its target. `final_check_only`: no metric check takes interim readings, so the outcome waits for the final checks. `window_ended`: every observation window has ended and final verification is due or running.
        *
@@ -90377,6 +90432,11 @@ export namespace Schemas {
       readonly ranking: ReportRanking;
       /** The plan this report leads or is a step of, with every step in it. A report that other reports link to with `part_of` is a plan. Null when the report is in no plan, and always null in list responses, because finding a plan's steps costs several queries per report. */
       readonly plan: ReportPlan | null;
+      /**
+         * Follow-up checks that will test whether this report's fix worked, and have no verdict yet, newest first. Empty when there are none. Always null in list responses.
+         * @nullable
+         */
+      readonly open_checks: readonly ReportOpenCheck[] | null;
       /**
          * Sort key from the ranker named by the list response's ranker field, for sort=recommended and sort=personal only. Lower keys rank first, so rows from several requests merge in the order of one request. The priority ranker uses the priority rank only, from 0 (P0) to 5 (no priority). For the personal ranker, a report in the stored personal ranking gets its position in that ranking from 0, and every other report gets the number of those positions plus its priority rank. Null for every other sort.
          * @nullable
@@ -101389,6 +101449,13 @@ export namespace Schemas {
       tabs?: PinnedSceneTab[];
       /** Tab descriptor for the user's chosen home page — the destination opened when they click the PostHog logo or hit `/`. Set to a tab descriptor to pick a homepage, send `null` or `{}` to clear it and fall back to the project default. */
       homepage?: PinnedSceneTab | null;
+      /**
+         * ID of the dashboard on the user's Today page in the current project. Setting it, or sending `null` for no dashboard, applies to this user only and replaces the project's `primary_dashboard` for them. The dashboard must belong to the current project and be visible to the user.
+         * @nullable
+         */
+      primary_dashboard?: number | null;
+      /** Whether the user has chosen their own Today dashboard. When false, `primary_dashboard` is null and the project's `primary_dashboard` applies. */
+      readonly primary_dashboard_is_personal?: boolean;
     }
 
     /**
@@ -106932,7 +106999,7 @@ export namespace Schemas {
       events_queued_for_deletion: boolean;
       /** Whether recording deletion was requested for the matched persons. If a deletion was already queued for a person, it will not be duplicated. */
       recordings_queued_for_deletion: boolean;
-      /** Persons whose deletion did not fully complete in this request. Each entry contains 'person_uuid' and 'step', the deletion step that failed for that person. Failures are reported here rather than as an error status, so a 202 with entries means those persons were not deleted and the request should be retried for them. Two steps are exceptions, and retrying won't find these persons. For 'log_activity', the person was deleted, but the activity log entry was not written. For 'publish_clickhouse_tombstone', the person was deleted, but it can still show in analytics until a weekly cleanup job removes it. Always empty when the deletion was queued (see persons_queued_for_deletion). Contact support if this persists. */
+      /** Persons whose deletion did not fully complete in this request. Each entry contains 'person_uuid' and 'step', the deletion step that failed for that person. Failures are reported here rather than as an error status, so a 202 with entries means those persons were not deleted and the request should be retried for them. The exception is 'log_activity': the person was deleted, but the activity log entry was not written, and retrying won't find the person. Always empty when the deletion was queued (see persons_queued_for_deletion). Contact support if this persists. */
       deletion_errors?: PersonBulkDeleteResponseDeletionErrorsItem[];
     }
 
@@ -107597,6 +107664,13 @@ export namespace Schemas {
       tabs?: PinnedSceneTab[];
       /** Tab descriptor for the user's chosen home page — the destination opened when they click the PostHog logo or hit `/`. Set to a tab descriptor to pick a homepage, send `null` or `{}` to clear it and fall back to the project default. */
       homepage?: PinnedSceneTab | null;
+      /**
+         * ID of the dashboard on the user's Today page in the current project. Setting it, or sending `null` for no dashboard, applies to this user only and replaces the project's `primary_dashboard` for them. The dashboard must belong to the current project and be visible to the user.
+         * @nullable
+         */
+      primary_dashboard?: number | null;
+      /** Whether the user has chosen their own Today dashboard. When false, `primary_dashboard` is null and the project's `primary_dashboard` applies. */
+      readonly primary_dashboard_is_personal: boolean;
     }
 
     export interface PinnedTaskIdsResponse {
@@ -116738,7 +116812,7 @@ export namespace Schemas {
      * Request body for triggering a metrics recalculation.
      */
     export interface RecalculateMetricsRequest {
-      /** What triggered this recalculation (manual is the default for user-initiated runs). Only client triggers are accepted; agent_mcp, timeseries_sync and scheduled are set by the server.
+      /** What triggered this recalculation (manual is the default for user-initiated runs). Only client triggers are accepted; agent_mcp, api, api_retry, timeseries_sync and scheduled are set by the server. A request authenticated with an API key or OAuth token is recorded as api_retry when it sends manual_retry, metric_config_change or heal_latest_run, and as api otherwise.
        *
        * * `manual` - Manual
        * * `manual_retry` - Manual Retry
@@ -116789,6 +116863,7 @@ export namespace Schemas {
      * * `striking_distance` - Striking Distance
      * * `keyword_tracking` - Keyword Tracking
      * * `conversion_mismatch` - Conversion Mismatch
+     * * `search_settings` - Search Settings
      */
     export type RecommendationRuleEnum = typeof RecommendationRuleEnum[keyof typeof RecommendationRuleEnum];
 
@@ -116806,6 +116881,7 @@ export namespace Schemas {
       StrikingDistance: 'striking_distance',
       KeywordTracking: 'keyword_tracking',
       ConversionMismatch: 'conversion_mismatch',
+      SearchSettings: 'search_settings',
     } as const;
 
     /**
@@ -116832,7 +116908,8 @@ export namespace Schemas {
        * * `spend_without_conversions` - Spend Without Conversions
        * * `striking_distance` - Striking Distance
        * * `keyword_tracking` - Keyword Tracking
-       * * `conversion_mismatch` - Conversion Mismatch */
+       * * `conversion_mismatch` - Conversion Mismatch
+       * * `search_settings` - Search Settings */
       rule: RecommendationRuleEnum;
       /** The ad platform the ids belong to.
        *
@@ -118246,6 +118323,11 @@ export namespace Schemas {
       readonly ranking: ReportRanking;
       /** The plan this report leads or is a step of, with every step in it. A report that other reports link to with `part_of` is a plan. Null when the report is in no plan, and always null in list responses, because finding a plan's steps costs several queries per report. */
       readonly plan: ReportPlan | null;
+      /**
+         * Follow-up checks that will test whether this report's fix worked, and have no verdict yet, newest first. Empty when there are none. Always null in list responses.
+         * @nullable
+         */
+      readonly open_checks: readonly ReportOpenCheck[] | null;
     }
 
     /**

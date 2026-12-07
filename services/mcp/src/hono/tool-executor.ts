@@ -1185,9 +1185,10 @@ export class ToolExecutor {
      */
     private builtInSkillHint(state: ResolvedState): BuiltInSkillHint {
         const learnAvailable = this.instructionsBuilder.execSkillsEnabled(state)
-        const catalog = learnAvailable ? this.servedSkillCatalog(state) : this.skillCatalogService?.getCatalog()
+        const served = learnAvailable ? this.servedSkillCatalog(state) : undefined
         return {
-            isBuiltIn: (name) => catalog?.has(name) === true,
+            isBuiltIn: (name) =>
+                learnAvailable ? served?.has(name) === true : this.skillCatalogService?.isInRelease(name) === true,
             learnAvailable,
         }
     }
@@ -1286,8 +1287,8 @@ export class ToolExecutor {
                         if (execMetrics.skillLookupMissKind) {
                             return
                         }
-                        // The full catalog tells a skill the served-skills filter hides from one that does not exist.
-                        execMetrics.skillLookupMissKind = this.skillCatalogService?.getCatalog()?.has(skill)
+                        // The release tells a skill the served-skills filter hides from one that does not exist.
+                        execMetrics.skillLookupMissKind = this.skillCatalogService?.isInRelease(skill)
                             ? 'not_served'
                             : 'unknown'
                         execMetrics.missedSkillName = skill

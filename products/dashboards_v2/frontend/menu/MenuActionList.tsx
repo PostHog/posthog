@@ -238,7 +238,12 @@ function MenuEntry({ action, parts }: { action: MenuAction; parts: MenuParts }):
             <Group>
                 <Label>{action.label}</Label>
                 {/* The menu reads letters as a jump to an entry, so typing stays in the form. Escape still closes it. */}
-                <div onKeyDown={(event) => event.key !== 'Escape' && event.stopPropagation()}>{action.inlineForm}</div>
+                <div
+                    className="MenuActionList__form"
+                    onKeyDown={(event) => event.key !== 'Escape' && event.stopPropagation()}
+                >
+                    {action.inlineForm}
+                </div>
             </Group>
         )
     }

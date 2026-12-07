@@ -62,7 +62,8 @@ from products.replay_vision.backend.core.constants import VISION_SIGNALS_SOURCE_
 from products.replay_vision.backend.core.scanners.monitor import MonitorVerdict
 from products.replay_vision.backend.error_kinds import ERROR_REASON_HELP_TEXT
 from products.replay_vision.backend.experiment_variants import UNATTRIBUTED_VARIANT
-from products.replay_vision.backend.highlight_rank import ISSUE_CATEGORIES, current_ranks
+from products.replay_vision.backend.highlight_rank.rank_store import current_ranks
+from products.replay_vision.backend.highlight_rank.taxonomy import ISSUE_CATEGORIES
 from products.replay_vision.backend.highlight_themes import MAX_SUGGESTED_QUERIES, theme_suggestions
 from products.replay_vision.backend.models.replay_observation import (
     IN_FLIGHT_STATUSES,

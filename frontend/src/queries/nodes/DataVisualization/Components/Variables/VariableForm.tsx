@@ -82,6 +82,7 @@ export const VariableForm = ({
 }: VariableFormProps): JSX.Element => {
     const codeNameFallback = getCodeName(variable.name)
     const referenceCodeName = variable.code_name || codeNameFallback
+    // oxlint-disable-next-line react-doctor/rendering-hoist-jsx
     const nameLabel = (
         <span className="inline-flex items-center gap-1">
             Name
