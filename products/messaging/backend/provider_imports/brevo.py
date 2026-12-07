@@ -8,6 +8,7 @@ Lists page by offset, oldest first, so a record added while a step runs lands at
 from the offset it saved.
 """
 
+import re
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -16,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any
 
+from django.conf import settings
 from django.db import transaction
 from django.utils.dateparse import parse_datetime
 
@@ -94,12 +96,13 @@ MISSING_KEY_MESSAGE = "Enter your Brevo API key. PostHog doesn't keep it between
 EXPIRED_KEY_MESSAGE = "PostHog deleted the Brevo API key when this import ended. Start a new import."
 INVALID_KEY_MESSAGE = (
     "Brevo rejected this API key. Check that you copied all of it and that it's still active on your Brevo API keys "
-    "page. If Brevo blocks API calls from unknown IP addresses in your account, allow them for this key and try again."
+    "page."
 )
 SMTP_KEY_MESSAGE = (
     "This is a Brevo SMTP key, which can only send email. Create an API key on the API keys tab instead, and try again."
 )
-TOO_LITTLE_ACCESS_MESSAGE = "This Brevo API key can't read all of your data. Use a key without restrictions."
+TOO_LITTLE_ACCESS_MESSAGE = "Brevo didn't let this API key read all of your data."
+STILL_REFUSED_MESSAGE = "If Brevo still refuses it, contact Brevo support to check what the key can read."
 RATE_LIMITED_MESSAGE = "Brevo asked PostHog to slow down. Try again in a few minutes."
 SMTP_KEY_PREFIX = "xsmtpsib-"
 IMPORT_TAG = "imported-from-brevo"
@@ -137,7 +140,8 @@ _SUPPRESSIONS: dict[str, tuple[SuppressionSource, str]] = {
     "contactFlaggedAsSpam": (SuppressionSource.COMPLAINT, "Imported from Brevo (spam complaint)"),
     "adminBlocked": (SuppressionSource.MANUAL, "Imported from Brevo (blocked by your team)"),
 }
-# Only a hard bounce blocks transactional email in PostHog, so it wins over another reason for the same address.
+# Every reason here blocks all email. A hard bounce means the address can't receive mail at all, so it wins over another
+# reason for the same address.
 _SUPPRESSION_RANK = {SuppressionSource.BOUNCE: 3, SuppressionSource.COMPLAINT: 2, SuppressionSource.MANUAL: 1}
 _UNSUBSCRIBED_REASONS = frozenset({"unsubscribedViaEmail", "unsubscribedViaApi", "unsubscribedViaMA"})
 
@@ -206,8 +210,8 @@ class BrevoImportProvider(ImportProvider):
             ),
             count_labels=(
                 ("bounced", "Hard bounces, which block all email"),
-                ("complained", "Spam complaints, which block marketing email only. Brevo blocks all email to them."),
-                ("manual", "Blocked by your team, which block marketing email only. Brevo blocks all email to them."),
+                ("complained", "Spam complaints, which block all email"),
+                ("manual", "Blocked by your team, which block all email"),
                 (
                     "unsubscribed",
                     "Unsubscribed, now opted out of all marketing email. PostHog still sends them transactional email.",
@@ -338,6 +342,21 @@ class BrevoImportProvider(ImportProvider):
                     raise UnknownImportStep(f"Brevo has no import step named {step}.")
 
 
+def _ip_guidance() -> str:
+    # Brevo refuses a key used from an IP address the account hasn't authorized. PostHog calls Brevo from its static
+    # addresses, so the account can authorize those and keep the restriction on.
+    addresses = settings.PUBLIC_EGRESS_IP_ADDRESSES
+    if addresses:
+        return (
+            "If your Brevo account only accepts API calls from authorized IP addresses, add PostHog's to that list: "
+            f"{', '.join(addresses)}. Then try again."
+        )
+    return (
+        "If your Brevo account only accepts API calls from authorized IP addresses, contact PostHog support for the "
+        "addresses to add to that list."
+    )
+
+
 def _clean_key(api_key: str | None) -> str:
     return (api_key or "").strip()
 
@@ -358,9 +377,9 @@ def _translated_errors() -> Iterator[None]:
     try:
         yield
     except BrevoKeyRejected as e:
-        raise ImportCredentialsInvalid(INVALID_KEY_MESSAGE) from e
+        raise ImportCredentialsInvalid(f"{INVALID_KEY_MESSAGE} {_ip_guidance()}") from e
     except BrevoKeyCannotRead as e:
-        raise ImportCredentialsInvalid(TOO_LITTLE_ACCESS_MESSAGE) from e
+        raise ImportCredentialsInvalid(f"{TOO_LITTLE_ACCESS_MESSAGE} {_ip_guidance()} {STILL_REFUSED_MESSAGE}") from e
     except BrevoRateLimited as e:
         raise ImportProviderUnavailable(RATE_LIMITED_MESSAGE) from e
     except BrevoResponseTooLarge as e:
@@ -486,8 +505,13 @@ def _read_blocked_contacts(client: BrevoClient) -> _BlockedList:
             source, text = _SUPPRESSIONS[code]
             current = blocked.suppression
             if current is None or _SUPPRESSION_RANK[source] > _SUPPRESSION_RANK[current.source]:
+                # Brevo lists an address here only when it blocks transactional email to it.
                 blocked.suppression = ImportedSuppression(
-                    identifier=email, source=source, reason=text, suppressed_at=_timestamp(entry.get("blockedAt"))
+                    identifier=email,
+                    source=source,
+                    reason=text,
+                    suppressed_at=_timestamp(entry.get("blockedAt")),
+                    blocks_transactional=True,
                 )
     return _BlockedList(by_address=by_address, invalid=invalid)
 
@@ -562,19 +586,27 @@ def _contact_id(contact: Any) -> str | None:
     return str(contact["id"]) if isinstance(contact, dict) and contact.get("id") is not None else None
 
 
-def _contacts_at(client: BrevoClient, offset: int) -> list[dict[str, Any]]:
+@frozen
+class _ContactsAt:
+    contacts: list[dict[str, Any]]
+    # How many contacts the account holds, or None when Brevo leaves it out.
+    count: int | None
+
+
+def _contacts_at(client: BrevoClient, offset: int) -> _ContactsAt:
     body = client.get("/contacts", {"sort": "asc", "limit": CONTACTS_PAGE_SIZE, "offset": offset})
     contacts = body.get("contacts") or []
     if not isinstance(contacts, list):
         raise BrevoAPIError("Brevo sent an unexpected response for /contacts.")
-    return contacts
+    count = body.get("count")
+    return _ContactsAt(contacts=contacts, count=count if isinstance(count, int) else None)
 
 
 def _offset_after(client: BrevoClient, position: int, last_id: str) -> tuple[int, str | None]:
     # A deleted contact only moves later ones back, so the last contact read is somewhere before where it was.
     while position > 0:
         start = max(position - CONTACTS_PAGE_SIZE, 0)
-        for index, contact in enumerate(_contacts_at(client, start)[: position - start]):
+        for index, contact in enumerate(_contacts_at(client, start).contacts[: position - start]):
             if _contact_id(contact) == last_id:
                 return start + index + 1, last_id
         position = start
@@ -589,7 +621,8 @@ def _contact_pages_after(client: BrevoClient, offset: int, last_id: str | None) 
     starts at the last contact read, to check it's still there."""
     while True:
         start = offset - 1 if last_id is not None and offset > 0 else offset
-        contacts = _contacts_at(client, start)
+        page = _contacts_at(client, start)
+        contacts = page.contacts
         if start < offset:
             if not contacts or _contact_id(contacts[0]) != last_id:
                 offset, last_id = _offset_after(client, start, last_id or "")
@@ -597,7 +630,10 @@ def _contact_pages_after(client: BrevoClient, offset: int, last_id: str | None) 
             fresh = contacts[1:]
         else:
             fresh = contacts
-        done = len(contacts) < CONTACTS_PAGE_SIZE
+        # A short page ends the scan only when Brevo's count agrees, so no opt-out after it goes unread.
+        done = len(contacts) < CONTACTS_PAGE_SIZE and (page.count is None or start + len(contacts) >= page.count)
+        if not fresh and not done:
+            raise BrevoAPIError(f"Brevo sent no new contacts at offset {offset} while counting {page.count}.")
         if fresh:
             offset += len(fresh)
             last_id = _contact_id(fresh[-1])
@@ -716,8 +752,32 @@ def _list_ids(contact: Mapping[str, Any], key: str) -> set[str]:
     return {str(list_id) for list_id in contact.get(key) or [] if isinstance(list_id, int | str)}
 
 
+# Brevo's account ids are short hex strings, and its user ids are numbers.
+_ACCOUNT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+@frozen
+class _Account:
+    id: str
+    name: str
+
+
+def _account(client: BrevoClient) -> _Account:
+    """Which Brevo account the key belongs to. Its cohorts are found again by this id, so importing another account
+    into the same project fills cohorts of its own instead of replacing this one's people."""
+    body = client.get("/account")
+    organization_id, user_id = body.get("organization_id"), body.get("user_id")
+    account_id = str(organization_id) if isinstance(organization_id, str) and organization_id else ""
+    if not account_id and isinstance(user_id, int) and not isinstance(user_id, bool):
+        account_id = f"user-{user_id}"
+    if not _ACCOUNT_ID.fullmatch(account_id):
+        raise BrevoAPIError("Brevo didn't say which account this API key belongs to.")
+    return _Account(id=account_id, name=_text(body.get("companyName"))[:MAX_SOURCE_NAME_LENGTH])
+
+
 def _fetch_contacts(client: BrevoClient, context: ImportContext) -> Iterator[ImportPage]:
     # Each list's cohort fills in one go, so the step reads every contact before it saves, and a retry reads them again.
+    account = _account(client)
     attributes = _attributes(client)
     lists = _lists(client)
     list_names = {str(contact_list["id"]): _text(contact_list.get("name")) for contact_list in lists}
@@ -753,7 +813,7 @@ def _fetch_contacts(client: BrevoClient, context: ImportContext) -> Iterator[Imp
             ContactList(
                 cohort_name=f"{(name or list_id)[:MAX_SOURCE_NAME_LENGTH]} (from Brevo)",
                 # Finds the cohort again on a rerun, so it must not change.
-                cohort_description=f"Imported from Brevo list {list_id}.",
+                cohort_description=f"Imported from Brevo list {list_id} of account {account.id}.",
                 source=f'the Brevo list "{name or list_id}"',
                 rows=rows,
                 # Only the list's own rows, so the blocklist isn't copied into every list.
@@ -765,8 +825,8 @@ def _fetch_contacts(client: BrevoClient, context: ImportContext) -> Iterator[Imp
             )
         )
     everyone = ContactList(
-        cohort_name="Brevo contacts",
-        cohort_description="Imported from Brevo contacts.",
+        cohort_name=f"Brevo contacts ({account.name or account.id})",
+        cohort_description=f"Imported from Brevo contacts of account {account.id}.",
         source="your Brevo contacts",
         rows=contacts.everyone,
         non_members=frozenset(blocklisted),
@@ -823,6 +883,7 @@ class _Email:
     preview: str = ""
     description: str = ""
     notes: tuple[str, ...] = ()
+    transactional: bool = False
 
 
 @frozen
@@ -854,6 +915,7 @@ def _template_email(template: Mapping[str, Any]) -> _Email:
         reply_to=_text(template.get("replyTo")),
         description=f"Imported from the Brevo template {template_id}.",
         notes=tuple(notes),
+        transactional=True,
     )
 
 
@@ -982,6 +1044,9 @@ def _save_emails(context: ImportContext, emails: list[_Email], not_selected: int
             "description": " ".join(part for part in (source.description, *notes) if part),
             "type": "email",
             "content": {"templating": "liquid", "email": email},
+            # Brevo doesn't say which templates carry reset links or login codes, so every transactional one keeps its
+            # sent content out of the message history until someone turns this off.
+            "sensitive": source.transactional,
             "tags": [IMPORT_TAG],
         }
         pending.append(

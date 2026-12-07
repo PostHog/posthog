@@ -3,6 +3,8 @@ from typing import Any
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
+from django.test import override_settings
+
 from parameterized import parameterized
 
 from products.messaging.backend.models.message_category import MessageCategory
@@ -72,13 +74,14 @@ class TestBrevoImport(BaseTest):
 
         assert run.status == "completed"
         suppressions = {
-            row.identifier: row.source
+            row.identifier: (row.source, row.hard_bounced_at is not None)
             for row in MessageSuppression.objects.for_team(self.team.id).filter(deleted=False, suppressed=True)
         }
+        # Brevo blocks transactional email to every address on this list, so PostHog does too.
         assert suppressions == {
-            "bounced@example.com": SuppressionSource.BOUNCE,
-            "spam@example.com": SuppressionSource.COMPLAINT,
-            "manual@example.com": SuppressionSource.MANUAL,
+            "bounced@example.com": (SuppressionSource.BOUNCE, True),
+            "spam@example.com": (SuppressionSource.COMPLAINT, True),
+            "manual@example.com": (SuppressionSource.MANUAL, True),
         }
         categories = dict(
             MessageCategory.objects.filter(team_id=self.team.id, deleted=False).values_list("key", "name")
@@ -93,7 +96,11 @@ class TestBrevoImport(BaseTest):
         templates = {
             template.key: template for template in MessageTemplate.objects.filter(team_id=self.team.id, deleted=False)
         }
-        assert set(templates) == {"brevo-7", "brevo-8", "brevo-campaign-31"}
+        assert {key: template.sensitive for key, template in templates.items()} == {
+            "brevo-7": True,
+            "brevo-8": True,
+            "brevo-campaign-31": False,
+        }
         shipped = templates["brevo-7"].content["email"]
         assert shipped["subject"] == "Your order {{ variables.ORDER_ID }} is on its way"
         assert '{% if person.properties.PLAN == "Pro" %}' in shipped["html"]
@@ -173,7 +180,11 @@ class TestBrevoImport(BaseTest):
         # out of that list's cohort.
         assert by_email["blocked@example.com"]["member"] is False
         items = {item["label"] for item in run.progress["contacts"]["items"]}
-        assert items == {"Brevo contacts", "Newsletter (from Brevo)", "Beta testers ☕ (from Brevo)"}
+        assert items == {
+            "Brevo contacts (Invented Coffee Co)",
+            "Newsletter (from Brevo)",
+            "Beta testers ☕ (from Brevo)",
+        }
         assert {person["distinct_id"]: person.get("member", True) for person in newsletter} == {
             "ada@example.com": True,
             "Zoe.Unicode@example.com": True,
@@ -182,6 +193,27 @@ class TestBrevoImport(BaseTest):
         assert [person["distinct_id"] for person in beta] == ["ada@example.com"]
         assert run.progress["contacts"]["counts"]["repeats_merged"] == 1
         assert run.progress["contacts"]["counts"]["invalid_skipped"] == 1
+
+    def test_a_second_brevo_account_fills_cohorts_of_its_own(self) -> None:
+        PeopleImportRecorder(self)
+        steps = ["blocked_contacts", "opt_outs", "contacts"]
+
+        def import_contacts() -> list[int]:
+            run = runs.start_run(self.team.id, "brevo", steps, API_KEY, self.user.id)
+            with self.captureOnCommitCallbacks(execute=True):
+                for step in run.steps:
+                    runs.run_step(self.team.id, run.id, step, attempt=1)
+            runs.finish_run(self.team.id, run.id)
+            run.refresh_from_db()
+            return [plan["cohort_id"] for plan in run.progress["contacts"]["people_imports"]]
+
+        first = import_contacts()
+        assert import_contacts() == first
+        self.fake.data["account"] = {**self.fake.data["account"], "organization_id": "org-invented-2"}
+
+        second = import_contacts()
+
+        assert not set(first) & set(second)
 
     def test_consent_groups_turned_off_skip_with_a_note_and_opt_outs_still_run(self) -> None:
         self.fake.data["consent_groups_enabled"] = False
@@ -193,6 +225,25 @@ class TestBrevoImport(BaseTest):
             "Consent groups are turned off in this Brevo account, so there's nothing to import."
         ]
         assert set(self._opt_outs()) == {"blocked@example.com"}
+
+    @parameterized.expand(
+        [
+            (
+                "ip_addresses_listed",
+                ["192.0.2.10", "192.0.2.11"],
+                "add PostHog's to that list: 192.0.2.10, 192.0.2.11.",
+            ),
+            ("no_ip_addresses_published", [], "contact PostHog support for the addresses to add to that list."),
+        ]
+    )
+    def test_a_refused_key_points_to_posthogs_ip_addresses(
+        self, _name: str, addresses: list[str], guidance: str
+    ) -> None:
+        self.fake.fail(r"/account", 403, body={"code": "permission_denied", "message": "Invented refusal"})
+
+        with override_settings(PUBLIC_EGRESS_IP_ADDRESSES=addresses):
+            with self.assertRaisesMessage(ImportCredentialsInvalid, guidance):
+                runs.start_run(self.team.id, "brevo", ["templates"], API_KEY, self.user.id)
 
     @parameterized.expand(
         [
@@ -287,6 +338,17 @@ class TestBrevoImport(BaseTest):
 
         assert set(self._opt_outs()) == {contact["email"] for contact in contacts}
 
+    def test_a_short_page_before_brevos_count_does_not_end_the_opt_out_scan(self) -> None:
+        contacts = self._blocklisted_contacts(6)
+        self.fake.data["contacts"] = contacts
+        self._patch("products.messaging.backend.provider_imports.brevo.CONTACTS_PAGE_SIZE", 3)
+        self.fake.fail(r"/contacts", 200, body={"contacts": contacts[:2], "count": 6})
+
+        run = self._run(["opt_outs"])
+
+        assert run.progress["opt_outs"]["status"] == "completed"
+        assert set(self._opt_outs()) == {contact["email"] for contact in contacts}
+
     def test_a_contacts_import_after_a_failed_opt_out_scan_reads_every_contact_again(self) -> None:
         contacts = self._blocklisted_contacts(6)
         contacts[0]["emailBlacklisted"] = False
@@ -304,6 +366,29 @@ class TestBrevoImport(BaseTest):
             runs.run_step(self.team.id, run.id, step, attempt=1)
 
         assert "c1@example.com" in self._opt_outs()
+
+    @parameterized.expand(
+        [
+            ("suppressed_complaint", True),
+            ("soft_bounces_only", False),
+        ]
+    )
+    def test_an_address_posthog_already_lists_gains_brevos_transactional_block(
+        self, _name: str, suppressed: bool
+    ) -> None:
+        MessageSuppression.objects.for_team(self.team.id).create(
+            team_id=self.team.id,
+            identifier="spam@example.com",
+            source=SuppressionSource.COMPLAINT if suppressed else SuppressionSource.BOUNCE,
+            reason="Recorded by PostHog",
+            suppressed=suppressed,
+            transient_bounce_count=0 if suppressed else 2,
+        )
+
+        self._run(["blocked_contacts"])
+
+        row = MessageSuppression.objects.for_team(self.team.id).get(identifier="spam@example.com")
+        assert (row.suppressed, row.hard_bounced_at is not None) == (True, True)
 
     def test_a_hard_bounce_on_a_later_page_wins_over_an_earlier_block_by_the_team(self) -> None:
         data = invented_account()
