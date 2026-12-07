@@ -219,17 +219,19 @@ class TestAudienceV2(ClickhouseTestMixin, BaseTest):
 
     @parameterized.expand(
         [
-            ("preview", "preview", "cohort", "dynamic_uncalculated"),
-            ("dedupe_preview", "dedupe_preview", "cohort", "dynamic_uncalculated"),
-            ("send", "send", "cohort", "dynamic_uncalculated"),
+            ("preview", "preview", "cohort", "dynamic_uncalculated", True),
+            ("dedupe_preview", "dedupe_preview", "cohort", "dynamic_uncalculated", True),
+            ("send", "send", "cohort", "dynamic_uncalculated", False),
             # The query compiler resolves these declared types to the same cohort, so they must not slip past.
-            ("send_declared_static", "send", "static-cohort", "dynamic_uncalculated"),
-            ("send_declared_precalculated", "send", "precalculated-cohort", "dynamic_uncalculated"),
-            ("send_static_importing", "send", "cohort", "static_importing"),
-            ("send_static_import_failed", "send", "cohort", "static_import_failed"),
+            ("send_declared_static", "send", "static-cohort", "static_importing", True),
+            ("send_declared_precalculated", "send", "precalculated-cohort", "static_importing", True),
+            ("send_static_importing", "send", "cohort", "static_importing", True),
+            ("send_static_import_failed", "send", "cohort", "static_import_failed", True),
         ]
     )
-    def test_excluding_a_cohort_without_complete_members_is_refused(self, _name, path, declared_type, cohort_kind):
+    def test_excluding_a_cohort_without_complete_members_is_refused(
+        self, _name, path, declared_type, cohort_kind, names_the_cohort
+    ):
         _, filters = self._audience_excluding_contacted(cohort_kind)
         excluded = filters["properties"][-1]
         excluded["type"] = declared_type
@@ -245,7 +247,12 @@ class TestAudienceV2(ClickhouseTestMixin, BaseTest):
             run()
 
         assert isinstance(refusal.value.detail, dict)
-        assert str(refusal.value.detail["filters"]).startswith(f"Can't exclude cohort {excluded['value']} ")
+        expected = (
+            f"Can't exclude cohort {excluded['value']} "
+            if names_the_cohort
+            else "Can't send to this audience until every cohort in it has calculated"
+        )
+        assert str(refusal.value.detail["filters"]).startswith(expected)
 
     def test_dedupe_count_matches_deduped_audience_size(self):
         # Duplicate emails (case/whitespace variants) collapse to one send group; persons

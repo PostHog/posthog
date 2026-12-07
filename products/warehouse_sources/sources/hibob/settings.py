@@ -135,6 +135,96 @@ APPLICATION_FIELDS = (
     "/application/modificationDate",
 )
 
+JOB_OPENING_FIELDS = (
+    "/jobOpening/id",
+    "/jobOpening/title",
+    "/jobOpening/status",
+    "/jobOpening/employmentType",
+    "/jobOpening/department",
+    "/jobOpening/siteId",
+    "/jobOpening/pipelineId",
+    "/jobOpening/createdAt",
+    "/jobOpening/createdBy",
+    "/jobOpening/applicationFormId",
+    "/jobOpening/jobMarketingStatus",
+    "/jobOpening/statusHistory",
+    "/jobOpening/recruiterId",
+    "/jobOpening/owner",
+    "/jobOpening/jobLevelId",
+    "/jobOpening/jobProfileId",
+    "/jobOpening/approvalWorkflowTemplateId",
+    "/jobOpening/seniority",
+    "/jobOpening/educationLevel",
+    "/jobOpening/minimumYearsOfExperience",
+    "/jobOpening/payTransparencyMinSalary",
+    "/jobOpening/payTransparencyMaxSalary",
+    "/jobOpening/payTransparencySalaryCurrency",
+    "/jobOpening/payTransparencySalaryPayPeriod",
+    "/jobOpening/payTransparencySalaryInternalNote",
+    "/jobOpening/category",
+    "/jobOpening/industry",
+    "/jobOpening/jobBoardEmploymentType",
+    "/jobOpening/workingLocation",
+    "/jobOpening/emailForwardingSubscribers",
+    "/jobOpening/jobCategory",
+    "/jobOpening/skillsAdditionalInfo",
+    "/jobOpening/modificationDate",
+)
+
+INTERVIEW_FIELDS = (
+    "/interview/id",
+    "/interview/name",
+    "/interview/status",
+    "/interview/type",
+    "/interview/jobOpeningId",
+    "/interview/applicationId",
+    "/interview/stageId",
+    "/interview/siteId",
+    "/interview/eventId",
+    "/interview/hasEvaluation",
+    "/interview/hasEvaluationScorecard",
+    "/interview/evaluationScorecardTemplateId",
+    "/interview/interviewers",
+    "/interview/startAt",
+    "/interview/endAt",
+    "/interview/locationInstruction",
+    "/interview/conferencing",
+    "/interview/conferencingType",
+    "/interview/ownedBy",
+    "/interview/isJoinable",
+    "/interview/canNudge",
+    "/interview/alerts",
+    "/interview/sessionType",
+    "/interview/category",
+    "/interview/title",
+    "/interview/availableStartAt",
+    "/interview/availableEndAt",
+    "/interview/slotDuration",
+    "/interview/allowReschedule",
+    "/interview/isSelfScheduled",
+)
+
+OFFER_FIELDS = (
+    "/offer/id",
+    "/offer/applicationId",
+    "/offer/jobOpeningId",
+    "/offer/candidateId",
+    "/offer/status",
+    "/offer/reason",
+    "/offer/sentDateTime",
+    "/offer/requestedBy",
+    "/offer/eSignRequestId",
+    "/offer/startDate",
+    "/offer/approvalWorkflowExternalId",
+    "/offer/salary",
+    "/offer/createdAt",
+    "/offer/fieldConfig",
+    "/offer/eSignTemplateId",
+    "/offer/eSignCompletedRequestFileId",
+    "/offer/fileId",
+    "/offer/comment",
+)
+
 EMPLOYER_FIELDS = (
     "/employer/id",
     "/employer/legalName",
@@ -268,8 +358,9 @@ TIME_OFF_POLICIES = "time_off_policies"
 # Fivetran re-imports most tables every sync), so every stream is an honest
 # full refresh. The time off changes endpoint has a `since` param but its rows
 # carry no per-change timestamp to use as a watermark, so it re-reads a rolling
-# window instead. Candidates and applications search accept a `modificationDate`
-# filter, but neither its value format nor the result order is documented — deferred.
+# window instead. Candidates, applications and job openings search accept a
+# `modificationDate` filter, but neither its value format nor the result order is
+# documented — deferred.
 HIBOB_ENDPOINTS: dict[str, HiBobEndpointConfig] = {
     "employees": HiBobEndpointConfig(
         name="employees",
@@ -305,6 +396,15 @@ HIBOB_ENDPOINTS: dict[str, HiBobEndpointConfig] = {
     "employee_employment": HiBobEndpointConfig(
         name="employee_employment",
         path="/v1/bulk/people/employment",
+        data_key="results",
+        params={"limit": BULK_PAGE_LIMIT},
+        primary_keys=HISTORY_PRIMARY_KEYS,
+        cursor_location="query",
+        row_shape="employee_history",
+    ),
+    "employee_work": HiBobEndpointConfig(
+        name="employee_work",
+        path="/v1/bulk/people/work",
         data_key="results",
         params={"limit": BULK_PAGE_LIMIT},
         primary_keys=HISTORY_PRIMARY_KEYS,
@@ -391,6 +491,34 @@ HIBOB_ENDPOINTS: dict[str, HiBobEndpointConfig] = {
         method="POST",
         # The search returns only the fields requested, so ask for every documented application field.
         body={"fields": list(APPLICATION_FIELDS), "filters": [], "limit": BULK_PAGE_LIMIT},
+        cursor_location="json",
+        row_shape="pointer_keys",
+    ),
+    "job_openings": HiBobEndpointConfig(
+        name="job_openings",
+        path="/v1/hiring/job-openings/search",
+        data_key="items",
+        method="POST",
+        # Archived openings stay referenced by the applications that point to them.
+        body={"fields": list(JOB_OPENING_FIELDS), "filters": [], "limit": BULK_PAGE_LIMIT, "includeArchived": True},
+        cursor_location="json",
+        row_shape="pointer_keys",
+    ),
+    "interviews": HiBobEndpointConfig(
+        name="interviews",
+        path="/v1/hiring/interviews/search",
+        data_key="items",
+        method="POST",
+        body={"fields": list(INTERVIEW_FIELDS), "filters": [], "limit": BULK_PAGE_LIMIT, "includeArchived": True},
+        cursor_location="json",
+        row_shape="pointer_keys",
+    ),
+    "offers": HiBobEndpointConfig(
+        name="offers",
+        path="/v1/hiring/offers/search",
+        data_key="items",
+        method="POST",
+        body={"fields": list(OFFER_FIELDS), "filters": [], "limit": BULK_PAGE_LIMIT, "includeArchived": True},
         cursor_location="json",
         row_shape="pointer_keys",
     ),

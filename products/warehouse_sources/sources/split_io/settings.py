@@ -83,14 +83,18 @@ _ENVIRONMENT_PARENT = SplitIoParentLevel(
     config=_ENVIRONMENTS, path_var="environment_id", id_field="id", column="_environment_id"
 )
 
+_SEGMENTS_IN_ENVIRONMENT = SplitIoEndpointConfig(
+    name="segments_in_environment",
+    path="/segments/ws/{workspace_id}/environments/{environment_id}",
+    primary_keys=["name", "_environment_id", "_workspace_id"],
+    requires_workspace=True,
+    parents=(_ENVIRONMENT_PARENT,),
+)
+
 # Only the segments active in an environment have keys there, so segment keys walk this list
 # rather than the workspace-level segments table.
 _SEGMENT_IN_ENVIRONMENT_PARENT = SplitIoParentLevel(
-    config=SplitIoEndpointConfig(
-        name="segments_in_environment",
-        path="/segments/ws/{workspace_id}/environments/{environment_id}",
-        primary_keys=["name"],
-    ),
+    config=_SEGMENTS_IN_ENVIRONMENT,
     path_var="segment_name",
     id_field="name",
     column="_segment_name",
@@ -191,6 +195,40 @@ SPLIT_IO_ENDPOINTS: dict[str, SplitIoEndpointConfig] = {
         data_key="keys",
         requires_workspace=True,
         parents=(_ENVIRONMENT_PARENT, _SEGMENT_IN_ENVIRONMENT_PARENT),
+    ),
+    "segments_in_environment": _SEGMENTS_IN_ENVIRONMENT,
+    # The large segment and rule-based segment list endpoints document no pagination params, so
+    # each is read in one request. Rows sit under `objects` or come back as a plain array.
+    "large_segments": SplitIoEndpointConfig(
+        name="large_segments",
+        path="/large-segments/ws/{workspace_id}",
+        primary_keys=["id", "_workspace_id"],
+        pagination="none",
+        requires_workspace=True,
+    ),
+    "large_segments_in_environment": SplitIoEndpointConfig(
+        name="large_segments_in_environment",
+        path="/large-segments/ws/{workspace_id}/environments/{environment_id}",
+        primary_keys=["id", "_environment_id", "_workspace_id"],
+        pagination="none",
+        requires_workspace=True,
+        parents=(_ENVIRONMENT_PARENT,),
+    ),
+    "rule_based_segments": SplitIoEndpointConfig(
+        name="rule_based_segments",
+        path="/rule-based-segments/ws/{workspace_id}",
+        # Rule-based segments are addressed by name within a workspace.
+        primary_keys=["name", "_workspace_id"],
+        pagination="none",
+        requires_workspace=True,
+    ),
+    "rule_based_segments_in_environment": SplitIoEndpointConfig(
+        name="rule_based_segments_in_environment",
+        path="/rule-based-segments/ws/{workspace_id}/environments/{environment_id}",
+        primary_keys=["name", "_environment_id", "_workspace_id"],
+        pagination="none",
+        requires_workspace=True,
+        parents=(_ENVIRONMENT_PARENT,),
     ),
 }
 

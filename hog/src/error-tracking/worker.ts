@@ -66,6 +66,7 @@ export type PairState = z.output<typeof PairState>
 
 const Detected = z.object({
     sourcemap: z.array(z.number()),
+    missingSourcemap: z.array(z.number()),
     composed: z.array(z.number()),
     mapOnly: z.array(z.number()),
     mapping: z.array(z.number()),
@@ -188,6 +189,7 @@ interface DetectCandidate {
 
 export interface Detected {
     sourcemap: Set<string>
+    missingSourcemap: Set<string>
     composed: Set<string>
     mapOnly: Set<string>
     mapping: Set<string>
@@ -312,11 +314,12 @@ export class Worker {
         const found = await this.call(
             { op: 'detect', files: asked, publicPathPrefix: publicPathPrefix ?? null },
             Detected,
-            { sourcemap: [], composed: [], mapOnly: [], mapping: [], elf: [], macho: [] }
+            { sourcemap: [], missingSourcemap: [], composed: [], mapOnly: [], mapping: [], elf: [], macho: [] }
         )
         const paths = (indices: number[]): Set<string> => new Set(indices.map((index) => asked[index]!.path))
         return {
             sourcemap: paths(found.sourcemap),
+            missingSourcemap: paths(found.missingSourcemap),
             composed: paths(found.composed),
             mapOnly: paths(found.mapOnly),
             mapping: paths(found.mapping),

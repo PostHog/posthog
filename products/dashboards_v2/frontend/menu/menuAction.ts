@@ -42,6 +42,8 @@ type MenuActionBase = {
     customColor?: { value: string | null; onPick: (hex: string) => void }
     /** Picking it leaves the menu open, for a choice someone may want to compare with the next one. */
     keepOpen?: boolean
+    /** Inputs drawn inside the menu under the label, for settings typed in rather than picked, such as threshold numbers. */
+    inlineForm?: ReactNode
 }
 
 /**

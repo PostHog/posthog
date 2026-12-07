@@ -31,6 +31,11 @@ GLASSFROG_ENDPOINTS: dict[str, GlassfrogEndpointConfig] = {
         # The API hides completed actions by default, which would drop them from the table.
         params={"exclude_completed": "false"},
     ),
+    "agenda_items": GlassfrogEndpointConfig(
+        name="agenda_items",
+        path="/agenda_items",
+        data_selector="agenda_items",
+    ),
     "assignments": GlassfrogEndpointConfig(
         name="assignments",
         path="/assignments",
@@ -51,6 +56,11 @@ GLASSFROG_ENDPOINTS: dict[str, GlassfrogEndpointConfig] = {
         path="/custom_fields",
         data_selector="custom_fields",
     ),
+    "domains": GlassfrogEndpointConfig(
+        name="domains",
+        path="/domains",
+        data_selector="domains",
+    ),
     "governance_meetings": GlassfrogEndpointConfig(
         name="governance_meetings",
         path="/governance_meetings",
@@ -65,6 +75,11 @@ GLASSFROG_ENDPOINTS: dict[str, GlassfrogEndpointConfig] = {
         name="people",
         path="/people",
         data_selector="people",
+    ),
+    "policies": GlassfrogEndpointConfig(
+        name="policies",
+        path="/policies",
+        data_selector="policies",
     ),
     "projects": GlassfrogEndpointConfig(
         name="projects",
@@ -81,6 +96,11 @@ GLASSFROG_ENDPOINTS: dict[str, GlassfrogEndpointConfig] = {
         name="roles",
         path="/roles",
         data_selector="roles",
+    ),
+    "tactical_meetings": GlassfrogEndpointConfig(
+        name="tactical_meetings",
+        path="/tactical_meetings",
+        data_selector="tactical_meetings",
     ),
     "tensions": GlassfrogEndpointConfig(
         name="tensions",

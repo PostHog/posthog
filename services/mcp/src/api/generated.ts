@@ -372,7 +372,7 @@ export namespace Schemas {
     } as const;
 
     export interface AEOEngineSetting {
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** 'web_search' when the engine searches the web while answering, 'no_search' when it answers from training data alone. A no-search engine never cites, so read its mention rate.
        *
@@ -389,6 +389,45 @@ export namespace Schemas {
        * * `every_3_days` - Every 72 hours
        * * `weekly` - Weekly */
       frequency: CheckFrequencyEnum;
+    }
+
+    export interface AEOHeadToHeadTopic {
+      /** The prompt topic the checks ran with. Spellings that differ only in letter case are one topic. Empty for prompts with no topic. */
+      topic: string;
+      /** Answered checks whose text names both the project's brand and the competitor: the denominator of 'own_first_share'. An answer that only cites one of them is not shared, because it has no mention order. */
+      shared_answers: number;
+      /** Of those, the answers whose text names the project's brand before the competitor. */
+      own_first: number;
+      /** Share (0-1) of the shared answers that name the project's brand first. */
+      own_first_share: number;
+      /** The project's average place in the shared answers, by first mention among the ranked brands. 1 means named before every other ranked brand; lower is better. */
+      own_average_place: number;
+      /** The competitor's average place in the shared answers, by first mention among the ranked brands. Brands named at one offset share a place. */
+      rival_average_place: number;
+    }
+
+    export interface AEOHeadToHead {
+      /** The shared answers per topic, the topics with the most first, and the prompts with no topic last. */
+      topics: AEOHeadToHeadTopic[];
+      /** Answered checks whose text names both the project's brand and the competitor: the denominator of 'own_first_share'. An answer that only cites one of them is not shared, because it has no mention order. */
+      shared_answers: number;
+      /** Of those, the answers whose text names the project's brand before the competitor. */
+      own_first: number;
+      /** Share (0-1) of the shared answers that name the project's brand first. */
+      own_first_share: number;
+    }
+
+    export interface AEOHeadToHeadPrompt {
+      /** ID of the tracked prompt. */
+      prompt_id: string;
+      /** The prompt's current text. */
+      prompt: string;
+      /** Answered checks whose text names both the project's brand and the competitor: the denominator of 'own_first_share'. An answer that only cites one of them is not shared, because it has no mention order. */
+      shared_answers: number;
+      /** Of those, the answers whose text names the project's brand before the competitor. */
+      own_first: number;
+      /** Share (0-1) of the shared answers that name the project's brand first. */
+      own_first_share: number;
     }
 
     export interface AEOKeyword {
@@ -418,7 +457,7 @@ export namespace Schemas {
     }
 
     export interface AEOModifierEngineCount {
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** Answers from this engine whose searches used the modifier. */
       answers: number;
@@ -659,7 +698,7 @@ export namespace Schemas {
     }
 
     export interface AEOPromptEngineCheck {
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** 'web_search' when the engine could search the web, 'no_search' when it answered from training data alone.
        *
@@ -802,7 +841,7 @@ export namespace Schemas {
       id: string;
       /** Groups the checks of one daily run across prompts and engines. */
       run_id: string;
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** 'web_search' when the engine could search the web, 'no_search' when it answered from training data alone and so never cites.
        *
@@ -871,7 +910,7 @@ export namespace Schemas {
       id: string;
       /** Groups the checks of one daily run across prompts and engines. */
       run_id: string;
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** 'web_search' when the engine could search the web, 'no_search' when it answered from training data alone and so never cites.
        *
@@ -944,7 +983,7 @@ export namespace Schemas {
     export interface AEOPromptDailyEngineStats {
       /** Day, in the project's timezone. */
       date: string;
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** Checks on this engine that day, failed ones included. */
       checks: number;
@@ -962,7 +1001,7 @@ export namespace Schemas {
     }
 
     export interface AEOPromptEngineDomainShare {
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** One of the most cited domains across all engines in the window. */
       domain: string;
@@ -973,7 +1012,7 @@ export namespace Schemas {
     }
 
     export interface AEOPromptEngineSentiment {
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** Answers in the last 30 days whose brand sentences read positive. */
       positive: number;
@@ -996,7 +1035,7 @@ export namespace Schemas {
          * @nullable
          */
       readonly mention_rate: number | null;
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** Checks of the prompt on this engine, failed ones included. */
       checks: number;
@@ -1125,14 +1164,14 @@ export namespace Schemas {
          * @nullable
          */
       avg_position: number | null;
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
     }
 
     export interface AEOPromptSetEngineTopicCounts {
       /** Share (0-1) of the answers that name the brand: 'mentioned' over 'answers'. */
       readonly mention_rate: number;
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** Topic the checks ran with. Empty for prompts that have no topic. Matches 'topic' in 'topics'. */
       topic: string;
@@ -1140,6 +1179,34 @@ export namespace Schemas {
       answers: number;
       /** Of those answers, how many name the brand. A cited answer counts as a mention. */
       mentioned: number;
+    }
+
+    export interface AEOPromptSetHeadToHeadPrompts {
+      /** Every prompt of the topic with a shared answer, the ones with the most first. */
+      prompts: AEOHeadToHeadPrompt[];
+      /** Length of the window in days. */
+      days: number;
+      /** First day of the window, in the project's timezone. */
+      window_from: string;
+      /** Last day of the window, in the project's timezone. */
+      window_to: string;
+      /** Which checks every count covers: 'all', 'branded' or 'non_branded' prompts, as requested.
+       *
+       * * `all` - All
+       * * `branded` - Branded
+       * * `non_branded` - Non-branded */
+      branded: BrandedSegmentEnum;
+      /**
+         * The answer engine every count covers, as requested. Null when every engine counts.
+         * @nullable
+         */
+      engine: string | null;
+      /** The topic the prompts ran with, as requested. Empty for prompts with no topic. */
+      topic: string;
+      /** The competitor's registrable domain. */
+      domain: string;
+      /** The competitor's name in the brand catalog. */
+      name: string;
     }
 
     export interface AEOPromptSetMovers {
@@ -1296,6 +1363,8 @@ export namespace Schemas {
     }
 
     export interface AEORankedBrand {
+      /** Mention order against the project's brand in the answers that name both. Null for the project's own brand, and for a competitor no answer names next to it. */
+      head_to_head: AEOHeadToHead | null;
       /** Registrable domain of the brand, for example 'example.com'. */
       domain: string;
       /** The word an answer must contain to count as naming the brand. For the project's own brand, a comma-separated list where any name counts. */
@@ -1319,11 +1388,23 @@ export namespace Schemas {
          * @nullable
          */
       previous_visibility: number | null;
+      /** Answers in the current window that name the brand and have a sentiment for it: the base of 'positive_share', 'neutral_share' and 'negative_share'. */
+      sentiment_scored: number;
       /**
-         * The share (0-1) of scored answers naming the brand whose sentences about it were positive. Null when none of them was scored yet.
+         * Share (0-1) of the scored answers naming the brand whose sentences about it were positive. Null when none of them was scored yet.
          * @nullable
          */
       positive_share: number | null;
+      /**
+         * Share (0-1) of the scored answers naming the brand whose sentences about it were neutral. Null when none of them was scored yet.
+         * @nullable
+         */
+      neutral_share: number | null;
+      /**
+         * Share (0-1) of the scored answers naming the brand whose sentences about it were negative. Null when none of them was scored yet.
+         * @nullable
+         */
+      negative_share: number | null;
     }
 
     export interface AEORankedBrandDay {
@@ -2331,7 +2412,6 @@ export namespace Schemas {
      * * `person` - person
      * * `plugin` - plugin
      * * `product_enablement` - product_enablement
-     * * `product_tour` - product_tour
      * * `project` - project
      * * `property_definition` - property_definition
      * * `query` - query
@@ -2460,7 +2540,6 @@ export namespace Schemas {
       Person: 'person',
       Plugin: 'plugin',
       ProductEnablement: 'product_enablement',
-      ProductTour: 'product_tour',
       Project: 'project',
       PropertyDefinition: 'property_definition',
       Query: 'query',
@@ -2589,7 +2668,6 @@ export namespace Schemas {
        * * `person` - person
        * * `plugin` - plugin
        * * `product_enablement` - product_enablement
-       * * `product_tour` - product_tour
        * * `project` - project
        * * `property_definition` - property_definition
        * * `query` - query
@@ -2841,7 +2919,6 @@ export namespace Schemas {
        * * `person` - person
        * * `plugin` - plugin
        * * `product_enablement` - product_enablement
-       * * `product_tour` - product_tour
        * * `project` - project
        * * `property_definition` - property_definition
        * * `query` - query
@@ -3265,7 +3342,6 @@ export namespace Schemas {
        * * `person` - person
        * * `plugin` - plugin
        * * `product_enablement` - product_enablement
-       * * `product_tour` - product_tour
        * * `project` - project
        * * `property_definition` - property_definition
        * * `query` - query
@@ -15393,7 +15469,7 @@ export namespace Schemas {
     }
 
     /**
-     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
      */
     export type AlertManagedVia = {[key: string]: string};
 
@@ -16100,7 +16176,7 @@ export namespace Schemas {
       investigation_inconclusive_action?: AlertInvestigationInconclusiveActionEnum;
       /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of a searched field) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`. */
       readonly search_match_type: SearchMatchTypeEnum | null;
-      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
       readonly managed_via: AlertManagedVia;
     }
 
@@ -18319,6 +18395,17 @@ export namespace Schemas {
       files: AttachmentUploadSlot[];
     }
 
+    /**
+     * How many evaluations in the scope need attention, before the attention filter applies.
+     */
+    export interface AttentionCounts {
+      /** Evaluations with at least one attention reason. */
+      needsAttention: number;
+      errored: number;
+      silent: number;
+      worse: number;
+    }
+
     export interface Author {
       /** Login handle of the pull request author. */
       handle: string;
@@ -19346,6 +19433,36 @@ export namespace Schemas {
     } as const;
 
     /**
+     * * `search` - Search
+     * * `refresh` - Refresh
+     * * `waiting_for_outcomes` - Waiting for outcomes
+     * * `needs_attention` - Needs attention
+     */
+    export type AutoresearchPipelineResearchModeEnum = typeof AutoresearchPipelineResearchModeEnum[keyof typeof AutoresearchPipelineResearchModeEnum];
+
+
+    export const AutoresearchPipelineResearchModeEnum = {
+      Search: 'search',
+      Refresh: 'refresh',
+      WaitingForOutcomes: 'waiting_for_outcomes',
+      NeedsAttention: 'needs_attention',
+    } as const;
+
+    /**
+     * * `backend` - Backend
+     * * `agent` - Agent
+     * * `person` - Person
+     */
+    export type AutoresearchPipelineResearchModeSourceEnum = typeof AutoresearchPipelineResearchModeSourceEnum[keyof typeof AutoresearchPipelineResearchModeSourceEnum];
+
+
+    export const AutoresearchPipelineResearchModeSourceEnum = {
+      Backend: 'backend',
+      Agent: 'agent',
+      Person: 'person',
+    } as const;
+
+    /**
      * * `draft` - Draft
      * * `bootstrapping` - Bootstrapping
      * * `running` - Running
@@ -19492,6 +19609,29 @@ export namespace Schemas {
          * @nullable
          */
       readonly research_backoff_failed_runs: number | null;
+      /** What the next scheduled research run is. search: the agent's full search, on the explore and maintain schedule. refresh: a run that only refits the champion on fresh data, with 1 iteration, every research_interval_days. waiting_for_outcomes: no scheduled research until the champion has realized results. needs_attention: no scheduled research until a person looks. In every mode a live pipeline keeps scoring, and a champion that cannot score still gets a rescue run.
+       *
+       * * `search` - Search
+       * * `refresh` - Refresh
+       * * `waiting_for_outcomes` - Waiting for outcomes
+       * * `needs_attention` - Needs attention */
+      readonly research_mode: AutoresearchPipelineResearchModeEnum;
+      /** Who set research_mode: agent (a training run's verdict, which the backend's evidence supported), backend (PostHog moved the pipeline back to search) or person. Null until the mode first changes.
+       *
+       * * `backend` - Backend
+       * * `agent` - Agent
+       * * `person` - Person */
+      readonly research_mode_source: AutoresearchPipelineResearchModeSourceEnum | null;
+      /**
+         * Why research_mode was set: the agent's verdict reason, or the backend's reason for moving back to search. Null when a person set it, or before the mode first changed.
+         * @nullable
+         */
+      readonly research_mode_reason: string | null;
+      /**
+         * When research_mode last changed. Null before the mode first changed.
+         * @nullable
+         */
+      readonly research_mode_changed_at: string | null;
       /**
          * Why the best model of the newest completed training run did not go live, for example a failed fit or a failed scorability check. Set only while the pipeline is bootstrapping with no champion.
          * @nullable
@@ -19679,6 +19819,13 @@ export namespace Schemas {
          * @nullable
          */
       agent_reasoning_effort?: string | null;
+      /** Update only. What the next scheduled research run is: 'search' (the agent's full search, which costs a full run of iterations_per_run), 'refresh' (only refit the current model on fresh data, 1 iteration per run) or 'needs_attention' (no scheduled research until a person changes it). 'waiting_for_outcomes' cannot be set by a person. A mode you set is never changed by the agent or by PostHog, except that 'search' hands the choice back to the agent's verdicts from the next run.
+       *
+       * * `search` - Search
+       * * `refresh` - Refresh
+       * * `waiting_for_outcomes` - Waiting for outcomes
+       * * `needs_attention` - Needs attention */
+      research_mode?: AutoresearchPipelineResearchModeEnum;
       /**
          * Target AUC threshold (0-1). Training stops early if reached. Default: 0.75.
          * @minimum 0
@@ -19881,6 +20028,7 @@ export namespace Schemas {
      * * `scheduled` - Scheduled
      * * `rescue` - Rescue
      * * `manual` - Manual
+     * * `refresh` - Refresh
      */
     export type AutoresearchTrainingRunKickoffReasonEnum = typeof AutoresearchTrainingRunKickoffReasonEnum[keyof typeof AutoresearchTrainingRunKickoffReasonEnum];
 
@@ -19890,6 +20038,7 @@ export namespace Schemas {
       Scheduled: 'scheduled',
       Rescue: 'rescue',
       Manual: 'manual',
+      Refresh: 'refresh',
     } as const;
 
     /**
@@ -20044,12 +20193,13 @@ export namespace Schemas {
        * * `completed` - Completed
        * * `failed` - Failed */
       readonly status: ZendeskImportJobStatusEnum;
-      /** Why the run started: explore (the first burst of daily runs), scheduled (the research interval), rescue (the champion cannot score) or manual (a person or an agent asked). Null for older runs.
+      /** Why the run started: explore (the first burst of daily runs), scheduled (the research interval), refresh (the pipeline's research mode is refresh, so the run only refits the champion), rescue (the champion cannot score) or manual (a person or an agent asked). Null for older runs.
        *
        * * `explore` - Explore
        * * `scheduled` - Scheduled
        * * `rescue` - Rescue
-       * * `manual` - Manual */
+       * * `manual` - Manual
+       * * `refresh` - Refresh */
       readonly kickoff_reason: AutoresearchTrainingRunKickoffReasonEnum | null;
       /**
          * Runtime that drove the training agent, 'claude' or 'codex'. Null for older runs and runs with no task.
@@ -20101,7 +20251,7 @@ export namespace Schemas {
          * @nullable
          */
       readonly next_steps: readonly string[] | null;
-      /** The training agent's advice on what the pipeline's research should do next: continue, refresh_only, wait_for_outcomes or needs_attention. Evidence only; it does not change the schedule. Null when the agent gave none.
+      /** The training agent's advice on what the pipeline's research should do next: continue, refresh_only, wait_for_outcomes or needs_attention. Advice: completion applies it to the pipeline's research mode only when the backend's evidence supports it (see verdict_applied). Null when the agent gave none.
        *
        * * `continue` - Continue
        * * `refresh_only` - Refresh only
@@ -20118,6 +20268,11 @@ export namespace Schemas {
          * @nullable
          */
       readonly verdict_next_run_in_days: number | null;
+      /**
+         * Whether completion applied the verdict to the pipeline's research mode. False when the run was started by hand or by an external agent (advice only), when a person set the mode, or when the backend's evidence did not support the verdict. Null when the run has no verdict, or completed before verdicts were applied.
+         * @nullable
+         */
+      readonly verdict_applied: boolean | null;
       /** Facts the backend computed about the pipeline's research when this run completed. Null until the run completes, and for runs completed before the evidence existed or whose evidence could not be computed. */
       readonly research_evidence: AutoresearchResearchEvidence | null;
       /** Per-iteration breakdown — every recipe the agent tried this run, kept or discarded, with its model spec, holdout/train AUC, and one-line rationale. Ordered by iteration_number. */
@@ -24345,34 +24500,40 @@ export namespace Schemas {
       target: string;
     }
 
+    /**
+     * A usage status item as the project routes serve it, without the limit.
+     */
     export interface UsageStatusItem {
       kind: CatalogKindEnum;
       key: string;
       /** @nullable */
       usage_key: string | null;
-      /** @nullable */
-      usage_limit: number | null;
       has_exceeded_limit: boolean;
       approaching_limit: boolean;
       /** @nullable */
       quota_limited_until: string | null;
       /** @nullable */
       quota_limiting_suspended_until: string | null;
+      /** @nullable */
+      usage_limit: number | null;
     }
 
+    /**
+     * A usage status item as the project routes serve it, without the limit.
+     */
     export interface ProductUsageStatus {
       kind: CatalogKindEnum;
       key: string;
       /** @nullable */
       usage_key: string | null;
-      /** @nullable */
-      usage_limit: number | null;
       has_exceeded_limit: boolean;
       approaching_limit: boolean;
       /** @nullable */
       quota_limited_until: string | null;
       /** @nullable */
       quota_limiting_suspended_until: string | null;
+      /** @nullable */
+      usage_limit: number | null;
       addons: UsageStatusItem[];
     }
 
@@ -24684,20 +24845,7 @@ export namespace Schemas {
       spec: BoardDetailSpec;
     }
 
-    export interface BoardRestore {
-      /**
-         * The saved version whose document to restore.
-         * @minimum 1
-         */
-      version: number;
-      /**
-         * The `version` this restore is based on. A board at another version answers 409.
-         * @minimum 1
-         */
-      base_version?: number;
-    }
-
-    export interface BoardSummary {
+    export interface BoardListItem {
       /** The board's row id. Object access rules on the `dashboard` resource use it. */
       id: string;
       /** Identifier of the board in URLs. Unique among the project's live boards. */
@@ -24740,6 +24888,26 @@ export namespace Schemas {
          * @nullable
          */
       last_modified_by_id: number | null;
+      /** The user who created the board, or null. */
+      readonly created_by: UserBasic | null;
+      /**
+         * When the requesting user last opened the board, or null if never.
+         * @nullable
+         */
+      readonly last_viewed_at: string | null;
+    }
+
+    export interface BoardRestore {
+      /**
+         * The saved version whose document to restore.
+         * @minimum 1
+         */
+      version: number;
+      /**
+         * The `version` this restore is based on. A board at another version answers 409.
+         * @minimum 1
+         */
+      base_version?: number;
     }
 
     /**
@@ -30197,6 +30365,11 @@ export namespace Schemas {
     }
 
     /**
+     * The same `settings` you'd start the import with, such as Mailgun's `region`.
+     */
+    export type CheckDomainSetupSettings = {[key: string]: string};
+
+    /**
      * * `customerio` - Customer.io
      * * `resend` - Resend
      * * `postmark` - Postmark
@@ -30231,6 +30404,8 @@ export namespace Schemas {
          * @maxLength 512
          */
       api_key: string;
+      /** The same `settings` you'd start the import with, such as Mailgun's `region`. */
+      settings?: CheckDomainSetupSettings;
     }
 
     export interface CheckFailedSignalExtra {
@@ -32834,6 +33009,11 @@ export namespace Schemas {
       url: string;
       /** Whether the requesting user can unlink this thread: it was linked from an existing Slack thread, and they linked it or are an organization admin. */
       can_unlink: boolean;
+      /**
+         * When an existing Slack thread was linked to this discussion. Null when the discussion was sent to Slack from PostHog. The root comment's created_at is the Slack thread's start, not this.
+         * @nullable
+         */
+      linked_at: string | null;
     }
 
     export interface Comment {
@@ -33286,7 +33466,7 @@ export namespace Schemas {
       next_steps?: string[] | null;
       /** Short id of the report notebook you built for this run. Stored in the run summary only if the notebook exists in this project; an unknown id is dropped and does not fail the completion. */
       report_notebook_short_id?: string;
-      /** Your advice on what this pipeline's research should do next: 'continue' (the search still finds gains or has more to try), 'refresh_only' (the search is finished; keep the model fresh with retrains), 'wait_for_outcomes' (nothing more can be learned until realized results arrive) or 'needs_attention' (the data or the definition has a problem that training cannot fix). The backend treats it as evidence and checks it against its own data. An unknown value is dropped and does not fail the completion.
+      /** Your advice on what this pipeline's research should do next: 'continue' (the search still finds gains or has more to try), 'refresh_only' (the search is finished; keep the model fresh with retrains), 'wait_for_outcomes' (nothing more can be learned until realized results arrive) or 'needs_attention' (the data or the definition has a problem that training cannot fix). The backend checks it against its own data and sets the pipeline's research mode only when the data supports it, and never on a run started by hand or by an external agent. An unknown value is dropped and does not fail the completion.
        *
        * * `continue` - Continue
        * * `refresh_only` - Refresh only
@@ -35247,6 +35427,11 @@ export namespace Schemas {
       memory_gb?: number;
     }
 
+    export interface CreateFeatureFlagReplicationLink {
+      /** ID of the project that receives flags from this project. It must be in the same organization, must not send flags, and must not receive flags from another project. */
+      target_project_id: number;
+    }
+
     /**
      * Typed configuration for a FileDownload batch-export destination.
      */
@@ -35389,6 +35574,15 @@ export namespace Schemas {
          * @maxLength 3000
          */
       description?: string;
+    }
+
+    export interface CreateFullAccessLoginRequest {
+      /**
+         * Name of the new login. Letters, numbers, underscores and hyphens, starting with a letter, number or underscore, up to 63 characters. root and names starting with posthog_ are reserved.
+         * @maxLength 63
+         * @pattern ^[A-Za-z0-9_][A-Za-z0-9_-]{0,62}$
+         */
+      username: string;
     }
 
     export interface CreateGroup {
@@ -36104,6 +36298,26 @@ export namespace Schemas {
     export const CreatedSourceEnum = {
       User: 'user',
       AiGenerated: 'ai_generated',
+    } as const;
+
+    /**
+     * * `feature_flags` - feature_flags
+     * * `experiments` - experiments
+     * * `surveys` - surveys
+     * * `early_access_features` - early_access_features
+     * * `web_experiments` - web_experiments
+     * * `product_tours` - product_tours
+     */
+    export type CreationContextEnum = typeof CreationContextEnum[keyof typeof CreationContextEnum];
+
+
+    export const CreationContextEnum = {
+      FeatureFlags: 'feature_flags',
+      Experiments: 'experiments',
+      Surveys: 'surveys',
+      EarlyAccessFeatures: 'early_access_features',
+      WebExperiments: 'web_experiments',
+      ProductTours: 'product_tours',
     } as const;
 
     export interface Credential {
@@ -38695,7 +38909,7 @@ export namespace Schemas {
      * Optional run-time overrides. The whole body may be omitted; a metric runs by its URL name.
      */
     export interface DataCatalogMetricRunRequest {
-      /** Override the start of the query window (e.g. '-7d'). Rejected for HogQLQuery metrics, whose window is fixed in SQL. */
+      /** Override the start of the query window (e.g. '-7d'). A HogQLQuery metric accepts date overrides only when its {filters} applies the date range. There, a date_from replaces the stored window, so an omitted date_to means up to today. A date_to alone keeps the stored start. */
       date_from?: string;
       /** Override the end of the query window. */
       date_to?: string;
@@ -41679,6 +41893,20 @@ export namespace Schemas {
       snapshots: DecisionRefusal[];
     }
 
+    /**
+     * * `available` - Available
+     * * `ai_data_processing_not_approved` - AI data processing not approved
+     * * `unavailable` - Unavailable
+     */
+    export type DecisionModelRuleAvailabilityEnum = typeof DecisionModelRuleAvailabilityEnum[keyof typeof DecisionModelRuleAvailabilityEnum];
+
+
+    export const DecisionModelRuleAvailabilityEnum = {
+      Available: 'available',
+      AiDataProcessingNotApproved: 'ai_data_processing_not_approved',
+      Unavailable: 'unavailable',
+    } as const;
+
     export interface RunProgress {
       /** Changed, new and removed snapshots that gate the run, plus rejected quarantined ones. */
       total: number;
@@ -43839,6 +44067,58 @@ export namespace Schemas {
     }
 
     /**
+     * * `experiment` - Experiment
+     */
+    export type ScannerScopeKindEnum = typeof ScannerScopeKindEnum[keyof typeof ScannerScopeKindEnum];
+
+
+    export const ScannerScopeKindEnum = {
+      Experiment: 'experiment',
+    } as const;
+
+    /**
+     * * `all_at_creation` - Every variant the experiment had when the scanner was made
+     * * `user` - A subset someone picked
+     */
+    export type VariantsSourceEnum = typeof VariantsSourceEnum[keyof typeof VariantsSourceEnum];
+
+
+    export const VariantsSourceEnum = {
+      AllAtCreation: 'all_at_creation',
+      User: 'user',
+    } as const;
+
+    /**
+     * An experiment scope: the sessions of people exposed to an experiment, labeled by variant.
+     */
+    export interface ScannerExperimentScope {
+      /** The kind of scope. Only `experiment` exists today.
+       *
+       * * `experiment` - Experiment */
+      kind: ScannerScopeKindEnum;
+      /**
+         * The experiment whose exposed sessions the scanner watches.
+         * @minimum 1
+         */
+      experiment_id: number;
+      /**
+         * Every variant the scanner watches, named explicitly, with no repeats. Read them from the experiment first, because a variant added to the experiment later is not watched until it is added here. Absent only on a scope carried over from the older targeting shapes, which watches every variant.
+         * @maxItems 128
+         * @items.maxLength 400
+         */
+      variants?: string[];
+      /** Whether `variants` was the experiment's full variant set when the scanner was made, or a subset someone picked. The launch receiver adds new variants only to the first.
+       *
+       * * `all_at_creation` - Every variant the experiment had when the scanner was made
+       * * `user` - A subset someone picked */
+      variants_source?: VariantsSourceEnum;
+      /** Whether the budget is spent about evenly across the watched variants. False samples them proportionally to the experiment's rollout. Defaults to true. */
+      balance?: boolean;
+      /** Whether a scanner saved off against a draft experiment turns itself on when that experiment launches. Cleared once it starts. Defaults to false. */
+      start_on_launch?: boolean;
+    }
+
+    /**
      * An AI-drafted scanner configuration, ready to seed the creation wizard. Nothing is persisted.
      */
     export interface DraftScannerResponse {
@@ -43880,16 +44160,13 @@ export namespace Schemas {
       credit_limit: number | null;
       /** Whether the draft runs only on the organization's free monthly credits. Pass it on to create. */
       free_only: boolean;
+      /** The experiment the draft watches, to pass on to create. Null when the draft watches every session the filters match, and on a project without `vision-scanner-scope`, where a drafted experiment stays in the experiment type's `scanner_config` instead. */
+      scope: ScannerExperimentScope | null;
       /**
          * Recordings a month the drafted scanner is projected to watch under the solved rate. Its credit cost lands at or under `monthly_credit_budget`, except when the budget is below what the minimum sampling rate can reach, where this is the floor and exceeds the budget. Null whenever `sampling_rate` is.
          * @nullable
          */
       estimated_monthly_observations: number | null;
-    }
-
-    export interface DraftStatusResponse {
-      updated_at: string;
-      has_draft: boolean;
     }
 
     /**
@@ -45700,7 +45977,7 @@ export namespace Schemas {
       /** When the email reached its current status. */
       status_at: string;
       /**
-         * Why a failed email was not sent, or the bounce type of a bounced email. A failed send has `provider_error`, or `provider_rejected` when the provider refused the email after it accepted the send. A skipped send has `recipient_suppressed`, `recipient_unreachable`, `recipient_opted_out`, `missing_recipient`, `sending_paused`, `sending_suspended` or `frequency_capped`. A run that stopped before the send has `canceled`, `workflow_unavailable` or an error kind such as `timeout`, and more error kinds can be added. A bounce has `hard`, `soft` or `unknown`. Null otherwise.
+         * Why a failed email was not sent, or the bounce type of a bounced email. A failed send has `provider_error`, or `provider_rejected` when the provider refused the email after it accepted the send. A skipped send has `recipient_suppressed`, `recipient_unreachable`, `recipient_opted_out`, `missing_recipient`, `sending_paused`, `sending_suspended` or `frequency_capped`. A send the API refused can also have `transactional_email_paused`, `sandbox_recipient_not_member` or `sender_not_verified`. A run that stopped before the send has `canceled`, `workflow_unavailable` or an error kind such as `timeout`, and more error kinds can be added. A bounce has `hard`, `soft` or `unknown`. Null otherwise.
          * @nullable
          */
       reason: string | null;
@@ -48770,6 +49047,18 @@ export namespace Schemas {
       readonly properties?: { [key: string]: unknown };
     } | null;
 
+    /**
+     * * `property` - Properties match
+     * * `decision_model` - Decision model says yes
+     */
+    export type IssueTagRuleKindEnum = typeof IssueTagRuleKindEnum[keyof typeof IssueTagRuleKindEnum];
+
+
+    export const IssueTagRuleKindEnum = {
+      Property: 'property',
+      DecisionModel: 'decision_model',
+    } as const;
+
     export interface ErrorTrackingIssueTagRuleFilterGroup {
       type: FilterLogicalOperator;
       values: EventPropertyFilter[];
@@ -48803,9 +49092,16 @@ export namespace Schemas {
        * * `pink` - Pink
        * * `purple` - Purple */
       color: IssueTagColorEnum | null;
-      /** Property-group filters on event properties. They are checked against the first event of each new issue, and once a day against the events of the past day. A rule that filters on `$exception_list` is checked against the first event only. At least one filter is required. Person, cohort, HogQL and other filter types are rejected. */
+      /** How the rule decides which issues get the tag. A `property` rule tags issues whose event properties match `filters`. A `decision_model` rule asks the decision model, an AI model that answers yes/no questions about an error. It reads the first exception of each new issue, and the issue gets the tag when its answer to `question` is yes. Existing issues are not checked. A rule keeps the kind it was created with.
+       *
+       * * `property` - Properties match
+       * * `decision_model` - Decision model says yes */
+      readonly kind: IssueTagRuleKindEnum;
+      /** The yes/no question that a `decision_model` rule asks the decision model about each new issue. Empty for a `property` rule. */
+      readonly question: string;
+      /** Property-group filters on event properties, for a `property` rule. They are checked against the first event of each new issue, and once a day against the events of the past day. A rule that filters on `$exception_list` is checked against the first event only. At least one filter is required. Person, cohort, HogQL and other filter types are rejected. A `decision_model` rule has an empty filter group. */
       filters: ErrorTrackingIssueTagRuleFilters;
-      /** Starts at 1, and goes up by one each time the filters change. */
+      /** Starts at 1, and goes up by one each time the filters or the question change. */
       readonly version: number;
       /** Position in the list of tag rules. Lower values come first. Every matching rule applies its tag, whatever its position. */
       order_key: number;
@@ -48842,8 +49138,18 @@ export namespace Schemas {
        * * `pink` - Pink
        * * `purple` - Purple */
       color?: IssueTagColorEnum | null;
-      /** Property-group filters on event properties. They are checked against the first event of each new issue, and once a day against the events of the past day. A rule that filters on `$exception_list` is checked against the first event only. At least one filter is required. Person, cohort, HogQL and other filter types are rejected. */
-      filters: ErrorTrackingIssueTagRuleFilters;
+      /** How the rule decides which issues get the tag. A `property` rule tags issues whose event properties match `filters`. A `decision_model` rule asks the decision model, an AI model that answers yes/no questions about an error. It reads the first exception of each new issue, and the issue gets the tag when its answer to `question` is yes. Existing issues are not checked. A rule keeps the kind it was created with. Defaults to `property`.
+       *
+       * * `property` - Properties match
+       * * `decision_model` - Decision model says yes */
+      kind?: IssueTagRuleKindEnum;
+      /** Property-group filters on event properties, for a `property` rule. They are checked against the first event of each new issue, and once a day against the events of the past day. A rule that filters on `$exception_list` is checked against the first event only. At least one filter is required. Person, cohort, HogQL and other filter types are rejected. Required for a `property` rule. A `decision_model` rule does not take filters. */
+      filters?: ErrorTrackingIssueTagRuleFilters;
+      /**
+         * The yes/no question of a `decision_model` rule. Required for that kind. A `property` rule does not take a question. Ask what caused the error, for example "Did this error happen because a network request failed or timed out?". The decision model is rarely confident about how an error affects a person, so those questions tag few issues. The decision model reads the error type and message, the stack trace, the error level, the page URL without query parameters, the SDK, and whether the error was handled. It does not read custom properties or the person. To tag by those, use a `property` rule. When the decision model is not confident that the answer is yes, the issue gets no tag.
+         * @maxLength 500
+         */
+      question?: string;
       /**
          * Position in the list of tag rules. Lower values come first. Defaults to 0.
          * @minimum -2147483648
@@ -48855,6 +49161,12 @@ export namespace Schemas {
     export interface ErrorTrackingIssueTagRuleListResponse {
       /** Tag rules in ascending order key. */
       results: ErrorTrackingIssueTagRule[];
+      /** Whether the project can create `decision_model` rules. `available` means it can. `ai_data_processing_not_approved` means it can after an organization admin approves AI data processing in organization settings. `unavailable` means it cannot.
+       *
+       * * `available` - Available
+       * * `ai_data_processing_not_approved` - AI data processing not approved
+       * * `unavailable` - Unavailable */
+      decision_model_rule_availability: DecisionModelRuleAvailabilityEnum;
     }
 
     export interface ErrorTrackingIssueTagRuleUpdateRequest {
@@ -48879,8 +49191,13 @@ export namespace Schemas {
        * * `pink` - Pink
        * * `purple` - Purple */
       color?: IssueTagColorEnum | null;
-      /** Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags. */
+      /** Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags. A `decision_model` rule does not take filters. */
       filters?: ErrorTrackingIssueTagRuleFilters;
+      /**
+         * Replacement yes/no question for a `decision_model` rule. Omit to keep the existing question. A `property` rule does not take a question. A new question applies to new issues. Issues that already have the tag keep it, and the rule keeps its key. Ask what caused the error, for example "Did this error happen because a network request failed or timed out?". The decision model is rarely confident about how an error affects a person, so those questions tag few issues. The decision model reads the error type and message, the stack trace, the error level, the page URL without query parameters, the SDK, and whether the error was handled. It does not read custom properties or the person. To tag by those, use a `property` rule. When the decision model is not confident that the answer is yes, the issue gets no tag.
+         * @maxLength 500
+         */
+      question?: string;
     }
 
     export interface ErrorTrackingIssueValue {
@@ -49072,7 +49389,10 @@ export namespace Schemas {
      * Which issues and exceptions the alert announces, in the shape error tracking's destinations use.
      */
     export interface ErrorTrackingPlatformAlertFilters {
-      /** Property filters on the exception event. Every filter must match. */
+      /**
+         * Property filters on the exception event. Every filter must match. At most 20 filters.
+         * @maxItems 20
+         */
       properties?: ErrorTrackingPlatformAlertFiltersPropertiesItem[];
     }
 
@@ -51377,7 +51697,7 @@ export namespace Schemas {
     }
 
     /**
-     * Null when the evaluation has no passing rule, or the run was not graded by it.
+     * not_applicable when the evaluator found the run does not apply. Null when the evaluation has no passing rule, or the run was not graded by it.
      */
     export type EvaluationRunOutcome = typeof EvaluationRunOutcome[keyof typeof EvaluationRunOutcome] | null;
 
@@ -51385,17 +51705,24 @@ export namespace Schemas {
     export const EvaluationRunOutcome = {
       Passed: 'passed',
       Failed: 'failed',
+      NotApplicable: 'not_applicable',
     } as const;
 
     export interface EvaluationRun {
       timestamp: string;
-      /** Null when the evaluation has no passing rule, or the run was not graded by it. */
+      /** not_applicable when the evaluator found the run does not apply. Null when the evaluation has no passing rule, or the run was not graded by it. */
       outcome: EvaluationRunOutcome;
       /** The evaluator's reasoning, cut to about 1,000 characters. */
       reasoning: string | null;
       /** The generation the run graded. Null for trace and session runs. */
       targetEventId: string | null;
       traceId: string | null;
+      /** The score a numeric run gave. Null for other runs. */
+      score: number | null;
+      /** The category keys a categorical run chose. Empty for other runs. */
+      categories: string[];
+      /** The label a sentiment run gave. Null for other runs. */
+      sentiment: string | null;
     }
 
     export interface EvaluationRunEvaluation {
@@ -51763,10 +52090,12 @@ export namespace Schemas {
       interval: EvaluationsOverviewIntervalEnum;
       /** Start of each bucket, in the project's timezone. Every series is aligned with it. The first bucket can start before `start`. */
       buckets: string[];
+      /** The evaluations in the scope, only those that match the attention filter when one is set. */
       evaluations: EvaluationResult[];
-      /** Totals over every evaluation's results in the period, paused ones included. */
+      /** Totals over the listed evaluations' results in the period, paused ones included. */
       totals: OverviewTotals;
       passRateOverview: PassRateOverview;
+      attentionCounts: AttentionCounts;
     }
 
     export interface EventDefinitionBasic {
@@ -53113,9 +53442,11 @@ export namespace Schemas {
      * * `early_significance` - Early Significance
      * * `metrics_not_matured` - Metrics Not Matured
      * * `result_ready` - Result Ready
+     * * `secondary_significance` - Secondary Significance
      * * `flag_shared` - Flag Shared
      * * `stale_experiment` - Stale Experiment
      * * `exposure_rows_left_out` - Exposure Rows Left Out
+     * * `pre_exposure_difference` - Pre Exposure Difference
      */
     export type ExperimentHealthFindingCodeEnum = typeof ExperimentHealthFindingCodeEnum[keyof typeof ExperimentHealthFindingCodeEnum];
 
@@ -53150,9 +53481,11 @@ export namespace Schemas {
       EarlySignificance: 'early_significance',
       MetricsNotMatured: 'metrics_not_matured',
       ResultReady: 'result_ready',
+      SecondarySignificance: 'secondary_significance',
       FlagShared: 'flag_shared',
       StaleExperiment: 'stale_experiment',
       ExposureRowsLeftOut: 'exposure_rows_left_out',
+      PreExposureDifference: 'pre_exposure_difference',
     } as const;
 
     /**
@@ -53222,6 +53555,7 @@ export namespace Schemas {
      * * `early_significance` - Early Significance
      * * `metrics_not_matured` - Metrics Not Matured
      * * `result_ready` - Result Ready
+     * * `secondary_significance` - Secondary Significance
      * * `stale_experiment` - Stale Experiment
      * * `zero_exposures` - Zero Exposures
      * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -53232,6 +53566,7 @@ export namespace Schemas {
      * * `events_billing_limit` - Events Billing Limit
      * * `feature_flags_billing_limit` - Feature Flags Billing Limit
      * * `exposure_rows_left_out` - Exposure Rows Left Out
+     * * `pre_exposure_difference` - Pre Exposure Difference
      */
     export type ExperimentHealthCheckKeyEnum = typeof ExperimentHealthCheckKeyEnum[keyof typeof ExperimentHealthCheckKeyEnum];
 
@@ -53257,6 +53592,7 @@ export namespace Schemas {
       EarlySignificance: 'early_significance',
       MetricsNotMatured: 'metrics_not_matured',
       ResultReady: 'result_ready',
+      SecondarySignificance: 'secondary_significance',
       StaleExperiment: 'stale_experiment',
       ZeroExposures: 'zero_exposures',
       TestAccountFilterRemovesExposures: 'test_account_filter_removes_exposures',
@@ -53267,6 +53603,7 @@ export namespace Schemas {
       EventsBillingLimit: 'events_billing_limit',
       FeatureFlagsBillingLimit: 'feature_flags_billing_limit',
       ExposureRowsLeftOut: 'exposure_rows_left_out',
+      PreExposureDifference: 'pre_exposure_difference',
     } as const;
 
     /**
@@ -53306,9 +53643,11 @@ export namespace Schemas {
        * * `early_significance` - Early Significance
        * * `metrics_not_matured` - Metrics Not Matured
        * * `result_ready` - Result Ready
+       * * `secondary_significance` - Secondary Significance
        * * `flag_shared` - Flag Shared
        * * `stale_experiment` - Stale Experiment
-       * * `exposure_rows_left_out` - Exposure Rows Left Out */
+       * * `exposure_rows_left_out` - Exposure Rows Left Out
+       * * `pre_exposure_difference` - Pre Exposure Difference */
       code: ExperimentHealthFindingCodeEnum;
       /**
          * The case within the code, when a code covers several, for example 'running_but_no_rollout' within 'flag_off_while_running'. Null when the code has one case.
@@ -53361,6 +53700,7 @@ export namespace Schemas {
        * * `early_significance` - Early Significance
        * * `metrics_not_matured` - Metrics Not Matured
        * * `result_ready` - Result Ready
+       * * `secondary_significance` - Secondary Significance
        * * `stale_experiment` - Stale Experiment
        * * `zero_exposures` - Zero Exposures
        * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -53370,7 +53710,8 @@ export namespace Schemas {
        * * `multiple_variants_share` - Multiple Variants Share
        * * `events_billing_limit` - Events Billing Limit
        * * `feature_flags_billing_limit` - Feature Flags Billing Limit
-       * * `exposure_rows_left_out` - Exposure Rows Left Out */
+       * * `exposure_rows_left_out` - Exposure Rows Left Out
+       * * `pre_exposure_difference` - Pre Exposure Difference */
       check: ExperimentHealthCheckKeyEnum;
     }
 
@@ -53405,6 +53746,9 @@ export namespace Schemas {
      * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
      * * `primary_metric_count` - Primary metrics of the experiment
      * * `secondary_metric_count` - Secondary metrics of the experiment
+     * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
+     * * `stats_method` - The statistics method of the results: bayesian or frequentist
+     * * `confidence_level_percentage` - The confidence level of the results
      * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
      * * `metric_count` - Metrics that the calculation computes
      * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -53464,6 +53808,10 @@ export namespace Schemas {
      * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
      * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
      * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
+     * * `pre_exposure_days` - Days before each user's first exposure that the CUPED adjustment reads the primary metric in
+     * * `pre_exposure_difference_percentage` - A variant's difference from the control on the primary metric in the pre_exposure_days before each user's first exposure, relative to the control, with its sign
+     * * `pre_exposure_p_value` - P-value of Welch's test that a variant and the control had the same mean of the primary metric before exposure. In the check's values, the smallest across the variants
+     * * `cuped_shift_percentage` - Percentage points that the CUPED adjustment adds to a variant's difference from the control on the primary metric, with its sign
      */
     export type ExperimentHealthValueKeyEnum = typeof ExperimentHealthValueKeyEnum[keyof typeof ExperimentHealthValueKeyEnum];
 
@@ -53483,6 +53831,9 @@ export namespace Schemas {
       OnlyCountMaturedUsers: 'only_count_matured_users',
       PrimaryMetricCount: 'primary_metric_count',
       SecondaryMetricCount: 'secondary_metric_count',
+      SignificantSecondaryMetricCount: 'significant_secondary_metric_count',
+      StatsMethod: 'stats_method',
+      ConfidenceLevelPercentage: 'confidence_level_percentage',
       WaitingMetricCount: 'waiting_metric_count',
       MetricCount: 'metric_count',
       CompletedMetricCount: 'completed_metric_count',
@@ -53542,6 +53893,10 @@ export namespace Schemas {
       LeftOutRowCount: 'left_out_row_count',
       UnknownVariantRowCount: 'unknown_variant_row_count',
       EmptyIdRowCount: 'empty_id_row_count',
+      PreExposureDays: 'pre_exposure_days',
+      PreExposureDifferencePercentage: 'pre_exposure_difference_percentage',
+      PreExposurePValue: 'pre_exposure_p_value',
+      CupedShiftPercentage: 'cuped_shift_percentage',
     } as const;
 
     /**
@@ -53558,12 +53913,14 @@ export namespace Schemas {
 
     /**
      * * `chi_squared` - Chi-squared goodness-of-fit test
+     * * `welch` - Welch's test of two means
      */
     export type ExperimentHealthRuleTestEnum = typeof ExperimentHealthRuleTestEnum[keyof typeof ExperimentHealthRuleTestEnum];
 
 
     export const ExperimentHealthRuleTestEnum = {
       ChiSquared: 'chi_squared',
+      Welch: 'welch',
     } as const;
 
     export interface ExperimentHealthRuleMinimum {
@@ -53583,6 +53940,9 @@ export namespace Schemas {
        * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
        * * `primary_metric_count` - Primary metrics of the experiment
        * * `secondary_metric_count` - Secondary metrics of the experiment
+       * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
+       * * `stats_method` - The statistics method of the results: bayesian or frequentist
+       * * `confidence_level_percentage` - The confidence level of the results
        * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
        * * `metric_count` - Metrics that the calculation computes
        * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -53641,7 +54001,11 @@ export namespace Schemas {
        * * `filters_test_accounts` - Whether the counts leave out internal and test users, because the experiment applies the test account filters
        * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
        * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
-       * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty */
+       * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
+       * * `pre_exposure_days` - Days before each user's first exposure that the CUPED adjustment reads the primary metric in
+       * * `pre_exposure_difference_percentage` - A variant's difference from the control on the primary metric in the pre_exposure_days before each user's first exposure, relative to the control, with its sign
+       * * `pre_exposure_p_value` - P-value of Welch's test that a variant and the control had the same mean of the primary metric before exposure. In the check's values, the smallest across the variants
+       * * `cuped_shift_percentage` - Percentage points that the CUPED adjustment adds to a variant's difference from the control on the primary metric, with its sign */
       value: ExperimentHealthValueKeyEnum;
       /** The value that the key must reach. Below it, the check reports no finding. */
       threshold: number;
@@ -53664,6 +54028,9 @@ export namespace Schemas {
        * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
        * * `primary_metric_count` - Primary metrics of the experiment
        * * `secondary_metric_count` - Secondary metrics of the experiment
+       * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
+       * * `stats_method` - The statistics method of the results: bayesian or frequentist
+       * * `confidence_level_percentage` - The confidence level of the results
        * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
        * * `metric_count` - Metrics that the calculation computes
        * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -53722,7 +54089,11 @@ export namespace Schemas {
        * * `filters_test_accounts` - Whether the counts leave out internal and test users, because the experiment applies the test account filters
        * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
        * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
-       * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty */
+       * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
+       * * `pre_exposure_days` - Days before each user's first exposure that the CUPED adjustment reads the primary metric in
+       * * `pre_exposure_difference_percentage` - A variant's difference from the control on the primary metric in the pre_exposure_days before each user's first exposure, relative to the control, with its sign
+       * * `pre_exposure_p_value` - P-value of Welch's test that a variant and the control had the same mean of the primary metric before exposure. In the check's values, the smallest across the variants
+       * * `cuped_shift_percentage` - Percentage points that the CUPED adjustment adds to a variant's difference from the control on the primary metric, with its sign */
       value: ExperimentHealthValueKeyEnum;
       /** The threshold, in the unit that the suffix of the key gives. */
       threshold: number;
@@ -53733,7 +54104,8 @@ export namespace Schemas {
       warns: ExperimentHealthRuleSideEnum;
       /** The statistical test that computes the value, for example chi_squared. Null for a count or a share.
        *
-       * * `chi_squared` - Chi-squared goodness-of-fit test */
+       * * `chi_squared` - Chi-squared goodness-of-fit test
+       * * `welch` - Welch's test of two means */
       test: ExperimentHealthRuleTestEnum | null;
       /** What the check needs before it judges. Null when the check judges from the first value. */
       minimum: ExperimentHealthRuleMinimum | null;
@@ -53773,6 +54145,7 @@ export namespace Schemas {
        * * `early_significance` - Early Significance
        * * `metrics_not_matured` - Metrics Not Matured
        * * `result_ready` - Result Ready
+       * * `secondary_significance` - Secondary Significance
        * * `stale_experiment` - Stale Experiment
        * * `zero_exposures` - Zero Exposures
        * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -53782,7 +54155,8 @@ export namespace Schemas {
        * * `multiple_variants_share` - Multiple Variants Share
        * * `events_billing_limit` - Events Billing Limit
        * * `feature_flags_billing_limit` - Feature Flags Billing Limit
-       * * `exposure_rows_left_out` - Exposure Rows Left Out */
+       * * `exposure_rows_left_out` - Exposure Rows Left Out
+       * * `pre_exposure_difference` - Pre Exposure Difference */
       key: ExperimentHealthCheckKeyEnum;
       /** The problem the check looks for, for example 'Metrics not set up'. */
       name: string;
@@ -58395,6 +58769,83 @@ export namespace Schemas {
       fingerprint: string;
     }
 
+    export interface ExternalIssueCreateConfig {
+      /**
+         * Title (Jira: summary) of the new issue.
+         * @maxLength 500
+         */
+      title: string;
+      /**
+         * GitHub and GitLab: the issue body in markdown. A link back to the ticket is added to it.
+         * @maxLength 20000
+         */
+      body?: string;
+      /**
+         * Linear and Jira: the issue description. Jira gets a link back to the ticket in it; Linear gets the link as an attachment.
+         * @maxLength 20000
+         */
+      description?: string;
+      /**
+         * GitHub only: the repository name to create the issue in, without the owner.
+         * @maxLength 100
+         */
+      repository?: string;
+      /**
+         * Linear only: the ID of the Linear team.
+         * @maxLength 100
+         */
+      team_id?: string;
+      /**
+         * Jira only: the key of the Jira project.
+         * @maxLength 100
+         */
+      project_key?: string;
+    }
+
+    export interface ExternalIssueIdentifiers {
+      /**
+         * GitHub only: the repository name, without the owner.
+         * @maxLength 100
+         */
+      repository?: string;
+      /**
+         * GitHub only: the issue number.
+         * @minimum 1
+         */
+      number?: number;
+      /**
+         * GitLab only: the issue's number in the project (iid).
+         * @minimum 1
+         */
+      issue_id?: number;
+      /**
+         * Linear only: the issue identifier, such as 'ENG-42'.
+         * @maxLength 100
+         */
+      id?: string;
+      /**
+         * Jira only: the issue key, such as 'PROJ-7'.
+         * @maxLength 100
+         */
+      key?: string;
+    }
+
+    export interface ExternalIssueSearchResult {
+      /** The issue's identifier in the tracker. */
+      id: string;
+      /** The issue title. */
+      title: string;
+      /** Link to the issue in the tracker. */
+      url: string;
+      /** Pass this as existing_issue to link the issue. */
+      external_context: ExternalIssueIdentifiers;
+    }
+
+    export interface ExternalIssueSearchResponse {
+      /** Matching issues, best match first. */
+      results: ExternalIssueSearchResult[];
+    }
+
     export type ExternalQueryErrorCode = typeof ExternalQueryErrorCode[keyof typeof ExternalQueryErrorCode];
 
 
@@ -58481,26 +58932,6 @@ export namespace Schemas {
     }
 
     /**
-     * * `feature_flags` - feature_flags
-     * * `experiments` - experiments
-     * * `surveys` - surveys
-     * * `early_access_features` - early_access_features
-     * * `web_experiments` - web_experiments
-     * * `product_tours` - product_tours
-     */
-    export type FeatureFlagCreationContextEnum = typeof FeatureFlagCreationContextEnum[keyof typeof FeatureFlagCreationContextEnum];
-
-
-    export const FeatureFlagCreationContextEnum = {
-      FeatureFlags: 'feature_flags',
-      Experiments: 'experiments',
-      Surveys: 'surveys',
-      EarlyAccessFeatures: 'early_access_features',
-      WebExperiments: 'web_experiments',
-      ProductTours: 'product_tours',
-    } as const;
-
-    /**
      * Serializer mixin that handles tags for objects.
      */
     export interface FeatureFlag {
@@ -58550,7 +58981,7 @@ export namespace Schemas {
        * * `early_access_features` - early_access_features
        * * `web_experiments` - web_experiments
        * * `product_tours` - product_tours */
-      creation_context?: FeatureFlagCreationContextEnum;
+      creation_context?: CreationContextEnum;
       /** @nullable */
       is_remote_configuration?: boolean | null;
       /** @nullable */
@@ -58950,6 +59381,24 @@ export namespace Schemas {
        * * `distinct_id` - User ID (default)
        * * `device_id` - Device ID */
       bucketing_identifier?: BucketingIdentifierEnum | null;
+    }
+
+    export interface ReplicationLinkProject {
+      /** ID of the project. */
+      id: number;
+      /** Name of the project. */
+      name: string;
+    }
+
+    export interface FeatureFlagReplicationLink {
+      /** ID of the link. */
+      readonly id: number;
+      /** The project that sends flags. Null when you can't access it. */
+      source_project: ReplicationLinkProject | null;
+      /** The project that receives flags. Null when you can't access it. */
+      target_project: ReplicationLinkProject | null;
+      /** When the projects were linked. */
+      readonly created_at: string;
     }
 
     /**
@@ -63409,7 +63858,7 @@ export namespace Schemas {
        * * `continue` - continue
        * * `branch` - branch */
       type: HogFlowEdgeTypeEnum;
-      /** Required for type='branch'. conditional_branch: index into config.conditions[index]. random_cohort_branch: index into config.cohorts[index]. wait_until_condition: use index:0 — it advances via the index:0 branch edge when it resolves (a condition match or an events entry firing). */
+      /** Required for type='branch'. conditional_branch: index into config.conditions[index]. random_cohort_branch: index into config.cohorts[index]. ab_test: index into config.arms[index], so index 0 is control. wait_until_condition: use index:0 — it advances via the index:0 branch edge when it resolves (a condition match or an events entry firing). */
       index?: number;
       /** Source action id. */
       from: string;
@@ -63440,6 +63889,7 @@ export namespace Schemas {
      * * `random_cohort_branch` - random_cohort_branch
      * * `exit` - exit
      * * `email_sandbox` - email_sandbox
+     * * `ab_test` - ab_test
      */
     export type HogFlowActionTypeEnum = typeof HogFlowActionTypeEnum[keyof typeof HogFlowActionTypeEnum];
 
@@ -63457,10 +63907,11 @@ export namespace Schemas {
       RandomCohortBranch: 'random_cohort_branch',
       Exit: 'exit',
       EmailSandbox: 'email_sandbox',
+      AbTest: 'ab_test',
     } as const;
 
     /**
-     * Type-specific config keyed by action type. trigger: {type: event|webhook|manual|batch|schedule|tracking_pixel|internal-event, filters?}. An active event trigger must name at least one event, action or property filter; with filters.source 'person-updates' that means at least one property filter. internal-event requires filters.events naming one or more allowed event ids, and runs once for each matching event on the internal-events stream. Runs are person-less, so person-dependent steps are rejected. $slack_message_received takes filters: {properties: [<cond>]} over the message properties (channel, user, bot_id, text, subtype, is_thread_reply), and requires an exact-match channel filter; without one it runs on every message in every connected channel. $github_event_received takes filters: {properties: [<cond>]} over the delivery properties (repository, event_type, action, sender, bot_sender, own_app, author_association, actor_access, title, body, review_state, branch, repository_visibility), and requires exact-match repository and event_type filters; without them it runs on every delivery from every connected repository. webhook and manual triggers also require template_id: 'template-source-webhook', and tracking_pixel requires template_id: 'template-source-webhook-pixel'. filters shape: {events: [{id, name, type:'events', properties:[<cond>]}], properties:[<cond>], actions:[...], filter_test_accounts:<bool>}. <cond>: {key, value, operator, type: event|person|group}, or {key: 'id', type: 'cohort', value: <cohort_id>, operator: 'in'} to reference a cohort. batch triggers may set filters.audience_type: 'persons' (default) or 'accounts'. An accounts audience fans out one run per customer analytics account and takes account filters instead: properties entries of type 'account_custom_property' (key = definition id), plus tag_names: [<str>], assignment_status: 'all'|'assigned'|'unassigned', and assigned_to_user_ids: [<int>] when assignment_status is 'assigned'. all_roles_unassigned remains accepted for workflows saved before assignment_status was added. function*: {template_id, inputs: {<key>: {value: <str>}}}. Wrap values in {value:...} to enable hog templating ({person.x}, {event.x}); flat strings won't interpolate. function_email also accepts tracking_enabled?: <bool> (default true) - when false, no open pixel is injected, links are not rewritten, and the send skips ESP-level open/click tracking, so opens and clicks are not recorded for that step (delivery/bounce/unsubscribe still are). function_email also accepts run_link_tag_enabled?: <bool> (default true) - when false, tracked link clicks in that email are not connected to the sessions they start. The project setting workflows_config.email_workflow_run_link_tag_enabled turns it off for every email. function_email also accepts click_tracking_enabled?: <bool> (defaults to false when sensitive is true, true otherwise) to override link click tracking without turning off opens. function_push also accepts sensitive?: <bool> (default false) - when true, the notification is still sent but PostHog keeps no copy of its title, subtitle, body or image, and the run keeps no variables, so it can't be rerun. email_sandbox: {message_category_id?, message_category_type?: marketing|transactional, inputs: {email: {templating: hog|liquid, value: {to: {email, name?}, subject, preheader?, text?, html?, design?}}}}. Sends from the PostHog test sender to members of the organization only, so it takes no sender, reply-to, template, headers or attachments. Needs text or html. Only workflows, not broadcasts or templates, can hold it. Dictionary input values are template strings too — write booleans/numbers as single-expression templates ('{true}', '{42}'), which evaluate to the typed value. delay: waits a fixed span or until a per-person/-event date — set EXACTLY ONE of delay_duration or delay_until. {delay_duration: '<number><unit>'} where unit is s|m|h|d, at most 365d, 24h, 60m or 60s. Fractions OK ('1.5d'=36h). A larger value is rejected. delay_until: {expression: '<SQL>', offset?: '<±number><unit>'} waits until the date expression evaluates to (an ISO string, unix seconds, or a date value all resolve to the same instant); offset is a signed duration shifting it ('-1d' a day before, '2h' two hours after). expression is compiled server-side, so any bytecode sent with it is discarded. A person property is person.properties.<key>; an event property is properties.<key>, as the 'event.' prefix resolves to nothing and aborts the run. Optional timezone (IANA name), use_person_timezone (read $geoip_time_zone) and fallback_timezone decide which zone a date with no offset of its own is read in; a date that states an offset, and unix seconds, ignore them. Default UTC. Optional sibling max_delay_duration (default 30d, at most 365d, same '<number><unit>' format) caps how far past the step's start the wait may run. conditional_branch: {conditions: [{filters}, ...]}. Index N matches the 'branch' edge with index:N. random_cohort_branch: {cohorts: [{percentage: <number>, name?}, ...]}. Index N matches the 'branch' edge with index:N; percentages are relative weights, so they should sum to 100 but a total above or below that still splits traffic in the given proportions. wait_until_condition: {condition: {filters}, events?: [{filters: {events: [{id, name, type: 'events'}], actions?: [...]}, name?}], max_wait_duration: <duration>} (same format as delay, at most 30d). Continues when condition.filters match OR any events entry fires; each events entry must target at least one event or action. On resolution (a condition match or any events entry firing) it advances via the 'branch' edge with index:0; the max_wait_duration timeout falls through the 'continue' edge. exit: {reason}.
+     * Type-specific config keyed by action type. trigger: {type: event|webhook|manual|batch|schedule|tracking_pixel|internal-event, filters?}. An active event trigger must name at least one event, action or property filter; with filters.source 'person-updates' that means at least one property filter. internal-event requires filters.events naming one or more allowed event ids, and runs once for each matching event on the internal-events stream. Runs are person-less, so person-dependent steps are rejected. $slack_message_received takes filters: {properties: [<cond>]} over the message properties (channel, user, bot_id, text, subtype, is_thread_reply), and requires an exact-match channel filter; without one it runs on every message in every connected channel. $github_event_received takes filters: {properties: [<cond>]} over the delivery properties (repository, event_type, action, sender, bot_sender, own_app, author_association, actor_access, title, body, review_state, branch, repository_visibility), and requires exact-match repository and event_type filters; without them it runs on every delivery from every connected repository. webhook and manual triggers also require template_id: 'template-source-webhook', and tracking_pixel requires template_id: 'template-source-webhook-pixel'. filters shape: {events: [{id, name, type:'events', properties:[<cond>]}], properties:[<cond>], actions:[...], filter_test_accounts:<bool>}. <cond>: {key, value, operator, type: event|person|group}, or {key: 'id', type: 'cohort', value: <cohort_id>, operator: 'in'} to reference a cohort. batch triggers may set filters.audience_type: 'persons' (default) or 'accounts'. An accounts audience fans out one run per customer analytics account and takes account filters instead: properties entries of type 'account_custom_property' (key = definition id), plus tag_names: [<str>], assignment_status: 'all'|'assigned'|'unassigned', and assigned_to_user_ids: [<int>] when assignment_status is 'assigned'. all_roles_unassigned remains accepted for workflows saved before assignment_status was added. function*: {template_id, inputs: {<key>: {value: <str>}}}. Wrap values in {value:...} to enable hog templating ({person.x}, {event.x}); flat strings won't interpolate. function_email also accepts tracking_enabled?: <bool> (default true) - when false, no open pixel is injected, links are not rewritten, and the send skips ESP-level open/click tracking, so opens and clicks are not recorded for that step (delivery/bounce/unsubscribe still are). function_email also accepts run_link_tag_enabled?: <bool> (default true) - when false, tracked link clicks in that email are not connected to the sessions they start. The project setting workflows_config.email_workflow_run_link_tag_enabled turns it off for every email. function_email also accepts click_tracking_enabled?: <bool> (defaults to false when sensitive is true, true otherwise) to override link click tracking without turning off opens. function_push also accepts sensitive?: <bool> (default false) - when true, the notification is still sent but PostHog keeps no copy of its title, subtitle, body or image, and the run keeps no variables, so it can't be rerun. email_sandbox: {message_category_id?, message_category_type?: marketing|transactional, inputs: {email: {templating: hog|liquid, value: {to: {email, name?}, subject, preheader?, text?, html?, design?}}}}. Sends from the PostHog test sender to members of the organization only, so it takes no sender, reply-to, template, headers or attachments. Needs text or html. Only workflows, not broadcasts or templates, can hold it. Dictionary input values are template strings too — write booleans/numbers as single-expression templates ('{true}', '{42}'), which evaluate to the typed value. delay: waits a fixed span or until a per-person/-event date — set EXACTLY ONE of delay_duration or delay_until. {delay_duration: '<number><unit>'} where unit is s|m|h|d, at most 365d, 24h, 60m or 60s. Fractions OK ('1.5d'=36h). A larger value is rejected. delay_until: {expression: '<SQL>', offset?: '<±number><unit>'} waits until the date expression evaluates to (an ISO string, unix seconds, or a date value all resolve to the same instant); offset is a signed duration shifting it ('-1d' a day before, '2h' two hours after). expression is compiled server-side, so any bytecode sent with it is discarded. A person property is person.properties.<key>; an event property is properties.<key>, as the 'event.' prefix resolves to nothing and aborts the run. Optional timezone (IANA name), use_person_timezone (read $geoip_time_zone) and fallback_timezone decide which zone a date with no offset of its own is read in; a date that states an offset, and unix seconds, ignore them. Default UTC. Optional sibling max_delay_duration (default 30d, at most 365d, same '<number><unit>' format) caps how far past the step's start the wait may run. conditional_branch: {conditions: [{filters}, ...]}. Index N matches the 'branch' edge with index:N. random_cohort_branch: {cohorts: [{percentage: <number>, name?}, ...]}. Index N matches the 'branch' edge with index:N; percentages are relative weights, so they should sum to 100 but a total above or below that still splits traffic in the given proportions. wait_until_condition: {condition: {filters}, events?: [{filters: {events: [{id, name, type: 'events'}], actions?: [...]}, name?}], max_wait_duration: <duration>} (same format as delay, at most 30d). Continues when condition.filters match OR any events entry fires; each events entry must target at least one event or action. On resolution (a condition match or any events entry firing) it advances via the 'branch' edge with index:0; the max_wait_duration timeout falls through the 'continue' edge. ab_test: {arms: [{key: 'control', weight}, {key, weight, holdout?}], metric: 'conversion' | 'clicks', goal?}. Splits people between control and one challenger, and each person keeps their arm. goal: the test's own conversion goal, same shape as the workflow's conversion (events, filters, window); required when metric is 'conversion'. Its window defaults to '7d'. Once the workflow is published, config is {experiment_id} and that experiment holds the split, metric and goal. Weights are whole percents that add up to 100. holdout: true makes the challenger an empty arm that sends nothing. Wire one 'branch' edge per arm: index 0 is control, index 1 the challenger. Needs an event, cohort or persons batch trigger. Saving doesn't check the arm wiring, the trigger or what the goal matches, and publishing a workflow with an A/B test step is refused for now. exit: {reason}.
      */
     export type HogFlowActionConfig = { [key: string]: unknown } | {
       /** Property-based wait condition; continues when the person matches. A condition with no property filters is ignored — the wait then relies on 'events' and the max_wait_duration timeout. */
@@ -63505,7 +63956,7 @@ export namespace Schemas {
       updated_at?: number;
       /** Property filters gating this action. */
       filters?: HogFlowFilters | null;
-      /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox.
+      /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox | ab_test.
        *
        * * `trigger` - trigger
        * * `function` - function
@@ -63518,9 +63969,10 @@ export namespace Schemas {
        * * `conditional_branch` - conditional_branch
        * * `random_cohort_branch` - random_cohort_branch
        * * `exit` - exit
-       * * `email_sandbox` - email_sandbox */
+       * * `email_sandbox` - email_sandbox
+       * * `ab_test` - ab_test */
       type: HogFlowActionTypeEnum;
-      /** Type-specific config keyed by action type. trigger: {type: event|webhook|manual|batch|schedule|tracking_pixel|internal-event, filters?}. An active event trigger must name at least one event, action or property filter; with filters.source 'person-updates' that means at least one property filter. internal-event requires filters.events naming one or more allowed event ids, and runs once for each matching event on the internal-events stream. Runs are person-less, so person-dependent steps are rejected. $slack_message_received takes filters: {properties: [<cond>]} over the message properties (channel, user, bot_id, text, subtype, is_thread_reply), and requires an exact-match channel filter; without one it runs on every message in every connected channel. $github_event_received takes filters: {properties: [<cond>]} over the delivery properties (repository, event_type, action, sender, bot_sender, own_app, author_association, actor_access, title, body, review_state, branch, repository_visibility), and requires exact-match repository and event_type filters; without them it runs on every delivery from every connected repository. webhook and manual triggers also require template_id: 'template-source-webhook', and tracking_pixel requires template_id: 'template-source-webhook-pixel'. filters shape: {events: [{id, name, type:'events', properties:[<cond>]}], properties:[<cond>], actions:[...], filter_test_accounts:<bool>}. <cond>: {key, value, operator, type: event|person|group}, or {key: 'id', type: 'cohort', value: <cohort_id>, operator: 'in'} to reference a cohort. batch triggers may set filters.audience_type: 'persons' (default) or 'accounts'. An accounts audience fans out one run per customer analytics account and takes account filters instead: properties entries of type 'account_custom_property' (key = definition id), plus tag_names: [<str>], assignment_status: 'all'|'assigned'|'unassigned', and assigned_to_user_ids: [<int>] when assignment_status is 'assigned'. all_roles_unassigned remains accepted for workflows saved before assignment_status was added. function*: {template_id, inputs: {<key>: {value: <str>}}}. Wrap values in {value:...} to enable hog templating ({person.x}, {event.x}); flat strings won't interpolate. function_email also accepts tracking_enabled?: <bool> (default true) - when false, no open pixel is injected, links are not rewritten, and the send skips ESP-level open/click tracking, so opens and clicks are not recorded for that step (delivery/bounce/unsubscribe still are). function_email also accepts run_link_tag_enabled?: <bool> (default true) - when false, tracked link clicks in that email are not connected to the sessions they start. The project setting workflows_config.email_workflow_run_link_tag_enabled turns it off for every email. function_email also accepts click_tracking_enabled?: <bool> (defaults to false when sensitive is true, true otherwise) to override link click tracking without turning off opens. function_push also accepts sensitive?: <bool> (default false) - when true, the notification is still sent but PostHog keeps no copy of its title, subtitle, body or image, and the run keeps no variables, so it can't be rerun. email_sandbox: {message_category_id?, message_category_type?: marketing|transactional, inputs: {email: {templating: hog|liquid, value: {to: {email, name?}, subject, preheader?, text?, html?, design?}}}}. Sends from the PostHog test sender to members of the organization only, so it takes no sender, reply-to, template, headers or attachments. Needs text or html. Only workflows, not broadcasts or templates, can hold it. Dictionary input values are template strings too — write booleans/numbers as single-expression templates ('{true}', '{42}'), which evaluate to the typed value. delay: waits a fixed span or until a per-person/-event date — set EXACTLY ONE of delay_duration or delay_until. {delay_duration: '<number><unit>'} where unit is s|m|h|d, at most 365d, 24h, 60m or 60s. Fractions OK ('1.5d'=36h). A larger value is rejected. delay_until: {expression: '<SQL>', offset?: '<±number><unit>'} waits until the date expression evaluates to (an ISO string, unix seconds, or a date value all resolve to the same instant); offset is a signed duration shifting it ('-1d' a day before, '2h' two hours after). expression is compiled server-side, so any bytecode sent with it is discarded. A person property is person.properties.<key>; an event property is properties.<key>, as the 'event.' prefix resolves to nothing and aborts the run. Optional timezone (IANA name), use_person_timezone (read $geoip_time_zone) and fallback_timezone decide which zone a date with no offset of its own is read in; a date that states an offset, and unix seconds, ignore them. Default UTC. Optional sibling max_delay_duration (default 30d, at most 365d, same '<number><unit>' format) caps how far past the step's start the wait may run. conditional_branch: {conditions: [{filters}, ...]}. Index N matches the 'branch' edge with index:N. random_cohort_branch: {cohorts: [{percentage: <number>, name?}, ...]}. Index N matches the 'branch' edge with index:N; percentages are relative weights, so they should sum to 100 but a total above or below that still splits traffic in the given proportions. wait_until_condition: {condition: {filters}, events?: [{filters: {events: [{id, name, type: 'events'}], actions?: [...]}, name?}], max_wait_duration: <duration>} (same format as delay, at most 30d). Continues when condition.filters match OR any events entry fires; each events entry must target at least one event or action. On resolution (a condition match or any events entry firing) it advances via the 'branch' edge with index:0; the max_wait_duration timeout falls through the 'continue' edge. exit: {reason}. */
+      /** Type-specific config keyed by action type. trigger: {type: event|webhook|manual|batch|schedule|tracking_pixel|internal-event, filters?}. An active event trigger must name at least one event, action or property filter; with filters.source 'person-updates' that means at least one property filter. internal-event requires filters.events naming one or more allowed event ids, and runs once for each matching event on the internal-events stream. Runs are person-less, so person-dependent steps are rejected. $slack_message_received takes filters: {properties: [<cond>]} over the message properties (channel, user, bot_id, text, subtype, is_thread_reply), and requires an exact-match channel filter; without one it runs on every message in every connected channel. $github_event_received takes filters: {properties: [<cond>]} over the delivery properties (repository, event_type, action, sender, bot_sender, own_app, author_association, actor_access, title, body, review_state, branch, repository_visibility), and requires exact-match repository and event_type filters; without them it runs on every delivery from every connected repository. webhook and manual triggers also require template_id: 'template-source-webhook', and tracking_pixel requires template_id: 'template-source-webhook-pixel'. filters shape: {events: [{id, name, type:'events', properties:[<cond>]}], properties:[<cond>], actions:[...], filter_test_accounts:<bool>}. <cond>: {key, value, operator, type: event|person|group}, or {key: 'id', type: 'cohort', value: <cohort_id>, operator: 'in'} to reference a cohort. batch triggers may set filters.audience_type: 'persons' (default) or 'accounts'. An accounts audience fans out one run per customer analytics account and takes account filters instead: properties entries of type 'account_custom_property' (key = definition id), plus tag_names: [<str>], assignment_status: 'all'|'assigned'|'unassigned', and assigned_to_user_ids: [<int>] when assignment_status is 'assigned'. all_roles_unassigned remains accepted for workflows saved before assignment_status was added. function*: {template_id, inputs: {<key>: {value: <str>}}}. Wrap values in {value:...} to enable hog templating ({person.x}, {event.x}); flat strings won't interpolate. function_email also accepts tracking_enabled?: <bool> (default true) - when false, no open pixel is injected, links are not rewritten, and the send skips ESP-level open/click tracking, so opens and clicks are not recorded for that step (delivery/bounce/unsubscribe still are). function_email also accepts run_link_tag_enabled?: <bool> (default true) - when false, tracked link clicks in that email are not connected to the sessions they start. The project setting workflows_config.email_workflow_run_link_tag_enabled turns it off for every email. function_email also accepts click_tracking_enabled?: <bool> (defaults to false when sensitive is true, true otherwise) to override link click tracking without turning off opens. function_push also accepts sensitive?: <bool> (default false) - when true, the notification is still sent but PostHog keeps no copy of its title, subtitle, body or image, and the run keeps no variables, so it can't be rerun. email_sandbox: {message_category_id?, message_category_type?: marketing|transactional, inputs: {email: {templating: hog|liquid, value: {to: {email, name?}, subject, preheader?, text?, html?, design?}}}}. Sends from the PostHog test sender to members of the organization only, so it takes no sender, reply-to, template, headers or attachments. Needs text or html. Only workflows, not broadcasts or templates, can hold it. Dictionary input values are template strings too — write booleans/numbers as single-expression templates ('{true}', '{42}'), which evaluate to the typed value. delay: waits a fixed span or until a per-person/-event date — set EXACTLY ONE of delay_duration or delay_until. {delay_duration: '<number><unit>'} where unit is s|m|h|d, at most 365d, 24h, 60m or 60s. Fractions OK ('1.5d'=36h). A larger value is rejected. delay_until: {expression: '<SQL>', offset?: '<±number><unit>'} waits until the date expression evaluates to (an ISO string, unix seconds, or a date value all resolve to the same instant); offset is a signed duration shifting it ('-1d' a day before, '2h' two hours after). expression is compiled server-side, so any bytecode sent with it is discarded. A person property is person.properties.<key>; an event property is properties.<key>, as the 'event.' prefix resolves to nothing and aborts the run. Optional timezone (IANA name), use_person_timezone (read $geoip_time_zone) and fallback_timezone decide which zone a date with no offset of its own is read in; a date that states an offset, and unix seconds, ignore them. Default UTC. Optional sibling max_delay_duration (default 30d, at most 365d, same '<number><unit>' format) caps how far past the step's start the wait may run. conditional_branch: {conditions: [{filters}, ...]}. Index N matches the 'branch' edge with index:N. random_cohort_branch: {cohorts: [{percentage: <number>, name?}, ...]}. Index N matches the 'branch' edge with index:N; percentages are relative weights, so they should sum to 100 but a total above or below that still splits traffic in the given proportions. wait_until_condition: {condition: {filters}, events?: [{filters: {events: [{id, name, type: 'events'}], actions?: [...]}, name?}], max_wait_duration: <duration>} (same format as delay, at most 30d). Continues when condition.filters match OR any events entry fires; each events entry must target at least one event or action. On resolution (a condition match or any events entry firing) it advances via the 'branch' edge with index:0; the max_wait_duration timeout falls through the 'continue' edge. ab_test: {arms: [{key: 'control', weight}, {key, weight, holdout?}], metric: 'conversion' | 'clicks', goal?}. Splits people between control and one challenger, and each person keeps their arm. goal: the test's own conversion goal, same shape as the workflow's conversion (events, filters, window); required when metric is 'conversion'. Its window defaults to '7d'. Once the workflow is published, config is {experiment_id} and that experiment holds the split, metric and goal. Weights are whole percents that add up to 100. holdout: true makes the challenger an empty arm that sends nothing. Wire one 'branch' edge per arm: index 0 is control, index 1 the challenger. Needs an event, cohort or persons batch trigger. Saving doesn't check the arm wiring, the trigger or what the goal matches, and publishing a workflow with an A/B test step is refused for now. exit: {reason}. */
       config: HogFlowActionConfig;
       /** Output variable for downstream actions: {key, result_path?, spread?, label?} or a list of those. */
       output_variable?: unknown;
@@ -63996,6 +64448,8 @@ export namespace Schemas {
       mock_async_functions?: boolean;
       /** Start execution from this action ID instead of the trigger. Each test run executes a single node and returns the next action id. */
       current_action_id?: string;
+      /** The saved message template this test sends. Needs current_action_id to name a PostHog test sender step in the configuration of the request, so it can't be combined with use_draft. The test is refused when the template is protected (sensitive), or when it is transactional and in a marketing category. The step sends in the template's saved message category, as transactional for a transactional template, whatever category the step names. */
+      message_template_id?: string;
       /** Test the workflow's staged draft instead of its live config. Set this only when workflows-get returns a non-null 'draft'; it can't be combined with an explicit configuration override. */
       use_draft?: boolean;
     }
@@ -64300,7 +64754,7 @@ export namespace Schemas {
       created_at?: number;
       updated_at?: number;
       filters?: HogFlowFilters | null;
-      /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox.
+      /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox | ab_test.
        *
        * * `trigger` - trigger
        * * `function` - function
@@ -64313,7 +64767,8 @@ export namespace Schemas {
        * * `conditional_branch` - conditional_branch
        * * `random_cohort_branch` - random_cohort_branch
        * * `exit` - exit
-       * * `email_sandbox` - email_sandbox */
+       * * `email_sandbox` - email_sandbox
+       * * `ab_test` - ab_test */
       type: HogFlowActionTypeEnum;
       config: unknown;
       output_variable?: unknown;
@@ -65797,6 +66252,7 @@ export namespace Schemas {
       SpendWithoutConversions: 'spend_without_conversions',
       StrikingDistance: 'striking_distance',
       KeywordTracking: 'keyword_tracking',
+      ConversionMismatch: 'conversion_mismatch',
     } as const;
 
     export type MarketingAnalyticsRecommendationIdentitySourceType = typeof MarketingAnalyticsRecommendationIdentitySourceType[keyof typeof MarketingAnalyticsRecommendationIdentitySourceType];
@@ -65939,6 +66395,8 @@ export namespace Schemas {
     } as const;
 
     export interface MarketingAnalyticsRecommendationsSource {
+      /** Google Ads ad group table, used to tell which ad groups are paused or removed. */
+      adGroupTable?: string | null;
       /** Google Ads ad table, used to read the ad copy and landing pages of each ad group. */
       adTable?: string | null;
       /** Google Ads daily campaign conversions split by conversion action. */
@@ -73914,6 +74372,7 @@ export namespace Schemas {
      * * `project` - Project
      * * `default` - Default
      * * `code` - Code
+     * * `project_setting` - Project Setting
      */
     export type LimitSourceEnum = typeof LimitSourceEnum[keyof typeof LimitSourceEnum];
 
@@ -73922,6 +74381,7 @@ export namespace Schemas {
       Project: 'project',
       Default: 'default',
       Code: 'code',
+      ProjectSetting: 'project_setting',
     } as const;
 
     /**
@@ -74521,7 +74981,7 @@ export namespace Schemas {
     export type LogsAlertConfigurationAnnotations = {[key: string]: string};
 
     /**
-     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
      */
     export type LogsAlertConfigurationManagedVia = {[key: string]: string};
 
@@ -74713,7 +75173,7 @@ export namespace Schemas {
       annotations?: LogsAlertConfigurationAnnotations;
       /** Whether the alert's destinations get a message when the alert resolves. Incident destinations such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on update to keep the current value. */
       send_resolved?: boolean;
-      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
       readonly managed_via: LogsAlertConfigurationManagedVia;
       /** Whether the alerts platform evaluates this alert and sends its notifications. Only such an alert can set labels, annotations, or a grouping other than single. */
       readonly platform_owned: boolean;
@@ -74743,7 +75203,7 @@ export namespace Schemas {
     export type LogsAlertConfigurationDetailAnnotations = {[key: string]: string};
 
     /**
-     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
      */
     export type LogsAlertConfigurationDetailManagedVia = {[key: string]: string};
 
@@ -74885,7 +75345,7 @@ export namespace Schemas {
       annotations?: LogsAlertConfigurationDetailAnnotations;
       /** Whether the alert's destinations get a message when the alert resolves. Incident destinations such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on update to keep the current value. */
       send_resolved?: boolean;
-      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
       readonly managed_via: LogsAlertConfigurationDetailManagedVia;
       /** Whether the alerts platform evaluates this alert and sends its notifications. Only such an alert can set labels, annotations, or a grouping other than single. */
       readonly platform_owned: boolean;
@@ -78286,6 +78746,8 @@ export namespace Schemas {
       state: string;
       /** Warehouse username that ran the query. Blank when it cannot be resolved. */
       user: string;
+      /** Label of the login that ran the query, the same as the principal in query history. Falls back to the user when the control plane does not report one. */
+      principal?: string;
       /** Client-reported source of the query, such as a tool name. Blank when not set. */
       source: string;
       /** SQL text with literal values replaced by ? and comments removed. A placeholder when unavailable. */
@@ -79094,7 +79556,6 @@ export namespace Schemas {
        * * `person` - person
        * * `plugin` - plugin
        * * `product_enablement` - product_enablement
-       * * `product_tour` - product_tour
        * * `project` - project
        * * `property_definition` - property_definition
        * * `query` - query
@@ -80443,7 +80904,7 @@ export namespace Schemas {
     }
 
     export interface ModelCatalogueResponse {
-      /** Every model a PostHog Code run may use, read from the PostHog model catalog. */
+      /** Every model a run may use, newest catalogue from the LLM gateway. Empty when the gateway is unreachable. */
       models: ModelChoice[];
     }
 
@@ -85485,13 +85946,13 @@ export namespace Schemas {
       results: BillingTimeSeriesPoint[];
     }
 
-    export interface PaginatedBoardSummaryList {
+    export interface PaginatedBoardListItemList {
       count: number;
       /** @nullable */
       next?: string | null;
       /** @nullable */
       previous?: string | null;
-      results: BoardSummary[];
+      results: BoardListItem[];
     }
 
     export interface PaginatedBoardVersionList {
@@ -87003,6 +87464,11 @@ export namespace Schemas {
      */
     export type PlatformAlertConfigurationAnnotations = {[key: string]: string};
 
+    /**
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
+     */
+    export type PlatformAlertConfigurationManagedVia = {[key: string]: string};
+
     export interface PlatformAlertConfiguration {
       /** Unique identifier of the alert configuration. */
       readonly id: string;
@@ -87094,6 +87560,8 @@ export namespace Schemas {
       readonly labels: PlatformAlertConfigurationLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
       readonly annotations: PlatformAlertConfigurationAnnotations;
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
+      readonly managed_via: PlatformAlertConfigurationManagedVia;
       /** Who created the alert. Null when it was created by a system or the user is gone. Set on reads of the list and of one alert. */
       readonly created_by: UserBasic | null;
       /**
@@ -87266,52 +87734,6 @@ export namespace Schemas {
       /** @nullable */
       previous?: string | null;
       results: ProductBriefList[];
-    }
-
-    /**
-     * Return the targeting flag filters, excluding the base exclusion properties.
-     * @nullable
-     */
-    export type ProductTourTargetingFlagFilters = { [key: string]: unknown } | null;
-
-    /**
-     * Read-only serializer for ProductTour.
-     */
-    export interface ProductTour {
-      readonly id: string;
-      /** @maxLength 400 */
-      name: string;
-      description?: string;
-      readonly internal_targeting_flag: MinimalFeatureFlag;
-      readonly linked_flag: MinimalFeatureFlag;
-      /**
-         * Return the targeting flag filters, excluding the base exclusion properties.
-         * @nullable
-         */
-      readonly targeting_flag_filters: ProductTourTargetingFlagFilters;
-      content?: unknown;
-      readonly draft_content: unknown;
-      readonly has_draft: boolean;
-      auto_launch?: boolean;
-      /** @nullable */
-      start_date?: string | null;
-      /** @nullable */
-      end_date?: string | null;
-      readonly created_at: string;
-      readonly created_by: UserBasic;
-      readonly updated_at: string;
-      archived?: boolean;
-      /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of a searched field) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`. */
-      readonly search_match_type: SearchMatchTypeEnum | null;
-    }
-
-    export interface PaginatedProductTourList {
-      count: number;
-      /** @nullable */
-      next?: string | null;
-      /** @nullable */
-      previous?: string | null;
-      results: ProductTour[];
     }
 
     /**
@@ -87684,58 +88106,6 @@ export namespace Schemas {
       Google: 'google',
     } as const;
 
-    /**
-     * * `experiment` - Experiment
-     */
-    export type ScannerScopeKindEnum = typeof ScannerScopeKindEnum[keyof typeof ScannerScopeKindEnum];
-
-
-    export const ScannerScopeKindEnum = {
-      Experiment: 'experiment',
-    } as const;
-
-    /**
-     * * `all_at_creation` - Every variant the experiment had when the scanner was made
-     * * `user` - A subset someone picked
-     */
-    export type VariantsSourceEnum = typeof VariantsSourceEnum[keyof typeof VariantsSourceEnum];
-
-
-    export const VariantsSourceEnum = {
-      AllAtCreation: 'all_at_creation',
-      User: 'user',
-    } as const;
-
-    /**
-     * An experiment scope: the sessions of people exposed to an experiment, labeled by variant.
-     */
-    export interface ScannerExperimentScope {
-      /** The kind of scope. Only `experiment` exists today.
-       *
-       * * `experiment` - Experiment */
-      kind: ScannerScopeKindEnum;
-      /**
-         * The experiment whose exposed sessions the scanner watches.
-         * @minimum 1
-         */
-      experiment_id: number;
-      /**
-         * Every variant the scanner watches, named explicitly, with no repeats. Read them from the experiment first, because a variant added to the experiment later is not watched until it is added here. Absent only on a scope carried over from the older targeting shapes, which watches every variant.
-         * @maxItems 128
-         * @items.maxLength 400
-         */
-      variants?: string[];
-      /** Whether `variants` was the experiment's full variant set when the scanner was made, or a subset someone picked. The launch receiver adds new variants only to the first.
-       *
-       * * `all_at_creation` - Every variant the experiment had when the scanner was made
-       * * `user` - A subset someone picked */
-      variants_source?: VariantsSourceEnum;
-      /** Whether the budget is spent about evenly across the watched variants. False samples them proportionally to the experiment's rollout. Defaults to true. */
-      balance?: boolean;
-      /** Whether a scanner saved off against a draft experiment turns itself on when that experiment launches. Cleared once it starts. Defaults to false. */
-      start_on_launch?: boolean;
-    }
-
     export type ScannerStatusEnum = typeof ScannerStatusEnum[keyof typeof ScannerStatusEnum];
 
 
@@ -88098,6 +88468,7 @@ export namespace Schemas {
      * * `bot_admission` - Bot author
      * * `manual` - Manual
      * * `reviewhog_clean` - Clean PostHog Review
+     * * `follow_up` - Follow-up
      * * `label` - Label
      * * `all` - All
      */
@@ -88109,6 +88480,7 @@ export namespace Schemas {
       BotAdmission: 'bot_admission',
       Manual: 'manual',
       ReviewhogClean: 'reviewhog_clean',
+      FollowUp: 'follow_up',
       Label: 'label',
       All: 'all',
     } as const;
@@ -88231,12 +88603,13 @@ export namespace Schemas {
          * @nullable
          */
       readonly delivery_id: string | null;
-      /** What caused this run to exist: self-driving inbox provenance, a manual request through the API, a clean PostHog Review run (a silent review that posts only an approval), the repo's trigger label, or the repo reviewing every PR event.
+      /** What caused this run to exist: self-driving inbox provenance, a manual request through the API, a clean PostHog Review run (a silent review that posts only an approval), a push to a PR whose earlier review someone asked for (silent after a refusal), the repo's trigger label, or the repo reviewing every PR event.
        *
        * * `self_driving` - Self-driving
        * * `bot_admission` - Bot author
        * * `manual` - Manual
        * * `reviewhog_clean` - Clean PostHog Review
+       * * `follow_up` - Follow-up
        * * `label` - Label
        * * `all` - All */
       readonly trigger: ReviewTriggerEnum;
@@ -88680,48 +89053,6 @@ export namespace Schemas {
       /** @nullable */
       previous?: string | null;
       results: ServiceAccount[];
-    }
-
-    /**
-     * Read-only serializer for Integration info embedded in external references
-     */
-    export interface SessionRecordingExternalReferenceIntegration {
-      readonly id: number;
-      /** The provider of the integration, for example 'github'. */
-      readonly kind: string;
-      readonly display_name: string;
-    }
-
-    /**
-     * Get provider-specific metadata (e.g. repository for GitHub, project for Jira)
-     */
-    export type SessionRecordingExternalRefMetadata = {[key: string]: string};
-
-    /**
-     * Serializer for linking session recordings to external issue trackers.
-     * Reuses error tracking's integration infrastructure
-     */
-    export interface SessionRecordingExternalRef {
-      readonly id: string;
-      readonly integration: SessionRecordingExternalReferenceIntegration | null;
-      integration_id: number;
-      config: unknown;
-      session_recording_id: string;
-      readonly external_url: string;
-      readonly title: string;
-      /** Get the external issue ID (e.g., POST-123) from the issue tracker */
-      readonly issue_id: string;
-      /** Get provider-specific metadata (e.g. repository for GitHub, project for Jira) */
-      readonly metadata: SessionRecordingExternalRefMetadata;
-    }
-
-    export interface PaginatedSessionRecordingExternalRefList {
-      count: number;
-      /** @nullable */
-      next?: string | null;
-      /** @nullable */
-      previous?: string | null;
-      results: SessionRecordingExternalRef[];
     }
 
     /**
@@ -90061,6 +90392,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly personal_reason: string | null;
+      /** How many reviewers the report's newest reviewer suggestion names. */
+      readonly suggested_reviewer_count: number;
       /** Progress of the current Monitoring period, for the inbox row. Null unless the report is in Monitoring with follow-up checks, or, with `view=monitoring_recent`, left Monitoring in the last 14 days. */
       readonly monitoring_summary: ReportMonitoringSummary | null;
       /** How Monitoring ended, for a resolved or closed report that went through it. Null otherwise, and when Monitoring is disabled. */
@@ -93976,7 +94309,109 @@ export namespace Schemas {
       readonly closed_at: string | null;
     }
 
-    export type WizardRunArtifact = WizardRunGitDiffArtifact | WizardRunPullRequestArtifact;
+    /**
+     * Format of the changes produced by the run.
+     *
+     * * `notebook` - Notebook
+     */
+    export type WizardRunNotebookArtifactArtifactType = typeof WizardRunNotebookArtifactArtifactType[keyof typeof WizardRunNotebookArtifactArtifactType];
+
+
+    export const WizardRunNotebookArtifactArtifactType = {
+      Notebook: 'notebook',
+    } as const;
+
+    export interface WizardRunNotebookArtifact {
+      /** Unique ID of the run artifact. */
+      readonly id: string;
+      /** Project that owns the run artifact. */
+      readonly team_id: number;
+      /** Wizard run that produced the artifact. */
+      readonly run_id: string;
+      /** Format of the changes produced by the run.
+       *
+       * * `notebook` - Notebook */
+      readonly artifact_type: WizardRunNotebookArtifactArtifactType;
+      /** Short ID of the notebook the run created. */
+      readonly short_id: string;
+      /** IDs of the dashboards the run created in the project. */
+      readonly dashboard_ids: readonly number[];
+      /** IDs of the insights the run created in the project. */
+      readonly insight_ids: readonly number[];
+      /** Time when the artifact was stored. */
+      readonly created_at: string;
+    }
+
+    /**
+     * Format of the changes produced by the run.
+     *
+     * * `spend_projection` - Spend projection
+     */
+    export type WizardRunSpendProjectionArtifactArtifactType = typeof WizardRunSpendProjectionArtifactArtifactType[keyof typeof WizardRunSpendProjectionArtifactArtifactType];
+
+
+    export const WizardRunSpendProjectionArtifactArtifactType = {
+      SpendProjection: 'spend_projection',
+    } as const;
+
+    export interface WizardSpendRange {
+      /** Lower end of the range. */
+      readonly low: number;
+      /** Upper end of the range. */
+      readonly high: number;
+    }
+
+    export interface WizardSpendProjectionItem {
+      /** Stable ID of the recommendation within the run. */
+      readonly id: string;
+      /** What to change, in one line. */
+      readonly title: string;
+      /** Billed product or add-on the change reduces. */
+      readonly billing_type: string;
+      /** Billable unit of the volume, such as events. */
+      readonly unit: string;
+      /** Measured monthly volume before the change. */
+      readonly volume_before: number;
+      /** Expected monthly volume after the change. */
+      readonly volume_after: WizardSpendRange;
+      /** Monthly saving in USD, priced from the organization's billing tiers. */
+      readonly saving_monthly: WizardSpendRange;
+      /** The measurement the saving is based on. */
+      readonly evidence: string;
+      /** What the customer gives up with the change. */
+      readonly tradeoff: string;
+      /** Kind of work the change takes. One of `code`, `setting` or `billing`. */
+      readonly effort: string;
+      /** Where the change is made. `pr` for the pull request, `notebook` for the notebook. */
+      readonly fixed_in: string;
+    }
+
+    export interface WizardRunSpendProjectionArtifact {
+      /** Unique ID of the run artifact. */
+      readonly id: string;
+      /** Project that owns the run artifact. */
+      readonly team_id: number;
+      /** Wizard run that produced the artifact. */
+      readonly run_id: string;
+      /** Format of the changes produced by the run.
+       *
+       * * `spend_projection` - Spend projection */
+      readonly artifact_type: WizardRunSpendProjectionArtifactArtifactType;
+      /** Currency of every amount. Always USD. */
+      readonly currency: string;
+      /** Projected monthly bill of the organization before the changes. */
+      readonly baseline_monthly: number;
+      /** Projected monthly saving if every recommendation ships. */
+      readonly saving_monthly: WizardSpendRange;
+      /** Recommendations ordered by saving, largest first. */
+      readonly items: readonly WizardSpendProjectionItem[];
+      /** Time when the savings were priced. */
+      readonly priced_at: string;
+      /** Time when the artifact was stored. */
+      readonly created_at: string;
+    }
+
+    export type WizardRunArtifact = WizardRunGitDiffArtifact | WizardRunPullRequestArtifact | WizardRunNotebookArtifact | WizardRunSpendProjectionArtifact;
 
     export interface PaginatedWizardRunArtifactList {
       count: number;
@@ -95037,7 +95472,7 @@ export namespace Schemas {
     }
 
     /**
-     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
      */
     export type PatchedAlertManagedVia = {[key: string]: string};
 
@@ -95139,7 +95574,7 @@ export namespace Schemas {
       investigation_inconclusive_action?: AlertInvestigationInconclusiveActionEnum;
       /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of a searched field) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`. */
       readonly search_match_type?: SearchMatchTypeEnum | null;
-      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
       readonly managed_via?: PatchedAlertManagedVia;
     }
 
@@ -95397,6 +95832,13 @@ export namespace Schemas {
          * @nullable
          */
       agent_reasoning_effort?: string | null;
+      /** Update only. What the next scheduled research run is: 'search' (the agent's full search, which costs a full run of iterations_per_run), 'refresh' (only refit the current model on fresh data, 1 iteration per run) or 'needs_attention' (no scheduled research until a person changes it). 'waiting_for_outcomes' cannot be set by a person. A mode you set is never changed by the agent or by PostHog, except that 'search' hands the choice back to the agent's verdicts from the next run.
+       *
+       * * `search` - Search
+       * * `refresh` - Refresh
+       * * `waiting_for_outcomes` - Waiting for outcomes
+       * * `needs_attention` - Needs attention */
+      research_mode?: AutoresearchPipelineResearchModeEnum;
       /**
          * Target AUC threshold (0-1). Training stops early if reached. Default: 0.75.
          * @minimum 0
@@ -97287,8 +97729,13 @@ export namespace Schemas {
        * * `pink` - Pink
        * * `purple` - Purple */
       color?: IssueTagColorEnum | null;
-      /** Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags. */
+      /** Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags. A `decision_model` rule does not take filters. */
       filters?: ErrorTrackingIssueTagRuleFilters;
+      /**
+         * Replacement yes/no question for a `decision_model` rule. Omit to keep the existing question. A `property` rule does not take a question. A new question applies to new issues. Issues that already have the tag keep it, and the rule keeps its key. Ask what caused the error, for example "Did this error happen because a network request failed or timed out?". The decision model is rarely confident about how an error affects a person, so those questions tag few issues. The decision model reads the error type and message, the stack trace, the error level, the page URL without query parameters, the SDK, and whether the error was handled. It does not read custom properties or the person. To tag by those, use a `property` rule. When the decision model is not confident that the answer is yes, the issue gets no tag.
+         * @maxLength 500
+         */
+      question?: string;
     }
 
     export interface PatchedErrorTrackingIssueTagWrite {
@@ -99754,7 +100201,7 @@ export namespace Schemas {
     export type PatchedLogsAlertConfigurationAnnotations = {[key: string]: string};
 
     /**
-     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
      */
     export type PatchedLogsAlertConfigurationManagedVia = {[key: string]: string};
 
@@ -99851,7 +100298,7 @@ export namespace Schemas {
       annotations?: PatchedLogsAlertConfigurationAnnotations;
       /** Whether the alert's destinations get a message when the alert resolves. Incident destinations such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on update to keep the current value. */
       send_resolved?: boolean;
-      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
       readonly managed_via?: PatchedLogsAlertConfigurationManagedVia;
       /** Whether the alerts platform evaluates this alert and sends its notifications. Only such an alert can set labels, annotations, or a grouping other than single. */
       readonly platform_owned?: boolean;
@@ -101240,48 +101687,6 @@ export namespace Schemas {
       seen?: boolean;
     }
 
-    /**
-     * * `app` - app
-     * * `toolbar` - toolbar
-     */
-    export type ProductTourSerializerCreateUpdateOnlyCreationContextEnum = typeof ProductTourSerializerCreateUpdateOnlyCreationContextEnum[keyof typeof ProductTourSerializerCreateUpdateOnlyCreationContextEnum];
-
-
-    export const ProductTourSerializerCreateUpdateOnlyCreationContextEnum = {
-      App: 'app',
-      Toolbar: 'toolbar',
-    } as const;
-
-    /**
-     * Serializer for creating and updating ProductTour.
-     */
-    export interface PatchedProductTourSerializerCreateUpdateOnly {
-      readonly id?: string;
-      /** @maxLength 400 */
-      name?: string;
-      description?: string;
-      readonly internal_targeting_flag?: MinimalFeatureFlag;
-      readonly linked_flag?: MinimalFeatureFlag;
-      /** @nullable */
-      linked_flag_id?: number | null;
-      targeting_flag_filters?: unknown;
-      content?: unknown;
-      auto_launch?: boolean;
-      /** @nullable */
-      start_date?: string | null;
-      /** @nullable */
-      end_date?: string | null;
-      readonly created_at?: string;
-      readonly created_by?: UserBasic;
-      readonly updated_at?: string;
-      archived?: boolean;
-      /** Where the tour was created/updated from
-       *
-       * * `app` - app
-       * * `toolbar` - toolbar */
-      creation_context?: ProductTourSerializerCreateUpdateOnlyCreationContextEnum;
-    }
-
     export type PatchedProjectBackwardCompatGroupTypesItem = { [key: string]: unknown };
 
     export type PatchedProjectBackwardCompatDefaultModifiers = { [key: string]: unknown };
@@ -101305,6 +101710,7 @@ export namespace Schemas {
     /**
      * * `30d` - 30 Days
      * * `90d` - 90 Days
+     * * `6m` - 6 Months
      * * `1y` - 1 Year
      * * `5y` - 5 Years
      */
@@ -101314,6 +101720,7 @@ export namespace Schemas {
     export const SessionRecordingRetentionPeriodEnum = {
       '30d': '30d',
       '90d': '90d',
+      '6m': '6m',
       '1y': '1y',
       '5y': '5y',
     } as const;
@@ -102262,10 +102669,11 @@ export namespace Schemas {
       session_recording_trigger_match_type_config?: string | null;
       /** V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields. */
       session_recording_trigger_groups?: unknown;
-      /** How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan).
+      /** How long to keep new session recordings. Availability depends on plan.
        *
        * * `30d` - 30 Days
        * * `90d` - 90 Days
+       * * `6m` - 6 Months
        * * `1y` - 1 Year
        * * `5y` - 5 Years */
       session_recording_retention_period?: SessionRecordingRetentionPeriodEnum;
@@ -102411,6 +102819,15 @@ export namespace Schemas {
       onboarding_tasks?: unknown;
       /** @nullable */
       web_analytics_pre_aggregated_tables_enabled?: boolean | null;
+    }
+
+    export interface PatchedProjectLimitsUpdate {
+      /**
+         * The project's own monthly training budget, in whole US dollars. It covers sandbox training runs only: at the budget a new training run is refused, a run in progress finishes, and scoring continues. Must be at most training_spend_ceiling_usd_per_month. 0 turns training off. Null clears the project's budget, so the ceiling applies.
+         * @minimum 0
+         * @nullable
+         */
+      max_training_spend_usd_per_month?: number | null;
     }
 
     export interface PatchedProjectSecretAPIKey {
@@ -103313,29 +103730,6 @@ export namespace Schemas {
       readonly event_count?: number | null;
     }
 
-    /**
-     * Get provider-specific metadata (e.g. repository for GitHub, project for Jira)
-     */
-    export type PatchedSessionRecordingExternalRefMetadata = {[key: string]: string};
-
-    /**
-     * Serializer for linking session recordings to external issue trackers.
-     * Reuses error tracking's integration infrastructure
-     */
-    export interface PatchedSessionRecordingExternalRef {
-      readonly id?: string;
-      readonly integration?: SessionRecordingExternalReferenceIntegration | null;
-      integration_id?: number;
-      config?: unknown;
-      session_recording_id?: string;
-      readonly external_url?: string;
-      readonly title?: string;
-      /** Get the external issue ID (e.g., POST-123) from the issue tracker */
-      readonly issue_id?: string;
-      /** Get provider-specific metadata (e.g. repository for GitHub, project for Jira) */
-      readonly metadata?: PatchedSessionRecordingExternalRefMetadata;
-    }
-
     export type PatchedSessionRecordingPlaylistRecordingsCounts = {[key: string]: {[key: string]: number | boolean | null}};
 
     export interface PatchedSessionRecordingPlaylist {
@@ -103626,7 +104020,12 @@ export namespace Schemas {
          */
       max_messages_per_day?: number | null;
       /**
-         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.
+         * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+         * @nullable
+         */
+      combine_messages?: boolean | null;
+      /**
+         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts and never during a run, so the scout can go over it by the cost of one run. Set it together with `spend_limit_window`, or set both to null.
          * @minimum 0.01
          * @exclusiveMaximum 100000000
          * @nullable
@@ -108039,6 +108438,26 @@ export namespace Schemas {
       condition: PlatformAlertEventCondition;
     }
 
+    export interface PlatformAlertSourceKindFacetValue {
+      /** The source kind, as `source_kind` takes it.
+       *
+       * * `logs` - Logs
+       * * `insight` - Insight
+       * * `warehouse_source` - Warehouse source
+       * * `warehouse_destination` - Warehouse destination
+       * * `metrics` - Metrics
+       * * `traces` - Traces
+       * * `error_tracking` - Error tracking */
+      value: PlatformAlertConfigurationSourceKindEnum;
+      /** How many alerts are of this source kind. */
+      count: number;
+    }
+
+    export interface PlatformAlertFacets {
+      /** Each source kind with at least one alert. */
+      source_kinds: PlatformAlertSourceKindFacetValue[];
+    }
+
     export interface PlatformAlertGroupSnooze {
       /**
          * Key of the group to snooze, as the grouping_key of one of the alert's instances.
@@ -108556,36 +108975,6 @@ export namespace Schemas {
          * @nullable
          */
       readonly ends_at: string | null;
-    }
-
-    /**
-     * Serializer for creating and updating ProductTour.
-     */
-    export interface ProductTourSerializerCreateUpdateOnly {
-      readonly id: string;
-      /** @maxLength 400 */
-      name: string;
-      description?: string;
-      readonly internal_targeting_flag: MinimalFeatureFlag;
-      readonly linked_flag: MinimalFeatureFlag;
-      /** @nullable */
-      linked_flag_id?: number | null;
-      targeting_flag_filters?: unknown;
-      content?: unknown;
-      auto_launch?: boolean;
-      /** @nullable */
-      start_date?: string | null;
-      /** @nullable */
-      end_date?: string | null;
-      readonly created_at: string;
-      readonly created_by: UserBasic;
-      readonly updated_at: string;
-      archived?: boolean;
-      /** Where the tour was created/updated from
-       *
-       * * `app` - app
-       * * `toolbar` - toolbar */
-      creation_context?: ProductTourSerializerCreateUpdateOnlyCreationContextEnum;
     }
 
     export interface ProductboardFeedbackSignalExtra {
@@ -109385,10 +109774,11 @@ export namespace Schemas {
       session_recording_trigger_match_type_config?: string | null;
       /** V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields. */
       session_recording_trigger_groups?: unknown;
-      /** How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan).
+      /** How long to keep new session recordings. Availability depends on plan.
        *
        * * `30d` - 30 Days
        * * `90d` - 90 Days
+       * * `6m` - 6 Months
        * * `1y` - 1 Year
        * * `5y` - 5 Years */
       session_recording_retention_period?: SessionRecordingRetentionPeriodEnum;
@@ -109534,6 +109924,46 @@ export namespace Schemas {
       onboarding_tasks?: unknown;
       /** @nullable */
       web_analytics_pre_aggregated_tables_enabled?: boolean | null;
+    }
+
+    /**
+     * A usage status item as the project routes serve it, without the limit.
+     */
+    export interface ProjectUsageStatusItem {
+      kind: CatalogKindEnum;
+      key: string;
+      /** @nullable */
+      usage_key: string | null;
+      has_exceeded_limit: boolean;
+      approaching_limit: boolean;
+      /** @nullable */
+      quota_limited_until: string | null;
+      /** @nullable */
+      quota_limiting_suspended_until: string | null;
+    }
+
+    /**
+     * A usage status item as the project routes serve it, without the limit.
+     */
+    export interface ProjectProductUsageStatus {
+      kind: CatalogKindEnum;
+      key: string;
+      /** @nullable */
+      usage_key: string | null;
+      has_exceeded_limit: boolean;
+      approaching_limit: boolean;
+      /** @nullable */
+      quota_limited_until: string | null;
+      /** @nullable */
+      quota_limiting_suspended_until: string | null;
+      addons: ProjectUsageStatusItem[];
+    }
+
+    export interface ProjectBillingUsageStatus {
+      billing_period: BillingPeriod | null;
+      /** @nullable */
+      usage_reported_through: string | null;
+      products: ProjectProductUsageStatus[];
     }
 
     /**
@@ -110260,10 +110690,11 @@ export namespace Schemas {
       session_recording_trigger_match_type_config?: string | null;
       /** V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields. */
       session_recording_trigger_groups?: unknown;
-      /** How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan).
+      /** How long to keep new session recordings. Availability depends on plan.
        *
        * * `30d` - 30 Days
        * * `90d` - 90 Days
+       * * `6m` - 6 Months
        * * `1y` - 1 Year
        * * `5y` - 5 Years */
       session_recording_retention_period?: SessionRecordingRetentionPeriodEnum;
@@ -110387,33 +110818,39 @@ export namespace Schemas {
       live_pipelines: number;
       /** The project's monthly training budget, in whole US dollars. A training run is refused once training_spend_usd reaches it. A run in progress is never stopped. 0 means training is turned off. */
       max_training_spend_usd_per_month: number;
+      /** The most the project can set max_training_spend_usd_per_month to, in whole US dollars. Only staff can change it. */
+      training_spend_ceiling_usd_per_month: number;
       /** Token and compute cost, in US dollars, of the project's sandbox training runs created this UTC calendar month, a run in progress included. A run whose cost is not recorded yet counts as 0. */
       training_spend_usd: number;
       /** When training_spend_usd resets to 0: the start of the next UTC calendar month. */
       training_spend_resets_at: string;
-      /** Where max_training_runs_per_day comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+      /** Where max_training_runs_per_day comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
        *
        * * `project` - Project
        * * `default` - Default
-       * * `code` - Code */
+       * * `code` - Code
+       * * `project_setting` - Project Setting */
       max_training_runs_per_day_source: LimitSourceEnum;
-      /** Where max_iterations_per_run comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+      /** Where max_iterations_per_run comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
        *
        * * `project` - Project
        * * `default` - Default
-       * * `code` - Code */
+       * * `code` - Code
+       * * `project_setting` - Project Setting */
       max_iterations_per_run_source: LimitSourceEnum;
-      /** Where max_live_pipelines comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+      /** Where max_live_pipelines comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
        *
        * * `project` - Project
        * * `default` - Default
-       * * `code` - Code */
+       * * `code` - Code
+       * * `project_setting` - Project Setting */
       max_live_pipelines_source: LimitSourceEnum;
-      /** Where max_training_spend_usd_per_month comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+      /** Where max_training_spend_usd_per_month comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
        *
        * * `project` - Project
        * * `default` - Default
-       * * `code` - Code */
+       * * `code` - Code
+       * * `project_setting` - Project Setting */
       max_training_spend_usd_per_month_source: LimitSourceEnum;
     }
 
@@ -111015,7 +111452,7 @@ export namespace Schemas {
     }
 
     export interface ProjectUsageSummary {
-      /** The period the usage covers. Null when the organization has no billing period yet, and the usage then covers the current calendar month in UTC. */
+      /** The billing period the usage covers. An organization without a subscription has a rolling 30-day period. Null when billing returns no period, and the usage then covers the current calendar month in UTC. */
       billing_period: BillingPeriod | null;
       /** One entry per usage counter the project reported. */
       results: ProjectUsageItem[];
@@ -112811,6 +113248,8 @@ export namespace Schemas {
       cpu_seconds: number | null;
       /** SQL text of the query. */
       query: string;
+      /** True for a query PostHog ran itself to list tables. */
+      internal: boolean;
       /**
          * Estimated cost of the query at the per-TiB price. The monthly free tier is not applied per query.
          * @pattern ^-?\d{0,14}(?:\.\d{0,6})?$
@@ -116349,6 +116788,7 @@ export namespace Schemas {
      * * `spend_without_conversions` - Spend Without Conversions
      * * `striking_distance` - Striking Distance
      * * `keyword_tracking` - Keyword Tracking
+     * * `conversion_mismatch` - Conversion Mismatch
      */
     export type RecommendationRuleEnum = typeof RecommendationRuleEnum[keyof typeof RecommendationRuleEnum];
 
@@ -116365,6 +116805,7 @@ export namespace Schemas {
       SpendWithoutConversions: 'spend_without_conversions',
       StrikingDistance: 'striking_distance',
       KeywordTracking: 'keyword_tracking',
+      ConversionMismatch: 'conversion_mismatch',
     } as const;
 
     /**
@@ -116390,7 +116831,8 @@ export namespace Schemas {
        * * `keyword_gap` - Keyword Gap
        * * `spend_without_conversions` - Spend Without Conversions
        * * `striking_distance` - Striking Distance
-       * * `keyword_tracking` - Keyword Tracking */
+       * * `keyword_tracking` - Keyword Tracking
+       * * `conversion_mismatch` - Conversion Mismatch */
       rule: RecommendationRuleEnum;
       /** The ad platform the ids belong to.
        *
@@ -116697,6 +117139,11 @@ export namespace Schemas {
       recorded_count: number;
       /** Deterministic event ids of the recorded `$scout_structured_output` events, in submission order. Stable across a resubmission of the identical batch, which is what makes retrying a failed delivery safe. */
       record_ids: string[];
+    }
+
+    export interface RecordVisitRequest {
+      /** Whether to refresh the user's achievement tracks after recording the visit. Defaults to true. */
+      recompute_achievements?: boolean;
     }
 
     export interface RecordVisitResponse {
@@ -122108,6 +122555,11 @@ export namespace Schemas {
          * @nullable
          */
       max_messages_per_day?: number | null;
+      /**
+         * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+         * @nullable
+         */
+      combine_messages?: boolean | null;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       lifecycle_locked?: boolean;
       /**
@@ -122476,6 +122928,11 @@ export namespace Schemas {
          * @nullable
          */
       readonly max_messages_per_day: number | null;
+      /**
+         * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+         * @nullable
+         */
+      readonly combine_messages: boolean | null;
       /** The message limit this scout's runs apply in any 24 hours: `max_messages_per_day`, or the project default when it is null, capped at the project's ceiling. */
       readonly message_cap: number;
       /** The project default message limit, which applies while `max_messages_per_day` is null. */
@@ -122483,7 +122940,7 @@ export namespace Schemas {
       /** The highest `max_messages_per_day` this project allows. */
       readonly message_cap_ceiling: number;
       /**
-         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.
+         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts and never during a run, so the scout can go over it by the cost of one run. Set it together with `spend_limit_window`, or set both to null.
          * @minimum 0.01
          * @exclusiveMaximum 100000000
          * @nullable
@@ -122502,6 +122959,11 @@ export namespace Schemas {
       readonly spend_in_window_usd: number | null;
       /** Whether this scout is at or over its spend limit. While it is, no new run starts, whether scheduled, from Run now, or from a workflow. The scout stays enabled and runs again when earlier spend leaves the window, or when the limit is raised or removed. */
       readonly spend_limit_reached: boolean;
+      /**
+         * The earliest time this scout's spend in its window drops below its limit if it spends nothing more, so runs can start again. An estimate, because a run in progress can still add cost. Null when the scout is under its limit, has none, or spend limits are not available on this project.
+         * @nullable
+         */
+      readonly spend_limit_resumes_at: string | null;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       readonly lifecycle_locked: boolean;
       /**
@@ -126455,6 +126917,50 @@ export namespace Schemas {
       logs_expired: boolean;
     }
 
+    /**
+     * Provider details: the repository for GitHub, the project for Jira.
+     */
+    export type SessionRecordingExternalRefMetadata = {[key: string]: string};
+
+    /**
+     * Read-only serializer for Integration info embedded in external references
+     */
+    export interface SessionRecordingExternalReferenceIntegration {
+      /** The integration's id. */
+      readonly id: number;
+      /** The provider of the integration, for example 'github'. */
+      readonly kind: string;
+      /** The integration's name as shown in PostHog. */
+      readonly display_name: string;
+    }
+
+    /**
+     * An issue in an external tracker that links to a session recording.
+     */
+    export interface SessionRecordingExternalRef {
+      /** The link's id. */
+      readonly id: string;
+      /** The issue tracker integration, or null when it was removed. */
+      readonly integration: SessionRecordingExternalReferenceIntegration | null;
+      /** The issue's URL in the tracker. */
+      readonly external_url: string;
+      /** The issue's title. */
+      readonly title: string;
+      /** The issue's id in the tracker, for example POST-123. */
+      readonly issue_id: string;
+      /** Provider details: the repository for GitHub, the project for Jira. */
+      readonly metadata: SessionRecordingExternalRefMetadata;
+    }
+
+    export interface SessionRecordingExternalReferenceCreate {
+      /** The id of a Linear, GitHub, GitLab or Jira integration of this project. */
+      integration_id: number;
+      /** The session id of the recording to link. */
+      session_recording_id: string;
+      /** The issue to create, in the provider's shape: a title and a description or body, plus the repository (GitHub), team (Linear) or project_key (Jira). A timestamp in seconds links the issue to that moment of the recording. */
+      config: unknown;
+    }
+
     export interface SessionRecordingListResponse {
       /** Recordings on this page. */
       results: SessionRecording[];
@@ -127870,6 +128376,11 @@ export namespace Schemas {
          * @nullable
          */
       max_messages_per_day?: number | null;
+      /**
+         * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+         * @nullable
+         */
+      combine_messages?: boolean | null;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       lifecycle_locked?: boolean;
       /**
@@ -128531,6 +129042,24 @@ export namespace Schemas {
       Ready: 'ready',
     } as const;
 
+    /**
+     * * `replay_off` - replay_off
+     * * `page_urls_restricted` - page_urls_restricted
+     * * `rate_limited` - rate_limited
+     * * `no_recording` - no_recording
+     * * `render_failed` - render_failed
+     */
+    export type SnapshotUnavailableReasonEnum = typeof SnapshotUnavailableReasonEnum[keyof typeof SnapshotUnavailableReasonEnum];
+
+
+    export const SnapshotUnavailableReasonEnum = {
+      ReplayOff: 'replay_off',
+      PageUrlsRestricted: 'page_urls_restricted',
+      RateLimited: 'rate_limited',
+      NoRecording: 'no_recording',
+      RenderFailed: 'render_failed',
+    } as const;
+
     export interface SiteStyle {
       /** Hex color of the page surface behind its main content. */
       background_color: string;
@@ -128554,12 +129083,20 @@ export namespace Schemas {
     }
 
     export interface SiteSnapshot {
-      /** `ready` when the snapshot image can be loaded, `rendering` while it is being created, `unavailable` when no recent session recording matches the survey or the user cannot view recordings.
+      /** `ready` when the snapshot image can be loaded, `rendering` while it is being created, `unavailable` when no snapshot can be shown. `unavailable_reason` says why.
        *
        * * `unavailable` - unavailable
        * * `rendering` - rendering
        * * `ready` - ready */
       status: SnapshotStatusEnum;
+      /** Why the status is `unavailable`, null otherwise. `replay_off`: the project does not record sessions. `page_urls_restricted`: the user cannot see page URLs. `rate_limited`: the project started too many snapshots this hour. `no_recording`: no desktop visit with a recording, on any page, in the last 4 weeks, or the user cannot view the newest matching recording. `render_failed`: the snapshot image could not be created.
+       *
+       * * `replay_off` - replay_off
+       * * `page_urls_restricted` - page_urls_restricted
+       * * `rate_limited` - rate_limited
+       * * `no_recording` - no_recording
+       * * `render_failed` - render_failed */
+      unavailable_reason: SnapshotUnavailableReasonEnum | null;
       /**
          * ID of the exported image. Load it from the exports content endpoint once the status is `ready`.
          * @nullable
@@ -133549,6 +134086,17 @@ export namespace Schemas {
       artifacts: TaskRunLivingArtifactResponse[];
     }
 
+    export type TaskRunLogPageResponseEntriesItem = { [key: string]: unknown };
+
+    export interface TaskRunLogPageResponse {
+      /** The log entries of the page, oldest first. An entry that is not valid JSON is unparseable_line. */
+      entries: TaskRunLogPageResponseEntriesItem[];
+      /** The index of the first returned entry. */
+      offset: number;
+      /** The number of entries in the log, counting only the matching entries when a filter is given. */
+      count: number;
+    }
+
     export interface TaskRunPostHogReference {
       /**
          * Fallback display name for the referenced object.
@@ -134997,7 +135545,7 @@ export namespace Schemas {
     export interface TicketAttachment {
       /** ID of the stored file. */
       id: string;
-      /** Public download URL of the stored file. */
+      /** Download URL of the stored file. A document on a widget ticket needs a signed-in team member. */
       url: string;
       /** Sanitized file name. */
       name: string;
@@ -135010,6 +135558,61 @@ export namespace Schemas {
       detail: string;
       /** Machine-readable error code. */
       error_type?: string;
+    }
+
+    /**
+     * * `github` - GitHub
+     * * `gitlab` - GitLab
+     * * `linear` - Linear
+     * * `jira` - Jira
+     */
+    export type TicketExternalReferenceProviderEnum = typeof TicketExternalReferenceProviderEnum[keyof typeof TicketExternalReferenceProviderEnum];
+
+
+    export const TicketExternalReferenceProviderEnum = {
+      Github: 'github',
+      Gitlab: 'gitlab',
+      Linear: 'linear',
+      Jira: 'jira',
+    } as const;
+
+    export interface TicketExternalReference {
+      /** UUID of the link between the ticket and the issue. */
+      readonly id: string;
+      /** The tracker the issue is in.
+       *
+       * * `github` - GitHub
+       * * `gitlab` - GitLab
+       * * `linear` - Linear
+       * * `jira` - Jira */
+      readonly provider: TicketExternalReferenceProviderEnum;
+      /** The issue's identifier in the tracker, such as 'repo#123', 'ENG-42' or 'PROJ-7'. */
+      readonly external_id: string;
+      /** Link to the issue in the tracker. */
+      readonly url: string;
+      /** The issue title when it was linked. Can be empty. */
+      readonly title: string;
+      /** When the issue was linked to the ticket. */
+      readonly created_at: string;
+    }
+
+    export interface TicketExternalReferenceCreateRequest {
+      /** ID of the project's GitHub, GitLab, Linear or Jira integration to use. */
+      integration_id: number;
+      /** Create a new issue with these fields. Send either new_issue or existing_issue, not both. */
+      new_issue?: ExternalIssueCreateConfig;
+      /** Link an issue that already exists, identified by these fields. Send either new_issue or existing_issue, not both. */
+      existing_issue?: ExternalIssueIdentifiers;
+      /**
+         * With existing_issue: the issue title to show on the ticket.
+         * @maxLength 500
+         */
+      title?: string;
+    }
+
+    export interface TicketExternalReferenceError {
+      /** Why the request failed. */
+      detail: string;
     }
 
     export interface TicketFullEmail {
@@ -137399,6 +138002,13 @@ export namespace Schemas {
       team_id?: number | null;
       /** Optional client hint (e.g. posthog_code) for return routing after OAuth. */
       connect_from?: string;
+      /** Sign in with GitHub and link the installations the account can already access, instead of opening GitHub's install page. That page never returns to PostHog for an account that already has the App installed. When the account can access no installation, the flow continues to the install page. */
+      discover?: boolean;
+      /**
+         * Relative path on this site to return to after linking. Only used with `discover`.
+         * @maxLength 2048
+         */
+      next?: string;
     }
 
     export interface UserGitHubLinkStartResponse {
@@ -138148,7 +138758,7 @@ export namespace Schemas {
     export interface WarehouseLogin {
       /** Trino user name of the login. */
       username: string;
-      /** Whether this is the root login, a project login, or another login. Only project logins can be changed.
+      /** Whether this is the root login, a project login, or another login. Every login except root can be changed.
        *
        * * `root` - Root
        * * `project_reader` - Project, read only
@@ -138184,6 +138794,8 @@ export namespace Schemas {
          * @nullable
          */
       billable_bytes_30d: number | null;
+      /** Whether the login can sign in to the warehouse's Trino endpoint. Project logins cannot yet. */
+      works_with_trino: boolean;
     }
 
     export interface WarehouseLoginCredential {
@@ -139558,6 +140170,16 @@ export namespace Schemas {
       readonly next_step: string;
     }
 
+    /**
+     * * `notebook` - Notebook
+     */
+    export type WizardNotebookArtifactTypeEnum = typeof WizardNotebookArtifactTypeEnum[keyof typeof WizardNotebookArtifactTypeEnum];
+
+
+    export const WizardNotebookArtifactTypeEnum = {
+      Notebook: 'notebook',
+    } as const;
+
     export interface WizardRunAppPickRequest {
       /**
          * Path of the app to work in, as one of the selection's options gives it.
@@ -139667,6 +140289,16 @@ export namespace Schemas {
       /** False when this session had already reported its scan, so nothing changed. */
       created: boolean;
     }
+
+    /**
+     * * `spend_projection` - Spend projection
+     */
+    export type WizardSpendProjectionArtifactTypeEnum = typeof WizardSpendProjectionArtifactTypeEnum[keyof typeof WizardSpendProjectionArtifactTypeEnum];
+
+
+    export const WizardSpendProjectionArtifactTypeEnum = {
+      SpendProjection: 'spend_projection',
+    } as const;
 
     export interface WizardToolCatalog {
       /** Bumped when the shape changes in a way an older wizard cannot read. */
@@ -145462,6 +146094,7 @@ export namespace Schemas {
      * * `ReviewProjectSettings` - ReviewProjectSettings
      * * `ReviewInstallationClaim` - ReviewInstallationClaim
      * * `RecommendationResolution` - RecommendationResolution
+     * * `AutoresearchProjectSettings` - AutoresearchProjectSettings
      * @minLength 1
      */
     scope?: ActivityLogListScope;
@@ -145591,6 +146224,7 @@ export namespace Schemas {
       ReviewProjectSettings: 'ReviewProjectSettings',
       ReviewInstallationClaim: 'ReviewInstallationClaim',
       RecommendationResolution: 'RecommendationResolution',
+      AutoresearchProjectSettings: 'AutoresearchProjectSettings',
     } as const;
 
     /**
@@ -145706,6 +146340,7 @@ export namespace Schemas {
      * * `ReviewProjectSettings` - ReviewProjectSettings
      * * `ReviewInstallationClaim` - ReviewInstallationClaim
      * * `RecommendationResolution` - RecommendationResolution
+     * * `AutoresearchProjectSettings` - AutoresearchProjectSettings
      */
     export type ActivityLogListScopesItem = typeof ActivityLogListScopesItem[keyof typeof ActivityLogListScopesItem];
 
@@ -145823,6 +146458,7 @@ export namespace Schemas {
       ReviewProjectSettings: 'ReviewProjectSettings',
       ReviewInstallationClaim: 'ReviewInstallationClaim',
       RecommendationResolution: 'RecommendationResolution',
+      AutoresearchProjectSettings: 'AutoresearchProjectSettings',
     } as const;
 
     export type AdvancedActivityLogsListParams = {
@@ -146288,6 +146924,60 @@ export namespace Schemas {
 
 
     export const AeoPromptsCitationsBranded = {
+      All: 'all',
+      Branded: 'branded',
+      NonBranded: 'non_branded',
+    } as const;
+
+    export type AeoPromptsHeadToHeadPromptsParams = {
+    /**
+     * Registrable domain of a competitor in the rankings' 'brands', for example 'example.com'.
+     * @minLength 1
+     * @maxLength 253
+     */
+    brand: string;
+    /**
+     * Which checks to count, by the prompt as it ran: 'all' (default), 'branded' (the prompt names the brand) or 'non_branded'. Every count, the window before included, uses the same checks. Use 'non_branded' to judge visibility, since a prompt that names the brand almost always gets an answer that mentions it. A prompt is branded when its text names the brand: the registrable name of a target domain as a word, case ignored, so 'example' and 'example.com' both name example.com. Branded prompts almost always get answers that mention the brand.
+     *
+     * * `all` - All
+     * * `branded` - Branded
+     * * `non_branded` - Non-branded
+     * @minLength 1
+     */
+    branded?: AeoPromptsHeadToHeadPromptsBranded;
+    /**
+     * Count only the checks of prompts that aren't archived. Setup's first results use it, so the answers to prompts archived by a reset don't count.
+     */
+    current_prompts?: boolean;
+    /**
+     * First day of the window. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default '-30d'. The window from date_from to date_to can cover at most 91 days.
+     * @maxLength 32
+     * @nullable
+     */
+    date_from?: string | null;
+    /**
+     * Last day of the window, included. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default today. A later day is read as today.
+     * @maxLength 32
+     * @nullable
+     */
+    date_to?: string | null;
+    /**
+     * Only count checks from this answer engine, for example 'claude-web-search'. Omit to count every engine.
+     * @maxLength 64
+     * @nullable
+     */
+    engine?: string | null;
+    /**
+     * The topic whose prompts to list, as in the competitor's 'head_to_head.topics'. Empty for prompts with no topic.
+     * @maxLength 200
+     */
+    topic: string;
+    };
+
+    export type AeoPromptsHeadToHeadPromptsBranded = typeof AeoPromptsHeadToHeadPromptsBranded[keyof typeof AeoPromptsHeadToHeadPromptsBranded];
+
+
+    export const AeoPromptsHeadToHeadPromptsBranded = {
       All: 'all',
       Branded: 'branded',
       NonBranded: 'non_branded',
@@ -149003,7 +149693,7 @@ export namespace Schemas {
      */
     status?: string;
     /**
-     * Filter by what caused the run. Leave it unset to include runs from every trigger. 'all' is not a wildcard: it matches only runs in repos that review every pull request event. The other values: 'label' (the repo's trigger label opted the PR in), 'manual' (someone requested the review through the API or MCP), 'reviewhog_clean' (a clean PostHog Review run started a silent review, which posts only an approval), 'self_driving' (auto-approval reviewed a bot-authored PR from the inbox), and 'bot_admission' (the repo policy names the bot that authored the PR).
+     * Filter by what caused the run. Leave it unset to include runs from every trigger. 'all' is not a wildcard: it matches only runs in repos that review every pull request event. The other values: 'label' (the repo's trigger label opted the PR in), 'manual' (someone requested the review through the API or MCP), 'reviewhog_clean' (a clean PostHog Review run started a silent review, which posts only an approval), 'follow_up' (a push to a PR whose earlier review someone asked for, silent after a refusal), 'self_driving' (auto-approval reviewed a bot-authored PR from the inbox), and 'bot_admission' (the repo policy names the bot that authored the PR).
      */
     trigger?: CodeReviewApprovalsRunsListTrigger;
     };
@@ -149014,6 +149704,7 @@ export namespace Schemas {
     export const CodeReviewApprovalsRunsListTrigger = {
       All: 'all',
       BotAdmission: 'bot_admission',
+      FollowUp: 'follow_up',
       Label: 'label',
       Manual: 'manual',
       ReviewhogClean: 'reviewhog_clean',
@@ -149674,6 +150365,54 @@ export namespace Schemas {
      * The initial index from which to return the results.
      */
     offset?: number;
+    };
+
+    export type ConversationsTicketsAiHandoffCountsRetrieveParams = {
+    /**
+     * Filter by assignee. Accepts a single value or a comma-separated list (matches any, max 100 entries). Each entry is `unassigned` (no assignee), `me` (the requesting user), `user:<user_id>`, or `role:<role_uuid>`, e.g. `assignee=unassigned,user:123`.
+     */
+    assignee?: string;
+    /**
+     * Filter by the channel the ticket originated from.
+     */
+    channel_source?: ConversationsTicketsAiHandoffCountsRetrieveChannelSource;
+    /**
+     * Filter by priority. Accepts a single value or a comma-separated list (e.g. `medium,high`). Valid values: `low`, `medium`, `high`, `critical`.
+     */
+    priority?: string;
+    /**
+     * Free-text search. A numeric value (optionally prefixed with `#`) matches a ticket number exactly; otherwise matches against the customer's name or email, the email subject, or message content (case-insensitive, partial match).
+     */
+    search?: string;
+    };
+
+    export type ConversationsTicketsAiHandoffCountsRetrieveChannelSource = typeof ConversationsTicketsAiHandoffCountsRetrieveChannelSource[keyof typeof ConversationsTicketsAiHandoffCountsRetrieveChannelSource];
+
+
+    export const ConversationsTicketsAiHandoffCountsRetrieveChannelSource = {
+      Email: 'email',
+      Github: 'github',
+      Slack: 'slack',
+      Teams: 'teams',
+      Widget: 'widget',
+    } as const;
+
+    export type ConversationsTicketsExternalIssueSearchRetrieveParams = {
+    /**
+     * ID of the integration to search.
+     */
+    integration_id: number;
+    /**
+     * GitHub only, and required there: the repository name to search, without the owner.
+     * @minLength 1
+     * @maxLength 100
+     */
+    repository?: string;
+    /**
+     * Text or issue identifier to search for.
+     * @maxLength 200
+     */
+    search?: string;
     };
 
     export type ConversationsTicketsTagsListParams = {
@@ -153145,10 +153884,11 @@ export namespace Schemas {
      */
     limit?: number;
     /**
-     * Only runs with this outcome under the evaluation's passing rule. Without it, every graded run, including scored, categorized and sentiment runs. An evaluation without a passing rule rejects this filter with a 400.
+     * Only runs with this outcome. passed and failed follow the evaluation's passing rule, and an evaluation without one rejects them with a 400. not_applicable is the runs the evaluator found do not apply, for any evaluation. Without it, every graded run, including scored, categorized and sentiment runs, and no not applicable runs.
      *
      * * `passed` - Passed
      * * `failed` - Failed
+     * * `not_applicable` - Not applicable
      * @minLength 1
      */
     outcome?: EvaluationsRunsRetrieveOutcome;
@@ -153164,6 +153904,7 @@ export namespace Schemas {
     export const EvaluationsRunsRetrieveOutcome = {
       Passed: 'passed',
       Failed: 'failed',
+      NotApplicable: 'not_applicable',
     } as const;
 
     export type EvaluationsScoreDistributionRetrieveParams = {
@@ -153185,6 +153926,16 @@ export namespace Schemas {
 
     export type EvaluationsOverviewRetrieveParams = {
     /**
+     * Only the evaluations that need attention: any for at least one reason, or errored, silent (no results in the period) or worse (results got worse than the previous period). The totals cover only those evaluations, and the attention counts still cover the whole scope.
+     *
+     * * `any` - Any
+     * * `errored` - Errored
+     * * `silent` - Silent
+     * * `worse` - Worse
+     * @minLength 1
+     */
+    attention?: EvaluationsOverviewRetrieveAttention;
+    /**
      * Start of the period: a date for the whole day in the project's timezone, an ISO 8601 datetime, or a relative date such as `-7d` or `mStart` for the whole day it falls on. Without `date_to`, `-24h` is the exact 24 hours up to the current minute and `-7d` the 7 whole days up to and including today. `all` is refused as too long. Defaults to 13 days before `date_to`.
      * @minLength 1
      */
@@ -153203,6 +153954,16 @@ export namespace Schemas {
      */
     refresh?: boolean;
     };
+
+    export type EvaluationsOverviewRetrieveAttention = typeof EvaluationsOverviewRetrieveAttention[keyof typeof EvaluationsOverviewRetrieveAttention];
+
+
+    export const EvaluationsOverviewRetrieveAttention = {
+      Any: 'any',
+      Errored: 'errored',
+      Silent: 'silent',
+      Worse: 'worse',
+    } as const;
 
     export type EventDefinitionsListParams = {
     /**
@@ -155044,7 +155805,7 @@ export namespace Schemas {
      */
     limit?: number;
     /**
-     * Comma-separated invocation statuses to include, e.g. 'failed' or 'success,failed'.
+     * Comma-separated invocation statuses to include: running, succeeded, failed, or canceled. For example 'failed' or 'succeeded,failed'.
      * @minLength 1
      */
     status?: string;
@@ -155073,7 +155834,7 @@ export namespace Schemas {
      */
     error_message_contains?: string;
     /**
-     * Comma-separated invocation statuses to include, e.g. 'failed' or 'success,failed'.
+     * Comma-separated invocation statuses to include: running, succeeded, failed, or canceled. For example 'failed' or 'succeeded,failed'.
      * @minLength 1
      */
     status?: string;
@@ -157434,6 +158195,10 @@ export namespace Schemas {
      */
     from?: string;
     /**
+     * Include the queries PostHog runs itself to list the warehouse's tables. They are not billed.
+     */
+    include_internal?: boolean;
+    /**
      * Page size.
      * @minimum 1
      * @maximum 200
@@ -158858,21 +159623,6 @@ export namespace Schemas {
     limit?: number;
     };
 
-    export type ProductToursListParams = {
-    /**
-     * Number of results to return per page.
-     */
-    limit?: number;
-    /**
-     * The initial index from which to return the results.
-     */
-    offset?: number;
-    /**
-     * Match against product tour `name` and `description`. Returns exact (case-insensitive substring) matches only; if no exact match exists, returns similar (fuzzy trigram — typos, prefix-as-you-type) matches instead. Each result's `search_match_type` is `exact` or `similar`.
-     */
-    search?: string;
-    };
-
     export type ProjectSecretApiKeysListParams = {
     /**
      * Number of results to return per page.
@@ -159444,17 +160194,6 @@ export namespace Schemas {
       HogFlow: 'hog_flow',
     } as const;
 
-    export type SessionRecordingExternalReferencesListParams = {
-    /**
-     * Number of results to return per page.
-     */
-    limit?: number;
-    /**
-     * The initial index from which to return the results.
-     */
-    offset?: number;
-    };
-
     export type SessionRecordingPlaylistsListParams = {
     created_by?: number;
     /**
@@ -159911,6 +160650,10 @@ export namespace Schemas {
      */
     exclude?: string[];
     /**
+     * Put the reports `view=for_you` returns before every other report, each part in the requested order. Lets a client that shows a For you group page through it before the rest. Defaults to false.
+     */
+    for_you_first?: boolean;
+    /**
      * Filter reports by whether an implementation pull request is attached. 'true' keeps only reports with a PR; 'false' keeps only those without. Pair with count_only=true to return only the filtered total.
      */
     has_implementation_pr?: boolean;
@@ -160185,7 +160928,7 @@ export namespace Schemas {
 
     export type SignalsReportsSearchParams = {
     /**
-     * ISO 8601 datetime. Keeps reports created at or after this time.
+     * ISO 8601 datetime. Keeps reports created at or after this time. Defaults to 30 days ago. Pass an earlier time to search older reports.
      */
     created_after?: string;
     /**
@@ -161701,14 +162444,128 @@ export namespace Schemas {
     version?: number;
     };
 
-    export type TasksRunsLogsRetrieveParams = {
+    export type TasksRunsLogEntriesRetrieveParams = {
+    /**
+     * Only return events after this ISO8601 timestamp
+     */
+    after?: string;
     /**
      * With tail_bytes, end the window before this entry index, so a client can page back through older turns: pass the X-Log-Offset of the oldest page it holds.
      * @minimum 0
      */
     before?: number;
     /**
-     * 'chain' returns the run's whole history: the logs of the runs it continues, oldest first, then its own log. 'run' returns only this run's own log. It applies to the full log and to every slice.
+     * Comma-separated list of event types to include
+     * @minLength 1
+     */
+    event_types?: string;
+    /**
+     * Comma-separated list of event types to exclude
+     * @minLength 1
+     */
+    exclude_types?: string;
+    /**
+     * Return at most this many entries from start, which defaults to 0. A page also stops before it passes 16 MiB, so it can hold fewer entries. X-Log-Offset is the index of the first entry, and X-Log-Count is the number of entries, counting only the matching entries when a filter is given. More entries remain while X-Log-Offset plus the number of returned entries is below X-Log-Count. Cannot be combined with tail_bytes or before.
+     * @minimum 1
+     * @maximum 5000
+     */
+    limit?: number;
+    /**
+     * 'jsonl' returns the entries as JSONL text. 'json' returns a page read as a JSON object with entries, offset and count, for clients that read only JSON. Without limit, a JSON page holds at most 1000 entries. An entry that is not valid JSON comes back as an object with its text in unparseable_line. Cannot be combined with tail_bytes or before.
+     *
+     * * `jsonl` - jsonl
+     * * `json` - json
+     * @minLength 1
+     */
+    output?: TasksRunsLogEntriesRetrieveOutput;
+    /**
+     * 'chain' returns the run's whole history: the logs of the runs it continues, oldest first, then its own log. 'run' returns only this run's own log. It applies to the full log, every slice and every page.
+     *
+     * * `chain` - chain
+     * * `run` - run
+     * @minLength 1
+     */
+    scope?: TasksRunsLogEntriesRetrieveScope;
+    /**
+     * Return every entry from this index to the end, with no preamble, so a client that holds the entries before it can catch up after a disconnect: pass the X-Log-Count of its last read. With tail_bytes, when those entries are too large, the response holds the latest turns as tail_bytes alone returns them, and X-Log-Offset is greater than start. With after, event_types or exclude_types, the index counts only the matching entries.
+     * @minimum 0
+     */
+    start?: number;
+    /**
+     * Return only the latest turns of the log: the shortest suffix that starts at a user turn and holds at least this many bytes. The X-Log-Offset and X-Log-Count headers give the index of the first tail entry and the size of the full log. The slice starts with X-Log-Preamble earlier entries that still set run state, such as the run start, usage, mode, commands and open permission requests. X-Log-Turns-Before counts the user turns before the slice, so a client numbers turns the way the full log does.
+     * @minimum 1
+     */
+    tail_bytes?: number;
+    /**
+     * 'full' returns every entry as stored. 'thread' drops the duplicate tool response copy in _meta.claudeCode.toolResponse and keeps only its decisionReason and message, for clients that render the conversation. It applies to the full log and to every slice.
+     *
+     * * `full` - full
+     * * `thread` - thread
+     * @minLength 1
+     */
+    view?: TasksRunsLogEntriesRetrieveView;
+    };
+
+    export type TasksRunsLogEntriesRetrieveOutput = typeof TasksRunsLogEntriesRetrieveOutput[keyof typeof TasksRunsLogEntriesRetrieveOutput];
+
+
+    export const TasksRunsLogEntriesRetrieveOutput = {
+      Jsonl: 'jsonl',
+      Json: 'json',
+    } as const;
+
+    export type TasksRunsLogEntriesRetrieveScope = typeof TasksRunsLogEntriesRetrieveScope[keyof typeof TasksRunsLogEntriesRetrieveScope];
+
+
+    export const TasksRunsLogEntriesRetrieveScope = {
+      Chain: 'chain',
+      Run: 'run',
+    } as const;
+
+    export type TasksRunsLogEntriesRetrieveView = typeof TasksRunsLogEntriesRetrieveView[keyof typeof TasksRunsLogEntriesRetrieveView];
+
+
+    export const TasksRunsLogEntriesRetrieveView = {
+      Full: 'full',
+      Thread: 'thread',
+    } as const;
+
+    export type TasksRunsLogsRetrieveParams = {
+    /**
+     * Only return events after this ISO8601 timestamp
+     */
+    after?: string;
+    /**
+     * With tail_bytes, end the window before this entry index, so a client can page back through older turns: pass the X-Log-Offset of the oldest page it holds.
+     * @minimum 0
+     */
+    before?: number;
+    /**
+     * Comma-separated list of event types to include
+     * @minLength 1
+     */
+    event_types?: string;
+    /**
+     * Comma-separated list of event types to exclude
+     * @minLength 1
+     */
+    exclude_types?: string;
+    /**
+     * Return at most this many entries from start, which defaults to 0. A page also stops before it passes 16 MiB, so it can hold fewer entries. X-Log-Offset is the index of the first entry, and X-Log-Count is the number of entries, counting only the matching entries when a filter is given. More entries remain while X-Log-Offset plus the number of returned entries is below X-Log-Count. Cannot be combined with tail_bytes or before.
+     * @minimum 1
+     * @maximum 5000
+     */
+    limit?: number;
+    /**
+     * 'jsonl' returns the entries as JSONL text. 'json' returns a page read as a JSON object with entries, offset and count, for clients that read only JSON. Without limit, a JSON page holds at most 1000 entries. An entry that is not valid JSON comes back as an object with its text in unparseable_line. Cannot be combined with tail_bytes or before.
+     *
+     * * `jsonl` - jsonl
+     * * `json` - json
+     * @minLength 1
+     */
+    output?: TasksRunsLogsRetrieveOutput;
+    /**
+     * 'chain' returns the run's whole history: the logs of the runs it continues, oldest first, then its own log. 'run' returns only this run's own log. It applies to the full log, every slice and every page.
      *
      * * `chain` - chain
      * * `run` - run
@@ -161716,7 +162573,7 @@ export namespace Schemas {
      */
     scope?: TasksRunsLogsRetrieveScope;
     /**
-     * With tail_bytes, return every entry from this index to the end, with no preamble, so a client that holds the entries before it can catch up after a disconnect: pass the X-Log-Count of its last read. When those entries are too large, the response holds the latest turns as tail_bytes alone returns them, and X-Log-Offset is greater than start.
+     * Return every entry from this index to the end, with no preamble, so a client that holds the entries before it can catch up after a disconnect: pass the X-Log-Count of its last read. With tail_bytes, when those entries are too large, the response holds the latest turns as tail_bytes alone returns them, and X-Log-Offset is greater than start. With after, event_types or exclude_types, the index counts only the matching entries.
      * @minimum 0
      */
     start?: number;
@@ -161734,6 +162591,14 @@ export namespace Schemas {
      */
     view?: TasksRunsLogsRetrieveView;
     };
+
+    export type TasksRunsLogsRetrieveOutput = typeof TasksRunsLogsRetrieveOutput[keyof typeof TasksRunsLogsRetrieveOutput];
+
+
+    export const TasksRunsLogsRetrieveOutput = {
+      Jsonl: 'jsonl',
+      Json: 'json',
+    } as const;
 
     export type TasksRunsLogsRetrieveScope = typeof TasksRunsLogsRetrieveScope[keyof typeof TasksRunsLogsRetrieveScope];
 
@@ -164043,7 +164908,7 @@ export namespace Schemas {
      */
     date_to?: string;
     /**
-     * Page size.
+     * Page size, at most 200.
      * @minimum 1
      * @maximum 200
      */

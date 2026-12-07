@@ -1,14 +1,17 @@
 import '@testing-library/jest-dom'
 
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Provider } from 'kea'
 import { expectLogic } from 'kea-test-utils'
 
-import { useMocks } from '~/mocks/jest'
+import { TwoFactorSettings } from 'scenes/settings/user/TwoFactorSettings'
+
+import { recordRequests, useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
 import { twoFactorLogic } from './twoFactorLogic'
 import { TwoFactorSetup } from './TwoFactorSetup'
+import { TwoFactorSetupModal } from './TwoFactorSetupModal'
 
 describe('TwoFactorSetup', () => {
     beforeEach(() => {
@@ -58,5 +61,41 @@ describe('TwoFactorSetup', () => {
         fireEvent.change(input, { target: { value: '12 34 56' } })
 
         await expectLogic(twoFactorLogic).toMatchValues({ token: { token: '123456' } })
+    })
+
+    it('opens setup from user settings, shows the secret and validates the typed code', async () => {
+        const validate = recordRequests([200, { success: true }])
+        useMocks({
+            get: {
+                '/api/users/@me/two_factor_status/': {
+                    is_enabled: false,
+                    backup_codes_remaining: 0,
+                    method: null,
+                    has_passkeys: false,
+                    has_totp: false,
+                    passkeys_enabled_for_2fa: false,
+                },
+            },
+            post: { '/api/users/@me/two_factor_validate/': validate.handler },
+        })
+        render(
+            <Provider>
+                <TwoFactorSettings />
+                <TwoFactorSetupModal />
+            </Provider>
+        )
+
+        fireEvent.click(await screen.findByText('Setup'))
+        expect(await screen.findByText('Set up two-factor authentication')).toBeInTheDocument()
+        expect(screen.getByText('SECRET')).toBeInTheDocument()
+
+        fireEvent.change(document.querySelector('input[data-attr="token"]')!, { target: { value: '123456' } })
+        fireEvent.click(document.querySelector('[data-attr="2fa-setup"]')!)
+
+        await waitFor(() =>
+            expect(validate.requests).toEqual([
+                { method: 'POST', path: '/api/users/@me/two_factor_validate/', body: { token: '123456' } },
+            ])
+        )
     })
 })

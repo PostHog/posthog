@@ -8,7 +8,8 @@ from django.core.management.base import BaseCommand, CommandError, CommandParser
 import structlog
 
 from posthog.models.team.team import Team
-from posthog.session_recordings.recordings.recording_api_jwt import (
+
+from products.session_replay.backend.recordings.recording_api_jwt import (
     StaffRecordingApiToken,
     mint_recording_api_staff_token,
     staff_key_problem,

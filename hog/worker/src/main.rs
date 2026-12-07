@@ -3,8 +3,9 @@
 // stdin and stdout. The worker sends {"type":"hello","protocol":4,"version":"1.0.0"}, then answers
 // each request in order with {"ok":true,"result":R} or {"ok":false,"error":{"code","message"}},
 // and keeps running after a failure. R for each `op`:
-//   detect             {"sourcemap":[index],"composed":[],"mapOnly":[],"mapping":[],"elf":[],
-//                      "macho":[]}, mapOnly for a `.map` next to a compiled executable
+//   detect             {"sourcemap":[index],"missingSourcemap":[],"composed":[],"mapOnly":[],
+//                      "mapping":[],"elf":[],"macho":[]}, mapOnly for a `.map` next to a compiled
+//                      executable
 //   read_pairs         {"pairs":[{"id":0,"sourcePath":"...","bunPragma":false,...}
 //                      | {"skipped":"reason"} | {"outside":"map path"} | null]}, bunPragma for a
 //                      bundle whose first line is Bun's `// @bun`, outside for a map that resolves
@@ -74,7 +75,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use pair::{Action, SourcePair, Unreadable};
+use pair::{Action, SourcePair, SourcemapStatus, Unreadable};
 use store::Store;
 use trace::Trace;
 
@@ -222,7 +223,7 @@ struct Candidate {
 }
 
 struct Detected {
-    sourcemap: bool,
+    sourcemap: SourcemapStatus,
     map: pair::MapKind,
     mapping: bool,
     native: Option<native::Format>,
@@ -242,6 +243,7 @@ enum Answer {
     #[serde(rename_all = "camelCase")]
     Detected {
         sourcemap: Vec<usize>,
+        missing_sourcemap: Vec<usize>,
         composed: Vec<usize>,
         map_only: Vec<usize>,
         mapping: Vec<usize>,
@@ -548,7 +550,11 @@ impl Worker {
             .map(|file| {
                 let path = Path::new(&file.path);
                 Ok(Detected {
-                    sourcemap: file.bundle && pair::has_sourcemap(path, public_path_prefix),
+                    sourcemap: if file.bundle {
+                        pair::detect_sourcemap(path, public_path_prefix)
+                    } else {
+                        SourcemapStatus::Unknown
+                    },
                     map: if file.map {
                         pair::probe_map(path)
                     } else {
@@ -574,7 +580,8 @@ impl Worker {
                 .collect()
         };
         Ok(Answer::Detected {
-            sourcemap: indices(|file| file.sourcemap),
+            sourcemap: indices(|file| file.sourcemap == SourcemapStatus::Found),
+            missing_sourcemap: indices(|file| file.sourcemap == SourcemapStatus::Missing),
             composed: indices(|file| file.map.composed),
             map_only: indices(|file| file.map.map_only),
             mapping: indices(|file| file.mapping),

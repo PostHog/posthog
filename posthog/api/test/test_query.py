@@ -384,6 +384,12 @@ class TestQuery(ClickhouseTestMixin, APIBaseTest):
             self.assertIsInstance(response["results"][0][0], dict)
             self.assertIsInstance(response["results"][0][1], str)
 
+            query.select = ["properties", "event"]
+            response = self.client.post(f"/api/environments/{self.team.id}/query/", {"query": query.dict()}).json()
+            self.assertEqual(
+                sorted(row[1] for row in response["results"]), ["sign out", "sign out", "sign out", "sign up"]
+            )
+
             query.select = ["count()", "event"]
             response = self.client.post(f"/api/environments/{self.team.id}/query/", {"query": query.dict()}).json()
             self.assertEqual(
