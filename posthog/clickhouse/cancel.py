@@ -18,8 +18,8 @@ _MATCHES_CLIENT_QUERY_ID = (
 )
 
 
-def cancel_query_on_cluster(team_id: int, client_query_id: str) -> None:
-    if client_query_id == _UNTAGGED_CLIENT_QUERY_ID:
+def cancel_query_on_cluster(team_id: int, client_query_id: str | None) -> None:
+    if not client_query_id or client_query_id == _UNTAGGED_CLIENT_QUERY_ID:
         return
     query_id_prefix = f"{team_id}_{client_query_id}_"
     initiator_host = None

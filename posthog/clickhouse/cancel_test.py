@@ -107,12 +107,13 @@ def _running_queries(query_id_prefix: str) -> list[tuple[str, int]]:
         ("{uuid}-tile-0-", "{uuid}", False),
         ("cache_{team}_{token}-shared-link:7", "cache_{team}_{token}", False),
         (None, "None", False),
+        (None, None, False),
     ],
 )
 def test_cancellation_stops_only_the_query_with_that_client_query_id(
     monkeypatch: pytest.MonkeyPatch,
     running_client_query_id: str | None,
-    cancelled_client_query_id: str,
+    cancelled_client_query_id: str | None,
     stops: bool,
 ) -> None:
     monkeypatch.setattr(settings, "CLICKHOUSE_EVENTS_ONLINE_HOST", None)
@@ -121,7 +122,7 @@ def test_cancellation_stops_only_the_query_with_that_client_query_id(
     token = uuid.uuid4().hex
     names = {"team": CANCEL_TEST_TEAM_ID, "token": token, "token_start": token[:8], "uuid": str(uuid.uuid4())}
     running = running_client_query_id.format(**names) if running_client_query_id else None
-    cancelled = cancelled_client_query_id.format(**names)
+    cancelled = cancelled_client_query_id.format(**names) if cancelled_client_query_id else None
     running_prefix = f"{CANCEL_TEST_TEAM_ID}_{running}_"
     errors: list[Exception] = []
 
