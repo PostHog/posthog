@@ -29,7 +29,7 @@ from structlog.types import FilteringBoundLogger
 
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
-from posthog.psycopg_helpers import UserServerCursor, UserServerServerCursor
+from posthog.psycopg_helpers import BinaryResultRefusedError, UserServerCursor, UserServerServerCursor
 
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arrow_utils import (
     DEFAULT_NUMERIC_PRECISION,
@@ -884,8 +884,8 @@ def _stream_arrow_batches(
                 yielded = True
                 yield batch
         return
-    except RedshiftReadTimeoutError:
-        # The cursor fallback runs the same query on the same silent cluster.
+    except (RedshiftReadTimeoutError, BinaryResultRefusedError):
+        # The cursor fallback runs the same query on the same server, which fails the same way.
         raise
     except Exception as e:
         if yielded:

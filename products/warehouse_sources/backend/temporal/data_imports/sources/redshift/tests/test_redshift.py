@@ -13,7 +13,12 @@ from psycopg import sql
 from psycopg.pq import TransactionStatus
 from sshtunnel import BaseSSHTunnelForwarderError
 
-from posthog.psycopg_helpers import BINARY_RESULT_ERROR, HOST_RESOLUTION_TIMEOUT_ERROR, TEMPORARY_HOST_RESOLUTION_ERROR
+from posthog.psycopg_helpers import (
+    BINARY_RESULT_ERROR,
+    HOST_RESOLUTION_TIMEOUT_ERROR,
+    TEMPORARY_HOST_RESOLUTION_ERROR,
+    BinaryResultRefusedError,
+)
 
 from products.warehouse_sources.backend.models.ssh_tunnel import SSHGatewayClosedBeforeBannerError
 from products.warehouse_sources.backend.temporal.data_imports.external_data_job import Any_Source_Errors
@@ -650,6 +655,16 @@ class TestStreamArrowBatches:
         with pytest.raises(psycopg.OperationalError):
             next(stream)
         # Re-running the query here would re-emit rows the pipeline already merged.
+        server_cursor.execute.assert_not_called()
+
+    def test_a_refused_binary_result_does_not_fall_back_to_the_server_cursor(self, logger):
+        stream_cursor = _rows_cursor(BinaryResultRefusedError(BINARY_RESULT_ERROR))
+        server_cursor = _stream_cursor([[(9,)]])
+        connection = _stream_connection(server_cursor, stream_cursor)
+
+        with pytest.raises(BinaryResultRefusedError):
+            list(_stream_arrow_batches(connection, _STREAM_QUERY, 2, _STREAM_SCHEMA, "cur", logger))
+
         server_cursor.execute.assert_not_called()
 
     def test_each_batch_gets_its_own_wait_limit(self, logger, mocker):

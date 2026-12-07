@@ -100,6 +100,7 @@ TRACER = trace.get_tracer(__name__)
 NON_RETRYABLE_ERROR_TYPES = (
     "InvalidKeyError",
     "UnsupportedColumnTypeError",
+    "BinaryResultRefusedError",
     # The integration backing this export is missing, of the wrong kind, or
     # misconfigured. Retrying can never recover it.
     "IntegrationError",

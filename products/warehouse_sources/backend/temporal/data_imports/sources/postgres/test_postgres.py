@@ -33,6 +33,7 @@ from posthog.psycopg_helpers import (
     HOST_RESOLUTION_TIMEOUT_ERROR,
     TEMPORARY_HOST_RESOLUTION_ERROR,
     UserServerCursor,
+    UserServerServerCursor,
 )
 
 import products.warehouse_sources.backend.temporal.data_imports.sources.postgres.partitioned_tables as partitioned_tables_pkg
@@ -3838,25 +3839,33 @@ class TestPostgresSourceDialsOnlyValidatedAddresses:
 
 
 class TestOpenConnectionCursorFactory:
+    @pytest.mark.parametrize("pooler_rejects_options", [False, True], ids=["first_connect", "options_less_retry"])
     @pytest.mark.parametrize(
         "caller_kwargs,expected_cursor_factory",
         [
             ({}, UserServerCursor),
             ({"cursor_factory": None}, UserServerCursor),
-            ({"cursor_factory": psycopg.ServerCursor}, psycopg.ServerCursor),
+            ({"cursor_factory": UserServerServerCursor}, UserServerServerCursor),
         ],
         ids=["omitted", "none", "explicit"],
     )
-    def test_the_default_cursor_refuses_binary_results(self, caller_kwargs, expected_cursor_factory):
-        connect_mock = mock.MagicMock()
+    def test_the_default_cursors_refuse_binary_results(
+        self, caller_kwargs, expected_cursor_factory, pooler_rejects_options
+    ):
+        connection = mock.MagicMock()
+        options_rejected = psycopg.OperationalError("FATAL:  unsupported startup parameter: options")
+        connect_mock = mock.MagicMock(
+            side_effect=[options_rejected, connection] if pooler_rejects_options else [connection]
+        )
 
         with patch(
             "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres.psycopg.connect",
             connect_mock,
         ):
-            _open_connection(host="db", **caller_kwargs)
+            result = _open_connection(host="db", options=FORCE_UTF8_CLIENT_ENCODING, **caller_kwargs)
 
         assert connect_mock.call_args.kwargs["cursor_factory"] is expected_cursor_factory
+        assert result.server_cursor_factory is UserServerServerCursor
 
 
 # Transaction-mode poolers (Supabase Supavisor on :6543, PgBouncer transaction mode, AWS RDS Proxy,

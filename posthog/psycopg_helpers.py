@@ -157,6 +157,14 @@ def resolve_psycopg_hostaddr_with_timeout(
 BINARY_RESULT_ERROR = "the database server sent a binary-format result that PostHog did not request"
 
 
+class BinaryResultRefusedError(psycopg.errors.ProtocolViolation):
+    """The server sent a binary-format result. It does so again on every retry.
+
+    Retry policies that match on class name use this type: psycopg also raises a plain
+    `ProtocolViolation` for transient failures, such as a pooler dropping the connection.
+    """
+
+
 def _reject_binary_result_formats(result: PGresult | None) -> None:
     """Raise when a result column uses the binary wire format.
 
@@ -167,7 +175,7 @@ def _reject_binary_result_formats(result: PGresult | None) -> None:
         return
     # `fformat` returns 0 for text. Any other value is a binary format code.
     if any(result.fformat(field) for field in range(result.nfields)):
-        raise psycopg.errors.ProtocolViolation(BINARY_RESULT_ERROR)
+        raise BinaryResultRefusedError(BINARY_RESULT_ERROR)
 
 
 class _RefuseBinaryResultsMixin:

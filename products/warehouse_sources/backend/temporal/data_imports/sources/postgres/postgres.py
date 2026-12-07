@@ -36,7 +36,7 @@ from posthog.hogql.database.schema.duckdb_table_functions import is_dangerous_ta
 
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
-from posthog.psycopg_helpers import UserServerCursor
+from posthog.psycopg_helpers import UserServerCursor, UserServerServerCursor
 
 from products.warehouse_sources.backend.temporal.data_imports.naming_convention import NamingConvention
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arrow_utils import (
@@ -1112,14 +1112,22 @@ def _open_connection(
     # that passes `cursor_factory=None` asks for the default cursor, which must be the guarded one.
     connect_kwargs["cursor_factory"] = connect_kwargs.get("cursor_factory") or UserServerCursor
     try:
-        return psycopg.connect(**connect_kwargs)
+        return _connect_with_guarded_server_cursors(**connect_kwargs)
     except psycopg.OperationalError as e:
         if not (connect_kwargs.get("options") and _is_options_startup_param_unsupported(e)):
             raise
     # Retry outside the `except` block: a genuine failure on the options-less connect (bad
     # password, tenant not found) must propagate on its own, not chained to the benign — and now
     # recovered — "options unsupported" error, which otherwise masks the real cause in error tracking.
-    return psycopg.connect(**{k: v for k, v in connect_kwargs.items() if k != "options"})
+    return _connect_with_guarded_server_cursors(**{k: v for k, v in connect_kwargs.items() if k != "options"})
+
+
+def _connect_with_guarded_server_cursors(**connect_kwargs: Any) -> psycopg.Connection:
+    connection = psycopg.connect(**connect_kwargs)
+    # `psycopg.connect` takes no server cursor factory, and named cursors such as the CDC stream
+    # and the partition reads use this one. A caller can still replace it after the connect.
+    connection.server_cursor_factory = UserServerServerCursor
+    return connection
 
 
 def _connect_to_postgres(
@@ -4341,7 +4349,7 @@ def postgres_source(
     def get_rows(chunk_size: int) -> Iterator[Any]:
         binary_reporter = BinaryColumnReporter(logger)
         with _tunnel_with_handshake_translation(tunnel) as (host, port):
-            cursor_factory = psycopg.ServerCursor if not using_read_replica and not is_duckdb else None
+            cursor_factory = UserServerServerCursor if not using_read_replica and not is_duckdb else None
 
             def get_connection() -> psycopg.Connection:
                 try:

@@ -1,14 +1,27 @@
 import datetime as dt
+from collections.abc import Sequence
 
 import pytest
 
+import psycopg
+
+from posthog.psycopg_helpers import BINARY_RESULT_ERROR, BinaryResultRefusedError
+
 from products.batch_exports.backend.service import BatchExportEventsModel, BatchExportPersonsModel
+from products.batch_exports.backend.temporal.destinations.postgres_batch_export import (
+    NON_RETRYABLE_ERROR_TYPES as POSTGRES_NON_RETRYABLE_ERROR_TYPES,
+)
+from products.batch_exports.backend.temporal.destinations.redshift_batch_export import (
+    NON_RETRYABLE_ERROR_TYPES as REDSHIFT_NON_RETRYABLE_ERROR_TYPES,
+)
 from products.batch_exports.backend.temporal.destinations.s3_batch_export import S3InsertInputs, get_s3_key_from_inputs
 from products.batch_exports.backend.temporal.destinations.utils import (
     get_manifest_key,
     get_object_key,
     get_query_timeout,
 )
+from products.batch_exports.backend.temporal.pipeline.types import BatchExportError, BatchExportResult
+from products.batch_exports.backend.temporal.utils import handle_non_retryable_errors
 
 
 @pytest.mark.parametrize(
@@ -304,3 +317,22 @@ def test_run_scoped_keys(data_interval_start: str | None, data_interval_end: str
     assert get_manifest_key(
         inputs.prefix, data_interval_start, data_interval_end, None, file_name_prefix=file_name_prefix
     ) == (f"{inputs.prefix}/{expected_name}_manifest.json")
+
+
+@pytest.mark.parametrize(
+    "non_retryable_error_types",
+    [POSTGRES_NON_RETRYABLE_ERROR_TYPES, REDSHIFT_NON_RETRYABLE_ERROR_TYPES],
+    ids=["postgres", "redshift"],
+)
+async def test_only_a_refused_binary_result_ends_the_activity_without_a_retry(
+    non_retryable_error_types: Sequence[str],
+) -> None:
+    @handle_non_retryable_errors(non_retryable_error_types)
+    async def insert_activity(error: Exception) -> BatchExportResult:
+        raise error
+
+    result = await insert_activity(BinaryResultRefusedError(BINARY_RESULT_ERROR))
+    assert result.error == BatchExportError(type="BinaryResultRefusedError", message=BINARY_RESULT_ERROR)
+
+    with pytest.raises(psycopg.errors.ProtocolViolation):
+        await insert_activity(psycopg.errors.ProtocolViolation("query_wait_timeout"))
