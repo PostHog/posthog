@@ -1327,30 +1327,37 @@ class TestOrganizationBillingSelfBuildCost(OrganizationBillingTestMixin, APILice
 class _Lockstep:
     """Makes two callers take turns on every cache operation, the way two requests interleave on one Redis."""
 
-    def __init__(self, cache: Any, turn: threading.Barrier) -> None:
+    def __init__(self, cache: Any, turn: threading.Barrier, expire_before_incr: bool) -> None:
         self._cache = cache
         self._turn = turn
+        self._expire_before_incr = expire_before_incr
 
     def __getattr__(self, name: str) -> Any:
         operation = getattr(self._cache, name)
 
         def in_turn(*args: Any, **kwargs: Any) -> Any:
             self._turn.wait()
+            if name == "incr" and self._expire_before_incr:
+                # The window runs out after both callers' add and before either incr.
+                self._expire_before_incr = False
+                self._cache.delete(args[0])
+                self._turn.wait()
             return operation(*args, **kwargs)
 
         return in_turn
 
 
 class TestSelfBuildCostThrottle(SimpleTestCase):
+    @parameterized.expand([("in_one_window", False), ("as_the_window_expires", True)])
     @patch.object(SelfBuildCostThrottle, "rate", "1/minute")
-    def test_simultaneous_estimates_get_one_slot(self) -> None:
+    def test_simultaneous_estimates_get_one_slot(self, _name: str, expire_before_incr: bool) -> None:
         view = SimpleNamespace(organization=SimpleNamespace(id=uuid4()))
         turn = threading.Barrier(2, timeout=5)
         allowed: list[bool] = []
 
         def estimate() -> None:
             throttle = SelfBuildCostThrottle()
-            throttle.cache = cast(BaseCache, _Lockstep(SelfBuildCostThrottle.cache, turn))
+            throttle.cache = cast(BaseCache, _Lockstep(SelfBuildCostThrottle.cache, turn, expire_before_incr))
             allowed.append(throttle.allow_request(cast(Any, None), view))
 
         threads = [threading.Thread(target=estimate) for _ in range(2)]

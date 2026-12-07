@@ -541,9 +541,10 @@ class SelfBuildCostThrottle(SimpleRateThrottle):
         try:
             count = self.cache.incr(self.key)
         except ValueError:
-            # The window expired between the add and the incr, so this request starts the next one.
-            self.cache.set(self.key, 1, self.duration)
-            count = 1
+            # The window expired between the add and the incr. add again rather than set, so that of the requests
+            # caught in that gap only one starts the new window and the others count against it.
+            self.cache.add(self.key, 0, self.duration)
+            count = self.cache.incr(self.key)
         return count <= self.num_requests
 
     def wait(self) -> float:
