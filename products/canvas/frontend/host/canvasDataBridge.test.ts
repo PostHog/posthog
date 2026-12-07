@@ -237,3 +237,68 @@ describe('CanvasDataBridge connector consent', () => {
         expect(canvasesConnectorsCall).toHaveBeenCalledTimes(apiCalls)
     })
 })
+
+describe('CanvasDataBridge capture', () => {
+    const bridge = (): CanvasDataBridge =>
+        new CanvasDataBridge(
+            () => ({
+                projectId: '1',
+                canvasId: 'canvas-1',
+                sourceVersionId: 'v1',
+                captureToken: 'phc_test',
+                distinctId: 'user-1',
+            }),
+            {
+                confirmAction: jest.fn(),
+                confirmAgentRequest: jest.fn(),
+                requestConnectorPermission: jest.fn(),
+                hasUserActivation: () => true,
+            }
+        )
+
+    // Answers like capture v1: a 200 carries one result per event uuid.
+    const answer = (result: string | null, status = 200): jest.SpyInstance =>
+        jest.spyOn(global, 'fetch').mockImplementation(async (_url, init) => {
+            const uuid = JSON.parse(String(init?.body)).batch[0].uuid
+            const results = result === null ? {} : { [uuid]: { result, details: 'events_over_quota' } }
+            return new Response(JSON.stringify({ results }), { status })
+        })
+
+    afterEach(() => jest.restoreAllMocks())
+
+    it('sends the event as a capture v1 batch with the project token', async () => {
+        const fetchSpy = answer('ok')
+
+        await expect(bridge().handle('capture', { event: 'clicked', properties: { button: 'go' } })).resolves.toEqual({
+            ok: true,
+        })
+
+        const [url, init] = fetchSpy.mock.calls[0]
+        expect(String(url)).toMatch(/\/i\/v1\/analytics\/events$/)
+        expect(init?.headers).toMatchObject({ Authorization: 'Bearer phc_test', 'PostHog-Attempt': '1' })
+        expect(JSON.parse(String(init?.body)).batch[0]).toMatchObject({
+            event: 'clicked',
+            distinct_id: 'user-1',
+            properties: { button: 'go', $lib: 'posthog-canvas' },
+        })
+    })
+
+    test.each([
+        ['a stored event', 'ok', 200, { ok: true }],
+        ['an event stored with a warning', 'warning', 200, { ok: true }],
+        ['a dropped event, without its reason', 'drop', 200, { ok: false }],
+    ])('resolves %s', async (_case, result, status, expected) => {
+        answer(result, status)
+
+        await expect(bridge().handle('capture', { event: 'clicked' })).resolves.toEqual(expected)
+    })
+
+    test.each([
+        ['a reply without the event', null, 200],
+        ['a failed request', 'ok', 500],
+    ])('rejects %s', async (_case, result, status) => {
+        answer(result, status)
+
+        await expect(bridge().handle('capture', { event: 'clicked' })).rejects.toThrow()
+    })
+})

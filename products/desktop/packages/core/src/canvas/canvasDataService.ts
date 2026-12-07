@@ -263,14 +263,17 @@ export class CanvasDataService {
         results?: Record<string, { result: string; details?: string }>;
       }
     ).results?.[uuid];
-    // Capture answers with one result per event, so no ok or warning result means delivery is unconfirmed.
-    if (outcome?.result !== "ok" && outcome?.result !== "warning") {
+    // Capture answers with one result per event. A drop resolves with `ok: false`, so an analytics failure such as an
+    // exhausted quota never breaks canvas code; the reason stays in the host log, out of what canvas code sees.
+    if (!outcome) {
+      throw new Error("Capture did not answer for the event");
+    }
+    if (outcome.result !== "ok" && outcome.result !== "warning") {
       this.log.warn("Canvas capture not stored", {
-        result: outcome?.result ?? "none",
-        details: outcome?.details,
+        result: outcome.result,
+        details: outcome.details,
       });
-      // The reason stays in the host log, not the error, which reaches canvas code.
-      throw new Error("Capture did not store the event");
+      return { ok: false };
     }
     return { ok: true };
   }

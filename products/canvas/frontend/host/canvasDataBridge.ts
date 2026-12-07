@@ -2,6 +2,7 @@ import { z } from 'zod'
 
 import api from 'lib/api'
 import { apiHostOrigin } from 'lib/utils/apiHost'
+import { uuid } from 'lib/utils/dom'
 
 import { DashboardFilter, HogQLVariable, NodeKind } from '~/queries/schema/schema-general'
 import { InsightShortId } from '~/types'
@@ -38,17 +39,18 @@ const CANVAS_QUERY_TAGS = { productKey: 'canvas', scene: 'Canvas' }
 // pinned: `$lib` value on events a canvas captures, shared with PostHog Desktop
 const CANVAS_CAPTURE_LIB = 'posthog-canvas'
 
-// Capture answers with one result per event, so no ok or warning result means delivery is unconfirmed.
-async function assertCaptureStored(response: Response, uuid: string): Promise<void> {
+// Capture answers with one result per event. A drop resolves with `ok: false` rather than rejecting, so an
+// analytics failure such as an exhausted quota never breaks canvas code. The reason stays out of the result, because
+// canvas code could use it to learn which ingestion rules match.
+async function captureOutcome(response: Response, eventUuid: string): Promise<{ ok: boolean }> {
     if (!response.ok) {
         throw new Error(`Capture failed (${response.status})`)
     }
-    const outcome = ((await response.json()) as { results?: Record<string, { result: string; details?: string }> })
-        .results?.[uuid]
-    // The reason stays out of the error, which reaches canvas code and could reveal which ingestion rules match.
-    if (outcome?.result !== 'ok' && outcome?.result !== 'warning') {
-        throw new Error('Capture did not store the event')
+    const outcome = ((await response.json()) as { results?: Record<string, { result: string }> }).results?.[eventUuid]
+    if (!outcome) {
+        throw new Error('Capture did not answer for the event')
     }
+    return { ok: outcome.result === 'ok' || outcome.result === 'warning' }
 }
 
 export interface CanvasConnectorPermissionRequest {
@@ -311,7 +313,7 @@ export class CanvasDataBridge {
             throw new Error('This project has no capture key')
         }
         const sentAt = new Date().toISOString()
-        const uuid = crypto.randomUUID()
+        const eventUuid = uuid()
         const response = await fetch(`${apiHostOrigin()}/i/v1/analytics/events`, {
             method: 'POST',
             headers: {
@@ -319,7 +321,7 @@ export class CanvasDataBridge {
                 'Content-Type': 'application/json',
                 'PostHog-Sdk-Info': `${CANVAS_CAPTURE_LIB}/1.0`,
                 'PostHog-Attempt': '1',
-                'PostHog-Request-Id': crypto.randomUUID(),
+                'PostHog-Request-Id': uuid(),
                 'PostHog-Request-Timestamp': sentAt,
             },
             credentials: 'omit',
@@ -328,7 +330,7 @@ export class CanvasDataBridge {
                 batch: [
                     {
                         event,
-                        uuid,
+                        uuid: eventUuid,
                         distinct_id:
                             (typeof input.distinctId === 'string' && input.distinctId) ||
                             distinctId ||
@@ -342,8 +344,7 @@ export class CanvasDataBridge {
                 ],
             }),
         })
-        await assertCaptureStored(response, uuid)
-        return { ok: true }
+        return await captureOutcome(response, eventUuid)
     }
 
     private async stateGet(input: Record<string, unknown>): Promise<unknown> {

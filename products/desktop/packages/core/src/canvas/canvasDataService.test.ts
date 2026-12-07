@@ -1,5 +1,5 @@
 import type { RootLogger } from "@posthog/di/logger";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CanvasDataService } from "./canvasDataService";
 import type { InsightFetchResult } from "./posthogApi";
 
@@ -252,5 +252,89 @@ describe("CanvasDataService.loadInsight", () => {
     await expect(
       makeService().loadInsight({ shortId: "too-large" }),
     ).rejects.toThrow("result limit");
+  });
+});
+
+describe("CanvasDataService.capture", () => {
+  function captureService() {
+    const authService = {
+      getValidAccessToken: async () => ({ apiHost: "https://us.posthog.com" }),
+      getState: () => ({ currentProjectId: 1 }),
+    };
+    const service = new CanvasDataService(authService as never, fakeLogger);
+    vi.spyOn(
+      service as unknown as { getProjectToken: () => Promise<string> },
+      "getProjectToken",
+    ).mockResolvedValue("phc_test");
+    return service;
+  }
+
+  // Answers like capture v1: a 200 carries one result per event uuid.
+  function answer(result: string | null, status = 200) {
+    return vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (_url, init) => {
+        const uuid = JSON.parse(String(init?.body)).batch[0].uuid;
+        const results = result === null ? {} : { [uuid]: { result } };
+        return new Response(JSON.stringify({ results }), { status });
+      });
+  }
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it("sends the event as a capture v1 batch with the project token", async () => {
+    const fetchSpy = answer("ok");
+
+    await expect(
+      captureService().capture({
+        event: "clicked",
+        distinctId: "user-1",
+        properties: { button: "go" },
+      }),
+    ).resolves.toEqual({ ok: true });
+
+    const [url, init] = fetchSpy.mock.calls[0];
+    expect(url).toBe("https://us.posthog.com/i/v1/analytics/events");
+    expect(init?.headers).toMatchObject({
+      Authorization: "Bearer phc_test",
+      "PostHog-Attempt": "1",
+    });
+    expect(JSON.parse(String(init?.body)).batch[0]).toMatchObject({
+      event: "clicked",
+      distinct_id: "user-1",
+      properties: { button: "go", $lib: "posthog-canvas" },
+    });
+  });
+
+  it.each([
+    {
+      name: "a stored event",
+      result: "ok",
+      status: 200,
+      expected: { ok: true },
+    },
+    {
+      name: "a dropped event",
+      result: "drop",
+      status: 200,
+      expected: { ok: false },
+    },
+  ])("resolves $name", async ({ result, status, expected }) => {
+    answer(result, status);
+
+    await expect(
+      captureService().capture({ event: "clicked", distinctId: "user-1" }),
+    ).resolves.toEqual(expected);
+  });
+
+  it.each([
+    { name: "a reply without the event", result: null, status: 200 },
+    { name: "a failed request", result: "ok", status: 500 },
+  ])("rejects $name", async ({ result, status }) => {
+    answer(result, status);
+
+    await expect(
+      captureService().capture({ event: "clicked", distinctId: "user-1" }),
+    ).rejects.toThrow();
   });
 });
