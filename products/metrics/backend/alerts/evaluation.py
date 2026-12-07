@@ -529,8 +529,9 @@ def _absent(
         return None
     instance = check.instance(key)
     last_seen_at = instance.last_seen_at
-    # A group whose `keep_firing_for` hold has started was already judged gone, and judging it again
-    # only after another `ABSENT_RESOLVE_AFTER` would stretch the hold by that much.
+    # A group in its `keep_firing_for` hold has already cleared, on a sample or on an absence judged
+    # here. Reporting it refreshes `last_seen_at`, so waiting out `ABSENT_RESOLVE_AFTER` again would
+    # stretch the hold by that much.
     held_long_enough = reach.newest_point is not None and (
         instance.resolving_since is not None
         or (last_seen_at is not None and now - last_seen_at >= ABSENT_RESOLVE_AFTER)

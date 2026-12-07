@@ -150,8 +150,10 @@ class TestMetricsAlertCreate(APIBaseTest):
         url = f"/api/projects/{self.team.id}/platform_alerts/{created['id']}/"
 
         edited = self.client.patch(url, {"keep_firing_for_minutes": 15}, format="json")
+        past_a_day = self.client.patch(url, {"keep_firing_for_minutes": 24 * 60 + 1}, format="json")
 
         assert edited.status_code == status.HTTP_200_OK, edited.json()
+        assert past_a_day.status_code == status.HTTP_400_BAD_REQUEST, past_a_day.json()
         assert (created["keep_firing_for_minutes"], self.client.get(url).json()["keep_firing_for_minutes"]) == (10, 15)
 
     @parameterized.expand([("a_day", 1441, status.HTTP_201_CREATED), ("past_a_day", 1442, status.HTTP_400_BAD_REQUEST)])

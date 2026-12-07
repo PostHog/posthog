@@ -140,6 +140,8 @@ DEFAULT_MAX_INSTANCES: Final = 100
 MAX_INSTANCES_CEILING: Final = 100
 # The largest value a Postgres `integer` column holds, which bounds every stored count and duration.
 MAX_STORED_INTEGER: Final = 2_147_483_647
+# A held instance can't be evicted, so a long hold keeps its slot from a new group's breach.
+MAX_KEEP_FIRING_FOR_MINUTES: Final = 24 * 60
 # The most recent checks an N-of-M decision can look back over, unless the kind sets its own.
 MAX_EVALUATION_PERIODS: Final = 10
 # The largest window any kind allows. The API publishes it, and each kind enforces its own.

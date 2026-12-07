@@ -42,6 +42,7 @@ from products.alerts_platform.backend.facade.contracts import (
     DEFAULT_MAX_INSTANCES,
     MANAGED_VIA_HELP,
     MAX_INSTANCES_CEILING,
+    MAX_KEEP_FIRING_FOR_MINUTES,
     MAX_SOURCE_EVALUATION_PERIODS,
     MAX_STORED_INTEGER,
     AlertDestinationData,
@@ -476,7 +477,7 @@ def _typed_edit_serializer(
         # Optional, so a full update that leaves it out keeps what is stored.
         fields["keep_firing_for_minutes"] = serializers.IntegerField(
             min_value=0,
-            max_value=MAX_STORED_INTEGER,
+            max_value=MAX_KEEP_FIRING_FOR_MINUTES,
             required=False,
             help_text=KEEP_FIRING_FOR_HELP,
         )

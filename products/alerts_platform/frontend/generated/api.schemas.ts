@@ -1412,7 +1412,7 @@ export interface MetricsPlatformAlertConfigurationCreateApi {
     /**
      * Minutes a firing instance stays firing after its condition clears, as keep_firing_for does in Prometheus. 0 resolves on the first check that finds the condition clear. Defaults to 0.
      * @minimum 0
-     * @maximum 2147483647
+     * @maximum 1440
      */
     keep_firing_for_minutes?: number
     /**
@@ -2068,7 +2068,7 @@ export interface MetricsPlatformAlertConfigurationEditApi {
     /**
      * Minutes a firing instance stays firing after its condition clears, as keep_firing_for does in Prometheus. 0 resolves on the first check that finds the condition clear.
      * @minimum 0
-     * @maximum 2147483647
+     * @maximum 1440
      */
     keep_firing_for_minutes?: number
     /**
@@ -2543,7 +2543,7 @@ export interface PatchedMetricsPlatformAlertConfigurationEditApi {
     /**
      * Minutes a firing instance stays firing after its condition clears, as keep_firing_for does in Prometheus. 0 resolves on the first check that finds the condition clear.
      * @minimum 0
-     * @maximum 2147483647
+     * @maximum 1440
      */
     keep_firing_for_minutes?: number
     /**

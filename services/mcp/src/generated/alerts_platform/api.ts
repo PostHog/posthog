@@ -153,7 +153,7 @@ export const platformAlertsCreateBodyThreeCooldownMinutesMax = 2147483647
 export const platformAlertsCreateBodyThreeSendResolvedDefault = true
 export const platformAlertsCreateBodyThreeKeepFiringForMinutesDefault = 0
 export const platformAlertsCreateBodyThreeKeepFiringForMinutesMin = 0
-export const platformAlertsCreateBodyThreeKeepFiringForMinutesMax = 2147483647
+export const platformAlertsCreateBodyThreeKeepFiringForMinutesMax = 1440
 
 export const platformAlertsCreateBodyFourNameDefault = `Untitled alert`
 export const platformAlertsCreateBodyFourNameMax = 255
@@ -4983,7 +4983,7 @@ export const platformAlertsPartialUpdateBodyFourCooldownMinutesMin = 0
 export const platformAlertsPartialUpdateBodyFourCooldownMinutesMax = 2147483647
 
 export const platformAlertsPartialUpdateBodyFourKeepFiringForMinutesMin = 0
-export const platformAlertsPartialUpdateBodyFourKeepFiringForMinutesMax = 2147483647
+export const platformAlertsPartialUpdateBodyFourKeepFiringForMinutesMax = 1440
 
 export const platformAlertsPartialUpdateBodyFiveNameMax = 255
 
