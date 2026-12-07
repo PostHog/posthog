@@ -98,6 +98,7 @@ export function trialFormError(
         return 'Use a different name for each version.'
     }
     for (const variant of variants) {
+        // oxlint-disable-next-line react-doctor/js-index-maps
         const model = setup.models.find((option) => option.model === variant.model)
         if (!model?.reasoning_efforts.includes(variant.effort)) {
             return 'Choose a supported model and effort for every version.'

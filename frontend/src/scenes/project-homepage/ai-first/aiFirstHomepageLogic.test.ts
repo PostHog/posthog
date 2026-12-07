@@ -1,3 +1,5 @@
+import { MOCK_DEFAULT_ORGANIZATION } from 'lib/api.mock'
+
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
@@ -8,6 +10,7 @@ import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import * as retryImportModule from 'lib/utils/retryImport'
 import { maxGlobalLogic } from 'scenes/max/maxGlobalLogic'
 import { maxLogic } from 'scenes/max/maxLogic'
+import { organizationLogic } from 'scenes/organizationLogic'
 import { urls } from 'scenes/urls'
 
 import { aiPromptLogic } from '~/layout/ai/aiPromptLogic'
@@ -171,6 +174,31 @@ describe('aiFirstHomepageLogic', () => {
                 logic.mount()
             }
         }
+    })
+
+    // Without the gate, the prompt was sent before the consent wall showed, and the user lost it.
+    it('holds an AI prompt in the input until the organization approves AI data processing', async () => {
+        organizationLogic.actions.loadCurrentOrganizationSuccess({
+            ...MOCK_DEFAULT_ORGANIZATION,
+            is_ai_data_processing_approved: false,
+        })
+        router.actions.push(urls.projectHomepage())
+
+        logic.actions.setQuery('what is my dau')
+        logic.actions.submitAiQuery()
+        await expectLogic(logic).toMatchValues({
+            mode: 'idle',
+            threadStarted: false,
+            query: 'what is my dau',
+            aiConsentRequired: true,
+        })
+
+        organizationLogic.actions.loadCurrentOrganizationSuccess({
+            ...MOCK_DEFAULT_ORGANIZATION,
+            is_ai_data_processing_approved: true,
+        })
+        logic.actions.submitAiQuery()
+        await expectLogic(logic).toMatchValues({ mode: 'ai', threadStarted: true, query: 'what is my dau' })
     })
 
     it('shares the rail row budget between pinned and recents, and fills suggestions to four', () => {

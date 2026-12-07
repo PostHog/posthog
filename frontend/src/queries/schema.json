@@ -20766,6 +20766,10 @@
                 "showAnnotations": {
                     "type": "boolean"
                 },
+                "showLastPointAsIncomplete": {
+                    "description": "Dashes each line and area series into its last point, for a last row whose period is still in progress.",
+                    "type": "boolean"
+                },
                 "showLegend": {
                     "type": "boolean"
                 },
@@ -41092,7 +41096,8 @@
                 "spend_without_conversions",
                 "striking_distance",
                 "keyword_tracking",
-                "conversion_mismatch"
+                "conversion_mismatch",
+                "search_settings"
             ],
             "type": "string"
         },
@@ -44724,6 +44729,11 @@
                     "default": "last",
                     "description": "How scalar panels and legend calcs collapse a series to one number."
                 },
+                "statGoodDirection": {
+                    "$ref": "#/definitions/MetricsStatGoodDirection",
+                    "default": "up",
+                    "description": "`stat` display only: which direction of change counts as good, which sets the change pill's color."
+                },
                 "statSparkline": {
                     "default": true,
                     "description": "`stat` display only: whether a graph of the series shows under the value.",
@@ -45243,6 +45253,10 @@
         "MetricsReducer": {
             "description": "How a series collapses to one number for the scalar panels and legend calcs.",
             "enum": ["last", "mean", "min", "max", "sum", "delta"],
+            "type": "string"
+        },
+        "MetricsStatGoodDirection": {
+            "enum": ["up", "down"],
             "type": "string"
         },
         "MetricsStatSummary": {

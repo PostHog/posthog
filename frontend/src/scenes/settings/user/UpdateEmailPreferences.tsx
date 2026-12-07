@@ -27,6 +27,7 @@ import {
     ET_DIGEST_AUTO_PICK_NOTICE,
     MEMBER_JOIN_DESCRIPTION,
     MEMBER_JOIN_HINT,
+    MESSAGING_FAILURES_DESCRIPTION,
     PIPELINE_HINT,
     SECURITY_ALERTS_DESCRIPTION,
     WA_DIGEST_AUTO_PICK_NOTICE,
@@ -37,10 +38,11 @@ import { QuillApprovalsHeading } from './QuillApprovalsHeading'
 import { QuillDataPipelineErrorThreshold } from './QuillDataPipelineErrorThreshold'
 import { QuillInfoNotice } from './QuillInfoNotice'
 import { QuillMemberJoinHeading } from './QuillMemberJoinHeading'
+import { QuillMessagingFailuresHeading } from './QuillMessagingFailuresHeading'
 import { QuillNotificationSwitch } from './QuillNotificationSwitch'
 import { QuillOrganizationMemberJoinSelector } from './QuillOrganizationMemberJoinSelector'
 import { QuillPipelineNotificationSelector } from './QuillPipelineNotificationSelector'
-import { QuillProjectDigestSelector } from './QuillProjectDigestSelector'
+import { DigestRow, QuillProjectDigestSelector } from './QuillProjectDigestSelector'
 import { QuillSecurityAlertsSwitch } from './QuillSecurityAlertsSwitch'
 import { QuillUpdateEmailPreferences } from './QuillUpdateEmailPreferences'
 
@@ -59,9 +61,36 @@ enum NotificationBlock {
     MaterializedViewSync = 'materialized-view-sync',
     AiEvaluationDisabled = 'ai-evaluation-disabled',
     WorkflowSuggestions = 'workflow-suggestions',
+    MessagingFailures = 'messaging-failures',
 }
 
 const NOTIFICATION_BLOCK_ORDER = Object.values(NotificationBlock)
+
+function isMessagingFailureProjectDisabled(
+    teams: TeamBasicType[],
+    disabled: Record<string, boolean> | undefined,
+    projectId: number
+): boolean {
+    if (disabled?.[projectId]) {
+        return true
+    }
+    return teams.some((team) => team.project_id === projectId && !!disabled?.[team.id])
+}
+
+function messagingFailureClearIds(
+    teams: TeamBasicType[],
+    disabled: Record<string, boolean> | undefined,
+    projectIds: number[]
+): number[] {
+    const wanted = new Set(projectIds)
+    const ids = new Set(projectIds)
+    for (const team of teams) {
+        if (wanted.has(team.project_id) && disabled?.[team.id]) {
+            ids.add(team.id)
+        }
+    }
+    return Array.from(ids)
+}
 
 type BooleanNotificationSettings = Omit<
     NotificationSettings,
@@ -98,6 +127,7 @@ function ProjectDigestSelector({
     onToggleTeam,
     onToggleAllTeams,
     hint,
+    projectsOnly = false,
 }: {
     keyPrefix: string
     dataAttrPrefix: string
@@ -109,16 +139,17 @@ function ProjectDigestSelector({
     onToggleTeam: (teamId: number, enabled: boolean) => void
     onToggleAllTeams: (teamIds: number[], enabled: boolean) => void
     hint?: string
+    projectsOnly?: boolean
 }): JSX.Element {
     const { user, userLoading } = useValues(userLogic)
     const { currentOrganization } = useValues(organizationLogic)
     const [expanded, setExpanded] = useState(true)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
-    const teams = currentOrganization?.teams ?? []
+    const teams: DigestRow[] = (projectsOnly ? currentOrganization?.projects : currentOrganization?.teams) ?? []
     const ownTeamIds = teams
-        .filter((team: TeamBasicType) => lockedValueFor(user?.notification_locks, setting, team.id) === null)
-        .map((team: TeamBasicType) => team.id)
+        .filter((team) => lockedValueFor(user?.notification_locks, setting, team.id) === null)
+        .map((team) => team.id)
 
     const isTeamChecked = (teamId: number, enforced: boolean | null): boolean =>
         enforced !== null ? (inverse ? !enforced : enforced) : !isTeamDisabled(teamId)
@@ -152,7 +183,7 @@ function ProjectDigestSelector({
                 type="tertiary"
                 className="p-0"
             >
-                Select projects ({currentOrganization?.teams?.length || 0} available)
+                Select projects ({teams.length} available)
             </LemonButton>
 
             {expanded && (
@@ -178,7 +209,7 @@ function ProjectDigestSelector({
                             </LemonButton>
                         </div>
 
-                        {teams.map((team: TeamBasicType) => {
+                        {teams.map((team) => {
                             const enforced = lockedValueFor(user?.notification_locks, setting, team.id)
                             return (
                                 <LemonCheckbox
@@ -432,6 +463,8 @@ export function UpdateEmailPreferences(): JSX.Element {
         updateETWeeklyDigestForAllTeams,
         updateWAWeeklyDigestForTeam,
         updateWAWeeklyDigestForAllTeams,
+        updateMessagingFailuresForTeam,
+        updateMessagingFailuresForAllTeams,
         updateDataPipelineErrorThreshold,
     } = useActions(userLogic)
     const { currentOrganization, currentOrganizationLoading } = useValues(organizationLogic)
@@ -448,6 +481,7 @@ export function UpdateEmailPreferences(): JSX.Element {
         dataPipelineErrorThresholdValue
     )
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const messagingFailureNotices = useFeatureFlag('MESSAGING_FAILURE_NOTICES')
 
     const handleDataPipelineErrorThresholdChange = (value: number | undefined): void => {
         const numValue = value != null && !isNaN(value) ? value : 0
@@ -708,6 +742,56 @@ export function UpdateEmailPreferences(): JSX.Element {
                 />
             </NotificationCard>
         ),
+        [NotificationBlock.MessagingFailures]: (
+            <NotificationCard lemonClassName="border rounded p-4 space-y-3">
+                {todayRailNav ? (
+                    <QuillMessagingFailuresHeading />
+                ) : (
+                    <div className="space-y-2">
+                        <span className="font-medium">Messaging failures</span>
+                        <span className="text-muted text-sm block">{MESSAGING_FAILURES_DESCRIPTION}</span>
+                    </div>
+                )}
+                <ProjectDigestSelector
+                    keyPrefix="messaging-failures"
+                    dataAttrPrefix="messaging_failures"
+                    setting="messaging_failures_disabled"
+                    inverse
+                    projectsOnly
+                    isTeamDisabled={(teamId) =>
+                        isMessagingFailureProjectDisabled(
+                            currentOrganization?.teams ?? [],
+                            user?.notification_settings.messaging_failures_disabled,
+                            teamId
+                        )
+                    }
+                    onToggleTeam={(teamId, enabled) =>
+                        enabled
+                            ? updateMessagingFailuresForAllTeams(
+                                  messagingFailureClearIds(
+                                      currentOrganization?.teams ?? [],
+                                      user?.notification_settings.messaging_failures_disabled,
+                                      [teamId]
+                                  ),
+                                  true
+                              )
+                            : updateMessagingFailuresForTeam(teamId, false)
+                    }
+                    onToggleAllTeams={(teamIds, enabled) =>
+                        updateMessagingFailuresForAllTeams(
+                            enabled
+                                ? messagingFailureClearIds(
+                                      currentOrganization?.teams ?? [],
+                                      user?.notification_settings.messaging_failures_disabled,
+                                      teamIds
+                                  )
+                                : teamIds,
+                            enabled
+                        )
+                    }
+                />
+            </NotificationCard>
+        ),
         [NotificationBlock.MaterializedViewSync]: (
             <NotificationCard lemonClassName="border rounded p-4 space-y-3">
                 <SimpleSwitch
@@ -722,7 +806,9 @@ export function UpdateEmailPreferences(): JSX.Element {
     }
 
     const visibleBlocks = NOTIFICATION_BLOCK_ORDER.filter(
-        (block) => block !== NotificationBlock.Approvals || hasAvailableFeature(AvailableFeature.APPROVALS)
+        (block) =>
+            (block !== NotificationBlock.Approvals || hasAvailableFeature(AvailableFeature.APPROVALS)) &&
+            (block !== NotificationBlock.MessagingFailures || messagingFailureNotices)
     )
     const highlightedBlock = highlight && visibleBlocks.includes(highlight) ? highlight : null
     const highlightRef = useRef<HTMLDivElement>(null)
@@ -815,13 +901,11 @@ const SimpleSwitch = ({
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
     const handleChange = (newChecked: boolean): void => {
-        user?.notification_settings &&
-            updateUser({
-                notification_settings: {
-                    ...user?.notification_settings,
-                    [setting]: inverse ? !newChecked : newChecked,
-                },
-            })
+        if (!user?.notification_settings) {
+            return
+        }
+        const patch: Partial<NotificationSettings> = { [setting]: inverse ? !newChecked : newChecked }
+        updateUser({ notification_settings: patch as NotificationSettings })
     }
 
     if (todayRailNav) {

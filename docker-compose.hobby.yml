@@ -606,7 +606,7 @@ services:
                 condition: service_started
             # The blob store healthchecks the ai-blobs bucket at startup
             objectstorage:
-                condition: service_started
+                condition: service_healthy
             personhog-router:
                 condition: service_started
             # This service reads Django's tables at startup and exits when one is missing. The gate
@@ -626,10 +626,15 @@ services:
             SESSION_RECORDING_V2_S3_TIMEOUT_MS: 120000
             ENCRYPTION_SALT_KEYS: $ENCRYPTION_SALT_KEYS
         depends_on:
-            - db
-            - redis7
-            - kafka
-            - objectstorage
+            db:
+                condition: service_started
+            redis7:
+                condition: service_started
+            kafka:
+                condition: service_started
+            # The batch writer healthchecks the posthog bucket at startup
+            objectstorage:
+                condition: service_healthy
 
     recording-api:
         extends:

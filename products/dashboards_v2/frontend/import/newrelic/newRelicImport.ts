@@ -2,6 +2,7 @@ import { type Dashboard, GRID, type GridTab, type Tile } from '../../dashboard/d
 import { timeFilter } from '../../filters/time/timeFilterSpec'
 import type { TimeRange } from '../../filters/time/timeRangeSchema'
 import type { ChartConfig } from '../../panels/chart/chartSpec'
+import { withOwnTime } from '../../query/panelFilters'
 import { type PanelQuery, panelQuerySchema } from '../../query/querySchema'
 import {
     type ImportResult,
@@ -202,7 +203,7 @@ export function importNewRelic(input: unknown): ImportResult {
     for (const { tile, time, ignoreTimeRange } of pending) {
         if (time && tile.panel.type === 'chart' && (ignoreTimeRange || !boardTime || !sameTime(time, boardTime))) {
             const chart = tile.panel as { config: ChartConfig }
-            chart.config = { ...chart.config, time }
+            chart.config = { ...chart.config, filterOverrides: withOwnTime(chart.config.filterOverrides, time) }
         }
     }
     if (Array.isArray(root.variables) && root.variables.length > 0) {

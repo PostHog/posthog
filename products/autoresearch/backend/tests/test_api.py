@@ -19,6 +19,7 @@ from rest_framework import status
 
 from posthog.exceptions import ClickHouseQueryTimeOut
 from posthog.models import Organization, Team
+from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.storage.object_storage import ObjectStorageError
 
 from products.access_control.backend.models.access_control import AccessControl
@@ -31,6 +32,7 @@ from products.autoresearch.backend.models import (
     AutoresearchIteration,
     AutoresearchModel,
     AutoresearchPipeline,
+    AutoresearchProjectSettings,
     AutoresearchRun,
     AutoresearchSuggestion,
     AutoresearchTrainingRun,
@@ -1452,6 +1454,7 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
             "max_live_pipelines": 2,
             "live_pipelines": 1,
             "max_training_spend_usd_per_month": 40,
+            "training_spend_ceiling_usd_per_month": 40,
             "training_spend_usd": 12.75,
             "training_spend_resets_at": "2026-12-01T00:00:00Z",
             "max_training_runs_per_day_source": "default",
@@ -1459,6 +1462,72 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
             "max_live_pipelines_source": "default",
             "max_training_spend_usd_per_month_source": "project",
         }
+
+    def _with_spend_ceiling(self, ceiling: int):
+        return patch(
+            "products.autoresearch.backend.limits.posthoganalytics.get_feature_flag_payload",
+            return_value={"team_configs": {str(self.team.pk): {"max_training_spend_usd_per_month": ceiling}}},
+        )
+
+    def test_patching_the_training_budget_stores_it_and_logs_who_changed_it(self):
+        with self._with_spend_ceiling(40):
+            set_resp = self.client.patch(
+                f"{self.base_url}/limits/", {"max_training_spend_usd_per_month": 25}, format="json"
+            )
+            cleared_resp = self.client.patch(
+                f"{self.base_url}/limits/", {"max_training_spend_usd_per_month": None}, format="json"
+            )
+
+        assert set_resp.status_code == status.HTTP_200_OK, set_resp.content
+        assert set_resp.json()["max_training_spend_usd_per_month"] == 25
+        assert set_resp.json()["max_training_spend_usd_per_month_source"] == "project_setting"
+        assert cleared_resp.json()["max_training_spend_usd_per_month"] == 40
+        assert cleared_resp.json()["max_training_spend_usd_per_month_source"] == "project"
+        logged = [
+            (row.activity, row.user_id, [(c["field"], c["before"], c["after"]) for c in (row.detail or {})["changes"]])
+            for row in ActivityLog.objects.filter(team_id=self.team.pk, scope="AutoresearchProjectSettings").order_by(
+                "created_at"
+            )
+        ]
+        assert logged == [
+            ("created", self.user.pk, [("max_training_spend_usd_per_month", None, 25)]),
+            ("updated", self.user.pk, [("max_training_spend_usd_per_month", 25, None)]),
+        ]
+
+    @parameterized.expand(
+        [
+            ("above_the_ceiling", {"max_training_spend_usd_per_month": 41}, "max_training_spend_usd_per_month", "$40"),
+            (
+                "a_staff_only_limit",
+                {"max_training_spend_usd_per_month": 10, "max_training_runs_per_day": 50},
+                "max_training_runs_per_day",
+                "Only staff",
+            ),
+        ]
+    )
+    def test_patching_limits_refuses_what_a_project_cannot_set(
+        self, _name: str, body: dict, error_attr: str, error_text: str
+    ):
+        with self._with_spend_ceiling(40):
+            resp = self.client.patch(f"{self.base_url}/limits/", body, format="json")
+
+        assert resp.status_code == status.HTTP_400_BAD_REQUEST, resp.content
+        assert resp.json()["attr"] == error_attr
+        assert error_text in resp.json()["detail"]
+        assert not AutoresearchProjectSettings.objects.for_team(self.team.pk).exists()
+
+    @parameterized.expand(
+        [("training_agent", Task.OriginProduct.AUTORESEARCH), ("user_driven", Task.OriginProduct.POSTHOG_AI)]
+    )
+    def test_no_sandbox_can_change_the_training_budget(self, _name: str, origin_product: str):
+        sandbox, token = self._as_sandbox_task(self._sandbox_task_id(origin_product))
+        with sandbox, token, self._with_spend_ceiling(40):
+            resp = self.client.patch(
+                f"{self.base_url}/limits/", {"max_training_spend_usd_per_month": 40}, format="json"
+            )
+
+        assert resp.status_code == status.HTTP_403_FORBIDDEN
+        assert not AutoresearchProjectSettings.objects.for_team(self.team.pk).exists()
 
     # ──────────────────────────────────── update restrictions ─────────────────────────────────────
 

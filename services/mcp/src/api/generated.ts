@@ -13429,6 +13429,8 @@ export namespace Schemas {
       scatter?: ScatterChartSettings | null;
       seriesBreakdownColumn?: string | null;
       showAnnotations?: boolean | null;
+      /** Dashes each line and area series into its last point, for a last row whose period is still in progress. */
+      showLastPointAsIncomplete?: boolean | null;
       showLegend?: boolean | null;
       showMovingAverage?: boolean | null;
       showNullsAsZero?: boolean | null;
@@ -66253,6 +66255,7 @@ export namespace Schemas {
       StrikingDistance: 'striking_distance',
       KeywordTracking: 'keyword_tracking',
       ConversionMismatch: 'conversion_mismatch',
+      SearchSettings: 'search_settings',
     } as const;
 
     export type MarketingAnalyticsRecommendationIdentitySourceType = typeof MarketingAnalyticsRecommendationIdentitySourceType[keyof typeof MarketingAnalyticsRecommendationIdentitySourceType];
@@ -67115,6 +67118,14 @@ export namespace Schemas {
       Connect: 'connect',
     } as const;
 
+    export type MetricsStatGoodDirection = typeof MetricsStatGoodDirection[keyof typeof MetricsStatGoodDirection];
+
+
+    export const MetricsStatGoodDirection = {
+      Up: 'up',
+      Down: 'down',
+    } as const;
+
     export type MetricsStatSummary = typeof MetricsStatSummary[keyof typeof MetricsStatSummary];
 
 
@@ -67171,6 +67182,8 @@ export namespace Schemas {
       nullMode?: MetricsNullMode | null;
       /** How scalar panels and legend calcs collapse a series to one number. */
       reduce?: MetricsReducer | null;
+      /** `stat` display only: which direction of change counts as good, which sets the change pill's color. */
+      statGoodDirection?: MetricsStatGoodDirection | null;
       /** `stat` display only: whether a graph of the series shows under the value. */
       statSparkline?: boolean | null;
       /** `stat` display only: which summary the headline value shows. */
@@ -70481,6 +70494,11 @@ export namespace Schemas {
       title: string;
       /** Project-specific evidence for this suggestion, in prose. */
       why_here: string;
+      /**
+         * One plain sentence saying what the scout would do. Blank on batches stored before the field existed, so a client falls back to `description`, then to the first sentence of `why_here`.
+         * @maxLength 200
+         */
+      goal?: string;
       /** Custom only: the one-line description the scout would be created with. */
       description: string;
       /** Custom only: the complete skill body the scout would be created with. */
@@ -74372,6 +74390,7 @@ export namespace Schemas {
      * * `project` - Project
      * * `default` - Default
      * * `code` - Code
+     * * `project_setting` - Project Setting
      */
     export type LimitSourceEnum = typeof LimitSourceEnum[keyof typeof LimitSourceEnum];
 
@@ -74380,6 +74399,7 @@ export namespace Schemas {
       Project: 'project',
       Default: 'default',
       Code: 'code',
+      ProjectSetting: 'project_setting',
     } as const;
 
     /**
@@ -89054,48 +89074,6 @@ export namespace Schemas {
     }
 
     /**
-     * Read-only serializer for Integration info embedded in external references
-     */
-    export interface SessionRecordingExternalReferenceIntegration {
-      readonly id: number;
-      /** The provider of the integration, for example 'github'. */
-      readonly kind: string;
-      readonly display_name: string;
-    }
-
-    /**
-     * Get provider-specific metadata (e.g. repository for GitHub, project for Jira)
-     */
-    export type SessionRecordingExternalRefMetadata = {[key: string]: string};
-
-    /**
-     * Serializer for linking session recordings to external issue trackers.
-     * Reuses error tracking's integration infrastructure
-     */
-    export interface SessionRecordingExternalRef {
-      readonly id: string;
-      readonly integration: SessionRecordingExternalReferenceIntegration | null;
-      integration_id: number;
-      config: unknown;
-      session_recording_id: string;
-      readonly external_url: string;
-      readonly title: string;
-      /** Get the external issue ID (e.g., POST-123) from the issue tracker */
-      readonly issue_id: string;
-      /** Get provider-specific metadata (e.g. repository for GitHub, project for Jira) */
-      readonly metadata: SessionRecordingExternalRefMetadata;
-    }
-
-    export interface PaginatedSessionRecordingExternalRefList {
-      count: number;
-      /** @nullable */
-      next?: string | null;
-      /** @nullable */
-      previous?: string | null;
-      results: SessionRecordingExternalRef[];
-    }
-
-    /**
      * * `collection` - Collection
      * * `filters` - Filters
      */
@@ -90218,6 +90196,29 @@ export namespace Schemas {
       readonly steps: readonly ReportPlanStep[];
     }
 
+    export interface ReportOpenCheck {
+      /** The follow-up check's ID. */
+      id: string;
+      /** Short label for what the check expects after the fix ships. */
+      title: string;
+      /** `metric_threshold` compares one query result with a target. `agent` has a scout judge the claim.
+       *
+       * * `metric_threshold` - Metric Threshold
+       * * `agent` - Agent */
+      kind: SignalReportCheckKindEnum;
+      /** `pending` waits for the fix to ship: for Monitoring to start where the organization has it on, otherwise for the report to resolve. `active` is scheduled to run.
+       *
+       * * `pending` - Pending
+       * * `active` - Active
+       * * `passed` - Passed
+       * * `failed` - Failed
+       * * `errored` - Errored
+       * * `inconclusive` - Inconclusive
+       * * `expired` - Expired
+       * * `cancelled` - Cancelled */
+      status: SignalReportCheckStatusEnum;
+    }
+
     export interface ReportMonitoringSummary {
       /** Where the Monitoring period stands. `not_on_track`: a check's latest interim reading misses its target. `awaiting_reading`: a metric check has no interim reading yet. `readings_hidden`: this viewer may not read the data of a metric check whose readings would decide the state. `on_track`: every metric check's latest reading meets its target. `final_check_only`: no metric check takes interim readings, so the outcome waits for the final checks. `window_ended`: every observation window has ended and final verification is due or running.
        *
@@ -90417,6 +90418,11 @@ export namespace Schemas {
       readonly ranking: ReportRanking;
       /** The plan this report leads or is a step of, with every step in it. A report that other reports link to with `part_of` is a plan. Null when the report is in no plan, and always null in list responses, because finding a plan's steps costs several queries per report. */
       readonly plan: ReportPlan | null;
+      /**
+         * Follow-up checks that will test whether this report's fix worked, and have no verdict yet, newest first. Empty when there are none. Always null in list responses.
+         * @nullable
+         */
+      readonly open_checks: readonly ReportOpenCheck[] | null;
       /**
          * Sort key from the ranker named by the list response's ranker field, for sort=recommended and sort=personal only. Lower keys rank first, so rows from several requests merge in the order of one request. The priority ranker uses the priority rank only, from 0 (P0) to 5 (no priority). For the personal ranker, a report in the stored personal ranking gets its position in that ranking from 0, and every other report gets the number of those positions plus its priority rank. Null for every other sort.
          * @nullable
@@ -101429,6 +101435,13 @@ export namespace Schemas {
       tabs?: PinnedSceneTab[];
       /** Tab descriptor for the user's chosen home page — the destination opened when they click the PostHog logo or hit `/`. Set to a tab descriptor to pick a homepage, send `null` or `{}` to clear it and fall back to the project default. */
       homepage?: PinnedSceneTab | null;
+      /**
+         * ID of the dashboard on the user's Today page in the current project. Setting it, or sending `null` for no dashboard, applies to this user only and replaces the project's `primary_dashboard` for them. The dashboard must belong to the current project and be visible to the user.
+         * @nullable
+         */
+      primary_dashboard?: number | null;
+      /** Whether the user has chosen their own Today dashboard. When false, `primary_dashboard` is null and the project's `primary_dashboard` applies. */
+      readonly primary_dashboard_is_personal?: boolean;
     }
 
     /**
@@ -102861,6 +102874,15 @@ export namespace Schemas {
       web_analytics_pre_aggregated_tables_enabled?: boolean | null;
     }
 
+    export interface PatchedProjectLimitsUpdate {
+      /**
+         * The project's own monthly training budget, in whole US dollars. It covers sandbox training runs only: at the budget a new training run is refused, a run in progress finishes, and scoring continues. Must be at most training_spend_ceiling_usd_per_month. 0 turns training off. Null clears the project's budget, so the ceiling applies.
+         * @minimum 0
+         * @nullable
+         */
+      max_training_spend_usd_per_month?: number | null;
+    }
+
     export interface PatchedProjectSecretAPIKey {
       readonly id?: string;
       /** @maxLength 40 */
@@ -103761,29 +103783,6 @@ export namespace Schemas {
       readonly event_count?: number | null;
     }
 
-    /**
-     * Get provider-specific metadata (e.g. repository for GitHub, project for Jira)
-     */
-    export type PatchedSessionRecordingExternalRefMetadata = {[key: string]: string};
-
-    /**
-     * Serializer for linking session recordings to external issue trackers.
-     * Reuses error tracking's integration infrastructure
-     */
-    export interface PatchedSessionRecordingExternalRef {
-      readonly id?: string;
-      readonly integration?: SessionRecordingExternalReferenceIntegration | null;
-      integration_id?: number;
-      config?: unknown;
-      session_recording_id?: string;
-      readonly external_url?: string;
-      readonly title?: string;
-      /** Get the external issue ID (e.g., POST-123) from the issue tracker */
-      readonly issue_id?: string;
-      /** Get provider-specific metadata (e.g. repository for GitHub, project for Jira) */
-      readonly metadata?: PatchedSessionRecordingExternalRefMetadata;
-    }
-
     export type PatchedSessionRecordingPlaylistRecordingsCounts = {[key: string]: {[key: string]: number | boolean | null}};
 
     export interface PatchedSessionRecordingPlaylist {
@@ -104074,7 +104073,12 @@ export namespace Schemas {
          */
       max_messages_per_day?: number | null;
       /**
-         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.
+         * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+         * @nullable
+         */
+      combine_messages?: boolean | null;
+      /**
+         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts and never during a run, so the scout can go over it by the cost of one run. Set it together with `spend_limit_window`, or set both to null.
          * @minimum 0.01
          * @exclusiveMaximum 100000000
          * @nullable
@@ -106981,7 +106985,7 @@ export namespace Schemas {
       events_queued_for_deletion: boolean;
       /** Whether recording deletion was requested for the matched persons. If a deletion was already queued for a person, it will not be duplicated. */
       recordings_queued_for_deletion: boolean;
-      /** Persons whose deletion did not fully complete in this request. Each entry contains 'person_uuid' and 'step', the deletion step that failed for that person. Failures are reported here rather than as an error status, so a 202 with entries means those persons were not deleted and the request should be retried for them. Two steps are exceptions, and retrying won't find these persons. For 'log_activity', the person was deleted, but the activity log entry was not written. For 'publish_clickhouse_tombstone', the person was deleted, but it can still show in analytics until a weekly cleanup job removes it. Always empty when the deletion was queued (see persons_queued_for_deletion). Contact support if this persists. */
+      /** Persons whose deletion did not fully complete in this request. Each entry contains 'person_uuid' and 'step', the deletion step that failed for that person. Failures are reported here rather than as an error status, so a 202 with entries means those persons were not deleted and the request should be retried for them. The exception is 'log_activity': the person was deleted, but the activity log entry was not written, and retrying won't find the person. Always empty when the deletion was queued (see persons_queued_for_deletion). Contact support if this persists. */
       deletion_errors?: PersonBulkDeleteResponseDeletionErrorsItem[];
     }
 
@@ -107646,6 +107650,13 @@ export namespace Schemas {
       tabs?: PinnedSceneTab[];
       /** Tab descriptor for the user's chosen home page — the destination opened when they click the PostHog logo or hit `/`. Set to a tab descriptor to pick a homepage, send `null` or `{}` to clear it and fall back to the project default. */
       homepage?: PinnedSceneTab | null;
+      /**
+         * ID of the dashboard on the user's Today page in the current project. Setting it, or sending `null` for no dashboard, applies to this user only and replaces the project's `primary_dashboard` for them. The dashboard must belong to the current project and be visible to the user.
+         * @nullable
+         */
+      primary_dashboard?: number | null;
+      /** Whether the user has chosen their own Today dashboard. When false, `primary_dashboard` is null and the project's `primary_dashboard` applies. */
+      readonly primary_dashboard_is_personal: boolean;
     }
 
     export interface PinnedTaskIdsResponse {
@@ -110867,33 +110878,39 @@ export namespace Schemas {
       live_pipelines: number;
       /** The project's monthly training budget, in whole US dollars. A training run is refused once training_spend_usd reaches it. A run in progress is never stopped. 0 means training is turned off. */
       max_training_spend_usd_per_month: number;
+      /** The most the project can set max_training_spend_usd_per_month to, in whole US dollars. Only staff can change it. */
+      training_spend_ceiling_usd_per_month: number;
       /** Token and compute cost, in US dollars, of the project's sandbox training runs created this UTC calendar month, a run in progress included. A run whose cost is not recorded yet counts as 0. */
       training_spend_usd: number;
       /** When training_spend_usd resets to 0: the start of the next UTC calendar month. */
       training_spend_resets_at: string;
-      /** Where max_training_runs_per_day comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+      /** Where max_training_runs_per_day comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
        *
        * * `project` - Project
        * * `default` - Default
-       * * `code` - Code */
+       * * `code` - Code
+       * * `project_setting` - Project Setting */
       max_training_runs_per_day_source: LimitSourceEnum;
-      /** Where max_iterations_per_run comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+      /** Where max_iterations_per_run comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
        *
        * * `project` - Project
        * * `default` - Default
-       * * `code` - Code */
+       * * `code` - Code
+       * * `project_setting` - Project Setting */
       max_iterations_per_run_source: LimitSourceEnum;
-      /** Where max_live_pipelines comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+      /** Where max_live_pipelines comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
        *
        * * `project` - Project
        * * `default` - Default
-       * * `code` - Code */
+       * * `code` - Code
+       * * `project_setting` - Project Setting */
       max_live_pipelines_source: LimitSourceEnum;
-      /** Where max_training_spend_usd_per_month comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+      /** Where max_training_spend_usd_per_month comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
        *
        * * `project` - Project
        * * `default` - Default
-       * * `code` - Code */
+       * * `code` - Code
+       * * `project_setting` - Project Setting */
       max_training_spend_usd_per_month_source: LimitSourceEnum;
     }
 
@@ -116832,6 +116849,7 @@ export namespace Schemas {
      * * `striking_distance` - Striking Distance
      * * `keyword_tracking` - Keyword Tracking
      * * `conversion_mismatch` - Conversion Mismatch
+     * * `search_settings` - Search Settings
      */
     export type RecommendationRuleEnum = typeof RecommendationRuleEnum[keyof typeof RecommendationRuleEnum];
 
@@ -116849,6 +116867,7 @@ export namespace Schemas {
       StrikingDistance: 'striking_distance',
       KeywordTracking: 'keyword_tracking',
       ConversionMismatch: 'conversion_mismatch',
+      SearchSettings: 'search_settings',
     } as const;
 
     /**
@@ -116875,7 +116894,8 @@ export namespace Schemas {
        * * `spend_without_conversions` - Spend Without Conversions
        * * `striking_distance` - Striking Distance
        * * `keyword_tracking` - Keyword Tracking
-       * * `conversion_mismatch` - Conversion Mismatch */
+       * * `conversion_mismatch` - Conversion Mismatch
+       * * `search_settings` - Search Settings */
       rule: RecommendationRuleEnum;
       /** The ad platform the ids belong to.
        *
@@ -118289,6 +118309,11 @@ export namespace Schemas {
       readonly ranking: ReportRanking;
       /** The plan this report leads or is a step of, with every step in it. A report that other reports link to with `part_of` is a plan. Null when the report is in no plan, and always null in list responses, because finding a plan's steps costs several queries per report. */
       readonly plan: ReportPlan | null;
+      /**
+         * Follow-up checks that will test whether this report's fix worked, and have no verdict yet, newest first. Empty when there are none. Always null in list responses.
+         * @nullable
+         */
+      readonly open_checks: readonly ReportOpenCheck[] | null;
     }
 
     /**
@@ -122598,6 +122623,11 @@ export namespace Schemas {
          * @nullable
          */
       max_messages_per_day?: number | null;
+      /**
+         * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+         * @nullable
+         */
+      combine_messages?: boolean | null;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       lifecycle_locked?: boolean;
       /**
@@ -122966,6 +122996,11 @@ export namespace Schemas {
          * @nullable
          */
       readonly max_messages_per_day: number | null;
+      /**
+         * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+         * @nullable
+         */
+      readonly combine_messages: boolean | null;
       /** The message limit this scout's runs apply in any 24 hours: `max_messages_per_day`, or the project default when it is null, capped at the project's ceiling. */
       readonly message_cap: number;
       /** The project default message limit, which applies while `max_messages_per_day` is null. */
@@ -122973,7 +123008,7 @@ export namespace Schemas {
       /** The highest `max_messages_per_day` this project allows. */
       readonly message_cap_ceiling: number;
       /**
-         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.
+         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts and never during a run, so the scout can go over it by the cost of one run. Set it together with `spend_limit_window`, or set both to null.
          * @minimum 0.01
          * @exclusiveMaximum 100000000
          * @nullable
@@ -126950,6 +126985,50 @@ export namespace Schemas {
       logs_expired: boolean;
     }
 
+    /**
+     * Provider details: the repository for GitHub, the project for Jira.
+     */
+    export type SessionRecordingExternalRefMetadata = {[key: string]: string};
+
+    /**
+     * Read-only serializer for Integration info embedded in external references
+     */
+    export interface SessionRecordingExternalReferenceIntegration {
+      /** The integration's id. */
+      readonly id: number;
+      /** The provider of the integration, for example 'github'. */
+      readonly kind: string;
+      /** The integration's name as shown in PostHog. */
+      readonly display_name: string;
+    }
+
+    /**
+     * An issue in an external tracker that links to a session recording.
+     */
+    export interface SessionRecordingExternalRef {
+      /** The link's id. */
+      readonly id: string;
+      /** The issue tracker integration, or null when it was removed. */
+      readonly integration: SessionRecordingExternalReferenceIntegration | null;
+      /** The issue's URL in the tracker. */
+      readonly external_url: string;
+      /** The issue's title. */
+      readonly title: string;
+      /** The issue's id in the tracker, for example POST-123. */
+      readonly issue_id: string;
+      /** Provider details: the repository for GitHub, the project for Jira. */
+      readonly metadata: SessionRecordingExternalRefMetadata;
+    }
+
+    export interface SessionRecordingExternalReferenceCreate {
+      /** The id of a Linear, GitHub, GitLab or Jira integration of this project. */
+      integration_id: number;
+      /** The session id of the recording to link. */
+      session_recording_id: string;
+      /** The issue to create, in the provider's shape: a title and a description or body, plus the repository (GitHub), team (Linear) or project_key (Jira). A timestamp in seconds links the issue to that moment of the recording. */
+      config: unknown;
+    }
+
     export interface SessionRecordingListResponse {
       /** Recordings on this page. */
       results: SessionRecording[];
@@ -128365,6 +128444,11 @@ export namespace Schemas {
          * @nullable
          */
       max_messages_per_day?: number | null;
+      /**
+         * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+         * @nullable
+         */
+      combine_messages?: boolean | null;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       lifecycle_locked?: boolean;
       /**
@@ -135529,7 +135613,7 @@ export namespace Schemas {
     export interface TicketAttachment {
       /** ID of the stored file. */
       id: string;
-      /** Public download URL of the stored file. */
+      /** Download URL of the stored file. A document on a widget ticket needs a signed-in team member. */
       url: string;
       /** Sanitized file name. */
       name: string;
@@ -146078,6 +146162,7 @@ export namespace Schemas {
      * * `ReviewProjectSettings` - ReviewProjectSettings
      * * `ReviewInstallationClaim` - ReviewInstallationClaim
      * * `RecommendationResolution` - RecommendationResolution
+     * * `AutoresearchProjectSettings` - AutoresearchProjectSettings
      * @minLength 1
      */
     scope?: ActivityLogListScope;
@@ -146207,6 +146292,7 @@ export namespace Schemas {
       ReviewProjectSettings: 'ReviewProjectSettings',
       ReviewInstallationClaim: 'ReviewInstallationClaim',
       RecommendationResolution: 'RecommendationResolution',
+      AutoresearchProjectSettings: 'AutoresearchProjectSettings',
     } as const;
 
     /**
@@ -146322,6 +146408,7 @@ export namespace Schemas {
      * * `ReviewProjectSettings` - ReviewProjectSettings
      * * `ReviewInstallationClaim` - ReviewInstallationClaim
      * * `RecommendationResolution` - RecommendationResolution
+     * * `AutoresearchProjectSettings` - AutoresearchProjectSettings
      */
     export type ActivityLogListScopesItem = typeof ActivityLogListScopesItem[keyof typeof ActivityLogListScopesItem];
 
@@ -146439,6 +146526,7 @@ export namespace Schemas {
       ReviewProjectSettings: 'ReviewProjectSettings',
       ReviewInstallationClaim: 'ReviewInstallationClaim',
       RecommendationResolution: 'RecommendationResolution',
+      AutoresearchProjectSettings: 'AutoresearchProjectSettings',
     } as const;
 
     export type AdvancedActivityLogsListParams = {
@@ -155785,7 +155873,7 @@ export namespace Schemas {
      */
     limit?: number;
     /**
-     * Comma-separated invocation statuses to include, e.g. 'failed' or 'success,failed'.
+     * Comma-separated invocation statuses to include: running, succeeded, failed, or canceled. For example 'failed' or 'succeeded,failed'.
      * @minLength 1
      */
     status?: string;
@@ -155814,7 +155902,7 @@ export namespace Schemas {
      */
     error_message_contains?: string;
     /**
-     * Comma-separated invocation statuses to include, e.g. 'failed' or 'success,failed'.
+     * Comma-separated invocation statuses to include: running, succeeded, failed, or canceled. For example 'failed' or 'succeeded,failed'.
      * @minLength 1
      */
     status?: string;
@@ -160173,17 +160261,6 @@ export namespace Schemas {
       EarlyAccessFeature: 'early_access_feature',
       HogFlow: 'hog_flow',
     } as const;
-
-    export type SessionRecordingExternalReferencesListParams = {
-    /**
-     * Number of results to return per page.
-     */
-    limit?: number;
-    /**
-     * The initial index from which to return the results.
-     */
-    offset?: number;
-    };
 
     export type SessionRecordingPlaylistsListParams = {
     created_by?: number;

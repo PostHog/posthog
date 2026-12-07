@@ -363,6 +363,7 @@ function AnalyticsListContent(): JSX.Element {
                 {listState === 'ready' && failedTypes.length > 0 && (
                     <div className="flex flex-wrap items-center gap-2" role="alert">
                         <Text size="sm" variant="destructive">
+                            {/* oxlint-disable-next-line react-doctor/js-hoist-intl */}
                             {`${new Intl.ListFormat('en', { type: 'conjunction' }).format(
                                 failedTypes.map((type) => ANALYTICS_TYPE_INFO[type].pluralLabel)
                             )} didn’t load, so this list may be incomplete.`}
