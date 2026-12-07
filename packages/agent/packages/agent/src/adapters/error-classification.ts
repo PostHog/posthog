@@ -120,6 +120,13 @@ export function classifyAgentError(
   return "agent_error";
 }
 
+const REJECTED_REASONING_ITEM_PATTERN =
+  /\bencrypted content for item \S+ could not be verified\b/i;
+
+export function isRejectedReasoningItemError(text: string): boolean {
+  return REJECTED_REASONING_ITEM_PATTERN.test(text);
+}
+
 export function sanitizeAgentErrorCause(
   result: string,
   classification: AgentErrorClassification,

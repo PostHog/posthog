@@ -1,3 +1,6 @@
+import { randomUUID } from "node:crypto";
+import { readFile, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import type {
   AgentSideConnection,
   ForkSessionRequest,
@@ -66,6 +69,7 @@ import {
 import {
   agentErrorRetryAfterMs,
   classifyAgentError,
+  isRejectedReasoningItemError,
   isRetryableUpstreamErrorClassification,
   rejectedRequestMessage,
   sanitizeAgentErrorCause,
@@ -141,6 +145,19 @@ const MAX_FATAL_CAUSE_LENGTH = 400;
  *
  * Without the cause every unclassified failure looks the same to the user.
  */
+const REJECTED_REASONING_CONTINUATION =
+  "The previous request failed because the provider rejected a stored reasoning item. Continue from where you left off. Do not repeat work that already completed.";
+
+function isRejectedReasoningError(error: unknown): error is RequestError {
+  return (
+    error instanceof RequestError && isRejectedReasoningItemError(error.message)
+  );
+}
+
+function requestErrorUsage(error: RequestError): PromptResponse["usage"] {
+  return (error.data as { usage?: PromptResponse["usage"] } | undefined)?.usage;
+}
+
 function describeFatalError(upstream: string): string {
   const cause = upstream.trim();
   if (!cause) return GENERIC_FATAL_ERROR_MESSAGE;
@@ -216,6 +233,7 @@ type AppServerSessionMeta = {
 /** The subset of codex's `Thread` the adapter reads: id + persisted `turns` for history replay. */
 type AppServerThread = {
   id?: string;
+  path?: string | null;
   turns?: Array<{ items?: Parameters<typeof mapHistoryItem>[1][] }>;
 };
 
@@ -383,6 +401,8 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     meta?: AppServerSessionMeta;
     developerInstructions?: string;
   };
+  private threadPath?: string;
+  private threadConfig?: Record<string, unknown>;
   /** The in-flight turn's <proposed_plan>, streamed or completed (drives the implement handoff). */
   private planProposal?: { itemId: string; text: string };
   /** Structured plan tool call already emitted while the proposal streams. */
@@ -626,6 +646,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       ...(developerInstructions ? { developerInstructions } : {}),
       ...(config ? { config } : {}),
     });
+    this.threadConfig = config;
 
     this.logger.info("Refreshed codex thread MCP servers", {
       threadId: this.threadId,
@@ -787,6 +808,8 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       throw new Error(`codex app-server ${method} returned no thread id`);
     }
     this.threadId = threadId;
+    this.threadPath = thread?.path ?? undefined;
+    this.threadConfig = config;
     this.sessionId = threadId;
     this.restoreSubagentRelationships(thread);
     if (method === APP_SERVER_METHODS.THREAD_START && params.meta?.nativeGoal) {
@@ -1082,8 +1105,110 @@ export class CodexAppServerAgent extends BaseAcpAgent {
 
     // Codex does not echo user input, so emit it only once delivery can proceed.
     this.broadcastUserInput(params.prompt);
-    const response = await this.runTurn(input);
+    const response = await this.runTurnRecoveringRejectedReasoning(input);
     return this.maybeOfferPlanImplementation(response);
+  }
+
+  private async runTurnRecoveringRejectedReasoning(
+    input: CodexUserInput[],
+  ): Promise<PromptResponse> {
+    let failedUsage: PromptResponse["usage"];
+    try {
+      return await this.runTurn(input);
+    } catch (error) {
+      if (!isRejectedReasoningError(error)) throw error;
+      if (this.session.cancelled || !(await this.forkWithoutReasoning())) {
+        await this.emitTurnCompleteSignal("refusal", this.usage.perTurnUsage());
+        throw error;
+      }
+      failedUsage = requestErrorUsage(error);
+      this.logger.warn(
+        "Provider rejected a replayed reasoning item; continuing on a fork without reasoning items",
+        { threadId: this.threadId },
+      );
+    }
+    try {
+      const response = await this.runTurn(
+        toCodexInput([{ type: "text", text: REJECTED_REASONING_CONTINUATION }]),
+      );
+      const usage = mergeUsage(
+        failedUsage ?? undefined,
+        response.usage ?? undefined,
+      );
+      return { ...response, ...(usage ? { usage } : {}) };
+    } catch (error) {
+      if (isRejectedReasoningError(error)) {
+        await this.emitTurnCompleteSignal("refusal", this.usage.perTurnUsage());
+      }
+      throw error;
+    }
+  }
+
+  private async forkWithoutReasoning(): Promise<boolean> {
+    const parentId = this.threadId;
+    const parentPath = this.threadPath;
+    const parentFile = parentPath ? basename(parentPath) : "";
+    if (!parentId || !parentPath || !parentFile.includes(parentId)) {
+      return false;
+    }
+    const forkId = randomUUID();
+    const forkPath = join(
+      dirname(parentPath),
+      parentFile.replace(parentId, forkId),
+    );
+    try {
+      const entries = (await readFile(parentPath, "utf8"))
+        .split("\n")
+        .filter((line) => line.trim())
+        .map(
+          (line) =>
+            JSON.parse(line) as {
+              type?: string;
+              payload?: Record<string, unknown>;
+            },
+        )
+        .filter(
+          (entry) =>
+            !(
+              entry.type === "response_item" &&
+              entry.payload?.type === "reasoning"
+            ),
+        );
+      for (const entry of entries) {
+        if (entry.type === "session_meta" && entry.payload) {
+          entry.payload.id = forkId;
+          entry.payload.session_id = forkId;
+        }
+      }
+      await writeFile(
+        forkPath,
+        `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`,
+      );
+      const developerInstructions = this.threadSetup?.developerInstructions;
+      const result = await this.rpc.request<{ thread?: AppServerThread }>(
+        APP_SERVER_METHODS.THREAD_FORK,
+        {
+          threadId: parentId,
+          path: forkPath,
+          model: this.config.model,
+          cwd: this.workspaceDirectory,
+          ...(this.serviceTier ? { serviceTier: this.serviceTier } : {}),
+          ...(developerInstructions ? { developerInstructions } : {}),
+          ...(this.threadConfig ? { config: this.threadConfig } : {}),
+        },
+      );
+      if (!result?.thread?.id) return false;
+      this.threadId = result.thread.id;
+      this.threadPath = result.thread.path ?? undefined;
+      return true;
+    } catch (error) {
+      this.logger.warn("Forking the thread without reasoning items failed", {
+        error: String(error),
+      });
+      return false;
+    } finally {
+      await rm(forkPath, { force: true });
+    }
   }
 
   private async handleGoalCommand(command: GoalCommand): Promise<void> {
@@ -1963,7 +2088,8 @@ export class CodexAppServerAgent extends BaseAcpAgent {
         const failure = this.classifiedTurnFailure(message);
         void this.failTurn(
           failure.error,
-          !isRetryableUpstreamErrorClassification(failure.classification),
+          !isRetryableUpstreamErrorClassification(failure.classification) &&
+            !isRejectedReasoningItemError(message),
         );
       }
     }
@@ -2344,7 +2470,10 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       const savedCause = saved && !mismatched ? saved.message : "";
       const cause = terminalCause || savedCause;
       const failure = this.classifiedTurnFailure(cause);
-      if (isRetryableUpstreamErrorClassification(failure.classification)) {
+      if (
+        isRetryableUpstreamErrorClassification(failure.classification) ||
+        isRejectedReasoningItemError(cause)
+      ) {
         void this.failTurn(failure.error, false);
         return;
       }
