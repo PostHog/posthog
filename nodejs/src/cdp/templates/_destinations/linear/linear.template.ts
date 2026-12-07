@@ -30,9 +30,9 @@ fun query(mutation) {
 
 let description := concat(inputs.description, errorTrackingStacktrace(event.properties.$exception_list));
 
-let priority := toInt(inputs.priority);
+let priority := toString(inputs.priority);
 let priority_field := '';
-if (priority != null and priority >= 0 and priority <= 4) {
+if (has(['0', '1', '2', '3', '4'], priority)) {
   priority_field := f' priority: {priority}';
 }
 

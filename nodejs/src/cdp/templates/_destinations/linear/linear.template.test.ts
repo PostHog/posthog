@@ -87,6 +87,8 @@ describe('linear template', () => {
         ['sends no priority when the input is cleared', '', null],
         ['sends no priority when the value is not a number', 'high', null],
         ['sends no priority when the value is out of range', '7', null],
+        ['sends no priority when the value is fractional', '4.9', null],
+        ['sends no priority when the value has a numeric prefix', '4garbage', null],
     ])('%s', async (_name, priority, expectedMutationPart) => {
         const response = await tester.invoke({ ...baseInputs, priority })
 
