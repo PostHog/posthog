@@ -69,6 +69,7 @@ Check the key is free with `feature-flag-get-definition-by-key`. `found: false` 
 If a flag already has the key, tell the person and suggest another key, or ask whether they meant that flag.
 Follow [references/best-practices.md](references/best-practices.md) for the key name, the conditions and persistence.
 Show who each release condition reaches with `feature-flags-user-blast-radius-create`. It reads the condition, not the flag, so it works before the flag exists.
+Run blast radius on the exact condition you'll create, with the same operator and value.
 It ignores the rollout percentage, so multiply the count by it, for example "1,200 people match, so about 120 get it at 10%".
 Show the reach for a condition that covers everyone too. A flag that starts on serves those people right away, and for a `client` flag the count is the only check you can run.
 Then create the flag with `active: false` and the conditions and rollout the person asked for.
