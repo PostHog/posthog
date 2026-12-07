@@ -723,7 +723,7 @@ def _execute_insert_to_s3(team: Team, user: User | None, query: str, key: str) -
     insert_sql, s3_params = _insert_into_s3_sql(printed.sql, key)
     insert_values = {**printed.values, **s3_params}
     ch_settings = {
-        # Idempotent retries: a re-attempt overwrites the object, never appends.
+        # Overwrite rather than append if an object is already at the key.
         "s3_truncate_on_insert": 1,
         # The client param the streaming path sets on its HTTP client; without it the
         # Arrow file CH writes carries strings as binary and pandas sees bytes.
