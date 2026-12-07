@@ -1017,21 +1017,45 @@ class ThreadMessagesAPITestCase(ChannelTaskAPITestCase):
         self.assertEqual(depths, [outside])
 
     @parameterized.expand([("cold_run", {}), ("warm_run", {"await_user_message": True})])
-    def test_send_to_agent_signals_an_id_teammates_cannot_predict(self, _name: str, state: dict):
+    def test_send_to_agent_signals_a_reserved_id_stable_across_retries(self, _name: str, state: dict):
         TaskRun.objects.create(task=self.task, team=self.team, status=TaskRun.Status.IN_PROGRESS, state=state)
         message_id = self.peer_client.post(self._thread_url(), {"content": "try X"}).json()["id"]
+        url = f"{self._thread_url()}{message_id}/send_to_agent/"
+        signal = "products.tasks.backend.temporal.client.signal_task_followup_message"
         sent_ids: list[object] = []
 
-        with patch(
-            "products.tasks.backend.temporal.client.signal_task_followup_message",
-            side_effect=lambda *args, **kwargs: sent_ids.append(args[3]),
-        ):
+        def unavailable(*args: object, **kwargs: object) -> None:
+            sent_ids.append(args[3])
+            raise RPCError("signal failed", RPCStatusCode.UNAVAILABLE, b"")
+
+        with patch(signal, side_effect=unavailable):
+            self.author_client.post(url)
+        with patch(signal, side_effect=lambda *args, **kwargs: sent_ids.append(args[3])):
+            response = self.author_client.post(url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertEqual(sent_ids, [f"thread-forward:{message_id}", f"thread-forward:{message_id}"])
+
+    def test_send_to_agent_recovers_a_warm_claim_left_by_a_dead_forward(self):
+        message_id = self.peer_client.post(self._thread_url(), {"content": "try X"}).json()["id"]
+        TaskRun.objects.create(
+            task=self.task,
+            team=self.team,
+            status=TaskRun.Status.IN_PROGRESS,
+            state={
+                "await_user_message": True,
+                "warm_activation_started": True,
+                "warm_activation_message_id": f"thread-forward:{message_id}",
+            },
+        )
+        TaskThreadMessage.objects.unscoped().filter(id=message_id).update(
+            forwarded_to_agent_at=django_timezone.now() - timedelta(minutes=10), forwarded_by=self.author
+        )
+
+        with patch("products.tasks.backend.temporal.client.signal_task_followup_message"):
             response = self.author_client.post(f"{self._thread_url()}{message_id}/send_to_agent/")
 
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
-        self.assertEqual(len(sent_ids), 1)
-        self.assertNotEqual(sent_ids[0], message_id)
-        UUID(str(sent_ids[0]))
 
     @parameterized.expand(
         [
