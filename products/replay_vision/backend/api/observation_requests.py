@@ -419,7 +419,7 @@ class ObservationRequestViewSet(TeamAndOrgViewSetMixin, mixins.RetrieveModelMixi
             return
         if not can_scan_with(self.user_access_control, self.team_id, scanner):
             raise PermissionDenied(
-                "Scanning with this scanner requires edit access to it and to any experiment it targets."
+                "Scanning with this scanner requires edit access to it and read access to any experiment it targets."
             )
 
     def _capture_created(self, request: Request, observation_request: ReplayObservationRequest, *, kind: str) -> None:

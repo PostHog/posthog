@@ -286,7 +286,7 @@ class ScannerBudget(QuotaState):
 
     `credits_used` is the full draw: settled receipts plus live reservations, split as
     `credits_settled` and `credits_reserved`. The default exists only to satisfy the dataclass
-    field-order rule, as `QuotaSnapshot` does; every constructor passes it.
+    field-order rule; every constructor passes it.
     """
 
     credits_per_observation: int = 0

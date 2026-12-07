@@ -5,6 +5,7 @@ functions. Tags compare by slug on both sides, the way search does: fixed-vocabu
 person typed them, so an exact comparison misses a selection written in another case or spelling.
 """
 
+import json
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
@@ -77,6 +78,12 @@ def apply_observation_predicate(
     return queryset
 
 
+def _stored_tags(value: Any) -> list[str]:
+    # Mirrors lax-mode `[*]` in `_CarriesAnyTagSlug`: a list unnests, a lone scalar counts as one tag, null as none.
+    values = value if isinstance(value, list) else [] if value is None else [value]
+    return [v if isinstance(v, str) else json.dumps(v) for v in values if v is not None]
+
+
 def selection_matches(model_output: dict[str, Any], selection: dict[str, Any]) -> bool:
     """`apply_observation_predicate` for one in-memory model output, so the hot success path runs no query."""
     verdicts = selection.get("verdict")
@@ -88,7 +95,7 @@ def selection_matches(model_output: dict[str, Any], selection: dict[str, Any]) -
 
     tags = selection.get("tags")
     if tags:
-        carried = slug_list([*(model_output.get("tags") or []), *(model_output.get("tags_freeform") or [])])
+        carried = slug_list(tag for key in ("tags", "tags_freeform") for tag in _stored_tags(model_output.get(key)))
         if not set(carried).intersection(slug_list(tags)):
             return False
 
