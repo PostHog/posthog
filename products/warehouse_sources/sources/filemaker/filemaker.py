@@ -15,7 +15,7 @@ import base64
 import datetime
 import threading
 import dataclasses
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any, Optional
 from urllib.parse import quote, urlparse
 
@@ -83,8 +83,8 @@ class FileMakerAuth:
 
     uses_otto: bool
     username: str | None = None
-    password: str | None = None
-    api_key: str | None = None
+    password: str | None = dataclasses.field(default=None, repr=False)
+    api_key: str | None = dataclasses.field(default=None, repr=False)
 
     def missing_credentials_error(self) -> str | None:
         if self.uses_otto:
@@ -547,7 +547,7 @@ def build_page_query(
     return build_query(options)
 
 
-def _row_shaper(table: FileMakerTable):
+def _row_shaper(table: FileMakerTable) -> Callable[[dict[str, Any]], dict[str, Any]]:
     timestamp_columns = {c.name for c in table.columns if c.edm_type == "Edm.DateTimeOffset" and not c.is_collection}
     date_columns = {c.name for c in table.columns if c.edm_type == "Edm.Date" and not c.is_collection}
 
@@ -631,8 +631,6 @@ def iter_rows(
         if not rows:
             return
 
-        yield [shape(row) for row in rows]
-
         last = rows[-1]
         if last.get(ROWID) is None:
             raise FileMakerODataError("FileMaker returned rows without ROWID, so the sync cannot page through them")
@@ -644,10 +642,12 @@ def iter_rows(
         if (next_rowid, next_value) == (after_rowid, after_value):
             raise FileMakerODataError("FileMaker pagination is not advancing")
         after_rowid, after_value = next_rowid, next_value
-        # Saved after the yield, so a restart re-reads at most this page. The merge absorbs it.
+        # Staged before the yield: the pipeline commits staged state right after it writes this
+        # page, and a worker shutdown can end the run before control comes back here.
         resumable_source_manager.save_state(
             FileMakerResumeConfig(last_rowid=after_rowid, last_incremental_value=after_value)
         )
+        yield [shape(row) for row in rows]
         if len(rows) < PAGE_SIZE:
             return
 
