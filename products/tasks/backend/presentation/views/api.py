@@ -4318,21 +4318,21 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 response_payload["id"] = request_id
             return Response(TaskRunCommandResponseSerializer(response_payload).data)
 
-        if method == "pi/rpc":
-            inner_type = _pi_command_type(method, params)
-            if (
-                inner_type not in _PI_READ_ONLY_COMMAND_TYPES | {"abort", "abort_bash"}
-                and not tasks_facade.task_exempt_from_code_access(task_id, self.team_id)
-                and (
-                    access_response := code_access_required_response(
-                        request,
-                        self.organization,
-                        task_id=task_id,
-                        fail_open_on_resolution_error=inner_type in {"permission_response", "mcp_permission_response"},
-                    )
+        inner_type = _pi_command_type(method, params)
+        if (
+            method == "pi/rpc"
+            and inner_type not in _PI_READ_ONLY_COMMAND_TYPES | {"abort", "abort_bash"}
+            and not tasks_facade.task_exempt_from_code_access(task_id, self.team_id)
+            and (
+                access_response := code_access_required_response(
+                    request,
+                    self.organization,
+                    task_id=task_id,
+                    fail_open_on_resolution_error=inner_type in {"permission_response", "mcp_permission_response"},
                 )
-            ):
-                return access_response
+            )
+        ):
+            return access_response
 
         if (
             method == "set_config_option"
