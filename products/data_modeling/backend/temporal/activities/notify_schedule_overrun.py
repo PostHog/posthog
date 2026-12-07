@@ -14,7 +14,7 @@ from posthog.sync import database_sync_to_async_pool
 from products.data_modeling.backend.facade.contracts import ScheduleOverrun
 from products.data_modeling.backend.facade.models import Node
 from products.data_modeling.backend.logic.freshness import humanize_cadence
-from products.data_modeling.backend.logic.node_frequency import stage_schedule_overrun
+from products.data_modeling.backend.logic.node_frequency import scheduled_cadences_by_node, stage_schedule_overrun
 from products.data_modeling.backend.tasks.failure_emails import matview_view_path
 from products.notifications.backend.facade.api import (
     NotificationData,
@@ -45,7 +45,11 @@ class RecordScheduleOverrunInputs:
     slowest_node_id: str | None
 
 
-def _record_on_nodes(inputs: RecordScheduleOverrunInputs, overrun: ScheduleOverrun) -> None:
+def _still_on_the_schedule(cadence: timedelta | None, interval: timedelta) -> bool:
+    return cadence is None or cadence == interval
+
+
+def _record_on_nodes(inputs: RecordScheduleOverrunInputs, overrun: ScheduleOverrun) -> set[str]:
     with transaction.atomic():
         nodes = list(
             Node.objects.select_for_update()
@@ -53,13 +57,16 @@ def _record_on_nodes(inputs: RecordScheduleOverrunInputs, overrun: ScheduleOverr
             .filter(team_id=inputs.team_id, dag_id=inputs.dag_id, id__in=inputs.node_ids)
             .order_by("id")
         )
-        for node in nodes:
+        cadences = scheduled_cadences_by_node(inputs.team_id, [inputs.dag_id])
+        marked = [node for node in nodes if _still_on_the_schedule(cadences.get(str(node.id)), overrun.interval)]
+        for node in marked:
             stage_schedule_overrun(node, overrun)
-        Node.objects.bulk_update(nodes, ["properties"])
+        Node.objects.bulk_update(marked, ["properties"])
+    return {str(node.id) for node in marked}
 
 
-def _slowest_view(inputs: RecordScheduleOverrunInputs) -> Node | None:
-    if inputs.slowest_node_id is None:
+def _slowest_view(inputs: RecordScheduleOverrunInputs, marked_node_ids: set[str]) -> Node | None:
+    if inputs.slowest_node_id not in marked_node_ids:
         return None
     return (
         Node.objects.select_related("saved_query")
@@ -86,6 +93,7 @@ def _overrun_notification(
         target_id=str(inputs.team_id),
         source_url=f"/project/{inputs.team_id}/models",
         source_id=inputs.dag_id,
+        resource_type="warehouse_objects",
         idempotency_key=f"schedule-overrun-{inputs.dag_id}-{inputs.interval_seconds}-{inputs.run_started_at[:10]}",
     )
     if slowest is None or slowest.saved_query is None:
@@ -95,9 +103,8 @@ def _overrun_notification(
         unnamed,
         body=(
             f"{SKIPPED_REFRESH_EXPLANATION} {saved_query.name} took the longest. "
-            "Set it to refresh less often to keep the others on time."
+            "Make its query faster, or set it and the models that read it to refresh less often."
         )[:400],
-        resource_type="warehouse_objects",
         resource_id=str(saved_query.id),
         source_url=matview_view_path(inputs.team_id, str(saved_query.id), str(slowest.id)),
         resolver=SavedQueryViewers(saved_query),
@@ -111,8 +118,10 @@ def _record_schedule_overrun(inputs: RecordScheduleOverrunInputs) -> None:
         duration=timedelta(seconds=inputs.duration_seconds),
         at=datetime.fromisoformat(inputs.run_started_at),
     )
-    _record_on_nodes(inputs, overrun)
-    create_notification(_overrun_notification(inputs, overrun, _slowest_view(inputs)))
+    marked_node_ids = _record_on_nodes(inputs, overrun)
+    if not marked_node_ids:
+        return
+    create_notification(_overrun_notification(inputs, overrun, _slowest_view(inputs, marked_node_ids)))
 
 
 @activity.defn

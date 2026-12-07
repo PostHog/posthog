@@ -1174,10 +1174,16 @@ class TestTrinoShadowRun:
         failing_node_ids: frozenset[str] = frozenset(),
         patched: bool = True,
         duration: dt.timedelta = dt.timedelta(0),
+        quality_blocked_node_ids: frozenset[str] = frozenset(),
+        failing_child_duration: dt.timedelta = dt.timedelta(0),
     ) -> ShadowRunOutcome:
         plan = DAGPlan(nodes=["a", "b"], executable_nodes=["a", "b"], edges=[])
         started_at = dt.datetime(2026, 1, 1, tzinfo=dt.UTC)
         clock = iter([started_at])
+        time_in_failing_children = dt.timedelta(0)
+
+        def now() -> dt.datetime:
+            return next(clock, started_at + duration + time_in_failing_children)
 
         async def start_child(workflow: object, child_inputs: object, **kwargs: object) -> object:
             if isinstance(child_inputs, ExecuteDAGInputs):
@@ -1187,7 +1193,19 @@ class TestTrinoShadowRun:
             assert isinstance(child_inputs, MaterializeViewWorkflowInputs)
             future = asyncio.get_running_loop().create_future()
             if child_inputs.node_id in failing_node_ids:
+                nonlocal time_in_failing_children
+                time_in_failing_children += failing_child_duration
                 future.set_exception(RuntimeError(f"{child_inputs.node_id} failed"))
+            elif child_inputs.node_id in quality_blocked_node_ids:
+                future.set_result(
+                    MaterializeViewWorkflowResult(
+                        job_id=f"job-{child_inputs.node_id}",
+                        node_id=child_inputs.node_id,
+                        rows_materialized=10,
+                        duration_seconds=20 * 60,
+                        quality_blocking_failures=1,
+                    )
+                )
             else:
                 future.set_result(
                     MaterializeViewWorkflowResult(
@@ -1215,7 +1233,7 @@ class TestTrinoShadowRun:
         with (
             patch.object(temporal_workflow, "execute_activity", new=execute_activity_mock),
             patch.object(temporal_workflow, "start_child_workflow", new=start_child_mock),
-            patch.object(temporal_workflow, "now", side_effect=lambda: next(clock, started_at + duration)),
+            patch.object(temporal_workflow, "now", side_effect=now),
             patch.object(temporal_workflow, "info", return_value=info),
             recorded_workflow_metrics() as metrics,
             patch.object(temporal_workflow, "logger"),
@@ -1491,6 +1509,33 @@ class TestTrinoShadowRun:
             node_ids=["a", "b"],
             slowest_node_id="b",
         )
+
+    @pytest.mark.parametrize(
+        "failing_node_ids,quality_blocked_node_ids",
+        [
+            pytest.param(frozenset({"a"}), frozenset(), id="failed"),
+            pytest.param(frozenset(), frozenset({"a"}), id="blocked_by_data_quality"),
+        ],
+    )
+    async def test_a_child_that_ran_longest_without_publishing_is_named_the_slowest(
+        self, failing_node_ids: frozenset[str], quality_blocked_node_ids: frozenset[str]
+    ) -> None:
+        outcome = await self._run(
+            ExecuteDAGInputs(team_id=7, dag_id="dag"),
+            workflow_id=FIFTEEN_MINUTE_TIER_RUN,
+            eligible=False,
+            duration=dt.timedelta(minutes=41),
+            failing_node_ids=failing_node_ids,
+            failing_child_duration=dt.timedelta(minutes=20),
+            quality_blocked_node_ids=quality_blocked_node_ids,
+        )
+
+        recorded = next(
+            call.args[1]
+            for call in outcome.execute_activity.await_args_list
+            if call.args[0] == record_schedule_overrun_activity
+        )
+        assert recorded.slowest_node_id == "a"
 
     @pytest.mark.parametrize(
         "managed_warehouse_only,engine",

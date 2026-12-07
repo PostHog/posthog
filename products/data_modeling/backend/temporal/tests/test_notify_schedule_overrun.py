@@ -10,7 +10,7 @@ from posthog.models import Organization, Team, User
 from posthog.sync import database_sync_to_async
 
 from products.data_modeling.backend.facade.models import DAG, DataWarehouseSavedQuery, Node, NodeType
-from products.data_modeling.backend.logic.node_frequency import node_states_by_saved_query
+from products.data_modeling.backend.logic.node_frequency import node_states_by_saved_query, set_declared_target
 from products.data_modeling.backend.temporal.activities import (
     RecordScheduleOverrunInputs,
     record_schedule_overrun_activity,
@@ -31,7 +31,7 @@ async def _view_node(ateam: Team, adag: DAG, auser: User, name: str) -> Node:
 
 
 def _inputs(
-    ateam: Team, adag: DAG, nodes: list[Node], slowest: Node, *, run_started_at: str
+    ateam: Team, adag: DAG, nodes: list[Node], slowest: Node | None, *, run_started_at: str
 ) -> RecordScheduleOverrunInputs:
     return RecordScheduleOverrunInputs(
         team_id=ateam.pk,
@@ -40,7 +40,7 @@ def _inputs(
         duration_seconds=41 * 60,
         run_started_at=run_started_at,
         node_ids=[str(node.id) for node in nodes],
-        slowest_node_id=str(slowest.id),
+        slowest_node_id=str(slowest.id) if slowest is not None else None,
     )
 
 
@@ -135,3 +135,48 @@ class TestRecordScheduleOverrun:
 
         assert allowed.id in recipients
         assert denied.id not in recipients
+
+    async def test_an_overrun_without_a_named_model_still_checks_warehouse_access(
+        self, activity_environment: ActivityEnvironment, ateam: Team, adag: DAG, auser: User
+    ) -> None:
+        node = await _view_node(ateam, adag, auser, "orders")
+
+        with unittest.mock.patch(f"{ACTIVITY_MODULE}.create_notification") as mock_create:
+            await activity_environment.run(
+                record_schedule_overrun_activity,
+                _inputs(ateam, adag, [node], None, run_started_at=datetime.now(UTC).isoformat()),
+            )
+
+        assert mock_create.call_args.args[0].resource_type == "warehouse_objects"
+
+    @pytest.mark.parametrize("with_a_model_still_on_the_schedule", [True, False])
+    async def test_a_model_moved_to_another_cadence_during_the_run_is_left_out(
+        self,
+        activity_environment: ActivityEnvironment,
+        ateam: Team,
+        adag: DAG,
+        auser: User,
+        with_a_model_still_on_the_schedule: bool,
+    ) -> None:
+        moved = await _view_node(ateam, adag, auser, "moved_orders")
+        await database_sync_to_async(set_declared_target)(moved, timedelta(hours=1))
+        nodes = [moved]
+        if with_a_model_still_on_the_schedule:
+            stayed = await _view_node(ateam, adag, auser, "stayed_orders")
+            await database_sync_to_async(set_declared_target)(stayed, timedelta(minutes=15))
+            nodes.append(stayed)
+
+        with unittest.mock.patch(f"{ACTIVITY_MODULE}.create_notification") as mock_create:
+            await activity_environment.run(
+                record_schedule_overrun_activity,
+                _inputs(ateam, adag, nodes, moved, run_started_at=datetime.now(UTC).isoformat()),
+            )
+
+        saved_query_ids = [node.saved_query_id for node in nodes if node.saved_query_id]
+        states = await database_sync_to_async(node_states_by_saved_query)(ateam.pk, saved_query_ids)
+        marked = {node.name for node in nodes if states[str(node.saved_query_id)].schedule_overrun is not None}
+        assert marked == ({"stayed_orders"} if with_a_model_still_on_the_schedule else set())
+        if with_a_model_still_on_the_schedule:
+            assert "moved_orders" not in mock_create.call_args.args[0].body
+        else:
+            mock_create.assert_not_called()

@@ -286,6 +286,10 @@ class ExecuteDAGResult:
     node_results: list[NodeResult]
 
 
+def _seconds_since(started_at: dt.datetime) -> float:
+    return (temporalio.workflow.now() - started_at).total_seconds()
+
+
 def _schedule_overrun_inputs(
     inputs: ExecuteDAGInputs,
     tier: str,
@@ -639,6 +643,7 @@ class ExecuteDAGWorkflow(PostHogWorkflow):
                         if trino_build_lock
                         else f"materialize-view-{inputs.dag_id}-{node_id}-{start_time.isoformat()}"
                     )
+                    child_started_at = temporalio.workflow.now()
                     try:
                         handle = await temporalio.workflow.start_child_workflow(
                             MaterializeViewWorkflow.run,
@@ -677,6 +682,7 @@ class ExecuteDAGWorkflow(PostHogWorkflow):
                             return NodeResult(
                                 node_id=node_id,
                                 success=False,
+                                duration_seconds=result.duration_seconds,
                                 error=f"Not published: {result.quality_blocking_failures} data quality checks failed",
                                 quality_failed=True,
                                 quality_audited=True,
@@ -702,6 +708,7 @@ class ExecuteDAGWorkflow(PostHogWorkflow):
                         return NodeResult(
                             node_id=node_id,
                             success=False,
+                            duration_seconds=_seconds_since(child_started_at),
                             error=strip_hostname_from_error(error_message),
                         )
                     except Exception as e:
@@ -714,6 +721,7 @@ class ExecuteDAGWorkflow(PostHogWorkflow):
                         return NodeResult(
                             node_id=node_id,
                             success=False,
+                            duration_seconds=_seconds_since(child_started_at),
                             error=strip_hostname_from_error(error_str),
                         )
 
