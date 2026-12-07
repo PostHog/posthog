@@ -339,6 +339,28 @@ describe("ClaudeAcpAgent session creation", () => {
     },
   );
 
+  it.each([
+    { mode: "background", silentTurn: "0", todoReminder: "off" },
+    { mode: "interactive", silentTurn: undefined, todoReminder: undefined },
+    { mode: undefined, silentTurn: undefined, todoReminder: undefined },
+  ] as const)(
+    "sets the CLI check-in reminders for a $mode session",
+    async ({ mode, silentTurn, todoReminder }) => {
+      const agent = makeAgent();
+
+      await agent.newSession({
+        cwd,
+        mcpServers: [],
+        _meta: { mode, taskRunId: `run-reminders-${mode}` },
+      });
+
+      const env = createdQueryOptions[0]?.env;
+      expect(env?.CLAUDE_CODE_SILENT_TURN_REMINDER).toBe(silentTurn);
+      expect(env?.CLAUDE_CODE_TODO_REMINDER_MODE).toBe(todoReminder);
+      expect(env?.CLAUDE_CODE_ENABLE_TODO_TOOLS).toBe("1");
+    },
+  );
+
   it("passes repository-less mode to the local-tools server", async () => {
     const agent = makeAgent();
 
