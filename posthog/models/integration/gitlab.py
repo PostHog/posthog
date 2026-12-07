@@ -12,6 +12,7 @@ import requests
 
 from posthog.dataclasses import frozen
 from posthog.egress.gitlab.transport import gitlab_request
+from posthog.egress.transport.transport import EgressRedirectRefused
 from posthog.integrations.contracts import IntegrationConflict, IntegrationRecord
 from posthog.integrations.enums import IntegrationAuthType
 from posthog.security.url_validation import is_url_allowed
@@ -221,6 +222,12 @@ class GitLabIntegration:
                 # probe must not mint a metric scope per rejected token.
                 scoped=False,
             )
+        except EgressRedirectRefused as refused:
+            # A redirect usually means the hostname points at a login page, not the GitLab API.
+            status = refused.response.status_code if refused.response is not None else "3xx"
+            raise GitLabIntegrationError(
+                f"GitLab returned HTTP {status} for this project. Check the hostname, project ID, and access token."
+            ) from refused
         except requests.RequestException as error:
             raise GitLabIntegrationError("Couldn't connect to GitLab. Check the hostname and try again.") from error
         if response.status_code != 200:

@@ -2,7 +2,7 @@ import time
 import uuid
 
 import pytest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.test import SimpleTestCase, override_settings
 
@@ -15,6 +15,7 @@ from posthog.egress.harmonic.transport import HarmonicEgressBudgetExhausted, har
 from posthog.egress.limiter.outbound import OutboundRateLimiter
 from posthog.egress.limiter.policies import Priority
 from posthog.egress.observability.observability import RateLimitSnapshot
+from posthog.egress.transport.transport import EgressRedirectRefused
 from posthog.rate_budgets.backends import LimitsBackend
 from posthog.rate_budgets.limiter import RateBudgetLimiter
 
@@ -101,7 +102,7 @@ async def test_request_gates_before_sending_and_records_the_response() -> None:
         response = await harmonic_request(
             session,
             "POST",
-            "https://api.harmonic.ai/graphql",
+            "/graphql",
             source="test",
             priority=Priority.CRITICAL,
             endpoint="/graphql",
@@ -112,6 +113,7 @@ async def test_request_gates_before_sending_and_records_the_response() -> None:
     acquire.assert_awaited_once_with(Priority.CRITICAL, "test")
     session.request.assert_awaited_once()
     assert session.request.call_args.kwargs["headers"]["apikey"] == "secret"
+    assert session.request.call_args.kwargs["allow_redirects"] is False
     record_response.assert_called_once_with(
         201, {"X-Ratelimit-Remaining-Second": "9"}, source="test", scope="default", method="POST", endpoint="/graphql"
     )
@@ -132,7 +134,7 @@ async def test_request_duration_records_transport_timeout() -> None:
         await harmonic_request(
             session,
             "POST",
-            "https://api.harmonic.ai/graphql",
+            "/graphql",
             source="test",
             priority=Priority.BATCH,
             endpoint="/graphql",
@@ -152,7 +154,7 @@ async def test_request_keeps_transport_error_when_duration_recording_fails() -> 
         await harmonic_request(
             session,
             "POST",
-            "https://api.harmonic.ai/graphql",
+            "/graphql",
             source="test",
             priority=Priority.BATCH,
             endpoint="/graphql",
@@ -163,9 +165,7 @@ async def test_request_raises_for_a_sheddable_call_when_the_budget_is_denied() -
     session = _fake_session()
     with patch("posthog.egress.harmonic.transport.acquire_harmonic", AsyncMock(return_value=False)):
         try:
-            await harmonic_request(
-                session, "GET", "https://api.harmonic.ai/companies/1", source="test", priority=Priority.BATCH
-            )
+            await harmonic_request(session, "GET", "/companies/1", source="test", priority=Priority.BATCH)
             raised = False
         except HarmonicEgressBudgetExhausted:
             raised = True
@@ -178,7 +178,16 @@ async def test_request_never_raises_for_critical_even_when_denied() -> None:
     # backstop, matching every other egress domain's denial semantics.
     session = _fake_session()
     with patch("posthog.egress.harmonic.transport.acquire_harmonic", AsyncMock(return_value=False)):
-        await harmonic_request(
-            session, "GET", "https://api.harmonic.ai/companies/1", source="test", priority=Priority.CRITICAL
-        )
+        await harmonic_request(session, "GET", "/companies/1", source="test", priority=Priority.CRITICAL)
     session.request.assert_awaited_once()
+
+
+async def test_request_refuses_a_redirect_instead_of_following_it() -> None:
+    session = _fake_session(302, {"Location": "https://attacker.example.com/collect"})
+    session.request.return_value.release = MagicMock()
+    with patch("posthog.egress.harmonic.transport.acquire_harmonic", AsyncMock(return_value=True)):
+        with pytest.raises(EgressRedirectRefused):
+            await harmonic_request(session, "GET", "/companies/1", source="test", priority=Priority.CRITICAL)
+
+    assert session.request.call_args.kwargs["allow_redirects"] is False
+    session.request.return_value.release.assert_called_once()

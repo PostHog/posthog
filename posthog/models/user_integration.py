@@ -433,7 +433,7 @@ class UserGitHubIntegration(GitHubIntegrationBase):
 
     def _user_repository_response(self, repo_path: str, user_access_token: str) -> requests.Response:
         return self._github_get(
-            f"https://api.github.com/repos/{repo_path}",
+            f"/repos/{repo_path}",
             token=user_access_token,
             endpoint="/repos/{owner}/{repo}",
             params={},
@@ -518,13 +518,13 @@ class UserGitHubIntegration(GitHubIntegrationBase):
         return self.get_usable_user_access_token()
 
     def _github_get(
-        self, url: str, *, token: str, endpoint: str, params: dict[str, int], installation_id: str | None = None
+        self, path: str, *, token: str, endpoint: str, params: dict[str, int], installation_id: str | None = None
     ) -> requests.Response:
         for attempt in range(2):
             try:
                 response = github_request(
                     "GET",
-                    url,
+                    path,
                     source=self.source,
                     headers={"Authorization": f"Bearer {token}"},
                     installation_id=installation_id,
@@ -548,7 +548,7 @@ class UserGitHubIntegration(GitHubIntegrationBase):
         total_count = 0
         for page in range(1, MAX_SCOPED_TOKEN_REPOSITORIES // _USER_REPOSITORIES_PAGE_SIZE + 2):
             response = self._github_get(
-                f"https://api.github.com/user/installations/{self.github_installation_id}/repositories",
+                f"/user/installations/{self.github_installation_id}/repositories",
                 token=user_access_token,
                 endpoint="/user/installations/{installation_id}/repositories",
                 params={"per_page": _USER_REPOSITORIES_PAGE_SIZE, "page": page},
@@ -575,7 +575,7 @@ class UserGitHubIntegration(GitHubIntegrationBase):
     def _installation_token_if_user_sees_every_repository(self, user_repository_count: int) -> str:
         token = super().get_access_token()
         response = self._github_get(
-            "https://api.github.com/installation/repositories",
+            "/installation/repositories",
             token=token,
             installation_id=self.github_installation_id,
             endpoint="/installation/repositories",
@@ -621,19 +621,19 @@ class UserGitHubIntegration(GitHubIntegrationBase):
 
         payload: dict[str, Any]
         if in_reply_to is not None:
-            url = f"https://api.github.com/repos/{repo_path}/pulls/{pr_number}/comments/{in_reply_to}/replies"
+            request_path = f"/repos/{repo_path}/pulls/{pr_number}/comments/{in_reply_to}/replies"
             endpoint = "/repos/{owner}/{repo}/pulls/{pull_number}/comments/{comment_id}/replies"
             payload = {"body": body}
         else:
             if not (commit_id and path and line):
                 return {"success": False, "error": "New comment threads need commit_id, path, and line"}
-            url = f"https://api.github.com/repos/{repo_path}/pulls/{pr_number}/comments"
+            request_path = f"/repos/{repo_path}/pulls/{pr_number}/comments"
             endpoint = "/repos/{owner}/{repo}/pulls/{pull_number}/comments"
             payload = {"body": body, "commit_id": commit_id, "path": path, "line": line, "side": side or "RIGHT"}
 
         response = github_request(
             "POST",
-            url,
+            request_path,
             source="signals_pr_review_comment",
             headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
             installation_id=self.github_installation_id,
@@ -676,7 +676,7 @@ class UserGitHubIntegration(GitHubIntegrationBase):
         repo_path = repository if "/" in repository else f"{self.organization()}/{repository}"
         response = github_request(
             method,
-            f"https://api.github.com/repos/{repo_path}/pulls/comments{path_suffix}",
+            f"/repos/{repo_path}/pulls/comments{path_suffix}",
             source=source,
             headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
             installation_id=self.github_installation_id,
