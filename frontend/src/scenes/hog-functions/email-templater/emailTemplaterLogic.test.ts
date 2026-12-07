@@ -511,12 +511,12 @@ describe('emailTemplaterLogic', () => {
 
             const saved = onChange.mock.lastCall[0]
             expect(saved.html).toContain("Plan: {person.properties.plan ?? 'it\\'s free'}")
-            const checked = (url: string, scheme = '^(https?:|mailto:|tel:|#|/)'): string =>
-                `{if(match(lower(trim(f'${url}')), '${scheme}[^\\x22\\x3c\\x3e]*$'), f'${url}', '')}`
+            const checked = (url: string, start = '(?i:https?:|mailto:|tel:)|#|/'): string =>
+                `{extractRegex(trim(f'${url}'), '^((?:${start})[^\\x22\\x3c\\x3e]*)$')}`
             expect(saved.html).toContain(`href="${checked('{person.properties.url}')}"`)
             expect(saved.html).toContain('href="https://example.com"')
             expect(saved.html).toContain(`<a href="${checked('{person.properties.url}')}">Profile</a>`)
-            expect(saved.html).toContain(`<img src="${checked('{person.properties.avatar}', '^(https?:|/)')}"`)
+            expect(saved.html).toContain(`<img src="${checked('{person.properties.avatar}', '(?i:https?:)|/')}"`)
             expect(saved.html).toContain(`<a href="${checked('{person.properties.url}')}">Padded</a>`)
             expect(saved.html).toContain(
                 `<a href="${checked('https://example.com/{person.properties.slug}/\\{id}')}">Path</a>`

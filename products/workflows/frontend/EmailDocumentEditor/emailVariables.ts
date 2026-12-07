@@ -120,14 +120,14 @@ export function withHogVariables(doc: JSONContent): JSONContent {
 }
 
 // Html blocks keep their markup as written, so a url can sit in double quotes, single quotes or no quotes at all.
-const URL_WITH_VARIABLE = /\b(href|src|background)\s*=\s*(?:"([^"]*\{[^"]*)"|'([^']*\{[^']*)'|([^\s"'>]*\{[^\s>]*))/gi
+const URL_ATTRIBUTE = /\b(href|src|background)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi
 // Hog reads `\{` as a brace, not the start of a variable.
 const HOG_EXPRESSION = /((?<!\\)\{[^{}]*\})/
-// A browser reads these as the space before a url, so they don't count as its start.
-const LEADING_BLANKS = /^(?:\s|&(?:#\d+|#x[0-9a-f]+|[a-z]+);)+/i
-const CHECKED_URL = "{if(match(lower(trim(f'"
+// The whitespace a browser strips from the start of a url, written out or as a character reference.
+const LEADING_WHITESPACE = /^(?:\s|&#0*(?:9|10|12|13|32);|&#x0*(?:9|a|c|d|20);|&(?:Tab|NewLine);)+/i
+const CHECKED_URL = "{extractRegex(trim(f'"
 // A value that ends the attribute, or starts a tag, could add its own attributes to the link or image.
-const ATTRIBUTE_SAFE_REST = '[^\\x22\\x3c\\x3e]*$'
+const ATTRIBUTE_SAFE_REST = '[^\\x22\\x3c\\x3e]*'
 
 /**
  * A url with a variable in it takes whatever the variable holds, so the send checks the filled-in url the way the
@@ -135,13 +135,13 @@ const ATTRIBUTE_SAFE_REST = '[^\\x22\\x3c\\x3e]*$'
  */
 export function withCheckedHogUrls(html: string): string {
     return html.replace(
-        URL_WITH_VARIABLE,
+        URL_ATTRIBUTE,
         (match, name: string, doubleQuoted?: string, singleQuoted?: string, unquoted?: string) => {
-            const url = (doubleQuoted ?? singleQuoted ?? unquoted ?? '').replace(LEADING_BLANKS, '').trim()
-            const attribute = name.toLowerCase()
-            if (url.startsWith(CHECKED_URL)) {
+            const url = (doubleQuoted ?? singleQuoted ?? unquoted ?? '').replace(LEADING_WHITESPACE, '').trim()
+            if (!url.includes('{') || url.startsWith(CHECKED_URL)) {
                 return match
             }
+            const attribute = name.toLowerCase()
             // The check is written in double quotes, which a double quote inside the url would end early.
             if (url.includes('"')) {
                 return `${attribute}=""`
@@ -150,8 +150,10 @@ export function withCheckedHogUrls(html: string): string {
                 .split(HOG_EXPRESSION)
                 .map((part, index) => (index % 2 === 1 ? part : part.replace(/\\(?!\{)/g, '\\\\').replace(/'/g, "\\'")))
                 .join('')
-            const scheme = attribute === 'href' ? '^(https?:|mailto:|tel:|#|/)' : '^(https?:|/)'
-            return `${attribute}="${CHECKED_URL}${template}')), '${scheme}${ATTRIBUTE_SAFE_REST}'), f'${template}', '')}"`
+            const start = attribute === 'href' ? '(?i:https?:|mailto:|tel:)|#|/' : '(?i:https?:)|/'
+            // The url is filled in once and sent only if it matches, so the value checked is the value sent. The pattern
+            // has no < or >, which a later save would escape and so break.
+            return `${attribute}="${CHECKED_URL}${template}'), '^((?:${start})${ATTRIBUTE_SAFE_REST})$')}"`
         }
     )
 }
