@@ -253,21 +253,21 @@ class SessionRecordingListResponseSerializer(serializers.Serializer):
     )
 
 
-def list_recordings_response(listing_result: RecordingsPage, context: dict[str, Any]) -> Response:
+def list_recordings_data(listing_result: RecordingsPage, context: dict[str, Any]) -> dict[str, Any]:
     session_recording_serializer = SessionRecordingSerializer(listing_result.recordings, context=context, many=True)
-    results = session_recording_serializer.data
-
-    response_data: dict[str, Any] = {
-        "results": results,
+    data: dict[str, Any] = {
+        "results": session_recording_serializer.data,
         "has_next": listing_result.has_next,
         "version": 4,
     }
     if listing_result.next_cursor is not None:
-        response_data["next_cursor"] = listing_result.next_cursor
+        data["next_cursor"] = listing_result.next_cursor
+    return data
 
-    response = Response(response_data)
+
+def list_recordings_response(listing_result: RecordingsPage, context: dict[str, Any]) -> Response:
+    response = Response(list_recordings_data(listing_result, context))
     response.headers["Server-Timing"] = listing_result.timings_header
-
     return response
 
 
@@ -281,19 +281,7 @@ def session_recording_list_serializer_context(team: Team) -> dict[str, Any]:
     return {"view": _SessionRecordingListViewShim(), "get_team": lambda: team}
 
 
-def run_recordings_list_query(
-    query: RecordingsQuery,
-    *,
-    user: User | None,
-    team: Team,
-    allow_event_property_expansion: bool = False,
-) -> dict[str, Any]:
+def run_recordings_list_query(query: RecordingsQuery, *, user: User | None, team: Team) -> dict[str, Any]:
     """Fetch and serialize recordings the same way as SessionRecordingViewSet.list."""
-    listing_result = session_replay_api.list_recordings(
-        team=team,
-        user=user,
-        query=query,
-        allow_event_property_expansion=allow_event_property_expansion,
-    )
-    response = list_recordings_response(listing_result, context=session_recording_list_serializer_context(team))
-    return cast(dict[str, Any], response.data)
+    listing_result = session_replay_api.list_recordings(team=team, user=user, query=query)
+    return list_recordings_data(listing_result, context=session_recording_list_serializer_context(team))

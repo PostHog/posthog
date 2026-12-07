@@ -728,7 +728,7 @@ class SessionRecordingViewSet(
         serializer = recording_snapshots.SessionRecordingSnapshotsRequestSerializer(
             data=request.GET.dict(),
             context={
-                "max_blob_keys": recording_snapshots._max_snapshot_blob_keys(request),
+                "max_blob_keys": recording_snapshots.max_snapshot_blob_keys(request),
                 "if_none_match": request.headers.get("If-None-Match"),
             },
         )
@@ -898,7 +898,7 @@ class SessionRecordingViewSet(
 
             # Only encrypted recordings get refs, so a recording from before encryption has no urls.
             access = (
-                recording_snapshots._replay_blocks_access_for_player(
+                recording_snapshots.replay_blocks_access_for_player(
                     self.request, self.team_id, str(recording.session_id)
                 )
                 if any(block.ref for block in blocks)
@@ -921,7 +921,7 @@ class SessionRecordingViewSet(
                 serializer = recording_snapshots.SessionRecordingSourcesSerializer(
                     {
                         "sources": sorted(sources, key=lambda x: x.get("start_timestamp", -1)),
-                        "replay_proxy_token": recording_snapshots._replay_proxy_token_for_player(
+                        "replay_proxy_token": recording_snapshots.replay_proxy_token_for_player(
                             self.request, self.team_id
                         ),
                         "block_token": access.token.token if access else None,
@@ -1023,7 +1023,7 @@ class SessionRecordingViewSet(
                     )
                 else:
                     response = HttpResponse(
-                        content=recording_snapshots._length_prefix_blocks(blocks_data),
+                        content=recording_snapshots.length_prefix_blocks(blocks_data),
                         content_type="application/octet-stream",
                     )
 

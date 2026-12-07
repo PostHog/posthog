@@ -72,7 +72,7 @@ SNAPSHOT_MAX_BLOB_KEYS_PLAYER = 100
 SNAPSHOT_MAX_BLOB_KEYS_SCRIPTED = 20
 
 
-def _max_snapshot_blob_keys(request: Request) -> int:
+def max_snapshot_blob_keys(request: Request) -> int:
     authenticator = getattr(request, "successful_authenticator", None)
     if isinstance(authenticator, (*_PLAYER_AUTHENTICATION_CLASSES, JwtAuthentication)):
         return SNAPSHOT_MAX_BLOB_KEYS_PLAYER
@@ -83,7 +83,7 @@ def _max_snapshot_blob_keys(request: Request) -> int:
     return SNAPSHOT_MAX_BLOB_KEYS_SCRIPTED
 
 
-def _replay_proxy_token_for_player(request: Request, team_id: int) -> str | None:
+def replay_proxy_token_for_player(request: Request, team_id: int) -> str | None:
     if not isinstance(getattr(request, "successful_authenticator", None), _PLAYER_AUTHENTICATION_CLASSES):
         return None
     return session_replay_api.replay_proxy_token(team_id=team_id)
@@ -110,7 +110,7 @@ class ReplayBlocksAccess:
     token: ReplayBlocksToken
 
 
-def _replay_blocks_access_for_player(request: Request, team_id: int, session_id: str) -> ReplayBlocksAccess | None:
+def replay_blocks_access_for_player(request: Request, team_id: int, session_id: str) -> ReplayBlocksAccess | None:
     viewer = _replay_blocks_viewer(request)
     if viewer is None:
         return None
@@ -218,7 +218,7 @@ class SessionRecordingSnapshotsRequestSerializer(serializers.Serializer):
         return data
 
 
-def _length_prefix_blocks(blocks: list[bytes]) -> bytes:
+def length_prefix_blocks(blocks: list[bytes]) -> bytes:
     chunks = []
     for block in blocks:
         chunks.append(struct.pack(">I", len(block)))
