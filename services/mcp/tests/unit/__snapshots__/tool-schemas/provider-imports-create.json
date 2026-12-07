@@ -2,7 +2,7 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
         "provider": {
-            "description": "The provider to import from.\n\n* `customerio` - Customer.io\n* `resend` - Resend\n* `postmark` - Postmark\n* `sendgrid` - SendGrid\n* `mailgun` - Mailgun\n* `mailchimp` - Mailchimp",
+            "description": "Pass `customerio`. Every other email tool needs an API key, which this tool never takes, so the call returns 400.",
             "enum": ["customerio", "resend", "postmark", "sendgrid", "mailgun", "mailchimp"],
             "type": "string"
         },

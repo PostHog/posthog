@@ -5,9 +5,10 @@ import { useEffect, useMemo, useState } from 'react'
 import { IconInfo } from '@posthog/icons'
 import { LemonBanner, LemonButton, Tooltip } from '@posthog/lemon-ui'
 
+import { emailPreviewDocument } from 'lib/components/EmailPreview/emailPreviewDocument'
+import { RemoteImagesButton } from 'lib/components/EmailPreview/RemoteImagesButton'
 import { LemonDialog } from 'lib/lemon-ui/LemonDialog'
 import { LemonModal } from 'lib/lemon-ui/LemonModal'
-import { withInertLinks } from 'scenes/hog-functions/email-templater/emailPreviewHtml'
 import { emailTemplaterLogic } from 'scenes/hog-functions/email-templater/emailTemplaterLogic'
 
 import { emailDocumentFromValue } from '../emailDocument'
@@ -62,12 +63,19 @@ function UseOldButton(): JSX.Element {
 function ConvertedNotice(): JSX.Element | null {
     const { logicProps, emailConversion, convertedEmailDocument } = useValues(emailTemplaterLogic)
     const [comparing, setComparing] = useState(false)
+    const [loadRemote, setLoadRemote] = useState(false)
     const html = logicProps.value?.html ?? ''
     // Both previews parse a whole email, so they're only built while the comparison is open.
-    const currentPreview = useMemo(() => (comparing ? withInertLinks(html) : ''), [comparing, html])
+    const currentPreview = useMemo(
+        () => (comparing ? emailPreviewDocument(html, { loadRemote }) : ''),
+        [comparing, html, loadRemote]
+    )
     const convertedPreview = useMemo(
-        () => (comparing && convertedEmailDocument ? withInertLinks(renderEmailHtml(convertedEmailDocument.doc)) : ''),
-        [comparing, convertedEmailDocument]
+        () =>
+            comparing && convertedEmailDocument
+                ? emailPreviewDocument(renderEmailHtml(convertedEmailDocument.doc), { loadRemote })
+                : '',
+        [comparing, convertedEmailDocument, loadRemote]
     )
     useEffect(() => {
         if (comparing) {
@@ -104,10 +112,20 @@ function ConvertedNotice(): JSX.Element | null {
             </Tooltip>
             <LemonModal
                 isOpen={comparing}
-                onClose={() => setComparing(false)}
+                onClose={() => {
+                    setComparing(false)
+                    setLoadRemote(false)
+                }}
                 title="The email now and in the new editor"
                 width={1100}
             >
+                <div className="flex justify-end mb-2">
+                    <RemoteImagesButton
+                        loadRemote={loadRemote}
+                        onChange={setLoadRemote}
+                        dataAttr="email-editor-compare-load-images"
+                    />
+                </div>
                 <div className="grid grid-cols-2 gap-2">
                     <div className="flex flex-col gap-1 min-w-0">
                         <span className="text-xs font-semibold">Now</span>

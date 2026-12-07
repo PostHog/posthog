@@ -7,7 +7,7 @@ from django.db import models
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied, Throttled, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.throttling import BaseThrottle
@@ -251,7 +251,7 @@ class ProviderUnavailable(APIException):
 # skip browser sessions, so without these a session could make PostHog call a provider as fast as it can send requests.
 class ProviderKeyCheckUserThrottle(PersonalApiKeyOrUserRateThrottle):
     scope = "messaging_provider_key_check_user"
-    rate = "10/minute"
+    rate = "20/minute"
 
     def get_cache_key(self, request: Any, view: Any) -> str:
         return self.cache_format % {"scope": self.scope, "ident": f"user:{request.user.pk}"}
@@ -288,7 +288,7 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     def get_throttles(self) -> list[BaseThrottle]:
         throttles = super().get_throttles()
         if self.action in ("create", "domain_setup_check"):
-            throttles += [ProviderKeyCheckUserThrottle(), ProviderKeyCheckTeamThrottle()]
+            throttles.append(ProviderKeyCheckUserThrottle())
         return throttles
 
     @extend_schema(
@@ -382,6 +382,7 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             raise ValidationError(f"Unknown import provider: {data['provider']}.")
         if unknown := sorted(set(data["steps"]) - {step.key for step in provider.steps}):
             raise ValidationError(f"{provider.label} has no step named {', '.join(unknown)}.")
+        self._spend_project_key_check(request)
         try:
             run = start_provider_import(
                 self.team_id,
@@ -443,6 +444,7 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         data = request.validated_data
         if data["provider"] not in {provider.key for provider in self._providers()}:
             raise ValidationError(f"Unknown import provider: {data['provider']}.")
+        self._spend_project_key_check(request)
         try:
             check = check_domain_setup(
                 self.team_id,
@@ -456,6 +458,14 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         except ProviderImportUnavailable as e:
             raise ProviderUnavailable(str(e)) from e
         return Response(DomainSetupCheckSerializer(check).data)
+
+    def _spend_project_key_check(self, request: Request) -> None:
+        # DRF charges every throttle in `get_throttles` before the view runs, also for a request another throttle or
+        # the access checks refuse. Charged here instead, so a member who can't import, or one already over their own
+        # limit, can't use up the project's budget for everyone else.
+        throttle = ProviderKeyCheckTeamThrottle()
+        if not throttle.allow_request(request, self):
+            raise Throttled(wait=throttle.wait())
 
     def _providers(self) -> Sequence[ImportProviderOption]:
         return list_import_providers()

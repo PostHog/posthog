@@ -11,6 +11,7 @@ from posthog.models.organization import OrganizationMembership
 from products.access_control.backend.facade.testing import PropertyAccess, set_member_property_access
 from products.access_control.backend.models.access_control import AccessControl
 from products.messaging.backend.models.provider_import_run import ProviderImportRun
+from products.messaging.backend.presentation.views.provider_imports import ProviderKeyCheckTeamThrottle
 from products.messaging.backend.services.customerio_client import CustomerIOAPIError
 
 
@@ -318,21 +319,21 @@ class TestProviderImportsAPI(APIBaseTest):
         assert "can't add sending domains" in response.json()["detail"]
 
     @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
-    def test_a_browser_session_runs_out_of_key_checks_and_teammates_keep_theirs(
+    @patch.object(ProviderKeyCheckTeamThrottle, "rate", "25/hour")
+    def test_key_checks_are_limited_per_person_and_per_project_in_a_browser_session(
         self, _rate_limit_enabled: MagicMock, _mock_client_class: MagicMock, _start_workflow: MagicMock
     ) -> None:
         check = {"provider": "customerio", "api_key": "app-key"}
-        for _ in range(10):
-            assert self.client.post(f"{self._url()}domain_setup_check/", check).status_code == 400
+        url = f"{self._url()}domain_setup_check/"
 
-        refused_check = self.client.post(f"{self._url()}domain_setup_check/", check)
+        mine = [self.client.post(url, check).status_code for _ in range(22)]
         refused_start = self.client.post(self._url(), {**check, "steps": ["suppressions"]})
         self.client.force_login(self._create_user("teammate@example.com"))
-        teammate = self.client.post(f"{self._url()}domain_setup_check/", check)
+        teammate = [self.client.post(url, check).status_code for _ in range(6)]
 
-        assert refused_check.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert mine == [400] * 20 + [429] * 2
         assert refused_start.status_code == status.HTTP_429_TOO_MANY_REQUESTS
-        assert teammate.status_code == status.HTTP_400_BAD_REQUEST
+        assert teammate == [400] * 5 + [429]
 
     def test_starting_an_import_with_a_key_needs_person_read(
         self, _mock_client_class: MagicMock, start_workflow: MagicMock

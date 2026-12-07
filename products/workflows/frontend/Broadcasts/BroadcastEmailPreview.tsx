@@ -1,8 +1,12 @@
 import clsx from 'clsx'
 import { useActions, useValues } from 'kea'
+import { useMemo, useState } from 'react'
 
 import { IconSend } from '@posthog/icons'
 import { LemonButton, LemonSearchableSelect, Spinner } from '@posthog/lemon-ui'
+
+import { emailPreviewDocument } from 'lib/components/EmailPreview/emailPreviewDocument'
+import { RemoteImagesButton } from 'lib/components/EmailPreview/RemoteImagesButton'
 
 import { createDisabledReason } from './broadcastLifecycle'
 import { broadcastPreviewLogic } from './broadcastPreviewLogic'
@@ -48,6 +52,10 @@ export function BroadcastEmailPreview({
     const { setModalOpen } = useActions(broadcastTestSendLogic)
 
     const hasContent = !!(email.html || email.text)
+    // An image URL can carry the person's values, so images load only for the person the viewer loaded them for.
+    const [imagesLoadedFor, setImagesLoadedFor] = useState<{ person: typeof previewPerson } | null>(null)
+    const loadRemote = imagesLoadedFor?.person === previewPerson
+    const previewDocument = useMemo(() => emailPreviewDocument(previewHtml, { loadRemote }), [previewHtml, loadRemote])
 
     return (
         <div className="flex flex-col gap-3">
@@ -103,14 +111,24 @@ export function BroadcastEmailPreview({
                 <PreviewRow label="Subject">
                     {previewSubject || <span className="text-muted">No subject</span>}
                 </PreviewRow>
+                {email.html ? (
+                    <PreviewRow label="Images">
+                        <RemoteImagesButton
+                            loadRemote={loadRemote}
+                            onChange={(load) => setImagesLoadedFor(load ? { person: previewPerson } : null)}
+                            dataAttr="broadcast-preview-load-images"
+                        />
+                    </PreviewRow>
+                ) : null}
             </div>
 
             {hasContent ? (
                 <div className="group/email-preview relative">
                     {email.html ? (
                         <iframe
-                            srcDoc={previewHtml}
+                            srcDoc={previewDocument}
                             sandbox=""
+                            referrerPolicy="no-referrer"
                             title="Email preview"
                             className="block h-96 w-full rounded border border-border bg-white"
                         />

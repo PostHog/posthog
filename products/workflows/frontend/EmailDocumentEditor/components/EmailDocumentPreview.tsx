@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react'
 
-import { IconImage } from '@posthog/icons'
-import { LemonButton, LemonSegmentedButton } from '@posthog/lemon-ui'
+import { LemonSegmentedButton } from '@posthog/lemon-ui'
 
-import { emailPreviewDocument } from 'scenes/hog-functions/email-templater/emailPreviewHtml'
+import { emailPreviewDocument } from 'lib/components/EmailPreview/emailPreviewDocument'
+import { RemoteImagesButton } from 'lib/components/EmailPreview/RemoteImagesButton'
 import { EmailPreviewPerson, renderEmailPreview } from 'scenes/hog-functions/email-templater/preview/emailPreview'
 import { PreviewPerson } from 'scenes/hog-functions/email-templater/preview/emailPreviewPersonLogic'
 
@@ -57,8 +57,9 @@ export function EmailDocumentPreview({
     const [width, setWidth] = useState<keyof typeof WIDTHS>('desktop')
     const person = liquid ? pickedPerson : null
     const preview = useMemo(() => previewHtml(html, liquid, person ?? PREVIEW_PERSON), [html, liquid, person])
-    // An image URL can carry the person's values, so their data reaches the image host only after the viewer asks.
-    const [loadRemote, setLoadRemote] = useState(false)
+    // An image URL can carry the person's values, so images load only for the person the viewer loaded them for.
+    const [imagesLoadedFor, setImagesLoadedFor] = useState<{ person: PreviewPerson | null } | null>(null)
+    const loadRemote = imagesLoadedFor?.person === person
     const srcDoc = useMemo(
         () => emailPreviewDocument(withoutLiquidBetweenRows(preview.html), { loadRemote }),
         [preview.html, loadRemote]
@@ -79,20 +80,11 @@ export function EmailDocumentPreview({
                 />
                 {liquid ? <EmailPreviewPersonPicker person={pickedPerson} onChange={onPersonChange} /> : null}
                 {html ? (
-                    <LemonButton
-                        size="xsmall"
-                        type="secondary"
-                        icon={<IconImage />}
-                        onClick={() => setLoadRemote(!loadRemote)}
-                        tooltip={
-                            loadRemote
-                                ? undefined
-                                : "Images hosted on other sites are blocked, so opening the preview doesn't send anyone's details to those sites."
-                        }
-                        data-attr="email-editor-preview-load-images"
-                    >
-                        {loadRemote ? 'Block images' : 'Load images'}
-                    </LemonButton>
+                    <RemoteImagesButton
+                        loadRemote={loadRemote}
+                        onChange={(load) => setImagesLoadedFor(load ? { person } : null)}
+                        dataAttr="email-editor-preview-load-images"
+                    />
                 ) : null}
                 <span className="text-xs text-secondary">
                     {!preview.rendered
