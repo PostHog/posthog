@@ -31,7 +31,7 @@ def py_function(name: str, length: int, indent: str = "") -> str:
     return f"{indent}def {name}():\n{body}"
 
 
-def kea_logic(actions: str, selectors: str = "        logicProps: (arg: Props) => Props\n") -> str:
+def kea_logic(actions: str, selectors: str = "        logicProps: (arg: Props) => Props\n", between: str = "") -> str:
     return (
         "import { kea } from 'kea'\n\n"
         f"{KEA_MARKER}\n"
@@ -45,6 +45,7 @@ def kea_logic(actions: str, selectors: str = "        logicProps: (arg: Props) =
         f"{selectors}"
         "    }\n"
         "}\n\n"
+        f"{between}"
         "export const fooLogic = kea<fooLogicType>([])\n"
     )
 
@@ -123,12 +124,12 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture
 def measure(repo: Path, capsys: pytest.CaptureFixture[str]):
-    def run(base: dict[str, str | None], head: dict[str, str | None], read_source=None) -> Outcome:
+    def run(base: dict[str, str | None], head: dict[str, str | None]) -> Outcome:
         base_rev = commit(repo, base)
         head_rev = commit(repo, head)
         output_file = Path(os.environ["GITHUB_OUTPUT"])
         output_file.write_text("")
-        code = check_size_ratchet.main(["--base", base_rev, "--head", head_rev], read_source=read_source)
+        code = check_size_ratchet.main(["--base", base_rev, "--head", head_rev])
         return Outcome(code, capsys.readouterr().out, parse_outputs(output_file.read_text()))
 
     return run
@@ -165,12 +166,12 @@ def test_class_methods_are_measured_by_qualified_name(measure) -> None:
 
 
 def test_duplicate_qualified_names_take_the_longest(measure) -> None:
-    def source(setter: int) -> str:
+    def source(fallback: int) -> str:
         return (
-            "class Box:\n    @property\n"
+            "import sys\nif sys.platform == 'linux':\n"
             + py_function("x", 160, indent="    ")
-            + "    @x.setter\n"
-            + py_function("x", setter, indent="    ")
+            + "else:\n"
+            + py_function("x", fallback, indent="    ")
         )
 
     outcome = measure({f"{PY}/box.py": source(10)}, {f"{PY}/box.py": source(155)})
@@ -401,11 +402,18 @@ def test_more_than_ten_mebibytes_is_unmeasured(measure) -> None:
     assert "::notice::" in outcome.stdout
 
 
-def test_unavailable_blob_is_unmeasured(measure) -> None:
-    outcome = measure({}, {f"{WF}/a.ts": lines(3)}, read_source=lambda rev, path: None)
-    assert outcome.code != 0
-    assert "::notice::" in outcome.stdout
-    assert "products/workflows/frontend/a.ts" in outcome.stdout
+def test_missing_blob_is_unmeasured_with_an_inert_notice(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = f"{WF}/a\n::error::forged.ts"
+    base = commit(repo, {})
+    head = commit(repo, {path: lines(3)})
+    blob = git(repo, "rev-parse", f"HEAD:{path}")
+    (repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    code = check_size_ratchet.main(["--base", base, "--head", head])
+    output = capsys.readouterr().out
+    assert code == 1
+    assert output.startswith("::notice::")
+    assert "forged" in output
+    assert "\n::" not in output.strip()
 
 
 def test_unknown_revision_is_unmeasured(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -416,20 +424,45 @@ def test_unknown_revision_is_unmeasured(repo: Path, capsys: pytest.CaptureFixtur
 
 
 def test_git_timeout_is_unmeasured(
-    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    fake_bin = tmp_path / "bin"
-    fake_bin.mkdir()
-    fake_git = fake_bin / "git"
-    fake_git.write_text("#!/bin/sh\nexec sleep 5\n")
-    fake_git.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setattr(check_size_ratchet, "GIT_TIMEOUT_SECONDS", 0.2)
+    def time_out(args, **kwargs):
+        raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+    monkeypatch.setattr(check_size_ratchet.subprocess, "run", time_out)
     code = check_size_ratchet.main(["--base", "HEAD^1", "--head", "HEAD"])
     output = capsys.readouterr().out
-    assert code != 0
-    assert "::notice::" in output
+    assert code == 1
+    assert output.startswith("::notice::")
     assert "timed out" in output
+
+
+def test_revision_that_looks_like_an_option_is_not_parsed_as_one(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    commit(repo, {f"{WF}/a.ts": lines(3)})
+    target = tmp_path / "written-by-git"
+    code = check_size_ratchet.main([f"--base=--output={target}", "--head", "HEAD"])
+    assert code == 1
+    assert not target.exists()
+    assert "::notice::" in capsys.readouterr().out
+
+
+def test_oversize_blob_is_unmeasured_without_reading_it(measure, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(check_size_ratchet, "MAX_BYTES", 1000)
+    real_run = subprocess.run
+    commands: list[list[str]] = []
+
+    def recording_run(args, **kwargs):
+        commands.append(list(args))
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(check_size_ratchet.subprocess, "run", recording_run)
+    outcome = measure({}, {f"{WF}/big.ts": "x" * 5000})
+    assert outcome.code == 1
+    assert "::notice::" in outcome.stdout
+    content_reads = [c for c in commands if "-s" not in c and any(arg.endswith(f":{WF}/big.ts") for arg in c)]
+    assert not content_reads
 
 
 def test_cli_writes_github_outputs_and_keeps_odd_paths_inert(repo: Path, tmp_path: Path) -> None:
@@ -457,3 +490,93 @@ def test_runs_from_a_subdirectory(measure, repo: Path, monkeypatch: pytest.Monke
     monkeypatch.chdir(repo / "frontend")
     outcome = measure({}, {f"{WF}/big.ts": lines(1001)})
     assert outcome.status == "warn"
+
+
+def test_setter_is_measured_apart_from_its_getter(measure) -> None:
+    def source(setter: int) -> str:
+        return (
+            "class Box:\n    @property\n"
+            + py_function("x", 160, indent="    ")
+            + "    @x.setter\n"
+            + py_function("x", setter, indent="    ")
+        )
+
+    outcome = measure({f"{PY}/box.py": source(10)}, {f"{PY}/box.py": source(155)})
+    assert outcome.status == "warn"
+    assert "`Box.x:setter`" in outcome.body
+
+
+def test_function_inside_a_module_level_block_is_measured(measure) -> None:
+    def source(length: int) -> str:
+        return "import sys\nif sys.version_info >= (3, 12):\n" + py_function("handle", length, indent="    ")
+
+    outcome = measure({f"{PY}/compat.py": source(150)}, {f"{PY}/compat.py": source(151)})
+    assert outcome.status == "warn"
+    assert "`handle`" in outcome.body
+
+
+def test_nested_class_method_is_measured_and_breaks_the_catalog_exemption(measure) -> None:
+    nested = "class Outer:\n    class Inner:\n" + py_function("build", 31, indent="        ")
+    outcome = measure({}, {f"{PY}/catalog.py": lines(1100, prefix="ENTRY_") + nested})
+    assert outcome.status == "warn"
+    assert "File over 1,000 lines" in outcome.body
+
+
+def test_nested_class_method_uses_a_dotted_name(measure) -> None:
+    nested = "class Outer:\n    class Inner:\n" + py_function("build", 151, indent="        ")
+    outcome = measure({}, {f"{PY}/nested.py": nested})
+    assert "`Outer.Inner.build`" in outcome.body
+
+
+@pytest.mark.parametrize("source", ["x = " + "-" * 100000 + "1\n", "x = a" + ".b" * 200000 + "\n"])
+def test_source_too_deep_for_the_parser_counts_as_unparseable(measure, source: str) -> None:
+    outcome = measure({}, {f"{PY}/deep.py": source})
+    assert (outcome.code, outcome.status) == (0, "ok")
+    assert "`products/workflows/backend/deep.py`" in outcome.body
+
+
+def test_hand_written_code_between_typegen_blocks_and_the_logic_counts(measure) -> None:
+    outcome = measure(
+        {f"{WF}/fooLogic.ts": kea_logic(kea_action("a", 1), between=lines(990))},
+        {f"{WF}/fooLogic.ts": kea_logic(kea_action("a", 1), between=lines(1000))},
+    )
+    assert outcome.status == "warn"
+    assert "File over 1,000 lines" in outcome.body
+
+
+def test_file_named_like_generated_outside_a_generated_directory_is_measured(measure) -> None:
+    outcome = measure({}, {f"{PY}/regenerated_workflows.py": lines(1100, prefix="ENTRY_") + py_function("f", 31)})
+    assert outcome.status == "warn"
+
+
+def test_moving_an_existing_catch_all_file_does_not_warn(measure) -> None:
+    content = lines(40)
+    outcome = measure({f"{WF}/a/utils.ts": content}, {f"{WF}/a/utils.ts": None, f"{WF}/b/utils.ts": content})
+    assert outcome.status == "ok"
+
+
+def test_renaming_into_a_catch_all_name_in_another_directory_warns(measure) -> None:
+    content = lines(40)
+    outcome = measure({f"{WF}/a/foo.ts": content}, {f"{WF}/a/foo.ts": None, f"{WF}/b/utils.ts": content})
+    assert outcome.status == "warn"
+
+
+def test_more_than_twenty_findings_render_the_largest_first(measure) -> None:
+    head = {f"{WF}/f{i:02d}_utils.ts": lines(2) for i in range(24)}
+    head[f"{PY}/big.py"] = py_function("handle", 160)
+    outcome = measure({}, head)
+    rows = [row for row in outcome.body.splitlines() if row.startswith("| ") and "`" in row]
+    finding_rows = [row for row in rows if "Function over" in row or "Catch-all" in row]
+    assert outcome.summary.startswith("25 size warnings")
+    assert len(finding_rows) == 20
+    assert "`handle`" in finding_rows[0]
+    assert "... and 5 more." in outcome.body
+
+
+def test_worst_case_body_stays_within_the_character_budget(measure) -> None:
+    deep = "/".join(["d" * 200] * 4)
+    head = {f"{PY}/{deep}/x{i:02d}/m_utils.py": "def broken(:\n" for i in range(40)}
+    outcome = measure({}, head)
+    assert outcome.summary.startswith("40 size warnings")
+    assert len(outcome.body) < check_size_ratchet.MAX_BODY_CHARS
+    assert outcome.body.count("more.") == 3

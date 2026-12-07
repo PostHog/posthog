@@ -32,7 +32,7 @@ from check_comment_density import markdown_cell, write_github_outputs
 SCOPE = ("products/workflows/", "products/messaging/", "products/cdp/", "nodejs/src/cdp/")
 EXTENSIONS = (".py", ".ts", ".tsx")
 EXEMPT_SUBSTRINGS = tuple(
-    ".test. _test. .spec. /test/ /tests/ __tests__ /migrations/ .stories. .d.ts generated "
+    ".test. _test. .spec. /test/ /tests/ __tests__ /migrations/ .stories. .d.ts /generated/ "
     "/_tests/ /legacy-plugins/ /fixtures/ fake- /fakes/ nodejs/src/cdp/templates/".split()
 )
 DUMP_DRAWER = re.compile(r"(?i:(?:^|[._-])(?:helpers?|utils?|misc)|_part\d+)$|[a-z0-9](?:Helpers?|Utils?|Misc)$")
@@ -41,6 +41,8 @@ KEA_INTERFACE = re.compile(r"export interface (\w+)")
 KEA_MEMBER = re.compile(r"( +)([\w$]+|'[^']*'|\"[^\"]*\")\??:")
 SELECTOR_TYPES = "__keaTypeGenInternalSelectorTypes"
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+BLOCKS = (ast.stmt, ast.excepthandler, ast.match_case)
+ACCESSORS = ("setter", "deleter")
 
 MAX_FILE_LINES = 1000
 MAX_FUNCTION_LINES = 150
@@ -49,9 +51,11 @@ CATALOG_FUNCTION_LINES = 30
 MAX_FILES = 40
 MAX_BYTES = 10 * 1024 * 1024
 GIT_TIMEOUT_SECONDS = 30
+MAX_SECTION_ROWS = 20
+MAX_BODY_CHARS = 12_000
 
 GitRunner = Callable[..., bytes]
-ReadSource = Callable[[str, str], "bytes | None"]
+ReadSource = Callable[[str, str, int], "bytes | None"]
 
 
 class Unmeasured(Exception):
@@ -105,58 +109,60 @@ def is_measured(path: str) -> bool:
     return path.startswith(SCOPE) and path.endswith(EXTENSIONS) and not exempt
 
 
-def strip_kea_typegen(lines: list[str]) -> list[str]:
-    idx = [i for i, line in enumerate(lines) if KEA_MARKER in line]
-    if not idx:
-        return lines
-    start = idx[0]
-    end = next((i for i, line in enumerate(lines) if i > start and "= kea<" in line), None)
-    if end is None:
-        return lines
-    return lines[:start] + lines[end:]
-
-
 def python_functions(text: str) -> dict[str, int] | None:
-    try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError):
-        return None
     lengths: dict[str, int] = {}
-    nodes = [(node.name, node) for node in tree.body if isinstance(node, FUNCTIONS)]
-    for cls in (node for node in tree.body if isinstance(node, ast.ClassDef)):
-        nodes += [(f"{cls.name}.{child.name}", child) for child in cls.body if isinstance(child, FUNCTIONS)]
-    for name, node in nodes:
-        lengths[name] = max(lengths.get(name, 0), (node.end_lineno or node.lineno) - node.lineno + 1)
+
+    def visit(nodes: list[ast.AST], prefix: str) -> None:
+        for node in nodes:
+            if isinstance(node, FUNCTIONS):
+                accessor = next(
+                    (d.attr for d in node.decorator_list if isinstance(d, ast.Attribute) and d.attr in ACCESSORS), ""
+                )
+                name = f"{prefix}{node.name}{f':{accessor}' if accessor else ''}"
+                lengths[name] = max(lengths.get(name, 0), (node.end_lineno or node.lineno) - node.lineno + 1)
+            elif isinstance(node, ast.ClassDef):
+                visit(list(node.body), f"{prefix}{node.name}.")
+            else:
+                visit([child for child in ast.iter_child_nodes(node) if isinstance(child, BLOCKS)], prefix)
+
+    try:
+        visit(list(ast.parse(text).body), "")
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
     return lengths
 
 
-def kea_member_starts(lines: list[str]) -> Iterator[tuple[str | None, int]]:
-    interface, in_selectors = None, False
-    for index, line in enumerate(lines):
-        if interface is None:
-            match = KEA_INTERFACE.match(line)
-            if match and index and KEA_MARKER in lines[index - 1]:
-                interface = match.group(1)
-        elif line.startswith("}"):
-            interface, in_selectors = None, False
-            yield None, index
-        elif in_selectors and line.startswith("    }"):
-            in_selectors = False
-            yield None, index
-        elif match := KEA_MEMBER.match(line):
-            indent, name = len(match.group(1)), match.group(2)
-            if indent == 4 and name == SELECTOR_TYPES:
-                in_selectors = True
+def kea_blocks(lines: list[str]) -> list[tuple[int, int, str]]:
+    blocks = []
+    for start, line in enumerate(lines[:-1]):
+        if KEA_MARKER in line and (match := KEA_INTERFACE.match(lines[start + 1])):
+            end = next((i for i in range(start + 2, len(lines)) if lines[i].startswith("}")), len(lines) - 1)
+            blocks.append((start, end, match.group(1)))
+    return blocks
+
+
+def kea_member_starts(lines: list[str], blocks: list[tuple[int, int, str]]) -> Iterator[tuple[str | None, int]]:
+    for start, end, interface in blocks:
+        in_selectors = False
+        for index in range(start + 2, end + 1):
+            line = lines[index]
+            if index == end or (in_selectors and line.startswith("    }")):
+                in_selectors = False
                 yield None, index
-            elif indent == 4:
-                yield f"{interface}.{name}", index
-            elif indent == 8 and in_selectors:
-                yield f"{interface}.{SELECTOR_TYPES}.{name}", index
+            elif match := KEA_MEMBER.match(line):
+                indent, name = len(match.group(1)), match.group(2)
+                if indent == 4 and name == SELECTOR_TYPES:
+                    in_selectors = True
+                    yield None, index
+                elif indent == 4:
+                    yield f"{interface}.{name}", index
+                elif indent == 8 and in_selectors:
+                    yield f"{interface}.{SELECTOR_TYPES}.{name}", index
 
 
-def kea_members(lines: list[str]) -> dict[str, int]:
+def kea_members(lines: list[str], blocks: list[tuple[int, int, str]]) -> dict[str, int]:
     members: dict[str, int] = {}
-    starts = list(kea_member_starts(lines))
+    starts = list(kea_member_starts(lines, blocks))
     for (name, start), (_, end) in zip(starts, starts[1:]):
         if name is not None:
             members[name] = max(members.get(name, 0), end - start)
@@ -167,7 +173,9 @@ def measure(path: str, blob: bytes) -> Measure:
     text = blob.decode("utf-8", errors="replace")
     lines = text.splitlines()
     if not path.endswith(".py"):
-        return Measure(len(strip_kea_typegen(lines)), members=kea_members(lines))
+        blocks = kea_blocks(lines)
+        generated = sum(end - start + 1 for start, end, _ in blocks)
+        return Measure(len(lines) - generated, members=kea_members(lines, blocks))
     functions = python_functions(text)
     if functions is None:
         return Measure(len(lines), unparsed=True)
@@ -196,6 +204,10 @@ def check_change(report: Report, change: Change, base: Measure, head: Measure) -
         report.findings.append(Finding("Catch-all file name", path))
 
 
+def over_byte_limit() -> Unmeasured:
+    return Unmeasured(f"the changed files in scope are over the limit of {MAX_BYTES:,} bytes")
+
+
 def build_report(changes: list[Change], read_source: ReadSource, base: str, head: str) -> Report:
     if len(changes) > MAX_FILES:
         raise Unmeasured(f"the PR changes {len(changes)} files in scope, over the limit of {MAX_FILES}")
@@ -205,12 +217,12 @@ def build_report(changes: list[Change], read_source: ReadSource, base: str, head
         nonlocal total
         if path is None:
             return Measure()
-        blob = read_source(rev, path)
+        blob = read_source(rev, path, MAX_BYTES - total)
         if blob is None:
             raise Unmeasured(f"could not read {path} at {rev}")
         total += len(blob)
         if total > MAX_BYTES:
-            raise Unmeasured(f"the changed files in scope are over the limit of {MAX_BYTES // (1024 * 1024)} MiB")
+            raise over_byte_limit()
         return measure(path, blob)
 
     report = Report()
@@ -233,9 +245,11 @@ def git_runner(timeout: float) -> GitRunner:
 
 
 def blob_reader(git: GitRunner) -> ReadSource:
-    def read(rev: str, path: str) -> bytes | None:
+    def read(rev: str, path: str, limit: int) -> bytes | None:
         try:
-            return git("show", f"{rev}:{path}")
+            if int(git("cat-file", "-s", "--end-of-options", f"{rev}:{path}")) > limit:
+                raise over_byte_limit()
+            return git("show", "--end-of-options", f"{rev}:{path}")
         except subprocess.CalledProcessError:
             return None
 
@@ -244,7 +258,8 @@ def blob_reader(git: GitRunner) -> ReadSource:
 
 def list_changes(git: GitRunner, base: str, head: str) -> list[Change]:
     try:
-        raw = git("diff", "--name-status", "-M", "-z", "--no-color", base, head, "--", *(f":(top){p}" for p in SCOPE))
+        pathspecs = [f":(top){prefix}" for prefix in SCOPE]
+        raw = git("diff", "--name-status", "-M", "-z", "--no-color", "--end-of-options", base, head, "--", *pathspecs)
     except subprocess.CalledProcessError as error:
         raise Unmeasured(f"git diff failed: {error.stderr.decode(errors='replace').strip()}") from error
     tokens = iter(raw.decode("utf-8", errors="surrogateescape").split("\0")[:-1])
@@ -256,27 +271,51 @@ def list_changes(git: GitRunner, base: str, head: str) -> list[Change]:
         old = first if kind != "A" and is_measured(first) else None
         new = second if kind != "D" and is_measured(second) else None
         if old or new:
-            changes.append(Change(old, new, kind in "ARC"))
+            moved_catch_all = old is not None and DUMP_DRAWER.search(PurePosixPath(first).stem)
+            changes.append(Change(old, new, kind == "A" or (kind in "RC" and not moved_catch_all)))
     return changes
 
 
+def bounded(rows: list[str], budget: int) -> tuple[list[str], list[str]]:
+    shown: list[str] = []
+    for row in rows[:MAX_SECTION_ROWS]:
+        if sum(map(len, shown)) + len(row) > budget:
+            break
+        shown.append(row)
+    hidden = len(rows) - len(shown)
+    return shown, (["", f"... and {hidden} more."] if hidden else [])
+
+
 def render_findings(report: Report) -> list[str]:
+    findings = sorted(report.findings, key=lambda f: (-f.head, f.path, f.name))
+    directories = sorted(
+        ((d, n) for d, n in report.directories.items() if n), key=lambda item: (-abs(item[1]), item[0])
+    )
+    finding_rows, more_findings = bounded(
+        [
+            f"| {f.check} | `{markdown_cell(f.path)}` | {f'`{markdown_cell(f.name)}`' if f.name else ''} | "
+            f"{(f.base or 'new') if f.head else ''} | {f.head or ''} |"
+            for f in findings
+        ],
+        MAX_BODY_CHARS // 2,
+    )
+    directory_rows, more_directories = bounded(
+        [f"| `{markdown_cell(d)}` | {n:+d} |" for d, n in directories], MAX_BODY_CHARS // 5
+    )
     return [
         "Split by responsibility instead: move a cohesive part into its own module, named for what it does.",
         "",
         "| Check | File | Name | Base | Head |",
         "| --- | --- | --- | ---: | ---: |",
-        *(
-            f"| {f.check} | `{markdown_cell(f.path)}` | {f'`{markdown_cell(f.name)}`' if f.name else ''} | "
-            f"{(f.base or 'new') if f.head else ''} | {f.head or ''} |"
-            for f in report.findings
-        ),
+        *finding_rows,
+        *more_findings,
         "",
         "Net hand-written lines per changed directory:",
         "",
         "| Directory | Net lines |",
         "| --- | ---: |",
-        *(f"| `{markdown_cell(d)}` | {n:+d} |" for d, n in sorted(report.directories.items()) if n),
+        *directory_rows,
+        *more_directories,
         "",
     ]
 
@@ -292,15 +331,16 @@ def render_body(report: Report) -> str:
         *(render_findings(report) if report.findings else []),
     ]
     if report.unparsed:
-        files = ", ".join(f"`{markdown_cell(path)}`" for path in report.unparsed)
-        lines += [f"Could not parse these Python files, so their functions were not measured: {files}", ""]
+        files, more_files = bounded([f"`{markdown_cell(path)}`" for path in report.unparsed], MAX_BODY_CHARS // 10)
+        lines += [f"Could not parse these Python files, so their functions were not measured: {', '.join(files)}"]
+        lines += [*more_files, ""]
     lines.append(
         "This check does not block merging. It updates on every push and clears when the PR no longer grows past a limit."
     )
     return "\n".join(lines)
 
 
-def main(argv: list[str] | None = None, read_source: ReadSource | None = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Warn when a PR grows a file or function past its size limit.")
     parser.add_argument("--base", required=True, help="revision to compare against, such as the merge base")
     parser.add_argument("--head", default="HEAD", help="revision to measure (default: HEAD)")
@@ -308,9 +348,10 @@ def main(argv: list[str] | None = None, read_source: ReadSource | None = None) -
     git = git_runner(GIT_TIMEOUT_SECONDS)
     try:
         changes = list_changes(git, args.base, args.head)
-        report = build_report(changes, read_source or blob_reader(git), args.base, args.head)
+        report = build_report(changes, blob_reader(git), args.base, args.head)
     except Unmeasured as reason:
-        print(f"::notice::File and function size not measured: {reason}.")
+        safe = markdown_cell(" ".join(str(reason).split())).replace("%", "%25")
+        print(f"::notice::File and function size not measured: {safe}.")
         return 1
     write_github_outputs(report.status, report.summary, render_body(report))
     return 0
