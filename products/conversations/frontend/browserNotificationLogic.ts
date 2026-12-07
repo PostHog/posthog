@@ -315,12 +315,27 @@ export const browserNotificationLogic = kea<browserNotificationLogicType>([
             }
         },
     })),
-    afterMount(({ actions }) => {
+    afterMount(({ actions, cache }) => {
         // Load initial permission state
         if (isNotificationSupported()) {
             actions.setPermission(Notification.permission as NotificationPermission)
         }
         actions.loadStoredPreferences()
         actions.openSoundChannel()
+        cache.disposables.add(
+            () => {
+                const onStorage = (event: StorageEvent): void => {
+                    const preferenceKeys = [getStorageKey(STORAGE_KEY_PREFIX), getAccountKey(SOUND_STORAGE_KEY_PREFIX)]
+                    if (event.key === null || preferenceKeys.includes(event.key)) {
+                        actions.loadStoredPreferences()
+                    }
+                }
+                window.addEventListener('storage', onStorage)
+                return () => window.removeEventListener('storage', onStorage)
+            },
+            'preferenceStorageListener',
+            // A hidden tab can still play the sound, so it must hear an opt-out from another tab
+            { pauseOnPageHidden: false }
+        )
     }),
 ])

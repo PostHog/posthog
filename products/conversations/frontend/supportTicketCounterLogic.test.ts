@@ -109,6 +109,7 @@ describe('supportTicketCounterLogic', () => {
     it.each<{
         name: string
         soundEnabled?: boolean
+        otherTabTurnedSoundOff?: boolean
         polls: (number | 'error')[]
         otherTabPlayedFor?: number
         otherTabPlayedAt?: number
@@ -127,13 +128,33 @@ describe('supportTicketCounterLogic', () => {
             expectedSounds: 1,
         },
         { name: 'a new message with sound off', soundEnabled: false, polls: [3, 4], expectedSounds: 0 },
+        {
+            name: 'a new message after another tab turned sound off',
+            otherTabTurnedSoundOff: true,
+            polls: [3, 4],
+            expectedSounds: 0,
+        },
     ])(
         'plays $expectedSounds sounds for $name',
-        async ({ soundEnabled = true, polls, otherTabPlayedFor, otherTabPlayedAt = Date.now(), expectedSounds }) => {
+        async ({
+            soundEnabled = true,
+            otherTabTurnedSoundOff = false,
+            polls,
+            otherTabPlayedFor,
+            otherTabPlayedAt = Date.now(),
+            expectedSounds,
+        }) => {
             browserNotificationLogic.mount()
             browserNotificationLogic.actions.setSoundEnabled(soundEnabled)
             await jest.advanceTimersByTimeAsync(1)
             jest.mocked(playNotificationSound).mockClear()
+            if (otherTabTurnedSoundOff) {
+                const soundKey = Object.keys(localStorage).find((key) =>
+                    key.startsWith('posthog-support-notification-sound-')
+                )
+                localStorage.removeItem(soundKey!)
+                window.dispatchEvent(new StorageEvent('storage', { key: soundKey }))
+            }
             if (otherTabPlayedFor !== undefined) {
                 const [soundChannel] = FakeBroadcastChannel.openChannels
                 new FakeBroadcastChannel(soundChannel.name).postMessage({
