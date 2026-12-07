@@ -4076,7 +4076,7 @@ class TestOrganizationFeatureFlagCopySchedules(APIBaseTest):
         copied = ScheduledChange.objects.filter(record_id=str(copied_flag.id), team=self.team_2).exists()
         self.assertEqual(copied, expect_copied)
         if not expect_copied:
-            self.assertIn("properties you don't have access to", result["schedule_copy_warning"])
+            self.assertIn("properties or cohorts you don't have access to", result["schedule_copy_warning"])
 
     def test_copy_flag_schedule_unresolved_dependency_warning_skips_unsafe_schedule(self):
         ScheduledChange.objects.create(

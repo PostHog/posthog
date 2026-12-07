@@ -15,11 +15,13 @@ from posthog.models import User
 from posthog.tasks.process_scheduled_changes import process_scheduled_changes
 
 from products.access_control.backend.facade.testing import (
+    create_access_control,
     create_property_access_control,
     delete_property_access_control_rule,
 )
 from products.approvals.backend.models import ApprovalPolicy, ChangeRequest, ChangeRequestState, ValidationStatus
 from products.approvals.backend.services import ChangeRequestService
+from products.cohorts.backend.models.cohort import Cohort
 from products.event_definitions.backend.models import PropertyDefinition
 from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
@@ -191,6 +193,46 @@ class TestScheduledChangeGating(APIBaseTest):
         assert flag.filters["groups"][-1]["properties"] == SALARY_CONDITION_PAYLOAD["value"]["groups"][0]["properties"]
         scheduled.refresh_from_db()
         assert scheduled.executed_at is not None
+        assert scheduled.failure_reason is None
+
+    def test_approved_cohort_condition_applies_after_the_requester_loses_view_access(self, _mock_enabled):
+        self._update_policy()
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        # A cohort's creator keeps access, so another member creates the targeted cohort.
+        owner = User.objects.create_and_join(self.organization, "cohort-owner@example.com", "password123")
+        cohort = Cohort.objects.create(
+            team=self.team,
+            name="Private cohort",
+            groups=[{"properties": [{"key": "email", "value": "x@example.com", "type": "person"}]}],
+            created_by=owner,
+        )
+        cohort_condition = {"key": "id", "type": "cohort", "value": cohort.pk}
+        flag = self._disabled_flag()
+        scheduled = self._schedule(
+            flag,
+            {"operation": "add_release_condition", "value": {"groups": [{"properties": [cohort_condition]}]}},
+            timezone.now() + timedelta(hours=1),
+        )
+        assert scheduled.change_request is not None
+        ChangeRequestService(scheduled.change_request, self.user).approve()
+        create_access_control(
+            team_id=self.team.pk,
+            resource="cohort",
+            resource_id=str(cohort.pk),
+            access_level="none",
+            organization_member_id=self.organization_membership.id,
+        )
+        scheduled.scheduled_at = timezone.now() - timedelta(seconds=30)
+        scheduled.save()
+
+        process_scheduled_changes()
+
+        flag.refresh_from_db()
+        assert flag.filters["groups"][-1]["properties"] == [cohort_condition]
+        scheduled.refresh_from_db()
         assert scheduled.failure_reason is None
 
     def test_pending_cr_past_window_is_expired_and_change_skipped(self, _mock_enabled):

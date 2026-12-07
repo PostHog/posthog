@@ -1809,7 +1809,7 @@ class OrganizationFeatureFlagView(
                 reject_unreadable_scheduled_change(target_flag, updated_payload, user)
             except DRFValidationError:
                 schedule_dependency_warnings.append(
-                    "Skipped a scheduled change because its release conditions use properties you don't have access to."
+                    "Skipped a scheduled change because it uses properties or cohorts you don't have access to."
                 )
                 continue
 
