@@ -24,9 +24,8 @@ from posthog.models.sharing_configuration import SharingConfiguration
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import CheckRequest, Subject
-from products.authorization.backend.facade.enums import Action
-from products.authorization.backend.presentation.resources import resource_for_object
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.notebooks.backend.facade.content import extract_inline_query_nodes, extract_referenced_insight_short_ids
 from products.notebooks.backend.models import Notebook
 from products.product_analytics.backend.facade.models import Insight
@@ -179,7 +178,16 @@ def insights_user_cannot_view(user: User, team: Team, insight_ids: Iterable[int 
     subject = Subject(user_id=user.pk)
     can_view = authorization.check(
         [
-            CheckRequest(resource=resource_for_object(insight), action=Action.VIEW, subject=subject)
+            CheckRequest(
+                resource=Resource(
+                    type=ResourceType.INSIGHT,
+                    id=str(insight.id),
+                    project_id=insight.team_id,
+                    created_by_id=insight.created_by_id,
+                ),
+                action=Action.VIEW,
+                subject=subject,
+            )
             for insight in insights
         ]
     )
