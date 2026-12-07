@@ -65,7 +65,7 @@ describe('MessageDelivery', () => {
     })
 
     const delivery = (options: Partial<MessageDeliveryOptions> = {}): MessageDelivery =>
-        new MessageDelivery({ pool: db, observerMarginMs: 0, ...options })
+        new MessageDelivery({ pool: db, ...options })
 
     const runningJob = async (id = uuidv4()): Promise<Job> => {
         const lockId = uuidv4()
@@ -148,7 +148,7 @@ describe('MessageDelivery', () => {
         (await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0].pid
 
     const waitUntil = async (condition: string, pid: number): Promise<boolean> => {
-        for (let tries = 0; tries < 200; tries++) {
+        for (const giveUpAt = Date.now() + 5_000; Date.now() < giveUpAt; ) {
             if ((await db.query<{ met: boolean }>(`SELECT ${condition} AS met`, [pid])).rows[0].met) {
                 return true
             }
@@ -304,7 +304,8 @@ describe('MessageDelivery', () => {
 
             const { observable_at } = (
                 await db.query<{ observable_at: string }>(
-                    'SELECT deadline_at AS observable_at FROM cyclotron_email_deliveries WHERE message_id = $1',
+                    `SELECT deadline_at + interval '5 seconds' AS observable_at
+                     FROM cyclotron_email_deliveries WHERE message_id = $1`,
                     [messageId]
                 )
             ).rows[0]
@@ -314,7 +315,7 @@ describe('MessageDelivery', () => {
 
         it('records unknown past the deadline and never sends, then accepts the owner late settle', async () => {
             const { messageId, job, answer, owner } = await startedElsewhere()
-            await ageRow(messageId, `deadline_at = ${EXPIRED}`)
+            await ageRow(messageId, `deadline_at = NOW() - interval '1 minute'`)
             const ses = provider(ACCEPTED)
 
             const result = await delivery().deliverOnce(attemptOf(messageId, await resetByJanitor(job)), ses.call)
@@ -376,19 +377,26 @@ describe('MessageDelivery', () => {
         it('carries only the token of a not_sent it could not settle, so the next attempt takes it over', async () => {
             const messageId = uuidv4()
             const job = await runningJob()
-            const { pool, faults } = faultyPool()
             const ses = provider(THROTTLED, ACCEPTED)
-            const throttledThenDown = (): Promise<SesSendOutcome> => {
-                faults.down = true
-                return ses.call()
-            }
+            const lostReply = faultyPool()
+            lostReply.faults.dropNextReply = true
+            const lost = await delivery({ pool: lostReply.pool }).deliverOnce(attemptOf(messageId, job), ses.call)
+            await lostReply.pool.end()
+            const lostCarry = lost.kind === 'not_attempted' && lost.reason === 'claim_failed' ? lost.carry : undefined
+            const closing = new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: 1_000 })
 
-            const first = await delivery({ pool }).deliverOnce(attemptOf(messageId, job, [uuidv4()]), throttledThenDown)
-            await pool.end()
+            const first = await delivery({ pool: closing }).deliverOnce(
+                { ...attemptOf(messageId, job), carry: lostCarry },
+                () => {
+                    void closing.end()
+                    return ses.call()
+                }
+            )
             expect(await rowOf(messageId)).toMatchObject({ state: 'attempt_started' })
 
             const carry = first.kind === 'attempted' ? first.carry : undefined
             expect(carry?.unsentTokens).toHaveLength(1)
+            expect(carry?.unsentTokens).not.toEqual(lostCarry?.unsentTokens)
             const next = await delivery().deliverOnce({ ...attemptOf(messageId, job), carry }, ses.call)
 
             expect(next).toEqual({ kind: 'attempted', outcome: ACCEPTED })
@@ -399,8 +407,10 @@ describe('MessageDelivery', () => {
             const messageId = uuidv4()
             const job = await runningJob()
             const ses = provider(ACCEPTED)
-            const { pool, faults } = faultyPool()
-            faults.down = true
+            const pool = new Pool({
+                connectionString: 'postgres://posthog:posthog@127.0.0.1:1/none',
+                connectionTimeoutMillis: 1_000,
+            })
             const capped = delivery({ pool, maxUnsentTokens: 2 })
 
             let carry: DeliveryAttempt['carry']
@@ -423,14 +433,19 @@ describe('MessageDelivery', () => {
         it('refuses to wait for a statement slot past its deadline, and carries no token for it', async () => {
             const messageId = uuidv4()
             const job = await runningJob()
+            const holdingJob = await runningJob()
             const ses = provider(ACCEPTED)
             const { pool, faults } = faultyPool(100)
             let releaseFirst: () => void = () => undefined
             faults.holdNext = new Promise<void>((resolve) => (releaseFirst = resolve))
-            const oneSlot = delivery({ pool, statementSlots: 1, statementTimeoutMs: 100 })
+            const oneSlot = delivery({ pool, statementSlots: 1, statementTimeoutMs: 1_000 })
 
-            const holding = oneSlot.deliverOnce(attemptOf(uuidv4(), await runningJob()), provider(ACCEPTED).call)
-            const starved = await oneSlot.deliverOnce(attemptOf(messageId, job), ses.call)
+            jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
+            const holding = oneSlot.deliverOnce(attemptOf(uuidv4(), holdingJob), provider(ACCEPTED).call)
+            const starving = oneSlot.deliverOnce(attemptOf(messageId, job), ses.call)
+            await jest.advanceTimersByTimeAsync(1_000)
+            const starved = await starving
+            jest.useRealTimers()
             releaseFirst()
             await holding
             await pool.end()
@@ -446,27 +461,67 @@ describe('MessageDelivery', () => {
         await delivery().deliverOnce(attemptOf(messageId, job), provider(THROTTLED).call)
         const rowHolder = await db.connect()
         const canceller = await db.connect()
-        await rowHolder.query('BEGIN')
-        await rowHolder.query('SELECT 1 FROM cyclotron_email_deliveries WHERE message_id = $1 FOR UPDATE', [messageId])
         const ses = provider(ACCEPTED)
+        let claimWaited = false
+        let cancelWaited = false
+        let result: DeliveryResult | undefined
+        try {
+            const [holderPid, cancellerPid] = [await pidOf(rowHolder), await pidOf(canceller)]
+            await rowHolder.query('BEGIN')
+            await rowHolder.query('SELECT 1 FROM cyclotron_email_deliveries WHERE message_id = $1 FOR UPDATE', [
+                messageId,
+            ])
+            const claiming = delivery().deliverOnce(attemptOf(messageId, job), ses.call)
+            claimWaited = await someoneWaitsOn(holderPid)
+            const cancelling = canceller.query('UPDATE cyclotron_jobs SET cancel_requested_at = NOW() WHERE id = $1', [
+                job.id,
+            ])
+            cancelWaited = await waitsOnALock(cancellerPid)
+            await rowHolder.query('COMMIT')
+            result = await claiming
+            await cancelling
+        } finally {
+            await rowHolder.query('ROLLBACK')
+            rowHolder.release()
+            canceller.release()
+        }
 
-        const [holderPid, cancellerPid] = [await pidOf(rowHolder), await pidOf(canceller)]
-
-        const claiming = delivery().deliverOnce(attemptOf(messageId, job), ses.call)
-        expect(await someoneWaitsOn(holderPid)).toBe(true)
-        const cancelling = canceller.query('UPDATE cyclotron_jobs SET cancel_requested_at = NOW() WHERE id = $1', [
-            job.id,
-        ])
-        const cancelWaited = await waitsOnALock(cancellerPid)
-        await rowHolder.query('COMMIT')
-        const result = await claiming
-        await cancelling
-        rowHolder.release()
-        canceller.release()
-
-        expect(cancelWaited).toBe(true)
+        expect({ claimWaited, cancelWaited }).toEqual({ claimWaited: true, cancelWaited: true })
         expect(result).toEqual({ kind: 'attempted', outcome: ACCEPTED })
         expect(ses.calls).toHaveLength(1)
+    })
+
+    it('gives a statement only the time its pool checkout allowance leaves', async () => {
+        const messageId = uuidv4()
+        const job = await runningJob()
+        await delivery().deliverOnce(attemptOf(messageId, job), provider(THROTTLED).call)
+        const pool = new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: 900 })
+        const tight = delivery({ pool, statementTimeoutMs: 1_000 })
+        const rowHolder = await db.connect()
+        const ses = provider(ACCEPTED)
+        let result: DeliveryResult | undefined
+        try {
+            const holderPid = await pidOf(rowHolder)
+            await rowHolder.query('BEGIN')
+            await rowHolder.query('SELECT 1 FROM cyclotron_email_deliveries WHERE message_id = $1 FOR UPDATE', [
+                messageId,
+            ])
+            jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
+            const claiming = tight.deliverOnce(attemptOf(messageId, job), ses.call)
+            await someoneWaitsOn(holderPid)
+            await jest.advanceTimersByTimeAsync(200)
+            jest.useRealTimers()
+            await rowHolder.query('COMMIT')
+            result = await claiming
+        } finally {
+            jest.useRealTimers()
+            await rowHolder.query('ROLLBACK')
+            rowHolder.release()
+            await pool.end()
+        }
+
+        expect(result).toMatchObject({ kind: 'not_attempted', reason: 'claim_failed' })
+        expect(ses.calls).toHaveLength(0)
     })
 
     describe('reclaim', () => {
@@ -561,32 +616,19 @@ describe('MessageDelivery', () => {
         await oneConnection.end()
     })
 
-    it('purges expired terminal rows without a job, resolves orphaned attempts for the next sweep, and defers rows whose job runs', async () => {
-        await db.query('DELETE FROM cyclotron_email_deliveries')
-        const live = await runningJob()
-        const rows: [string, string, string | null, string][] = [
-            ['sent, job gone', 'sent', uuidv4(), EXPIRED],
-            ['sent, no job', 'sent', null, EXPIRED],
-            ['unknown, job gone', 'unknown', uuidv4(), EXPIRED],
-            ['attempt_started, job gone', 'attempt_started', uuidv4(), EXPIRED],
-            ['not_sent, no job', 'not_sent', null, EXPIRED],
-            ['sent, job running', 'sent', live.id, EXPIRED],
-            ['attempt_started, job running', 'attempt_started', live.id, EXPIRED],
-            ['failed, not expired', 'failed', uuidv4(), `NOW() + interval '1 day'`],
-        ]
-        const ids = new Map<string, string>()
-        for (const [name, state, jobId, expiresAt] of rows) {
+    describe('sweep', () => {
+        const insertRow = async (state: string, jobId: string | null, expiresAt: string): Promise<string> => {
             const messageId = uuidv4()
-            ids.set(name, messageId)
             await db.query(
                 `INSERT INTO cyclotron_email_deliveries
                  (message_id, team_id, job_id, attempt_token, state, attempts, attempt_started_at, deadline_at, expires_at)
                  VALUES ($1, $2, $3, $4, $5, 1, NOW(), NOW(), ${expiresAt})`,
                 [messageId, TEAM_ID, jobId, uuidv4(), state]
             )
+            return messageId
         }
-        const named = new Map([...ids].map(([name, id]) => [id, name]))
-        const remaining = async (): Promise<Record<string, string>> => {
+
+        const remaining = async (named: Map<string, string>): Promise<Record<string, string>> => {
             const left = await db.query<{ message_id: string; state: string; failed_reason: string | null }>(
                 'SELECT message_id, state, failed_reason FROM cyclotron_email_deliveries'
             )
@@ -597,24 +639,71 @@ describe('MessageDelivery', () => {
                 ])
             )
         }
-        const kept = {
-            'sent, job running': 'sent',
-            'attempt_started, job running': 'attempt_started',
-            'failed, not expired': 'failed',
-        }
 
-        const first = await delivery().sweepExpired(100)
-        const afterFirst = await remaining()
-        const second = await delivery().sweepExpired(100)
-
-        expect(first).toEqual({ deferred: 2, purged: 3, resolved: 2 })
-        expect(afterFirst).toEqual({
-            ...kept,
-            'attempt_started, job gone': 'unknown',
-            'not_sent, no job': 'failed: abandoned',
+        beforeEach(async () => {
+            await db.query('DELETE FROM cyclotron_email_deliveries')
         })
-        expect(second).toEqual({ deferred: 0, purged: 2, resolved: 0 })
-        expect(await remaining()).toEqual(kept)
+
+        it('purges expired terminal rows without a job and resolves orphaned attempts for the next sweep', async () => {
+            const live = await runningJob()
+            const rows: [string, string, string | null, string][] = [
+                ['sent, job gone', 'sent', uuidv4(), EXPIRED],
+                ['sent, no job', 'sent', null, EXPIRED],
+                ['unknown, job gone', 'unknown', uuidv4(), EXPIRED],
+                ['attempt_started, job gone', 'attempt_started', uuidv4(), EXPIRED],
+                ['not_sent, no job', 'not_sent', null, EXPIRED],
+                ['sent, job running', 'sent', live.id, EXPIRED],
+                ['attempt_started, job running', 'attempt_started', live.id, EXPIRED],
+                ['failed, not expired', 'failed', uuidv4(), `NOW() + interval '1 day'`],
+            ]
+            const named = new Map<string, string>()
+            for (const [name, state, jobId, expiresAt] of rows) {
+                named.set(await insertRow(state, jobId, expiresAt), name)
+            }
+            const kept = {
+                'sent, job running': 'sent',
+                'attempt_started, job running': 'attempt_started',
+                'failed, not expired': 'failed',
+            }
+
+            const first = await delivery().sweepExpired(100)
+            const afterFirst = await remaining(named)
+            const second = await delivery().sweepExpired(100)
+
+            expect(first).toEqual({ purged: 3, resolved: 2, next: null })
+            expect(afterFirst).toEqual({
+                ...kept,
+                'attempt_started, job gone': 'unknown',
+                'not_sent, no job': 'failed: abandoned',
+            })
+            expect(second).toEqual({ purged: 2, resolved: 0, next: null })
+            expect(await remaining(named)).toEqual(kept)
+        })
+
+        it('pages past expired rows whose job still runs, without moving their expiry', async () => {
+            const live = await runningJob()
+            const named = new Map<string, string>([
+                [await insertRow('sent', live.id, `NOW() - interval '3 seconds'`), 'first live'],
+                [await insertRow('sent', live.id, `NOW() - interval '2 seconds'`), 'second live'],
+                [await insertRow('sent', uuidv4(), `NOW() - interval '1 second'`), 'orphan'],
+            ])
+            const expiries = async (): Promise<string[]> =>
+                (
+                    await db.query<{ expires_at: string }>(
+                        'SELECT expires_at::text FROM cyclotron_email_deliveries ORDER BY expires_at'
+                    )
+                ).rows.map((row) => row.expires_at)
+            const before = await expiries()
+
+            const first = await delivery().sweepExpired(2)
+            const second = await delivery().sweepExpired(2, first.next)
+
+            expect(first).toMatchObject({ purged: 0, resolved: 0 })
+            expect(first.next).not.toBeNull()
+            expect(second).toEqual({ purged: 1, resolved: 0, next: null })
+            expect(await remaining(named)).toEqual({ 'first live': 'sent', 'second live': 'sent' })
+            expect(await expiries()).toEqual(before.slice(0, 2))
+        })
     })
 
     it.each<[string, () => Partial<MessageDeliveryOptions>]>([
@@ -623,6 +712,7 @@ describe('MessageDelivery', () => {
             () => ({ attemptTimeoutMs: 15_000, observerMarginMs: 5_000 }),
         ],
         ['a pool that can wait forever for a connection', () => ({ pool: new Pool({ connectionString: SCHEMA_URL }) })],
+        ['an observer margin shorter than a claim statement', () => ({ observerMarginMs: 1_000 })],
         [
             'a pool that waits longer for a connection than a statement may take',
             () => ({ pool: new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: 5_000 }) }),

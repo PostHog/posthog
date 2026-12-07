@@ -37,7 +37,7 @@ export type MessageDeliveryOptions = {
     settleSlots?: number
 }
 
-export type SweepResult = { deferred: number; purged: number; resolved: number }
+export type SweepResult = { purged: number; resolved: number; next: string | null }
 
 type DeliveryState = 'attempt_started' | 'sent' | 'not_sent' | 'failed' | 'unknown'
 
@@ -115,34 +115,31 @@ UPDATE cyclotron_email_deliveries
  WHERE message_id = $1 AND attempt_token = $2
    AND (state = 'attempt_started' OR (state = 'unknown' AND unknown_by = 'observer' AND $3 IN ('sent', 'failed')))`
 
-const orphansOf = (states: string): string => `
-SELECT message_id FROM cyclotron_email_deliveries d
- WHERE d.expires_at <= NOW() AND d.state IN ${states}
-   AND NOT EXISTS (SELECT 1 FROM cyclotron_jobs j WHERE j.id = d.job_id)
- LIMIT $1 FOR UPDATE SKIP LOCKED`
-
-const DEFER_LIVE_SQL = `
-UPDATE cyclotron_email_deliveries
-   SET expires_at = NOW() + interval '1 day'
- WHERE message_id IN (
-       SELECT message_id FROM cyclotron_email_deliveries d
-        WHERE d.expires_at <= NOW() AND EXISTS (SELECT 1 FROM cyclotron_jobs j WHERE j.id = d.job_id)
-        LIMIT $1 FOR UPDATE SKIP LOCKED)
-   AND expires_at <= NOW()`
-
-const RESOLVE_ORPHANS_SQL = `
-UPDATE cyclotron_email_deliveries
-   SET state = CASE WHEN state = 'attempt_started' THEN 'unknown' ELSE 'failed' END,
-       unknown_by = CASE WHEN state = 'attempt_started' THEN 'observer' END,
-       failed_reason = CASE WHEN state = 'not_sent' THEN 'abandoned' END,
-       settled_at = NOW()
- WHERE message_id IN (${orphansOf("('attempt_started', 'not_sent')")})
-   AND expires_at <= NOW() AND state IN ('attempt_started', 'not_sent')`
-
-const PURGE_SQL = `
-DELETE FROM cyclotron_email_deliveries
- WHERE message_id IN (${orphansOf(TERMINAL_STATES)})
-   AND expires_at <= NOW() AND state IN ${TERMINAL_STATES}`
+const SWEEP_SQL = `
+WITH batch AS (
+    SELECT d.message_id, d.expires_at, d.state,
+           NOT EXISTS (SELECT 1 FROM cyclotron_jobs j WHERE j.id = d.job_id) AS orphan
+      FROM cyclotron_email_deliveries d
+     WHERE d.expires_at <= NOW() AND d.expires_at > COALESCE($2::timestamptz, '-infinity')
+     ORDER BY d.expires_at
+     LIMIT $1
+       FOR UPDATE OF d SKIP LOCKED
+), purged AS (
+    DELETE FROM cyclotron_email_deliveries d USING batch b
+     WHERE d.message_id = b.message_id AND b.orphan AND b.state IN ${TERMINAL_STATES}
+    RETURNING 1
+), resolved AS (
+    UPDATE cyclotron_email_deliveries d
+       SET state = CASE WHEN b.state = 'attempt_started' THEN 'unknown' ELSE 'failed' END,
+           unknown_by = CASE WHEN b.state = 'attempt_started' THEN 'observer' END,
+           failed_reason = CASE WHEN b.state = 'not_sent' THEN 'abandoned' END,
+           settled_at = NOW()
+      FROM batch b
+     WHERE d.message_id = b.message_id AND b.orphan AND b.state IN ('attempt_started', 'not_sent')
+    RETURNING 1
+)
+SELECT (SELECT count(*) FROM purged)::int AS purged, (SELECT count(*) FROM resolved)::int AS resolved,
+       (SELECT count(*) FROM batch)::int AS scanned, (SELECT max(expires_at)::text FROM batch) AS last`
 
 const SETTLED_STATE = {
     accepted: 'sent',
@@ -187,6 +184,7 @@ export class MessageDelivery {
     private readonly statementTimeoutMs: number
     private readonly maxProviderAttempts: number
     private readonly maxUnsentTokens: number
+    private readonly connectTimeoutMs: number
     private readonly statementSlots: PoolSlots
     private readonly settleSlots: PoolSlots
 
@@ -202,9 +200,14 @@ export class MessageDelivery {
         if (this.attemptTimeoutMs + this.observerMarginMs > MAX_ATTEMPT_WINDOW_MS) {
             throw new Error(`An email delivery attempt and its observer margin must fit in ${MAX_ATTEMPT_WINDOW_MS} ms`)
         }
-        const { connectionTimeoutMillis: connectTimeoutMs = 0 } = (this.pool as Pool & { options: PoolConfig }).options
-        if (connectTimeoutMs <= 0 || connectTimeoutMs > this.statementTimeoutMs) {
-            throw new Error('The email delivery pool needs a connection timeout within the statement timeout')
+        this.connectTimeoutMs = (this.pool as Pool & { options: PoolConfig }).options.connectionTimeoutMillis ?? 0
+        if (this.connectTimeoutMs <= 0 || this.connectTimeoutMs >= this.statementTimeoutMs) {
+            throw new Error('The email delivery pool needs a connection timeout shorter than the statement timeout')
+        }
+        if (this.observerMarginMs < this.statementTimeoutMs) {
+            throw new Error(
+                'The observer margin must cover the claim statement, so a running provider call is never observed'
+            )
         }
     }
 
@@ -238,11 +241,15 @@ export class MessageDelivery {
         return { kind: 'not_attempted', reason: 'claim_failed', carry: { unsentTokens } }
     }
 
-    async sweepExpired(batchSize: number): Promise<SweepResult> {
-        const deferred = await this.pool.query(DEFER_LIVE_SQL, [batchSize])
-        const purged = await this.pool.query(PURGE_SQL, [batchSize])
-        const resolved = await this.pool.query(RESOLVE_ORPHANS_SQL, [batchSize])
-        return { deferred: deferred.rowCount ?? 0, purged: purged.rowCount ?? 0, resolved: resolved.rowCount ?? 0 }
+    async sweepExpired(batchSize: number, after: string | null = null): Promise<SweepResult> {
+        const { rows } = await this.pool.query<{
+            purged: number
+            resolved: number
+            scanned: number
+            last: string | null
+        }>(SWEEP_SQL, [batchSize, after])
+        const { purged, resolved, scanned, last } = rows[0]
+        return { purged, resolved, next: scanned < batchSize ? null : last }
     }
 
     private claimFailed(attempt: DeliveryAttempt, error: unknown, unsentTokens: string[]): DeliveryResult {
@@ -343,13 +350,13 @@ export class MessageDelivery {
     ): Promise<QueryResult<R>> {
         const deadline = Date.now() + this.statementTimeoutMs
         const releaseSlot = await slots.acquire(this.statementTimeoutMs)
-        const left = deadline - Date.now()
-        if (!releaseSlot || left <= 0) {
+        const queryTimeoutMs = deadline - Date.now() - this.connectTimeoutMs
+        if (!releaseSlot || queryTimeoutMs <= 0) {
             releaseSlot?.()
             throw new NoDeliverySlot()
         }
         try {
-            const query = { text, values, query_timeout: left }
+            const query = { text, values, query_timeout: queryTimeoutMs }
             return await this.pool.query<R>(query)
         } finally {
             releaseSlot()
