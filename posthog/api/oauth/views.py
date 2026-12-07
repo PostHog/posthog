@@ -1948,6 +1948,8 @@ class OAuthAuthorizationView(OAuthLibMixin, APIView):
                 pending_connection_cookie=request.COOKIES.get(PENDING_OAUTH_CONNECTION_COOKIE),
                 resource=resource,
                 redirect_uri=credentials.get("redirect_uri"),
+                registered_redirect_uris=application.redirect_uris.split(),
+                user_agent=request.headers.get("User-Agent"),
                 impersonated=impersonator_id is not None,
             )
         )

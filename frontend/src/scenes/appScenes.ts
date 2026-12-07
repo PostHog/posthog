@@ -69,6 +69,7 @@ export const appScenes: Record<Scene | string, () => any> = {
     [Scene.Notebook]: () => import('./notebooks/NotebookScene'),
     [Scene.Notebooks]: () => import('./notebooks/NotebooksScene'),
     [Scene.OAuthAuthorize]: () => import('./oauth/OAuthAuthorize'),
+    [Scene.OAuthSetupTab]: () => import('./oauth/setupTab/OAuthSetupTabScene'),
     [Scene.Onboarding]: () => import('./onboarding/Onboarding'),
     [Scene.OnboardingCoupon]: () => import('./onboarding/coupon/OnboardingCouponRedemption'),
     [Scene.OnboardingWelcome]: () => import('./onboarding/welcome/OnboardingWelcome'),

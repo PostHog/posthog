@@ -5105,6 +5105,12 @@ export interface AppContext {
     oauth_reauthentication_required?: boolean
     /** Set when the consent page shows the setup step: the server found the person eligible (`posthog/api/oauth/connect_setup_step.py`) and their organization is in the `test` arm of `oauth-connect-setup-step`. */
     oauth_connect_setup_step?: boolean
+    /** Set when Authorize also offers the setup options (`posthog/api/oauth/connect_setup_step.py`). `new_tab` opens them in a new tab. `same_tab` shows them on this page, for a flow that can end on the app's own URL scheme. */
+    oauth_connect_setup_tab?: OAuthSetupTabPlacement
+    /** Set on `/oauth/setup` when the person connected the application the link names. */
+    oauth_setup_tab_application?: OAuthSetupTabApplication
+    /** Set on `/oauth/setup` when the person can open the project the link names. */
+    oauth_setup_tab_project?: OAuthSetupTabProject
     /** Set on `/toolbar_oauth/error` after the server refuses a toolbar sign-in request. */
     toolbar_oauth_error?: ToolbarOAuthErrorContext
     /** The user's configured homepage for the current team, bootstrapped so navigation can honor it on first paint. */
@@ -7865,6 +7871,21 @@ export type OAuthScopeResolution = {
     already_granted_scopes?: string[]
     /** Where the newest earlier grant applies. A step-up pre-selects it, so the token keeps its projects. Both lists empty means all of them. */
     earlier_access?: OAuthGrantAccess
+}
+
+// pinned: the server's `SetupTabPlacement` values in posthog/api/oauth/connect_setup_step.py
+export type OAuthSetupTabPlacement = 'new_tab' | 'same_tab'
+
+export type OAuthSetupTabApplication = {
+    name: string
+    client_id: string
+    logo_uri: string | null
+}
+
+export type OAuthSetupTabProject = {
+    id: number
+    name: string
+    organization_name: string
 }
 
 export type OAuthApplicationPublicMetadata = {

@@ -1,4 +1,4 @@
-import { MOCK_DEFAULT_USER, MOCK_ORGANIZATION_ID, MOCK_TEAM_ID } from 'lib/api.mock'
+import { MOCK_DEFAULT_USER } from 'lib/api.mock'
 
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
@@ -10,18 +10,24 @@ import { userLogic } from 'scenes/userLogic'
 import { resumeKeaLoadersErrors, silenceKeaLoadersErrors } from '~/initKea'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
-import type { TeamBasicType } from '~/types'
 
-import { oauthAuthorizeLogic } from '../oauthAuthorizeLogic'
-import { oauthConnectSetupStepLogic } from './oauthConnectSetupStepLogic'
-import { setupStepGitHubLogic } from './setupStepGitHubLogic'
+import type { SetupProject } from '../consentSetupProject'
+import {
+    type SetupStepGitHubLogicProps,
+    type SetupStepGitHubSurface,
+    setupStepGitHubLogic,
+} from './setupStepGitHubLogic'
 
-const OTHER_ORGANIZATION = { ...MOCK_DEFAULT_USER.organizations[0], id: 'other-organization', name: 'Other org' }
-const GRANTED_PROJECT = { id: 4321, name: 'Granted project', organization: OTHER_ORGANIZATION.id }
-const PROJECTS = [
-    { id: MOCK_TEAM_ID, name: 'Current project', organization: MOCK_ORGANIZATION_ID },
-    GRANTED_PROJECT,
-] as TeamBasicType[]
+const GRANTED_PROJECT: SetupProject = { id: 4321, name: 'Granted project', organizationName: 'Other org' }
+
+const logicProps = (
+    surface: SetupStepGitHubSurface = 'oauth_setup_step',
+    setupProject: SetupProject | null = GRANTED_PROJECT
+): SetupStepGitHubLogicProps => ({
+    surface,
+    setupProject,
+    oauthClientEventProperties: { oauth_client_name: 'Example Agent', oauth_client_id: 'example-client' },
+})
 
 const GITHUB_INTEGRATION = {
     id: 42,
@@ -121,17 +127,7 @@ describe('setupStepGitHubLogic', () => {
         })
         initKeaTests()
         userLogic.mount()
-        oauthAuthorizeLogic.mount()
-        userLogic.actions.loadUserSuccess({
-            ...MOCK_DEFAULT_USER,
-            organizations: [...MOCK_DEFAULT_USER.organizations, OTHER_ORGANIZATION],
-        })
-        oauthAuthorizeLogic.actions.loadAllTeamsSuccess(PROJECTS)
-        oauthAuthorizeLogic.actions.setOauthAuthorizationValues({
-            access_type: 'teams',
-            scoped_teams: [GRANTED_PROJECT.id],
-            scoped_organizations: [],
-        })
+        userLogic.actions.loadUserSuccess(MOCK_DEFAULT_USER)
     })
 
     afterEach(() => {
@@ -140,8 +136,8 @@ describe('setupStepGitHubLogic', () => {
         resumeKeaLoadersErrors()
     })
 
-    async function mountLogic(): Promise<void> {
-        logic = setupStepGitHubLogic()
+    async function mountLogic(surface?: SetupStepGitHubSurface): Promise<void> {
+        logic = setupStepGitHubLogic(logicProps(surface))
         logic.mount()
         await expectLogic(logic).toDispatchActions(['loadGitHubIntegrationsSuccess'])
     }
@@ -168,40 +164,58 @@ describe('setupStepGitHubLogic', () => {
         expect(capturedProperties('oauth_setup_step_github_connected')).toHaveLength(1)
     })
 
-    it('connects GitHub and starts the setup agent in the granted project, not the current one', async () => {
-        await mountLogic()
-        expect(logic.values.connectGitHubUrl).toBe(
-            `/integrations/connect/github/?connect_from=oauth_setup_step&project_id=${GRANTED_PROJECT.id}`
-        )
+    it.each<{ surface: SetupStepGitHubSurface; githubConnectedEvent: string; pullRequestStartedEvent: string }>([
+        {
+            surface: 'oauth_setup_step',
+            githubConnectedEvent: 'oauth_setup_step_github_connected',
+            pullRequestStartedEvent: 'oauth_setup_step_pull_request_started',
+        },
+        {
+            surface: 'oauth_setup_tab',
+            githubConnectedEvent: 'oauth_setup_tab_github_connected',
+            pullRequestStartedEvent: 'oauth_setup_tab_pull_request_started',
+        },
+    ])(
+        'connects GitHub and starts the setup agent in the given project, reported as $surface',
+        async ({ surface, githubConnectedEvent, pullRequestStartedEvent }) => {
+            await mountLogic(surface)
+            expect(logic.values.connectGitHubUrl).toBe(
+                `/integrations/connect/github/?connect_from=oauth_setup_step&project_id=${GRANTED_PROJECT.id}`
+            )
 
-        integrations = [GITHUB_INTEGRATION]
-        await expectLogic(logic, () => logic.actions.loadGitHubIntegrations()).toDispatchActions([
-            'loadGitHubIntegrationsSuccess',
-        ])
-        logic.actions.setRepository('example/sample-project')
-        await expectLogic(logic, () => logic.actions.startPullRequest())
-            .toDispatchActions(['startPullRequestSuccess'])
-            .toMatchValues({ panelState: 'started' })
+            logic.actions.gitHubConnectOpened()
+            integrations = [GITHUB_INTEGRATION]
+            await expectLogic(logic, () => logic.actions.loadGitHubIntegrations()).toDispatchActions([
+                'loadGitHubIntegrationsSuccess',
+                'gitHubConnected',
+            ])
+            logic.actions.setRepository('example/sample-project')
+            await expectLogic(logic, () => logic.actions.startPullRequest())
+                .toDispatchActions(['startPullRequestSuccess'])
+                .toMatchValues({ panelState: 'started' })
 
-        expect(integrationProjectIds).toEqual([String(GRANTED_PROJECT.id), String(GRANTED_PROJECT.id)])
-        expect(installRequests).toEqual([
-            {
-                projectId: String(GRANTED_PROJECT.id),
-                body: { repository: 'example/sample-project', idempotency_key: expect.any(String) },
-            },
-        ])
-        expect(capturedProperties('wizard run create requested')).toEqual([
-            expect.objectContaining({ project_id: String(GRANTED_PROJECT.id), location: 'oauth_setup_step' }),
-        ])
-        expect(capturedProperties('oauth_setup_step_pull_request_started')).toHaveLength(1)
-    })
+            expect(integrationProjectIds).toEqual([String(GRANTED_PROJECT.id), String(GRANTED_PROJECT.id)])
+            expect(installRequests).toEqual([
+                {
+                    projectId: String(GRANTED_PROJECT.id),
+                    body: { repository: 'example/sample-project', idempotency_key: expect.any(String) },
+                },
+            ])
+            expect(capturedProperties('integration_connect_clicked')).toEqual([expect.objectContaining({ surface })])
+            expect(capturedProperties('wizard run create requested')).toEqual([
+                expect.objectContaining({ project_id: String(GRANTED_PROJECT.id), location: surface }),
+            ])
+            expect(capturedProperties(githubConnectedEvent)).toHaveLength(1)
+            expect(capturedProperties(pullRequestStartedEvent)).toHaveLength(1)
+        }
+    )
 
     it('looks up existing installations only once GitHub is chosen, then links one to the granted project', async () => {
         availableInstallations = [EXISTING_INSTALLATION]
         await mountLogic()
         expect(availableInstallationLookups).toBe(0)
 
-        await expectLogic(logic, () => oauthConnectSetupStepLogic.actions.selectOption('github')).toDispatchActions([
+        await expectLogic(logic, () => logic.actions.gitHubPanelOpened()).toDispatchActions([
             'setGitHubAvailableInstallations',
         ])
         expect(availableInstallationLookups).toBe(1)
@@ -227,7 +241,7 @@ describe('setupStepGitHubLogic', () => {
         availableInstallations = [EXISTING_INSTALLATION]
         linkResponse = [400, { type: 'validation_error', code: 'github_adoption_admin_required', detail: 'Refused' }]
         await mountLogic()
-        await expectLogic(logic, () => oauthConnectSetupStepLogic.actions.selectOption('github')).toDispatchActions([
+        await expectLogic(logic, () => logic.actions.gitHubPanelOpened()).toDispatchActions([
             'setGitHubAvailableInstallations',
         ])
 
@@ -240,7 +254,7 @@ describe('setupStepGitHubLogic', () => {
     it('looks for installations again from Check again, and keeps what it found when a lookup fails', async () => {
         availableInstallationsStatus = 500
         await mountLogic()
-        await expectLogic(logic, () => oauthConnectSetupStepLogic.actions.selectOption('github')).toDispatchActions([
+        await expectLogic(logic, () => logic.actions.gitHubPanelOpened()).toDispatchActions([
             'setGitHubAvailableInstallations',
         ])
         expect(logic.values.gitHubInstallationsToLink).toEqual([])
@@ -289,7 +303,6 @@ describe('setupStepGitHubLogic', () => {
         timeSensitiveAuthenticationLogic.mount()
         userLogic.actions.loadUserSuccess({
             ...MOCK_DEFAULT_USER,
-            organizations: [...MOCK_DEFAULT_USER.organizations, OTHER_ORGANIZATION],
             sensitive_session_expires_at: dayjs().add(1, 'minute').toISOString(),
         })
         await mountLogic()
@@ -305,12 +318,13 @@ describe('setupStepGitHubLogic', () => {
         timeSensitiveAuthenticationLogic.unmount()
     })
 
-    it('loads the GitHub connection when the project list arrives after the step opened', async () => {
-        oauthAuthorizeLogic.actions.loadAllTeamsSuccess([])
-        logic = setupStepGitHubLogic()
+    it('loads the GitHub connection when the setup project arrives after the logic mounted', async () => {
+        logic = setupStepGitHubLogic(logicProps('oauth_setup_step', null))
         logic.mount()
 
-        await expectLogic(logic, () => oauthAuthorizeLogic.actions.loadAllTeamsSuccess(PROJECTS))
+        await expectLogic(logic, () => {
+            setupStepGitHubLogic(logicProps('oauth_setup_step', GRANTED_PROJECT))
+        })
             .toDispatchActions(['loadGitHubIntegrationsSuccess'])
             .toMatchValues({ panelState: 'connect' })
         expect(integrationProjectIds).toEqual([String(GRANTED_PROJECT.id)])

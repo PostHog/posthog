@@ -8,8 +8,9 @@ import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import type { TeamBasicType } from '~/types'
 
+import type { SetupProject } from '../consentSetupProject'
 import { type OAuthAuthorizationFormValues, oauthAuthorizeLogic } from '../oauthAuthorizeLogic'
-import { type SetupProject, oauthConnectSetupStepLogic } from './oauthConnectSetupStepLogic'
+import { oauthConnectSetupStepLogic } from './oauthConnectSetupStepLogic'
 
 const OTHER_ORGANIZATION = { ...MOCK_DEFAULT_USER.organizations[0], id: 'other-organization', name: 'Other org' }
 const CURRENT_PROJECT = { id: MOCK_TEAM_ID, name: 'Current project', organization: MOCK_ORGANIZATION_ID }

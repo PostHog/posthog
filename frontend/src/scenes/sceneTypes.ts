@@ -137,6 +137,7 @@ export enum Scene {
     Notebook = 'Notebook',
     Notebooks = 'Notebooks',
     OAuthAuthorize = 'OAuthAuthorize',
+    OAuthSetupTab = 'OAuthSetupTab',
     Onboarding = 'Onboarding',
     OnboardingCoupon = 'OnboardingCoupon',
     OnboardingWelcome = 'OnboardingWelcome',

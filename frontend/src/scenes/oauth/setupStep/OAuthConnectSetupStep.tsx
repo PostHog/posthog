@@ -1,69 +1,46 @@
-import { useActions, useMountedLogic, useValues } from 'kea'
+import { BindLogic, useActions, useValues } from 'kea'
 
-import { IconChevronRight, IconGithub, IconGlobe, IconTerminal } from '@posthog/icons'
+import { IconChevronRight } from '@posthog/icons'
 
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { AuthCardTitle } from 'scenes/authentication/shared/authScene/AuthCardTitle'
 
+import { SETUP_OPTIONS } from '../setupOptions'
 import { GitHubPullRequestPanel } from './GitHubPullRequestPanel'
 import { HogSetupPromptPanel } from './HogSetupPromptPanel'
 import { NoCodebasePanel } from './NoCodebasePanel'
 import { type OAuthSetupStepOption, oauthConnectSetupStepLogic } from './oauthConnectSetupStepLogic'
 import { setupStepGitHubLogic } from './setupStepGitHubLogic'
 
-type SetupOption = {
-    key: OAuthSetupStepOption
-    icon: JSX.Element
-    title: string
-    description: string
-    heading: string
-    intro: string
-    Panel: () => JSX.Element
+const SETUP_OPTION_PANELS: Record<OAuthSetupStepOption, () => JSX.Element> = {
+    hog_setup: HogSetupPromptPanel,
+    github: GitHubPullRequestPanel,
+    no_codebase: NoCodebasePanel,
 }
 
-const SETUP_OPTIONS: SetupOption[] = [
-    {
-        key: 'hog_setup',
-        icon: <IconTerminal />,
-        title: 'Set up with your coding agent',
-        description: 'Copy a prompt to paste into the coding agent you use in your project.',
-        heading: 'Set up with your coding agent',
-        intro: "Paste this prompt into your coding agent, in your app's folder. The agent runs the PostHog command line tool, which adds PostHog to your code and checks that events arrive.",
-        Panel: HogSetupPromptPanel,
-    },
-    {
-        key: 'github',
-        icon: <IconGithub />,
-        title: 'Open a pull request',
-        description: 'Connect GitHub and pick a repository. The setup agent opens a pull request that adds PostHog.',
-        heading: 'Open a pull request',
-        intro: 'The setup agent runs in the cloud and opens a pull request that adds PostHog to your code. Review and merge it when you are ready.',
-        Panel: GitHubPullRequestPanel,
-    },
-    {
-        key: 'no_codebase',
-        icon: <IconGlobe />,
-        title: "I don't have a codebase",
-        description: 'Add PostHog to a site built with Webflow, WordPress, Framer, or another website builder.',
-        heading: 'Add PostHog to your website builder',
-        intro: 'PostHog has guides for Webflow, WordPress, Framer, Shopify, Bubble, and other website builders. Follow the guide for yours to add PostHog to your site.',
-        Panel: NoCodebasePanel,
-    },
-]
+const STEP_OPTIONS = SETUP_OPTIONS.map((option) => ({ ...option, Panel: SETUP_OPTION_PANELS[option.key] }))
 
 export function OAuthConnectSetupStep(): JSX.Element {
-    const { appName, selectedOption, pullRequestOptionAvailable, isOauthAuthorizationSubmitting } =
-        useValues(oauthConnectSetupStepLogic)
+    const {
+        appName,
+        selectedOption,
+        pullRequestOptionAvailable,
+        isOauthAuthorizationSubmitting,
+        setupProject,
+        oauthClientEventProperties,
+    } = useValues(oauthConnectSetupStepLogic)
     const { selectOption, showAllOptions, continueToClient, skip } = useActions(oauthConnectSetupStepLogic)
-    // Back unmounts the GitHub panel, and the run it started has to outlive it.
-    useMountedLogic(setupStepGitHubLogic)
 
-    const options = SETUP_OPTIONS.filter((option) => option.key !== 'github' || pullRequestOptionAvailable)
-    const selected = SETUP_OPTIONS.find((option) => option.key === selectedOption)
+    const options = STEP_OPTIONS.filter((option) => option.key !== 'github' || pullRequestOptionAvailable)
+    const selected = STEP_OPTIONS.find((option) => option.key === selectedOption)
     const processingReason = isOauthAuthorizationSubmitting ? 'Processing...' : undefined
 
     return (
-        <>
+        // Back unmounts the GitHub panel, and the run it started has to outlive it.
+        <BindLogic
+            logic={setupStepGitHubLogic}
+            props={{ surface: 'oauth_setup_step', setupProject, oauthClientEventProperties }}
+        >
             <div className="shrink-0 mb-3">
                 <AuthCardTitle
                     title="Add PostHog to your app"
@@ -138,6 +115,6 @@ export function OAuthConnectSetupStep(): JSX.Element {
                     )}
                 </div>
             </div>
-        </>
+        </BindLogic>
     )
 }

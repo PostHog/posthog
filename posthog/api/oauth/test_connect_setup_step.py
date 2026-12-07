@@ -2,16 +2,22 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 from parameterized import parameterized
 
-from posthog.api.oauth.connect_setup_step import is_setup_step_candidate, redirects_to_web
+from posthog.api.oauth.connect_setup_step import (
+    SetupTabPlacement,
+    is_setup_step_candidate,
+    redirects_to_web,
+    setup_tab_placement,
+)
 from posthog.models.user import OnboardingSkippedReason
 
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 SIGNUP_ORGANIZATION_ID = uuid4()
 CLIENT_ID = "https://app.example.com/oauth/client-metadata.json"
+PROXY_CALLBACK = "https://oauth-proxy.example.com/oauth/callback/"
 
 
 class TestSetupStepCandidate(SimpleTestCase):
@@ -68,3 +74,31 @@ class TestSetupStepCandidate(SimpleTestCase):
     )
     def test_redirects_to_web(self, _name: str, redirect_uri: str | None, expected: bool) -> None:
         self.assertEqual(redirects_to_web(redirect_uri), expected)
+
+    @parameterized.expand(
+        [
+            (
+                "web_redirect_from_an_app_that_also_registers_its_own_scheme",
+                "https://app.example.com/oauth/callback",
+                ["https://app.example.com/oauth/callback", "exampleapp://oauth/callback"],
+                SetupTabPlacement.NEW_TAB,
+            ),
+            (
+                "proxied_app_that_registers_its_own_scheme",
+                PROXY_CALLBACK,
+                [PROXY_CALLBACK, "exampleapp://oauth/callback"],
+                SetupTabPlacement.SAME_TAB,
+            ),
+            (
+                "proxied_app_with_web_and_loopback_callbacks",
+                f"{PROXY_CALLBACK}app_a/",
+                [PROXY_CALLBACK, "https://app.example.com/oauth/callback", "http://localhost:33418/callback"],
+                SetupTabPlacement.NEW_TAB,
+            ),
+        ]
+    )
+    @override_settings(OAUTH_PROXY_CALLBACK_URLS=[PROXY_CALLBACK])
+    def test_setup_tab_placement(
+        self, _name: str, redirect_uri: str, registered_redirect_uris: list[str], expected: SetupTabPlacement
+    ) -> None:
+        self.assertEqual(setup_tab_placement(redirect_uri, registered_redirect_uris), expected)

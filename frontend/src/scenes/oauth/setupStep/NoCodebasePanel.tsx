@@ -2,9 +2,8 @@ import { useActions } from 'kea'
 
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
 
+import { SITE_BUILDER_DOCS_URL } from '../setupOptions'
 import { oauthConnectSetupStepLogic } from './oauthConnectSetupStepLogic'
-
-const SITE_BUILDER_DOCS_URL = 'https://posthog.com/docs/services'
 
 export function NoCodebasePanel(): JSX.Element {
     const { siteBuilderDocsOpened } = useActions(oauthConnectSetupStepLogic)

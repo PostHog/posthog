@@ -45,6 +45,7 @@ import type {
     OAuthApplicationPublicMetadata,
     OAuthEmaIssuerConsent,
     OAuthGrantAccess,
+    OAuthSetupTabPlacement,
     OrganizationBasicType,
     TeamBasicType,
     UserType,
@@ -52,7 +53,10 @@ import type {
 
 import { create as createOrganization } from 'products/platform_features/frontend/generated/api'
 
+import { type SetupProject, consentSetupProject } from './consentSetupProject'
 import { LazyOAuthConnectSetupStep } from './setupStep/LazyOAuthConnectSetupStep'
+import { LazyOAuthSetupTab } from './setupTab/LazyOAuthSetupTab'
+import { openSetupTab, showSetupTab } from './setupTab/openSetupTab'
 
 export type OAuthAuthorizationFormValues = {
     scoped_organizations: string[]
@@ -216,6 +220,7 @@ export interface oauthAuthorizeLogicValues {
     appName: string
     authorizationComplete: boolean
     connectSetupStepEnabled: boolean
+    connectSetupTabPlacement: OAuthSetupTabPlacement | null
     consentResourceScopes: string[]
     earlierGrantAccess: OAuthGrantAccess | null
     earlierGrantScopes: string[]
@@ -256,6 +261,7 @@ export interface oauthAuthorizeLogicValues {
     scopes: string[]
     scopesWereDefaulted: boolean
     selectedOrganization: string | null
+    setupProject: SetupProject | null
     setupStepExit: OAuthSetupStepExit | null
     setupStepVisible: boolean
     showCreateProject: boolean
@@ -432,6 +438,12 @@ export interface oauthAuthorizeLogicMeta {
             allOrganizations: OrganizationBasicType[],
             user: UserType | null
         ) => TeamBasicType[] | null
+        setupProject: (
+            oauthAuthorization: OAuthAuthorizationFormValues,
+            allTeams: TeamBasicType[] | null,
+            allOrganizations: OrganizationBasicType[],
+            user: UserType | null
+        ) => SetupProject | null
         filteredTeams: (
             sortedTeams: TeamBasicType[] | null,
             selectedOrganization: string | null
@@ -903,7 +915,7 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
                         : undefined,
             }),
             submit: async (values: OAuthAuthorizationFormValues) => {
-                const { connectSetupStepEnabled, setupStepExit } = oauthAuthorizeLogic.values
+                const { connectSetupStepEnabled, setupStepExit, connectSetupTabPlacement } = oauthAuthorizeLogic.values
                 // The grant happens when the person leaves the step, not before it. The authorization code
                 // is short-lived, and connecting GitHub during the step can outlast it.
                 if (connectSetupStepEnabled && setupStepExit === null) {
@@ -913,16 +925,34 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
                 // The scope rows only describe resource scopes, so they would drop the EMA scope.
                 const emaIssuerConsent = oauthAuthorizeLogic.values.emaIssuerConsent
                 const scopes = emaIssuerConsent ? [emaIssuerConsent.scope] : oauthAuthorizeLogic.values.effectiveScopes
-                const result = await oauthAuthorize(
-                    {
-                        ...values,
-                        allow: true,
-                        scopes,
-                    },
-                    oauthAuthorizeLogic.values.appName
-                )
+                const setupTab =
+                    connectSetupTabPlacement === 'new_tab'
+                        ? openSetupTab(oauthAuthorizeLogic.values.oauthClientEventProperties)
+                        : null
+                let result: OAuthAuthorizeResult | null = null
+                try {
+                    result = await oauthAuthorize(
+                        {
+                            ...values,
+                            allow: true,
+                            scopes,
+                        },
+                        oauthAuthorizeLogic.values.appName
+                    )
+                } finally {
+                    if (!result) {
+                        setupTab?.close()
+                    }
+                }
                 if (!result) {
                     return
+                }
+                if (setupTab) {
+                    showSetupTab(
+                        setupTab,
+                        oauthAuthorizeLogic.values.oauthApplication?.client_id ?? null,
+                        oauthAuthorizeLogic.values.setupProject
+                    )
                 }
                 // Swap the form for a "Redirecting…" view so the user sees progress
                 // while the browser navigates — for HTTP loopback redirects (Cursor,
@@ -942,6 +972,10 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
         // The server sets this flag once for the page, so no action changes it.
         accessControlsApply: [() => [], (): boolean => getAppContext()?.oauth_consent_access_controls_apply === true],
         connectSetupStepEnabled: [() => [], (): boolean => getAppContext()?.oauth_connect_setup_step === true],
+        connectSetupTabPlacement: [
+            () => [],
+            (): OAuthSetupTabPlacement | null => getAppContext()?.oauth_connect_setup_tab ?? null,
+        ],
         reauthenticationRequired: [() => [], (): boolean => getAppContext()?.oauth_reauthentication_required === true],
         emaIssuerConsent: [
             () => [],
@@ -996,6 +1030,16 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
                     return a.name.localeCompare(b.name)
                 })
             },
+        ],
+        setupProject: [
+            (s) => [s.oauthAuthorization, s.allTeams, s.allOrganizations, s.user],
+            (
+                oauthAuthorization: OAuthAuthorizationFormValues,
+                allTeams: TeamBasicType[] | null,
+                allOrganizations: OrganizationBasicType[],
+                user: UserType | null
+            ): SetupProject | null =>
+                consentSetupProject(oauthAuthorization, allTeams, allOrganizations, user?.team?.project_id ?? null),
         ],
         filteredTeams: [
             (s) => [s.sortedTeams, s.selectedOrganization],
@@ -1214,6 +1258,9 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
         }
         if (values.connectSetupStepEnabled) {
             void LazyOAuthConnectSetupStep.preload()
+        }
+        if (values.connectSetupTabPlacement === 'same_tab') {
+            void LazyOAuthSetupTab.preload()
         }
     }),
     beforeUnmount(({ actions }) => {

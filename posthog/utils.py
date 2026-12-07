@@ -783,6 +783,9 @@ def _build_template_context(
         "oauth_ema_issuer_consent",
         "oauth_reauthentication_required",
         "oauth_connect_setup_step",
+        "oauth_connect_setup_tab",
+        "oauth_setup_tab_application",
+        "oauth_setup_tab_project",
         "toolbar_oauth_error",
     ):
         if caller_key in context:

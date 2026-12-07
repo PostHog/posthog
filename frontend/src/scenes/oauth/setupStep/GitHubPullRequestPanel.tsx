@@ -2,6 +2,7 @@ import { useActions, useValues } from 'kea'
 
 import { IconGithub } from '@posthog/icons'
 
+import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
 import { GitHubRepositoryPicker } from 'lib/integrations/GitHubIntegrationHelpers'
 import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
@@ -27,6 +28,7 @@ export function GitHubPullRequestPanel(): JSX.Element {
         pullRequestError,
     } = useValues(setupStepGitHubLogic)
     const {
+        gitHubPanelOpened,
         loadGitHubIntegrations,
         refreshGitHub,
         gitHubConnectOpened,
@@ -34,6 +36,10 @@ export function GitHubPullRequestPanel(): JSX.Element {
         startPullRequest,
         retryPullRequest,
     } = useActions(setupStepGitHubLogic)
+
+    useOnMountEffect(() => {
+        gitHubPanelOpened()
+    })
 
     return (
         <>

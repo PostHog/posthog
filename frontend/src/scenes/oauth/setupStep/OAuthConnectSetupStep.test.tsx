@@ -15,6 +15,7 @@ import { initKeaTests } from '~/test/init'
 import type { TeamBasicType } from '~/types'
 
 import { oauthAuthorizeLogic } from '../oauthAuthorizeLogic'
+import { OAuthSetupTab } from '../setupTab/OAuthSetupTab'
 import { OAuthConnectSetupStep } from './OAuthConnectSetupStep'
 
 async function clickWhenEnabled(container: HTMLElement, dataAttr: string): Promise<void> {
@@ -30,7 +31,7 @@ async function clickWhenEnabled(container: HTMLElement, dataAttr: string): Promi
 
 const GRANTED_PROJECT_ID = 4242
 
-describe('OAuthConnectSetupStep', () => {
+describe('setup options', () => {
     let repositoryProjectIds: string[]
 
     beforeEach(() => {
@@ -84,23 +85,36 @@ describe('OAuthConnectSetupStep', () => {
         cleanup()
     })
 
-    it('keeps a started run after the person goes back and opens the pull request option again', async () => {
-        await waitFor(() => expect(preflightLogic.values.preflight?.wizard_cloud_run_available).toBe(true))
-        const { container } = render(
-            <Provider>
-                <OAuthConnectSetupStep />
-            </Provider>
-        )
+    it.each([
+        { surface: 'setup step', dataAttrPrefix: 'oauth-setup-step', options: () => <OAuthConnectSetupStep /> },
+        {
+            surface: 'setup tab',
+            dataAttrPrefix: 'oauth-setup-tab',
+            options: () => (
+                <OAuthSetupTab
+                    placement="new_tab"
+                    appName="Example app"
+                    setupProject={{ id: MOCK_TEAM_ID, name: 'Current project', organizationName: 'MockHog' }}
+                    oauthClientEventProperties={{ oauth_client_name: 'Example app', oauth_client_id: 'example-client' }}
+                />
+            ),
+        },
+    ])(
+        'on the $surface, keeps a started run after the person goes back and opens the pull request option again',
+        async ({ dataAttrPrefix, options }) => {
+            await waitFor(() => expect(preflightLogic.values.preflight?.wizard_cloud_run_available).toBe(true))
+            const { container } = render(<Provider>{options()}</Provider>)
 
-        await clickWhenEnabled(container, 'oauth-setup-step-option-github')
-        await clickWhenEnabled(container, 'oauth-setup-step-open-pull-request')
-        await screen.findByText(/The setup agent started on example\/sample-project/)
+            await clickWhenEnabled(container, `${dataAttrPrefix}-option-github`)
+            await clickWhenEnabled(container, 'oauth-setup-step-open-pull-request')
+            await screen.findByText(/The setup agent started on example\/sample-project/)
 
-        await clickWhenEnabled(container, 'oauth-setup-step-back')
-        await clickWhenEnabled(container, 'oauth-setup-step-option-github')
+            await clickWhenEnabled(container, `${dataAttrPrefix}-back`)
+            await clickWhenEnabled(container, `${dataAttrPrefix}-option-github`)
 
-        expect(await screen.findByText(/The setup agent started on example\/sample-project/)).toBeInTheDocument()
-    })
+            expect(await screen.findByText(/The setup agent started on example\/sample-project/)).toBeInTheDocument()
+        }
+    )
 
     it('lists repositories from the granted project, not the current one', async () => {
         await waitFor(() => expect(preflightLogic.values.preflight?.wizard_cloud_run_available).toBe(true))

@@ -91,6 +91,8 @@ export type IntegrationConnectSurface =
     | 'onboarding_wizard'
     | 'oauth_setup_step'
     | 'oauth_setup_step_find_existing'
+    | 'oauth_setup_tab'
+    | 'oauth_setup_tab_find_existing'
     | 'inbox_welcome'
     | 'inbox_report'
     | 'inbox_triage'

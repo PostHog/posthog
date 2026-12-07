@@ -30,6 +30,7 @@ import { OAuthAuthorizeEmaIssuer } from './OAuthAuthorizeEmaIssuer'
 import { OAuthAuthorizeLayout } from './OAuthAuthorizeLayout'
 import { oauthAuthorizeLogic } from './oauthAuthorizeLogic'
 import { OAuthAuthorizeReauthentication } from './OAuthAuthorizeReauthentication'
+import { OAuthAuthorizeSetupTab } from './OAuthAuthorizeSetupTab'
 import { LazyOAuthConnectSetupStep } from './setupStep/LazyOAuthConnectSetupStep'
 
 export const OAuthAuthorizeError = ({
@@ -233,7 +234,7 @@ export const OAuthAuthorize = (): JSX.Element => {
     if (authorizationComplete) {
         return (
             <OAuthAuthorizeLayout>
-                <OAuthAuthorizeSuccess appName={appName} />
+                <OAuthAuthorizeSetupTab fallback={<OAuthAuthorizeSuccess appName={appName} />} />
             </OAuthAuthorizeLayout>
         )
     }
@@ -241,7 +242,9 @@ export const OAuthAuthorize = (): JSX.Element => {
     if (isRedirecting) {
         return (
             <OAuthAuthorizeLayout>
-                <OAuthAuthorizeRedirecting appName={appName} redirectUrl={redirectUrl} />
+                <OAuthAuthorizeSetupTab
+                    fallback={<OAuthAuthorizeRedirecting appName={appName} redirectUrl={redirectUrl} />}
+                />
             </OAuthAuthorizeLayout>
         )
     }

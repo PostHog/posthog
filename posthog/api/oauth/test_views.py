@@ -90,6 +90,15 @@ def private_pem_to_public_pem(private_key_pem: str) -> str:
 
 
 MCP_RESOURCE_PARAM = "&resource=https%3A%2F%2Fmcp.posthog.com%2Fmcp"
+DESKTOP_USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
+PHONE_USER_AGENT = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+    "Version/18.1 Mobile/15E148 Safari/604.1"
+)
+OAUTH_PROXY_CALLBACK = "https://oauth-proxy.example.com/oauth/callback/"
 
 
 class TestOAuthAPI(APIBaseTest):
@@ -608,6 +617,55 @@ class TestOAuthAPI(APIBaseTest):
             self.assertEqual(flag_calls[0].kwargs["groups"]["organization"], str(self.organization.id))
             self.assertIs(flag_calls[0].kwargs["send_feature_flag_events"], True)
             self.assertIs(flag_calls[0].kwargs["only_evaluate_locally"], True)
+
+    @parameterized.expand(
+        [
+            ("setup_step_experiment_off", {}, None, "test", DESKTOP_USER_AGENT, "new_tab", 1),
+            ("setup_step_control_keeps_the_organization", {}, "control", "test", DESKTOP_USER_AGENT, None, 0),
+            ("setup_tab_control", {}, False, "control", DESKTOP_USER_AGENT, None, 1),
+            ("phone_browser", {}, None, "test", PHONE_USER_AGENT, None, 0),
+            (
+                "proxied_app_that_opens_by_its_own_scheme",
+                {"redirect_uri": OAUTH_PROXY_CALLBACK},
+                None,
+                "test",
+                DESKTOP_USER_AGENT,
+                "same_tab",
+                1,
+            ),
+        ]
+    )
+    @override_settings(OAUTH_PROXY_CALLBACK_URLS=[OAUTH_PROXY_CALLBACK])
+    @time_machine.travel("2026-03-01 12:00:00", tick=False)
+    @patch("posthoganalytics.get_feature_flag")
+    def test_authorize_offers_the_setup_tab_only_where_the_setup_step_experiment_gives_no_arm(
+        self,
+        _name: str,
+        overrides: dict[str, Any],
+        setup_step_variant: str | bool | None,
+        setup_tab_variant: str,
+        user_agent: str,
+        expected_placement: str | None,
+        expected_setup_tab_evaluations: int,
+        mock_get_feature_flag: MagicMock,
+    ) -> None:
+        variants = {"oauth-connect-setup-step": setup_step_variant, "oauth-connect-setup-tab": setup_tab_variant}
+        mock_get_feature_flag.side_effect = lambda key, *args, **kwargs: variants.get(key)
+        url = self._new_connector_signup_consent_url(overrides)
+        self.confidential_application.redirect_uris = (
+            f"https://example.com/callback {OAUTH_PROXY_CALLBACK} exampleapp://oauth/callback"
+        )
+        self.confidential_application.save()
+
+        response = self.client.get(url, HTTP_USER_AGENT=user_agent)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        app_context = response.context["posthog_app_context"]
+        self.assertEqual(app_context.get("oauth_connect_setup_tab"), expected_placement)
+        self.assertNotIn("oauth_connect_setup_step", app_context)
+        evaluated_flags = [call.args[0] for call in mock_get_feature_flag.call_args_list]
+        self.assertEqual(evaluated_flags.count("oauth-connect-setup-step"), 1)
+        self.assertEqual(evaluated_flags.count("oauth-connect-setup-tab"), expected_setup_tab_evaluations)
 
     @parameterized.expand(
         [

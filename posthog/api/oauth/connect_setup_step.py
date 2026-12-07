@@ -1,4 +1,6 @@
+from collections.abc import Sequence
 from datetime import datetime, timedelta
+from enum import StrEnum
 from urllib.parse import urlparse
 from uuid import UUID
 
@@ -7,18 +9,26 @@ from django.utils import timezone
 from posthog.api.oauth.mcp_resource_scopes import is_trusted_posthog_mcp_resource
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.oauth_pending_connection import PendingOAuthConnection
-from posthog.models.oauth import OAuthRefreshToken
+from posthog.models.oauth import OAuthRefreshToken, proxy_callbacks_on_host_of
 from posthog.models.team.team import Team
 from posthog.models.user import OnboardingSkippedReason, User
 from posthog.ph_client import get_feature_flag_or_none
-from posthog.utils import flag_identity
+from posthog.utils import FlagIdentity, flag_identity
 
 OAUTH_CONNECT_SETUP_STEP_FLAG = "oauth-connect-setup-step"
+OAUTH_CONNECT_SETUP_TAB_FLAG = "oauth-connect-setup-tab"
 
 # An older connector signup who starts another connection also carries the pending connection cookie.
 NEW_SIGNUP_WINDOW = timedelta(hours=24)
 
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_WEB_SCHEMES = frozenset({"http", "https"})
+
+
+# pinned: the consent page reads these values from `oauth_connect_setup_tab`
+class SetupTabPlacement(StrEnum):
+    NEW_TAB = "new_tab"
+    SAME_TAB = "same_tab"
 
 
 def redirects_to_web(redirect_uri: str | None) -> bool:
@@ -66,7 +76,24 @@ def _organization_completed_a_connection(organization_id: UUID) -> bool:
     ).exists()
 
 
-def _shows_connect_setup_step(
+def setup_tab_placement(redirect_uri: str, registered_redirect_uris: Sequence[str]) -> SetupTabPlacement:
+    # A browser shows its "Open <app>?" prompt only while that tab is in front, so a flow that can end on an app's own
+    # URL scheme keeps the setup options in its tab. The region proxy can send the browser to any URI the app registered.
+    destinations = registered_redirect_uris if proxy_callbacks_on_host_of(redirect_uri) else [redirect_uri]
+    if any(urlparse(uri).scheme not in _WEB_SCHEMES for uri in destinations):
+        return SetupTabPlacement.SAME_TAB
+    return SetupTabPlacement.NEW_TAB
+
+
+def is_desktop_browser(user_agent: str | None) -> bool:
+    if not user_agent:
+        return False
+    from user_agents import parse  # noqa: PLC0415 — keeps the heavy dep off the import path
+
+    return parse(user_agent).is_pc
+
+
+def _setup_flag_identity(
     user: User,
     *,
     client_id: str,
@@ -74,7 +101,7 @@ def _shows_connect_setup_step(
     resource: str | None,
     redirect_uri: str | None,
     impersonated: bool,
-) -> bool:
+) -> FlagIdentity | None:
     organization_id = user.current_organization_id
     pending_connection = PendingOAuthConnection.from_cookie_value(pending_connection_cookie)
     if organization_id is None or not is_setup_step_candidate(
@@ -89,27 +116,59 @@ def _shows_connect_setup_step(
         date_joined=user.date_joined,
         now=timezone.now(),
     ):
-        return False
+        return None
     # A person invited into an organization that already sends events has nothing to set up.
     if Team.objects.filter(organization_id=organization_id, ingested_event=True).exists():
-        return False
+        return None
     if _organization_completed_a_connection(organization_id):
-        return False
+        return None
+    return flag_identity(user, user.team, user.organization)
 
-    identity = flag_identity(user, user.team, user.organization)
-    if identity is None:
-        return False
-    # Evaluating the flag sends the experiment exposure, so it runs only for people in the experiment.
-    # Local evaluation keeps the consent page off the network, and a flag it cannot decide shows no step.
-    variant = get_feature_flag_or_none(
-        OAUTH_CONNECT_SETUP_STEP_FLAG,
+
+def _evaluate_flag_locally(flag: str, identity: FlagIdentity) -> str | bool | None:
+    # Local evaluation keeps the consent page off the network, and a flag it cannot decide shows nothing.
+    return get_feature_flag_or_none(
+        flag,
         identity.distinct_id,
         groups=identity.groups,
         person_properties=identity.person_properties,
         group_properties=identity.group_properties,
         only_evaluate_locally=True,
     )
-    return variant == "test"
+
+
+def _connect_setup_context(
+    user: User,
+    *,
+    client_id: str,
+    pending_connection_cookie: str | None,
+    resource: str | None,
+    redirect_uri: str | None,
+    registered_redirect_uris: Sequence[str],
+    user_agent: str | None,
+    impersonated: bool,
+) -> dict[str, object]:
+    identity = _setup_flag_identity(
+        user,
+        client_id=client_id,
+        pending_connection_cookie=pending_connection_cookie,
+        resource=resource,
+        redirect_uri=redirect_uri,
+        impersonated=impersonated,
+    )
+    if identity is None:
+        return {}
+    # Evaluating a flag sends its experiment exposure, so each flag runs only for people its experiment can enroll.
+    setup_step_variant = _evaluate_flag_locally(OAUTH_CONNECT_SETUP_STEP_FLAG, identity)
+    if setup_step_variant == "test":
+        return {"oauth_connect_setup_step": True}
+    # An organization the setup step experiment enrolled stays in that experiment only. The setup tab is untried in
+    # mobile and in-app browsers, where a second tab could take the place of the page the app waits on.
+    if setup_step_variant or redirect_uri is None or not is_desktop_browser(user_agent):
+        return {}
+    if _evaluate_flag_locally(OAUTH_CONNECT_SETUP_TAB_FLAG, identity) != "test":
+        return {}
+    return {"oauth_connect_setup_tab": setup_tab_placement(redirect_uri, registered_redirect_uris).value}
 
 
 def connect_setup_step_context(
@@ -119,25 +178,28 @@ def connect_setup_step_context(
     pending_connection_cookie: str | None,
     resource: str | None,
     redirect_uri: str | None,
+    registered_redirect_uris: Sequence[str],
+    user_agent: str | None,
     impersonated: bool,
-) -> dict[str, bool]:
+) -> dict[str, object]:
     try:
-        shows_step = _shows_connect_setup_step(
+        return _connect_setup_context(
             user,
             client_id=client_id,
             pending_connection_cookie=pending_connection_cookie,
             resource=resource,
             redirect_uri=redirect_uri,
+            registered_redirect_uris=registered_redirect_uris,
+            user_agent=user_agent,
             impersonated=impersonated,
         )
     except Exception as error:
         capture_exception(
             error,
             {
-                "feature_flag": OAUTH_CONNECT_SETUP_STEP_FLAG,
+                "feature_flags": [OAUTH_CONNECT_SETUP_STEP_FLAG, OAUTH_CONNECT_SETUP_TAB_FLAG],
                 "oauth_client_id": client_id,
                 "organization_id": user.current_organization_id,
             },
         )
         return {}
-    return {"oauth_connect_setup_step": True} if shows_step else {}
