@@ -1642,8 +1642,15 @@ class LogsViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet):
         )
 
     def _session_team_has_logs(self) -> bool:
+        user = self.request.user
         try:
-            return team_has_logs(self.team, cache_negative=True)
+            return team_has_logs(
+                self.team,
+                cache_negative=True,
+                restricted_properties=access_control_api.get_restricted_properties_with_group_type_index_for_team(
+                    user=user if isinstance(user, User) else None, team_id=self.team_id
+                ),
+            )
         except (NetworkError, SocketTimeoutError):
             # The logs cluster drops connections for short periods. Replay shows an empty logs panel for
             # the recording instead of an error. The answer is not cached, so the next recording open checks again.
