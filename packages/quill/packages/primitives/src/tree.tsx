@@ -68,11 +68,6 @@ interface FlatRow<T extends TreeNode> {
 
 const TYPEAHEAD_TIMEOUT_MS = 500
 
-/** Quotes and backslashes are escaped as themselves; line breaks can't stand in a CSS string, so they become hex escapes. */
-function escapeAttributeValue(value: string): string {
-    return value.replace(/["\\]/g, '\\$&').replace(/[\n\r\f]/g, (char) => `\\${char.charCodeAt(0).toString(16)} `)
-}
-
 const TreeRowFocusedContext = React.createContext(true)
 
 function isBranchNode(node: TreeNode): boolean {
@@ -144,13 +139,9 @@ function TreeInner<T extends TreeNode>(
 ): React.ReactElement {
     const containerRef = React.useRef<HTMLDivElement>(null)
     const listRef = React.useRef<HTMLDivElement>(null)
-    const getRowElement = React.useCallback(
-        (id: string): HTMLElement | undefined =>
-            containerRef.current?.querySelector<HTMLElement>(
-                `[role="treeitem"][data-tree-item-id="${escapeAttributeValue(id)}"]`
-            ) ?? undefined,
-        []
-    )
+    // Ids are user data such as table and column names, so they stay off the DOM where autocapture would read them.
+    const rowElements = React.useRef(new Map<string, HTMLElement>())
+    const getRowElement = React.useCallback((id: string): HTMLElement | undefined => rowElements.current.get(id), [])
     const pendingFocus = React.useRef<string | null>(null)
     const typeahead = React.useRef<{ buffer: string; timer: ReturnType<typeof setTimeout> | undefined }>({
         buffer: '',
@@ -497,7 +488,6 @@ function TreeInner<T extends TreeNode>(
             'aria-busy': loading || undefined,
             title: node.disabledReason ?? extra.title,
             'data-slot': 'tree-item',
-            'data-tree-item-id': node.id,
             'data-section': node.section ? '' : undefined,
             'data-focused': focused ? '' : undefined,
             className: cn('quill-tree__item group/tree-item', extra.className),
@@ -539,17 +529,24 @@ function TreeInner<T extends TreeNode>(
                 </TreeRowFocusedContext.Provider>
             </>
         )
+        const registerRow = (element: HTMLElement | null): void => {
+            if (element) {
+                rowElements.current.set(node.id, element)
+            } else {
+                rowElements.current.delete(node.id)
+            }
+        }
         const menu = renderContextMenu?.(node)
         if (menu !== null && menu !== undefined && menu !== false) {
             return (
                 <ContextMenu key={node.id}>
-                    <ContextMenuTrigger {...rowProps}>{content}</ContextMenuTrigger>
+                    <ContextMenuTrigger ref={registerRow} {...rowProps}>{content}</ContextMenuTrigger>
                     <ContextMenuContent>{menu}</ContextMenuContent>
                 </ContextMenu>
             )
         }
         return (
-            <div key={node.id} {...rowProps}>
+            <div key={node.id} ref={registerRow} {...rowProps}>
                 {content}
             </div>
         )

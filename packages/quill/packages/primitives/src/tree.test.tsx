@@ -8,7 +8,8 @@ interface Node extends TreeNode {
     children?: Node[]
 }
 
-// Ids come from user data such as property names, so keyboard moves must find rows whatever the id holds.
+// Ids come from user data such as property names, so keyboard moves must find rows whatever the id holds,
+// and the id must stay out of the DOM, where autocapture would send it.
 const BREAD_ID = 'bread "loaf"\nslice\\'
 
 const ITEMS: Node[] = [
@@ -81,6 +82,7 @@ describe('Tree', () => {
         expect(banana.getAttribute('aria-posinset')).toBe('2')
         expect(banana.getAttribute('aria-setsize')).toBe('2')
         expect(banana.hasAttribute('aria-expanded')).toBe(false)
+        expect(document.body.innerHTML).not.toContain('loaf')
     })
 
     it('keeps exactly one row in the tab order', async () => {
