@@ -1,0 +1,92 @@
+"""Handlers that the isolation tests run in forkserver children. `request.args["behaviour"]` picks one."""
+
+import os
+import signal
+import resource
+import threading
+from pathlib import Path
+from typing import Any
+
+from products.warehouse_sources.backend.facade.connector_gateway import ActionRequest, ConnectorAction, JsonValue
+
+from ..actions import ActionFailed, ActionRegistry, Deadline
+
+# The forkserver imports this module, so it must not import conftest, which loads the Flight client.
+ACTION = ConnectorAction.SOURCE_VALIDATE_CREDENTIALS
+
+
+def _wait_for_release(args: dict[str, Any]) -> JsonValue:
+    Path(args["pid_file"]).write_text(str(os.getpid()))
+    release = Path(args["release_file"]) if "release_file" in args else None
+    # Runs until the release file appears, or until the forkserver kills the child.
+    while release is None or not release.exists():
+        threading.Event().wait(0.01)
+    return {"released": True}
+
+
+def _limits() -> JsonValue:
+    status = dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines())
+    return {
+        "no_new_privs": status["NoNewPrivs"].strip(),
+        "oom_score_adj": Path("/proc/self/oom_score_adj").read_text().strip(),
+        "core": list(resource.getrlimit(resource.RLIMIT_CORE)),
+        "cpu": list(resource.getrlimit(resource.RLIMIT_CPU)),
+        "open_files": list(resource.getrlimit(resource.RLIMIT_NOFILE)),
+        "address_space": list(resource.getrlimit(resource.RLIMIT_AS)),
+        "open_fds": _open_fds(),
+    }
+
+
+def _open_fds() -> dict[str, str]:
+    targets = {}
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            targets[fd] = os.readlink(f"/proc/self/fd/{fd}")
+        except FileNotFoundError:
+            continue
+    return targets
+
+
+def _burn_cpu() -> JsonValue:
+    # The child's own limit is at least 2 CPU seconds. A lower soft limit keeps the test short.
+    _, hard = resource.getrlimit(resource.RLIMIT_CPU)
+    resource.setrlimit(resource.RLIMIT_CPU, (1, hard))
+    while True:
+        pass
+
+
+def _use_the_orm() -> JsonValue:
+    from posthog.models import Team  # noqa: PLC0415 - needs Django, which only the full bootstrap sets up
+
+    Team.objects.first()
+    return None
+
+
+def handle(request: ActionRequest, deadline: Deadline) -> JsonValue:
+    args = request.args
+    match args["behaviour"]:
+        case "ok":
+            return {"pid": os.getpid()}
+        case "source_error":
+            raise ActionFailed("the source refused the credentials", enum_code="invalid_credentials")
+        case "internal":
+            raise ValueError("the handler broke")
+        case "limits":
+            return _limits()
+        case "allocate":
+            return len(bytearray(8 * 1024**3))
+        case "burn_cpu":
+            return _burn_cpu()
+        case "exit":
+            os._exit(3)
+        case "segfault":
+            os.kill(os.getpid(), signal.SIGSEGV)
+            return None
+        case "wait":
+            return _wait_for_release(args)
+        case "orm":
+            return _use_the_orm()
+    raise AssertionError(f"unknown behaviour {args['behaviour']}")
+
+
+REGISTRY = ActionRegistry([(ACTION, handle)])
