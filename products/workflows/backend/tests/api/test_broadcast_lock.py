@@ -8,6 +8,7 @@ from django.db import connections
 
 import requests
 from parameterized import parameterized
+from urllib3 import HTTPConnectionPool
 from urllib3.connection import HTTPConnection
 from urllib3.exceptions import MaxRetryError, NewConnectionError, ProtocolError
 
@@ -272,7 +273,11 @@ class TestSentBroadcastLock(_BroadcastFixtures, APIBaseTest):
             (
                 "connection_refused",
                 requests.ConnectionError(
-                    MaxRetryError(None, "/", NewConnectionError(HTTPConnection("localhost"), "Connection refused"))
+                    MaxRetryError(
+                        HTTPConnectionPool("localhost"),
+                        "/",
+                        NewConnectionError(HTTPConnection("localhost"), "Connection refused"),
+                    )
                 ),
                 200,
             ),

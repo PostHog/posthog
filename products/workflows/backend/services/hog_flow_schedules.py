@@ -227,11 +227,11 @@ class _ScheduledRunDispatch:
 
 
 def _fail_batch_dispatch(error: Exception, claim: ScheduledRun) -> NoReturn:
-    # A 5xx can follow the enqueue, so only a rejection or a connect timeout proves no resolver runs.
+    # A 5xx can follow the enqueue, so only a rejection or a connection that never opened proves no resolver runs.
     if isinstance(error, requests.HTTPError):
         queued_nothing = error.response is not None and error.response.status_code < 500
     else:
-        queued_nothing = isinstance(error, requests.ConnectTimeout)
+        queued_nothing = dispatch_never_connected(error)
     within_window = claim.claimed_run_at and timezone.now() - claim.claimed_run_at < BATCH_DISPATCH_RETRY_WINDOW
     if queued_nothing and within_window:
         _return_to_due([claim])
