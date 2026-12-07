@@ -1,4 +1,4 @@
-import posthog, { BeforeSendFn, PostHogConfig } from 'posthog-js'
+import posthog, { BeforeSendFn, CapturedNetworkRequest, PostHogConfig } from 'posthog-js'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { redactAIObservabilityUrls } from 'lib/utils/aiObservabilityUrlRedaction'
@@ -36,6 +36,13 @@ const suppressPassiveTelemetryLastSeen: BeforeSendFn = (event) => {
         return { ...event, properties: { ...event.properties, $update_person_last_seen_at: false } }
     }
     return event
+}
+
+// A sent email's HTML holds the recipient's values, and the email viewers fetch it to frame it with the preview policy.
+const SENT_EMAIL_CONTENT = /\/hog_flows\/[^/?#]+\/assets\/content\//
+
+function withoutSentEmailBodies(request: CapturedNetworkRequest): CapturedNetworkRequest {
+    return SENT_EMAIL_CONTENT.test(request.name) ? { ...request, responseBody: undefined } : request
 }
 
 let removeMobileHandoff: (() => void) | undefined
@@ -283,6 +290,7 @@ export function loadPostHogJS(): void {
                 blockSelector: '.ph-replay-block',
                 streamNetworkBody: true,
                 captureJsonLd: false,
+                maskCapturedNetworkRequestFn: withoutSentEmailBodies,
             },
             person_profiles: 'always',
             // posthog-js patches fetch to add X-POSTHOG-* tracing headers to these hosts. In OAuth

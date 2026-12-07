@@ -1,6 +1,6 @@
 import { MOCK_DEFAULT_ORGANIZATION, MOCK_DEFAULT_TEAM, MOCK_DEFAULT_USER } from 'lib/api.mock'
 
-import posthog, { CaptureResult, PostHog, PostHogConfig } from 'posthog-js'
+import posthog, { CaptureResult, CapturedNetworkRequest, PostHog, PostHogConfig } from 'posthog-js'
 
 import { networkMetricName } from 'lib/utils/networkMetricName'
 
@@ -252,6 +252,16 @@ describe('loadPostHogJS', () => {
 
         expect(result?.properties?.retained).toBe(true)
         expect(result?.properties?.$update_person_last_seen_at).toBe(passive ? false : undefined)
+    })
+
+    it.each([
+        ['https://us.posthog.com/api/projects/2/hog_flows/0190f1a2/assets/content/?invocation_id=i&action_id=a', true],
+        ['https://us.posthog.com/api/projects/2/hog_flows/0190f1a2/assets/?limit=20', false],
+    ])('keeps the body of %s out of replay when it is a sent email', (url, dropped) => {
+        const mask = initConfigFor({ run_mode: 'US' }, false).session_recording?.maskCapturedNetworkRequestFn
+        const request = { name: url, responseBody: '<p>Hi Ada, your code is 123456</p>' } as CapturedNetworkRequest
+
+        expect(mask!(request)?.responseBody).toBe(dropped ? undefined : request.responseBody)
     })
 
     it('redacts invite ids from captured URLs', () => {

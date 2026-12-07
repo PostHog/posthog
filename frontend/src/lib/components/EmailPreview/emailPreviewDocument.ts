@@ -35,6 +35,25 @@ function removeOutsideThePolicy(root: ParentNode): void {
     root.querySelectorAll('template').forEach((template) => removeOutsideThePolicy(template.content))
 }
 
+// Serializing can turn text into markup: text inside an svg `style` is written out raw, so the frame parses a tag
+// there that the removal above never saw. Cleaning until the output stops changing removes such a tag too. An email
+// that still changes after these passes is built to evade them, so its preview stays empty.
+const MAX_CLEANING_PASSES = 4
+
+function cleanedEmail(html: string): string {
+    let current = html
+    for (let pass = 0; pass < MAX_CLEANING_PASSES; pass++) {
+        const doc = new DOMParser().parseFromString(current, 'text/html')
+        removeOutsideThePolicy(doc)
+        const next = doctypeOf(doc) + doc.documentElement.outerHTML
+        if (next === current) {
+            return next
+        }
+        current = next
+    }
+    return ''
+}
+
 /**
  * Builds the document a sandboxed email preview frame renders, with remote resources blocked until `loadRemote`.
  *
@@ -45,9 +64,7 @@ function removeOutsideThePolicy(root: ParentNode): void {
  * the preview.
  */
 export function emailPreviewDocument(html: string, { loadRemote }: { loadRemote: boolean }): string {
-    const doc = new DOMParser().parseFromString(html, 'text/html')
-    removeOutsideThePolicy(doc)
-    const email = doctypeOf(doc) + doc.documentElement.outerHTML
+    const email = cleanedEmail(html)
 
     const policy = loadRemote ? IMAGES_POLICY : BLOCKED_POLICY
     const head = `<meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="referrer" content="no-referrer"><base target="_blank">`

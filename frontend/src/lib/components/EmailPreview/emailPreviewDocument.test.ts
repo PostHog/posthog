@@ -43,6 +43,10 @@ describe('emailPreviewDocument', () => {
         ],
         ['a hint in a template', '<template><link rel="preconnect" href="https://attacker.example"></template>'],
         [
+            'a refresh that only becomes a tag when the frame parses the output again',
+            '<form><math><mtext></form><form><mglyph><style></math><meta http-equiv="refresh" content="0;url=https://attacker.example/">',
+        ],
+        [
             'a refresh in a declarative shadow root',
             '<div><template shadowrootmode="open"><meta http-equiv="refresh" content="0;url=https://attacker.example/"></template></div>',
         ],
