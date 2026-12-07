@@ -1,3 +1,4 @@
+import type { ExperimentMetricResult, ExperimentMetricResultRow } from './ExperimentResultsView'
 import type { ExperimentData, ExperimentListData, ExperimentResultsData } from './index'
 
 export const runningExperiment: ExperimentData = {
@@ -299,6 +300,7 @@ export const resultsGetResults: ExperimentResultsData = {
     },
     _posthogUrl: 'https://us.posthog.com/project/1/experiments/2',
 }
+
 const LONG_NAME =
     'Checkout redesign with progressive disclosure of shipping options and a reordered payment step for returning customers on mobile web'
 const LONG_DESCRIPTION =
@@ -452,12 +454,10 @@ export const loadFakeExperimentDetail = async (experiment: ExperimentData): Prom
     return { ...longContentExperiment, id: experiment.id, name: experiment.name }
 }
 
-type Stats = NonNullable<NonNullable<ExperimentResultsData['results']>[number]['result']>
-
-const meanResult = (variantCount: number, longKeys = false): Stats => ({
+const meanResult = (variantKeys: string[]): ExperimentMetricResult => ({
     baseline: { key: 'control', number_of_samples: 12034, sum: 498211, sum_squares: 30_000_000 },
-    variant_results: Array.from({ length: variantCount }, (_, i) => ({
-        key: longKeys ? manyVariants[(i % 7) + 1].key : `test-${i + 1}`,
+    variant_results: variantKeys.map((key, i) => ({
+        key,
         method: 'bayesian' as const,
         number_of_samples: 11900 + i * 37,
         sum: 498211 * (1 + (i - 2) * 0.03),
@@ -468,7 +468,7 @@ const meanResult = (variantCount: number, longKeys = false): Stats => ({
     })),
 })
 
-const funnelFrequentist = (pValue: number | null): Stats => ({
+const funnelFrequentist = (pValue: number | null): ExperimentMetricResult => ({
     baseline: { key: 'control', number_of_samples: 5000, sum: 400, step_counts: [400] },
     variant_results: [
         {
@@ -484,7 +484,7 @@ const funnelFrequentist = (pValue: number | null): Stats => ({
     ],
 })
 
-const missingStats: Stats = {
+const missingStats: ExperimentMetricResult = {
     baseline: { key: 'control', number_of_samples: 0, sum: 0 },
     variant_results: [
         { key: 'test', number_of_samples: 0, sum: 0 },
@@ -492,7 +492,7 @@ const missingStats: Stats = {
     ],
 }
 
-const percentileResult: Stats = {
+const percentileResult: ExperimentMetricResult = {
     baseline: { key: 'control', number_of_samples: 3000, sum: 2700, quantile_grid: [1830, 1700, 1950] },
     variant_results: [
         {
@@ -507,14 +507,12 @@ const percentileResult: Stats = {
     ],
 }
 
-type MetricRow = NonNullable<NonNullable<NonNullable<ExperimentResultsData['metrics']>['primary']>['results']>[number]
-
 const metricRow = (
     index: number,
     name: string | null,
-    data: Stats | null,
+    data: ExperimentMetricResult | null,
     goal: string | null = 'increase'
-): MetricRow => ({
+): ExperimentMetricResultRow => ({
     index,
     metric: { uuid: `00000000-0000-4000-8000-0000000000${String(index).padStart(2, '0')}`, name, goal },
     data,
@@ -528,7 +526,7 @@ export const manyMetricsResults: ExperimentResultsData = {
                 metricRow(
                     0,
                     'Checkout completed within the same session after viewing the redesigned shipping summary card',
-                    meanResult(7, true)
+                    meanResult(manyVariants.slice(1).map((variant) => variant.key))
                 ),
                 metricRow(1, 'Checkout completion rate', funnelFrequentist(0.0004)),
                 metricRow(2, 'Time to first paint on the payment step (p90)', percentileResult, 'decrease'),
@@ -538,9 +536,9 @@ export const manyMetricsResults: ExperimentResultsData = {
         },
         secondary: {
             results: [
-                metricRow(0, 'Average order value', meanResult(2)),
-                metricRow(1, 'Items per order', meanResult(2)),
-                metricRow(2, null, meanResult(2)),
+                metricRow(0, 'Average order value', meanResult(['test-1', 'test-2'])),
+                metricRow(1, 'Items per order', meanResult(['test-1', 'test-2'])),
+                metricRow(2, null, meanResult(['test-1', 'test-2'])),
                 metricRow(3, 'Newsletter sign ups', funnelFrequentist(0.2)),
                 metricRow(4, 'Saved card usage', missingStats),
             ],
