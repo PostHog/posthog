@@ -770,7 +770,7 @@ class TestEmail(APIBaseTest, ClickhouseTestMixin):
         elif case == "no_access_to_the_project":
             restrict_project(team, plain_members=[membership])
 
-        with override_instance_config("EMAIL_ENABLED", case != "email_unavailable"):
+        with override_settings(EMAIL_ENABLED=case != "email_unavailable"):
             send_cohort_realtime_ready_email(team.id, 42, "Buyers", user.id, "2026-11-27T15:25:46.123456+00:00")
 
         MockEmailMessage.assert_not_called()
