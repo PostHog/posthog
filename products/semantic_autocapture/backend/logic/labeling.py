@@ -28,12 +28,14 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from itertools import combinations
+from typing import Literal
 
 from openai import OpenAI
 from openai.types.chat import ChatCompletionMessageParam
 from openai.types.shared_params import ResponseFormatJSONSchema
 from pydantic import BaseModel, ConfigDict
 
+from posthog.dataclasses import frozen
 from posthog.llm.gateway_client import build_openai_client, team_distinct_id
 
 from ..facade.contracts import (
@@ -341,10 +343,10 @@ def merge_near_duplicates(
     position."""
     clicks = [_clicks(label, signatures) for label in labels]
     by_anchor: dict[int, list[int]] = {}
-    for anchor, candidate in shortlist_merges(labels, signatures):
-        candidates = by_anchor.setdefault(anchor, [])
+    for pair in shortlist_merges(labels, signatures):
+        candidates = by_anchor.setdefault(pair.anchor, [])
         if len(candidates) < MAX_CANDIDATES_PER_CHECK:
-            candidates.append(candidate)
+            candidates.append(pair.candidate)
     checks = sorted(by_anchor.items(), key=lambda check: (-clicks[check[0]], check[0]))
     with ThreadPoolExecutor(max_workers=LABEL_CONCURRENCY) as pool:
         decided = list(
@@ -385,29 +387,44 @@ def merge_near_duplicates(
     return result
 
 
-def shortlist_merges(labels: list[ClusterLabel], signatures: list[InteractionSignature]) -> list[tuple[int, int]]:
+@frozen
+class _MergePair:
+    """Two label positions that may be one action: the more used event first."""
+
+    anchor: int
+    candidate: int
+
+
+@frozen
+class _MergeKey:
+    """Something two events can share that suggests they are one action."""
+
+    kind: Literal["href", "control", "label"]
+    value: str
+    href: str
+
+
+def shortlist_merges(labels: list[ClusterLabel], signatures: list[InteractionSignature]) -> list[_MergePair]:
     """Pairs of label positions likely to be one action, the more used first, strongest evidence first."""
     named = [position for position, label in enumerate(labels) if label.name and label.members]
     clicks = {position: _clicks(labels[position], signatures) for position in named}
     rank = {position: shown for shown, position in enumerate(sorted(named, key=lambda p: (-clicks[p], p)))}
 
-    holders: dict[tuple[str, str, str], list[int]] = {}
+    holders: dict[_MergeKey, list[int]] = {}
     for position in named:
         for key in _merge_keys(labels[position], signatures):
             holders.setdefault(key, []).append(position)
-    evidence: dict[tuple[int, int], set[str]] = {}
+    evidence: dict[_MergePair, set[str]] = {}
     for key, positions in holders.items():
         # A link target shared by many events is a popular page, not a generic control, so it keeps counting.
-        if len(positions) < 2 or (key[0] != "href" and len(positions) > MAX_EVENTS_PER_KEY):
+        if len(positions) < 2 or (key.kind != "href" and len(positions) > MAX_EVENTS_PER_KEY):
             continue
         for first, second in combinations(positions, 2):
-            pair = (first, second) if rank[first] < rank[second] else (second, first)
-            evidence.setdefault(pair, set()).add(key[0])
+            evidence.setdefault(_by_rank(first, second, rank), set()).add(key.kind)
     for first, second in combinations(named, 2):
         kind = _name_evidence(labels[first].name, labels[second].name)
         if kind:
-            pair = (first, second) if rank[first] < rank[second] else (second, first)
-            evidence.setdefault(pair, set()).add(kind)
+            evidence.setdefault(_by_rank(first, second, rank), set()).add(kind)
 
     # Words in names only rank a pair, because alone they mislead: web_analytics_opened is a run of words in
     # web_analytics_opened_web_vitals_tab, which opens another page, and feature_flags_tab_opened (the tabs)
@@ -415,32 +432,38 @@ def shortlist_merges(labels: list[ClusterLabel], signatures: list[InteractionSig
     pairs = [
         pair
         for pair, kinds in evidence.items()
-        if kinds - NAME_EVIDENCE and not _kept_apart(labels[pair[0]], labels[pair[1]], signatures)
+        if kinds - NAME_EVIDENCE and not _kept_apart(labels[pair.anchor], labels[pair.candidate], signatures)
     ]
     pairs.sort(
         key=lambda pair: (
             -sum(MERGE_EVIDENCE_WEIGHTS[kind] for kind in evidence[pair]),
-            -min(clicks[pair[0]], clicks[pair[1]]),
-            rank[pair[0]],
-            rank[pair[1]],
+            -min(clicks[pair.anchor], clicks[pair.candidate]),
+            rank[pair.anchor],
+            rank[pair.candidate],
         )
     )
     return pairs[:MAX_MERGE_PAIRS]
 
 
-def _merge_keys(label: ClusterLabel, signatures: list[InteractionSignature]) -> set[tuple[str, str, str]]:
-    keys: set[tuple[str, str, str]] = set()
+def _by_rank(first: int, second: int, rank: dict[int, int]) -> _MergePair:
+    if rank[first] < rank[second]:
+        return _MergePair(anchor=first, candidate=second)
+    return _MergePair(anchor=second, candidate=first)
+
+
+def _merge_keys(label: ClusterLabel, signatures: list[InteractionSignature]) -> set[_MergeKey]:
+    keys: set[_MergeKey] = set()
     for index in label.members:
         signature = signatures[index]
         # A button with a link target sits inside a link, such as Dismiss on a notice that links to a page, so
         # the target says where the notice leads, not what the button does.
         if signature.href and signature.target_tag == "a":
-            keys.add(("href", signature.href, ""))
+            keys.add(_MergeKey(kind="href", value=signature.href, href=""))
         # A label or identifier with another link target leads somewhere else, so the target is part of the key.
         if signature.data_attr:
-            keys.add(("control", signature.data_attr, signature.href))
+            keys.add(_MergeKey(kind="control", value=signature.data_attr, href=signature.href))
         if signature.label and not signature.label_is_value:
-            keys.add(("label", signature.label.strip().lower(), signature.href))
+            keys.add(_MergeKey(kind="label", value=signature.label.strip().lower(), href=signature.href))
     return keys
 
 

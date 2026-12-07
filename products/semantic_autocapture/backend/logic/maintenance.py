@@ -20,6 +20,7 @@ from openai.types.chat import ChatCompletionMessageParam
 from openai.types.shared_params import ResponseFormatJSONSchema
 from pydantic import BaseModel, ConfigDict
 
+from posthog.dataclasses import frozen
 from posthog.llm.gateway_client import team_distinct_id
 
 from ..facade.contracts import (
@@ -165,10 +166,10 @@ def maintain_events(
     confirmed: defaultdict[int, dict[int, tuple[float, str]]] = defaultdict(dict)
     claims: defaultdict[int, list[int]] = defaultdict(list)
     for (event, _), decisions in zip(jobs, decided):
-        for index, distance, same_event, reason in decisions:
-            if same_event:
-                confirmed[event][index] = (distance, reason)
-                claims[index].append(event)
+        for decision in decisions:
+            if decision.same_event:
+                confirmed[event][decision.index] = (decision.distance, decision.reason)
+                claims[decision.index].append(event)
 
     winner = {index: _nearest_clear(index, events, confirmed) for index, events in claims.items()}
     matches: list[MaintenanceMatch] = []
@@ -257,6 +258,16 @@ def _steps_for(
     return {index: step for step in action.steps for index in step.members if index in settled}
 
 
+@frozen
+class _Decision:
+    """The model's answer on whether one unseen signature belongs to an approved event."""
+
+    index: int
+    distance: float
+    same_event: bool
+    reason: str
+
+
 def _check(
     llm: OpenAI,
     team_id: int,
@@ -264,7 +275,7 @@ def _check(
     batch: list[tuple[int, float]],
     signatures: list[InteractionSignature],
     interpretations: list[SignatureInterpretation],
-) -> list[tuple[int, float, bool, str]]:
+) -> list[_Decision]:
     examples = "\n".join(f"- {example.reading.sentence}" for example in event.examples[:EXAMPLES_SHOWN])
     lines = []
     for position, (index, _) in enumerate(batch):
@@ -293,11 +304,11 @@ def _check(
     decisions = {decision.index: decision for decision in parsed.interactions}
     # A missing decision counts as a no, the cautious answer for a step that would change an approved event.
     return [
-        (
-            index,
-            distance,
-            bool(decisions.get(position) and decisions[position].same_event),
-            decisions[position].reason.strip() if position in decisions else "",
+        _Decision(
+            index=index,
+            distance=distance,
+            same_event=bool(decisions.get(position) and decisions[position].same_event),
+            reason=decisions[position].reason.strip() if position in decisions else "",
         )
         for position, (index, distance) in enumerate(batch)
     ]

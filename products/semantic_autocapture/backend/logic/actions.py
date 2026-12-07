@@ -6,6 +6,8 @@ from fnmatch import fnmatchcase
 from itertools import combinations
 from typing import Any
 
+from posthog.dataclasses import frozen
+
 from ..facade.contracts import ClusterLabel, InteractionSignature, ProposedAction, ProposedActionStep
 from .rendering import target_index
 from .signatures import ANCESTOR_ROLES, LABEL_MAX_LENGTH
@@ -235,24 +237,33 @@ def _step(signature: InteractionSignature, constraints: dict[str, str], members:
     )
 
 
-def _selector_part(part: str) -> tuple[str, str] | None:
-    """The attribute and the unescaped value of one `[attribute="value"]` part of a selector."""
+@frozen
+class _SelectorPart:
+    """One `[attribute="value"]` part of a selector, with the value unescaped."""
+
+    attribute: str
+    value: str
+
+
+def _selector_part(part: str) -> _SelectorPart | None:
     parsed = re.fullmatch(r'\[([^=\]]+)="(.*)"\]', part)
     if parsed is None:
         return None
-    return parsed.group(1), parsed.group(2).replace('\\"', '"').replace("\\\\", "\\")
+    return _SelectorPart(attribute=parsed.group(1), value=parsed.group(2).replace('\\"', '"').replace("\\\\", "\\"))
 
 
 def _selector_part_matches(part: str, signature: InteractionSignature) -> bool:
     parsed = _selector_part(part)
     if parsed is None:
         return False
-    attribute, value = parsed
-    if attribute == "role":
-        return ANCESTOR_ROLES.get(value) == signature.ancestor or f'attr__role="{value}"' in signature.sample_chain
+    if parsed.attribute == "role":
+        return (
+            ANCESTOR_ROLES.get(parsed.value) == signature.ancestor
+            or f'attr__role="{parsed.value}"' in signature.sample_chain
+        )
     # An Action selector matches the attribute on any element of the chain. The sample chain can be cut short, so
     # the signature's own fields also count, which errs towards a match and so towards caution.
-    return f'attr__{attribute}="{value}"' in signature.sample_chain or value in (
+    return f'attr__{parsed.attribute}="{parsed.value}"' in signature.sample_chain or parsed.value in (
         signature.data_attr,
         signature.label,
         signature.ancestor,
@@ -336,13 +347,10 @@ def _required_values(step: ProposedActionStep) -> list[set[str]]:
     required = []
     for part in _SELECTOR_PART.findall(step.selector or ""):
         parsed = _selector_part(part)
-        if parsed is None:
+        if parsed is None or not parsed.value or '"' in parsed.value or "\\" in parsed.value:
             continue
-        attribute, value = parsed
-        if not value or '"' in value or "\\" in value:
-            continue
-        phrase = ANCESTOR_ROLES.get(value) if attribute == "role" else None
-        required.append({value, phrase} if phrase else {value})
+        phrase = ANCESTOR_ROLES.get(parsed.value) if parsed.attribute == "role" else None
+        required.append({parsed.value, phrase} if phrase else {parsed.value})
     if step.text and "\\" not in step.text:
         required.append({step.text, step.text.replace('"', '\\"')})
     return required

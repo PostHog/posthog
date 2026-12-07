@@ -18,6 +18,7 @@ from posthog.hogql.property import apply_path_cleaning
 from posthog.hogql.query import execute_hogql_query
 
 from posthog.clickhouse.client.connection import Workload
+from posthog.dataclasses import frozen
 from posthog.models.element.element import wanted_attribute_entries
 from posthog.models.team import Team
 
@@ -271,15 +272,27 @@ def extract_signatures(team: Team, params: SignatureExtractionInput) -> list[Int
     return merge_value_labels([InteractionSignature(**dict(zip(columns, row))) for row in response.results or []])
 
 
-def value_label_controls(signatures: list[InteractionSignature]) -> set[tuple[str, str]]:
+@frozen
+class _IdentifiedControl:
+    """One control across pages: its identifier and its link target."""
+
+    identifier: str
+    href: str
+
+
+def _identified_control(signature: InteractionSignature) -> _IdentifiedControl:
+    return _IdentifiedControl(identifier=signature.data_attr, href=signature.href)
+
+
+def value_label_controls(signatures: list[InteractionSignature]) -> set[_IdentifiedControl]:
     """Identifier and link target pairs whose labels vary, so the label is a value rather than a name."""
     # A shared identifier, such as a row's "more" button, can carry a fixed accessible name that differs from page
     # to page, and the same name can come in different letter case. Neither makes the label a value, so labels are
     # compared without case and one page must show more than one of them.
-    labels: defaultdict[tuple[str, str], defaultdict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+    labels: defaultdict[_IdentifiedControl, defaultdict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
     for signature in signatures:
         if signature.data_attr and signature.label:
-            labels[(signature.data_attr, signature.href)][signature.path].add(signature.label.casefold())
+            labels[_identified_control(signature)][signature.path].add(signature.label.casefold())
     return {
         control
         for control, pages in labels.items()
@@ -294,9 +307,9 @@ def merge_value_labels(signatures: list[InteractionSignature]) -> list[Interacti
     if not controls:
         return signatures
     # One example per control on every page, so the same control reads the same wherever it appears.
-    example: dict[tuple[str, str], InteractionSignature] = {}
+    example: dict[_IdentifiedControl, InteractionSignature] = {}
     for signature in signatures:
-        control = (signature.data_attr, signature.href)
+        control = _identified_control(signature)
         if control not in controls:
             continue
         best = example.get(control)
@@ -305,7 +318,7 @@ def merge_value_labels(signatures: list[InteractionSignature]) -> list[Interacti
     merged: dict[tuple[str, ...], InteractionSignature] = {}
     kept: list[InteractionSignature] = []
     for signature in signatures:
-        if (signature.data_attr, signature.href) not in controls:
+        if _identified_control(signature) not in controls:
             kept.append(signature)
             continue
         key = (
@@ -316,7 +329,7 @@ def merge_value_labels(signatures: list[InteractionSignature]) -> list[Interacti
             signature.ancestor,
             signature.href,
         )
-        label = example[(signature.data_attr, signature.href)].label
+        label = example[_identified_control(signature)].label
         current = merged.get(key)
         if current is None:
             merged[key] = replace(signature, label=label, label_is_value=True)
