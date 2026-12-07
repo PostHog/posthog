@@ -268,6 +268,7 @@ describe('loadPostHogJS', () => {
             'a password change',
             'https://us.posthog.com/api/users/@me/',
             { requestBody: JSON.stringify({ current_password: 'old-secret-1', password: 'new-secret-2' }) },
+            'new-secret-2',
         ],
         [
             'a sent email',
@@ -275,11 +276,24 @@ describe('loadPostHogJS', () => {
             {
                 responseBody: '<p>Hi Ada, your code is 123456</p>',
             },
+            '123456',
         ],
-    ])('keeps the body of %s out of replay', (_name, url, body) => {
+        [
+            'a card number',
+            'https://us.posthog.com/api/billing/',
+            { responseBody: JSON.stringify({ number: '4111 1111 1111 1111' }) },
+            '4111 1111',
+        ],
+        [
+            'a social security number',
+            'https://us.posthog.com/api/projects/2/persons/',
+            { responseBody: JSON.stringify({ id_number: '123-45-6789' }) },
+            '123-45-6789',
+        ],
+    ])('keeps the body of %s out of replay', (_name, url, body, sensitive) => {
         const recorded = recordedRequest(url, body)
 
-        expect(JSON.stringify(recorded)).not.toMatch(/secret-|123456/)
+        expect(JSON.stringify(recorded)).not.toContain(sensitive)
     })
 
     it('keeps an ordinary response body in replay', () => {
