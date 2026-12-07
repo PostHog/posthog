@@ -19,7 +19,7 @@ from products.hogs.backend.chat import start_turn
 from products.hogs.backend.connectors import confirm as confirm_connector
 from products.hogs.backend.domain import transition
 from products.hogs.backend.github import repository_suggestion, selected_repositories
-from products.hogs.backend.goal_scouts import start_followup
+from products.hogs.backend.goal_scout_runs import start_followup
 from products.hogs.backend.locks import lock_owner
 from products.hogs.backend.models import CommandReceipt, Topic
 from products.hogs.backend.scout_registry import scout_team_id

@@ -21,7 +21,10 @@ from posthog.api.services.query import ExecutionMode
 from posthog.constants import AvailableFeature
 from posthog.test.insight_queries import default_pageview_query
 
-from products.hogs.backend import goal_scouts, report_turns
+from products.hogs.backend import (
+    goal_scout_runs as goal_scouts,
+    report_turns,
+)
 from products.hogs.backend.board import finish_board
 from products.hogs.backend.chat import FIRST_TURN_PROMPT, finish_turn, run_saved
 from products.hogs.backend.delegation import respond_to_need, spawn_child, wait_for_children

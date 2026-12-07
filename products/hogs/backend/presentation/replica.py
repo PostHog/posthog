@@ -30,12 +30,14 @@ from products.hogs.backend.presentation.replica_serializers import (
     HogChatModelsSerializer,
     HogCommandsRequestSerializer,
     HogCommandsResponseSerializer,
-    HogPostHogSourceQuerySerializer,
     HogSnapshotSerializer,
-    HogSourceSearchQuerySerializer,
     HogStopSerializer,
     HogTaskConversationSerializer,
     HogTaskMessageSerializer,
+)
+from products.hogs.backend.presentation.replica_sources import (
+    HogPostHogSourceQuerySerializer,
+    HogSourceSearchQuerySerializer,
     RoutineDetailsSerializer,
     ServerSearchSerializer,
     SourceCandidateSerializer,

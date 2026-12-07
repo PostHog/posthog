@@ -256,7 +256,7 @@ def start_turn(
         )
     )
     fresh = bool(previous and (rotate_chat or (target_message_id is None and topic.board_runs.exists())))
-    research = import_module("products.hogs.backend.goal_scouts")
+    research = import_module("products.hogs.backend.goal_scout_runs")
     change = research.chat_change(topic) if target_message_id is None else None
     output_schema = CHAT_OUTPUT_SCHEMA
     change_prompt = ""
@@ -829,7 +829,7 @@ def _close_turns(
             reply, has_reply = goal_recap(topic, goal), True
         elif status == "completed" and not turn.target_message_id and product_change is not None:
             try:
-                reply = import_module("products.hogs.backend.goal_scouts").post_chat_change(
+                reply = import_module("products.hogs.backend.goal_scout_runs").post_chat_change(
                     topic, product_change, timestamp(now), target.get("product_change_trigger")
                 )
             except FindingRefused as error:

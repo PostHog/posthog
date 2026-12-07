@@ -1,12 +1,8 @@
 from typing import Any
 
-from django.db import models
-
 from drf_spectacular.utils import PolymorphicProxySerializer, extend_schema_field
 from rest_framework import serializers
-from rest_framework_dataclasses.serializers import DataclassSerializer
 
-from products.hogs.backend.facade import api
 from products.hogs.backend.facade.contracts import (
     HogChatEditKind,
     HogFactOrigin,
@@ -20,207 +16,10 @@ from products.hogs.backend.facade.contracts import (
     HogGoalTrendDirection,
     HogGoalTrendUnit,
     HogResearchBasis,
-    RoutineDetails,
-    ServerSearch,
-    SourceCandidate,
-    SourceProvider,
-    SourceServer,
 )
 from products.tasks.backend.facade.run_config import REASONING_EFFORTS, RuntimeAdapter
 
-_RULE_OPTIONS = api.rule_options()
-_STRING: dict[str, Any] = {"type": "string"}
-_ID: dict[str, Any] = {"type": "string", "format": "uuid"}
-_TIME: dict[str, Any] = {"type": "string", "format": "date-time"}
-_INTEGER: dict[str, Any] = {"type": "integer"}
-_BOOLEAN: dict[str, Any] = {"type": "boolean"}
-
-
-def _nullable(schema: dict[str, Any]) -> dict[str, Any]:
-    return {"oneOf": [schema, {"type": "null"}]}
-
-
-def _object(required: tuple[str, ...] = (), **properties: dict[str, Any]) -> dict[str, Any]:
-    schema: dict[str, Any] = {"type": "object", "properties": properties}
-    if required:
-        schema["required"] = list(required)
-    return schema
-
-
-def _variant(units: tuple[str, ...] = (), **payloads: dict[str, Any]) -> dict[str, Any]:
-    unit = {"type": "string", "enum": list(units)} if units else _STRING
-    return {"oneOf": [unit, _object(**payloads)]}
-
-
-_SUGGESTION = _variant(
-    ("AnswerInChat", "Investigate", "Leave"),
-    SortAgain=_object(("message",), message=_ID),
-    DraftReply=_object(("draft", "task_title"), draft=_STRING, task_title=_STRING),
-    MakeTask=_object(("title",), title=_STRING),
-    GoalProposal=_ID,
-    AcceptEvidence=_object(("message",), message=_ID, task=_nullable(_ID), fact=_nullable(_STRING)),
-    LinkRepository=_object(("repository",), repository=_STRING, previous=_nullable(_ID)),
-    ChooseFileRevision=_object(
-        ("path", "current", "candidate", "use_candidate"),
-        path=_STRING,
-        current=_INTEGER,
-        candidate=_INTEGER,
-        use_candidate=_BOOLEAN,
-    ),
-    ResolveFacts=_object(
-        ("changed", "other", "resolution"),
-        changed=_ID,
-        other=_ID,
-        resolution={
-            "type": "string",
-            "enum": ["KeepChanged", "KeepExisting", "KeepBoth", "KeepDependent", "RetireDependent"],
-        },
-    ),
-)
-_ACTION = {
-    "anyOf": [
-        {"type": "string", "enum": list(_RULE_OPTIONS.actions)},
-        {"type": "string", "pattern": f"^{_RULE_OPTIONS.reply_action_pattern}$"},
-    ]
-}
-_EFFECT = {
-    **_object(Allow=_ACTION, Ask=_ACTION, Deny=_ACTION),
-    "minProperties": 1,
-    "maxProperties": 1,
-    "additionalProperties": False,
-}
-_MISSION_CHANGE = _object(
-    ("id", "kind", "mission"),
-    id=_ID,
-    kind={"type": "string", "enum": ["mission_set"]},
-    mission=_STRING,
-)
-
-
-@extend_schema_field(_MISSION_CHANGE)
-class HogMissionChangeField(serializers.JSONField):
-    pass
-
-
-_OUTCOME = _variant(
-    Reply=_object(
-        ("to", "text"),
-        to=_variant(),
-        text=_STRING,
-        at=_TIME,
-        run=_ID,
-        system=_BOOLEAN,
-        change=_MISSION_CHANGE,
-        steps_count={
-            **_INTEGER,
-            "minimum": 0,
-            "description": "Visible tool steps in this run. Zero means no steps. Absent when the count is unavailable.",
-        },
-        work_duration_seconds={
-            **_INTEGER,
-            "minimum": 0,
-            "description": "Elapsed seconds from run creation to completion or stop, rounded to the nearest second.",
-        },
-    ),
-    Task=_ID,
-    Fact=_ID,
-)
-_THREAD_STATE = _variant(
-    NeedsYou=_object(("reason", "suggestions"), reason=_STRING, suggestions={"type": "array", "items": _SUGGESTION}),
-    Skipped=_object(reason=_STRING, rule=_nullable(_ID)),
-)
-_SUBJECT = _variant(Task=_ID, Thread=_ID, Fact=_ID, Rule=_ID, Goal=_ID)
-_ID_PAIR: dict[str, Any] = {"type": "array", "items": _ID, "minItems": 2, "maxItems": 2}
-
-_HISTORY_KIND = _variant(
-    TaskAdded=_ID,
-    TaskUpdated=_ID,
-    TaskMoved=_object(("task", "from", "to"), task=_ID, **{"from": _STRING}, to=_STRING),
-    TaskApproved=_object(("task", "offer_always"), task=_ID, offer_always=_BOOLEAN),
-    FactAdded=_ID,
-    FactRemoved=_ID,
-    FactSuperseded=_ID_PAIR,
-    FactInvalidated=_ID_PAIR,
-    GoalAdded=_ID,
-    RuleAdded=_ID,
-    RuleRemoved=_ID,
-    ThreadOpened=_ID,
-    ThreadUpdated=_ID,
-    ThreadSkipped=_ID,
-    MessageReceived=_ID_PAIR,
-    TopicUpdated=_ID,
-)
-
-
-@extend_schema_field(_variant())
-class HogVariantField(serializers.JSONField):
-    pass
-
-
-@extend_schema_field(_SUGGESTION)
-class HogSuggestionField(serializers.JSONField):
-    pass
-
-
-@extend_schema_field(_EFFECT)
-class HogRuleEffectField(serializers.JSONField):
-    def to_internal_value(self, data: Any) -> dict:
-        effect = super().to_internal_value(data)
-        if isinstance(effect, dict) and len(effect) == 1:
-            name, action = next(iter(effect.items()))
-            if isinstance(name, str) and isinstance(action, str) and api.is_rule_effect_supported(name, action):
-                return effect
-        raise serializers.ValidationError(_RULE_OPTIONS.unsupported_message)
-
-
-@extend_schema_field(_OUTCOME)
-class HogOutcomeField(serializers.JSONField):
-    pass
-
-
-@extend_schema_field(_THREAD_STATE)
-class HogThreadStateField(serializers.JSONField):
-    pass
-
-
-@extend_schema_field(_SUBJECT)
-class HogSubjectField(serializers.JSONField):
-    pass
-
-
-@extend_schema_field(_HISTORY_KIND)
-class HogHistoryKindField(serializers.JSONField):
-    pass
-
-
-@extend_schema_field(
-    {
-        "type": "array",
-        "prefixItems": [_TIME, _INTEGER, {"$ref": "#/components/schemas/HogRule"}],
-        "minItems": 3,
-        "maxItems": 3,
-    }
-)
-class HogRemovedRuleField(serializers.ListField):
-    pass
-
-
-class HogTaskColumn(models.TextChoices):
-    TODO = "Todo", "To do"
-    IN_PROGRESS = "InProgress", "In progress"
-    NEEDS_YOU = "NeedsYou", "Needs you"
-    DONE = "Done", "Done"
-
-
-class HogCommandStatus(models.TextChoices):
-    APPLIED = "applied", "Applied"
-    RETRY = "retry", "Retry"
-    REJECTED = "rejected", "Rejected"
-
-
-class HogBilling(models.TextChoices):
-    POSTHOG_GATEWAY = "posthog-gateway", "PostHog credits"
-    OWN_SUBSCRIPTION = "own-subscription", "Own subscription"
+from . import replica_fields
 
 
 class HogIconSerializer(serializers.Serializer):
@@ -486,7 +285,7 @@ class HogFactSerializer(serializers.Serializer):
 class HogRuleSerializer(serializers.Serializer):
     id = serializers.UUIDField(help_text="Rule ID.")
     text = serializers.CharField(help_text="The rule, in the person's words.")
-    effect = HogRuleEffectField(
+    effect = replica_fields.HogRuleEffectField(
         help_text="Allow, Ask, or Deny for an action Hogs can enforce.",
     )
     from_task = serializers.UUIDField(allow_null=True, help_text="Task whose approval created the rule.")
@@ -508,7 +307,7 @@ class HogRoutineSerializer(serializers.Serializer):
     backend = serializers.CharField(help_text="System that runs the routine, such as 'posthog' or 'system'.")
     external_id = serializers.CharField(help_text="ID of the routine in its backend, such as a workflow ID.")
     enabled = serializers.BooleanField(help_text="Whether the routine runs on its trigger.")
-    health = HogVariantField(help_text="Last known run health, such as 'Unknown' or 'Ok'.")
+    health = replica_fields.HogVariantField(help_text="Last known run health, such as 'Unknown' or 'Ok'.")
 
 
 class HogBudgetLimitSerializer(serializers.Serializer):
@@ -549,7 +348,9 @@ class HogMessageOriginSerializer(serializers.Serializer):
 
 class HogMessageSerializer(serializers.Serializer):
     id = serializers.UUIDField(help_text="Message ID.")
-    producer = HogVariantField(help_text="What produced the message, such as 'User', 'System' or a routine.")
+    producer = replica_fields.HogVariantField(
+        help_text="What produced the message, such as 'User', 'System' or a routine."
+    )
     origin = HogMessageOriginSerializer(allow_null=True, help_text="External origin of the message, if any.")
     author = serializers.CharField(help_text="Display name of the author.")
     at = serializers.DateTimeField(help_text="When the message arrived.")
@@ -559,7 +360,9 @@ class HogMessageSerializer(serializers.Serializer):
 class HogPendingQuestionSerializer(serializers.Serializer):
     summary = serializers.CharField(allow_blank=True, help_text="Short summary of the question.")
     reason = serializers.CharField(help_text="Why the agent asks.")
-    suggestions = serializers.ListField(child=HogSuggestionField(), help_text="Choices offered to the person.")
+    suggestions = serializers.ListField(
+        child=replica_fields.HogSuggestionField(), help_text="Choices offered to the person."
+    )
 
 
 class HogReportVerdictSerializer(serializers.Serializer):
@@ -611,7 +414,9 @@ class HogNeedResolutionSerializer(serializers.Serializer):
     answer_text = serializers.CharField(required=False, help_text="Typed answer when no chat message was created.")
     task_id = serializers.UUIDField(required=False, help_text="Related board task after the choice.")
     task_column = serializers.ChoiceField(
-        choices=HogTaskColumn.choices, required=False, help_text="Column of the related task when the answer was saved."
+        choices=replica_fields.HogTaskColumn.choices,
+        required=False,
+        help_text="Column of the related task when the answer was saved.",
     )
 
 
@@ -638,7 +443,9 @@ class HogThreadSerializer(serializers.Serializer):
     )
     subject = serializers.CharField(allow_blank=True, help_text="First line of the thread.")
     summary = serializers.CharField(allow_blank=True, help_text="Current summary of the thread.")
-    state = HogThreadStateField(help_text="Thread state: 'Sorting', 'Handled', NeedsYou with a question, or Skipped.")
+    state = replica_fields.HogThreadStateField(
+        help_text="Thread state: 'Sorting', 'Handled', NeedsYou with a question, or Skipped."
+    )
     need = HogNeedSerializer(required=False, help_text="The request for a person shown in the main timeline.")
     review_version = serializers.IntegerField(help_text="Version of the open question. Commands send it back.")
     parent_task = serializers.UUIDField(required=False, allow_null=True, help_text="Task that started the thread.")
@@ -647,7 +454,9 @@ class HogThreadSerializer(serializers.Serializer):
     )
     report_sources = HogReportSourcesSerializer(required=False, help_text="Report details, for an agent report.")
     messages = HogMessageSerializer(many=True, help_text="Messages in the thread, oldest first.")
-    outcomes = serializers.ListField(child=HogOutcomeField(), help_text="Replies, tasks and facts that came from it.")
+    outcomes = serializers.ListField(
+        child=replica_fields.HogOutcomeField(), help_text="Replies, tasks and facts that came from it."
+    )
     unseen = serializers.BooleanField(help_text="Whether the thread changed since the person opened it.")
     created_at = serializers.DateTimeField(help_text="When the thread started.")
     updated_at = serializers.DateTimeField(help_text="When the thread last changed.")
@@ -666,8 +475,8 @@ class HogTaskLogEntrySerializer(serializers.Serializer):
 @extend_schema_field(
     {
         "oneOf": [
-            _object(("recommendation",), recommendation=_STRING),
-            _object(("question",), question=_STRING),
+            replica_fields._object(("recommendation",), recommendation=replica_fields._STRING),
+            replica_fields._object(("question",), question=replica_fields._STRING),
         ]
     }
 )
@@ -679,9 +488,13 @@ class HogTaskSerializer(serializers.Serializer):
     proposal_id = serializers.UUIDField(required=False, help_text="Goal proposal approved to start this task.")
     id = serializers.UUIDField(help_text="Task ID.")
     title = serializers.CharField(allow_blank=True, help_text="Task title.")
-    column = serializers.ChoiceField(choices=HogTaskColumn.choices, help_text="Board column of the task.")
-    added_by = HogVariantField(help_text="Who added the task: 'User', 'Agent', or a Routine with its ID.")
-    assignment = HogVariantField(
+    column = serializers.ChoiceField(
+        choices=replica_fields.HogTaskColumn.choices, help_text="Board column of the task."
+    )
+    added_by = replica_fields.HogVariantField(
+        help_text="Who added the task: 'User', 'Agent', or a Routine with its ID."
+    )
+    assignment = replica_fields.HogVariantField(
         required=False,
         allow_null=True,
         help_text="Who does the task, such as 'ChatAnswer', 'Human' or a Routine with its ID.",
@@ -710,15 +523,19 @@ class HogTaskSerializer(serializers.Serializer):
 
 class HogActivitySerializer(serializers.Serializer):
     at = serializers.DateTimeField(help_text="When it happened.")
-    actor = HogVariantField(help_text="Who did it: 'User', 'Agent', or an Inbox thread.")
-    subject = HogSubjectField(help_text="What changed: 'Topic', or a Task, Thread, Fact or Rule with its ID.")
+    actor = replica_fields.HogVariantField(help_text="Who did it: 'User', 'Agent', or an Inbox thread.")
+    subject = replica_fields.HogSubjectField(
+        help_text="What changed: 'Topic', or a Task, Thread, Fact or Rule with its ID."
+    )
     text = serializers.CharField(help_text="What happened.")
-    change = HogMissionChangeField(required=False, help_text="Identity and value of a mission change.")
+    change = replica_fields.HogMissionChangeField(required=False, help_text="Identity and value of a mission change.")
 
 
 class HogHistoryEntrySerializer(serializers.Serializer):
     at = serializers.DateTimeField(help_text="When the change happened.")
-    kind = HogHistoryKindField(help_text="The change, such as TaskMoved or FactRemoved with its details.")
+    kind = replica_fields.HogHistoryKindField(
+        help_text="The change, such as TaskMoved or FactRemoved with its details."
+    )
 
 
 class HogScoutReportSerializer(serializers.Serializer):
@@ -752,7 +569,7 @@ class HogTopicStateSerializer(serializers.Serializer):
     )
     removed_facts = serializers.DictField(child=HogFactSerializer(), help_text="Removed facts, by ID.")
     removed_rules = serializers.DictField(
-        child=HogRemovedRuleField(), help_text="Removed rules, by ID: [removed at, position, rule]."
+        child=replica_fields.HogRemovedRuleField(), help_text="Removed rules, by ID: [removed at, position, rule]."
     )
     threads = HogThreadSerializer(many=True, help_text="Chat threads, inbox items and agent reports.")
     tasks = HogTaskSerializer(many=True, help_text="Tasks on the board, including chat answer tasks.")
@@ -906,7 +723,7 @@ _COMMAND_SERIALIZERS: dict[str, type[serializers.Serializer]] = {
         "Answer an open question with one of its suggestions.",
         thread=_id("Thread with the question."),
         expected_review=_review("Review version from the thread."),
-        suggestion=HogSuggestionField(help_text="The chosen suggestion."),
+        suggestion=replica_fields.HogSuggestionField(help_text="The chosen suggestion."),
         task_id=_id("ID for a task the answer may create. Generate a new one."),
     ),
     "Approve": _command(
@@ -938,7 +755,7 @@ _COMMAND_SERIALIZERS: dict[str, type[serializers.Serializer]] = {
         "MoveTask",
         "Move a task to another column.",
         task=_id("Task to move."),
-        column=serializers.ChoiceField(choices=HogTaskColumn.choices, help_text="Target column."),
+        column=serializers.ChoiceField(choices=replica_fields.HogTaskColumn.choices, help_text="Target column."),
     ),
     "StartTask": _command("StartTask", "Start a queued task.", task=_id("Task to start.")),
     "StartTaskWithInput": _command(
@@ -1149,7 +966,7 @@ class HogCommandsRequestSerializer(serializers.Serializer):
 
 class HogCommandReceiptSerializer(serializers.Serializer):
     status = serializers.ChoiceField(
-        choices=HogCommandStatus.choices,
+        choices=replica_fields.HogCommandStatus.choices,
         help_text="'applied' when saved, 'retry' when the Hog is busy, 'rejected' with a reason.",
     )
     id = serializers.UUIDField(help_text="Command ID.")
@@ -1223,7 +1040,7 @@ class HogChatModelsSerializer(serializers.Serializer):
     effort = serializers.CharField(allow_null=True, help_text="Chosen reasoning effort, or null for the default.")
     default_model = serializers.CharField(allow_null=True, help_text="Model the first run uses with no selection.")
     default_effort = serializers.CharField(allow_null=True, help_text="Reasoning effort for that default model.")
-    billing = serializers.ChoiceField(choices=HogBilling.choices, help_text="How the chat is billed.")
+    billing = serializers.ChoiceField(choices=replica_fields.HogBilling.choices, help_text="How the chat is billed.")
 
 
 class HogChatModelChoiceSerializer(serializers.Serializer):
@@ -1235,7 +1052,7 @@ class HogChatModelChoiceSerializer(serializers.Serializer):
         help_text="Model to use, or null for the default.",
     )
     billing = serializers.ChoiceField(
-        choices=HogBilling.choices,
+        choices=replica_fields.HogBilling.choices,
         allow_null=True,
         required=False,
         default=None,
@@ -1259,67 +1076,3 @@ class HogArtifactSerializer(serializers.Serializer):
     size = serializers.IntegerField(allow_null=True, help_text="Size in bytes, if known.")
     content_type = serializers.CharField(allow_null=True, help_text="Media type, if known.")
     updated_at = serializers.CharField(allow_null=True, help_text="When the file was uploaded, if known.")
-
-
-class HogSourceSearchQuerySerializer(serializers.Serializer):
-    q = serializers.CharField(
-        max_length=200, allow_blank=True, required=False, default="", help_text="Text to search for."
-    )
-
-
-class HogPostHogSourceQuerySerializer(HogSourceSearchQuerySerializer):
-    kinds = serializers.CharField(
-        allow_blank=True, required=False, default="", help_text="Comma-separated kinds, such as 'dashboard,insight'."
-    )
-
-
-class RoutineDetailsSerializer(DataclassSerializer):
-    manual_run_allowed = serializers.BooleanField(help_text="Whether the person may run the routine now.")
-    enabled = serializers.BooleanField(help_text="Whether the workflow runs on its trigger.")
-    trigger = serializers.CharField(help_text="When the workflow runs.")
-
-    class Meta:
-        dataclass = RoutineDetails
-
-
-class SourceCandidateSerializer(DataclassSerializer):
-    connection = serializers.CharField(help_text="Connection that owns the source.")
-    kind = serializers.CharField(help_text="Kind of source.")
-    key = serializers.CharField(help_text="Identifier of the source in its connection.")
-    label = serializers.CharField(help_text="Display name of the source.")
-    detail = serializers.CharField(allow_blank=True, help_text="Extra detail, such as a path.")
-
-    class Meta:
-        dataclass = SourceCandidate
-
-
-class SourceProviderSerializer(DataclassSerializer):
-    id = serializers.IntegerField(help_text="Integration ID.")
-    provider = serializers.CharField(help_text="Integration kind: 'slack', 'linear', 'jira' or 'gitlab'.")
-    name = serializers.CharField(help_text="Display name of the integration.")
-
-    class Meta:
-        dataclass = SourceProvider
-
-
-class SourceServerSerializer(DataclassSerializer):
-    host = serializers.CharField(help_text="Host of the connected app.")
-    name = serializers.CharField(help_text="Display name of the app.")
-    connection = serializers.CharField(help_text="Connection kind.")
-    installation_id = serializers.CharField(help_text="Installation ID of the app.")
-    tool = serializers.CharField(allow_null=True, help_text="Search tool of the app, if any.")
-
-    class Meta:
-        dataclass = SourceServer
-
-
-class ServerSearchSerializer(DataclassSerializer):
-    status = serializers.CharField(
-        help_text="Search status: 'ok', 'no_search', 'unreadable', 'upstream_error', or the tool call status, such as 'needs_approval'."
-    )
-    detail = serializers.CharField(allow_blank=True, help_text="Why the search did not return items.")
-    tool = serializers.CharField(allow_null=True, help_text="Tool that ran the search, if any.")
-    items = SourceCandidateSerializer(many=True, help_text="Matching sources.")
-
-    class Meta:
-        dataclass = ServerSearch

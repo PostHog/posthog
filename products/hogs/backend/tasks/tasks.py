@@ -128,7 +128,7 @@ def check_topic_goals(team_id: int, owner_id: int, topic_id: str) -> None:
         for proposal in topic.state.get("goal_proposals", {}).values():
             if proposal["status"] in ("approved", "ready") and (run_id := proposal.get("result_run_id")):
                 import_module("products.hogs.backend.board").finish_board(UUID(run_id), team_id)
-        import_module("products.hogs.backend.goal_scouts").advance_research(topic)
+        import_module("products.hogs.backend.goal_scout_runs").advance_research(topic)
     except NotFound:
         return
 
@@ -138,7 +138,7 @@ def reconcile_goal_scouts(team_id: int, topic_id: str, trigger_id: str) -> None:
     topic = Topic.objects.for_team(team_id).filter(pk=topic_id, archived=False, deleted=False).first()
     if topic is None:
         return
-    import_module("products.hogs.backend.goal_scouts").reconcile(topic)
+    import_module("products.hogs.backend.goal_scout_runs").reconcile(topic)
     topic.refresh_from_db(fields=["state"])
     run = topic.state.get("goal_scout_runs", {}).get(trigger_id)
     if (
@@ -185,7 +185,7 @@ def reconcile_topic_tasks(team_id: int, topic_id: str) -> None:
         return
     if any(row["status"] == "submitted" for row in topic.state.get("pending_goal_research", [])):
         try:
-            import_module("products.hogs.backend.goal_scouts").reconcile(topic)
+            import_module("products.hogs.backend.goal_scout_runs").reconcile(topic)
         except Exception:
             logger.exception("hogs_goal_scout_recovery_failed", team_id=team_id, topic_id=topic_id)
     children = topic.board_runs.filter(parent_turn__isnull=False)

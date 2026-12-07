@@ -21,7 +21,7 @@ from products.hogs.backend.domain import transition
 from products.hogs.backend.files import choose_revision
 from products.hogs.backend.github import selected_repositories
 from products.hogs.backend.goal_queries import goal_rhythm
-from products.hogs.backend.goal_scouts import provision_missing_goal_scouts
+from products.hogs.backend.goal_scout_runs import provision_missing_goal_scouts
 from products.hogs.backend.knowledge import require_insight
 from products.hogs.backend.locks import lock_owner
 from products.hogs.backend.models import ChatTurn, CommandReceipt, Topic
