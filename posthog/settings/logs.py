@@ -65,26 +65,12 @@ def add_otel_trace_context(
     return event_dict
 
 
-_STANDARD_RECORD_KEYS = frozenset(vars(logging.makeLogRecord({}))) | {"message", "asctime"}
-_SCALAR_TYPES = (str, int, float, bool, type(None))
-
-
-def add_scalar_extras(
-    logger: logging.Logger, method_name: str, event_dict: structlog.types.EventDict
-) -> structlog.types.EventDict:
-    record: logging.LogRecord | None = event_dict.get("_record")
-    if record is None:
-        return event_dict
-    for key, value in vars(record).items():
-        if key not in _STANDARD_RECORD_KEYS and isinstance(value, _SCALAR_TYPES):
-            event_dict[key] = value
-    return event_dict
-
+LOGGED_EXTRA_FIELDS = ("team_id", "dag_id", "duration_seconds")
 
 # To enable standard library logs to be formatted via structlog, we add this
 # `foreign_pre_chain` to both formatters.
 foreign_pre_chain: list[structlog.types.Processor] = [
-    add_scalar_extras,
+    structlog.stdlib.ExtraAdder(allow=LOGGED_EXTRA_FIELDS),
     structlog.contextvars.merge_contextvars,
     structlog.processors.TimeStamper(fmt="iso"),
     structlog.stdlib.add_logger_name,
