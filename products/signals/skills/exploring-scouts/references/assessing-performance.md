@@ -44,7 +44,7 @@ A streak of scheduled failures longer than a twelve-hour outage could explain pa
 ### 3. Report rate — how often does it speak?
 
 Of completed runs, what fraction wrote or edited a report vs. closed out empty?
-Read it straight off each run's `emitted_report_ids` / `edited_report_ids`, or split the window with `runs-list?emitted=true` / `?emitted=false` and compare counts (remembering an edit-only run reads as `emitted=false`).
+Read it straight off each run's `emitted_report_ids` / `edited_report_ids`, or split the window with `runs-list?touched_report=true` / `?touched_report=false` and compare counts (both filters count an edit as report work).
 Judge it against the surface, not in the abstract — **most healthy scouts write rarely**, and on a quiet, mature project nearly every run legitimately closes out empty.
 
 **Skip this dimension entirely for a measurement scout** (one whose config carries a `structured_output_schema`). Its output is the record stream, and filing no report on a normal run is the design, so a near-zero report rate says nothing about its health. Assess it on records instead: whether runs carry `metadata.derived.has_structured_output`, and whether the `$scout_structured_output` events arrive at the expected volume and cadence.

@@ -96,10 +96,14 @@ Report triage mechanics live in `inbox-exploration`; what matters here is how ac
   A well-written dismissal is the cheapest scout edit you will ever make; a bare dismissal teaches nothing and the report comes back.
   Two caveats: forwarding is best-effort and requires the dismisser to hold scout-steering (skill-editor) access on the canonical project, and a dismissal made on a child environment's report never forwards at all; in both cases the note still lands on the report but never reaches the scout, so for a steer that must stick, confirm it arrived (`posthog:scout-notes-list`, with a credential that also holds `inbox:read`, since derived notes are hidden without it) or have someone authorized leave a note directly.
   The forwarded note also expires after ~30 days — it becomes durable only if the scout folds it into scratchpad memory, so a steer that must outlive that belongs up the ladder as a skill edit.
+- **Leave a note from the report itself** when the steer is about that report: it reaches the scout as a `report_note`, and the report keeps a record of it after the note expires.
 - **Three more inbox actions steer the same way.** A question typed into a report's "Discuss" box, a note left with a thumbs rating on a report, and adding or removing a suggested reviewer each also become a scout note (visible in `posthog:scout-notes-list` with an `origin` of `report_discussion`, `report_feedback`, or `report_reviewer_correction`).
   A reviewer correction is the strongest routing evidence the fleet gets: it reaches the scouts that filed or edited the report and the scouts whose `reviewer:` memory names a removed login (capped at twenty targets per correction, so on a very busy report a few can miss it), so fixing a misrouted report in place teaches the fleet who owns the surface.
   The forwarded note carries GitHub logins and is written only when the corrector holds skill-editor access on the canonical project, so a correction made without that access, or one that only adds or removes a `user_uuid` reviewer with no linked GitHub account, stays on the report and is not forwarded.
   The discussion and rating paths demand the full notes-write authorization (skill-editor access plus the `signal_scout:write` / `llm_skill:write` key scopes), so a note typed by someone without it is not forwarded: a discussion question still lives on the report's thread, but a rating note survives only in the analytics event, so if it must reach the scout, have someone authorized leave it as a scout note.
+  A discussion note carries only the question. The answer reaches the scout separately: on its next run a report-channel scout reads the outcome of each discussion on its reports (`scout-report-discussions-list`), including discussions started from a reply in the report's Slack thread, and folds a durable correction into memory. So conclude a discussion with the correction stated plainly ("this is intended, stop flagging it"); a one-off question teaches nothing.
+  Claiming a report also reaches its scouts as routing evidence that you work in that area. One claim supports your involvement; it does not make you the owner.
+  How a run reads its notes (new since its last completed run, standing notes, and a topic search) is in `authoring-scouts` under "Steering with notes".
 - **Resolving a report is not the end of it — a check measures whether the fix held.** A **check** is a follow-up measurement a scout (or the report pipeline) attaches to a report: one expectation, and a time to test it. Resolving the report starts its clock, and after a soak window — 24 hours by default, longer for a fix that reaches users slowly, like a mobile release or a cached client bundle — it re-measures, and the verdict lands on the report. So "did that actually work?" becomes a stored fact instead of something somebody has to remember to go and re-derive.
   Three things this changes in how you work:
   - **Read a resolved report's checks before you call it done.** `posthog:inbox-report-checks-list` shows each check's `status` and `last_outcome`. A check still open means a verdict is coming, so there is no need to re-measure by hand. Reading the rows is `exploring-scouts`' job.
@@ -126,22 +130,25 @@ To reconstruct one run's changes:
 
 Which `scopes` value each granted scope writes under:
 
-| Granted write scope     | Activity `scopes` value                       |
-| ----------------------- | --------------------------------------------- |
-| `notebook:write`        | `Notebook`                                    |
-| `dashboard:write`       | `Dashboard`                                   |
-| `insight:write`         | `Insight`                                     |
-| `annotation:write`      | `Annotation`                                  |
-| `alert:write`           | `AlertConfiguration`                          |
-| `warehouse_view:write`  | `DataWarehouseSavedQuery`, `DataQualityCheck` |
-| `warehouse_table:write` | `DataQualityCheck`                            |
-| `llm_skill:write`       | `PersonalAPIKey`                              |
-| `canvas:write`          | `Canvas`                                      |
-| `experiment:write`      | `Experiment`, `FeatureFlag`                   |
+| Granted write scope      | Activity `scopes` value                       |
+| ------------------------ | --------------------------------------------- |
+| `notebook:write`         | `Notebook`                                    |
+| `dashboard:write`        | `Dashboard`                                   |
+| `insight:write`          | `Insight`                                     |
+| `annotation:write`       | `Annotation`                                  |
+| `alert:write`            | `AlertConfiguration`                          |
+| `warehouse_view:write`   | `DataWarehouseSavedQuery`, `DataQualityCheck` |
+| `warehouse_table:write`  | `DataQualityCheck`                            |
+| `llm_skill:write`        | `PersonalAPIKey`                              |
+| `canvas:write`           | `Canvas`                                      |
+| `experiment:write`       | `Experiment`, `FeatureFlag`                   |
+| `ticket:write`           | `Ticket`                                      |
+| `event_definition:write` | `EventDefinition`                             |
 
 Some grants also reach objects they are not named for: both warehouse grants reach the data quality checks on their subject, `experiment:write` reaches the linked feature flag when a launch or pause turns it on or off, and `llm_skill:write` reaches the skill-store install command, which mints or rotates the acting user's marketplace credential.
 The scope-named objects themselves still log nothing: a skill body edit (including another scout's) and a warehouse table write leave no row, so read the skill's version history instead.
 A canvas publish leaves no activity row either. Read the canvas's version history: each version a scout published records the run's task.
+For `ticket:write`, a field change or an assignment logs a `Ticket` row, but a saved ticket view logs nothing and a private note's row is kept out of the activity feeds, so read the ticket's own thread for the notes a scout added.
 
 Four caveats change what the answer means:
 
@@ -165,7 +172,7 @@ When you want a scout to behave differently, climb this ladder from cheapest to 
    Notes are advisory: they direct attention but never lower the evidence bar or force a report.
    Address `skill_name: "pipeline:report-research"` to steer how the pipeline researches, judges, and routes the reports it builds from clustered signals. Scout-authored reports never pass through that stage, so a routing rule for them goes in a fleet-wide note (no `skill_name`) or a per-scout note.
 4. **Tune the config** (`posthog:scout-config-update`).
-   Right for: _when and whether_ it runs, and _what it can reach_, but not _what it investigates_; slow a chatty scout (`run_interval_minutes`; if the config carries a `run_cron_schedule`, that takes precedence, so update or clear it too), pause one (`enabled=false`), cap what one scout spends (`spend_limit_usd` with a rolling `spend_limit_window` of `day`, `week`, or `month`, set together; checked before each run, so one run can go over it, and at the limit no run starts from any trigger while the scout stays enabled), dry-run a risky one (`emit=false`), grant external reach (`network_access=full`), give a code scout a checkout (`repositories=["organization/repository"]`, read-only), exempt a deliberately quiet watchdog from auto-pause (`auto_pause_exempt=true`), deliver its reports to a Slack channel or DM as well as the inbox (`output_destinations.slack`), or pin the model it runs on (`model`).
+   Right for: _when and whether_ it runs, and _what it can reach_, but not _what it investigates_; slow a chatty scout (`run_interval_minutes`; if the config carries a `run_cron_schedule`, that takes precedence, so update or clear it too), pause one (`enabled=false`), cap what one scout spends (`spend_limit_usd` with a rolling `spend_limit_window` of `day`, `week`, or `month`, set together; checked before each run, so one run can go over it, and at the limit no run starts from any trigger while the scout stays enabled), dry-run a risky one (`emit=false`), grant external reach (`network_access=full`), give a code scout a checkout (`repositories=["organization/repository"]`, read-only), exempt a deliberately quiet watchdog from auto-pause (`auto_pause_exempt=true`), deliver its reports to a Slack channel or DM as well as the inbox (`output_destinations.slack`), keep a digest scout's reports out of the shared inbox (`output_destinations.inbox=false`; the reports are still written, so search with `include_unlisted=true` when you audit or deduplicate), cap the messages it may send (`max_messages_per_day`), let it start the `make_it_green` or `resolve_conflicts` report action on its reports' pull requests (`report_actions`, capped by `max_report_actions_per_day`; a scout can never merge), grant write access to objects it maintains (`write_scopes`, for example `ticket:write` or the tags-only `event_definition:write`), or pin the model it runs on (`model`). The mechanics and limits of each are in `authoring-scouts`.
 5. **Edit the skill body, or author a new scout** (via `authoring-scouts`).
    Right for: permanent policy — a disqualifier, a threshold, a scope change, a new surface.
    For a **custom scout** this is the strongest steer there is: the skill body is yours, edit it freely — it's where recurring notes and repeated dismissal reasons should end up.
@@ -182,6 +189,8 @@ Some feedback loops run on their own — knowing they exist changes how you work
 
 - **Scratchpad memory.** Scouts write durable per-team memory (baselines, noise patterns, dedupe gates, allowlists) and get quieter and sharper across runs.
   When a scout stops flagging something, check the scratchpad (`posthog:scout-scratchpad-search` for `noise:` / `addressed:` / `dedupe:` / `allowlist:` entries) before assuming it's broken — it may have deliberately learned to suppress it.
+  Scouts also keep that memory true as they work: when a run's own evidence shows an entry it read is wrong, stale, or a duplicate, it corrects, retires (by expiry), merges, or time-boxes it, guarding each rewrite with `if_updated_at` so it never erases another writer's newer update. A scout may fix another writer's entry this way but never deletes it, and it leaves the memory upkeep scout's `learned:` / `dream:` entries alone.
+  So an entry that changed or disappeared was usually retired on purpose. Read it by exact `key` to see `last_changed_by_skill` and `last_changed_at`, add `include_expired=true` for a retired one, and `include_revisions=true` for the content it had before. The rules are in `authoring-scouts` (`references/dedupe-and-memory.md`).
 - **Auto-pause.** A scout whose reports nobody engages with — no open, no rating, no action — is warned (`status=pending_pause`) and then paused (`paused_by_system`, `pause_reason=ignored`). Reading counts as engagement, but only the cloud web inbox records opens today — reads through other clients (desktop, mobile) don't persist yet, so a scout consumed only there still needs `auto_pause_exempt`.
   A merely quiet scout is only flagged, never paused — silence can be the job — and Slack-delivered scouts are excluded, since their consumption happens where the sweep can't see it.
   Re-enabling a scout this sweep paused resumes it with a fresh grace window, so the sweep waits about two weeks and re-derives its verdict before judging it again; set `auto_pause_exempt` explicitly for a scout the sweep should never judge.
