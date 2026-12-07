@@ -10,7 +10,6 @@ from posthog.test.base import (
 from unittest.mock import patch
 
 from parameterized import parameterized
-from rest_framework.exceptions import PermissionDenied
 
 from posthog.schema import (
     DashboardFilter,
@@ -27,6 +26,7 @@ from posthog.constants import AvailableFeature
 from posthog.models import OrganizationMembership, User
 
 from products.access_control.backend.facade.testing import create_access_control
+from products.access_control.backend.facade.user_access_control import UserAccessControlError
 from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.models.session_recording import SessionRecording
 from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylist
@@ -235,7 +235,7 @@ class TestRecordingsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         create_access_control(team_id=self.team.pk, resource="session_recording", access_level="none")
         runner = RecordingsQueryRunner(query=RecordingsQuery(), team=self.team)
 
-        with self.assertRaises(PermissionDenied):
+        with self.assertRaises(UserAccessControlError):
             runner.validate_query_runner_access(member)
         admin = User.objects.create_and_join(self.organization, "admin@posthog.com", "password")
         OrganizationMembership.objects.filter(user=admin).update(level=OrganizationMembership.Level.ADMIN)

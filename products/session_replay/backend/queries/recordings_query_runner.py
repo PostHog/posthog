@@ -1,8 +1,6 @@
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
-from rest_framework.exceptions import PermissionDenied
-
 from posthog.schema import (
     CachedRecordingsQueryResponse,
     DashboardFilter,
@@ -23,6 +21,7 @@ from posthog.hogql_queries.query_runner import AnalyticsQueryRunner
 from posthog.taxonomy.property_access import restricted_property_names
 from posthog.types import AnyPropertyFilter
 
+from products.access_control.backend.facade.user_access_control import UserAccessControlError
 from products.authorization.backend.facade import api as authorization_api
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
@@ -56,7 +55,7 @@ class RecordingsQueryRunner(AnalyticsQueryRunner[RecordingsQueryResponse]):
             action=Action.VIEW,
             subject=Subject(user_id=user.pk),
         ):
-            raise PermissionDenied("You don't have access to session recordings.")
+            raise UserAccessControlError("session_recording", "viewer")
         # A saved filter can bring its own exposure filter, so check the query it resolves to.
         experiment_exposure = self._scoped[0].experiment_exposure
         if experiment_exposure is None:
