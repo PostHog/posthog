@@ -23,7 +23,7 @@ from posthog.schema import (
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
 from posthog.hogql.database.schema.sessions_v3 import SESSIONS_V2_ONLY_FIELDS, SESSIONS_V3_COVERAGE_START_BY_REGION
-from posthog.hogql.modifiers import create_default_modifiers_for_team
+from posthog.hogql.modifiers import create_default_modifiers_for_team, sessions_v3_is_team_default
 from posthog.hogql.parser import parse_select
 from posthog.hogql.property import property_to_expr
 from posthog.hogql.query import execute_hogql_query
@@ -285,15 +285,13 @@ class SessionRecordingListFromQuery(SessionRecordingsListingBaseQuery):
         # sessions v3 holds complete data only from its coverage start, so a team on the default table version
         # reads it only for recent ranges inside that coverage. An explicit version, requested or stored, wins.
         requested = self._hogql_query_modifiers
-        # A query runner passes modifiers that already hold the team's default version, so a version equal to
-        # that default is not an override.
-        team_default = create_default_modifiers_for_team(self._team).sessionTableVersion
-        if requested is not None and requested.sessionTableVersion not in (
-            None,
-            SessionTableVersion.AUTO,
-            team_default,
-        ):
-            return requested
+        # A query runner passes modifiers that already hold the team's default version, so v3 on a team whose
+        # default is v3 is not an override. HogQLQueryExecutor makes the same call before it falls back to v2.
+        if requested is not None and requested.sessionTableVersion not in (None, SessionTableVersion.AUTO):
+            if not (
+                requested.sessionTableVersion == SessionTableVersion.V3 and sessions_v3_is_team_default(self._team)
+            ):
+                return requested
         stored = self._team.modifiers.get("sessionTableVersion") if isinstance(self._team.modifiers, dict) else None
         if stored not in (None, SessionTableVersion.AUTO.value):
             return requested
