@@ -94,11 +94,13 @@ def _exclude_rows_the_parent_hides(
     parent_field = fallback_parent_field(queryset.model, parent_check.type.value)
     if parent_field is None:
         return queryset
+    # nosemgrep: orm-field-injection the field name comes from the model's own _meta, never from a request
     candidates = queryset.filter(**{f"{parent_field.attname}__isnull": False})
     if parent_check.parent_ids is not None:
         parent_ids = _valid_values(parent_field, parent_check.parent_ids)
         if not parent_ids:
             return queryset
+        # nosemgrep: orm-field-injection the field name comes from the model's own _meta, never from a request
         candidates = candidates.filter(**{f"{parent_field.attname}__in": parent_ids})
     has_creator = hasattr(queryset.model, "created_by")
     rows = list(
