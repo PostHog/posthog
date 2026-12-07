@@ -426,6 +426,8 @@ export class CodexAppServerAgent extends BaseAcpAgent {
   /** Pause/clear can race a goal continuation already queued by app-server. */
   private cancelNextGoalTurn = false;
   private goalRevision = 0;
+  private mcpRefreshes = 0;
+  private mcpRefreshing = false;
   /** Native goal ticks start outside prompt(), so TurnController does not own them. */
   private nativeGoalTurnId?: string;
   private steering = false;
@@ -624,6 +626,16 @@ export class CodexAppServerAgent extends BaseAcpAgent {
   }
 
   private async refreshThreadMcpServers(servers: McpServer[]): Promise<void> {
+    this.mcpRefreshes++;
+    this.mcpRefreshing = true;
+    try {
+      await this.rebindThreadMcpServers(servers);
+    } finally {
+      this.mcpRefreshing = false;
+    }
+  }
+
+  private async rebindThreadMcpServers(servers: McpServer[]): Promise<void> {
     const cwd = this.workspaceDirectory;
     let localTools: ReturnType<typeof buildLocalToolsServer> = null;
     try {
@@ -1206,9 +1218,17 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     const parentId = this.threadId;
     const parentPath = this.threadPath;
     const parentFile = parentPath ? basename(parentPath) : "";
-    if (!parentId || !parentPath || !parentFile.includes(parentId)) {
+    if (
+      !parentId ||
+      !parentPath ||
+      !parentFile.includes(parentId) ||
+      this.mcpRefreshing
+    ) {
       return false;
     }
+    const refreshes = this.mcpRefreshes;
+    const owns = () =>
+      this.reasoningFork === attempt && this.mcpRefreshes === refreshes;
     const copyId = randomUUID();
     const copyPath = join(
       dirname(parentPath),
@@ -1225,7 +1245,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
         copyId,
         attempt.signal,
       );
-      if (this.reasoningFork !== attempt) return false;
+      if (!owns()) return false;
       const developerInstructions = this.threadSetup?.developerInstructions;
       const result = await this.rpc.request<{ thread?: AppServerThread }>(
         APP_SERVER_METHODS.THREAD_FORK,
@@ -1241,7 +1261,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
         },
       );
       forkId = result?.thread?.id;
-      if (!forkId || this.reasoningFork !== attempt) return false;
+      if (!forkId || !owns()) return false;
       this.threadId = forkId;
       this.threadPath = result.thread?.path ?? undefined;
       adopted = true;

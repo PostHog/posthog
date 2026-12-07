@@ -2889,6 +2889,14 @@ describe("CodexAppServerAgent", () => {
       turnCompletes: ["refusal"],
     },
     {
+      scenario: "fails the turn when an MCP refresh is still in flight",
+      fork: "mcp refresh",
+      continuationRejected: false,
+      outcome: "rejects",
+      turnStarts: 1,
+      turnCompletes: ["refusal"],
+    },
+    {
       scenario: "fails the turn when the fork never answers",
       fork: "times out",
       continuationRejected: false,
@@ -3013,7 +3021,15 @@ describe("CodexAppServerAgent", () => {
       };
       let forkPath = "";
       let agent: CodexAppServerAgent | undefined;
+      let releaseRefresh = () => {};
+      const refreshGate = new Promise<void>((resolve) => {
+        releaseRefresh = resolve;
+      });
       const stub = makeStubRpc({
+        "thread/resume": async () => {
+          await refreshGate;
+          return {};
+        },
         "thread/start": { thread: { id: threadId, path: rolloutPath } },
         "thread/goal/get": async (params: { threadId: string }) => {
           if (fork === "goal lookup hangs") return new Promise(() => {});
@@ -3086,6 +3102,10 @@ describe("CodexAppServerAgent", () => {
         cwd: "/r",
         _meta: { taskRunId: "run_1" },
       } as unknown as NewSessionRequest);
+      const refresh =
+        fork === "mcp refresh"
+          ? agent.extMethod("_posthog/refresh_session", { mcpServers: [] })
+          : undefined;
       const done = agent.prompt({
         sessionId: threadId,
         prompt: [{ type: "text", text: "second question" }],
@@ -3128,9 +3148,17 @@ describe("CodexAppServerAgent", () => {
       } else {
         await expect(done).resolves.toMatchObject({ stopReason: outcome });
       }
+      releaseRefresh();
+      await refresh;
       expect(turns).toBe(turnStarts);
       expect(forkRequests).toBe(
-        ["foreign", "misaligned", "malformed", "oversized"].includes(fork)
+        [
+          "foreign",
+          "misaligned",
+          "malformed",
+          "oversized",
+          "mcp refresh",
+        ].includes(fork)
           ? 0
           : 1,
       );
