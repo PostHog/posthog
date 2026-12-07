@@ -17,7 +17,7 @@ inputs:
         description: 'DockerHub username'
     dockerhub-password:
         required: true
-        description: 'DockerHub password/token'
+        description: 'DockerHub password/token. Pass a pull-only token unless push-to-dockerhub is true. When empty and push-to-dockerhub is false, the DockerHub login is skipped and pulls are anonymous.'
     ecr-image-name:
         required: false
         default: ''
@@ -77,6 +77,7 @@ runs:
               logout: false
 
         - name: Login to DockerHub
+          if: inputs.dockerhub-password != '' || inputs.push-to-dockerhub == 'true'
           uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
           with:
               username: ${{ inputs.dockerhub-username }}

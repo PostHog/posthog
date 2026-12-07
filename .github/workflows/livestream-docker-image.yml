@@ -71,7 +71,7 @@ jobs:
                   aws-role-to-assume: ${{ env.ECR_ROLE }}
                   github-token: ${{ secrets.GITHUB_TOKEN }}
                   dockerhub-username: ${{ secrets.DOCKERHUB_USER }}
-                  dockerhub-password: ${{ secrets.DOCKERHUB_TOKEN }}
+                  dockerhub-password: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
                   # We don't push to ghcr.io/posthog/livestream due to that being a legacy repo that we can't delete :/
                   push-to-ghcr: 'false'
                   # Legacy path — remove once Helm charts are updated to ghcr.io/posthog/<image>
