@@ -201,6 +201,6 @@ def test_a_create_attempt_that_outlives_its_timeout_destroys_its_sandbox(
 
     test_task_run.refresh_from_db()
     routing = {key: test_task_run.state.get(key) for key in retry_routing}
-    assert _open_sandbox_ids(test_task_run) == ({late_sandbox.id} if destroy_fails else set())
+    assert _open_sandbox_ids(test_task_run) == set()
     assert routing == (retry_routing if retry_persisted_first else dict.fromkeys(retry_routing))
     late_sandbox.destroy.assert_called_once_with()

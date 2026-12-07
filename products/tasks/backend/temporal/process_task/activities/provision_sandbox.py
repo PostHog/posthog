@@ -1238,9 +1238,8 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
                 activity.logger.warning(
                     "Failed to destroy sandbox after provisioning failure", extra={"sandbox_id": sandbox.id}
                 )
-            else:
-                close_sandbox_session(sandbox.id, reason=SandboxSession.EndedReason.CLEANUP)
             finally:
+                close_sandbox_session(sandbox.id, reason=SandboxSession.EndedReason.CLEANUP)
                 TaskRun.clear_sandbox_connection_state_atomic(ctx.run_id, sandbox.id)
             raise
 
