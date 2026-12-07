@@ -19,6 +19,8 @@ from posthog.event_usage import (
 )
 from posthog.models import Team, User
 
+from ..facade.enums import JoinCandidateOrigin
+
 if TYPE_CHECKING:
     from rest_framework.request import Request
 
@@ -158,8 +160,14 @@ def relationship_event_properties(proposal: "RelationshipProposal") -> dict[str,
         "source_table": proposal.source_table_name,
         "joining_table": proposal.joining_table_name,
         "has_evidence": bool(proposal.evidence),
-        "origin": proposal.evidence.get("origin") if isinstance(proposal.evidence, dict) else None,
+        "origin": _origin(proposal.evidence),
     }
+
+
+def _origin(evidence: object) -> str | None:
+    """The origin that the join check stores. A person can write any evidence, so other values are left out."""
+    origin = evidence.get("origin") if isinstance(evidence, dict) else None
+    return origin if origin in {member.value for member in JoinCandidateOrigin} else None
 
 
 def _report(

@@ -1,3 +1,4 @@
+import pytest
 from posthog.test.base import APIBaseTest, BaseTest
 from unittest.mock import MagicMock, patch
 
@@ -7,11 +8,13 @@ from rest_framework.exceptions import ValidationError
 
 from posthog.hogql.errors import ExposedHogQLError
 
+from products.data_catalog.backend.logic.analytics import relationship_event_properties
 from products.data_catalog.backend.logic.certifications import propose_certification
 from products.data_catalog.backend.logic.exceptions import MetricDrifted
 from products.data_catalog.backend.logic.execution import run_metric
 from products.data_catalog.backend.logic.metrics import approve_metric, update_metric, upsert_metric
 from products.data_catalog.backend.logic.relationships import propose_relationship
+from products.data_catalog.backend.models import RelationshipProposal
 from products.product_analytics.backend.facade.models import Insight
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable
 
@@ -145,3 +148,13 @@ class TestDataCatalogAnalyticsAttribution(APIBaseTest):
             (expected_event, "first"),
             (expected_event, "second"),
         ]
+
+
+@pytest.mark.parametrize(
+    "evidence, origin",
+    [({"origin": "identify"}, "identify"), ({"origin": "customer@example.com"}, None), (["identify"], None)],
+)
+def test_relationship_events_carry_only_a_known_origin(evidence: object, origin: str | None) -> None:
+    proposal = RelationshipProposal(source_table_name="a", joining_table_name="b", evidence=evidence)
+
+    assert relationship_event_properties(proposal)["origin"] == origin

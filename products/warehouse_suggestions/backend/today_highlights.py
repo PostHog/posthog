@@ -70,7 +70,7 @@ def find_catalog_approvals(context: HighlightContext) -> HighlightFindings:
         return HighlightFindings()
     counts = context.guard(SUGGESTION_COUNT_GUARD, lambda: _catalog_open_counts(context), NO_OPEN_SUGGESTIONS)
     return HighlightFindings(
-        items=_assigned_to_viewer(CATALOG_SURFACE, counts) + _team_approvals(_pending_groups(context, counts))
+        items=_assigned_to_viewer(CATALOG_SURFACE, counts) + _team_approvals(_pending_groups(context, counts, access))
     )
 
 
@@ -142,10 +142,9 @@ def _row(
     )
 
 
-def _pending_groups(context: HighlightContext, counts: OpenCounts) -> list[PendingGroup]:
+def _pending_groups(context: HighlightContext, counts: OpenCounts, access: UserAccessControl) -> list[PendingGroup]:
     review = build_team_pending_review(context.team, sample_size=0)
     # The viewer's own lists leave out the proposals that read a table the viewer cannot, so the count does too.
-    access = UserAccessControl(user=context.user, team=context.team)
     groups = groups_visible_to(review, context.team, context.user, access) if review else []
     if counts.unassigned:
         groups.append(
