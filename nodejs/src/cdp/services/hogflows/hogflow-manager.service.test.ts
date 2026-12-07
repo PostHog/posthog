@@ -615,15 +615,19 @@ describe('HogFlowManager', () => {
     })
 
     it.each([
-        ['cdpApi', true],
-        ['cdpCyclotronWorkerHogFlow', true],
-        ['cdpCyclotronWorkerEmail', true],
-        ['cdpCyclotronWorkerEmailSandbox', true],
-        ['cdpProcessedEvents', false],
-    ])('refuses to strip email bodies where %s runs: %s', (capability, refuses) => {
-        const start = (): void => assertEmailBodiesNotStrippedWhereSent(true, { [capability]: true })
+        [true, { cdpApi: true, appManagementSingleton: true }, true],
+        [true, { cdpCyclotronWorkerHogFlow: true }, true],
+        [true, { cdpCyclotronWorkerEmail: true }, true],
+        [true, { cdpCyclotronWorkerEmailSandbox: true }, true],
+        [true, { cdpRerunWorker: true }, true],
+        [true, { cdpProcessedEvents: true, cdpCyclotronWorkerHogFlow: true }, true],
+        [true, { cdpProcessedEvents: true }, false],
+        [true, { cdpHogflowSubscriptionMatcher: true, cdpApi: false }, false],
+        [false, { cdpApi: true }, false],
+    ])('with the switch %s, starting %j refuses: %s', (loadWithoutEmailBodies, capabilities, refuses) => {
+        const start = (): void => assertEmailBodiesNotStrippedWhereSent(loadWithoutEmailBodies, capabilities)
         if (refuses) {
-            expect(start).toThrow(capability)
+            expect(start).toThrow('CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_BODIES')
         } else {
             expect(start).not.toThrow()
         }

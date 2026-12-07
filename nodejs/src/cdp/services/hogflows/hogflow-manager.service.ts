@@ -8,7 +8,7 @@ import { logger } from '~/common/utils/logger'
 import { captureException } from '~/common/utils/posthog'
 import { PubSub } from '~/common/utils/pubsub'
 import { validTeamIds } from '~/common/utils/team-manager'
-import { Team } from '~/types'
+import { PluginServerCapabilities, Team } from '~/types'
 
 import { EncryptedFields } from '../../utils/encryption-utils'
 
@@ -91,23 +91,31 @@ const hogFlowColumns = (withoutEmailDesign: boolean, withoutEmailBodies: boolean
     })
 }
 
-// The capabilities that run workflow steps, and so render and send the email bodies.
-const STEP_RUNNING_CAPABILITIES = [
-    'cdpApi',
-    'cdpCyclotronWorkerHogFlow',
-    'cdpCyclotronWorkerEmail',
-    'cdpCyclotronWorkerEmailSandbox',
-] as const
+// The capabilities that only filter workflows and queue runs. Any other capability may run steps and send the bodies,
+// so a capability added later is refused until someone checks it.
+const CAPABILITIES_WITHOUT_STEPS: ReadonlySet<keyof PluginServerCapabilities> = new Set([
+    'cdpProcessedEvents',
+    'cdpInternalEvents',
+    'cdpDataWarehouseEvents',
+    'cdpHogflowSubscriptionMatcher',
+    'cdpCohortMembershipTriggers',
+    'cdpDlqReplay',
+])
 
-/** Refuses to start a process that would send emails with their bodies stripped. */
+/** Refuses to start a process that could send emails with their bodies stripped. */
 export function assertEmailBodiesNotStrippedWhereSent(
     loadWithoutEmailBodies: boolean,
-    capabilities: Partial<Record<(typeof STEP_RUNNING_CAPABILITIES)[number], boolean>>
+    capabilities: PluginServerCapabilities
 ): void {
-    const sending = STEP_RUNNING_CAPABILITIES.filter((capability) => capabilities[capability])
-    if (loadWithoutEmailBodies && sending.length) {
+    const refused = Object.entries(capabilities)
+        .filter(
+            ([capability, enabled]) =>
+                enabled && !CAPABILITIES_WITHOUT_STEPS.has(capability as keyof PluginServerCapabilities)
+        )
+        .map(([capability]) => capability)
+    if (loadWithoutEmailBodies && refused.length) {
         throw new Error(
-            `CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_BODIES must be off where workflow steps run (${sending.join(', ')})`
+            `CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_BODIES is only allowed where no workflow step runs (${refused.join(', ')})`
         )
     }
 }
