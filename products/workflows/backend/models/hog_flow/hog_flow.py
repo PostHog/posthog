@@ -54,6 +54,7 @@ SUPPORTED_ACTION_TYPES: Final[list[str]] = [
     "random_cohort_branch",
     "exit",
     SANDBOX_EMAIL_ACTION_TYPE,
+    "ab_test",
 ]
 
 
@@ -90,6 +91,7 @@ BILLABLE_ACTION_TYPES: Final[set[str]] = {
 PERSON_DEPENDENT_ACTION_TYPES: Final[set[str]] = {
     "wait_until_condition",
     "random_cohort_branch",
+    "ab_test",
 }
 
 # Trigger types that start a run with no person attached: a synced warehouse row and a Slack message

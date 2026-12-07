@@ -1,6 +1,7 @@
 import { createMockJobQueue } from '~/tests/helpers/mocks/job-queue.mock'
 
 import { DateTime } from 'luxon'
+import { register } from 'prom-client'
 
 import { HogFlow } from '~/cdp/schema/hogflow'
 import { InternalPersonWithDistinctId, PersonReadRepository } from '~/common/persons/repositories/person-repository'
@@ -797,6 +798,107 @@ describe('CdpCyclotronWorkerHogFlow', () => {
             // invocation keys the terminal lifecycle row as `hog_flow` (not `hog_function`) and
             // collapses the earlier `running` row instead of leaving the run stuck at `running`.
             expect((results[0].invocation as CyclotronJobInvocationHogFlow).hogFlow?.id).toBe(invocation.functionId)
+        })
+    })
+
+    describe('a run of a deactivated organization', () => {
+        const deactivatedWorkCount = async (): Promise<number> => {
+            const values = (await register.getSingleMetric('cdp_deactivated_organization_work_total')?.get())?.values
+            return values?.find((v) => v.labels.stage === 'hog_flow_dispatch')?.value ?? 0
+        }
+
+        it.each<[string, boolean | null, number]>([
+            ['off', false, 0],
+            ['shadow', false, 1],
+            ['shadow', true, 0],
+            ['shadow', null, 0],
+        ])('runs it in %s mode when the organization has is_active %s', async (mode, isActive, counted) => {
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = $1 WHERE id = $2',
+                [isActive, team.organization_id],
+                'setOrganizationActive'
+            )
+            const countBefore = await deactivatedWorkCount()
+            const worker = new CdpCyclotronWorkerHogFlow(
+                { ...hub, CDP_DEACTIVATED_ORGANIZATIONS_MODE: mode },
+                createCdpConsumerDeps(hub),
+                jobQueue
+            )
+
+            const results = await worker.processInvocations([
+                createSerializedHogFlowInvocation(hogFlows[0], {
+                    event: { distinct_id: 'distinct_A_1', properties: { foo: 'bar' } } as any,
+                }),
+            ])
+
+            expect(results).toMatchObject([{ finished: true }])
+            expect(results[0].error).toBeUndefined()
+            expect((await deactivatedWorkCount()) - countBefore).toEqual(counted)
+        })
+
+        it('cancels a run of an archived workflow in shadow mode as before, and does not count it', async () => {
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+                [team.organization_id],
+                'setOrganizationActive'
+            )
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                `UPDATE posthog_hogflow SET status = 'archived' WHERE id = $1`,
+                [hogFlows[0].id],
+                'archiveHogFlow'
+            )
+            const countBefore = await deactivatedWorkCount()
+            const worker = new CdpCyclotronWorkerHogFlow(
+                { ...hub, CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'shadow' },
+                createCdpConsumerDeps(hub),
+                jobQueue
+            )
+
+            const results = await worker.processInvocations([
+                createSerializedHogFlowInvocation(hogFlows[0], {
+                    event: { distinct_id: 'distinct_A_1', properties: { foo: 'bar' } } as any,
+                }),
+            ])
+
+            expect(results).toMatchObject([{ finished: true, canceled: true }])
+            expect((await deactivatedWorkCount()) - countBefore).toEqual(0)
+        })
+
+        it('counts a run once in shadow mode when its batch fails to load and is retried', async () => {
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+                [team.organization_id],
+                'setOrganizationActive'
+            )
+            const missingFlow = new FixtureHogFlowBuilder()
+                .withTeamId(team.id)
+                .withStatus('active')
+                .withSimpleWorkflow()
+                .build()
+            const batch = [hogFlows[0], missingFlow].map((flow) =>
+                createSerializedHogFlowInvocation(flow, {
+                    event: { distinct_id: 'distinct_A_1', properties: { foo: 'bar' } } as any,
+                })
+            )
+            const countBefore = await deactivatedWorkCount()
+            const worker = new CdpCyclotronWorkerHogFlow(
+                { ...hub, CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'shadow' },
+                createCdpConsumerDeps(hub),
+                jobQueue
+            )
+            jest.mocked(jobQueue.dequeueInvocations).mockRejectedValueOnce(new Error('dequeue failed'))
+
+            await expect(worker.processInvocations(batch)).rejects.toThrow('dequeue failed')
+            const countedAfterFailure = (await deactivatedWorkCount()) - countBefore
+            const results = await worker.processInvocations(batch)
+
+            expect(countedAfterFailure).toEqual(0)
+            expect(results).toMatchObject([{ finished: true }])
+            expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
         })
     })
 })

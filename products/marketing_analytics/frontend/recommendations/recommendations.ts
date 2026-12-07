@@ -52,7 +52,7 @@ export const RECOMMENDATION_RULE_DESCRIPTIONS: Record<MarketingAnalyticsRecommen
     conversion_mismatch:
         'Google Ads counts at least 3 times the conversions your PostHog goals count, because it may count other actions, or PostHog may not tie the visits to your campaigns.',
     search_settings:
-        'Search campaigns that spend on search partners or the Display Network at 1.5 times or more the cost per conversion on Google Search, or that can show ads to people outside their locations.',
+        'Search campaigns that spend on search partners or the Display Network at 1.5 times or more the cost per conversion on Google Search.',
     ad_copy:
         'Search ad groups with at least 1% of spend that have no enabled responsive search ad, or, with 1,000 or more impressions a month, only one enabled responsive search ad, or none rated Good or Excellent for ad strength.',
 }
