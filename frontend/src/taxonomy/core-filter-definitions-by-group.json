@@ -1804,7 +1804,7 @@
             "type": "Numeric"
         },
         "$mcp_error_type": {
-            "description": "Failure category for an errored MCP tool call, for breaking failures down by reason. PostHog's server emits a semantic bucket (missing_context, validation, permission, timeout, rate_limited, api_4xx, api_5xx, internal); external servers using the SDK fall back to the thrown error's type. Only set when $mcp_is_error is true.",
+            "description": "Failure category for an errored MCP tool call, for breaking failures down by reason. PostHog's server emits a semantic bucket (missing_context, validation, permission, timeout, rate_limited, api_4xx, api_5xx, internal); external servers using the SDK fall back to the thrown error's type. The SDKs set `input_required` when a tool asks for more input but the client's protocol revision can't receive an `input_required` result. Only set when $mcp_is_error is true.",
             "examples": ["rate_limited", "validation", "timeout", "api_4xx"],
             "label": "MCP error type"
         },
@@ -1881,19 +1881,19 @@
             "label": "MCP input keys"
         },
         "$mcp_input_request_methods": {
-            "description": "The method of each request in an `input_required` round, such as `elicitation/create` or `sampling/createMessage`. Set on $mcp_input_required. Recorded by the @posthog/mcp SDK helper.",
+            "description": "The method of each request in an `input_required` round, such as `elicitation/create` or `sampling/createMessage`. Set on $mcp_input_required.",
             "examples": ["elicitation/create", "sampling/createMessage"],
             "label": "MCP input request methods"
         },
         "$mcp_input_requests": {
-            "description": "What a tool asked the client for when it returned an `input_required` round, keyed by request name. Set on $mcp_input_required. Elicitations are kept with their form, minus any `default` values. Sampling, roots, and custom requests keep only their `method`. Recorded by the @posthog/mcp SDK helper.",
+            "description": "What a tool asked the client for when it returned an `input_required` round, keyed by request name. Set on $mcp_input_required. Elicitations are kept with their form, minus any `default` values. Sampling, roots, and custom requests keep only their `method`.",
             "examples": [
                 "{\"confirm\": {\"method\": \"elicitation/create\", \"params\": {\"message\": \"Delete this flag?\"}}}"
             ],
             "label": "MCP input requests"
         },
         "$mcp_input_responses": {
-            "description": "The user's choice for each answer a retry sent back after an `input_required` round: `accept`, `decline`, or `cancel`. Set on the $mcp_tool_call that completes the retry, or on the next $mcp_input_required when the tool asks again. Only the choice is recorded, never what the user typed. Recorded by the @posthog/mcp SDK helper.",
+            "description": "The user's choice for each answer a retry sent back after an `input_required` round: `accept`, `decline`, or `cancel`. Set on the $mcp_tool_call that completes the retry, or on the next $mcp_input_required when the tool asks again. Only the choice is recorded, never what the user typed.",
             "examples": ["{\"confirm\": {\"action\": \"accept\"}}"],
             "label": "MCP input responses"
         },
@@ -2052,7 +2052,7 @@
             "label": "MCP tool description"
         },
         "$mcp_tool_name": {
-            "description": "The name of the MCP tool that was invoked. Only present on mcp_tool_call.",
+            "description": "The name of the MCP tool that was invoked. Present on $mcp_tool_call and $mcp_input_required.",
             "examples": ["execute-sql", "feature-flag-get-all"],
             "label": "MCP tool name"
         },
@@ -3590,6 +3590,11 @@
             "description": "Fires when an MCP client completes the handshake with the server. Carries the client and server name/version so you can break down usage by client. Canonical replacement for the legacy `mcp_initialize`.",
             "label": "MCP initialize"
         },
+        "$mcp_input_required": {
+            "description": "Fires each time an MCP tool returns an `input_required` result, asking the client for more input before it can finish. Usually this is an elicitation: a message or form shown to the user. Sent instead of `$mcp_tool_call` for that round. The retry that completes the call sends the `$mcp_tool_call`, so a tool that asks for input still counts as one tool call. Carries `$mcp_tool_name`, `$mcp_parameters`, `$mcp_input_requests`, and `$mcp_input_request_methods`. Not yet sent for `prompts/get` or `resources/read`.",
+            "label": "MCP input required",
+            "primary_property": "$mcp_tool_name"
+        },
         "$mcp_missing_capability": {
             "description": "Fires when an agent reports functionality it couldn't find via the `get_more_tools` virtual tool (when `reportMissing` is enabled). Carries the agent's reasoning in `$mcp_intent` \u2014 a capability gap, not a tool invocation.",
             "label": "MCP missing capability"
@@ -3613,7 +3618,7 @@
             "label": "MCP resources listed"
         },
         "$mcp_tool_call": {
-            "description": "Fires every time an MCP server tool is invoked via @posthog/mcp. Includes the tool name, wall-clock duration, error state, and (when the client supplied a context argument) the agent's stated intent. Canonical replacement for the legacy `mcp_tool_call`.",
+            "description": "Fires every time an MCP server tool is invoked via @posthog/mcp. Includes the tool name, wall-clock duration, error state, and (when the client supplied a context argument) the agent's stated intent. Not sent for a round where the tool returns an `input_required` result, which sends `$mcp_input_required` instead. Canonical replacement for the legacy `mcp_tool_call`.",
             "label": "MCP tool call",
             "primary_property": "$mcp_tool_name"
         },
@@ -3929,7 +3934,7 @@
             "type": "Numeric"
         },
         "$mcp_error_type": {
-            "description": "Failure category for an errored MCP tool call, for breaking failures down by reason. PostHog's server emits a semantic bucket (missing_context, validation, permission, timeout, rate_limited, api_4xx, api_5xx, internal); external servers using the SDK fall back to the thrown error's type. Only set when $mcp_is_error is true.",
+            "description": "Failure category for an errored MCP tool call, for breaking failures down by reason. PostHog's server emits a semantic bucket (missing_context, validation, permission, timeout, rate_limited, api_4xx, api_5xx, internal); external servers using the SDK fall back to the thrown error's type. The SDKs set `input_required` when a tool asks for more input but the client's protocol revision can't receive an `input_required` result. Only set when $mcp_is_error is true.",
             "examples": ["rate_limited", "validation", "timeout", "api_4xx"],
             "label": "MCP error type"
         },
@@ -4006,19 +4011,19 @@
             "label": "MCP input keys"
         },
         "$mcp_input_request_methods": {
-            "description": "The method of each request in an `input_required` round, such as `elicitation/create` or `sampling/createMessage`. Set on $mcp_input_required. Recorded by the @posthog/mcp SDK helper.",
+            "description": "The method of each request in an `input_required` round, such as `elicitation/create` or `sampling/createMessage`. Set on $mcp_input_required.",
             "examples": ["elicitation/create", "sampling/createMessage"],
             "label": "MCP input request methods"
         },
         "$mcp_input_requests": {
-            "description": "What a tool asked the client for when it returned an `input_required` round, keyed by request name. Set on $mcp_input_required. Elicitations are kept with their form, minus any `default` values. Sampling, roots, and custom requests keep only their `method`. Recorded by the @posthog/mcp SDK helper.",
+            "description": "What a tool asked the client for when it returned an `input_required` round, keyed by request name. Set on $mcp_input_required. Elicitations are kept with their form, minus any `default` values. Sampling, roots, and custom requests keep only their `method`.",
             "examples": [
                 "{\"confirm\": {\"method\": \"elicitation/create\", \"params\": {\"message\": \"Delete this flag?\"}}}"
             ],
             "label": "MCP input requests"
         },
         "$mcp_input_responses": {
-            "description": "The user's choice for each answer a retry sent back after an `input_required` round: `accept`, `decline`, or `cancel`. Set on the $mcp_tool_call that completes the retry, or on the next $mcp_input_required when the tool asks again. Only the choice is recorded, never what the user typed. Recorded by the @posthog/mcp SDK helper.",
+            "description": "The user's choice for each answer a retry sent back after an `input_required` round: `accept`, `decline`, or `cancel`. Set on the $mcp_tool_call that completes the retry, or on the next $mcp_input_required when the tool asks again. Only the choice is recorded, never what the user typed.",
             "examples": ["{\"confirm\": {\"action\": \"accept\"}}"],
             "label": "MCP input responses"
         },
@@ -4177,7 +4182,7 @@
             "label": "MCP tool description"
         },
         "$mcp_tool_name": {
-            "description": "The name of the MCP tool that was invoked. Only present on mcp_tool_call.",
+            "description": "The name of the MCP tool that was invoked. Present on $mcp_tool_call and $mcp_input_required.",
             "examples": ["execute-sql", "feature-flag-get-all"],
             "label": "MCP tool name"
         },
@@ -6303,7 +6308,7 @@
             "type": "Numeric"
         },
         "$mcp_error_type": {
-            "description": "Failure category for an errored MCP tool call, for breaking failures down by reason. PostHog's server emits a semantic bucket (missing_context, validation, permission, timeout, rate_limited, api_4xx, api_5xx, internal); external servers using the SDK fall back to the thrown error's type. Only set when $mcp_is_error is true.",
+            "description": "Failure category for an errored MCP tool call, for breaking failures down by reason. PostHog's server emits a semantic bucket (missing_context, validation, permission, timeout, rate_limited, api_4xx, api_5xx, internal); external servers using the SDK fall back to the thrown error's type. The SDKs set `input_required` when a tool asks for more input but the client's protocol revision can't receive an `input_required` result. Only set when $mcp_is_error is true.",
             "examples": ["rate_limited", "validation", "timeout", "api_4xx"],
             "label": "MCP error type"
         },
@@ -6380,19 +6385,19 @@
             "label": "MCP input keys"
         },
         "$mcp_input_request_methods": {
-            "description": "The method of each request in an `input_required` round, such as `elicitation/create` or `sampling/createMessage`. Set on $mcp_input_required. Recorded by the @posthog/mcp SDK helper.",
+            "description": "The method of each request in an `input_required` round, such as `elicitation/create` or `sampling/createMessage`. Set on $mcp_input_required.",
             "examples": ["elicitation/create", "sampling/createMessage"],
             "label": "MCP input request methods"
         },
         "$mcp_input_requests": {
-            "description": "What a tool asked the client for when it returned an `input_required` round, keyed by request name. Set on $mcp_input_required. Elicitations are kept with their form, minus any `default` values. Sampling, roots, and custom requests keep only their `method`. Recorded by the @posthog/mcp SDK helper.",
+            "description": "What a tool asked the client for when it returned an `input_required` round, keyed by request name. Set on $mcp_input_required. Elicitations are kept with their form, minus any `default` values. Sampling, roots, and custom requests keep only their `method`.",
             "examples": [
                 "{\"confirm\": {\"method\": \"elicitation/create\", \"params\": {\"message\": \"Delete this flag?\"}}}"
             ],
             "label": "MCP input requests"
         },
         "$mcp_input_responses": {
-            "description": "The user's choice for each answer a retry sent back after an `input_required` round: `accept`, `decline`, or `cancel`. Set on the $mcp_tool_call that completes the retry, or on the next $mcp_input_required when the tool asks again. Only the choice is recorded, never what the user typed. Recorded by the @posthog/mcp SDK helper.",
+            "description": "The user's choice for each answer a retry sent back after an `input_required` round: `accept`, `decline`, or `cancel`. Set on the $mcp_tool_call that completes the retry, or on the next $mcp_input_required when the tool asks again. Only the choice is recorded, never what the user typed.",
             "examples": ["{\"confirm\": {\"action\": \"accept\"}}"],
             "label": "MCP input responses"
         },
@@ -6551,7 +6556,7 @@
             "label": "MCP tool description"
         },
         "$mcp_tool_name": {
-            "description": "The name of the MCP tool that was invoked. Only present on mcp_tool_call.",
+            "description": "The name of the MCP tool that was invoked. Present on $mcp_tool_call and $mcp_input_required.",
             "examples": ["execute-sql", "feature-flag-get-all"],
             "label": "MCP tool name"
         },
