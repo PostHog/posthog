@@ -30,14 +30,14 @@ rules:
                     (?is).*://(api\.notion\.com|api\.dataforseo\.com|slack\.com\.?(?::\d+)?/api|api\.firecrawl\.dev|api\.typesafe\.ai|api\.harmonic\.ai|api\.logo\.dev|img\.logo\.dev|api\.vercel\.com|api\.workos\.com\.?(?::\d+)?/radar|api\.pwnedpasswords\.com|auth\.openai\.com\.?(?::\d+)?/oauth|gmail\.googleapis\.com\.?(?::\d+)?/gmail|www\.googleapis\.com\.?(?::\d+)?/calendar)\.?(?=[/:?#"'{\s]|$)
       paths:
           exclude:
-              - posthog/egress/**
+              - /posthog/egress/**
               # Dev tooling and CI scripts run outside the Django app, so they cannot import posthog.egress.
-              - tools/**
-              - .github/**
+              - /tools/**
+              - /.github/**
               # bin/ also holds production launchers, so only the standalone hobby CI script is exempt.
-              - bin/hobby-ci.py
+              - /bin/hobby-ci.py
               # Warehouse sources run on the customer's own credentials and keep their own clients.
-              - products/warehouse_sources/sources/**
+              - /products/warehouse_sources/sources/**
               - '**/test/**'
               - '**/tests/**'
               - '**/test_*.py'
