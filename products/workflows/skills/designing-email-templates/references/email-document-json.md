@@ -8,8 +8,18 @@ You write that document, and the server renders the sent html and plain text fro
 Send the document as `content.email.design.emailDocument.doc`, and nothing else in `design`:
 
 ```json
-{ "emailDocument": { "doc": { "type": "doc", "attrs": { "page": {} }, "content": [] } } }
+{
+  "emailDocument": {
+    "doc": {
+      "type": "doc",
+      "attrs": { "page": {} },
+      "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Hi there" }] }]
+    }
+  }
+}
 ```
+
+A document needs at least one block, and a text node can't be empty.
 
 - Leave out `html`. The server writes `html`, `text` and the rest of `design` when it saves.
 - The server writes `text` from the document too. To keep a plain text part you wrote yourself, set `doc.attrs.ownPlainText` to `true` and send `text`.
