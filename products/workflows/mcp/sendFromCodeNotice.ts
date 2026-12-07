@@ -155,17 +155,28 @@ function appBaseLine(appBase: string, hasPath: boolean, form: NoticeForm): strin
     ]
 }
 
-function notice(send: QueuedSend, project: SendProject, form: NoticeForm): string {
-    const givenOrigin = new URL(project.url).origin
-    // The API sits under the public base URL, so a self-hosted path prefix belongs in every URL the key goes to.
+// The API sits under the public base URL, so a self-hosted path prefix belongs in every URL the key goes to.
+function publicBase(project: SendProject): { origin: string; base: string; hasPath: boolean } {
+    const origin = new URL(project.url).origin
     const suffix = `/project/${project.id}`
     const prefix = project.url.endsWith(suffix) ? new URL(project.url.slice(0, -suffix.length)).pathname : '/'
-    const hasPath = prefix.replace(/\/$/, '') !== ''
-    const givenBase = hasPath ? `${givenOrigin}${prefix.replace(/\/$/, '')}` : givenOrigin
+    const path = prefix.replace(/\/$/, '')
+    return { origin, base: `${origin}${path}`, hasPath: path !== '' }
+}
+
+function baseNameFor(form: NoticeForm, hasPath: boolean): string {
+    if (hasPath) {
+        return form.keyLink ? KEY_LINK_BASE : APP_BASE
+    }
+    return form.keyLink ? KEY_LINK_ORIGIN : APP_ORIGIN
+}
+
+function notice(send: QueuedSend, project: SendProject, form: NoticeForm): string {
+    const { origin: givenOrigin, base: givenBase, hasPath } = publicBase(project)
     const givenHost = INGESTION_HOSTS[givenOrigin] ?? givenBase
     const projectUrl = keySafeUrl(project.url)
     const appBase = keySafeUrl(givenBase)
-    const baseName = hasPath ? (form.keyLink ? KEY_LINK_BASE : APP_BASE) : form.keyLink ? KEY_LINK_ORIGIN : APP_ORIGIN
+    const baseName = baseNameFor(form, hasPath)
     const sendBase = form.compact ? baseName : appBase
     return [
         lead(send),
