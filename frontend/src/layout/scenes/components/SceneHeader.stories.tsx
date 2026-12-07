@@ -1061,7 +1061,8 @@ export const InsightsList: Story = {
 /** No tabs, so row 2 holds the page's actions. The caret after the name switches to another dashboard. */
 export const Dashboard: Story = {
     render: () => <App />,
-    parameters: { pageUrl: urls.dashboard(dashboard.id) },
+    // The tiles' charts are not what this story shows, and their paint did not settle in CI.
+    parameters: { pageUrl: urls.dashboard(dashboard.id), testOptions: { skipCanvasDraw: true } },
     decorators: [dashboardMocks, withSidebar(true)],
 }
 
