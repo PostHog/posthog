@@ -6541,7 +6541,7 @@ Note: Source is single-repo scoped ({repository} = owner/repo) and already has w
 
 ## Gitguardian — gaps
 
-Today (17): `audit_logs`, `custom_tags`, `honeytoken_events`, `honeytokens`, `members`, `public_developers`, `public_secret_incidents`, `secret_detectors`, `secret_incident_activity_logs`, `secret_incident_leaks`, `secret_incident_notes`, `secret_incidents`, `secret_occurrences`, `sources`, `team_memberships`, `team_sources`, `teams`
+Today (18): `audit_logs`, `custom_tags`, `honeytoken_activity_logs`, `honeytoken_events`, `honeytokens`, `members`, `public_developers`, `public_secret_incidents`, `secret_detectors`, `secret_incident_activity_logs`, `secret_incident_leaks`, `secret_incident_notes`, `secret_incidents`, `secret_occurrences`, `sources`, `team_memberships`, `team_sources`, `teams`
 
 Diffed against: <https://api.gitguardian.com/v1/openapi.json>
 
@@ -6556,7 +6556,7 @@ Diffed against: <https://api.gitguardian.com/v1/openapi.json>
 - [x] `/v1/teams/{team_id}/sources` — join table mapping the sources we sync to owning teams (medium)
 - [x] `/v1/incidents/secrets/{incident_id}/leaks` — where each secret surfaced publicly, the exposure dimension of an incident (medium)
 - [x] `/v1/public-perimeter/developers` — developers associated with public leaks, for per-developer exposure reporting (low)
-- [ ] `/v1/honeytokens/{honeytoken_id}/activity-logs` — per-honeytoken activity timeline (low)
+- [x] `/v1/honeytokens/{honeytoken_id}/activity-logs` — per-honeytoken activity timeline (low)
 
 Note: Fetched the live 5 MB OpenAPI document from the vendor's own /v1/openapi.json.
 
