@@ -287,7 +287,7 @@ async def test_get_company_by_urn_returns_parsed_json():
     mock_request.assert_called_once_with(
         client.session,
         "GET",
-        "https://api.harmonic.ai/companies/9801263",
+        "/companies/9801263",
         source="test",
         priority=Priority.NORMAL,
         endpoint="/companies/{id}",
@@ -337,7 +337,7 @@ async def test_get_enrichment_status_builds_repeated_urns_query_and_maps_by_enti
     call = mock_request.call_args
     assert call.args[0] is client.session
     assert call.args[1] == "GET"
-    assert call.args[2] == "https://api.harmonic.ai/enrichment_status"
+    assert call.args[2] == "/enrichment_status"
     assert call.kwargs["params"] == [
         ("urns", "urn:harmonic:enrichment:aaa"),
         ("urns", "urn:harmonic:enrichment:bbb"),

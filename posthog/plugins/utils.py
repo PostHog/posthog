@@ -51,7 +51,7 @@ def parse_github_url(url: str, get_latest_if_none=False) -> Optional[dict[str, O
             if parsed["ref_type"] == "releases/tag":
                 parsed["tag"] = "refs/tags/{}".format(parsed["tag"])
             elif not re.match(r"^[a-f0-9]{40}$", parsed["tag"] or ""):
-                commits_url = "https://api.github.com/repos/{}/{}/commits?sha={}&path={}".format(
+                commits_path = "/repos/{}/{}/commits?sha={}&path={}".format(
                     parsed["user"],
                     parsed["repo"],
                     parsed["tag"] or "",
@@ -61,7 +61,7 @@ def parse_github_url(url: str, get_latest_if_none=False) -> Optional[dict[str, O
                 # call against, so this records request volume only.
                 commits = github_request(
                     "GET",
-                    commits_url,
+                    commits_path,
                     source="plugins",
                     headers=headers,
                     installation_id=None,

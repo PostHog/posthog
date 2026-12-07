@@ -43,7 +43,7 @@ The caller is the business knowledge Notion source (`products/business_knowledge
 The caller paces itself, retries 429 and 5xx responses, and stops at the sync's deadline.
 On `NotionEgressBudgetExhausted` it waits a few seconds and tries again, for up to two budget windows or until the deadline. Those waits spend none of its HTTP retries, because a shed means the budget is spent, not that Notion failed.
 
-`.semgrep/rules/devex/notion-api-calls-go-through-egress.yaml` fails a raw call to `api.notion.com` outside this package, and any other string that names the host.
+The `vendor-api-hosts-go-through-egress` semgrep rule fails any string outside `posthog/egress/` that names `api.notion.com`.
 The data warehouse Notion source is excluded, because warehouse sources keep their own clients.
 
 ## Rate-limit headers

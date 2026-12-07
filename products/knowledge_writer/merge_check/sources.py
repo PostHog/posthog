@@ -12,7 +12,6 @@ from posthog.egress.limiter.policies import Priority
 
 COMMIT_SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 NULL_COMMIT_SHA = "0" * 40
-GITHUB_API_URL = "https://api.github.com"
 GITHUB_EGRESS_SOURCE = "knowledge_writer"
 DIFF_FILE_HEADER_PATTERN = re.compile(r"^diff --git a/\S+ b/(\S+)$")
 MAX_READ_PAGES = 8
@@ -67,7 +66,7 @@ class PersonalTokenGitHub:
     ) -> requests.Response:
         return github_request(
             method,
-            f"{GITHUB_API_URL}{path}",
+            path,
             source=GITHUB_EGRESS_SOURCE,
             headers={**(headers or {}), "Authorization": f"Bearer {self.token}"},
             priority=priority or Priority.NORMAL,
