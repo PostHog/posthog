@@ -711,7 +711,7 @@ class InviteSignupSerializer(serializers.Serializer):
 
         return data
 
-    def create(self, validated_data, **kwargs):
+    def create(self, validated_data: dict[str, Any], **kwargs: Any) -> User:
         if "view" not in self.context or not self.context["view"].kwargs.get("invite_id"):
             raise serializers.ValidationError("Please provide an invite ID to continue.")
 
@@ -865,7 +865,8 @@ class InviteSignupSerializer(serializers.Serializer):
             if is_delegation:
                 self.context["delegated_onboarding"] = True
 
-            if passkey_credential:
+            # A signed-in user adds a passkey only through the settings flow, which needs a recent sign-in.
+            if passkey_credential and is_new_user:
                 WebauthnCredential.objects.create(
                     user=user,
                     credential_id=base64url_to_bytes(passkey_credential["credential_id"]),

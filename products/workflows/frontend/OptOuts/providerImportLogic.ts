@@ -959,6 +959,7 @@ export const providerImportLogic = kea<providerImportLogicType>([
             // Each run reports its own end, so a run finishing beside a longer one isn't missed.
             for (const run of runs) {
                 if (values.trackedImportRunIds.includes(run.id) && !activeIds.includes(run.id)) {
+                    // oxlint-disable-next-line react-doctor/js-index-maps
                     const label = values.importProviders?.find((provider) => provider.key === run.provider)?.label
                     const shownInWindow = values.isImportModalOpen && values.selectedProvider?.key === run.provider
                     if (!shownInWindow && values.runBannerCount > 0) {

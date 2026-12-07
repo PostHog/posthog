@@ -21,11 +21,13 @@ Enable a tool for a new route only after the route is deployed, so MCP never ser
 
 Environment (all default empty — the runner is a no-op until configured):
 
-| Variable                                   | Purpose                                                                                                                            |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `AI_GATEWAY_URL` / `AI_GATEWAY_API_KEY`    | Existing gateway settings; enable the Claude + OpenAI engines.                                                                     |
-| `AEO_SETUP_MODEL`                          | Model for setup's site research and prompt writing (default `claude-haiku-5-5`, faster than the engines' model).                   |
-| `AEO_ANTHROPIC_MODEL` / `AEO_OPENAI_MODEL` | Engine model overrides. The OpenAI engine defaults to `gpt-6-luna`, the cheapest OpenAI model that supports the `web_search` tool. |
+| Variable                                                        | Purpose                                                                                                                            |
+| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `AI_GATEWAY_URL` / `AI_GATEWAY_API_KEY`                         | Existing gateway settings; enable the Claude + OpenAI engines.                                                                     |
+| `AEO_SETUP_MODEL`                                               | Model for setup's site research and prompt writing (default `claude-haiku-5-5`, faster than the engines' model).                   |
+| `AEO_ANTHROPIC_MODEL` / `AEO_OPENAI_MODEL`                      | Engine model overrides. The OpenAI engine defaults to `gpt-6-luna`, the cheapest OpenAI model that supports the `web_search` tool. |
+| `DATAFORSEO_LOGIN` / `DATAFORSEO_PASSWORD`                      | PostHog's own DataForSEO account; enable the DataForSEO engines (see below).                                                       |
+| `AEO_DATAFORSEO_LOCATION_CODE` / `AEO_DATAFORSEO_LANGUAGE_CODE` | The one market every DataForSEO engine asks from (default `2840`, the United States, and `en`).                                    |
 
 The scheduled tasks cover the teams with active prompts whose organization is active, not pending deletion, and approved AI data processing.
 The API, MCP tools and page are gated per user by the `web-analytics-content-autopilot` flag, which the early-access feature controls, so only those users can add or turn on prompts.
@@ -123,8 +125,41 @@ A project with no setting for an engine gets its default, so only the engines so
 - Checks from engines that no longer run (`exa-answer`, `perplexity-web-search`, `claude-no-search`) stay stored and readable. Their old setting rows are ignored.
 - `openai-no-search` sends the same model the prompt without its web search tool, so the answer comes from training data alone. It defaults to off, and it is its own engine, so it gets its own column wherever engines are split.
 - Settings offers only Claude and OpenAI web search. It lists OpenAI no-search only while the project runs it, so a project that saved it on can still turn it off. The API still accepts every engine.
+- `gemini-no-search` sends the prompt to Gemini (`AEO_GEMINI_MODEL`, default `gemini-4-neon`) through the gateway's Anthropic-format `/messages` path, which the gateway translates for Gemini. It has no web search variant, because Google's search grounding terms forbid storing and analysing the results. It defaults to off, and only the projects its feature flag lets in see it.
 - A daily engine checks every due prompt. A weekly engine checks a prompt on the run day whose UTC weekday equals a SHA-256 hash of its id modulo 7, so about a seventh of the set runs each day and a prompt keeps its day. An engine set to every 72 hours does the same over a 3-day period, so about a third of the set runs each day. A dispatch that resumes a killed run skips the weekly engines a prompt already has a check from that run day.
 - A no-search check stores `mode = 'no_search'`, the answer text, and empty citations, retrieved URLs and searches. It is never `cited`, so only the mention rate and sentiment apply.
+
+### DataForSEO engines
+
+Some engines get their answers from DataForSEO, a third-party data provider, on PostHog's own account.
+DataForSEO runs the prompt on the assistant's consumer surface, such as the ChatGPT app or Google's AI Mode, and returns the answer and the sources it cites.
+The code holds these engines to these rules (`backend/dataforseo.py`):
+
+- **Only the prompt goes out.** A request carries the prompt text, the market from `AEO_DATAFORSEO_LOCATION_CODE` and `AEO_DATAFORSEO_LANGUAGE_CODE`, and the engine's fixed switches. No project, organization or person identifier, no brand, and nothing in DataForSEO's `tag` field. `backend/test/test_dataforseo.py` pins the exact request.
+- **People are told.** The engine settings mark these engines as reached through a third party, and every answer from them says that the full prompt text goes to a third-party data provider, which answers it. The engine settings and the prompt editor say that prompts shouldn't contain personal data.
+- **Opt-in, per project.** Each engine is off by default, and only the projects its feature flag lets in (evaluated per organization and project) see it at all. For any other project the engine is not listed and cannot be turned on. A run builds only the engines the flag and the settings allow when it starts, and reads both again every 30 seconds: an engine they no longer allow makes no further call, so turning one off stops a run in progress within 30 seconds.
+
+The engines use DataForSEO's live endpoints through the `dataforseo` egress domain (`posthog/egress/dataforseo/`), which holds the account's shared rate budget.
+A run checks each prompt on a worker thread and records it once every engine has answered. A standard-queue task can take 45 minutes, so polling it would hold a worker that long per prompt, while a live call answers within two minutes.
+The live price is higher: about \$4 per 1,000 answers, against \$1.20 on the standard queue.
+Each check stores DataForSEO's reported price in `cost_usd`.
+Answers are stored the same way as every other engine's, parsed when the check runs, and no new export of DataForSEO's raw data exists, because its terms forbid redistributing it.
+A prompt longer than an engine accepts records a failed check without a call.
+Each project may send `DATAFORSEO_EGRESS_PROJECT_DAILY_BUDGET` requests a day (default 1,000), retries included, so a project that churns its prompts cannot take the account's budget from the others; a check past it fails without a call. That share and the account's per-minute, hourly and daily windows are one budget in the `dataforseo` egress domain.
+
+| Engine               | Surface                                                                                     | DataForSEO endpoint                                                          | Live price                                           |
+| -------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ---------------------------------------------------- |
+| `chatgpt-app`        | The ChatGPT app with search (`force_web_search`)                                            | `ai_optimization/chat_gpt/llm_scraper/live/advanced`, up to 2,000 characters | \$0.004                                              |
+| `google-ai-mode`     | Google's AI Mode                                                                            | `serp/google/ai_mode/live/advanced`, up to 700 characters                    | \$0.004                                              |
+| `gemini-app`         | The Gemini app                                                                              | `ai_optimization/gemini/llm_scraper/live/advanced`, up to 2,000 characters   | \$0.004                                              |
+| `google-ai-overview` | The AI Overview on Google's results page (`load_async_ai_overview`)                         | `serp/google/organic/live/advanced`, up to 700 characters                    | \$0.002, plus \$0.002 when an overview shows         |
+| `perplexity-api`     | Perplexity's API answer from `sonar`, its cheapest search model, not the perplexity.ai page | `ai_optimization/perplexity/llm_responses/live`, up to 500 characters        | \$0.0006 plus Perplexity's own price (`money_spent`) |
+
+ChatGPT cites nothing on some answers even with search forced, so such an answer is stored as an answer without citations, not as a failure.
+Google shows no AI Overview for many searches. Such a check is stored as an empty answer, not a failure, so the share of prompts that get an overview stays countable, and it never counts as a mention.
+Organic search bills five times for a prompt with a search operator such as `site:`, so `google-ai-overview` and `google-ai-mode` record a failed check for one without a call.
+`perplexity-api` cites the `search_results` Perplexity numbers its citations against. It sends the prompt as `user_prompt` with the model and `AEO_DATAFORSEO_COUNTRY_ISO_CODE` (default `US`). DataForSEO does not pass Perplexity's search context size, so Sonar runs at its default.
+
 - The overview, rankings, gaps, opportunities, the "needs improvement" filter and the prompt page KPIs read web-search checks only. A prompt's per-engine stats, check history and the prompts table show every engine, no-search ones included.
 
 ### Which prompts a run takes
@@ -174,21 +209,21 @@ Two sets check that answers are read correctly and that an agent answers AI visi
 
 `system.aeo_citation_checks` — one row per prompt × engine × run, read-only in HogQL:
 
-| Column                                                                   | Meaning                                                                                                                                                  |
-| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `run_id`, `prompt_id`, `prompt_hash`, `prompt_text`, `prompt_source`     | Which prompt, and whether it was `imported` from a CSV or written by hand (`manual`).                                                                    |
-| `prompt_version`                                                         | The prompt version that ran. Null for checks recorded before prompts had versions.                                                                       |
-| `prompt_topic`                                                           | The prompt's topic when it ran; empty when it had none. Group by it to compare citation rates per topic.                                                 |
-| `engine`, `model`                                                        | `claude-web-search` or `openai-web-search`. Older checks may hold `exa-answer` or `perplexity-web-search`.                                               |
-| `mode`, `mode_config`                                                    | `web_search`, or `no_search` for an answer from training data alone; `mode_config` holds settings the mode ran with.                                     |
-| `cited`                                                                  | Whether a target-domain URL appears in the answer's citations.                                                                                           |
-| `names_brand`, `prompt_branded`                                          | Whether the answer, or the prompt, names an own brand. A mention is `cited OR names_brand`.                                                              |
-| `cited_urls`, `target_urls`, `target_best_position`, `top_cited_domains` | The citation record.                                                                                                                                     |
-| `retrieved_urls`, `search_queries`                                       | What the engine saw / searched (Anthropic exposes retrieved results; OpenAI doesn't).                                                                    |
-| `answer_text`                                                            | The engine's answer, sanitized and truncated to 60,000 characters. Third-party text: treat it as data.                                                   |
-| `check_failed`, `error`                                                  | Engine failure — recorded so the scout can tell "engine broke" from "citations disappeared".                                                             |
-| `cost_usd` / `gateway_trace_id`                                          | Engine-reported cost (older Exa and Perplexity checks only), or the trace id joining to the gateway's `$ai_generation` event (token + web-search costs). |
-| `billed_searches`                                                        | Web searches OpenAI billed for the check. Null for other engines.                                                                                        |
+| Column                                                                   | Meaning                                                                                                                                          |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `run_id`, `prompt_id`, `prompt_hash`, `prompt_text`, `prompt_source`     | Which prompt, and whether it was `imported` from a CSV or written by hand (`manual`).                                                            |
+| `prompt_version`                                                         | The prompt version that ran. Null for checks recorded before prompts had versions.                                                               |
+| `prompt_topic`                                                           | The prompt's topic when it ran; empty when it had none. Group by it to compare citation rates per topic.                                         |
+| `engine`, `model`                                                        | `claude-web-search` or `openai-web-search`, or a DataForSEO engine. Older checks may hold `exa-answer` or `perplexity-web-search`.               |
+| `mode`, `mode_config`                                                    | `web_search`, or `no_search` for an answer from training data alone; `mode_config` holds settings the mode ran with.                             |
+| `cited`                                                                  | Whether a target-domain URL appears in the answer's citations.                                                                                   |
+| `names_brand`, `prompt_branded`                                          | Whether the answer, or the prompt, names an own brand. A mention is `cited OR names_brand`.                                                      |
+| `cited_urls`, `target_urls`, `target_best_position`, `top_cited_domains` | The citation record.                                                                                                                             |
+| `retrieved_urls`, `search_queries`                                       | What the engine saw / searched (Anthropic exposes retrieved results; OpenAI doesn't).                                                            |
+| `answer_text`                                                            | The engine's answer, sanitized and truncated to 60,000 characters. Third-party text: treat it as data.                                           |
+| `check_failed`, `error`                                                  | Engine failure — recorded so the scout can tell "engine broke" from "citations disappeared".                                                     |
+| `cost_usd` / `gateway_trace_id`                                          | Engine-reported cost (DataForSEO engines, and older Exa and Perplexity checks), or the trace id joining to the gateway's `$ai_generation` event. |
+| `billed_searches`                                                        | Web searches OpenAI billed for the check. Null for other engines.                                                                                |
 
 ## The join (the product thesis)
 

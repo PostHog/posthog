@@ -54,6 +54,11 @@ describe("classifyAgentError", () => {
       "upstream_provider_failure",
     ],
     ["unexpected status 403 Forbidden: needs a paid plan", "agent_error"],
+    [
+      "exceeded retry limit, last status: 429 Too Many Requests, request id: req_123",
+      "upstream_rate_limited",
+    ],
+    ["exceeded retry limit, last status: 401 Unauthorized", "agent_error"],
     ["Flex capacity unavailable.", "upstream_rate_limited"],
     ["Internal error: Flex capacity unavailable.", "upstream_rate_limited"],
     [
@@ -71,6 +76,28 @@ describe("classifyAgentError", () => {
     [
       "Claude AI usage limit reached. Your limit will reset at 3pm.",
       "subscription_usage_limit",
+    ],
+    ["API Error: 402", "gateway_usage_limit"],
+    [
+      'API Error: 402 {"type":"error","error":{"type":"billing_error","message":"admission rejected"}}',
+      "gateway_usage_limit",
+    ],
+    [
+      "unexpected status 402 Payment Required: attribution budget exceeded: example-scope",
+      "gateway_usage_limit",
+    ],
+    [
+      'API Error: 402 {"error":{"code":"credit_bucket_exhausted","message":"Example org reached its usage limit"}}',
+      "subscription_usage_limit",
+    ],
+    [
+      "API Error: 402 Rate limit exceeded: example cap",
+      "upstream_rate_limited",
+    ],
+    ["API Error: 4020 example body quotes API Error: 402", "agent_error"],
+    [
+      "API Error: 400 the example body quotes API Error: 402",
+      "upstream_request_rejected",
     ],
     ["API Error: 400 invalid request", "upstream_request_rejected"],
     [
@@ -105,6 +132,7 @@ describe("isRetryableUpstreamErrorClassification", () => {
     ["content_block_rejection", false],
     ["turn_ended_without_response", false],
     ["subscription_usage_limit", false],
+    ["gateway_usage_limit", false],
     ["upstream_request_rejected", false],
     ["agent_error", false],
   ] as const)("marks %s as retryable: %s", (classification, expected) => {
