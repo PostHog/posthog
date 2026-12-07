@@ -1,3 +1,4 @@
+import os
 import sys
 
 from unittest.mock import patch
@@ -53,6 +54,34 @@ class TestEmailDocumentRenderer(SimpleTestCase):
         with patch("products.messaging.backend.email_document.RENDERER_COMMAND", _renderer_printing(code)):
             with self.assertRaises(error):
                 render_email_document(DOC)
+
+    @parameterized.expand(
+        [
+            ("too_deep", 70, "x"),
+            ("too_large", 0, "{" * 250_000),
+        ]
+    )
+    def test_oversized_documents_are_refused_without_rendering(self, _name, depth, text) -> None:
+        node: dict = {"type": "text", "text": text}
+        for _ in range(depth):
+            node = {"type": "blockquote", "content": [node]}
+        doc = {"type": "doc", "content": [node]}
+        with patch("products.messaging.backend.email_document.RENDERER_COMMAND", _renderer_printing("sys.exit(1)")):
+            with self.assertRaises(InvalidEmailDocument):
+                render_email_document(doc)
+
+    def test_the_renderer_gets_none_of_the_apps_environment(self) -> None:
+        code = 'print(json.dumps({"html": ",".join(sorted(os.environ)), "text": "", "design": {"emailDocument": {}}}))'
+        with (
+            patch.dict(os.environ, {"EMAIL_DOCUMENT_TEST_SECRET": "x"}),
+            patch(
+                "products.messaging.backend.email_document.RENDERER_COMMAND",
+                _renderer_printing(f"import os; {code}"),
+            ),
+        ):
+            rendered = render_email_document(DOC)
+
+        assert "EMAIL_DOCUMENT_TEST_SECRET" not in rendered.html.split(",")
 
     def test_a_missing_renderer_is_a_render_error(self) -> None:
         with patch("products.messaging.backend.email_document.RENDERER_COMMAND", ["/nonexistent/node"]):

@@ -1,3 +1,4 @@
+import os
 import json
 import subprocess
 from pathlib import Path
@@ -15,8 +16,26 @@ from products.messaging.backend.services.design_operations import EMAIL_DOCUMENT
 # The email editor's own renderer, bundled by `pnpm --filter=@posthog/email-document build`. Running the same code the
 # editor runs keeps a server-rendered email identical to what the editor shows and saves.
 RENDERER_PATH = Path(settings.BASE_DIR) / "products/workflows/packages/email-document/dist/render-email-document.js"
-RENDERER_COMMAND = ["node", str(RENDERER_PATH)]
+RENDERER_COMMAND = ["node", "--max-old-space-size=512", str(RENDERER_PATH)]
 RENDER_TIMEOUT_SECONDS = 15
+# Real emails are a few kilobytes of document, nested a handful of levels. The renderer's work grows faster than the
+# document, and a deep tree breaks Python's own copies of it, so anything far past a real email is refused up front.
+MAX_DOCUMENT_BYTES = 200_000
+MAX_DOCUMENT_DEPTH = 64
+
+
+def document_size_problem(value: Any) -> str | None:
+    """Why a document, or a node or patch for one, is too big or too deep to take, or None when it isn't."""
+    stack: list[tuple[Any, int]] = [(value, 1)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > MAX_DOCUMENT_DEPTH:
+            return f"The email document is nested more than {MAX_DOCUMENT_DEPTH} levels deep."
+        children = node.values() if isinstance(node, dict) else node if isinstance(node, list) else ()
+        stack.extend((child, depth + 1) for child in children if isinstance(child, dict | list))
+    if len(json.dumps(value)) > MAX_DOCUMENT_BYTES:
+        return f"The email document is larger than {MAX_DOCUMENT_BYTES // 1000} KB."
+    return None
 
 
 def document_of(design: Any) -> dict[str, Any] | None:
@@ -30,12 +49,17 @@ def document_of(design: Any) -> dict[str, Any] | None:
 def render_email_document(doc: dict[str, Any]) -> RenderedEmailDocument:
     """Raises InvalidEmailDocument when the editor couldn't open the document, or EmailDocumentRenderError when the
     renderer itself failed, which is a fault of the deployment rather than of the document."""
+    problem = document_size_problem(doc)
+    if problem:
+        raise InvalidEmailDocument([problem])
     try:
         result = subprocess.run(
             RENDERER_COMMAND,
             # Social icons link to images on this instance, and a server render has no page to take its address from.
             input=json.dumps({"doc": doc, "siteUrl": settings.SITE_URL}).encode(),
             capture_output=True,
+            # The renderer reads only stdin, so it gets none of the app's settings or credentials.
+            env={"PATH": os.environ.get("PATH", "")},
             timeout=RENDER_TIMEOUT_SECONDS,
             check=False,
         )

@@ -2516,6 +2516,23 @@ class HogFlowActionSerializer(serializers.Serializer):
             )
         return self.context["_sandbox_adoption_enabled"]
 
+    def _stored_email_value(self, action_id: Any) -> dict | None:
+        # The stored workflow is a HogFlow, or the WorkflowEditState a locked write validates against.
+        instance = getattr(self.root, "instance", None) or self.context.get("instance")
+        draft = getattr(instance, "draft", None)
+        if not action_id or instance is None:
+            return None
+        for actions in (
+            (draft or {}).get("actions") if isinstance(draft, dict) else None,
+            getattr(instance, "actions", None),
+        ):
+            for stored in actions if isinstance(actions, list) else []:
+                if isinstance(stored, dict) and stored.get("id") == action_id:
+                    email = ((stored.get("config") or {}).get("inputs") or {}).get("email")
+                    value = email.get("value") if isinstance(email, dict) else None
+                    return value if isinstance(value, dict) else None
+        return None
+
     def validate(self, data: dict[str, Any]) -> dict[str, Any]:
         is_draft = self.context.get("is_draft")
         # Drafts from the web builder stay lenient (incomplete graphs save fine); programmatic callers
@@ -2526,7 +2543,7 @@ class HogFlowActionSerializer(serializers.Serializer):
         email_value = ((data.get("config") or {}).get("inputs") or {}).get("email")
         if isinstance(email_value, dict) and isinstance(email_value.get("value"), dict):
             # A document without html comes from an agent writing in the email editor's format.
-            render_document_email(email_value["value"], None, error_key="inputs")
+            render_document_email(email_value["value"], self._stored_email_value(data.get("id")), error_key="inputs")
 
         if data.get("type") == SANDBOX_EMAIL_ACTION_TYPE:
             return self._validate_sandbox_email(data, strict=strict)
@@ -5263,7 +5280,10 @@ def _apply_action_email_edit(
             raise StaleWorkflowUpdateError()
         value["design"] = rendered.design
         value["html"] = rendered.html
-        if rendered.text is not None:
+        # A document that keeps its own plain text keeps the text stored now, not the one read before the lock.
+        doc_attrs = (((rendered.design.get("emailDocument") or {}).get("doc") or {}).get("attrs")) or {}
+        keeps_own_text = doc_attrs.get("ownPlainText") is True and isinstance(value.get("text"), str) and value["text"]
+        if rendered.text is not None and not keeps_own_text:
             value["text"] = rendered.text
 
     if email_patch:

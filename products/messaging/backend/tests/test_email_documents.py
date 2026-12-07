@@ -74,10 +74,22 @@ class TestEmailDocuments(SimpleTestCase):
         edited = apply_document_operations(doc, [{"op": "update_page", "patch": {"bodyWidth": 480, "fontSize": 15}}])
         assert edited["attrs"]["page"] == {"bodyWidth": 480, "fontSize": 15}
 
-    @parameterized.expand([([3],), ([2, 0],), ([1, 0, 5],), ([9, 0],)])
-    def test_operation_on_missing_node_is_refused(self, _renderer, path) -> None:
+    @parameterized.expand(
+        [
+            *[(f"missing_{path}", [{"op": "remove_node", "path": path}]) for path in ([3], [2, 0], [1, 0, 5], [9, 0])],
+            (
+                "attrs_of_a_non_node",
+                [
+                    {"op": "replace_node", "path": [0], "node": {"type": "paragraph", "content": [None]}},
+                    {"op": "update_node_attrs", "path": [0, 0], "patch": {"x": 1}},
+                ],
+            ),
+            ("too_large_node", [{"op": "insert_node", "path": [0], "node": _paragraph("x" * 250_000)}]),
+        ]
+    )
+    def test_operation_that_does_not_apply_is_refused(self, _renderer, _name, operations) -> None:
         with self.assertRaises(serializers.ValidationError):
-            apply_document_operations(DOC, [{"op": "remove_node", "path": path}])
+            apply_document_operations(DOC, operations)
 
     def test_document_without_html_is_rendered(self, _renderer) -> None:
         email: dict[str, Any] = {"subject": "Hi", "design": {"emailDocument": {"doc": DOC}}}
@@ -159,9 +171,10 @@ class TestEmailDocuments(SimpleTestCase):
         with self.assertRaises(serializers.ValidationError):
             edit_document_email(_stored_email(DOC), operations)
 
-    def test_editing_a_stale_document_is_refused(self, _renderer) -> None:
+    @parameterized.expand([("stale", "<p>changed by the old editor</p>"), ("plain_text_only", "")])
+    def test_editing_a_document_that_is_not_sent_is_refused(self, _renderer, _name, html) -> None:
         rendered = fake_render_email_document(DOC)
-        email = {"html": "<p>changed by the old editor</p>", "design": rendered.design}
+        email = {"html": html, "design": rendered.design}
 
         with self.assertRaises(serializers.ValidationError):
             edit_document_email(email, [{"op": "remove_node", "path": [0]}])

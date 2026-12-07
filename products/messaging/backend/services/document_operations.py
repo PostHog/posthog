@@ -3,6 +3,7 @@ from typing import NoReturn
 
 from rest_framework import serializers
 
+from products.messaging.backend.email_document import document_size_problem
 from products.messaging.backend.services.design_operations import _deep_merge
 
 # Edits to an email editor document (design.emailDocument.doc), addressed by path: the child indexes from the
@@ -37,6 +38,10 @@ def _parent_and_index(doc: dict, path: list[int], op: str, *, inserting: bool = 
 def apply_document_operations(doc: dict, operations: list[dict]) -> dict:
     """Apply the ordered operations to a copy of `doc`. Raises ValidationError when one doesn't apply. Whether the
     result is a document the editor can open is checked when it's rendered."""
+    for value in [doc, *(op.get("node") or op.get("patch") for op in operations)]:
+        problem = document_size_problem(value)
+        if problem:
+            _fail(problem)
     doc = deepcopy(doc)
     for op in operations:
         kind = op["op"]
@@ -57,6 +62,8 @@ def apply_document_operations(doc: dict, operations: list[dict]) -> dict:
             children.pop(index)
         elif kind == "update_node_attrs":
             node = children[index]
+            if not isinstance(node, dict):
+                _fail(f"{kind}: no node at path {op['path']}")
             if not isinstance(node.get("attrs"), dict):
                 node["attrs"] = {}
             _deep_merge(node["attrs"], deepcopy(op["patch"]))
