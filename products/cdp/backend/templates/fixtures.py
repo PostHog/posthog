@@ -13,6 +13,7 @@ template_slack = HogFunctionTemplateDC(
     icon_url="/static/services/slack.png",
     category=["Customer Success"],
     code_language="hog",
+    # nosemgrep: vendor-api-hosts-go-through-egress -- Hog source that the CDP runs, not a Python call
     code="""
 let res := fetch('https://slack.com/api/chat.postMessage', {
   'body': {

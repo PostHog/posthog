@@ -13,7 +13,12 @@ from rest_framework.exceptions import APIException, NotFound
 
 from posthog.egress.limiter.outbound import get_outbound_rate_limiter
 from posthog.egress.limiter.policies import Priority, RatePolicy, register_policy
-from posthog.egress.logodev.transport import LogoDevEgressBudgetExhausted, logodev_request
+from posthog.egress.logodev.transport import (
+    LOGODEV_API_URL,
+    LOGODEV_IMG_URL,
+    LogoDevEgressBudgetExhausted,
+    logodev_request,
+)
 
 ICON_CACHE_SECONDS = 60 * 60 * 24
 
@@ -123,7 +128,7 @@ class CDPIconsService:
             # NORMAL: a typeahead search degrades to no results when the shared budget is tight.
             res = logodev_request(
                 "GET",
-                "https://api.logo.dev/search",
+                f"{LOGODEV_API_URL}/search",
                 source="cdp_icons",
                 priority=Priority.NORMAL,
                 headers={"Authorization": f"Bearer {secret_key}"},
@@ -204,7 +209,7 @@ class CDPIconsService:
             # stop upstream fetches rather than being advisory, so this lane is sheddable too.
             res = logodev_request(
                 "GET",
-                f"https://img.logo.dev/{domain}",
+                f"{LOGODEV_IMG_URL}/{domain}",
                 source="cdp_icons",
                 priority=Priority.NORMAL,
                 params=params,

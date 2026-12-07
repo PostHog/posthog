@@ -1,0 +1,84 @@
+# ruff: noqa: F841
+import urllib.request
+
+import aiohttp
+import httpx
+import requests
+
+from posthog.egress.notion.transport import notion_request
+from posthog.egress.vercel.transport import VERCEL_API_URL, vercel_request
+
+# ruleid: vendor-api-hosts-go-through-egress
+NOTION_PAGES_URL = "https://api.notion.com/v1/pages"
+
+
+def flagged_literal(token: str):
+    # ruleid: vendor-api-hosts-go-through-egress
+    return requests.post("https://slack.com/api/chat.postMessage", data={"token": token})
+
+
+def flagged_f_string(page_id: str):
+    # ruleid: vendor-api-hosts-go-through-egress
+    return requests.get(f"https://api.notion.com/v1/pages/{page_id}")
+
+
+def flagged_prepared_request():
+    # ruleid: vendor-api-hosts-go-through-egress
+    request = requests.Request("POST", "https://api.firecrawl.dev/v2/scrape")
+    return requests.Session().send(request.prepare())
+
+
+def flagged_httpx():
+    # ruleid: vendor-api-hosts-go-through-egress
+    return httpx.get("https://api.vercel.com/v1/installations/icfg_example")
+
+
+async def flagged_aiohttp():
+    async with aiohttp.ClientSession() as session:
+        # ruleid: vendor-api-hosts-go-through-egress
+        return await session.post("https://api.harmonic.ai/graphql")
+
+
+def flagged_urllib():
+    # ruleid: vendor-api-hosts-go-through-egress
+    return urllib.request.urlopen("https://api.pwnedpasswords.com/range/21BD1")
+
+
+def flagged_upper_case_host():
+    # ruleid: vendor-api-hosts-go-through-egress
+    return requests.get("HTTPS://API.TYPESAFE.AI/v1/systemone")
+
+
+def flagged_url_inside_text():
+    # ruleid: vendor-api-hosts-go-through-egress
+    return f"Calendar events live at https://www.googleapis.com/calendar/v3/calendars/{id}/events"
+
+
+def ok_through_domain(page_id: str):
+    # ok: vendor-api-hosts-go-through-egress
+    return notion_request("GET", f"/v1/pages/{page_id}", source="test", token="token")
+
+
+def ok_domain_constant(installation_id: str):
+    # ok: vendor-api-hosts-go-through-egress
+    return vercel_request("GET", f"{VERCEL_API_URL}/v1/installations/{installation_id}", source="test", installation_id=installation_id)
+
+
+def ok_docs_subdomain():
+    # ok: vendor-api-hosts-go-through-egress
+    return "https://developers.notion.com/reference/request-limits"
+
+
+def ok_other_vendor_path():
+    # ok: vendor-api-hosts-go-through-egress
+    return "https://www.googleapis.com/oauth2/v3/userinfo"
+
+
+def ok_incoming_webhook():
+    # ok: vendor-api-hosts-go-through-egress
+    return requests.post("https://hooks.slack.com/services/example")
+
+
+def ok_host_outside_the_list():
+    # ok: vendor-api-hosts-go-through-egress
+    return requests.get("https://api.example.com/v1/items")

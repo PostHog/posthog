@@ -12,6 +12,8 @@ from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClie
 from posthog.egress.workos_radar.limiter import API_KEY_SCOPE_ID, consume_workos_radar_report_sync
 from posthog.egress.workos_radar.observability import workos_radar_egress
 
+WORKOS_RADAR_BASE_URL = "https://api.workos.com/radar"
+
 
 class WorkosRadarEgressBudgetExhausted(EgressBudgetExhausted):
     """Our egress limiter shed a success report before it was sent."""
