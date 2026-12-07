@@ -1,4 +1,5 @@
 import uuid
+from collections.abc import Collection
 from typing import Any
 
 from drf_spectacular.types import OpenApiTypes
@@ -7,7 +8,12 @@ from rest_framework import serializers, viewsets
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 
-from products.warehouse_sources.backend.facade.models import DataWarehouseTable, WarehouseColumnStatistics
+from products.warehouse_sources.backend.facade.models import (
+    DataWarehouseTable,
+    ExternalDataSchema,
+    WarehouseColumnStatistics,
+)
+from products.warehouse_sources.backend.facade.source_management import fold_column_name
 
 
 class WarehouseColumnStatisticsSerializer(serializers.ModelSerializer):
@@ -102,6 +108,28 @@ class WarehouseColumnStatisticsViewSet(TeamAndOrgViewSetMixin, viewsets.ReadOnly
     def list(self, request: Any, *args: Any, **kwargs: Any) -> Any:
         return super().list(request, *args, **kwargs)
 
+    def _allowed_columns_by_table(self, table_ids: Collection[uuid.UUID]) -> dict[uuid.UUID, set[str]]:
+        allowed_by_table: dict[uuid.UUID, set[str]] = {}
+        for table_id, columns in DataWarehouseTable.objects.filter(team_id=self.team_id, id__in=table_ids).values_list(
+            "id", "columns"
+        ):
+            if isinstance(columns, dict) and columns:
+                allowed_by_table[table_id] = {fold_column_name(col) for col in columns if isinstance(col, str)}
+
+        schemas = ExternalDataSchema.objects.filter(team_id=self.team_id, table_id__in=table_ids).exclude(deleted=True)
+        for schema in schemas:
+            if schema.table_id is None or schema.enabled_columns is None:
+                continue
+            schema_allowed = {fold_column_name(col) for col in schema.enabled_columns if isinstance(col, str)}
+            schema_allowed.update(
+                fold_column_name(col) for col in (schema.primary_key_columns or []) if isinstance(col, str)
+            )
+            if schema.incremental_field:
+                schema_allowed.add(fold_column_name(schema.incremental_field))
+            existing = allowed_by_table.get(schema.table_id)
+            allowed_by_table[schema.table_id] = existing & schema_allowed if existing is not None else schema_allowed
+        return allowed_by_table
+
     def safely_get_queryset(self, queryset: Any) -> Any:
         # Statistics inherit their table's access: only expose those whose table the user can reach.
         # Applied for every action so retrieve on stats for an inaccessible table 404s through the
@@ -119,4 +147,17 @@ class WarehouseColumnStatisticsViewSet(TeamAndOrgViewSetMixin, viewsets.ReadOnly
             except ValueError:
                 return queryset.none()
             queryset = queryset.filter(table_id=table_id)
+
+        table_ids = list(queryset.values_list("table_id", flat=True).distinct())
+        if table_ids:
+            allowed_by_table = self._allowed_columns_by_table(table_ids)
+            if allowed_by_table:
+                excluded_ids = [
+                    stat_id
+                    for stat_id, stat_table_id, col_name in queryset.values_list("id", "table_id", "column_name")
+                    if stat_table_id in allowed_by_table
+                    and fold_column_name(col_name) not in allowed_by_table[stat_table_id]
+                ]
+                if excluded_ids:
+                    queryset = queryset.exclude(id__in=excluded_ids)
         return queryset.order_by(self.ordering)

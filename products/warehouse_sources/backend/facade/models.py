@@ -17,6 +17,7 @@ from products.warehouse_sources.backend.models.column_annotation import Warehous
 from products.warehouse_sources.backend.models.column_statistics import (
     WarehouseColumnStatistics,
     clear_masked_column_bounds,
+    delete_stale_column_statistics,
 )
 from products.warehouse_sources.backend.models.credential import (
     DataWarehouseCredential,
@@ -155,6 +156,7 @@ __all__ = [
     "get_or_create_datawarehouse_credential",
     "get_or_create_warehouse_destination",
     "clear_masked_column_bounds",
+    "delete_stale_column_statistics",
     "clickhouse_column_to_dwh_column",
     "clickhouse_columns_to_dwh_columns",
     "motherduck_column_to_dwh_column",

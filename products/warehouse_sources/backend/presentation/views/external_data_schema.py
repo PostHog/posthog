@@ -72,6 +72,7 @@ from products.warehouse_sources.backend.facade.models import (
     ExternalDataSource,
     UnsupportedSyncTypeError,
     clear_masked_column_bounds,
+    delete_stale_column_statistics,
     discovered_schema_finder,
     get_hogql_column_name_mapping,
     is_pinned_schema,
@@ -940,13 +941,20 @@ def canonical_masked_columns(masked_columns: list[str], source_columns: Iterable
 
 def _stage_mask_rebuild(config: dict[str, Any]) -> None:
     config["reset_pipeline"] = True
+    config["mask_rebuild_pending"] = True
 
 
 def _stage_disabled_cdc_mask_snapshot(config: dict[str, Any]) -> None:
     config["cdc_mode"] = "snapshot"
     config["reset_pipeline"] = True
+    config["mask_rebuild_pending"] = True
     config.pop(CDC_SNAPSHOT_LANE_KEY, None)
     config.pop(CDC_RESET_PENDING_KEY, None)
+
+
+def _stage_handed_over_mask_reset(config: dict[str, Any]) -> None:
+    stage_handed_over_reset(config)
+    config["mask_rebuild_pending"] = True
 
 
 def _validate_masked_columns(
@@ -2471,7 +2479,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                     trigger_refresh = True
             elif will_sync:
                 # Staged in this save, so capture still finishes the reset if the hand-over after it fails.
-                stage_locked_config = stage_handed_over_reset
+                stage_locked_config = _stage_handed_over_mask_reset
             else:
                 # Capture does not read a table that does not sync, so the new snapshot is staged in this
                 # save. A self-managed publication takes no snapshot of its own when the table is turned on.
@@ -2521,6 +2529,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 if projected_columns != current_columns:
                     table.columns = projected_columns
                     table.save(update_fields=["columns"])
+                    delete_stale_column_statistics(instance.team_id, table.id, projected_columns.keys())
 
         # CDC publication management: add/remove table when toggling should_sync
         # A reset handed to capture paused the schedule, and capture only finishes a reset for a CDC table,
@@ -2597,6 +2606,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             history_table = registered_history_table(updated_instance) or history_table_to_drop
             for table_id in {updated_instance.table_id, history_table.id if history_table else None}:
                 clear_masked_column_bounds(updated_instance.team_id, table_id, updated_instance.masked_columns)
+                data_modeling_api.invalidate_materializations_for_warehouse_table(updated_instance.team_id, table_id)
 
         # A version repin invalidates any in-flight import: retried/resumed activities re-resolve
         # the version from the DB, so letting the run finish would mix two vendor API versions in

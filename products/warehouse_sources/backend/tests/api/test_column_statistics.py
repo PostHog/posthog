@@ -2,6 +2,8 @@ from posthog.test.base import APIBaseTest
 
 from products.warehouse_sources.backend.models.column_statistics import WarehouseColumnStatistics
 from products.warehouse_sources.backend.models.credential import DataWarehouseCredential
+from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
+from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 from products.warehouse_sources.backend.models.table import DataWarehouseTable
 
 
@@ -58,3 +60,41 @@ class TestWarehouseColumnStatistics(APIBaseTest):
         assert self.client.post(self._url(), {"table": str(self.table.id), "column_name": "x"}).status_code == 405
         assert self.client.patch(self._url(f"{stat.id}/"), {"row_count": 9}).status_code == 405
         assert self.client.delete(self._url(f"{stat.id}/")).status_code == 405
+
+    def test_list_and_retrieve_hide_deselected_columns(self) -> None:
+        source = ExternalDataSource.objects.create(team=self.team, source_type="Stripe")
+        table = DataWarehouseTable.objects.create(
+            name="stripe_customer",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            external_data_source=source,
+            url_pattern="https://bucket.s3/data/*",
+            columns={
+                "id": {"clickhouse": "String"},
+                "created": {"clickhouse": "Int64"},
+                "email": {"clickhouse": "Nullable(String)"},
+            },
+        )
+        ExternalDataSchema.objects.create(
+            team=self.team,
+            source=source,
+            name="Customer",
+            table=table,
+            enabled_columns=["id", "created"],
+            should_sync=True,
+        )
+        id_stat = self._make_stat(table, "id", row_count=10, min_value="cus_1", max_value="cus_9", has_min_max=True)
+        email_stat = self._make_stat(
+            table, "email", row_count=10, min_value="alice@example.com", max_value="zoe@example.com", has_min_max=True
+        )
+        dropped_stat = self._make_stat(
+            table, "phone", row_count=10, min_value="+15550001111", max_value="+15559999999", has_min_max=True
+        )
+
+        list_response = self.client.get(self._url(f"?table_id={table.id}"))
+        assert list_response.status_code == 200, list_response.json()
+        assert [row["column_name"] for row in list_response.json()["results"]] == ["id"]
+
+        assert self.client.get(self._url(f"{id_stat.id}/")).status_code == 200
+        assert self.client.get(self._url(f"{email_stat.id}/")).status_code == 404
+        assert self.client.get(self._url(f"{dropped_stat.id}/")).status_code == 404

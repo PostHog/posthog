@@ -606,6 +606,40 @@ class PostLoadStep(Protocol):
     ) -> None: ...
 
 
+def _invalidate_masked_materializations_for_schema(schema: ExternalDataSchema) -> None:
+    from django.utils import timezone
+
+    from products.data_modeling.backend.facade import api as data_modeling_api
+    from products.warehouse_sources.backend.models.external_data_schema import update_sync_type_config_keys
+
+    rebuilt_at = timezone.now().isoformat()
+    data_modeling_api.invalidate_materializations_for_warehouse_table(schema.team_id, schema.table_id)
+    update_sync_type_config_keys(
+        schema.id,
+        schema.team_id,
+        updates={"last_mask_rebuild_at": rebuilt_at},
+        removes=["mask_rebuild_pending"],
+    )
+    if schema.sync_type_config is not None:
+        schema.sync_type_config.pop("mask_rebuild_pending", None)
+        schema.sync_type_config["last_mask_rebuild_at"] = rebuilt_at
+
+
+async def _invalidate_masked_materializations_step(
+    *,
+    job: ExternalDataJob,
+    schema: ExternalDataSchema,
+    source: "ExternalDataSource",
+    delta_table_ref: "Optional[DeltaTableRef]",
+    is_cdc_companion: bool,
+    logger: FilteringBoundLogger,
+) -> None:
+    if is_cdc_companion or not (schema.sync_type_config or {}).get("mask_rebuild_pending"):
+        return
+
+    await database_sync_to_async_pool(_invalidate_masked_materializations_for_schema)(schema)
+
+
 async def _notify_revenue_analytics_step(
     *,
     job: ExternalDataJob,
@@ -673,6 +707,7 @@ async def _maybe_flag_repartition_step(
 # signature so other products can eventually register theirs here instead of editing this module
 # (see external_product_hooks.py for the registry pattern).
 POST_LOAD_STEPS: tuple[PostLoadStep, ...] = (
+    _invalidate_masked_materializations_step,
     _notify_revenue_analytics_step,
     _sync_revenue_analytics_views_step,
     _sync_engineering_analytics_views_step,
@@ -738,6 +773,14 @@ async def run_post_load_operations(
         # initial-synced" on every subsequent run.
         logger.debug("No deltalake table; finalizing bookkeeping for a zero-row run")
         await finalize_sync_bookkeeping(job, schema, resource, last_incremental_field_value, logger)
+        await _invalidate_masked_materializations_step(
+            job=job,
+            schema=schema,
+            source=source,
+            delta_table_ref=None,
+            is_cdc_companion=cdc_write_mode == "scd2_append",
+            logger=logger,
+        )
         return PostLoadResult(queryable_folder=None)
 
     # Detect CDC companion writes — scd2_append writes always go to the companion _cdc resource.

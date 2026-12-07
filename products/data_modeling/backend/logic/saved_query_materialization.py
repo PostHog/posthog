@@ -1,5 +1,5 @@
 from collections.abc import Callable, Mapping
-from datetime import timedelta
+from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any, Literal
 from uuid import UUID
@@ -37,7 +37,11 @@ from products.data_modeling.backend.logic.node_frequency import (
 )
 from products.data_modeling.backend.logic.read_access import assert_user_can_read_saved_query
 from products.data_modeling.backend.logic.saved_query_dag_sync import materializes, update_node_type
-from products.data_modeling.backend.logic.saved_query_reads import get_saved_query_columns
+from products.data_modeling.backend.logic.saved_query_reads import (
+    downstream_saved_query_ids,
+    get_saved_query_columns,
+    reachable_node_ids,
+)
 from products.data_modeling.backend.logic.schedule_reconcile import check_saved_query_frequency_target
 from products.data_modeling.backend.models.datawarehouse_saved_query import DataWarehouseSavedQuery
 from products.data_modeling.backend.models.node import Node, NodeType
@@ -338,3 +342,120 @@ def _log_materialization_enabled(
             trigger=trigger,
         ),
     )
+
+
+def _downstream_saved_queries_for_warehouse_table(team_id: int, table_id: UUID) -> set[UUID]:
+    from products.warehouse_sources.backend.facade.api import warehouse_table_lookup_names
+
+    table_names = warehouse_table_lookup_names(team_id, table_id)
+    if not table_names:
+        return set()
+    source_node_ids = {
+        str(node_id)
+        for node_id in Node.objects.filter(team_id=team_id, type=NodeType.TABLE)
+        .filter(Q(properties__warehouse_table_id=str(table_id)) | Q(name__in=table_names))
+        .values_list("id", flat=True)
+    }
+    saved_query_ids: set[UUID] = set()
+    if source_node_ids:
+        reached = reachable_node_ids(team_id, source_node_ids, upstream=False, max_depth=None)
+        if reached:
+            saved_query_ids.update(
+                Node.objects.filter(team_id=team_id, id__in=reached, saved_query_id__isnull=False).values_list(
+                    "saved_query_id", flat=True
+                )
+            )
+
+    seen_table_names: set[str] = set()
+    frontier_names = set(table_names)
+    while frontier_names:
+        batch_names = frontier_names - seen_table_names
+        if not batch_names:
+            break
+        seen_table_names.update(batch_names)
+        external_table_filter = Q()
+        for name in batch_names:
+            external_table_filter |= Q(external_tables__contains=[name])
+
+        matched = list(
+            DataWarehouseSavedQuery.objects.filter(team_id=team_id)
+            .filter(external_table_filter)
+            .exclude(deleted=True)
+            .select_related("table")
+            .only("id", "name", "table__name")
+        )
+        next_names: set[str] = set()
+        for saved_query in matched:
+            if saved_query.id not in saved_query_ids:
+                saved_query_ids.add(saved_query.id)
+                saved_query_ids.update(downstream_saved_query_ids(team_id, saved_query.id))
+            next_names.add(saved_query.name)
+            if saved_query.table is not None:
+                next_names.add(saved_query.table.name)
+        frontier_names = next_names - seen_table_names
+
+    return saved_query_ids
+
+
+def invalidate_materializations_for_warehouse_table(team_id: int, table_id: UUID | None) -> int:
+    """Drop stale materialized backing tables downstream of a warehouse table whose masks changed.
+
+    Leaves `is_materialized` and the DAG cadence intact so HogQL falls back to live query evaluation
+    over the upstream table immediately and the next scheduled run rebuilds the materialized table
+    from the masked data.
+    """
+    if table_id is None:
+        return 0
+    saved_query_ids = _downstream_saved_queries_for_warehouse_table(team_id, table_id)
+    if not saved_query_ids:
+        return 0
+
+    invalidated = 0
+    with transaction.atomic():
+        queries = (
+            DataWarehouseSavedQuery.objects.select_for_update(of=("self",))
+            .filter(team_id=team_id, id__in=saved_query_ids)
+            .filter(Q(table_id__isnull=False) | Q(incremental_state__isnull=False))
+            .exclude(deleted=True)
+            .select_related("table")
+        )
+        for saved_query in queries:
+            if saved_query.table is not None:
+                saved_query.table.soft_delete(delete_joins=False)
+            saved_query.table_id = None
+            saved_query.incremental_state = None
+            saved_query.last_run_at = None
+            saved_query.status = None
+            saved_query.save(update_fields=["table_id", "incremental_state", "last_run_at", "status", "updated_at"])
+            invalidated += 1
+    return invalidated
+
+
+def saved_query_blocked_by_mask_rebuild(team_id: int, saved_query_id: UUID, job_id: str | None) -> bool:
+    """True when an upstream warehouse table has a pending mask rebuild or rebuilt after this job started."""
+    from products.data_modeling.backend.models.data_modeling_job import DataModelingJob
+    from products.warehouse_sources.backend.facade.api import warehouse_table_ids_with_mask_rebuild_state
+
+    mask_states = warehouse_table_ids_with_mask_rebuild_state(team_id)
+    if not mask_states:
+        return False
+
+    job_created_at: datetime | None = None
+    if job_id:
+        try:
+            parsed_job_id = UUID(str(job_id))
+        except ValueError:
+            parsed_job_id = None
+        if parsed_job_id is not None:
+            job_created_at = (
+                DataModelingJob.objects.filter(team_id=team_id, id=parsed_job_id)
+                .values_list("created_at", flat=True)
+                .first()
+            )
+
+    for table_id, pending, rebuilt_at in mask_states:
+        if not pending and not (job_created_at is not None and rebuilt_at is not None and rebuilt_at > job_created_at):
+            continue
+        if saved_query_id in _downstream_saved_queries_for_warehouse_table(team_id, table_id):
+            return True
+    return False

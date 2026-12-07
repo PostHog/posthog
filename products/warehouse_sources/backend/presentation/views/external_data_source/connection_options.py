@@ -57,7 +57,7 @@ def _table_revenue_analytics_conflicts(
         return []
 
     parts: list[str] = []
-    if schema.reset_pipeline:
+    if schema.reset_pipeline or bool((schema.sync_type_config or {}).get("mask_rebuild_pending")):
         parts.append("resync pending")
     elif not schema.initial_sync_complete and schema.status in (
         ExternalDataSchema.Status.RUNNING,

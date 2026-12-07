@@ -117,6 +117,8 @@ __all__ = [
     "team_has_had_direct_query_source",
     "discard_backing_table",
     "publish_backing_table",
+    "warehouse_table_lookup_names",
+    "warehouse_table_ids_with_mask_rebuild_state",
     "record_table_row_count",
     "allowed_table_ids",
     "allowed_table_ids_for",
@@ -1198,3 +1200,41 @@ def copy_access_rules_to_history_table(
         raise contracts.NoHistoryTableError("This table has no history table.")
     copy_access_rules_now(User.objects.get(id=user_id), table, history_table)
     return _history_table_ref(history_table, user_access_control)
+
+
+def warehouse_table_lookup_names(team_id: int, table_id: UUID) -> set[str]:
+    """Raw and HogQL names that downstream views and DAG nodes use to reference a warehouse table."""
+    from posthog.hogql.database.database import get_data_warehouse_table_name
+
+    table = (
+        _DataWarehouseTable.objects.filter(team_id=team_id, id=table_id).select_related("external_data_source").first()
+    )
+    if table is None:
+        return set()
+    return {table.name, get_data_warehouse_table_name(table.external_data_source, table.name)}
+
+
+def warehouse_table_ids_with_mask_rebuild_state(team_id: int) -> list[tuple[UUID, bool, datetime | None]]:
+    """Tables with a pending mask rebuild or a recorded mask rebuild completion timestamp."""
+    rows = _ExternalDataSchema.objects.filter(
+        team_id=team_id,
+        deleted=False,
+        table_id__isnull=False,
+        sync_type_config__has_any_keys=["mask_rebuild_pending", "last_mask_rebuild_at"],
+    ).values_list("table_id", "sync_type_config")
+
+    result: list[tuple[UUID, bool, datetime | None]] = []
+    for table_id, config in rows:
+        if table_id is None or not isinstance(config, dict):
+            continue
+        pending = bool(config.get("mask_rebuild_pending"))
+        rebuilt_at: datetime | None = None
+        rebuilt_at_raw = config.get("last_mask_rebuild_at")
+        if isinstance(rebuilt_at_raw, str):
+            try:
+                rebuilt_at = datetime.fromisoformat(rebuilt_at_raw)
+            except ValueError:
+                rebuilt_at = None
+        if pending or rebuilt_at is not None:
+            result.append((table_id, pending, rebuilt_at))
+    return result

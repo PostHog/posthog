@@ -46,6 +46,7 @@ from posthog.temporal.common.heartbeat import LivenessHeartbeater as Heartbeater
 from products.warehouse_sources.backend.models.column_statistics import (
     WarehouseColumnStatistics,
     clear_masked_column_bounds,
+    delete_stale_column_statistics,
 )
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
@@ -812,6 +813,7 @@ def _write_statistics(
     # A mask saved during the writes clears the bounds after its commit. This second read covers a mask
     # saved before that point, so no lock on the schema row is needed.
     clear_masked_column_bounds(team.id, table.id, masked_columns())
+    delete_stale_column_statistics(team.id, table.id, stats_by_column.keys())
 
 
 def _upsert_statistics(

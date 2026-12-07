@@ -1,4 +1,5 @@
 import uuid
+from collections.abc import Iterable
 
 from django.db import models
 
@@ -81,3 +82,18 @@ def clear_masked_column_bounds(team_id: int, table_id: uuid.UUID | None, masked_
     ]
     if stale:
         statistics.filter(id__in=stale).update(min_value=None, max_value=None, has_min_max=False)
+
+
+def delete_stale_column_statistics(team_id: int, table_id: uuid.UUID | None, retained_columns: Iterable[str]) -> None:
+    """Delete stored column statistics for columns no longer selected or present on the table."""
+    if table_id is None:
+        return
+    retained = {fold_column_name(column) for column in retained_columns if isinstance(column, str)}
+    statistics = WarehouseColumnStatistics.objects.for_team(team_id).filter(table_id=table_id)
+    stale = [
+        stat_id
+        for stat_id, name in statistics.values_list("id", "column_name")
+        if fold_column_name(name) not in retained
+    ]
+    if stale:
+        statistics.filter(id__in=stale).delete()

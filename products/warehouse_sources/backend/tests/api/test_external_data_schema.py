@@ -6365,6 +6365,181 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         )
         assert selected_resp.status_code == 200, selected_resp.json()
 
+    def test_deselecting_column_clears_stored_column_statistics(self) -> None:
+        from products.warehouse_sources.backend.models.column_statistics import WarehouseColumnStatistics
+
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.STRIPE)
+        table = DataWarehouseTable.objects.create(
+            name="stripe_customer",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/data/*",
+            external_data_source=source,
+            columns={
+                "id": {"clickhouse": "String"},
+                "created": {"clickhouse": "Int64"},
+                "email": {"clickhouse": "Nullable(String)"},
+            },
+        )
+        schema = ExternalDataSchema.objects.create(
+            name="Customer",
+            team=self.team,
+            source=source,
+            table=table,
+            should_sync=True,
+            sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
+            sync_type_config={
+                "schema_metadata": {
+                    "columns": [
+                        {"name": "id", "data_type": "string", "is_nullable": False},
+                        {"name": "created", "data_type": "int64", "is_nullable": False},
+                        {"name": "email", "data_type": "string", "is_nullable": True},
+                    ]
+                }
+            },
+        )
+        for col, bound in (("id", "cus_1"), ("created", "1700000000"), ("email", "alice@example.com")):
+            WarehouseColumnStatistics.objects.for_team(self.team.pk).create(
+                team=self.team, table=table, column_name=col, min_value=bound, max_value=bound, has_min_max=True
+            )
+
+        with mock.patch(
+            "products.warehouse_sources.backend.presentation.views.external_data_schema.trigger_external_data_workflow"
+        ):
+            response = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+                data={"enabled_columns": ["id", "created"]},
+            )
+        assert response.status_code == 200, response.json()
+        remaining = set(
+            WarehouseColumnStatistics.objects.for_team(self.team.pk)
+            .filter(table=table)
+            .values_list("column_name", flat=True)
+        )
+        assert remaining == {"id", "created"}
+
+    def test_masking_column_invalidates_downstream_materialized_views(self) -> None:
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from products.data_modeling.backend.facade.api import saved_query_blocked_by_mask_rebuild
+        from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery
+        from products.warehouse_sources.backend.temporal.data_imports.pipelines.common.load import (
+            _invalidate_masked_materializations_for_schema,
+        )
+
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.STRIPE)
+        source_table = DataWarehouseTable.objects.create(
+            name="stripe_customer",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/customer/*",
+            external_data_source=source,
+            columns={
+                "id": {"clickhouse": "String"},
+                "created": {"clickhouse": "Int64"},
+                "email": {"clickhouse": "Nullable(String)"},
+            },
+        )
+        schema = ExternalDataSchema.objects.create(
+            name="Customer",
+            team=self.team,
+            source=source,
+            table=source_table,
+            should_sync=True,
+            sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
+            sync_type_config={
+                "schema_metadata": {
+                    "columns": [
+                        {"name": "id", "data_type": "string", "is_nullable": False},
+                        {"name": "created", "data_type": "int64", "is_nullable": False},
+                        {"name": "email", "data_type": "string", "is_nullable": True},
+                    ]
+                }
+            },
+        )
+        backing_table = DataWarehouseTable.objects.create(
+            name="stripe.customer_revenue_view",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/matview/*",
+            columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+        )
+        saved_query = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="stripe.customer_revenue_view",
+            query={"kind": "HogQLQuery", "query": "SELECT id, email FROM stripe.customer"},
+            external_tables=["stripe_customer"],
+            is_materialized=True,
+            table=backing_table,
+            last_run_at=timezone.now(),
+        )
+        downstream_backing_table = DataWarehouseTable.objects.create(
+            name="stripe.customer_summary_view",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/matview_summary/*",
+            columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+        )
+        downstream_saved_query = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="stripe.customer_summary_view",
+            query={"kind": "HogQLQuery", "query": "SELECT id, email FROM stripe.customer_revenue_view"},
+            external_tables=["stripe.customer_revenue_view"],
+            is_materialized=True,
+            table=downstream_backing_table,
+            last_run_at=timezone.now(),
+        )
+        in_flight_job = DataModelingJob.objects.create(team=self.team, saved_query=saved_query)
+
+        with mock.patch(
+            "products.warehouse_sources.backend.presentation.views.external_data_schema.trigger_external_data_workflow"
+        ):
+            response = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+                data={"masked_columns": ["email"]},
+            )
+        assert response.status_code == 200, response.json()
+
+        saved_query.refresh_from_db()
+        backing_table.refresh_from_db()
+        downstream_saved_query.refresh_from_db()
+        downstream_backing_table.refresh_from_db()
+        schema.refresh_from_db()
+        assert saved_query.table_id is None
+        assert saved_query.is_materialized is True
+        assert backing_table.deleted is True
+        assert downstream_saved_query.table_id is None
+        assert downstream_backing_table.deleted is True
+        assert schema.sync_type_config.get("mask_rebuild_pending") is True
+        assert saved_query_blocked_by_mask_rebuild(self.team.pk, saved_query.id, str(in_flight_job.id)) is True
+
+        mid_rebuild_table = DataWarehouseTable.objects.create(
+            name="stripe.customer_revenue_view_mid",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/matview2/*",
+            columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+        )
+        saved_query.table = mid_rebuild_table
+        saved_query.save(update_fields=["table"])
+
+        _invalidate_masked_materializations_for_schema(schema)
+
+        saved_query.refresh_from_db()
+        mid_rebuild_table.refresh_from_db()
+        schema.refresh_from_db()
+        assert saved_query.table_id is None
+        assert mid_rebuild_table.deleted is True
+        assert "mask_rebuild_pending" not in (schema.sync_type_config or {})
+        assert "last_mask_rebuild_at" in (schema.sync_type_config or {})
+        assert saved_query_blocked_by_mask_rebuild(self.team.pk, saved_query.id, str(in_flight_job.id)) is True
+
+        post_rebuild_job = DataModelingJob.objects.create(team=self.team, saved_query=saved_query)
+        DataModelingJob.objects.filter(id=post_rebuild_job.id).update(created_at=timezone.now() + timedelta(seconds=1))
+        assert saved_query_blocked_by_mask_rebuild(self.team.pk, saved_query.id, str(post_rebuild_job.id)) is False
+
 
 class TestExternalDataSchemaRetrieveSource(APIBaseTest):
     def _create(
