@@ -46,8 +46,8 @@ _MARKED_LINK = re.compile("\x00posthog-link:(?P<name>unsubscribe_url|manage_subs
 _WORD_LOOKAROUND = 200
 _TRIMMED_BEFORE = re.compile(r"-[}%]\}\s*\Z")
 _TRIMMED_AFTER = re.compile(r"\s*\{[{%]-")
-# The opening tag of a Handlebars condition or loop, as in `{{#if a}}` or `{{^items}}`.
-_BLOCK_TAG = re.compile(r"\{\{~?\s*[#^]")
+# A tag of a Handlebars condition or loop, as in `{{#if a}}`, `{{^items}}` or `{{else if b}}`.
+_BLOCK_TAG = re.compile(r"\{\{~?\s*(?:[#^/]|else\b)")
 # A Liquid tag that can drop or repeat what follows it when the email renders, which `raw` can't.
 _CONTROL_TAG = re.compile(r"\{%-?\s*(?!(?:end)?raw\b)\w")
 _PREFERENCES_LINK = "{{ unsubscribe_url }}"
@@ -75,6 +75,8 @@ class ConvertedTemplate:
     has_content: bool = True
     # Conditions and loops that didn't convert. Their tags print as text, so every branch would reach every recipient.
     unconverted_blocks: tuple[str, ...] = ()
+    # A part that is printed as written, because it isn't valid Handlebars or is too large to convert.
+    as_written: bool = False
 
 
 def convert_text(source: str | None, *, is_html: bool, links_allowed: bool = True) -> ConvertedText:
@@ -159,7 +161,8 @@ def _finish_links(converted: str, *, is_html: bool) -> _FinishedLinks:
         nonlocal removed
         if match.start() not in kept:
             removed = True
-            return ""
+            # A space, not nothing, so the text on either side can't join into Liquid, as `{` and `{ person.id }}` would.
+            return " "
         swapped.append(match["name"])
         return _PREFERENCES_LINK
 
@@ -267,6 +270,7 @@ def convert_template(template: Mapping[str, Any]) -> ConvertedTemplate:
         notes=tuple(notes),
         has_content=bool(html_source.strip() or text_source.strip()),
         unconverted_blocks=tuple(tag for tag in unsupported if _BLOCK_TAG.match(tag)),
+        as_written=any(part.malformed or part.too_large for part in parts),
     )
 
 

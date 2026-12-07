@@ -245,7 +245,7 @@ class MailtrapImportProvider(ImportProvider):
                 ("needs_review", "New templates to review"),
                 ("already_present", "Already in PostHog, left as they are"),
                 ("no_content", "Skipped because they have no content"),
-                ("unconverted", "Skipped because a condition or loop couldn't convert"),
+                ("unconverted", "Skipped because a condition, a loop or the whole template couldn't convert"),
             ),
         ),
         ImportStepSpec(
@@ -729,16 +729,19 @@ class _SkippedTemplate:
 def _skipped(converted: ConvertedTemplate) -> _SkippedTemplate | None:
     if not converted.has_content:
         return _SkippedTemplate(count="no_content", note="This template has no content in Mailtrap.")
-    if tags := converted.unconverted_blocks:
-        shown = ", ".join(tags[:3]) + (f" and {len(tags) - 3} more" if len(tags) > 3 else "")
-        return _SkippedTemplate(
-            count="unconverted",
-            note=(
-                f"PostHog can't convert {shown}, so this template wasn't imported: every recipient would get every "
-                "branch. Rebuild it in PostHog."
-            ),
-        )
-    return None
+    if converted.as_written:
+        what = "this template, because it isn't valid Handlebars or is too large"
+    elif tags := converted.unconverted_blocks:
+        what = ", ".join(tags[:3]) + (f" and {len(tags) - 3} more" if len(tags) > 3 else "")
+    else:
+        return None
+    return _SkippedTemplate(
+        count="unconverted",
+        note=(
+            f"PostHog can't convert {what}, so this template wasn't imported: every recipient would get every branch. "
+            "Rebuild it in PostHog."
+        ),
+    )
 
 
 def _fetch_domains(client: MailtrapClient) -> Iterator[ImportPage]:

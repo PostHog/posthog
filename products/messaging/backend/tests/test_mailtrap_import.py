@@ -229,7 +229,15 @@ class TestMailtrapImport(_MailtrapTestCase):
         assert MessageTemplate.objects.get(key="9b0e7c1d-3a4f-4e5d-8c6b-7a8f9e0d1c2b").name == "Mine"
         assert run.progress["templates"]["counts"] == {"needs_review": 1, "already_present": 1, "no_content": 1}
 
-    def test_a_template_with_a_condition_that_cant_convert_isnt_imported(self) -> None:
+    @parameterized.expand(
+        [
+            ("condition", "<p>{{#if access.first}}Code: SECRET{{else}}No invite yet{{/if}}</p>"),
+            ("chained_condition", "<p>{{#if ok}}Code: SECRET{{else if a b}}Admin{{else}}No invite yet{{/if}}</p>"),
+            ("malformed", "<p>{{#if ok}}Code: SECRET{{else}}No invite yet</p>"),
+            ("too_large", "<p>{{#if ok}}Code: SECRET{{/if}}</p>" + "<p>{{a}}</p>" * 20_001),
+        ]
+    )
+    def test_a_template_whose_conditions_cant_convert_isnt_imported(self, _name: str, html: str) -> None:
         self.state.account["templates"].append(
             {
                 "id": 90,
@@ -237,17 +245,17 @@ class TestMailtrapImport(_MailtrapTestCase):
                 "name": "Invite",
                 "category": "Access",
                 "subject": "Your invite",
-                "body_html": "<p>{{#if access.first}}Code: SECRET{{else}}No invite yet{{/if}}</p>",
+                "body_html": html,
                 "body_text": "",
             }
         )
 
         run = self._run(["templates"])
 
-        # Sent as written, it would show both branches, so the private one would reach everyone.
+        # Sent as written, it would show every branch, so the private one would reach everyone.
         assert not MessageTemplate.objects.filter(team_id=self.team.id, name="Invite").exists()
         item = next(item for item in run.progress["templates"]["items"] if item["label"] == "Invite")
-        assert item["status"] == "skipped" and "{{#if access.first}}" in " ".join(item["notes"])
+        assert item["status"] == "skipped" and "wasn't imported" in " ".join(item["notes"])
 
     def test_templates_are_saved_batch_by_batch(self) -> None:
         convert = mailtrap.convert_template
@@ -459,6 +467,11 @@ class TestMailtrapTemplates(SimpleTestCase):
                 "comment_hides_the_attribute_end",
                 "body_html",
                 """<img src="https://tracker.example/p?data={{! " > }}<a title='>' href='__unsubscribe_url__'>">""",
+            ),
+            (
+                "braces_joined_by_trimmed_comments",
+                "body_text",
+                "{ {{~!c~}} __unsubscribe_url__ {{~!c~}} { person.id }}",
             ),
             (
                 "text_merged_by_a_trimmed_comment",
