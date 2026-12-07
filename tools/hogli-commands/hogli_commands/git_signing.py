@@ -26,6 +26,7 @@ PROVIDER: Final = Path("/usr/lib/ssh-keychain.dylib")
 # Homebrew OpenSSH can come first on PATH and may not load Apple's provider.
 SSH_KEYGEN: Final = Path("/usr/bin/ssh-keygen")
 KEY_LABEL: Final = "git-signing"
+SK_ECDSA_KEY_TYPE: Final = "sk-ecdsa-sha2-nistp256@openssh.com"
 SSH_DIR: Final = Path.home() / ".ssh"
 KEY_PATH: Final = SSH_DIR / "id_ecdsa_sk_git_signing"
 SIGN_PROGRAM_PATH: Final = SSH_DIR / "ssh-keygen-secure-enclave"
@@ -107,6 +108,11 @@ def move_exported_handle(directory: Path, handles: dict[str, Path]) -> None:
     public_path = Path(f"{handle}.pub")
     Path(f"{exported}.pub").rename(public_path)
     handles[public_key_identity(public_path.read_text())] = handle
+
+
+def recreate_key_hint() -> str:
+    # The files can hold a key the engineer still uses, so the command never deletes or overwrites them.
+    return f"To create a new key, move {KEY_PATH} and {KEY_PATH}.pub to another directory and run this command again."
 
 
 def add_allowed_signer(path: Path, email: str, public_key_line: str) -> bool:
@@ -290,6 +296,28 @@ class SecureEnclaveSigningSetup:
         hashes = {identity: secure_enclave_key_hash(identity) for identity in handles}
         return {hashes[identity]: handle for identity, handle in handles.items() if hashes[identity] in labeled}
 
+    def _check_existing_key(self) -> None:
+        """Refuse a key at KEY_PATH that is not a `git-signing` key in this Mac's Secure Enclave.
+
+        The public key goes to GitHub as a signing key, so an unrelated key pair at that path must not be registered.
+        """
+        refusal = click.ClickException(
+            f"{KEY_PATH}.pub is not the public key of a `{KEY_LABEL}` Secure Enclave key on this Mac. "
+            + recreate_key_hint()
+        )
+        public_key_path = Path(f"{KEY_PATH}.pub")
+        public_key_line = public_key_path.read_text() if public_key_path.exists() else ""
+        if not public_key_line.startswith(f"{SK_ECDSA_KEY_TYPE} "):
+            raise refusal
+        try:
+            key_hash = secure_enclave_key_hash(public_key_line)
+        except (ValueError, IndexError, struct.error):
+            raise refusal
+        result = subprocess.run(["sc_auth", "list-ctk-identities"], capture_output=True, text=True)
+        labeled = labeled_key_hashes(result.stdout) if result.returncode == 0 else set()
+        if key_hash not in labeled:
+            raise refusal
+
     def _create_and_install_key(self) -> None:
         with tempfile.TemporaryDirectory() as before_dir, tempfile.TemporaryDirectory() as after_dir:
             before = self._export_keys(Path(before_dir))
@@ -321,8 +349,34 @@ class SecureEnclaveSigningSetup:
                 capture_output=True,
                 text=True,
             )
-        if result.returncode != 0:
-            raise click.ClickException(f"The test signature failed:\n{result.stderr.strip()}")
+            if result.returncode != 0:
+                raise click.ClickException(f"The test signature failed:\n{result.stderr.strip()}")
+            # The .pub file is what goes to GitHub, so it must verify the signature that the key handle made.
+            allowed_signers = Path(directory) / "allowed_signers"
+            public_key = public_key_identity(Path(f"{KEY_PATH}.pub").read_text())
+            allowed_signers.write_text(f'hogli namespaces="git" {public_key}\n')
+            with payload.open("rb") as payload_input:
+                verify = subprocess.run(
+                    [
+                        str(SSH_KEYGEN),
+                        "-Y",
+                        "verify",
+                        "-f",
+                        str(allowed_signers),
+                        "-I",
+                        "hogli",
+                        "-n",
+                        "git",
+                        "-s",
+                        f"{payload}.sig",
+                    ],
+                    stdin=payload_input,
+                    capture_output=True,
+                )
+        if verify.returncode != 0:
+            raise click.ClickException(
+                f"{KEY_PATH}.pub does not match the key that signed the test payload. " + recreate_key_hint()
+            )
         click.echo("A test signature with the key worked.")
 
     def _gh(self, *args: str) -> subprocess.CompletedProcess[str]:
@@ -444,7 +498,9 @@ class SecureEnclaveSigningSetup:
         self._check_platform()
         self.targets = self._choose_targets()
         self._confirm()
-        if not KEY_PATH.exists():
+        if KEY_PATH.exists():
+            self._check_existing_key()
+        else:
             self._create_and_install_key()
         self._install_sign_program()
         # Test first, so a broken key leaves git config untouched.
