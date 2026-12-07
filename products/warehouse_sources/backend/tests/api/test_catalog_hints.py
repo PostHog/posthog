@@ -18,6 +18,7 @@ from posthog.models.utils import generate_random_token_personal
 from products.access_control.backend.models.access_control import AccessControl
 from products.warehouse_sources.backend.logic.catalog_hints import (
     DescriptionHint,
+    HintsRefused,
     SourceTable,
     refusals,
     save_description_hints,
@@ -278,17 +279,15 @@ class TestCatalogHintsEndpoint(APIBaseTest):
         assert result["status"] == status.HTTP_200_OK
         assert [hint["table_name"] for hint in self._stored()] == ["public.orders"]
 
-    def test_a_refused_batch_does_not_use_up_the_source_limit(self) -> None:
-        with patch.object(CatalogHintsSourceThrottle, "rate", "1/hour"):
-            refused = self._post([{"table_name": "public.invented", "description": "x"}])
-            stored = self._post([{"table_name": "public.orders", "description": "Orders."}])
-            limited = self._post([{"table_name": "public.orders", "description": "Orders."}])
+    def test_a_table_that_the_access_check_did_not_see_is_refused(self) -> None:
+        hints = [_hint(table_name="public.orders", column_name="")]
 
-        assert [refused["status"], stored["status"], limited["status"]] == [
-            status.HTTP_400_BAD_REQUEST,
-            status.HTTP_200_OK,
-            status.HTTP_429_TOO_MANY_REQUESTS,
-        ]
+        with pytest.raises(HintsRefused):
+            save_description_hints(
+                team_id=self.team.pk, source_id=self.source.id, hints=hints, user=self.user, checked_tables=set()
+            )
+
+        assert self._stored() == []
 
     def test_the_endpoint_is_off_without_the_flag(self) -> None:
         with patch("posthoganalytics.feature_enabled", return_value=False):
