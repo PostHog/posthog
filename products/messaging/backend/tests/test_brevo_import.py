@@ -4,9 +4,11 @@ from posthog.test.base import BaseTest
 from unittest.mock import patch
 
 from django.test import override_settings
+from django.utils import timezone
 
 from parameterized import parameterized
 
+from products.messaging.backend.models.email_hard_bounce import GLOBAL_HARD_BOUNCE_COPY_DIAGNOSTIC
 from products.messaging.backend.models.message_category import MessageCategory
 from products.messaging.backend.models.message_preferences import (
     ALL_MESSAGE_PREFERENCE_CATEGORY_ID,
@@ -112,7 +114,9 @@ class TestBrevoImport(BaseTest):
         }
         shipped = templates["brevo-7"].content["email"]
         assert shipped["subject"] == "Your order {{ variables.ORDER_ID }} is on its way"
-        assert '{% if person.properties.PLAN == "Pro" %}' in shipped["html"]
+        # A transactional send has no person properties, so the contact condition hides its section.
+        assert "{% if false %}" in shipped["html"]
+        assert "person.properties.PLAN" not in shipped["html"]
         assert shipped["replyTo"] == "support@mail.example.com"
         assert templates["brevo-campaign-31"].content["email"]["preheader"] == (
             "New beans for {{ person.properties.first_name }}"
@@ -157,8 +161,15 @@ class TestBrevoImport(BaseTest):
         draft = MessageTemplate.objects.get(team_id=self.team.id, key="brevo-campaign-31")
         assert draft.content["email"]["preheader"] == "Hi {{ variables.NAME }}"
 
-    def test_an_email_too_large_once_converted_is_skipped_with_a_note(self) -> None:
-        self._patch("products.messaging.backend.provider_imports.brevo.MAX_CONVERTED_HTML_CHARS", 10)
+    @parameterized.expand(
+        [
+            ("large_once_converted", "products.messaging.backend.provider_imports.brevo.MAX_CONVERTED_HTML_CHARS", 10),
+            # Printing the source instead would show what its tags hide.
+            ("too_many_tags", "products.messaging.backend.provider_imports.brevo_templates.MAX_TAGS", 1),
+        ]
+    )
+    def test_an_email_too_large_to_convert_is_skipped_with_a_note(self, _name: str, limit: str, value: int) -> None:
+        self._patch(limit, value)
 
         run = self._run(["templates"])
 
@@ -431,6 +442,23 @@ class TestBrevoImport(BaseTest):
         assert (row.suppressed, row.hard_bounced_at is not None) == (True, True)
         if suppressed:
             assert (row.source, row.reason) == (source, "Recorded by PostHog")
+
+    def test_a_copy_of_the_global_bounce_list_becomes_the_teams_own_block(self) -> None:
+        MessageSuppression.objects.for_team(self.team.id).create(
+            team_id=self.team.id,
+            identifier="spam@example.com",
+            source=SuppressionSource.BOUNCE,
+            reason="Copied from the global list",
+            suppressed=True,
+            hard_bounced_at=timezone.now(),
+            last_bounce_diagnostic=GLOBAL_HARD_BOUNCE_COPY_DIAGNOSTIC,
+        )
+
+        self._run(["blocked_contacts"])
+
+        row = MessageSuppression.objects.for_team(self.team.id).get(identifier="spam@example.com")
+        assert row.hard_bounced_at is not None
+        assert row.last_bounce_diagnostic != GLOBAL_HARD_BOUNCE_COPY_DIAGNOSTIC
 
     def test_a_block_brevo_scopes_to_one_sender_is_named_and_blocks_every_sender(self) -> None:
         data = invented_account()

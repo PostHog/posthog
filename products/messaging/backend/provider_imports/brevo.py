@@ -259,7 +259,7 @@ class BrevoImportProvider(ImportProvider):
                 ("needs_review", "New templates to review"),
                 ("already_present", "Already in PostHog, left as they are"),
                 ("no_content", "Skipped because they have no content"),
-                ("too_large", "Skipped because they're too large once converted"),
+                ("too_large", "Skipped because they have too many Brevo tags"),
             ),
         ),
         ImportStepSpec(
@@ -274,7 +274,7 @@ class BrevoImportProvider(ImportProvider):
                 ("needs_review", "New templates to review"),
                 ("already_present", "Already in PostHog, left as they are"),
                 ("no_content", "Skipped because they have no content"),
-                ("too_large", "Skipped because they're too large once converted"),
+                ("too_large", "Skipped because they have too many Brevo tags"),
                 ("not_selected", "Not imported, because of the campaigns you chose"),
             ),
         ),
@@ -1085,21 +1085,22 @@ def _save_emails(context: ImportContext, emails: list[_Email], not_selected: int
             items.append(ImportItem(label=source.label, status="skipped", notes=("This has no content in Brevo.",)))
             continue
         taken.add(source.key)
-        converted = convert_email(source.subject, source.html)
-        if len(converted.html) > MAX_CONVERTED_HTML_CHARS:
+        # A transactional send carries no person properties, so contact conditions can't decide what it shows.
+        converted = convert_email(source.subject, source.html, person_data=not source.transactional)
+        preview = convert_text(source.preview, allows_raw=False, person_data=not source.transactional)
+        if converted.too_many_tags or preview.too_many_tags or len(converted.html) > MAX_CONVERTED_HTML_CHARS:
             counts["too_large"] += 1
             items.append(
                 ImportItem(
                     label=source.label,
                     status="skipped",
-                    notes=("This is too large to import once Brevo's tags are converted. Rebuild it in PostHog.",),
+                    notes=("This has too many Brevo tags to import. Rebuild it in PostHog.",),
                 )
             )
             continue
         email: dict[str, Any] = with_editor_design({"subject": converted.subject, "html": converted.html})
         preview_notes: tuple[str, ...] = ()
         if source.preview:
-            preview = convert_text(source.preview, allows_raw=False)
             # The send puts the preheader into the HTML as it is.
             email["preheader"] = preview.text.replace("<", "&lt;")
             if preview.contact_attributes or preview.params or preview.unsupported:
