@@ -977,6 +977,39 @@ class TestCustomPropertySourceFacade(TeamScopedTestMixin, BaseTest):
         with pytest.raises(facade.ResourceForbiddenError):
             self._create(access=access)
 
+    def _access_with_property_denied(self, property_name: str) -> contracts.CustomPropertyAccess:
+        access = self._access_without_warehouse_view(resource="logs")
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL},
+            {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL},
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        create_property_access_control(
+            team_id=self.team.pk,
+            property_definition_id=create_property_definition(team_id=self.team.pk, name=property_name).id,
+            access_level="none",
+            organization_member_id=OrganizationMembership.objects.get(user__email="no-warehouse@example.com").id,
+        )
+        return access
+
+    def test_create_account_source_checks_masked_properties_in_a_project_opted_in_to_the_new_events_table(self):
+        events_view = apps.get_model("data_modeling", "DataWarehouseSavedQuery").objects.create(
+            team=self.team,
+            name="events_view",
+            query={
+                "kind": "HogQLQuery",
+                "query": "select distinct_id as org_id, properties['private%2Evalue'] as mrr from events",
+            },
+            columns=saved_query_columns(["org_id", "mrr"]),
+        )
+        access = self._access_with_property_denied("private.value")
+
+        with (
+            patch("posthog.models.event.new_events_schema.project_opted_in_to_new_events_table", return_value=True),
+            pytest.raises(facade.ResourceForbiddenError),
+        ):
+            self._create(saved_query_id=events_view.id, access=access)
+
     @parameterized.expand(
         [
             ("reads_the_property", "select distinct_id as org_id, properties.secret_field as mrr from events", True),
@@ -990,18 +1023,7 @@ class TestCustomPropertySourceFacade(TeamScopedTestMixin, BaseTest):
             query={"kind": "HogQLQuery", "query": sql},
             columns=saved_query_columns(["org_id", "mrr"]),
         )
-        access = self._access_without_warehouse_view(resource="logs")
-        self.organization.available_product_features = [
-            {"key": AvailableFeature.ACCESS_CONTROL},
-            {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL},
-        ]
-        self.organization.save(update_fields=["available_product_features"])
-        create_property_access_control(
-            team_id=self.team.pk,
-            property_definition_id=create_property_definition(team_id=self.team.pk, name="secret_field").id,
-            access_level="none",
-            organization_member_id=OrganizationMembership.objects.get(user__email="no-warehouse@example.com").id,
-        )
+        access = self._access_with_property_denied("secret_field")
 
         if not expect_denied:
             self._create(saved_query_id=events_view.id, access=access)

@@ -12,12 +12,13 @@ from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.errors import ExposedHogQLError, ResolutionError, TableAccessDeniedError
+from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer import prepare_and_print_ast, prepare_ast_for_printing
 from posthog.hogql.visitor import clone_expr
 
 from posthog.dataclasses import frozen
-from posthog.models import User
+from posthog.models import Team, User
 
 
 def assert_user_can_read_sql(sql: str, team_id: int, user: User, database: Database | None = None) -> None:
@@ -54,10 +55,14 @@ def reads_differently_without_user(
     node: ast.SelectQuery | ast.SelectSetQuery, team_id: int, user: User, database: Database | None = None
 ) -> bool:
     """Whether `node` reads other data for `user` than for a userless run that skips warehouse access control."""
-    as_user = HogQLContext(team_id=team_id, user=user, enable_select_queries=True, database=database)
+    modifiers = create_default_modifiers_for_team(Team.objects.get(pk=team_id))
+    as_user = HogQLContext(
+        team_id=team_id, user=user, enable_select_queries=True, database=database, modifiers=modifiers
+    )
     without_user = HogQLContext(
         team_id=team_id,
         enable_select_queries=True,
+        modifiers=modifiers,
         bypass_warehouse_access_control=True,
         database=Database.create_for(team_id=team_id, bypass_warehouse_access_control=True),
     )
