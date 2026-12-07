@@ -1181,6 +1181,7 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         queryset = self._filter_by_access_control(queryset)
         # The tree filter keeps rows the caller filed and misses resource-wide denials, so the ranking drops
         # every item whose backing object the caller cannot view.
+        unscoped_types = self._types_outside_token_scopes()
         exclude_types = [
             *RETIRED_FILE_SYSTEM_TYPES,
             *UNFILED_FILE_SYSTEM_TYPES,
@@ -1189,7 +1190,7 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             # A board logs its views as `dashboard_v2` but enforces access as a dashboard, so the ranking
             # cannot check a board's access.
             "dashboard_v2",
-            *self._types_outside_token_scopes(),
+            *unscoped_types,
         ]
         limit = query["limit"]
         fetch_limit = limit * 2
@@ -1207,7 +1208,12 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                         limit=fetch_limit,
                         order_by=query["order_by"],
                     )
-                    items = self._viewable_most_viewed(candidates)
+                    # Some types carry a subtype, such as `hog_function/destination`, and need the scope before the slash.
+                    items = [
+                        item
+                        for item in self._viewable_most_viewed(candidates)
+                        if item.entry.type.split("/", 1)[0] not in unscoped_types
+                    ]
                     if len(items) >= limit or len(candidates) < fetch_limit or fetch_limit >= MOST_VIEWED_CANDIDATE_CAP:
                         break
                     fetch_limit = min(fetch_limit * 4, MOST_VIEWED_CANDIDATE_CAP)
@@ -1220,15 +1226,15 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             )
         return Response(FileSystemMostViewedSerializer(items[:limit], many=True).data)
 
-    def _types_outside_token_scopes(self) -> builtins.list[str]:
+    def _types_outside_token_scopes(self) -> set[str]:
         """The item types whose read scope the caller's token lacks. A ranked item shows who opens it and
         when, so the ranking needs the item's own read scope on top of `file_system:read`."""
         held_scopes = get_authenticator_scopes(self.request.successful_authenticator)
         if held_scopes is None or "*" in held_scopes:
-            return []
+            return set()
         read_scopes = [f"{scope_object}:read" for scope_object in API_SCOPE_OBJECTS]
         missing = scopes_missing_after_legacy_fallback(self.request, self, held_scopes, read_scopes)
-        return [scope.removesuffix(":read") for scope in missing]
+        return {scope.removesuffix(":read") for scope in missing}
 
     def _viewable_most_viewed(self, items: builtins.list[MostViewedItem]) -> builtins.list[MostViewedItem]:
         if not self.user_access_control:

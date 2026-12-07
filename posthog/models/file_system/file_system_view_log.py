@@ -315,9 +315,15 @@ def most_viewed_file_system_items(
     key_filter = Q()
     for row in ranked:
         key_filter |= Q(type=row["type"], ref=row["ref"])
-    rows_by_key: dict[tuple[str, Optional[str]], FileSystem] = {
-        (row.type, row.ref): row for row in file_system_queryset.filter(key_filter).exclude(shortcut=True)
-    }
+    # A member can file several rows for one item, so take one row per item and leave out the large `meta`.
+    rows = (
+        file_system_queryset.filter(key_filter)
+        .exclude(shortcut=True)
+        .order_by("type", "ref", "id")
+        .distinct("type", "ref")
+        .only("id", "team_id", "path", "type", "ref", "href")
+    )
+    rows_by_key: dict[tuple[str, Optional[str]], FileSystem] = {(row.type, row.ref): row for row in rows}
 
     return [
         MostViewedItem(
