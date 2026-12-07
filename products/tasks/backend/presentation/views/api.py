@@ -2371,6 +2371,13 @@ def _command_is_read_only(method: str, params: object) -> bool:
     return method == "queue_get" or _pi_command_type(method, params) in _PI_READ_ONLY_COMMAND_TYPES
 
 
+def _agent_applied_command(response_data: object) -> bool:
+    if not isinstance(response_data, dict) or "error" in response_data:
+        return False
+    result = response_data.get("result")
+    return not (isinstance(result, dict) and result.get("success") is False)
+
+
 @extend_schema(tags=["task-runs", "tasks"])
 class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     """
@@ -4456,7 +4463,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             ):
                 self._record_person_turn(request, task_id)
             if agent_response.ok:
-                if not _command_is_read_only(method, params):
+                if success and _agent_applied_command(response_data) and not _command_is_read_only(method, params):
                     tasks_facade.signal_task_run_client_activity(pk, task_id, self.team_id)
                 return Response(response_data)
 
