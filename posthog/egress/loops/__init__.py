@@ -1,3 +1,3 @@
-from posthog.egress.loops.transport import loops_request
+from posthog.egress.loops.transport import LoopsEgressBudgetExhausted, loops_request
 
-__all__ = ["loops_request"]
+__all__ = ["LoopsEgressBudgetExhausted", "loops_request"]

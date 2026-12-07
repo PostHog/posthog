@@ -1,3 +1,4 @@
+import uuid
 from typing import Any
 
 from posthog.test.base import BaseTest
@@ -5,7 +6,10 @@ from unittest.mock import patch
 
 from django.test import override_settings
 
+from parameterized import parameterized
+
 from posthog.egress.observability.observability import egress_api_requests
+from posthog.models.integration import Integration
 
 from products.messaging.backend.models.message_category import MessageCategory
 from products.messaging.backend.models.message_template import MessageTemplate
@@ -24,7 +28,11 @@ class TestLoopsImport(BaseTest):
         self.fake = FakeLoops()
         server = start_server(self.fake)
         self.addCleanup(server.shutdown)
-        settings = override_settings(MESSAGING_LOOPS_API_URL=f"http://127.0.0.1:{server.server_address[1]}/api")
+        settings = override_settings(
+            MESSAGING_LOOPS_API_URL=f"http://127.0.0.1:{server.server_address[1]}/api",
+            # Every test sends the same key, and the shared test Redis keeps its budget between tests.
+            LOOPS_EGRESS_PER_MINUTE_BUDGET=100_000,
+        )
         settings.enable()
         self.addCleanup(settings.disable)
         client = "products.messaging.backend.services.loops_client"
@@ -37,8 +45,8 @@ class TestLoopsImport(BaseTest):
         self.addCleanup(patcher.stop)
         return patcher.start()
 
-    def _run(self, steps: list[str] | None = None) -> ProviderImportRun:
-        run = runs.start_run(self.team.id, "loops", steps or ALL_STEPS, API_KEY, self.user.id)
+    def _run(self, steps: list[str] | None = None, api_key: str = API_KEY) -> ProviderImportRun:
+        run = runs.start_run(self.team.id, "loops", steps or ALL_STEPS, api_key, self.user.id)
         for step in run.steps:
             try:
                 runs.run_step(self.team.id, run.id, step, attempt=1)
@@ -74,6 +82,10 @@ class TestLoopsImport(BaseTest):
         assert not any("msg0" in endpoint for endpoint in endpoints)
 
     def test_each_step_lands_where_the_person_finds_it(self) -> None:
+        self.fake.data["lists"].append(
+            {"id": "list0unknown0000000000a4", "name": "Visibility unknown", "isPublic": None}
+        )
+
         run = self._run()
 
         categories = set(MessageCategory.objects.filter(team_id=self.team.id).values_list("key", "name"))
@@ -96,6 +108,8 @@ class TestLoopsImport(BaseTest):
         spring = templates["loops-campaign-cmp0spring00000000000d01"].content["email"]
         assert "{{ person.properties.first_name | default: 'friend' }}" in spring["subject"]
         assert "{{ unsubscribe_url }}" in spring["html"]
+        assert templates["txn0reset0000000000000b01"].sensitive is True
+        assert templates["loops-campaign-cmp0spring00000000000d01"].sensitive is False
         assert run.progress["transactional"]["counts"] == {"needs_review": 3, "not_imported": 2}
         failed = {
             item["label"]: item["notes"][0]
@@ -137,6 +151,44 @@ class TestLoopsImport(BaseTest):
         ]
         assert cursors == [None, "txn0page00000000000000015", "txn0page00000000000000035", "txn0page00000000000000055"]
 
+    def test_a_page_that_does_not_move_on_fails_the_step_instead_of_finishing_it(self) -> None:
+        stuck = {"pagination": {"nextCursor": "txn0reset0000000000000b01"}, "data": []}
+        # The content check before the run reads the first page too.
+        self.fake.fail("/v1/transactional-emails", 200, times=2, body=stuck)
+
+        run = self._run(["transactional"])
+
+        assert run.status == "failed"
+        assert "next page" in run.progress["transactional"]["last_error"]
+
+    def test_imports_that_hold_one_key_share_its_budget(self) -> None:
+        key = f"fake-loops-{uuid.uuid4().hex}"
+        self.fake.data["api_key"] = key
+
+        with override_settings(LOOPS_EGRESS_PER_MINUTE_BUDGET=1):
+            first = self._run(["mailing_lists"], key)
+            second = self._run(["mailing_lists"], key)
+
+        assert first.status == "completed"
+        assert second.status == "failed"
+        assert "slow down" in second.progress["mailing_lists"]["last_error"]
+        assert len([r for r in self.fake.requests if r["path"] == "/v1/lists"]) == 1
+
+    def test_a_sender_matched_by_its_local_part_is_used_and_named_in_a_note(self) -> None:
+        Integration.objects.create(
+            team=self.team,
+            kind="email",
+            integration_id="hello@example.com",
+            config={"email": "hello@example.com", "verified": True},
+        )
+
+        run = self._run(["transactional"])
+
+        reset = self._templates()["txn0reset0000000000000b01"].content["email"]
+        assert reset["from"]["email"] == "hello@example.com"
+        notes = next(i["notes"] for i in run.progress["transactional"]["items"] if i["label"] == "Password reset")
+        assert any("check that it's the right one" in note for note in notes), notes
+
     def test_an_email_loops_refuses_is_listed_and_the_rest_import(self) -> None:
         self.fake.fail("/v1/email-messages/msg0draft0000000000000c03", 400)
 
@@ -161,8 +213,9 @@ class TestLoopsImport(BaseTest):
 
         assert not ProviderImportRun.objects.for_team(self.team.id).exists()
 
-    def test_a_rate_limit_waits_and_carries_on(self) -> None:
-        self.fake.fail("/v1/lists", 429, times=2)
+    @parameterized.expand([("no wait given", {}), ("a wait that isn't a number", {"Retry-After": "nan"})])
+    def test_a_rate_limit_waits_and_carries_on(self, _name: str, headers: dict[str, str]) -> None:
+        self.fake.fail("/v1/lists", 429, times=2, headers=headers)
 
         run = self._run(["mailing_lists"])
 

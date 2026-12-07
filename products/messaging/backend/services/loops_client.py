@@ -1,9 +1,11 @@
 """Read-only client for the Loops API, used by the provider import. See https://loops.so/docs/api-reference/intro.
 
-Calls go through the recorded `loops` egress domain. The customer owns the key and shares its rate limit with their own
-sending, so the import paces itself at half of the content endpoints' documented limit and waits out a 429.
+Calls go through the gated `loops` egress domain, so imports that hold the same key share one budget. The customer's own
+sending shares the Loops limit too, so the import also paces itself at half of the content endpoints' documented limit
+and waits out a 429.
 """
 
+import math
 import time
 from collections.abc import Iterator
 from typing import Any
@@ -11,7 +13,7 @@ from typing import Any
 import requests
 
 from posthog.dataclasses import frozen
-from posthog.egress.loops import loops_request
+from posthog.egress.loops import LoopsEgressBudgetExhausted, loops_request
 
 SOURCE = "messaging_provider_import"
 # Each email costs a request, so a smaller page shows progress sooner. Loops takes 10 to 50.
@@ -24,6 +26,10 @@ MAX_RATE_LIMIT_WAIT_SECONDS = 120
 MAX_TRANSIENT_RETRIES = 3
 TRANSIENT_RETRY_BASE_SECONDS = 2
 DEFAULT_TIMEOUT_SECONDS = 30
+# A shed means PostHog's budget for the key is spent, not that Loops failed, so the client waits for room instead of
+# spending a retry. The waits cover two budget windows.
+BUDGET_WAIT_SECONDS = 5
+MAX_BUDGET_WAITS = 24
 
 
 class LoopsAPIError(Exception):
@@ -65,10 +71,12 @@ class LoopsClient:
         api_key: str,
         timeout: int = DEFAULT_TIMEOUT_SECONDS,
         max_rate_limit_waits: int = MAX_RATE_LIMIT_WAITS,
+        key_check: bool = False,
     ) -> None:
         self._api_key = api_key
         self._timeout = timeout
         self._max_rate_limit_waits = max_rate_limit_waits
+        self._key_check = key_check
         self._pace = _Pace(REQUESTS_PER_SECOND)
 
     def __repr__(self) -> str:
@@ -93,9 +101,9 @@ class LoopsClient:
                 raise LoopsAPIError(f"Loops sent an unexpected response for {path}.")
             next_cursor = pagination.get("nextCursor")
             next_cursor = str(next_cursor) if next_cursor else None
-            # A cursor Loops already sent would read the same pages forever.
-            if not data or (next_cursor and next_cursor in seen):
-                next_cursor = None
+            # Stopping here would mark the step done with emails left unread, so the run fails and can resume instead.
+            if next_cursor and (not data or next_cursor in seen):
+                raise LoopsAPIError(f"Loops stopped moving to the next page of {path}. Import again later.")
             yield LoopsPage(data=[row for row in data if isinstance(row, dict)], next_cursor=next_cursor)
             if next_cursor is None:
                 return
@@ -104,14 +112,27 @@ class LoopsClient:
 
     def get(self, path: str, params: dict[str, str | int] | None = None) -> Any:
         waits = 0
+        budget_waits = 0
         # A client that doesn't wait out a rate limit, like the key check, doesn't retry either.
         retries_left = MAX_TRANSIENT_RETRIES if self._max_rate_limit_waits else 0
         while True:
             self._pace.wait()
             try:
                 response = loops_request(
-                    "GET", path, api_key=self._api_key, source=SOURCE, timeout=self._timeout, params=params
+                    "GET",
+                    path,
+                    api_key=self._api_key,
+                    source=SOURCE,
+                    timeout=self._timeout,
+                    params=params,
+                    key_check=self._key_check,
                 )
+            except LoopsEgressBudgetExhausted:
+                if budget_waits >= MAX_BUDGET_WAITS:
+                    raise LoopsRateLimited("PostHog's budget for this Loops key stayed spent.") from None
+                time.sleep(BUDGET_WAIT_SECONDS)
+                budget_waits += 1
+                continue
             except requests.RequestException as e:
                 if retries_left:
                     time.sleep(TRANSIENT_RETRY_BASE_SECONDS ** (MAX_TRANSIENT_RETRIES - retries_left + 1))
@@ -137,6 +158,8 @@ def _rate_limit_wait_seconds(response: requests.Response, waits: int) -> float:
     try:
         seconds = float(response.headers["retry-after"])
     except (KeyError, ValueError):
+        seconds = float(2**waits)
+    if not math.isfinite(seconds):
         seconds = float(2**waits)
     return min(max(seconds, 0.0), MAX_RATE_LIMIT_WAIT_SECONDS)
 

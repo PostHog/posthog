@@ -1,7 +1,7 @@
 """Loops egress telemetry, recorded on the shared ``egress_api_*`` family under ``domain="loops"``.
 
-Callers record without a scope, because the only identity is the customer's API key, so the domain has no header
-parser and its gauges stay empty.
+Calls record the fingerprint of the customer's API key as their scope, and a key check records none. The domain
+declares no header parser, so its gauges stay empty.
 """
 
 from urllib.parse import urlparse

@@ -17,6 +17,7 @@ from posthog.dataclasses import frozen
 from posthog.integrations import IntegrationManager, IntegrationRecord
 
 from products.messaging.backend.models.provider_import_run import ImportProviderKey
+from products.messaging.backend.models.transactional_email_key import lock_team_keys
 from products.messaging.backend.provider_imports.base import (
     ImportContext,
     ImportCredentials,
@@ -147,7 +148,7 @@ class LoopsImportProvider(ImportProvider):
             raise ImportCredentialsMissing(MISSING_KEY_MESSAGE)
         if not api_key.isascii():
             raise ImportCredentialsInvalid(INVALID_KEY_MESSAGE)
-        client = LoopsClient(api_key, timeout=CREDENTIAL_CHECK_TIMEOUT_SECONDS, max_rate_limit_waits=0)
+        client = LoopsClient(api_key, timeout=CREDENTIAL_CHECK_TIMEOUT_SECONDS, max_rate_limit_waits=0, key_check=True)
         with _translated_errors():
             client.check_access()
         return ImportCredentials(api_key=api_key)
@@ -155,7 +156,9 @@ class LoopsImportProvider(ImportProvider):
     def check_step_access(self, team_id: int, credentials: ImportCredentials, steps: list[str]) -> None:
         if not any(step in EMAIL_STEPS for step in steps):
             return
-        client = LoopsClient(credentials.api_key, timeout=CREDENTIAL_CHECK_TIMEOUT_SECONDS, max_rate_limit_waits=0)
+        client = LoopsClient(
+            credentials.api_key, timeout=CREDENTIAL_CHECK_TIMEOUT_SECONDS, max_rate_limit_waits=0, key_check=True
+        )
         with _translated_errors(), _content_refusal():
             client.check_content_access()
 
@@ -210,8 +213,8 @@ def _fetch_lists(client: LoopsClient, context: ImportContext) -> ImportPage:
 
 
 def _save_lists(context: ImportContext, lists: list[dict[str, Any]]) -> SavedPage:
-    # The PostHog preferences page lists every category, so a private list would show to every recipient.
-    private = [row for row in lists if row.get("isPublic") is False]
+    # The PostHog preferences page lists every category, so a list not marked public would show to every recipient.
+    private = [row for row in lists if row.get("isPublic") is not True]
     categories = [
         ImportedCategory(
             key=f"{LIST_KEY_PREFIX}{row['id']}"[:64],
@@ -219,7 +222,7 @@ def _save_lists(context: ImportContext, lists: list[dict[str, Any]]) -> SavedPag
             description=str(row.get("description") or ""),
         )
         for row in lists
-        if row.get("isPublic") is not False
+        if row.get("isPublic") is True
     ]
     result = import_categories(context.team_id, categories, context.created_by_id, context.category_matches)
     names = [str(row.get("name") or row["id"]) for row in private]
@@ -327,6 +330,8 @@ def _template_key(source: dict[str, Any], kind: EmailKind) -> str:
 
 def _save_emails(context: ImportContext, emails: list[_Email], kind: EmailKind) -> SavedPage:
     keys = [_template_key(email.source, kind) for email in emails]
+    # Held until the page commits, so a send can't add a code email key between this check and the creates below.
+    lock_team_keys(context.team_id)
     code_keys = code_email_keys(context.team_id, keys)
     taken = taken_template_keys(context.team_id, keys)
     senders = _senders(context.team_id)
@@ -367,6 +372,9 @@ def _save_emails(context: ImportContext, emails: list[_Email], kind: EmailKind) 
                 "description": " ".join(("Imported from Loops.", *notes)),
                 "type": "email",
                 "content": {"templating": "liquid", "email": content},
+                # Loops doesn't say which emails carry reset links or login codes, so every transactional email keeps
+                # its sent content out of the message history until someone turns this off.
+                "sensitive": kind == "transactional",
                 "tags": [IMPORT_TAG],
             },
         )
@@ -417,6 +425,10 @@ def _email_content(
             "email": literal_liquid(str(sender.config.get("email") or "")),
             "name": literal_liquid(str(message.get("fromName") or sender.config.get("name") or "")),
         }
+        notes.append(
+            f"PostHog picked the sender {sender.config.get('email')}, because it starts with {local_part}. Loops doesn't "
+            "share its sending domain, so check that it's the right one."
+        )
         if not sender.config.get("verified"):
             notes.append(f"{sender.config.get('email')} isn't verified in PostHog yet, so this can't send until it is.")
     return email, tuple(notes)
