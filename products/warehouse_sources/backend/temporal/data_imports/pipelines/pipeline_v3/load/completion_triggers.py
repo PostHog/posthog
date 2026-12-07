@@ -1,6 +1,7 @@
 """Fire-and-forget Temporal starts after a run completes: DuckLake registration, post-import and the schedule resume."""
 
 import uuid
+from typing import Literal
 
 from django.conf import settings
 
@@ -92,6 +93,92 @@ def _ducklake_registration_allowed(team_id: int) -> bool | None:
         return None
 
 
+def _start_register_workflow(
+    export_signal: ExportSignalMessage, prepared_queryable_folder: str, *, destination: Literal["gigahog"] | None
+) -> None:
+    from posthog.temporal.common.client import async_connect
+
+    from products.managed_warehouse.backend.facade.temporal import (
+        DuckLakeRegisterDataImportsInputs,
+        DuckLakeRegisterDataImportsWorkflow,
+        build_register_data_imports_workflow_id,
+    )
+
+    # Connect and start inside one event loop: sync_connect() builds the client in
+    # asgiref's loop, and the start would then run on the loop async_to_sync spins up
+    # here. Start is fire-and-forget — we only need the start ack, not the result.
+    @retry(
+        retry=retry_if_exception(_is_retryable_temporal_rpc_error),
+        stop=stop_after_attempt(3),
+        wait=wait_exponential_jitter(initial=1, max=5),
+        reraise=True,
+    )
+    async def _start() -> None:
+        temporal = await async_connect()
+        await temporal.start_workflow(
+            DuckLakeRegisterDataImportsWorkflow.run,
+            DuckLakeRegisterDataImportsInputs(
+                team_id=export_signal.team_id,
+                job_id=export_signal.job_id,
+                schema_id=uuid.UUID(export_signal.schema_id),
+                prepared_queryable_folder=prepared_queryable_folder,
+                destination=destination,
+            ),
+            id=build_register_data_imports_workflow_id(
+                team_id=export_signal.team_id,
+                schema_id=export_signal.schema_id,
+                destination=destination,
+            ),
+            task_queue=settings.DUCKLAKE_TASK_QUEUE,
+        )
+
+    async_to_sync(_start)()
+
+
+def _gigahog_shadow_enabled(team_id: int) -> bool:
+    """Whether the team's organization has the Gigahog shadow registration flag on. A missing answer counts as off."""
+    from posthog.models import Team
+
+    from products.managed_warehouse.backend.facade.access import data_imports_gigahog_shadow_enabled
+
+    organization_id = Team.objects.only("organization_id").get(id=team_id).organization_id
+    return data_imports_gigahog_shadow_enabled(str(organization_id)) is True
+
+
+def _trigger_gigahog_shadow_registration(export_signal: ExportSignalMessage, prepared_queryable_folder: str) -> None:
+    """Start a second registration run that writes the import to Gigahog next to the primary one.
+
+    The run has its own workflow id, so it cannot collide with the primary run, and it never raises, so it cannot
+    affect the primary trigger or the sync. The workflow decides from the organization's backend whether it applies.
+    """
+    try:
+        if not _gigahog_shadow_enabled(export_signal.team_id):
+            return
+        _start_register_workflow(export_signal, prepared_queryable_folder, destination="gigahog")
+        logger.info(
+            "gigahog_registration_workflow_started",
+            team_id=export_signal.team_id,
+            external_data_schema_id=export_signal.schema_id,
+            external_data_job_id=export_signal.job_id,
+        )
+    except WorkflowAlreadyStartedError:
+        logger.info(
+            "gigahog_registration_workflow_already_started",
+            team_id=export_signal.team_id,
+            external_data_schema_id=export_signal.schema_id,
+            external_data_job_id=export_signal.job_id,
+        )
+    except Exception as e:
+        logger.error(
+            "failed_to_start_gigahog_registration_workflow",
+            team_id=export_signal.team_id,
+            external_data_schema_id=export_signal.schema_id,
+            external_data_job_id=export_signal.job_id,
+            exc_info=True,
+        )
+        capture_exception(e)
+
+
 def trigger_ducklake_register_data_imports(export_signal: ExportSignalMessage, prepared_queryable_folder: str) -> None:
     """Fire-and-forget start of `ducklake-register.data-imports` after a V3 final batch lands.
 
@@ -111,41 +198,7 @@ def trigger_ducklake_register_data_imports(export_signal: ExportSignalMessage, p
         return
 
     try:
-        from posthog.temporal.common.client import async_connect
-
-        from products.managed_warehouse.backend.facade.temporal import (
-            DuckLakeRegisterDataImportsInputs,
-            DuckLakeRegisterDataImportsWorkflow,
-            build_register_data_imports_workflow_id,
-        )
-
-        # Connect and start inside one event loop: sync_connect() builds the client in
-        # asgiref's loop, and the start would then run on the loop async_to_sync spins up
-        # here. Start is fire-and-forget — we only need the start ack, not the result.
-        @retry(
-            retry=retry_if_exception(_is_retryable_temporal_rpc_error),
-            stop=stop_after_attempt(3),
-            wait=wait_exponential_jitter(initial=1, max=5),
-            reraise=True,
-        )
-        async def _start() -> None:
-            temporal = await async_connect()
-            await temporal.start_workflow(
-                DuckLakeRegisterDataImportsWorkflow.run,
-                DuckLakeRegisterDataImportsInputs(
-                    team_id=export_signal.team_id,
-                    job_id=export_signal.job_id,
-                    schema_id=uuid.UUID(export_signal.schema_id),
-                    prepared_queryable_folder=prepared_queryable_folder,
-                ),
-                id=build_register_data_imports_workflow_id(
-                    team_id=export_signal.team_id,
-                    schema_id=export_signal.schema_id,
-                ),
-                task_queue=settings.DUCKLAKE_TASK_QUEUE,
-            )
-
-        async_to_sync(_start)()
+        _start_register_workflow(export_signal, prepared_queryable_folder, destination=None)
         # After the start, so a deployment that cannot start workflows pays nothing for the shadow.
         registration_allowed = _ducklake_registration_allowed(export_signal.team_id)
         logger.info(
@@ -173,6 +226,8 @@ def trigger_ducklake_register_data_imports(export_signal: ExportSignalMessage, p
             exc_info=True,
         )
         capture_exception(e)
+
+    _trigger_gigahog_shadow_registration(export_signal, prepared_queryable_folder)
 
 
 def trigger_post_import_workflow(export_signal: ExportSignalMessage, table_size_written: bool = False) -> None:

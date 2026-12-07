@@ -37,6 +37,7 @@ from products.managed_warehouse.backend.facade.feature_flags import (
     DATA_IMPORTS_TRINO_REGISTRATION_FLAG,
     DUCKLAKE_TRINO_REGISTRATION_FLAG,
     GIGAHOG_DATA_IMPORTS_FLAG,
+    GIGAHOG_DATA_IMPORTS_SHADOW_FLAG,
     HOGLAKE_BACKFILL_REGISTRATION_FLAG,
 )
 from products.managed_warehouse.backend.trino_connection import TRINO_SOURCE_IMPORT, connect_managed_warehouse_trino
@@ -129,6 +130,10 @@ def data_imports_trino_flag(organization_id: str) -> bool | None:
 
 def data_imports_gigahog_flag(organization_id: str) -> bool | None:
     return _organization_flag_or_none(GIGAHOG_DATA_IMPORTS_FLAG, organization_id)
+
+
+def data_imports_gigahog_shadow_flag(organization_id: str) -> bool | None:
+    return _organization_flag_or_none(GIGAHOG_DATA_IMPORTS_SHADOW_FLAG, organization_id)
 
 
 # The monotonic time each cached backend expires at, with the backend.
