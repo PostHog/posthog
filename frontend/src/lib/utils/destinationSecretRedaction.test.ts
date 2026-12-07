@@ -107,17 +107,32 @@ describe('destination secret redaction', () => {
         [
             'a relative send log search',
             '/api/projects/2/transactional_email_log/?search=person%40example.com&limit=50',
-            '/api/projects/2/transactional_email_log/?search=redacted&limit=50',
+            '/api/projects/2/transactional_email_log/',
         ],
         [
             'an absolute opt-out lookup with repeated identifiers',
             'https://app.example.com/api/environments/2/messaging_preferences/opt_outs/?identifiers=a%40example.com&identifiers=b%40example.com',
-            'https://app.example.com/api/environments/2/messaging_preferences/opt_outs/?identifiers=redacted',
+            'https://app.example.com/api/environments/2/messaging_preferences/opt_outs/',
         ],
         [
-            'an overview filter',
-            '/api/projects/2/hog_flows/messaging_overview/?filter=tag%3Aonboarding&date_from=7d',
-            '/api/projects/2/hog_flows/messaging_overview/?filter=redacted&date_from=7d',
+            'an overview filter with a fragment',
+            '/api/projects/2/hog_flows/messaging_overview/?filter=tag%3Aonboarding&date_from=7d#results',
+            '/api/projects/2/hog_flows/messaging_overview/',
+        ],
+        [
+            'a send calendar read',
+            '/api/projects/2/hog_flows/send_calendar/?date_from=-30d&owner=person%40example.com',
+            '/api/projects/2/hog_flows/send_calendar/',
+        ],
+        [
+            'a sending health search',
+            '/api/projects/2/hog_flows/reputation/?search=launch',
+            '/api/projects/2/hog_flows/reputation/',
+        ],
+        [
+            'a workflow read by id',
+            '/api/projects/2/hog_flows/0193a1b2-0000-7000-8000-000000000001/',
+            '/api/projects/2/hog_flows/0193a1b2-0000-7000-8000-000000000001/',
         ],
         [
             'a suppression list read with no query',
@@ -127,7 +142,7 @@ describe('destination secret redaction', () => {
         [
             'a person search by email and distinct id',
             '/api/environments/2/persons/?search=person%40example.com&email=person%40example.com&distinct_id=abc&limit=25',
-            '/api/environments/2/persons/?search=redacted&email=redacted&distinct_id=redacted&limit=25',
+            '/api/environments/2/persons/',
         ],
         [
             'a person read by id',
@@ -141,7 +156,7 @@ describe('destination secret redaction', () => {
         ],
         [
             'a malformed absolute URL',
-            'http://[bad/api/projects/2/workflow_email_log/?search=person%40example.com',
+            'http://[bad/api/projects/2/workflow_email_log/?search=person%40example.com#x',
             'http://[bad/api/projects/2/workflow_email_log/',
         ],
     ])('redacts the bodies and searched values of %s', (_name, url, expectedName) => {
@@ -160,6 +175,25 @@ describe('destination secret redaction', () => {
         })
     })
 
+    it('drops the Link header of a personal data response and keeps its other headers', () => {
+        const [redacted] = replayRequests([
+            {
+                name: '/api/projects/2/transactional_email_log/?search=person%40example.com',
+                responseBody: null,
+                responseHeaders: {
+                    'Content-Type': 'application/json',
+                    Link: '</api/projects/2/transactional_email_log/?search=person%40example.com&offset=50>; rel="next"',
+                },
+            },
+        ])
+
+        expect(redacted).toEqual({
+            name: '/api/projects/2/transactional_email_log/',
+            responseBody: null,
+            responseHeaders: { 'Content-Type': 'application/json' },
+        })
+    })
+
     it.each([
         '/api/projects/2/hog_flows/?search=transactional_email_log',
         '/api/projects/2/persons_overview/?search=a%40example.com',
@@ -170,6 +204,6 @@ describe('destination secret redaction', () => {
             responseBody: '{"results":[]}',
         }
 
-        expect(replayRequests([lookalike])[0]).toBe(lookalike)
+        expect(replayRequests([lookalike])[0]).toEqual(lookalike)
     })
 })

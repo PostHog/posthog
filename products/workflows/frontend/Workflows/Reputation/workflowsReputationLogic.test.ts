@@ -25,9 +25,29 @@ const allowance: EmailSendingAllowanceApi = {
 }
 
 describe('workflowsReputationLogic', () => {
+    let integrationRequests: number
+
     beforeEach(() => {
-        useMocks({ get: { '/api/projects/:team_id/hog_flows/reputation': { workflows: [], isps: [] } } })
+        integrationRequests = 0
+        useMocks({
+            get: {
+                '/api/projects/:team_id/hog_flows/reputation': { workflows: [], isps: [] },
+                '/api/projects/:team_id/integrations/': () => {
+                    integrationRequests += 1
+                    return [200, { count: 0, next: null, previous: null, results: [] }]
+                },
+            },
+        })
         initKeaTests()
+    })
+
+    it('loads sending health without asking for the email integrations', async () => {
+        const logic = workflowsReputationLogic()
+        logic.mount()
+
+        await expectLogic(logic).toDispatchActions(['loadReputationSuccess']).toFinishAllListeners()
+
+        expect(integrationRequests).toBe(0)
     })
 
     it('shows the request on a paid plan', async () => {

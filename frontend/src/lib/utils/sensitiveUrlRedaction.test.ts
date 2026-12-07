@@ -74,6 +74,21 @@ describe('redactSensitiveUrl', () => {
             `Copy https://us.posthog.com/signup/${INVITE.toUpperCase()} to share`,
             'Copy https://us.posthog.com/signup/:id to share',
         ],
+        [
+            'a messages search on the messaging hub',
+            '/project/2/messaging?section=messages&mq=tag%3Alaunch%20person%40example.com&ms=25#top',
+            '/project/2/messaging?section=messages&mq=:query&ms=25#top',
+        ],
+        [
+            'an activity search on a messaging hub tab',
+            'https://us.posthog.com/project/2/messaging/activity?aq=status%3Abounced&as=0',
+            'https://us.posthog.com/project/2/messaging/activity?aq=:query&as=0',
+        ],
+        [
+            'an encoded redirect to a messaging hub search',
+            '/login?next=%2Fproject%2F2%2Fmessaging%3Fsection%3Dmessages%26mq%3Dtag%253Alaunch%26ms%3D25',
+            '/login?next=%2Fproject%2F2%2Fmessaging%3Fsection%3Dmessages%26mq%3D:query',
+        ],
     ])('replaces the secret in %s', (_name, text, expected) => {
         expect(redactSensitiveUrl(text)).toBe(expected)
     })
@@ -87,6 +102,8 @@ describe('redactSensitiveUrl', () => {
         `/reset/${USER}/:token`,
         '/signup/:id',
         'https://us.posthog.com/project/1/insights',
+        '/project/1/insights?mq=kept',
+        '/project/1/messaging?section=messages&ms=25',
     ])('keeps %s', (text) => {
         expect(redactSensitiveUrl(text)).toBe(text)
     })
@@ -176,6 +193,26 @@ describe('redactSensitiveUrls', () => {
             'https://us.posthog.com/signup/:id': [{ x: 1 }, { x: 2 }],
             'https://us.posthog.com/project/1': [{ x: 3 }],
         })
+    })
+
+    it('redacts messaging hub searches in page URLs and replay meta events', () => {
+        const hubUrl = 'https://us.posthog.com/project/2/messaging?section=messages&mq=person%40example.com'
+        const redacted = 'https://us.posthog.com/project/2/messaging?section=messages&mq=:query'
+
+        const pageview = redactSensitiveUrls(capture({ properties: { $current_url: hubUrl, $referrer: hubUrl } }))
+        const replay = redactSensitiveUrls(
+            capture({
+                event: '$snapshot',
+                properties: {
+                    $snapshot_data: [{ type: 4, data: { href: hubUrl, width: 1, height: 1 }, timestamp: 1 }],
+                },
+            })
+        )
+
+        expect(pageview?.properties).toEqual({ $current_url: redacted, $referrer: redacted })
+        expect(replay?.properties.$snapshot_data).toEqual([
+            { type: 4, data: { href: redacted, width: 1, height: 1 }, timestamp: 1 },
+        ])
     })
 
     it('redacts the strings in replay snapshots', () => {

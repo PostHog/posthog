@@ -1,9 +1,22 @@
+import { MOCK_TEAM_ID } from 'lib/api.mock'
+
+import '@testing-library/jest-dom'
+
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { Provider } from 'kea'
+import { expectLogic } from 'kea-test-utils'
+
+import { useMocks } from '~/mocks/jest'
+import { initKeaTests } from '~/test/init'
+
 import type {
     EmailSendingAllowanceApi,
     IspSendingHealthApi,
     WorkflowEmailSendingRatesApi,
 } from 'products/workflows/frontend/generated/api.schemas'
 
+import { messagingChannelsLogic } from '../../MessagingOverview/messagingChannelsLogic'
+import { ReputationActionInbox } from '../../MessagingOverview/sections/health/ReputationActionInbox'
 import {
     ReputationContextInput,
     ReputationStatus,
@@ -11,6 +24,8 @@ import {
     reputationActions,
     reputationStatus,
 } from './reputationActions'
+
+jest.mock('posthog-js')
 
 const ALLOWANCE: EmailSendingAllowanceApi = {
     tier: 2,
@@ -174,19 +189,76 @@ describe('reputationActions', () => {
         ])
     })
 
-    it('keeps customer content out of recordings on rows that name it', () => {
-        const actions = reputationActions(
-            buildReputationContext({
-                workflows: [workflow({ email_sending_paused: true })],
-                domainStatuses: { 'mail.example.com': { verified: false } },
-                reputation: { bounce_rate: 0.08, complaint_rate: 0, emails_sent: 5000 },
-            })
+    it('keeps the rows that name a workflow or a domain out of recordings', async () => {
+        useMocks({
+            get: {
+                '/api/projects/:team_id/hog_flows/reputation': () => [
+                    200,
+                    {
+                        aws: null,
+                        reputation: { bounce_rate: 0.08, complaint_rate: 0, emails_sent: 5000 },
+                        workflows: [workflow({ hog_flow_name: 'Acme renewal', email_sending_paused: true })],
+                        isps: [],
+                        isp_shared_domains: [],
+                        isp_withheld_domains: [],
+                        email_sending_suspended: false,
+                        email_sending_suspended_at: null,
+                        email_sending_suspension_reason: '',
+                        sending_allowance: null,
+                    },
+                ],
+                '/api/projects/:team_id/integrations/': () => [
+                    200,
+                    {
+                        count: 1,
+                        next: null,
+                        previous: null,
+                        results: [
+                            {
+                                id: 1,
+                                kind: 'email',
+                                config: {
+                                    domain: 'mail.example.com',
+                                    email: 'hello@mail.example.com',
+                                    name: 'Example',
+                                },
+                                display_name: 'hello@mail.example.com',
+                                errors: '',
+                                created_at: '2026-11-02T09:00:00Z',
+                                created_by: null,
+                            },
+                        ],
+                    },
+                ],
+                '/api/projects/:team_id/integrations/:id/email/status/': () => [
+                    200,
+                    { status: 'pending', verified: false, checked_at: null, steps: [], records: [] },
+                ],
+                '/api/projects/:team_id/hog_flows/messaging_overview/': () => [500, { detail: 'Server error' }],
+            },
+        })
+        initKeaTests()
+        const channels = messagingChannelsLogic()
+        channels.mount()
+        await expectLogic(channels).toDispatchActions(['loadIntegrationsSuccess'])
+        channels.actions.ensureDomainStatuses(MOCK_TEAM_ID)
+        render(
+            <Provider>
+                <ReputationActionInbox />
+            </Provider>
         )
 
-        expect(Object.fromEntries(actions.map((action) => [action.id, !!action.private]))).toEqual({
-            'workflow-paused-wf-1': true,
-            'project-bounce-rate': false,
-            'domain-mail.example.com': true,
-        })
+        await waitFor(() =>
+            expect(document.querySelectorAll('[data-attr="messaging-hub-reputation-action"]')).toHaveLength(3)
+        )
+        const hidden = (text: string | RegExp): boolean => !!screen.getByText(text).closest('.ph-no-capture')
+
+        expect([
+            hidden('Acme renewal stopped sending email'),
+            hidden("mail.example.com isn't verified"),
+            hidden(/^Bounce rate at/),
+        ]).toEqual([true, true, false])
+        cleanup()
+        channels.unmount()
     })
 })

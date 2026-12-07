@@ -1,9 +1,11 @@
 import {
     FacetQuery,
     MAX_FACET_FILTERS,
+    MAX_FILTER_VALUE_LENGTH,
     buildFacetSuggestions,
-    completedFacetFilter,
+    endsInsideQuote,
     facetFiltersToParam,
+    hasOversizedFacetValue,
     parseFacetQuery,
     serializeFacetQuery,
 } from './facetQuery'
@@ -41,6 +43,21 @@ describe('facetQuery', () => {
         ['an unknown key stays as text', 'colour:red', { filters: [], text: 'colour:red' }],
         ['a key still being typed is left out', 'tag:', { filters: [], text: '' }],
         [
+            'a quoted value unescapes quotes and backslashes',
+            'tag:"say \\"hi\\" \\\\ now"',
+            { filters: [{ key: 'tag', value: 'say "hi" \\ now', negated: false }], text: '' },
+        ],
+        [
+            'a value at the length limit is kept',
+            `tag:${'a'.repeat(MAX_FILTER_VALUE_LENGTH)}`,
+            { filters: [{ key: 'tag', value: 'a'.repeat(MAX_FILTER_VALUE_LENGTH), negated: false }], text: '' },
+        ],
+        [
+            'a value past the length limit is dropped',
+            `tag:${'a'.repeat(MAX_FILTER_VALUE_LENGTH + 1)}`,
+            { filters: [], text: '' },
+        ],
+        [
             'a repeated filter appears once',
             'tag:alpha tag:alpha',
             { filters: [{ key: 'tag', value: 'alpha', negated: false }], text: '' },
@@ -60,11 +77,14 @@ describe('facetQuery', () => {
         expect(parseFacetQuery(input, ACTIVITY_FACETS)).toEqual(expected)
     })
 
-    it('serializes a query that parses back to the same filters', () => {
-        const query = parseFacetQuery('-type:workflow tag:"big launch" owner:abc hello', MESSAGE_FACETS)
+    it.each(['-type:workflow tag:"big launch" owner:abc hello', 'tag:"say \\"hi\\"" tag:"back\\\\slash" tag:""'])(
+        'serializes %s so it parses back to the same filters',
+        (input) => {
+            const query = parseFacetQuery(input, MESSAGE_FACETS)
 
-        expect(parseFacetQuery(serializeFacetQuery(query), MESSAGE_FACETS)).toEqual(query)
-    })
+            expect(parseFacetQuery(serializeFacetQuery(query), MESSAGE_FACETS)).toEqual(query)
+        }
+    )
 
     it('caps the filters and the server filter param at the limit', () => {
         const input = Array.from({ length: MAX_FACET_FILTERS + 5 }, (_, index) => `tag:t${index}`).join(' ')
@@ -109,12 +129,22 @@ describe('facetQuery', () => {
         ).toEqual(['Push'])
     })
 
-    it.each<[string, ReturnType<typeof completedFacetFilter>]>([
-        ['status:paused', { key: 'status', value: 'paused', negated: false }],
-        ['status:paused hello', null],
-        ['hello', null],
-        ['status:', null],
-    ])('treats %p as a complete chip: %p', (input, expected) => {
-        expect(completedFacetFilter(input, MESSAGE_FACETS)).toEqual(expected)
+    it.each<[string, string, boolean]>([
+        ['a long plain value', `tag:${'a'.repeat(MAX_FILTER_VALUE_LENGTH + 1)} status:paused`, true],
+        ['a long quoted value', `tag:"${'a b'.repeat(MAX_FILTER_VALUE_LENGTH)}"`, true],
+        ['a value at the limit', `tag:${'a'.repeat(MAX_FILTER_VALUE_LENGTH)}`, false],
+        ['a long value of an unknown key', `colour:${'a'.repeat(MAX_FILTER_VALUE_LENGTH + 1)}`, false],
+    ])('flags %s as oversized: %p', (_, input, expected) => {
+        expect(hasOversizedFacetValue(input, MESSAGE_FACETS)).toBe(expected)
+    })
+
+    it.each<[string, boolean]>([
+        ['tag:"big', true],
+        ['tag:"say \\"hi', true],
+        ['tag:"big launch" ', false],
+        ['tag:"say \\"hi\\""', false],
+        ['hello', false],
+    ])('knows %p is %p inside an open quote', (input, expected) => {
+        expect(endsInsideQuote(input)).toBe(expected)
     })
 })
