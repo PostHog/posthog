@@ -54,14 +54,6 @@ pub struct TombstonedPerson {
     pub distinct_ids: Vec<TombstonedDistinctId>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PersonTombstoneQueueEntry {
-    pub team_id: i64,
-    pub person_uuid: Uuid,
-    pub person_version: i64,
-    pub tombstoned_at_ms: i64,
-}
-
 /// A person DeleteTombstonedPersons may delete, and the highest version it may delete it at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TombstoneTarget {
