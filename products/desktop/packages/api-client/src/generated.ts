@@ -210,8 +210,10 @@ export namespace Schemas {
         debug: boolean | null;
         forceClickhouseDataSkippingIndexes: Array<string> | null;
         formatCsvAllowDoubleQuotes: boolean | null;
+        ignoreUnreadColumnSkipIndexes: boolean | null;
         inCohortVia: InCohortVia | null;
         inlineCohortCalculation: InlineCohortCalculation | null;
+        keepBotClassificationOutOfPrewhere: boolean | null;
         materializationMode: MaterializationMode | null;
         materializeRepeatedCTEs: boolean | null;
         materializedColumnsOptimizationMode: MaterializedColumnsOptimizationMode | null;
