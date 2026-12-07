@@ -669,12 +669,13 @@ def get_community_skills_publisher() -> GitHubIntegration | None:
 
 
 def community_publish_first_party(organization_id: UUID | str) -> bool | None:
-    """Whether a publish comes from a PostHog-owned organization, or None when the instance lists none.
+    """Whether a publish comes from a PostHog-owned organization, or None on a self-hosted instance that lists none.
 
     ``POSTHOG_INTERNAL_ORG_IDS`` is empty by default, so a self-hosted instance answers None rather than
-    marking every one of its own publishes as external.
+    marking every one of its own publishes as external. Cloud fails closed instead: a region missing the
+    list marks every publish external, because an unmarked pull request reads as a PostHog-owned one.
     """
-    if not settings.POSTHOG_INTERNAL_ORG_IDS:
+    if not settings.POSTHOG_INTERNAL_ORG_IDS and not is_cloud():
         return None
     return str(organization_id) in settings.POSTHOG_INTERNAL_ORG_IDS
 

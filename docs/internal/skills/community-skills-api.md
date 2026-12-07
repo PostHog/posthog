@@ -167,12 +167,17 @@ After a conflict, retrieve the skill again and require new consent before anothe
 - The pull request says where the publish came from, without naming the organization or the user.
   A publish from an organization in `POSTHOG_INTERNAL_ORG_IDS` opens with a note that it came from a PostHog-owned project.
   Any other publish opens with a warning that it is external, and its title starts with `[external]` so the pull request list shows it.
-  When `POSTHOG_INTERNAL_ORG_IDS` is empty, as it is on self-hosted, neither mark appears.
+  When `POSTHOG_INTERNAL_ORG_IDS` is empty on self-hosted, neither mark appears.
+  On Cloud an empty list marks every publish external, so a region missing the setting never makes an external publish look like a PostHog-owned one.
+  The marks are set when the pull request opens. A republish that updates an open pull request leaves its title and body as they are.
 - On Cloud the body ends with a link for PostHog staff to a SQL query in PostHog's own analytics project.
   It lists the `llma skill published to community` events for this skill name and branch, with the pull request number, person, project and organization.
   The body is written before the pull request exists, so the query filters on the branch, which is unique to the publishing team and skill.
   Opening it needs a PostHog login with access to that project.
-- A successful publish records the `llma skill published to community` event with `community_pr_number`, `community_branch` and `first_party`, and writes a `published_to_community` row to the skill's activity log with the pull request URL.
+  Analytics events can be sent by anyone with the public project token, so the lookup is a starting point, not proof.
+  The server-written record is the activity log row described below, in the publishing project's region.
+- A successful publish writes a `published_to_community` row to the skill's activity log with the pull request URL and branch, then records the `llma skill published to community` event with `community_pr_number`, `community_branch` and `first_party`.
+  The row is written first, so a failure while reporting the event cannot leave a publish with no record in the product.
   A failed publish records neither. Its branch is deleted, and the failure is logged as `llma_skill_publish_to_community_failed`.
 - Bundled files are text only. `CommunitySkillFile.content` is a `TextField` and the renderer takes
   `str`, so a skill referencing an image or other binary asset cannot round-trip through the catalog.

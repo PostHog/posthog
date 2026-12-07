@@ -14,7 +14,7 @@ from posthog.models import User
 
 from products.skills.backend.api.metrics import skills_track_latency
 
-from ..activity_logging import log_skill_activity, skill_change
+from ..activity_logging import log_skill_activity, skill_activity_item_id, skill_change
 from ..models.community_skills import CommunitySkillKind
 from ..models.skills import SCOUT_SKILL_CATEGORY
 from .community_publish_services import (
@@ -106,6 +106,9 @@ class SkillCommunityPublishMixin(SkillAccessMixin):
             CommunitySkillKind.SCOUT.value if skill.category == SCOUT_SKILL_CATEGORY else CommunitySkillKind.SKILL.value
         )
         first_party = community_publish_first_party(self.team.organization_id)
+        # Resolved before the GitHub calls, so a rename while they run can't drop the activity row or
+        # attach it to another skill that took the old name.
+        activity_item_id = skill_activity_item_id(self.team, skill.name)
 
         try:
             result = publish_skill_to_community(
@@ -157,6 +160,19 @@ class SkillCommunityPublishMixin(SkillAccessMixin):
             return Response({"detail": str(err)}, status=status.HTTP_502_BAD_GATEWAY)
 
         user = cast(User, request.user)
+        # Written before the analytics event, so a failure while reporting it can't leave a public
+        # pull request with no record inside the product.
+        log_skill_activity(
+            team=self.team,
+            user=user,
+            skill_name=skill.name,
+            item_id=activity_item_id,
+            activity="published_to_community",
+            changes=[
+                skill_change("community_pull_request", after=result["pr_url"]),
+                skill_change("community_branch", after=result["branch"]),
+            ],
+        )
         # The pull request links staff to this event by skill name and branch, so both must be on it.
         props = {
             **skill_analytics_props(skill),
@@ -169,14 +185,8 @@ class SkillCommunityPublishMixin(SkillAccessMixin):
             action=COMMUNITY_PUBLISH_EVENT,
             user=user,
             team=self.team,
+            organization=self.team.organization,
             request=request,
             props=props,
-        )
-        log_skill_activity(
-            team=self.team,
-            user=user,
-            skill_name=skill.name,
-            activity="published_to_community",
-            changes=[skill_change("community_pull_request", after=result["pr_url"])],
         )
         return Response(result, status=status.HTTP_201_CREATED)
