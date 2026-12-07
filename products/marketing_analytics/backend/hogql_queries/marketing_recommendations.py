@@ -158,7 +158,6 @@ MIN_SCALE_CONVERSIONS = 5
 MIN_SCALE_LOST_SHARE = 0.4
 # Below this rise in spend over the previous period, the change is noise and says nothing about extra spend.
 MIN_SPEND_INCREASE = 0.1
-# Extra spend is worth more of the same while each extra conversion costs at most this multiple of the average.
 MARGINAL_CPA_MULTIPLE = 1.5
 # Google Ads credits a conversion to the day of the click, so the most recent days are still filling in.
 CONVERSION_LAG_DAYS = 7
@@ -295,7 +294,6 @@ class CampaignStats:
     conversions_measured: bool = True
     # Set only when `conversions` counts PostHog goals, to compare with what Google Ads bids on.
     google_conversions: float | None = None
-    # Against the previous period of the same length.
     spend_change: SpendChange | None = None
     targets_search_partners: bool | None = None
     targets_display: bool | None = None
