@@ -193,6 +193,10 @@ def test_a_template_outside_the_subset_does_not_parse(_name: str, template: str)
                 '{{ match (printf "' + str(i).zfill(2) + "%[1]s" * 170 + '" "\\\\pL{0}") "a" }}' for i in range(40)
             ),
         ),
+        (
+            "replacement_that_copies_many_groups_across_a_long_match",
+            '{{ reReplaceAll "' + "(0*)" * 60 + '" "" (printf "' + "%01000d" * 16 + '"' + " 0" * 16 + ") }}",
+        ),
         ("pattern_with_a_large_program", '{{ match "' + "(.*)" * 60 + '" "a" }}'),
         (
             "print_that_repeats_a_long_argument",

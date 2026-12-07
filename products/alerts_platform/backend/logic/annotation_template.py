@@ -646,7 +646,8 @@ class RenderWork:
         if length < 0:
             raise TemplateError("A template's pattern matched past the end of its text.")
         # A search can read to the end of its text before it settles on a match, so each one is charged that much.
-        self.scan_remaining -= length * regex.programsize
+        # A capturing search can also copy every group at each step.
+        self.scan_remaining -= length * regex.programsize * (regex.groups + 1)
         if self.scan_remaining < 0:
             raise TemplateError("A template's patterns search too much text.")
 
