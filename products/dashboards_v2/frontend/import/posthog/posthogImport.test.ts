@@ -171,13 +171,15 @@ describe('importPostHog', () => {
         expect((board.tabs[0] as any).tiles[0].place).toMatchObject({ w: 6, h: 10 })
     })
 
-    const sqlTile = (name: string, value?: unknown): object =>
+    const sqlTile = (name: string, value?: unknown, entry: object = {}): object =>
         insightTile(name, {
             kind: 'DataVisualizationNode',
             source: {
                 kind: 'HogQLQuery',
                 query: 'select {variables.v}',
-                variables: { id: { variableId: 'id', code_name: 'v', ...(value === undefined ? {} : { value }) } },
+                variables: {
+                    id: { variableId: 'id', code_name: 'v', ...(value === undefined ? {} : { value }), ...entry },
+                },
             },
         })
     const definition = (extra: object): any => ({ id: 'id', name: 'My variable', code_name: 'v', ...extra })
@@ -243,6 +245,30 @@ describe('importPostHog', () => {
             { tiles: [sqlTile('A')] },
             definition({ type: 'String', default_value: 'us' }),
             { name: 'v', source: 'textbox', default: { values: ['us'] } },
+        ],
+        [
+            'an empty text the dashboard sets, as an empty value',
+            { variables: set(''), tiles: [sqlTile('A', 'eu')] },
+            definition({ type: 'String', default_value: 'us' }),
+            { name: 'v', source: 'textbox', default: { values: [''] } },
+        ],
+        [
+            'a variable a tile saved with no value, with no value so the tile keeps it',
+            { tiles: [sqlTile('A', undefined, { isNull: true })] },
+            definition({ type: 'String', default_value: 'us' }),
+            { name: 'v', source: 'textbox' },
+        ],
+        [
+            'a list whose options were saved with labels, by their values',
+            { variables: set('one'), tiles: [] },
+            definition({
+                type: 'List',
+                values: [
+                    { label: 'First', value: 'one' },
+                    { label: 'Second', value: 'two' },
+                ],
+            }),
+            { name: 'v', source: 'custom', options: ['one', 'two'], default: { values: ['one'] } },
         ],
         [
             'a variable its tiles saved differently, with no value so each tile keeps its own',

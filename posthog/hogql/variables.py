@@ -18,14 +18,14 @@ from products.product_analytics.backend.facade.enums import InsightVariableType
 T = TypeVar("T", bound=ast.Expr)
 
 
-# `int` and `float` also parse `007`, `1_000`, ` 10`, `nan` and digits from other scripts, which must stay text.
-_PLAIN_NUMBER = re.compile(r"-?(0|[1-9][0-9]{0,17})(\.[0-9]{1,18})?", re.ASCII)
+# A decimal, with the exponent JavaScript prints for a very small or large number. `int` and `float` also parse `007`, `1_000`, ` 10`, `nan` and digits from other scripts, which must stay text.
+_PLAIN_NUMBER = re.compile(r"-?(0|[1-9][0-9]{0,17})(\.[0-9]{1,18})?(e[+-]?[0-9]{1,2})?", re.ASCII)
 
 
 def _as_number(text: str) -> int | float | str:
     if not _PLAIN_NUMBER.fullmatch(text):
         return text
-    return float(text) if "." in text else int(text)
+    return float(text) if "." in text or "e" in text else int(text)
 
 
 def replace_variables(node: T, variables: list[HogQLVariable], team: Team) -> T:

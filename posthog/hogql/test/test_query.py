@@ -2217,6 +2217,7 @@ class TestQuery(ClickhouseTestMixin, APIBaseTest):
             ("false_capitalised", InsightVariable.Type.BOOLEAN, "False", 0, "UInt8"),
             ("leading_zero_stays_text", InsightVariable.Type.NUMBER, "007", "007", "String"),
             ("not_a_number_stays_text", InsightVariable.Type.NUMBER, "nan", "nan", "String"),
+            ("exponent", InsightVariable.Type.NUMBER, "1e-7", 1e-07, "Float64"),
             ("underscored_stays_text", InsightVariable.Type.NUMBER, "1_000", "1_000", "String"),
             ("string_variable_stays_text", InsightVariable.Type.STRING, "10", "10", "String"),
         ]

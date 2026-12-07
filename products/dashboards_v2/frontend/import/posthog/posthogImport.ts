@@ -278,25 +278,43 @@ function usedVariables(root: Json): UsedVariable[] {
     return [...used.values()]
 }
 
+/** A saved value as the text a board filter holds. A list option can be saved as `{ value, label }`. */
+function asText(raw: Json): string {
+    return String(raw && typeof raw === 'object' ? (raw.value ?? raw.label) : raw)
+}
+
+/** A definition's options or default as text, where an empty string means none. */
 function variableValues(raw: unknown): string[] {
     if (Array.isArray(raw)) {
-        return raw.map(String)
+        return raw.map(asText)
     }
-    return raw === undefined || raw === null || raw === '' ? [] : [String(raw)]
+    return raw === undefined || raw === null || raw === '' ? [] : [asText(raw)]
+}
+
+/** What a dashboard's or a tile's entry binds, or undefined when it leaves the variable to its default. */
+function savedValues(entry: Json): string[] | undefined {
+    if (entry.isNull) {
+        return []
+    }
+    if (entry.value === undefined || entry.value === null) {
+        return undefined
+    }
+    return Array.isArray(entry.value) ? entry.value.map(asText) : [asText(entry.value)]
 }
 
 /** The value a variable starts with: the dashboard's, or else the one its tiles were saved with, or else its default. */
 function startingValues({ set, saved }: UsedVariable, definition: SqlVariableDefinition | undefined): string[] {
+    const defaults = variableValues(definition?.default_value)
     if (set && typeof set === 'object' && ('value' in set || set.isNull)) {
-        return set.isNull ? [] : variableValues(set.value)
+        return savedValues(set) ?? defaults
     }
-    const perTile = saved.map((variable) => (variable.isNull ? [] : variableValues(variable.value)))
+    const perTile = saved.map((entry) => savedValues(entry) ?? defaults)
     // Tiles saved with different values each keep their own until a viewer picks one, as they do on the v1 dashboard.
     const tilesDisagree = new Set(perTile.map((values) => JSON.stringify(values))).size > 1
     if (tilesDisagree) {
         return []
     }
-    return perTile[0]?.length ? perTile[0] : variableValues(definition?.default_value)
+    return perTile[0] ?? defaults
 }
 
 function variableSource(
@@ -315,7 +333,7 @@ function variableSource(
         return { source: 'query', query: definition.values_query, ...multi }
     }
     // A value saved before the list was edited stays an option, so a viewer can pick it again.
-    const options = [...new Set([...variableValues(definition.values), ...values])]
+    const options = [...new Set([...variableValues(definition.values), ...values])].filter(Boolean)
     return options.length > 0 ? { source: 'custom', options, ...multi } : multi
 }
 
