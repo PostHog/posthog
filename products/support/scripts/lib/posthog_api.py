@@ -51,6 +51,27 @@ def retry_wait_seconds(raw_retry_after: Optional[str], attempt: int) -> float:
     return min(max(retry_after, 0.0), RETRY_AFTER_MAX_SECONDS)
 
 
+def _sort_capture_results(
+    response: requests.Response, pending: list[dict[str, Any]], rejected: Counter[str]
+) -> list[dict[str, Any]]:
+    """Counts the events capture did not store into `rejected` and returns the ones it marked `retry`."""
+    try:
+        results = response.json()["results"]
+    except (ValueError, KeyError, TypeError):
+        rejected["unconfirmed (unreadable response)"] += len(pending)
+        return []
+    retry = []
+    for event in pending:
+        outcome = results.get(event["uuid"]) if isinstance(results, dict) else None
+        if not isinstance(outcome, dict):
+            rejected["unconfirmed (no result for the event)"] += 1
+        elif outcome.get("result") == "retry":
+            retry.append(event)
+        elif outcome.get("result") not in ("ok", "warning"):
+            rejected[printable(f"{outcome.get('result')} ({outcome.get('details') or 'no details'})")] += 1
+    return retry
+
+
 def send_capture_batch(
     session: requests.Session,
     host: str,
@@ -100,20 +121,7 @@ def send_capture_batch(
             raise PostHogScriptError(
                 f"Capture rejected the batch (HTTP {response.status_code}): {printable(response.text[:500])}"
             )
-        try:
-            results = response.json()["results"]
-        except (ValueError, KeyError, TypeError):
-            rejected["unconfirmed (unreadable response)"] += len(pending)
-            return rejected
-        retry = []
-        for event in pending:
-            outcome = results.get(event["uuid"]) if isinstance(results, dict) else None
-            if not isinstance(outcome, dict):
-                rejected["unconfirmed (no result for the event)"] += 1
-            elif outcome.get("result") == "retry":
-                retry.append(event)
-            elif outcome.get("result") not in ("ok", "warning"):
-                rejected[printable(f"{outcome.get('result')} ({outcome.get('details') or 'no details'})")] += 1
+        retry = _sort_capture_results(response, pending, rejected)
         if not retry:
             return rejected
         pending = retry
