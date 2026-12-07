@@ -51,6 +51,7 @@ def test_send_posts_wellformed_feedback_event(isolated_config: None) -> None:
     assert props["environment"] == "local" and props["is_agent"] is True
     # Feedback is anonymous — it must not create a person profile.
     assert props["$process_person_profile"] is False
+    assert props["$geoip_disable"] is True
 
 
 def test_opt_out_uses_ephemeral_distinct_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

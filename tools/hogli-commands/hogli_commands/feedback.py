@@ -107,8 +107,14 @@ def _send(message: str, category: str | None, context: dict[str, Any]) -> tuple[
         return False, "no telemetry API key configured, so there is nowhere to send feedback"
 
     # context first, then the command's invariants, so no context key can override
-    # the anonymity flag or the message.
-    props: dict[str, Any] = {**context, "$process_person_profile": False, "message": message}
+    # the anonymity flags or the message. `$geoip_disable` stops PostHog from storing a
+    # location derived from the sender's IP.
+    props: dict[str, Any] = {
+        **context,
+        "$process_person_profile": False,
+        "$geoip_disable": True,
+        "message": message,
+    }
     if category:
         props["category"] = category
 

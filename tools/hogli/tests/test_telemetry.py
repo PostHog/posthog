@@ -87,7 +87,7 @@ class TestTrack:
             json.dumps({"enabled": True, "anonymous_id": "test-id", "first_run_notice_shown": True})
         )
         with patch.object(telemetry._client, "_send_batch") as mock_send:
-            telemetry.track("command_completed", {"command": "test"})
+            telemetry.track("command_completed", {"command": "test", "$geoip_disable": False})
             telemetry.flush(timeout=1.0)
             mock_send.assert_called_once()
             batch = mock_send.call_args[0][0]
