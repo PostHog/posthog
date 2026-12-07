@@ -13,6 +13,7 @@ from parameterized import parameterized
 
 from posthog.schema import (
     DashboardFilter,
+    FilterLogicalOperator,
     PersonPropertyFilter,
     PropertyOperator,
     RecordingsQuery,
@@ -164,7 +165,8 @@ class TestRecordingsQueryRunner(ClickhouseTestMixin, APIBaseTest):
 
         assert sorted(recording.id for recording in response.results) == expected
 
-    def test_dashboard_properties_narrow_a_match_any_saved_filter(self):
+    @parameterized.expand([("saved_filter",), ("inline",)])
+    def test_dashboard_properties_narrow_a_match_any_filter(self, kind: str):
         self._produce_replay("ada-session", distinct_id="ada")
         self._produce_replay("grace-session", distinct_id="grace")
         _create_person(team_id=self.team.pk, distinct_ids=["ada"], properties={"email": "ada@example.com"})
@@ -193,11 +195,18 @@ class TestRecordingsQueryRunner(ClickhouseTestMixin, APIBaseTest):
                 },
             },
         )
-        runner = RecordingsQueryRunner(
-            query=RecordingsQuery(scope=RecordingsQueryScope(saved_filter=saved.short_id)),
-            team=self.team,
-            user=self.user,
+        query = (
+            RecordingsQuery(scope=RecordingsQueryScope(saved_filter=saved.short_id))
+            if kind == "saved_filter"
+            else RecordingsQuery(
+                operand=FilterLogicalOperator.OR_,
+                properties=[
+                    PersonPropertyFilter(key="email", value=[email], operator=PropertyOperator.EXACT)
+                    for email in ("ada@example.com", "grace@example.com")
+                ],
+            )
         )
+        runner = RecordingsQueryRunner(query=query, team=self.team, user=self.user)
         runner.apply_dashboard_filters(
             DashboardFilter(
                 date_from="-30d",
@@ -207,7 +216,11 @@ class TestRecordingsQueryRunner(ClickhouseTestMixin, APIBaseTest):
             )
         )
 
-        assert [recording.id for recording in runner.calculate().results] == ["grace-session"]
+        # A background refresh rebuilds the runner from the serialized query alone.
+        rebuilt = RecordingsQueryRunner(
+            query=RecordingsQuery.model_validate(runner.query.model_dump()), team=self.team, user=self.user
+        )
+        assert [recording.id for recording in rebuilt.calculate().results] == ["grace-session"]
 
     def test_a_scoped_query_is_cached_by_what_its_scope_resolves_to(self):
         scope = self._scope("collection")

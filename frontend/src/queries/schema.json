@@ -58510,6 +58510,13 @@
                     },
                     "type": "array"
                 },
+                "required_properties": {
+                    "description": "Property filters every recording must match, whatever the operand. A dashboard's filters land here on a match-any query.",
+                    "items": {
+                        "$ref": "#/definitions/AnyPropertyFilter"
+                    },
+                    "type": "array"
+                },
                 "response": {
                     "$ref": "#/definitions/RecordingsQueryResponse"
                 },

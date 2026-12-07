@@ -907,6 +907,8 @@ export interface RecordingsQuery extends DataNode<RecordingsQueryResponse> {
     events?: Record<string, any>[]
     actions?: Record<string, any>[]
     properties?: AnyPropertyFilter[]
+    /** Property filters every recording must match, whatever the operand. A dashboard's filters land here on a match-any query. */
+    required_properties?: AnyPropertyFilter[]
     console_log_filters?: LogEntryPropertyFilter[]
     having_predicates?: AnyPropertyFilter[] // duration and snapshot_source filters
     comment_text?: RecordingPropertyFilter // search comments by text content

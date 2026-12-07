@@ -35562,6 +35562,13 @@ class RecordingsQuery(BaseModel):
     )
     person_uuid: str | None = None
     properties: list[AnyPropertyFilterDiscriminated] | None = None
+    required_properties: list[AnyPropertyFilterDiscriminated] | None = Field(
+        default=None,
+        description=(
+            "Property filters every recording must match, whatever the operand. A"
+            " dashboard's filters land here on a match-any query."
+        ),
+    )
     response: RecordingsQueryResponse | None = None
     scope: RecordingsQueryScope | None = None
     session_ids: list[str] | None = None

@@ -48,7 +48,6 @@ PERSON_EMAILS_QUERY = (
 class RecordingsQueryRunner(AnalyticsQueryRunner[RecordingsQueryResponse]):
     query: RecordingsQuery
     cached_response: CachedRecordingsQueryResponse
-    _dashboard_properties: tuple[AnyPropertyFilter, ...] = ()
 
     def validate_query_runner_access(self, user: "User") -> bool:
         # The generic query endpoint serves cached responses without rebuilding the query, so
@@ -75,7 +74,7 @@ class RecordingsQueryRunner(AnalyticsQueryRunner[RecordingsQueryResponse]):
     def _scoped(self) -> tuple[RecordingsQuery, list[AnyPropertyFilter]]:
         """The query the scope resolves to, and the property filters that must match on top of it."""
         scope = self.query.scope
-        required: list[AnyPropertyFilter] = list(self._dashboard_properties)
+        required: list[AnyPropertyFilter] = []
         if scope is None:
             return self.query, required
         query = self.query
@@ -88,7 +87,8 @@ class RecordingsQueryRunner(AnalyticsQueryRunner[RecordingsQueryResponse]):
             # paging and order, so a caller can't widen the filter with an operand or a test-account flag.
             own = {
                 field: getattr(query, field)
-                for field in query.model_fields_set & {"limit", "offset", "after", "order", "order_direction"}
+                for field in query.model_fields_set
+                & {"limit", "offset", "after", "order", "order_direction", "required_properties"}
                 # A serialized query carries its defaults, so a default value is no override.
                 if getattr(query, field) is not None
                 and getattr(query, field) != RecordingsQuery.model_fields[field].default
@@ -105,10 +105,6 @@ class RecordingsQueryRunner(AnalyticsQueryRunner[RecordingsQueryResponse]):
 
     def get_cache_payload(self) -> dict:
         payload = super().get_cache_payload()
-        if self._dashboard_properties:
-            payload["dashboard_properties"] = [
-                prop.model_dump(mode="json", exclude_none=True) for prop in self._dashboard_properties
-            ]
         if self.query.scope is not None:
             # The scope resolves per user and changes when the playlist does, and a cache hit never rebuilds the
             # query, so what it resolved to is part of the key.
@@ -169,8 +165,9 @@ class RecordingsQueryRunner(AnalyticsQueryRunner[RecordingsQueryResponse]):
         if dashboard_filter.properties:
             scope = self.query.scope
             if self.query.operand == FilterLogicalOperator.OR_ and not (scope and scope.saved_filter):
-                # Appended to a match-any list they would widen it instead of narrowing it.
-                self._dashboard_properties = tuple(dashboard_filter.properties)
+                # Appended to a match-any list they would widen it instead of narrowing it. On the query, so a
+                # refresh that a worker rebuilds from the serialized query still applies them.
+                self.query.required_properties = (self.query.required_properties or []) + dashboard_filter.properties
             else:
                 # Kept on the query so they survive a caller that applies filters and then rebuilds the runner.
                 self.query.properties = (self.query.properties or []) + dashboard_filter.properties

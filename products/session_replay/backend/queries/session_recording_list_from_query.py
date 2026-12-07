@@ -202,7 +202,7 @@ class SessionRecordingListFromQuery(SessionRecordingsListingBaseQuery):
         # such as the rendered skill examples. Every "now"-relative bound then uses this instant.
         now: datetime | None = None,
         **_,
-    ):
+    ) -> None:
         self._now = now
         self._user = user
         self._throw_on_timeout = throw_on_timeout
@@ -227,7 +227,7 @@ class SessionRecordingListFromQuery(SessionRecordingsListingBaseQuery):
         self._test_account_filters: list[AnyPropertyFilter] = []
         if expanded_query.filter_test_accounts:
             self._test_account_filters = expand_test_account_filters(team)
-        self._required_properties = list(required_properties or [])
+        self._required_properties = [*(query.required_properties or []), *(required_properties or [])]
         self._test_account_filters = [*self._test_account_filters, *self._required_properties]
 
         # Route recording-type and $lib event filters from the user's property group to HAVING.
