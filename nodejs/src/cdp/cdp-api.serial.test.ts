@@ -38,6 +38,7 @@ import { RedisV2, createRedisV2PoolFromConfig } from '~/common/redis/redis-v2'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
 import { parseJSON } from '~/common/utils/json-parse'
+import { DEFAULT_LOADER_RETRY } from '~/common/utils/lazy-loader'
 import { logger } from '~/common/utils/logger'
 import { UUIDT } from '~/common/utils/utils'
 import { waitForExpect } from '~/tests/helpers/expectations'
@@ -4911,6 +4912,8 @@ describe('CDP API', () => {
                     'the person lookup fails',
                     async () => {
                         const distinctId = await aPersonWithTheDistinctId()
+                        // The case needs the answer to a failed lookup, so the loader must not read the person again.
+                        jest.replaceProperty(DEFAULT_LOADER_RETRY, 'maxElapsedMs', 0)
                         void personsDb.hold(queriesFor(distinctId)).then((held) => held.drop())
                         return { options: { distinctId } }
                     },
