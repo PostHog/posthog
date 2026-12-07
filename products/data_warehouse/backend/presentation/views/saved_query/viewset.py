@@ -705,7 +705,7 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         Accepts a list of view IDs in the request body: {"view_ids": ["id1", "id2", ...]}
         This endpoint is idempotent - calling it on models that are already running is safe.
         """
-        from products.data_modeling.backend.facade.api import unsuspend_saved_query
+        from products.data_modeling.backend.facade.api import suspended_saved_query_ids, unsuspend_saved_query
 
         serializer = SavedQueryResumeSchedulesRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -718,6 +718,9 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
                 id__in=serializer.validated_data["view_ids"], team_id=self.team_id
             ).exclude(deleted=True)
         )
+        # The read check compiles each query, so only the suspended ones are worth checking.
+        suspended = suspended_saved_query_ids(self.team_id, [saved_query.id for saved_query in candidates])
+        candidates = [saved_query for saved_query in candidates if saved_query.id in suspended]
         self.user_access_control.preload_object_access_controls(cast(list[Model], candidates))
         user = cast(User, request.user)
         database: Database | None = None

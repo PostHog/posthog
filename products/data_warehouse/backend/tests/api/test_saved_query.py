@@ -3876,6 +3876,35 @@ class TestSavedQuery(APIBaseTest):
             node.refresh_from_db()
             self.assertEqual(suspension_state(node), {})
 
+    def test_resume_schedules_checks_read_access_only_for_suspended_views(self):
+        dag = DAG.objects.create(team=self.team, name="bulk_mixed_dag")
+        suspended, running = (
+            DataWarehouseSavedQuery.objects.create(
+                team=self.team,
+                name=name,
+                query={"kind": "HogQLQuery", "query": "select event as event from events LIMIT 100"},
+                created_by=self.user,
+            )
+            for name in ("bulk_mixed_suspended", "bulk_mixed_running")
+        )
+        for saved_query in (suspended, running):
+            node = Node.objects.create(team=self.team, dag=dag, saved_query=saved_query, type=NodeType.MAT_VIEW)
+            if saved_query is suspended:
+                mark_node_suspended(node, engine="clickhouse", reason="boom", job_id=str(uuid.uuid4()))
+                node.save()
+
+        with patch(
+            "products.data_warehouse.backend.presentation.views.saved_query.viewset.assert_user_can_read_saved_query"
+        ) as read_check:
+            response = self.client.post(
+                f"/api/environments/{self.team.id}/warehouse_saved_queries/resume_schedules/",
+                {"view_ids": [str(suspended.id), str(running.id)]},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual([call.args[0].id for call in read_check.call_args_list], [suspended.id])
+
     def test_resume_schedules_skips_a_deleted_view(self):
         saved_query = DataWarehouseSavedQuery.objects.create(
             team=self.team,
