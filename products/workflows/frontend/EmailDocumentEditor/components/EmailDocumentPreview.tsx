@@ -4,6 +4,7 @@ import { LemonSegmentedButton } from '@posthog/lemon-ui'
 
 import { emailPreviewDocument } from 'lib/components/EmailPreview/emailPreviewDocument'
 import { RemoteImagesButton } from 'lib/components/EmailPreview/RemoteImagesButton'
+import { useRemoteImagesConsent } from 'lib/components/EmailPreview/useRemoteImagesConsent'
 import { EmailPreviewPerson, renderEmailPreview } from 'scenes/hog-functions/email-templater/preview/emailPreview'
 import { PreviewPerson } from 'scenes/hog-functions/email-templater/preview/emailPreviewPersonLogic'
 
@@ -57,9 +58,7 @@ export function EmailDocumentPreview({
     const [width, setWidth] = useState<keyof typeof WIDTHS>('desktop')
     const person = liquid ? pickedPerson : null
     const preview = useMemo(() => previewHtml(html, liquid, person ?? PREVIEW_PERSON), [html, liquid, person])
-    // An image URL can carry the person's values, so images load only for the person the viewer loaded them for.
-    const [imagesLoadedFor, setImagesLoadedFor] = useState<{ personId: string | null } | null>(null)
-    const loadRemote = imagesLoadedFor?.personId === (person?.id ?? null)
+    const [loadRemote, setLoadRemote] = useRemoteImagesConsent(preview.html)
     const srcDoc = useMemo(
         () => emailPreviewDocument(withoutLiquidBetweenRows(preview.html), { loadRemote }),
         [preview.html, loadRemote]
@@ -82,7 +81,7 @@ export function EmailDocumentPreview({
                 {html ? (
                     <RemoteImagesButton
                         loadRemote={loadRemote}
-                        onChange={(load) => setImagesLoadedFor(load ? { personId: person?.id ?? null } : null)}
+                        onChange={setLoadRemote}
                         dataAttr="email-editor-preview-load-images"
                     />
                 ) : null}

@@ -5,6 +5,9 @@ import { useEffect, useRef, useState } from 'react'
 
 import { LemonButton } from '@posthog/lemon-ui'
 
+import { emailPreviewDocument } from 'lib/components/EmailPreview/emailPreviewDocument'
+import { RemoteImagesButton } from 'lib/components/EmailPreview/RemoteImagesButton'
+import { useRemoteImagesConsent } from 'lib/components/EmailPreview/useRemoteImagesConsent'
 import { LemonModal } from 'lib/lemon-ui/LemonModal'
 import { CodeEditor } from 'lib/monaco/CodeEditor'
 
@@ -56,7 +59,9 @@ export function EmailHtmlBlockView({ node, selected, updateAttributes, editor }:
         }
     }, [editing, node.attrs.html])
 
-    const srcDoc = previewDocument(node.attrs.html, editor, sentAsWritten)
+    const blockHtml = previewDocument(node.attrs.html, editor, sentAsWritten)
+    const [loadRemote, setLoadRemote] = useRemoteImagesConsent(blockHtml)
+    const srcDoc = emailPreviewDocument(blockHtml, { loadRemote })
 
     const measure = (): void => {
         const iframe = iframeRef.current
@@ -154,7 +159,14 @@ export function EmailHtmlBlockView({ node, selected, updateAttributes, editor }:
                 ) : (
                     <div className="email-canvas-image-empty">Empty HTML block</div>
                 )}
-                <div className="email-canvas-html-edit">
+                <div className="email-canvas-html-edit flex gap-1">
+                    {hasHtml ? (
+                        <RemoteImagesButton
+                            loadRemote={loadRemote}
+                            onChange={setLoadRemote}
+                            dataAttr="email-editor-html-load-images"
+                        />
+                    ) : null}
                     <LemonButton
                         size="xsmall"
                         type="secondary"

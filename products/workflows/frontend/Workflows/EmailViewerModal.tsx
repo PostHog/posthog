@@ -3,6 +3,8 @@ import { useEffect, useState } from 'react'
 import { IconLetter, IconPulse } from '@posthog/icons'
 import { LemonButton, LemonModal, LemonTabs, Link } from '@posthog/lemon-ui'
 
+import { RemoteImagesButton } from 'lib/components/EmailPreview/RemoteImagesButton'
+import { useRemoteImagesConsent } from 'lib/components/EmailPreview/useRemoteImagesConsent'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 
 import { HogFlow } from './hogflows/types'
@@ -37,6 +39,7 @@ export function EmailViewerModal({
     const [tab, setTab] = useState<EmailViewerTab>(initialTab)
     // Kept mounted once opened, so switching back doesn't reload the activity.
     const [activityOpened, setActivityOpened] = useState(initialTab === 'activity')
+    const [loadImages, setLoadImages] = useRemoteImagesConsent(`${invocationId}:${actionId}`)
     useEffect(() => {
         if (isOpen) {
             setTab(initialTab)
@@ -44,15 +47,24 @@ export function EmailViewerModal({
         }
     }, [isOpen, initialTab])
     const emailContent = (
-        <div className="h-[60vh]">
+        <div className="h-[60vh] flex flex-col gap-2">
             {/* The ids clear while the modal closes, and the content URL refuses empty ones. */}
             {invocationId && actionId && (
-                <iframe
-                    title="Rendered email"
-                    sandbox=""
-                    src={getMessageAssetContentUrl(workflowId, invocationId, actionId)}
-                    className="w-full h-full bg-white rounded border"
-                />
+                <>
+                    <div className="flex justify-end">
+                        <RemoteImagesButton
+                            loadRemote={loadImages}
+                            onChange={setLoadImages}
+                            dataAttr="workflow-email-viewer-load-images"
+                        />
+                    </div>
+                    <iframe
+                        title="Rendered email"
+                        sandbox=""
+                        src={getMessageAssetContentUrl(workflowId, invocationId, actionId, loadImages)}
+                        className="w-full flex-1 bg-white rounded border ph-no-capture"
+                    />
+                </>
             )}
         </div>
     )

@@ -8697,9 +8697,11 @@ class HogFlowViewSet(
         # Enforce sandboxing at the response layer so direct navigation to the asset URL
         # (bypassing the iframe with `sandbox=""` on the frontend) still can't execute
         # scripts or make same-origin requests as the viewer. `sandbox` (no allow-list)
-        # is the most restrictive CSP mode; the other directives are defense-in-depth.
+        # is the most restrictive CSP mode; the other directives are defense-in-depth. Remote images load only once
+        # the viewer asks, because their links can carry the recipient's details.
+        img_src = "https: data:" if params["load_images"] else "data:"
         response["Content-Security-Policy"] = (
-            "sandbox; default-src 'none'; img-src https: data:; style-src 'unsafe-inline'"
+            f"sandbox; default-src 'none'; img-src {img_src}; style-src 'unsafe-inline'; base-uri 'none'"
         )
         response["X-Content-Type-Options"] = "nosniff"
         response["Referrer-Policy"] = "no-referrer"

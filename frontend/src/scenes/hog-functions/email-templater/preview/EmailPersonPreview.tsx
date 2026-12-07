@@ -1,11 +1,12 @@
 import { useValues } from 'kea'
-import { useContext, useState } from 'react'
+import { useContext } from 'react'
 
 import { IconPencil } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
 
 import { emailPreviewDocument } from 'lib/components/EmailPreview/emailPreviewDocument'
 import { RemoteImagesButton } from 'lib/components/EmailPreview/RemoteImagesButton'
+import { useRemoteImagesConsent } from 'lib/components/EmailPreview/useRemoteImagesConsent'
 
 import { countUnresolved, renderEmailPreviewMarked, splitUnresolved, withUnresolvedChips } from './emailPreview'
 import { EmailPreviewPersonBar } from './EmailPreviewPersonBar'
@@ -26,9 +27,7 @@ export function EmailPersonPreview({
     const { previewPerson } = useValues(emailPreviewPersonLogic({ scope }))
     // A text-only email sends without html escaping, so it previews that way too.
     const rendered = renderEmailPreviewMarked(html || text || '', previewPerson, !html)
-    // An image URL can carry the person's values, so images load only for the person the viewer loaded them for.
-    const [imagesLoadedFor, setImagesLoadedFor] = useState<{ personId: string | null } | null>(null)
-    const loadRemote = imagesLoadedFor?.personId === (previewPerson?.id ?? null)
+    const [loadRemote, setLoadRemote] = useRemoteImagesConsent(rendered)
 
     return (
         <div className="flex flex-col flex-1">
@@ -40,9 +39,7 @@ export function EmailPersonPreview({
                         {html ? (
                             <RemoteImagesButton
                                 loadRemote={loadRemote}
-                                onChange={(load) =>
-                                    setImagesLoadedFor(load ? { personId: previewPerson?.id ?? null } : null)
-                                }
+                                onChange={setLoadRemote}
                                 dataAttr="email-preview-load-images"
                             />
                         ) : null}

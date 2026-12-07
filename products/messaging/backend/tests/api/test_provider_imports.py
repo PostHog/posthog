@@ -7,11 +7,12 @@ from rest_framework import status
 from posthog.constants import AvailableFeature
 from posthog.models.integration import Integration
 from posthog.models.organization import OrganizationMembership
+from posthog.token_bucket import Budget
 
 from products.access_control.backend.facade.testing import PropertyAccess, set_member_property_access
 from products.access_control.backend.models.access_control import AccessControl
 from products.messaging.backend.models.provider_import_run import ProviderImportRun
-from products.messaging.backend.presentation.views.provider_imports import ProviderKeyCheckTeamThrottle
+from products.messaging.backend.presentation import provider_key_budget
 from products.messaging.backend.services.customerio_client import CustomerIOAPIError
 
 
@@ -318,22 +319,72 @@ class TestProviderImportsAPI(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
         assert "can't add sending domains" in response.json()["detail"]
 
-    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
-    @patch.object(ProviderKeyCheckTeamThrottle, "rate", "25/hour")
-    def test_key_checks_are_limited_per_person_and_per_project_in_a_browser_session(
-        self, _rate_limit_enabled: MagicMock, _mock_client_class: MagicMock, _start_workflow: MagicMock
+    @patch.object(provider_key_budget, "PERSON_BUDGET", Budget(burst=3, per_hour=3))
+    def test_a_person_runs_out_of_key_checks_while_teammates_keep_theirs(
+        self, _mock_client_class: MagicMock, _start_workflow: MagicMock
     ) -> None:
         check = {"provider": "customerio", "api_key": "app-key"}
         url = f"{self._url()}domain_setup_check/"
 
-        mine = [self.client.post(url, check).status_code for _ in range(22)]
+        mine = [self.client.post(url, check).status_code for _ in range(4)]
         refused_start = self.client.post(self._url(), {**check, "steps": ["suppressions"]})
         self.client.force_login(self._create_user("teammate@example.com"))
-        teammate = [self.client.post(url, check).status_code for _ in range(6)]
+        teammate = self.client.post(url, check)
 
-        assert mine == [400] * 20 + [429] * 2
+        assert mine == [400, 400, 400, 429]
         assert refused_start.status_code == status.HTTP_429_TOO_MANY_REQUESTS
-        assert teammate == [400] * 5 + [429]
+        assert teammate.status_code == status.HTTP_400_BAD_REQUEST
+
+    @patch.object(provider_key_budget, "PROJECT_BUDGET", Budget(burst=3, per_hour=3))
+    def test_only_requests_that_reach_the_provider_spend_the_project_budget(
+        self, mock_client_class: MagicMock, _start_workflow: MagicMock
+    ) -> None:
+        mock_client_class.return_value.get_subscription_topics.side_effect = CustomerIOAPIError(
+            "Customer.io API error", status_code=401
+        )
+        rejected_locally = [
+            self.client.post(f"{self._url()}domain_setup_check/", {"provider": "customerio", "api_key": "key"})
+            for _ in range(2)
+        ] + [self.client.post(self._url(), {"provider": "customerio", "steps": ["suppressions"]}) for _ in range(2)]
+        start = {"provider": "customerio", "steps": ["suppressions"], "api_key": "rejected-key"}
+
+        reached_customerio = [self.client.post(self._url(), start).status_code for _ in range(4)]
+        self.client.force_login(self._create_user("teammate@example.com"))
+        teammate = self.client.post(self._url(), start)
+
+        assert [response.status_code for response in rejected_locally] == [400] * 4
+        assert reached_customerio == [400, 400, 400, 429]
+        assert teammate.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+
+    @parameterized.expand(
+        [
+            ("from_an_agent", "posthog/mcp-server", status.HTTP_400_BAD_REQUEST),
+            (
+                "forwarded_by_a_connection_for_an_agent",
+                "posthog-connection; posthog/mcp-server",
+                status.HTTP_400_BAD_REQUEST,
+            ),
+            ("from_a_script", "python-requests/2.32", status.HTTP_201_CREATED),
+        ]
+    )
+    def test_refuses_a_provider_key_sent_by_an_agent(
+        self, _mock_client_class: MagicMock, start_workflow: MagicMock, _name: str, user_agent: str, expected: int
+    ) -> None:
+        key = self.create_personal_api_key_with_scopes(["hog_flow:write", "person:read"])
+        self.client.logout()
+
+        response = self.client.post(
+            self._url(),
+            {"provider": "customerio", "steps": ["suppressions"], "api_key": "app-key"},
+            HTTP_AUTHORIZATION=f"Bearer {key}",
+            HTTP_USER_AGENT=user_agent,
+        )
+
+        assert response.status_code == expected, response.json()
+        assert start_workflow.called == (expected == status.HTTP_201_CREATED)
+        assert Integration.objects.filter(team_id=self.team.id, kind="customerio-app").exists() == (
+            expected == status.HTTP_201_CREATED
+        )
 
     def test_starting_an_import_with_a_key_needs_person_read(
         self, _mock_client_class: MagicMock, start_workflow: MagicMock

@@ -26,6 +26,7 @@ import {
 } from 'lib/components/CyclotronJob/cyclotronJobTemplateSuggestionsLogic'
 import { emailPreviewDocument } from 'lib/components/EmailPreview/emailPreviewDocument'
 import { RemoteImagesButton } from 'lib/components/EmailPreview/RemoteImagesButton'
+import { useRemoteImagesConsent } from 'lib/components/EmailPreview/useRemoteImagesConsent'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { LemonField } from 'lib/lemon-ui/LemonField'
@@ -856,7 +857,7 @@ function EmailContentPreview({ buttonsAt }: { buttonsAt: 'bottom' | 'center' }):
 }
 
 function EmailBodyPreview({ html, text }: { html: string | undefined; text: string | undefined }): JSX.Element {
-    const [loadRemote, setLoadRemote] = useState(false)
+    const [loadRemote, setLoadRemote] = useRemoteImagesConsent(html ?? '')
     const previewDocument = useMemo(
         () => (html ? emailPreviewDocument(html, { loadRemote }) : html),
         [html, loadRemote]

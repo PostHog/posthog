@@ -1,11 +1,15 @@
 import { IconLock } from '@posthog/icons'
 import { LemonBanner } from '@posthog/lemon-ui'
 
+import { RemoteImagesButton } from 'lib/components/EmailPreview/RemoteImagesButton'
+import { useRemoteImagesConsent } from 'lib/components/EmailPreview/useRemoteImagesConsent'
+
 import type { TransactionalEmailLogDetailApi } from 'products/messaging/frontend/generated/api.schemas'
 
 import { getMessageAssetContentUrl } from '../../Workflows/messageAssetsApi'
 
 export function TransactionalEmailRendered({ email }: { email: TransactionalEmailLogDetailApi }): JSX.Element {
+    const [loadImages, setLoadImages] = useRemoteImagesConsent(`${email.message_id}:${email.action_id}`)
     if (email.sensitive) {
         return (
             <LemonBanner type="info" icon={<IconLock />}>
@@ -32,12 +36,19 @@ export function TransactionalEmailRendered({ email }: { email: TransactionalEmai
                 <dt className="text-secondary">Subject</dt>
                 <dd className="m-0 font-semibold truncate">{email.subject || '(no subject)'}</dd>
             </dl>
+            <div className="flex justify-end px-4 py-1 border-b">
+                <RemoteImagesButton
+                    loadRemote={loadImages}
+                    onChange={setLoadImages}
+                    dataAttr="transactional-email-load-images"
+                />
+            </div>
             {/* sandbox="" disables scripts so the captured email HTML can't run anything. */}
             <iframe
                 title="Rendered email"
                 sandbox=""
-                src={getMessageAssetContentUrl(email.workflow_id, email.message_id, email.action_id)}
-                className="w-full h-[70vh] bg-white block"
+                src={getMessageAssetContentUrl(email.workflow_id, email.message_id, email.action_id, loadImages)}
+                className="w-full h-[70vh] bg-white block ph-no-capture"
             />
         </section>
     )

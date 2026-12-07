@@ -7,19 +7,18 @@ from django.db import models
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import APIException, NotFound, PermissionDenied, Throttled, ValidationError
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
-from rest_framework.throttling import BaseThrottle
 
 from posthog.api.cdp_permissions import CDPPropertyAccessPermission
 from posthog.api.documentation import _FallbackSerializer
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.auth import is_mcp_request
 from posthog.event_usage import report_user_action
 from posthog.exceptions import Conflict
 from posthog.permissions import REQUIRED_LEVEL_ACTIONS, TeamMemberStrictManagementPermission, get_authenticator_scopes
-from posthog.rate_limit import PersonalApiKeyOrUserRateThrottle
 from posthog.scopes.checks import scopes_not_covered
 
 from products.authorization.backend.facade import api as authorization
@@ -42,6 +41,7 @@ from products.messaging.backend.facade.provider_imports import (
     start_provider_import,
     template_image_access,
 )
+from products.messaging.backend.presentation.provider_key_budget import project_key_check, spend_person_key_check
 from products.workflows.backend.facade.email_images import can_upload_media
 
 CUSTOMERIO_PROVIDER = "customerio"
@@ -247,22 +247,15 @@ class ProviderUnavailable(APIException):
     default_code = "provider_unavailable"
 
 
-# Starting a run and checking domains both send the key to the provider while the request waits. The default throttles
-# skip browser sessions, so without these a session could make PostHog call a provider as fast as it can send requests.
-class ProviderKeyCheckUserThrottle(PersonalApiKeyOrUserRateThrottle):
-    scope = "messaging_provider_key_check_user"
-    rate = "20/minute"
-
-    def get_cache_key(self, request: Any, view: Any) -> str:
-        return self.cache_format % {"scope": self.scope, "ident": f"user:{request.user.pk}"}
+# Rejections the request causes on its own: a step or setting the provider lacks, a missing key, or a run already
+# going. None of them reach the provider, so they cost the project nothing.
+_LOCAL_REJECTIONS = frozenset({"unknown_provider", "invalid_steps", "invalid_settings", "missing_credentials"})
 
 
-class ProviderKeyCheckTeamThrottle(PersonalApiKeyOrUserRateThrottle):
-    scope = "messaging_provider_key_check_team"
-    rate = "60/hour"
-
-    def get_cache_key(self, request: Any, view: Any) -> str:
-        return self.cache_format % {"scope": self.scope, "ident": f"team:{view.team_id}"}
+def _provider_not_reached(error: Exception) -> bool:
+    if isinstance(error, ProviderImportRejected):
+        return error.reason in _LOCAL_REJECTIONS
+    return isinstance(error, ProviderImportConflict)
 
 
 class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
@@ -284,12 +277,6 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if self.action == "create":
             return ["hog_flow:write", "person:read"]
         return None
-
-    def get_throttles(self) -> list[BaseThrottle]:
-        throttles = super().get_throttles()
-        if self.action in ("create", "domain_setup_check"):
-            throttles.append(ProviderKeyCheckUserThrottle())
-        return throttles
 
     @extend_schema(
         responses={200: ProviderImportRunSerializer(many=True)}, summary="List the most recent provider imports"
@@ -323,9 +310,11 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         summary="Start a background import from another messaging tool",
     )
     def create(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        spend_person_key_check(request.user.id)
         self._require_project_access("editor")
 
         data = request.validated_data
+        self._refuse_key_from_an_agent(request, data.get("api_key"))
         if {"automations", "transactional"} & set(data["steps"]):
             # Both create workflows, so they need the property access that editing a workflow needs.
             permission = CDPPropertyAccessPermission()
@@ -382,19 +371,21 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             raise ValidationError(f"Unknown import provider: {data['provider']}.")
         if unknown := sorted(set(data["steps"]) - {step.key for step in provider.steps}):
             raise ValidationError(f"{provider.label} has no step named {', '.join(unknown)}.")
-        self._spend_project_key_check(request)
         try:
-            run = start_provider_import(
-                self.team_id,
-                data["provider"],
-                data["steps"],
-                data.get("api_key"),
-                request.user.id,
-                data.get("settings"),
-                template_image_access(
-                    can_upload=lambda: can_upload_media(team_id=self.team_id, user_id=request.user.id, scopes=scopes),
-                ),
-            )
+            with project_key_check(self.team_id, provider_not_reached=_provider_not_reached):
+                run = start_provider_import(
+                    self.team_id,
+                    data["provider"],
+                    data["steps"],
+                    data.get("api_key"),
+                    request.user.id,
+                    data.get("settings"),
+                    template_image_access(
+                        can_upload=lambda: can_upload_media(
+                            team_id=self.team_id, user_id=request.user.id, scopes=scopes
+                        ),
+                    ),
+                )
         except ProviderImportRejected as e:
             report_user_action(
                 request.user,
@@ -440,32 +431,35 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     )
     @action(detail=False, methods=["post"], url_path="domain_setup_check", required_scopes=["hog_flow:read"])
     def domain_setup_check(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        spend_person_key_check(request.user.id)
         self._require_project_access("editor")
         data = request.validated_data
+        self._refuse_key_from_an_agent(request, data["api_key"])
         if data["provider"] not in {provider.key for provider in self._providers()}:
             raise ValidationError(f"Unknown import provider: {data['provider']}.")
-        self._spend_project_key_check(request)
         try:
-            check = check_domain_setup(
-                self.team_id,
-                str(self.team.organization_id),
-                data["provider"],
-                data["api_key"],
-                data.get("settings") or {},
-            )
+            with project_key_check(self.team_id, provider_not_reached=_provider_not_reached):
+                check = check_domain_setup(
+                    self.team_id,
+                    str(self.team.organization_id),
+                    data["provider"],
+                    data["api_key"],
+                    data.get("settings") or {},
+                )
         except ProviderImportRejected as e:
             raise ValidationError(str(e)) from e
         except ProviderImportUnavailable as e:
             raise ProviderUnavailable(str(e)) from e
         return Response(DomainSetupCheckSerializer(check).data)
 
-    def _spend_project_key_check(self, request: Request) -> None:
-        # DRF charges every throttle in `get_throttles` before the view runs, also for a request another throttle or
-        # the access checks refuse. Charged here instead, so a member who can't import, or one already over their own
-        # limit, can't use up the project's budget for everyone else.
-        throttle = ProviderKeyCheckTeamThrottle()
-        if not throttle.allow_request(request, self):
-            raise Throttled(wait=throttle.wait())
+    def _refuse_key_from_an_agent(self, request: Request, api_key: str | None) -> None:
+        # A provider key can read and change everything in the customer's account, so it never passes through an
+        # agent. The MCP tool leaves the key out, and this also stops a key forwarded through a PostHog connection.
+        if api_key and is_mcp_request(request):
+            raise ValidationError(
+                "An AI agent can't send a provider API key. Start the import in PostHog under Workflows, Opt-outs, "
+                "Import from another tool, and paste the key there."
+            )
 
     def _providers(self) -> Sequence[ImportProviderOption]:
         return list_import_providers()

@@ -38,6 +38,7 @@ from products.messaging.backend.facade.customerio import (
     save_track_config,
     save_webhook_config,
 )
+from products.messaging.backend.presentation.provider_key_budget import project_key_check, spend_person_key_check
 
 
 class MessageCategorySerializer(serializers.Serializer):
@@ -194,8 +195,13 @@ class MessageCategoryViewSet(
         Persists the App API key in Integration(kind="customerio-app").
         If no app_api_key is provided, reuses the stored Integration key.
         """
+        spend_person_key_check(request.user.id)
         try:
-            result = import_from_customerio(self.team_id, request.data.get("app_api_key"), request.user.id)
+            with project_key_check(
+                self.team_id,
+                provider_not_reached=lambda e: isinstance(e, CustomerIOConfigIncomplete | CustomerIOConfigConflict),
+            ):
+                result = import_from_customerio(self.team_id, request.data.get("app_api_key"), request.user.id)
         except CustomerIOConfigIncomplete as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         except CustomerIOConfigConflict as e:

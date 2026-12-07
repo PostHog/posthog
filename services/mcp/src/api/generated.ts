@@ -155859,6 +155859,10 @@ export namespace Schemas {
      * @minLength 1
      */
     invocation_id: string;
+    /**
+     * Let the email load images from other sites. Off by default, so viewing the email doesn't contact the sites its images are on.
+     */
+    load_images?: boolean;
     };
 
     export type HogFlowsInvocationResultsRetrieveParams = {

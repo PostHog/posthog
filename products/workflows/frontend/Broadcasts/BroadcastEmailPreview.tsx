@@ -1,12 +1,13 @@
 import clsx from 'clsx'
 import { useActions, useValues } from 'kea'
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 
 import { IconSend } from '@posthog/icons'
 import { LemonButton, LemonSearchableSelect, Spinner } from '@posthog/lemon-ui'
 
 import { emailPreviewDocument } from 'lib/components/EmailPreview/emailPreviewDocument'
 import { RemoteImagesButton } from 'lib/components/EmailPreview/RemoteImagesButton'
+import { useRemoteImagesConsent } from 'lib/components/EmailPreview/useRemoteImagesConsent'
 
 import { createDisabledReason } from './broadcastLifecycle'
 import { broadcastPreviewLogic } from './broadcastPreviewLogic'
@@ -52,9 +53,7 @@ export function BroadcastEmailPreview({
     const { setModalOpen } = useActions(broadcastTestSendLogic)
 
     const hasContent = !!(email.html || email.text)
-    // An image URL can carry the person's values, so images load only for the person the viewer loaded them for.
-    const [imagesLoadedFor, setImagesLoadedFor] = useState<{ personId: string | null } | null>(null)
-    const loadRemote = imagesLoadedFor?.personId === (previewPerson?.id ?? null)
+    const [loadRemote, setLoadRemote] = useRemoteImagesConsent(previewHtml)
     const previewDocument = useMemo(() => emailPreviewDocument(previewHtml, { loadRemote }), [previewHtml, loadRemote])
 
     return (
@@ -115,9 +114,7 @@ export function BroadcastEmailPreview({
                     <PreviewRow label="Images">
                         <RemoteImagesButton
                             loadRemote={loadRemote}
-                            onChange={(load) =>
-                                setImagesLoadedFor(load ? { personId: previewPerson?.id ?? null } : null)
-                            }
+                            onChange={setLoadRemote}
                             dataAttr="broadcast-preview-load-images"
                         />
                     </PreviewRow>
@@ -132,10 +129,10 @@ export function BroadcastEmailPreview({
                             sandbox=""
                             referrerPolicy="no-referrer"
                             title="Email preview"
-                            className="block h-96 w-full rounded border border-border bg-white"
+                            className="ph-no-capture block h-96 w-full rounded border border-border bg-white"
                         />
                     ) : (
-                        <div className="text-muted max-h-96 overflow-y-auto whitespace-pre-wrap text-sm">
+                        <div className="ph-no-capture text-muted max-h-96 overflow-y-auto whitespace-pre-wrap text-sm">
                             {previewText}
                         </div>
                     )}

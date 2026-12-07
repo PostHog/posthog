@@ -24,10 +24,10 @@ describe('EmailDocumentPreview', () => {
         expect(previewText(HTML, liquid, person)).toBe(expected)
     })
 
-    it("loads images only for the person they were loaded for, since an image URL can carry that person's values", () => {
-        const html = '<img src="https://images.example.com/p.png?email={{ person.properties.first_name }}">'
-        const preview = (person: typeof ADA): JSX.Element => (
-            <EmailDocumentPreview html={html} liquid person={person} onPersonChange={() => {}} />
+    it("loads images only for the email they were loaded for, since an image URL can carry a person's values", () => {
+        const html = '<img src="https://images.example.com/p.png?name={{ person.properties.first_name }}">'
+        const preview = (person: typeof ADA, email = html): JSX.Element => (
+            <EmailDocumentPreview html={email} liquid person={person} onPersonChange={() => {}} />
         )
         const { container, rerender } = render(preview(ADA))
         const imagePolicy = (): string | undefined =>
@@ -44,13 +44,17 @@ describe('EmailDocumentPreview', () => {
         fireEvent.click(container.querySelector('[data-attr="email-editor-preview-load-images"]')!)
         const loaded = imagePolicy()
         rerender(preview({ ...ADA }))
-        const sameIdAgain = imagePolicy()
-        rerender(preview(GRACE))
+        const samePersonAgain = imagePolicy()
+        rerender(preview(ADA, `${html}<img src="https://images.example.com/plan.png?{{ person.properties.plan }}">`))
+        const editedEmail = imagePolicy()
+        fireEvent.click(container.querySelector('[data-attr="email-editor-preview-load-images"]')!)
+        rerender(preview(GRACE, `${html}<img src="https://images.example.com/plan.png?{{ person.properties.plan }}">`))
 
-        expect([blocked, loaded, sameIdAgain, imagePolicy()]).toEqual([
+        expect([blocked, loaded, samePersonAgain, editedEmail, imagePolicy()]).toEqual([
             'img-src data:',
             'img-src data: https:',
             'img-src data: https:',
+            'img-src data:',
             'img-src data:',
         ])
     })

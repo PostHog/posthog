@@ -10,9 +10,11 @@ from rest_framework import status
 
 from posthog.models import Team
 from posthog.models.integration import Integration
+from posthog.token_bucket import Budget
 
 from products.messaging.backend.models.message_category import MessageCategory
 from products.messaging.backend.models.optout_sync_config import OptOutSyncConfig
+from products.messaging.backend.presentation import provider_key_budget
 
 
 class TestMessageCategoryAPI(APIBaseTest):
@@ -439,6 +441,21 @@ class TestOptOutSyncConfigAPI(APIBaseTest):
         mock_service_class.assert_called_once_with(
             team_id=self.team.id, api_key="stored_key", created_by_id=self.user.id
         )
+
+    @patch.object(provider_key_budget, "PROJECT_BUDGET", Budget(burst=2, per_hour=2))
+    @patch("products.messaging.backend.services.customerio_config.CustomerIOImportService")
+    def test_import_from_customerio_spends_the_project_key_check_budget(self, mock_service_class):
+        mock_service_class.return_value.import_api_data.return_value = {"status": "completed", "errors": []}
+        url = self._url("import_from_customerio")
+
+        without_a_key = [self.client.post(url, {}, format="json").status_code for _ in range(2)]
+        Integration.objects.create(
+            team=self.team, kind="customerio-app", sensitive_config={"app_api_key": "stored_key"}, created_by=self.user
+        )
+        with_the_stored_key = [self.client.post(url, {}, format="json").status_code for _ in range(3)]
+
+        assert without_a_key == [400, 400]
+        assert with_the_stored_key == [200, 200, 429]
 
     def test_import_from_customerio_fails_without_key(self):
         response = self.client.post(
