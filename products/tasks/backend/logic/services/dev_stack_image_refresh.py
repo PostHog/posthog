@@ -37,7 +37,7 @@ def resolve_repository_sha() -> str:
     token.raise_for_status()
     response = github_request(
         "GET",
-        "https://api.github.com/repos/PostHog/posthog/commits/master",
+        "/repos/PostHog/posthog/commits/master",
         source="tasks_dev_stack_image",
         priority=Priority.BATCH,
         installation_id=installation_id,

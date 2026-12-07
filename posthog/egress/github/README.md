@@ -76,7 +76,7 @@ from posthog.egress.limiter.policies import Priority
 
 resp = github_request(
     "GET",
-    url,
+    f"/repos/{repository}/pulls",                 # API path with optional query; never a URL
     source="visual_review",
     headers={"Authorization": f"Bearer {token}"},  # caller owns auth; the client adds Accept + API version
     installation_id=installation_id,               # budget owner; None = identity-blind (records volume only)
@@ -84,9 +84,17 @@ resp = github_request(
 )
 ```
 
+`github_request` takes an API path, which goes through the shared `api_url` check; it raises `ValueError` for a path that does not start with a single `/` or that could change the host.
+The transport prepends the private `_API_URL`, so the GitHub API host is named only in this package, and the recorder still sees the full URL.
+A caller that follows a `Link` header `next` URL or a URL from a GitHub payload converts it with `github_api_path(url)`, which refuses any host but `https://api.github.com`.
+Files on `raw.githubusercontent.com` go through `github_raw_request(method, path, ...)`, gated and recorded the same way.
+
 `raise_if_github_rate_limited` and `GitHubRateLimitError` (GitHub's own 429, the reactive twin of `GitHubEgressBudgetExhausted`) live in `transport.py` for callers that want to raise and retry.
 The model-coupled `GitHubIntegrationBase.api_request` layers the installation-token lifecycle (proactive refresh, 401 refresh-retry, rate-limit raising, per-instance `source` attribution) on top. Hold an integration, call that. Hold a bare token, call `github_request`.
-The `github-api-calls-go-through-egress` semgrep rule reads the URL argument only, so a call that builds its URL into a variable first gets past it, and review is the only check on that shape.
+The shared `vendor-api-hosts-go-through-egress` semgrep rule fails any string outside `posthog/egress/` that names `api.github.com` or `uploads.github.com`, whatever client would send it.
+It does not cover `raw.githubusercontent.com`, which the Content Security Policy and public asset links name, so review is the only check on raw-host calls.
+A caller that needs a pooled session, such as a threaded fetch, takes it from `github_api_session(pool_size)` or `github_raw_session(pool_size)`.
+Unlike the other domains, GitHub requests follow redirects, because job logs and tarballs redirect to download hosts; `requests` drops `Authorization` on a redirect to another host, and GitHub callers send no other credential header.
 
 ## Identity-blind callers and the PAT scope decision
 
