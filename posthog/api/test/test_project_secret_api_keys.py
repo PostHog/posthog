@@ -186,6 +186,30 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
             "sha256$existing"
         ]
 
+    @parameterized.expand(
+        [
+            ("rename", {"label": "renamed", "scopes": ["endpoint:read", "person:write"]}, 200),
+            ("narrow", {"scopes": ["endpoint:read"]}, 200),
+            ("widen", {"scopes": ["endpoint:read", "person:write", "feature_flag:read"]}, 403),
+        ]
+    )
+    def test_impersonated_session_can_edit_a_key_without_widening_it(
+        self, _name: str, payload: dict, expected_status: int
+    ):
+        key = ProjectSecretAPIKey.objects.create(
+            team=self.team, label="existing", secure_value="sha256$existing", scopes=["endpoint:read", "person:write"]
+        )
+        staff = User.objects.create(email="staff@example.com", is_staff=True)
+        session = self.client.session
+        session[loginas_settings.USER_SESSION_FLAG] = TimestampSigner().sign(str(staff.pk))
+        session.save()
+
+        response = self.client.patch(f"/api/projects/{self.team.id}/project_secret_api_keys/{key.id}", payload)
+
+        assert response.status_code == expected_status, response.content
+        key.refresh_from_db()
+        assert key.scopes == (payload["scopes"] if expected_status == 200 else ["endpoint:read", "person:write"])
+
     @parameterized.expand([("endpoint:read",), ("person:write",)])
     def test_create_project_secret_api_key(self, scope: str):
         label = "the key to rule them all"

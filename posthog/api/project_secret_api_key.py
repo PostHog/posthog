@@ -110,13 +110,16 @@ IMPERSONATION_CANNOT_ISSUE_KEYS = (
 )
 
 
+def _refuse_impersonated_key_issue(request: Request) -> None:
+    if is_impersonated(request):
+        raise PermissionDenied(IMPERSONATION_CANNOT_ISSUE_KEYS)
+
+
 def _enforce_caller_may_grant_scopes(request: Request, view: "ProjectSecretAPIKeyViewSet", scopes: list[str]) -> None:
     # A key has no expiry and no owner, so it keeps working after the identity provider revokes the agent or
     # deprovisions the person. Every route that creates, rolls or widens a key calls this function.
     if is_id_jag_origin_request(request):
         raise PermissionDenied(ID_JAG_CANNOT_ISSUE_KEYS)
-    if is_impersonated(request):
-        raise PermissionDenied(IMPERSONATION_CANNOT_ISSUE_KEYS)
     _enforce_caller_holds_scopes(request, scopes)
     _enforce_caller_may_grant_billing_read(request, view.team.organization, scopes)
     _enforce_caller_may_grant_business_knowledge_read(request, view.team, scopes)
@@ -232,6 +235,9 @@ class ProjectSecretAPIKeySerializer(serializers.ModelSerializer):
         # An update may keep or remove a scope the caller lacks, because only an added scope widens the key.
         existing = set(self.instance.scopes or []) if self.instance is not None else set()
         added = [scope for scope in scopes if scope not in existing]
+        # Staff may rename a key or narrow its scopes while impersonating, but not create or widen one.
+        if self.instance is None or added:
+            _refuse_impersonated_key_issue(self.context["request"])
         _enforce_caller_may_grant_scopes(self.context["request"], self.context["view"], added)
         if "llm_gateway:read" in added:
             _enforce_gateway_bans(self.context["request"], self.context["view"].team)
@@ -353,6 +359,7 @@ class ProjectSecretAPIKeyViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     def roll(self, request, *args, **kwargs):
         instance = self.get_object()
         # Rolling hands back a usable secret, so it needs what granting the scopes needs.
+        _refuse_impersonated_key_issue(request)
         _enforce_caller_may_grant_scopes(request, self, instance.scopes or [])
         serializer = cast(ProjectSecretAPIKeySerializer, self.get_serializer(instance))
         serializer.roll(instance)
