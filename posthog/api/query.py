@@ -718,7 +718,7 @@ class QueryViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
         if restricted:
             if RESTRICTED_PROPERTIES_RECORDED_QUERY_STATUS_LABEL not in labels:
                 raise PermissionDenied("This query result can't be read back. Run the query again.")
-            if any(restricted_property_query_status_label(r) not in labels for r in restricted):
+            if any(restricted_property_query_status_label(r, team_id=self.team.pk) not in labels for r in restricted):
                 raise PermissionDenied("This query result includes properties you do not have access to.")
 
     def _enforce_tracing_access(self, request: Request, labels: list[str]) -> None:
