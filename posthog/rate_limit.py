@@ -914,11 +914,13 @@ class ModelRenameSustainedRateThrottle(_UserBucketRateThrottle):
 
 class ResumeSchedulesBurstRateThrottle(_UserBucketRateThrottle):
     scope = "resume_schedules_burst"
+    bucket_per_api_key = False
     rate = "5/minute"
 
 
 class ResumeSchedulesSustainedRateThrottle(_UserBucketRateThrottle):
     scope = "resume_schedules_sustained"
+    bucket_per_api_key = False
     rate = "30/hour"
 
 

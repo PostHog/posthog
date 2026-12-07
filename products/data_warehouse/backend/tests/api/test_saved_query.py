@@ -3766,14 +3766,16 @@ class TestSavedQuery(APIBaseTest):
         self.assertNotEqual(suspension_state(node), {})
 
     @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
-    def test_resume_schedules_is_rate_limited_for_a_session(self, _enabled):
+    def test_resume_schedules_shares_one_rate_limit_across_session_and_api_key(self, _enabled):
         cache.clear()
         url = f"/api/environments/{self.team.id}/warehouse_saved_queries/resume_schedules/"
         body = {"view_ids": [str(uuid.uuid4())]}
+        api_key = self.create_personal_api_key_with_scopes(["warehouse_view:write"])
 
         with patch.object(ResumeSchedulesBurstRateThrottle, "rate", "1/minute"):
             first = self.client.post(url, body, format="json")
-            second = self.client.post(url, body, format="json")
+            self.client.logout()
+            second = self.client.post(url, body, format="json", HTTP_AUTHORIZATION=f"Bearer {api_key}")
 
         self.assertEqual(first.status_code, 202, first.content)
         self.assertEqual(second.status_code, 429, second.content)
