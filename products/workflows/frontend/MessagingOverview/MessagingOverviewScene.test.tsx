@@ -698,13 +698,34 @@ describe('MessagingOverviewScene', () => {
         }
     })
 
-    it('searches the Health workflows on the server', async () => {
+    it('searches the Health workflows on the server and keeps the project status while the table is filtered', async () => {
+        const healthWorkflow = (id: string, name: string, paused: boolean): Record<string, unknown> => ({
+            hog_flow_id: id,
+            hog_flow_name: name,
+            emails_sent: 100,
+            bounce_rate: 0,
+            complaint_rate: 0,
+            email_sending_paused: paused,
+            email_sending_paused_at: paused ? '2026-12-01T09:00:00Z' : null,
+            email_sending_paused_reason: '',
+        })
+        const welcome = healthWorkflow('wf-welcome', 'Welcome series', false)
+        reputationReply = [200, { workflows: [healthWorkflow('wf-renewal', 'Renewal', true), welcome], isps: [] }]
         open('/messaging?section=health')
         await waitFor(() => expect(reputationSearches).toEqual(['']))
+        await screen.findByText('Renewal stopped sending email')
 
+        reputationReply = [200, { workflows: [welcome], isps: [] }]
         fireEvent.change(element('messaging-hub-health-workflow-search'), { target: { value: 'welcome' } })
 
         await waitFor(() => expect(reputationSearches.at(-1)).toBe('welcome'))
+        const table = element('workflows-reputation-workflow-table')
+        await waitFor(() => expect(within(table).queryByText('Renewal')).not.toBeInTheDocument())
+        expect([
+            within(table).queryByText('Welcome series') !== null,
+            element('messaging-hub-reputation-status').textContent,
+            screen.queryByText('Renewal stopped sending email') !== null,
+        ]).toEqual([true, expect.stringContaining('At risk'), true])
     })
 
     it('marks a 90-day Engagement table as 30 days, and names a deleted email', async () => {

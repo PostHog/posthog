@@ -171,6 +171,62 @@ describe('messagingChannelsLogic', () => {
         logic.unmount()
     })
 
+    it('drops a check whose domain was removed, in flight or queued, so the removed domain never comes back', async () => {
+        senders = SENDERS.slice(0, 5)
+        const gate = held()
+        reply = async () => {
+            await gate.promise
+            return [200, domainStatus(true)]
+        }
+        const logic = messagingChannelsLogic()
+        logic.mount()
+        await expectLogic(logic).toDispatchActions(['loadIntegrationsSuccess'])
+        logic.actions.ensureDomainStatuses(MOCK_TEAM_ID)
+        await waitFor(() => expect(checks).toHaveLength(4))
+
+        senders = SENDERS.slice(0, 3)
+        await expectLogic(logic, () => integrationsLogic.actions.loadIntegrations()).toDispatchActions([
+            'loadIntegrationsSuccess',
+        ])
+        gate.release()
+        await waitFor(() => expect(logic.values.domainStatusesLoading).toBe(false))
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect([checks.map(({ id }) => id), Object.keys(logic.values.domainStatuses).sort()]).toEqual([
+            [1, 2, 3, 4],
+            SENDERS.slice(0, 3).map(({ domain }) => domain),
+        ])
+        logic.unmount()
+    })
+
+    it('discards a check answered for senders that changed while it ran, and checks the new senders', async () => {
+        senders = [{ domain: 'mail0.example.com' }]
+        const gate = held()
+        reply = async () => {
+            const first = checks.length === 1
+            if (first) {
+                await gate.promise
+            }
+            return [200, domainStatus(!first)]
+        }
+        const logic = messagingChannelsLogic()
+        logic.mount()
+        await expectLogic(logic).toDispatchActions(['loadIntegrationsSuccess'])
+        logic.actions.ensureDomainStatuses(MOCK_TEAM_ID)
+        await waitFor(() => expect(checks).toHaveLength(1))
+
+        senders = [{ domain: 'mail0.example.com', verified: true }]
+        await expectLogic(logic, () => integrationsLogic.actions.loadIntegrations()).toDispatchActions([
+            'loadIntegrationsSuccess',
+        ])
+        gate.release()
+        await waitFor(() => expect(checks).toHaveLength(2))
+        await waitFor(() => expect(logic.values.domainStatusesLoading).toBe(false))
+
+        expect(logic.values.domainStatuses['mail0.example.com']?.verified).toBe(true)
+        logic.unmount()
+    })
+
     it("forgets the statuses on a project switch, ignores the old project's late checks, and checks the new one", async () => {
         const gate = held()
         reply = async () => {
