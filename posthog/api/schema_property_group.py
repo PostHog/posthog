@@ -15,7 +15,7 @@ from posthog.taxonomy.scout_writes import refuse_scout_taxonomy_write
 from products.event_definitions.backend.models import SchemaPropertyGroup, SchemaPropertyGroupProperty
 
 MAX_PROPERTY_NAME_LENGTH = 200
-MAX_PROPERTIES_PER_GROUP = 1_000
+MAX_PROPERTIES_PER_GROUP = 500
 MAX_GROUP_DESCRIPTION_LENGTH = 10_000
 MAX_PROPERTY_DESCRIPTION_LENGTH = 2_000
 

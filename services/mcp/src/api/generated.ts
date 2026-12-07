@@ -52372,7 +52372,7 @@ export namespace Schemas {
          * @maxLength 10000
          */
       description?: string;
-      /** Properties in the group. On update, the list replaces the group's properties. At most 1,000 properties. */
+      /** Properties in the group. On update, the list replaces the group's properties. At most 500 properties. */
       properties?: SchemaPropertyGroupProperty[];
       /** Events that use this property group, sorted by name. */
       readonly events: readonly EventDefinitionBasic[];
@@ -103709,7 +103709,7 @@ export namespace Schemas {
          * @maxLength 10000
          */
       description?: string;
-      /** Properties in the group. On update, the list replaces the group's properties. At most 1,000 properties. */
+      /** Properties in the group. On update, the list replaces the group's properties. At most 500 properties. */
       properties?: SchemaPropertyGroupProperty[];
       /** Events that use this property group, sorted by name. */
       readonly events?: readonly EventDefinitionBasic[];
