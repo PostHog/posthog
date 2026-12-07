@@ -609,6 +609,12 @@ export const BatchExportsCreateBody = /* @__PURE__ */ zod
                         .optional()
                         .describe('If these are provided, the query will fail if these skip indexes are not used'),
                     formatCsvAllowDoubleQuotes: zod.union([zod.boolean(), zod.null()]).optional(),
+                    ignoreUnreadColumnSkipIndexes: zod
+                        .union([zod.boolean(), zod.null()])
+                        .optional()
+                        .describe(
+                            'On a query that filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), set `ignore_data_skipping_indices` to the minmax indexes of the materialized event columns that the query never reads. ClickHouse otherwise builds a condition from the whole filter for each of them. The rows returned do not change.'
+                        ),
                     inCohortVia: zod
                         .union([zod.enum(['auto', 'leftjoin', 'subquery', 'leftjoin_conjoined']), zod.null()])
                         .optional(),
@@ -1643,6 +1649,12 @@ export const BatchExportsUpdateBody = /* @__PURE__ */ zod
                         .optional()
                         .describe('If these are provided, the query will fail if these skip indexes are not used'),
                     formatCsvAllowDoubleQuotes: zod.union([zod.boolean(), zod.null()]).optional(),
+                    ignoreUnreadColumnSkipIndexes: zod
+                        .union([zod.boolean(), zod.null()])
+                        .optional()
+                        .describe(
+                            'On a query that filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), set `ignore_data_skipping_indices` to the minmax indexes of the materialized event columns that the query never reads. ClickHouse otherwise builds a condition from the whole filter for each of them. The rows returned do not change.'
+                        ),
                     inCohortVia: zod
                         .union([zod.enum(['auto', 'leftjoin', 'subquery', 'leftjoin_conjoined']), zod.null()])
                         .optional(),
@@ -2436,6 +2448,12 @@ export const BatchExportsPartialUpdateBody = /* @__PURE__ */ zod
                         .optional()
                         .describe('If these are provided, the query will fail if these skip indexes are not used'),
                     formatCsvAllowDoubleQuotes: zod.union([zod.boolean(), zod.null()]).optional(),
+                    ignoreUnreadColumnSkipIndexes: zod
+                        .union([zod.boolean(), zod.null()])
+                        .optional()
+                        .describe(
+                            'On a query that filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), set `ignore_data_skipping_indices` to the minmax indexes of the materialized event columns that the query never reads. ClickHouse otherwise builds a condition from the whole filter for each of them. The rows returned do not change.'
+                        ),
                     inCohortVia: zod
                         .union([zod.enum(['auto', 'leftjoin', 'subquery', 'leftjoin_conjoined']), zod.null()])
                         .optional(),
@@ -3214,6 +3232,12 @@ export const BatchExportsRunTestStepCreateBody = /* @__PURE__ */ zod
                         .optional()
                         .describe('If these are provided, the query will fail if these skip indexes are not used'),
                     formatCsvAllowDoubleQuotes: zod.union([zod.boolean(), zod.null()]).optional(),
+                    ignoreUnreadColumnSkipIndexes: zod
+                        .union([zod.boolean(), zod.null()])
+                        .optional()
+                        .describe(
+                            'On a query that filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), set `ignore_data_skipping_indices` to the minmax indexes of the materialized event columns that the query never reads. ClickHouse otherwise builds a condition from the whole filter for each of them. The rows returned do not change.'
+                        ),
                     inCohortVia: zod
                         .union([zod.enum(['auto', 'leftjoin', 'subquery', 'leftjoin_conjoined']), zod.null()])
                         .optional(),
@@ -4011,6 +4035,12 @@ export const BatchExportsRunTestStepNewCreateBody = /* @__PURE__ */ zod
                         .optional()
                         .describe('If these are provided, the query will fail if these skip indexes are not used'),
                     formatCsvAllowDoubleQuotes: zod.union([zod.boolean(), zod.null()]).optional(),
+                    ignoreUnreadColumnSkipIndexes: zod
+                        .union([zod.boolean(), zod.null()])
+                        .optional()
+                        .describe(
+                            'On a query that filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), set `ignore_data_skipping_indices` to the minmax indexes of the materialized event columns that the query never reads. ClickHouse otherwise builds a condition from the whole filter for each of them. The rows returned do not change.'
+                        ),
                     inCohortVia: zod
                         .union([zod.enum(['auto', 'leftjoin', 'subquery', 'leftjoin_conjoined']), zod.null()])
                         .optional(),
@@ -4489,6 +4519,12 @@ export const FileDownloadBatchExportsCreateBody = /* @__PURE__ */ zod.union([
                         .optional()
                         .describe('If these are provided, the query will fail if these skip indexes are not used'),
                     formatCsvAllowDoubleQuotes: zod.union([zod.boolean(), zod.null()]).optional(),
+                    ignoreUnreadColumnSkipIndexes: zod
+                        .union([zod.boolean(), zod.null()])
+                        .optional()
+                        .describe(
+                            'On a query that filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), set `ignore_data_skipping_indices` to the minmax indexes of the materialized event columns that the query never reads. ClickHouse otherwise builds a condition from the whole filter for each of them. The rows returned do not change.'
+                        ),
                     inCohortVia: zod
                         .union([zod.enum(['auto', 'leftjoin', 'subquery', 'leftjoin_conjoined']), zod.null()])
                         .optional(),
@@ -4776,6 +4812,12 @@ export const FileDownloadBatchExportsCountRowsCreateBody = /* @__PURE__ */ zod
                     .optional()
                     .describe('If these are provided, the query will fail if these skip indexes are not used'),
                 formatCsvAllowDoubleQuotes: zod.union([zod.boolean(), zod.null()]).optional(),
+                ignoreUnreadColumnSkipIndexes: zod
+                    .union([zod.boolean(), zod.null()])
+                    .optional()
+                    .describe(
+                        'On a query that filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), set `ignore_data_skipping_indices` to the minmax indexes of the materialized event columns that the query never reads. ClickHouse otherwise builds a condition from the whole filter for each of them. The rows returned do not change.'
+                    ),
                 inCohortVia: zod
                     .union([zod.enum(['auto', 'leftjoin', 'subquery', 'leftjoin_conjoined']), zod.null()])
                     .optional(),
