@@ -9,6 +9,7 @@ import api, { ApiConfig, getCookie } from 'lib/api'
 import { DashboardCompatibleScenes } from 'lib/components/SceneDashboardChoice/sceneDashboardChoiceModalLogic'
 // eslint-disable-next-line import/no-cycle
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
+import { broadcastAccountChange, listenForAccountChange } from 'lib/utils/accountSwitching'
 import { getAppContext } from 'lib/utils/getAppContext'
 import { claimLogoutScopedStorage, clearLogoutScopedStorage } from 'lib/utils/logoutScopedStorage'
 import { clearSession, isOAuthMode, setOAuthContextIds } from 'lib/utils/oauthClient'
@@ -191,8 +192,10 @@ export interface userLogicActions {
     logout: (
         preserveLocation?: any,
         nextUrl?: string,
-        reason?: string
+        reason?: string,
+        allAccounts?: any
     ) => {
+        allAccounts: any
         nextUrl: string | undefined
         preserveLocation: any
         reason: string | undefined
@@ -474,10 +477,11 @@ export const userLogic = kea<userLogicType>([
         addFullStageUserFields: (fields: Partial<UserType>) => ({ fields }),
         updateCurrentOrganization: (organizationId: string, destination?: string) => ({ organizationId, destination }),
         updateCurrentOrganizationFailure: true,
-        logout: (preserveLocation = false, nextUrl?: string, reason?: string) => ({
+        logout: (preserveLocation = false, nextUrl?: string, reason?: string, allAccounts = false) => ({
             preserveLocation,
             nextUrl,
             reason,
+            allAccounts,
         }),
         upgradeImpersonation: (reason: string) => ({ reason }),
         updateUser: (user: Partial<UserType>, successCallback?: () => void, failureCallback?: () => void) => ({
@@ -708,7 +712,7 @@ export const userLogic = kea<userLogicType>([
         ],
     }),
     listeners(({ actions, values, cache }) => ({
-        logout: ({ preserveLocation, nextUrl, reason }) => {
+        logout: ({ preserveLocation, nextUrl, reason, allAccounts }) => {
             if (cache.loggingOut) {
                 return
             }
@@ -738,6 +742,15 @@ export const userLogic = kea<userLogicType>([
             csrfInput.name = 'csrfmiddlewaretoken'
             csrfInput.value = getCookie('posthog_csrftoken') || ''
             form.appendChild(csrfInput)
+
+            if (allAccounts) {
+                const allAccountsInput = document.createElement('input')
+                allAccountsInput.type = 'hidden'
+                allAccountsInput.name = 'all_accounts'
+                allAccountsInput.value = 'true'
+                form.appendChild(allAccountsInput)
+                broadcastAccountChange()
+            }
 
             // The server turns a known reason into the message the login page shows.
             if (reason) {
@@ -1134,13 +1147,24 @@ export const userLogic = kea<userLogicType>([
             },
         ],
     }),
-    afterMount(({ actions, cache }) => {
+    afterMount(({ actions, values, cache }) => {
         cache.disposables.add(
             () => {
                 window.addEventListener('storage', clearSQLEditorDraftFromStorageEvent)
                 return () => window.removeEventListener('storage', clearSQLEditorDraftFromStorageEvent)
             },
             'sqlEditorDraftLogout',
+            { pauseOnPageHidden: false }
+        )
+        cache.disposables.add(
+            () =>
+                listenForAccountChange(() => {
+                    // A signed-in page shows the account that another tab just left, so it loads again.
+                    if (values.user) {
+                        window.location.reload()
+                    }
+                }),
+            'accountChangeReload',
             { pauseOnPageHidden: false }
         )
         const preloadedUser = getAppContext()?.current_user

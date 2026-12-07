@@ -25,6 +25,7 @@ import { Spinner } from 'lib/lemon-ui/Spinner'
 import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { inviteLogic } from 'lib/logic/inviteLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
+import { isSwitchAccountRequest } from 'lib/utils/accountSwitching'
 import { markBootPhase } from 'lib/utils/bootTiming'
 import { getAppContext } from 'lib/utils/getAppContext'
 import { isChunkLoadError } from 'lib/utils/isChunkLoadError'
@@ -1037,7 +1038,10 @@ export const sceneLogic = kea<sceneLogicType>([
 
             if (user) {
                 // If user is already logged in, redirect away from unauthenticated-only routes (e.g. /signup)
-                if (sceneConfig.onlyUnauthenticated) {
+                if (
+                    sceneConfig.onlyUnauthenticated &&
+                    !(sceneId === Scene.Login && isSwitchAccountRequest(router.values.searchParams))
+                ) {
                     // `next` is where the person needs to end up, whichever screen they landed on:
                     // an OAuth partner sends them to /signup?next=/oauth/authorize?... just as
                     // `login_required` sends them to /login?next=... . With no `next` this lands on

@@ -31,14 +31,17 @@ const MOCK_IMPERSONATED_USER: UserType = {
 describe('apiStatusLogic', () => {
     let logic: ReturnType<typeof apiStatusLogic.build>
 
-    it('opens the recovery page once when concurrent requests are blocked by IP restrictions', async () => {
+    it.each([
+        ['concurrent requests are blocked by IP restrictions', 403, 'ip_not_allowed'],
+        ['another tab switched the signed-in account', 409, 'account_switched'],
+    ])('reloads the page once when %s', async (_, status, code) => {
         initKeaTests()
         logic = apiStatusLogic()
         logic.mount()
         const originalLocation = window.location
         const reload = jest.fn()
         Object.defineProperty(window, 'location', { configurable: true, value: { ...originalLocation, reload } })
-        const response = (): Response => new Response(JSON.stringify({ code: 'ip_not_allowed' }), { status: 403 })
+        const response = (): Response => new Response(JSON.stringify({ code }), { status })
 
         try {
             await expectLogic(logic, () => {

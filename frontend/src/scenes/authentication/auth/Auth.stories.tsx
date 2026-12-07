@@ -11,8 +11,10 @@ import { useEffect } from 'react'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { useDelayedOnMountEffect } from 'lib/hooks/useOnMountEffect'
+import { signedInAccountsLogic } from 'scenes/authentication/accounts/signedInAccountsLogic'
 import { userLogic } from 'scenes/userLogic'
 
+import type { SignedInAccountApi, SignedInAccountsApi } from '~/generated/core/api.schemas'
 import { useStorybookMocks } from '~/mocks/browser'
 import preflightJson from '~/mocks/fixtures/_preflight.json'
 
@@ -38,6 +40,25 @@ const NEW_ACCOUNT_STEPS: StepOption[] = [
     'Pending invite',
 ]
 
+const SIGNED_IN_ACCOUNTS_OPTIONS = ['None', 'Current and another', 'All set aside', 'At the limit'] as const
+type SignedInAccountsOption = (typeof SIGNED_IN_ACCOUNTS_OPTIONS)[number]
+
+const SIGNED_IN_ACCOUNT_FIXTURES: SignedInAccountApi[] = [
+    { id: 'account-1', email: 'test@posthog.com', first_name: 'Jane', last_name: 'Doe', is_current: true },
+    { id: 'account-2', email: 'jane@example.com', first_name: 'Jane', last_name: '', is_current: false },
+    { id: 'account-3', email: 'side-project@example.com', first_name: '', last_name: '', is_current: false },
+]
+
+function signedInAccountsFixture(option: SignedInAccountsOption): SignedInAccountsApi {
+    const accounts =
+        option === 'At the limit'
+            ? SIGNED_IN_ACCOUNT_FIXTURES
+            : option === 'All set aside'
+              ? SIGNED_IN_ACCOUNT_FIXTURES.slice(1)
+              : SIGNED_IN_ACCOUNT_FIXTURES.slice(0, 2)
+    return { accounts, max_accounts: 3 }
+}
+
 type StoryArgs = {
     entry: 'login' | 'signup'
     step: StepOption
@@ -57,6 +78,7 @@ type StoryArgs = {
     precheckFails: boolean
     emailTaken: boolean
     canCreateOrg: boolean
+    signedInAccounts: SignedInAccountsOption
 }
 
 const EMAIL = 'test@posthog.com'
@@ -99,6 +121,11 @@ const meta: Meta<StoryArgs> = {
         precheckFails: { control: 'boolean', name: 'Login precheck fails' },
         emailTaken: { control: 'boolean', name: 'Signup finds the email taken' },
         canCreateOrg: { control: 'boolean', name: 'Signups allowed' },
+        signedInAccounts: {
+            control: 'select',
+            options: [...SIGNED_IN_ACCOUNTS_OPTIONS],
+            name: 'Accounts signed in on this browser',
+        },
     },
     args: {
         entry: 'login',
@@ -119,6 +146,7 @@ const meta: Meta<StoryArgs> = {
         precheckFails: false,
         emailTaken: false,
         canCreateOrg: true,
+        signedInAccounts: 'None',
     },
 }
 export default meta
@@ -147,6 +175,7 @@ const Template: StoryFn<StoryArgs> = ({
     precheckFails,
     emailTaken,
     canCreateOrg,
+    signedInAccounts,
 }) => {
     const enforcement = ssoEnforcement === 'none' ? null : ssoEnforcement
     // Set synchronously: the scene reads the cookies while it mounts during this same render.
@@ -171,6 +200,7 @@ const Template: StoryFn<StoryArgs> = ({
                 },
             },
             '/api/users/@me': () => [500, null],
+            '/api/login/accounts/': () => [200, signedInAccountsFixture(signedInAccounts)],
         },
         post: {
             '/api/login/precheck': () =>
@@ -207,6 +237,12 @@ const Template: StoryFn<StoryArgs> = ({
     })
 
     useDelayedOnMountEffect(() => userLogic.actions.loadUserSuccess(null))
+
+    useEffect(() => {
+        if (signedInAccounts !== 'None') {
+            signedInAccountsLogic.actions.loadSignedInAccounts()
+        }
+    }, [signedInAccounts])
 
     useEffect(() => {
         router.actions.push(
@@ -349,3 +385,15 @@ EmailTakenOnSignup.args = { step: 'Signup credentials', emailTaken: true }
 export const NewPersonWithSignupsOff: StoryFn<StoryArgs> = Template.bind({})
 NewPersonWithSignupsOff.storyName = 'New person where signups are off'
 NewPersonWithSignupsOff.args = { step: 'Signup credentials', canCreateOrg: false, cloud: false }
+
+export const SignedInAccounts: StoryFn<StoryArgs> = Template.bind({})
+SignedInAccounts.storyName = 'Accounts signed in on this browser'
+SignedInAccounts.args = { signedInAccounts: 'Current and another' }
+
+export const SignedInAccountsAllSetAside: StoryFn<StoryArgs> = Template.bind({})
+SignedInAccountsAllSetAside.storyName = 'Accounts signed in on this browser, none current'
+SignedInAccountsAllSetAside.args = { signedInAccounts: 'All set aside' }
+
+export const SignedInAccountsAtTheLimit: StoryFn<StoryArgs> = Template.bind({})
+SignedInAccountsAtTheLimit.storyName = 'Accounts signed in on this browser, at the limit'
+SignedInAccountsAtTheLimit.args = { signedInAccounts: 'At the limit' }

@@ -1,6 +1,6 @@
 import { useActions, useMountedLogic, useValues } from 'kea'
 
-import { IconExternal, IconGear, IconLeave } from '@posthog/icons'
+import { IconExternal, IconGear, IconLeave, IconPeople } from '@posthog/icons'
 import {
     Button,
     DropdownMenu,
@@ -13,7 +13,9 @@ import {
 } from '@posthog/quill'
 
 import { newAccountMenuLogic } from 'lib/components/Account/newAccountMenuLogic'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { ProfilePicture } from 'lib/lemon-ui/ProfilePicture/ProfilePicture'
+import { switchAccountUrl } from 'lib/utils/accountSwitching'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
@@ -36,6 +38,7 @@ export function TodayAccountMenu({ placement = 'rail' }: { placement?: 'rail' | 
     useMountedLogic(todayHelpMenuRedirectLogic)
     const { user } = useValues(userLogic)
     const { logout } = useActions(userLogic)
+    const accountSwitchingEnabled = useFeatureFlag('ACCOUNT_SWITCHING')
     const { isAccountMenuOpen } = useValues(newAccountMenuLogic)
     const { setAccountMenuOpen } = useActions(newAccountMenuLogic)
     const { newEventsTableAvailable, newEventsTableEnabled } = useValues(newEventsTableLogic)
@@ -117,6 +120,15 @@ export function TodayAccountMenu({ placement = 'rail' }: { placement?: 'rail' | 
                     </>
                 )}
                 <DropdownMenuSeparator />
+                {accountSwitchingEnabled && (
+                    <DropdownMenuItem
+                        render={todayMenuLinkItem(switchAccountUrl())}
+                        data-attr="new-account-menu-switch-account-button"
+                    >
+                        <IconPeople />
+                        Switch account
+                    </DropdownMenuItem>
+                )}
                 <DropdownMenuItem onClick={() => logout()} data-attr="new-account-menu-logout-button">
                     <IconLeave />
                     Log out

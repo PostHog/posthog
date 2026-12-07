@@ -15,6 +15,7 @@ import {
 } from '@posthog/icons'
 
 import { navSwitchLogic } from 'lib/components/NavSwitch/navSwitchLogic'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { IconBurst } from 'lib/lemon-ui/icons'
 import { Link } from 'lib/lemon-ui/Link/Link'
 import { ProfilePicture } from 'lib/lemon-ui/ProfilePicture/ProfilePicture'
@@ -28,6 +29,7 @@ import { DropdownMenuSeparator } from 'lib/ui/DropdownMenu/DropdownMenu'
 import { Label } from 'lib/ui/Label/Label'
 import { MenuOpenIndicator } from 'lib/ui/Menus/Menus'
 import { useSubmenuSafeTriangle } from 'lib/ui/Menus/useSubmenuSafeTriangle'
+import { switchAccountUrl } from 'lib/utils/accountSwitching'
 import { cn } from 'lib/utils/css-classes'
 import { eventUsageLogic } from 'lib/utils/eventUsageLogic'
 import { organizationLogic } from 'scenes/organizationLogic'
@@ -72,6 +74,7 @@ export function NewAccountMenu({
     const { showInviteModal } = useActions(inviteLogic)
     const { reportInviteMembersButtonClicked } = useActions(eventUsageLogic)
     const { logout } = useActions(userLogic)
+    const accountSwitchingEnabled = useFeatureFlag('ACCOUNT_SWITCHING')
     const { currentTeam } = useValues(teamLogic)
     const { currentProject } = useValues(projectLogic)
     const { isAccountMenuOpen } = useValues(newAccountMenuLogic)
@@ -504,6 +507,22 @@ export function NewAccountMenu({
                                         </Link>
                                     )}
                                 />
+
+                                {accountSwitchingEnabled && (
+                                    <Menu.Item
+                                        render={(props) => (
+                                            <Link
+                                                {...props}
+                                                to={switchAccountUrl()}
+                                                buttonProps={{ menuItem: true }}
+                                                data-attr="new-account-menu-switch-account-button"
+                                            >
+                                                <IconPeople />
+                                                Switch account
+                                            </Link>
+                                        )}
+                                    />
+                                )}
 
                                 <Menu.Item
                                     onClick={() => logout()}
