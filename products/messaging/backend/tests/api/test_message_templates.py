@@ -42,6 +42,13 @@ EDITED_DESIGN: dict[str, Any] = {
 }
 
 
+def _nested_document(depth: int) -> dict:
+    node: dict = {"type": "text", "text": "deep"}
+    for _ in range(depth):
+        node = {"type": "blockquote", "content": [node]}
+    return {"type": "doc", "content": [node]}
+
+
 class TestMessageTemplatesAPI(APIBaseTest):
     def setUp(self):
         super().setUp()
@@ -584,20 +591,26 @@ class TestMessageTemplatesAPI(APIBaseTest):
         assert (email["subject"], email["html"], email["text"]) == ("New subject", "", "Plain only")
         unlayer_render.assert_not_called()
 
+    @parameterized.expand(
+        [
+            ("content", {"type": "doc"}, "can't open in the editor"),
+            ("draft_content", _nested_document(70), "nested more than"),
+        ]
+    )
     @patch(EMAIL_DOCUMENT_RENDERER, side_effect=fake_render_email_document)
-    def test_create_with_invalid_document_returns_400(self, _renderer):
+    def test_create_with_invalid_document_returns_400(self, field, doc, message, _renderer):
         response = self.client.post(
             f"/api/projects/{self.team.id}/messaging_templates/",
             data={
                 "name": "Agent template",
-                "content": {"email": {"subject": "Hi", "design": {"emailDocument": {"doc": {"type": "doc"}}}}},
+                field: {"email": {"subject": "Hi", "design": {"emailDocument": {"doc": doc}}}},
                 "type": "email",
             },
             format="json",
         )
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
-        assert "can't open in the editor" in str(response.json())
+        assert message in str(response.json())
 
     @patch("products.messaging.backend.presentation.views.message_templates.render_design_html")
     def test_create_with_design_and_html_keeps_submitted_html(self, mock_render):

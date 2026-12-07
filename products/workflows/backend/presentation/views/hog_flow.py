@@ -143,7 +143,7 @@ from products.cdp.backend.presentation.serializers import (
     require_viewer_access_to_added_actions,
 )
 from products.cohorts.backend.facade.api import get_cohort_ref
-from products.messaging.backend.facade.api import edit_document_email, render_document_email
+from products.messaging.backend.facade.api import edit_document_email, has_email_document, render_document_email
 from products.messaging.backend.facade.categories import MessageCategoryMissing, get_category
 from products.messaging.backend.facade.contracts import MarketingTemplate, TemplateNotSendable
 from products.messaging.backend.facade.templates import (
@@ -1949,6 +1949,65 @@ class HogFlowActionConfigField(serializers.JSONField):
     pass
 
 
+MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE = 20
+_DOCUMENT_EMAIL_ACTION_TYPES = ("function_email", SANDBOX_EMAIL_ACTION_TYPE)
+
+
+def _document_email_value(action: dict) -> dict | None:
+    if action.get("type") not in _DOCUMENT_EMAIL_ACTION_TYPES:
+        return None
+    email = ((action.get("config") or {}).get("inputs") or {}).get("email")
+    value = email.get("value") if isinstance(email, dict) else None
+    return value if isinstance(value, dict) else None
+
+
+def _stored_action_email_value(workflow: Any, action_id: Any) -> dict | None:
+    draft = getattr(workflow, "draft", None)
+    if not action_id or workflow is None:
+        return None
+    for actions in (
+        (draft or {}).get("actions") if isinstance(draft, dict) else None,
+        getattr(workflow, "actions", None),
+    ):
+        for stored in actions if isinstance(actions, list) else []:
+            if isinstance(stored, dict) and stored.get("id") == action_id:
+                email = ((stored.get("config") or {}).get("inputs") or {}).get("email")
+                value = email.get("value") if isinstance(email, dict) else None
+                return value if isinstance(value, dict) else None
+    return None
+
+
+def _needs_document_render(value: dict) -> bool:
+    design = value.get("design")
+    return "html" not in value and has_email_document(design if isinstance(design, dict) else None)
+
+
+def _prerender_key(value: dict, previous: dict | None) -> str:
+    return json.dumps([value, previous], sort_keys=True, default=str)
+
+
+def _prerender_email_documents(workflow: Any, actions: list[dict]) -> dict[str, Any]:
+    """Each document-only email in `actions`, rendered against `workflow`, keyed by what it was rendered from. A
+    locked write uses these instead of starting node processes while it holds the workflow's row."""
+    prerendered: dict[str, Any] = {}
+    for step in actions:
+        value = _document_email_value(step) if isinstance(step, dict) else None
+        if value is None or not _needs_document_render(value):
+            continue
+        if len(prerendered) >= MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE:
+            raise serializers.ValidationError(
+                {"actions": f"One save can render at most {MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE} email documents."}
+            )
+        previous = _stored_action_email_value(workflow, step.get("id"))
+        rendered = deepcopy(value)
+        try:
+            render_document_email(rendered, previous, error_key="inputs")
+            prerendered[_prerender_key(value, previous)] = rendered
+        except serializers.ValidationError as error:
+            prerendered[_prerender_key(value, previous)] = error
+    return prerendered
+
+
 class HogFlowActionSerializer(serializers.Serializer):
     # max_length bounds every downstream copy of the id (edges, action_redirects, worker cache);
     # real ids are short generated slugs, so 200 is generous.
@@ -2517,21 +2576,9 @@ class HogFlowActionSerializer(serializers.Serializer):
         return self.context["_sandbox_adoption_enabled"]
 
     def _stored_email_value(self, action_id: Any) -> dict | None:
-        # The stored workflow is a HogFlow, or the WorkflowEditState a locked write validates against.
-        instance = getattr(self.root, "instance", None) or self.context.get("instance")
-        draft = getattr(instance, "draft", None)
-        if not action_id or instance is None:
-            return None
-        for actions in (
-            (draft or {}).get("actions") if isinstance(draft, dict) else None,
-            getattr(instance, "actions", None),
-        ):
-            for stored in actions if isinstance(actions, list) else []:
-                if isinstance(stored, dict) and stored.get("id") == action_id:
-                    email = ((stored.get("config") or {}).get("inputs") or {}).get("email")
-                    value = email.get("value") if isinstance(email, dict) else None
-                    return value if isinstance(value, dict) else None
-        return None
+        return _stored_action_email_value(
+            getattr(self.root, "instance", None) or self.context.get("instance"), action_id
+        )
 
     def validate(self, data: dict[str, Any]) -> dict[str, Any]:
         is_draft = self.context.get("is_draft")
@@ -2540,10 +2587,28 @@ class HogFlowActionSerializer(serializers.Serializer):
         # time rather than being silently stored and surfacing only at enable.
         strict = _should_validate_strictly(self.context, is_draft)
 
-        email_value = ((data.get("config") or {}).get("inputs") or {}).get("email")
-        if isinstance(email_value, dict) and isinstance(email_value.get("value"), dict):
-            # A document without html comes from an agent writing in the email editor's format.
-            render_document_email(email_value["value"], self._stored_email_value(data.get("id")), error_key="inputs")
+        email = _document_email_value(data)
+        if email is not None:
+            previous_email = self._stored_email_value(data.get("id"))
+            prerendered = self.context.get("prerendered_emails")
+            if prerendered is not None and _needs_document_render(email):
+                # A locked write takes the render made before the lock; one that no longer matches means the
+                # workflow moved in between.
+                rendered = prerendered.get(_prerender_key(email, previous_email))
+                if rendered is None:
+                    raise StaleWorkflowUpdateError()
+                if isinstance(rendered, serializers.ValidationError):
+                    raise serializers.ValidationError(rendered.detail)
+                email.clear()
+                email.update(deepcopy(rendered))
+            elif render_document_email(email, previous_email, error_key="inputs"):
+                self.context["_email_document_renders"] = self.context.get("_email_document_renders", 0) + 1
+                if self.context["_email_document_renders"] > MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE:
+                    raise serializers.ValidationError(
+                        {
+                            "inputs": f"One save can render at most {MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE} email documents."
+                        }
+                    )
 
         if data.get("type") == SANDBOX_EMAIL_ACTION_TYPE:
             return self._validate_sandbox_email(data, strict=strict)
@@ -7024,10 +7089,17 @@ class HogFlowViewSet(
             )
 
     def _validate_locked_content(
-        self, state: WorkflowEditState, data: dict, enforce_graph_structure: bool = False, stages_draft: bool = False
+        self,
+        state: WorkflowEditState,
+        data: dict,
+        enforce_graph_structure: bool = False,
+        stages_draft: bool = False,
+        prerendered_emails: Optional[dict[str, Any]] = None,
     ) -> dict:
         # Runs inside the write's row lock, against the locked row the service passes in.
         serializer = self.get_serializer(state, data=data, partial=True)
+        if prerendered_emails is not None:
+            serializer.context["prerendered_emails"] = prerendered_emails
         if enforce_graph_structure:
             # The surgical endpoints are the paths where structural corruption would be newly introduced,
             # so they enforce graph validation as a hard error (unlike the lenient full-save path).
@@ -7120,6 +7192,18 @@ class HogFlowViewSet(
         # Authorize + team-scope via the normal lookup; the service re-reads FOR UPDATE inside the transaction.
         workflow_ref = self._workflow_ref()
 
+        # Email documents render in node processes, so they render here, against the unlocked row, the way the
+        # locked section will base the edit; if the row moves before the lock, the apply conflicts.
+        unlocked = self._edit_state()
+        if self._stages_surgical_edit(unlocked) and unlocked.draft:
+            unlocked_actions = list(unlocked.draft.get("actions") or [])
+            unlocked_edges = list(unlocked.draft.get("edges") or [])
+        else:
+            unlocked_actions, unlocked_edges = list(unlocked.actions or []), list(unlocked.edges or [])
+        prerendered = _prerender_email_documents(
+            unlocked, apply_graph_operations(unlocked_actions, unlocked_edges, operations)[0]
+        )
+
         def edit(state: WorkflowEditState, base_actions: list[dict], base_edges: list[dict]) -> dict:
             new_actions, new_edges = apply_graph_operations(base_actions, base_edges, operations)
             return self._validate_locked_content(
@@ -7127,6 +7211,7 @@ class HogFlowViewSet(
                 {"actions": new_actions, "edges": new_edges},
                 enforce_graph_structure=True,
                 stages_draft=self._stages_surgical_edit(state),
+                prerendered_emails=prerendered,
             )
 
         try:

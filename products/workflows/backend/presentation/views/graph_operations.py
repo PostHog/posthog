@@ -3,6 +3,7 @@ from typing import Any, NoReturn
 
 from rest_framework import serializers
 
+from products.messaging.backend.facade.api import email_document_size_problem
 from products.workflows.backend.facade.content import deep_merge
 
 # Surgical, id-addressed edits to a workflow graph (actions + edges). The caller sends a small,
@@ -73,9 +74,13 @@ def apply_graph_operations(
             action = actions_by_id.get(op["id"])
             if action is None:
                 _fail(f"update_action: action '{op['id']}' not found")
-            if _email_document(op["patch"]) is None:
+            sent_doc = _email_document(op["patch"])
+            if sent_doc is None:
                 deep_merge(action, op["patch"])
                 continue
+            problem = email_document_size_problem(sent_doc, check_size=False)
+            if problem:
+                _fail(f"update_action: {problem}")
             stored_doc = deepcopy(_email_document(action))
             stored_value = _email_value(action)
             stored_html = stored_value.get("html") if isinstance(stored_value, dict) else None

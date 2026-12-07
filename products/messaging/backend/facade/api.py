@@ -32,9 +32,11 @@ __all__ = [
     "apply_design_operations",
     "build_push_config",
     "edit_document_email",
+    "email_document_size_problem",
     "find_template_ids_containing",
     "find_template_team_ids_containing",
     "get_template_email_content",
+    "has_email_document",
     "is_push_integration_kind",
     "list_email_templates",
     "render_design_html",
@@ -66,6 +68,16 @@ def validate_design(design: dict) -> list[str]:
 def render_design_html(design: dict[str, Any]) -> str:
     """Raises UnlayerNotConfiguredError or UnlayerRenderError."""
     return render_unlayer_design(design)
+
+
+def has_email_document(design: dict[str, Any] | None) -> bool:
+    """Whether an email's design holds an editor document."""
+    return email_document.document_of(design) is not None
+
+
+def email_document_size_problem(value: dict[str, Any], *, check_size: bool = True) -> str | None:
+    """Why an email document, or a node or patch for one, is too big or too deep to take, or None when it isn't."""
+    return email_document.document_size_problem(value, check_size=check_size)
 
 
 def render_email_document(doc: dict[str, Any]) -> RenderedEmailDocument:
