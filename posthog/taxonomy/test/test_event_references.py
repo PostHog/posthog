@@ -18,15 +18,15 @@ from posthog.models.organization import OrganizationMembership
 from posthog.resource_references.contracts import ResourceReferenceType
 from posthog.taxonomy.event_references import REFERENCE_CAP, take_round_robin
 
-from products.access_control.backend.models.access_control import AccessControl
+from products.access_control.backend.facade.testing import create_access_control
 from products.actions.backend.facade.testing import create_action
-from products.cdp.backend.models.hog_functions import HogFunction
-from products.cohorts.backend.models.cohort import Cohort
-from products.event_definitions.backend.models import EventDefinition
+from products.cdp.backend.facade.models import HogFunction
+from products.cohorts.backend.facade.testing import create_cohort_for_test
+from products.event_definitions.backend.facade.testing import create_event_definition
 from products.experiments.backend.facade.testing import create_experiment, create_saved_metric, link_saved_metric
-from products.feature_flags.backend.models.feature_flag import FeatureFlag
-from products.product_analytics.backend.models.insight import Insight
-from products.surveys.backend.models import Survey
+from products.feature_flags.backend.facade.testing import create_flag_for_test
+from products.product_analytics.backend.facade.models import Insight
+from products.surveys.backend.facade.testing import create_survey_for_test
 from products.workflows.backend.facade.testing import create_workflow_for_test
 
 EVENT = "signed up"
@@ -63,7 +63,7 @@ class _Fixtures:
 
     def experiment(self, team: Team, *, node: dict[str, Any], gone: bool = False) -> list[str]:
         def flag() -> int:
-            return FeatureFlag.objects.create(team=team, key=f"flag-{self._name()}".replace(" ", "-")).id
+            return create_flag_for_test(team_id=team.id, key=f"flag-{self._name()}".replace(" ", "-"))
 
         metric = {"kind": "ExperimentMetric", "metric_type": "mean", "source": node}
         if gone:
@@ -127,18 +127,18 @@ class _Fixtures:
                 **sequence,
             },
         ):
-            cohort = Cohort.objects.create(
-                team=team,
+            cohort_id = create_cohort_for_test(
+                team_id=team.id,
                 name=self._name(),
                 deleted=gone,
                 filters={"properties": {"type": "AND", "values": [{"type": "AND", "values": [condition]}]}},
             )
-            ids.append(str(cohort.id))
+            ids.append(str(cohort_id))
         legacy_group = {"event_id": node["event"]} if node["kind"] == "EventsNode" else {"action_id": node["id"]}
-        legacy = Cohort.objects.create(
-            team=team, name=self._name(), deleted=gone, filters={}, groups=[{**legacy_group, "days": 7}]
+        legacy_id = create_cohort_for_test(
+            team_id=team.id, name=self._name(), deleted=gone, filters={}, groups=[{**legacy_group, "days": 7}]
         )
-        ids.append(str(legacy.id))
+        ids.append(str(legacy_id))
         return [] if gone else ids
 
     def hog_function(self, team: Team, *, node: dict[str, Any], gone: bool = False) -> list[str]:
@@ -190,10 +190,7 @@ class _Fixtures:
     def survey(self, team: Team, *, node: dict[str, Any], gone: bool = False) -> list[str]:
         ids = []
         for conditions in self._display_conditions(node):
-            survey = Survey.objects.create(
-                team=team, name=self._name(), type="popover", archived=gone, conditions=conditions
-            )
-            ids.append(str(survey.id))
+            ids.append(create_survey_for_test(team_id=team.id, name=self._name(), archived=gone, conditions=conditions))
         return [] if gone else ids
 
 
@@ -222,12 +219,12 @@ class TestEventReferences(APIBaseTest):
         self.feature_enabled = flag.start()
         self.addCleanup(flag.stop)
         self.fixtures = _Fixtures()
-        self.definition = EventDefinition.objects.create(team=self.team, project=self.team.project, name=EVENT)
+        self.definition_id = create_event_definition(team_id=self.team.id, project_id=self.team.project_id, name=EVENT)
         self.other_team = Team.objects.create(organization=self.organization, name="Other project")
 
     def _references(self, **headers: str) -> list[dict[str, Any]]:
         response = self.client.get(
-            f"/api/projects/{self.team.id}/event_definitions/{self.definition.id}/references/", headers=headers
+            f"/api/projects/{self.team.id}/event_definitions/{self.definition_id}/references/", headers=headers
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
         return response.json()
@@ -239,7 +236,7 @@ class TestEventReferences(APIBaseTest):
         self.fixtures.insight(self.team, node=_events_node(EVENT))
         self.feature_enabled.side_effect = lambda key, *args, **kwargs: False
 
-        response = self.client.get(f"/api/projects/{self.team.id}/event_definitions/{self.definition.id}/references/")
+        response = self.client.get(f"/api/projects/{self.team.id}/event_definitions/{self.definition_id}/references/")
 
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
@@ -330,16 +327,16 @@ class TestEventReferences(APIBaseTest):
         self.organization.save()
         [visible] = self.fixtures.insight(self.team, node=_events_node(EVENT))
         [hidden] = self.fixtures.insight(self.team, node=_events_node(EVENT))
-        AccessControl.objects.create(
-            team=self.team,
+        create_access_control(
+            team_id=self.team.id,
             resource="insight",
             resource_id=str(Insight.objects.get(short_id=hidden).id),
             access_level="none",
         )
         denied_environment = Team.objects.create(organization=self.organization, project=self.team.project)
         self.fixtures.insight(denied_environment, node=_events_node(EVENT))
-        AccessControl.objects.create(
-            team=denied_environment,
+        create_access_control(
+            team_id=denied_environment.id,
             resource="project",
             resource_id=str(denied_environment.id),
             access_level="none",

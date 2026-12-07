@@ -935,12 +935,9 @@ class TestActionApi(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         ]
         self.organization.save()
         action = Action.objects.create(team=self.team, name="test action", steps_json=[{"event": "$pageview"}])
-        query = {
-            "kind": "DataTableNode",
-            "source": {"kind": "TrendsQuery", "series": [{"kind": "ActionsNode", "id": action.id}]},
-        }
-        visible = Insight.objects.create(team=self.team, name="Visible insight", query=query)
-        hidden = Insight.objects.create(team=self.team, name="Hidden insight", query=query)
+        filters = {"actions": [{"id": action.id, "type": "actions"}]}
+        visible = Insight.objects.create(team=self.team, name="Visible insight", filters=filters)
+        hidden = Insight.objects.create(team=self.team, name="Hidden insight", filters=filters)
         create_access_control(team_id=self.team.id, resource="insight", resource_id=str(hidden.id), access_level="none")
         denied_environment = Team.objects.create(organization=self.organization, project=self.team.project)
         Cohort.objects.create(
