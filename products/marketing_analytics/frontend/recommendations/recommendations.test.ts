@@ -319,6 +319,32 @@ describe('recommendations', () => {
                 expected: [{ direction: 'invest', currency: 'USD', amount: 1000 }],
             },
             {
+                name: 'search partner savings overlap the search term they bought',
+                rows: [
+                    campaignRow('search_settings', 'Generic', 400, 'save'),
+                    recommendation({ subject: 'partner search', campaign: 'Generic', impact: 400 }),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 400 }],
+            },
+            {
+                name: 'the larger network saving covers smaller search term savings',
+                rows: [
+                    campaignRow('search_settings', 'Generic', 400, 'save'),
+                    recommendation({ subject: 'partner search', campaign: 'Generic', impact: 150 }),
+                    recommendation({ subject: 'other search', campaign: 'Generic', impact: 100 }),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 400 }],
+            },
+            {
+                name: 'search term savings that add up past the network saving count instead',
+                rows: [
+                    campaignRow('search_settings', 'Generic', 400, 'save'),
+                    recommendation({ subject: 'partner search', campaign: 'Generic', impact: 250 }),
+                    recommendation({ subject: 'other search', campaign: 'Generic', impact: 250 }),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 500 }],
+            },
+            {
                 name: 'keep and zero amounts stay out',
                 rows: [
                     campaignRow('brand_overlap', 'Brand', 5000, 'keep'),

@@ -52,7 +52,7 @@ export const RECOMMENDATION_RULE_DESCRIPTIONS: Record<MarketingAnalyticsRecommen
     conversion_mismatch:
         'Google Ads counts at least 3 times the conversions your PostHog goals count, because it may count other actions, or PostHog may not tie the visits to your campaigns.',
     search_settings:
-        'Search campaigns that spend on search partners or the Display Network at 1.5 times or more the cost per conversion on Google Search.',
+        'Search campaigns that spend on search partners or the Display Network at 1.5 times or more the cost per Google Ads conversion on Google Search.',
     ad_copy:
         'Search ad groups with at least 1% of spend that have no enabled responsive search ad, or, with 1,000 or more impressions a month, only one enabled responsive search ad, or none rated Good or Excellent for ad strength.',
 }
@@ -273,7 +273,17 @@ function campaignOf(recommendation: MarketingAnalyticsRecommendation): string | 
 
 // The account-wide total, where overlapping recommendations on one campaign count once and "keep" stays out.
 export function summarizeImpact(recommendations: MarketingAnalyticsRecommendation[]): RecommendationTotal[] {
-    const byCampaign = new Map<string, { whole: number; rest: number; direction: Direction; currency: string | null }>()
+    const byCampaign = new Map<
+        string,
+        {
+            whole: number
+            network: number
+            searchTerms: number
+            rest: number
+            direction: Direction
+            currency: string | null
+        }
+    >()
     recommendations.forEach((recommendation, index) => {
         const { impact, impactDirection: direction } = recommendation
         if (!impact || direction === 'keep') {
@@ -282,18 +292,24 @@ export function summarizeImpact(recommendations: MarketingAnalyticsRecommendatio
         const currency = recommendation.currency ?? null
         const campaign = campaignOf(recommendation) ?? `#${index}`
         const key = `${direction}|${currency}|${campaign}`
-        const bucket = byCampaign.get(key) ?? { whole: 0, rest: 0, direction, currency }
+        const bucket = byCampaign.get(key) ?? { whole: 0, network: 0, searchTerms: 0, rest: 0, direction, currency }
         if (WHOLE_CAMPAIGN_RULES[direction]?.includes(recommendation.rule)) {
             bucket.whole = Math.max(bucket.whole, impact)
+        } else if (recommendation.rule === 'search_settings') {
+            bucket.network = Math.max(bucket.network, impact)
+        } else if (recommendation.level === 'search_term') {
+            bucket.searchTerms += impact
         } else {
             bucket.rest += impact
         }
         byCampaign.set(key, bucket)
     })
     const totals = new Map<string, RecommendationTotal>()
-    for (const { whole, rest, direction, currency } of byCampaign.values()) {
+    for (const { whole, network, searchTerms, rest, direction, currency } of byCampaign.values()) {
+        // Search partner spend also shows up as search terms, so both savings can count the same money.
+        const partial = rest + Math.max(network, searchTerms)
         // Reviewing a campaign covers every saving inside it; a budget raise and new keywords add up.
-        const amount = direction === 'save' ? Math.max(whole, rest) : whole + rest
+        const amount = direction === 'save' ? Math.max(whole, partial) : whole + network + searchTerms + rest
         const key = `${direction}|${currency}`
         const total = totals.get(key) ?? { direction, currency, amount: 0 }
         total.amount += amount
