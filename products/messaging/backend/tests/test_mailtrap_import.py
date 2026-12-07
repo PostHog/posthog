@@ -128,6 +128,13 @@ class TestMailtrapImport(_MailtrapTestCase):
         assert last_ids[-2:] == [None, self.state.account["suppressions"][999]["id"]]
         assert run.status == "completed"
 
+    def test_the_suppressions_memory_cap_counts_what_each_address_keeps(self) -> None:
+        run = runs.start_run(self.team.id, "mailtrap", ["suppressions"], FULL_TOKEN, self.user.id)
+
+        # Each kept address takes several times its characters in memory, which the cap has to count.
+        with patch.object(mailtrap, "MAX_SUPPRESSION_BYTES", 2000), self.assertRaises(ImportTooLarge):
+            runs.run_step(self.team.id, run.id, "suppressions", attempt=1)
+
     def test_contacts_fill_a_cohort_per_list_with_fields_and_leave_out_who_unsubscribed(self) -> None:
         people = PeopleImportRecorder(self)
         # More than one page of 50, so the second page needs the token of the first.

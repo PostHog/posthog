@@ -5,6 +5,7 @@ the contacts fills every cohort. Mailtrap's API has no automations or campaign c
 Contacts become people only in the contacts step, matched by email.
 """
 
+import sys
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -79,8 +80,8 @@ INVALID_TOKEN_MESSAGE = (
     "Mailtrap rejected this API token. Check that you copied all of it, and that it hasn't expired or been deleted."
 )
 CANNOT_READ_MESSAGE = (
-    "This Mailtrap API token can't read {what}. Give it access to the whole account on Mailtrap's API tokens page, "
-    "or leave {what} out of this import."
+    "This Mailtrap API token can't read {what}. Give it viewer access to {what} on Mailtrap's API tokens page, or "
+    "leave {what} out of this import."
 )
 LOST_ACCESS_MESSAGE = (
     "Mailtrap stopped accepting this API token during the import. Check it's still active and import again."
@@ -102,6 +103,8 @@ SUPPRESSION_BATCH_SIZE = 1000
 MAX_SUPPRESSION_ENTRIES = 500_000
 # The whole list stays in memory until it's saved, so one large account can't fill the worker's memory.
 MAX_SUPPRESSION_BYTES = 200 * 1024 * 1024
+# What one kept address holds besides its strings, rounded up: its entry, its record, its timestamp and an empty set.
+SUPPRESSION_ENTRY_OVERHEAD_BYTES = 512
 # Unsubscribed contacts one opt-outs run reads, so a cursor that never ends can't page forever.
 MAX_OPT_OUT_CONTACTS = 500_000
 TOO_MANY_SUPPRESSIONS_MESSAGE = (
@@ -153,9 +156,9 @@ class MailtrapImportProvider(ImportProvider):
     retains_credentials = False
     api_key_label = "Mailtrap API token"
     api_key_help = (
-        "Create a token with access to the whole account, so it can read your contacts, suppressions, templates and "
-        "domains. PostHog only reads from your account, deletes the token as soon as the import ends, and asks for it "
-        "again next time."
+        "Create a token just for this import, with viewer access to only what the steps you pick read: contacts, "
+        "suppressions, templates or sending domains. PostHog only reads from your account, deletes the token as soon "
+        "as the import ends, and asks for it again next time. Delete it in Mailtrap once you're done importing."
     )
     api_key_url = "https://mailtrap.io/api-tokens"
     not_imported = (
@@ -357,7 +360,7 @@ def _read_suppressions(client: MailtrapClient) -> _SuppressionList:
     read = invalid = unknown = held_bytes = 0
     for page in client.suppression_pages():
         read += len(page.data)
-        held_bytes += sum(len(str(entry.get("email") or "")) + len(_diagnostic(entry) or "") for entry in page.data)
+        held_bytes += sum(map(_held_bytes, page.data))
         if read > MAX_SUPPRESSION_ENTRIES or held_bytes > MAX_SUPPRESSION_BYTES:
             raise ImportTooLarge(TOO_MANY_SUPPRESSIONS_MESSAGE)
         for entry in page.data:
@@ -365,6 +368,13 @@ def _read_suppressions(client: MailtrapClient) -> _SuppressionList:
             invalid += outcome == "invalid"
             unknown += outcome == "unknown"
     return _SuppressionList(by_address=by_address, invalid=invalid, unknown=unknown)
+
+
+def _held_bytes(entry: dict[str, Any]) -> int:
+    """The memory an entry's address keeps until the list is saved, counted as Python stores it, so an address with
+    accents or emoji counts more than its characters."""
+    email = str(entry.get("email") or "")
+    return sys.getsizeof(email) + sys.getsizeof(_diagnostic(entry) or "") + SUPPRESSION_ENTRY_OVERHEAD_BYTES
 
 
 def _add_suppression(
