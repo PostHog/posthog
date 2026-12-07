@@ -15,7 +15,7 @@ PostHog's adapter for PostMono.
 
 - No reader returns a partial list. A reader that cannot read its source raises, so no model is written and CI falls back to the full run ([Readers](README.md#readers)).
 - The adapter uses the standard library only, so it runs before any environment sync.
-- A change that can move a plan builds the model, runs `postmono check`, and runs the replay gate in [`tools/postmono-replay`](../postmono-replay/README.md#running-it); the pull request states its numbers. A reader change also runs `model_diff.py` ([Reviewing a reader change](README.md#reviewing-a-reader-change)).
+- A change that can move a plan builds the model, runs `postmono check`, and runs the replay gate, which runs outside this repo next to the recorded CI runs it replays (team-devex runs it); the pull request states its numbers. A reader change also gets a model diff ([Reviewing a reader change](README.md#reviewing-a-reader-change)).
 
 ## Tests
 

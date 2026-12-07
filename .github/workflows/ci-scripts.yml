@@ -48,15 +48,14 @@ on:
             - manage.py
             # test_hoglint_run.py holds hoglint_run.py's pins to the dev group's
             # Hoglint pin and the locked Django, and a bump of either moves them.
-            # They also pin PostMono's planner, so a pin bump runs the adapter and
-            # replay tests against the new planner.
+            # They also pin PostMono's planner, so a pin bump runs the adapter
+            # tests against the new planner.
             - pyproject.toml
             - uv.lock
-            # PostMono's PostHog adapter and the replay gate. The adapter's tests build the
+            # PostMono's PostHog adapter. Its tests build the
             # model from this repo, so the policy and the sources its readers parse start them too.
             - postmono.toml
             - tools/postmono-posthog/**
-            - tools/postmono-replay/**
             - products/conftest.py
             - pytest.ini
             - hoglint.toml
@@ -198,14 +197,9 @@ jobs:
         timeout-minutes: 15
         steps:
             - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-            # The replay tests drive the old planner, which B2 removed, from the last revision that had it.
-            - name: Fetch the old planner revision
-              run: git fetch --no-tags --depth=1 origin "$(cat tools/postmono-replay/OLD_PLANNER_REVISION)"
             - name: Install uv
               uses: ./.github/actions/setup-uv
               with:
                   enable-cache: false
             - name: Adapter tests
               run: uv run --locked --only-group postmono-test python -m pytest tools/postmono-posthog
-            - name: Replay gate tests
-              run: uv run --locked --only-group postmono-test python -m pytest tools/postmono-replay

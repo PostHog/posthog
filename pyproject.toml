@@ -335,7 +335,7 @@ proto-codegen = [
 # PostMono, the backend test planner, from PostHog/postmono at the commit [tool.uv.sources] pins. CI runs it with
 # `uv run --locked --only-group postmono`, which installs it alone, without the project's dependencies.
 postmono = ["postmono"]
-# The replay gate's tests: the planner plus pytest at the dev group's pin.
+# The adapter's tests: the planner plus pytest at the dev group's pin.
 postmono-test = [
     { include-group = "postmono" },
     "pytest~=9.1.1",

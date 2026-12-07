@@ -22,8 +22,8 @@ Print the selection in the shape `tools/test_selection_verdict.py` reads:
 This selection decides nothing in CI: only the verdict job reads it. PostMono (PostHog/postmono) decides which
 backend tests run, and it takes the Django subset from a stamped selector evidence file
 (https://github.com/PostHog/postmono/blob/main/REFERENCE.md#selector-evidence), which snob writes. For this selector to decide, it becomes a
-producer of that file in `tools/postmono-posthog`, the policy names it in `subset_from`, and the replay gate in
-`tools/postmono-replay` proves the change. It does not get its own path into the workflow.
+producer of that file in `tools/postmono-posthog`, the policy names it in `subset_from`, and the replay gate proves the
+change. It does not get its own path into the workflow.
 """
 
 from __future__ import annotations

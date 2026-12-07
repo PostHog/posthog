@@ -6,7 +6,7 @@ The core, [PostHog/postmono](https://github.com/PostHog/postmono), names no repo
 - **The model builder.** PostHog's `postmono.toml` holds only decisions, each with its reason. `model` reads it, fills every list that the repo already states (CI path filters, `pytest.ini`, the Django matrix, the evidence producers, `products/`), and writes the full policy as JSON. This is the `[model] builder` that the core's [Policies built from the repo](https://github.com/PostHog/postmono/blob/main/REFERENCE.md#policies-built-from-the-repo) describes.
 - **The evidence envelope.** `StampedEvidenceWriter` stamps and writes the evidence files of PostHog's Python producers.
 
-The adapter, the core and the [replay gate](../postmono-replay/README.md) are owned by `team-devex` (each directory's `owners.yaml`).
+The adapter is owned by `team-devex` (`owners.yaml`), as are the core and the replay gate.
 The plan job's id `turbo-discover` and the script name `turbo-discover.js` are historical: neither uses Turbo any more.
 
 ## My PR ran unexpected tests
@@ -73,7 +73,7 @@ A product or variant **deferred to `queue`** runs in the Trunk merge queue, befo
 - **Decisions** are in `postmono.toml` at the repo root, each with a comment that gives its reason. The core reference documents the [policy tables](https://github.com/PostHog/postmono/blob/main/REFERENCE.md#the-policy-file), and [Keys only the adapter reads](#keys-only-the-adapter-reads) lists PostHog's own.
 - **Derived lists** come from the repo, as the [readers table](#readers) says. To change one, change its source, such as the `backend` paths filter in `.depot/workflows/ci-backend.yml` or `pytest.ini`.
 
-A change to either can move every plan. Build the model, run `postmono check`, and run the [replay gate](../postmono-replay/README.md#running-it); the pull request states its numbers.
+A change to either can move every plan. Build the model, run `postmono check`, and run the replay gate, which runs outside this repo next to the recorded CI runs it replays (team-devex runs it); the pull request states its numbers.
 
 ## How it runs in CI
 
@@ -171,8 +171,8 @@ The core reference's [Stamps](https://github.com/PostHog/postmono/blob/main/REFE
 
 ## Reviewing a reader change
 
-`tools/postmono-replay/model_diff.py` lists every file whose class differs between a hand-written policy and the model, which is how a change to a reader is reviewed.
-Then run the [replay gate](../postmono-replay/README.md#running-it) with the model.
+The replay gate's model diff lists every file whose class differs between the model before and after the change, which is how a change to a reader is reviewed.
+Then run the replay gate with the new model.
 
 ## Tests
 
