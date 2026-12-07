@@ -36,6 +36,8 @@ BLOCKQUOTE_MARKER_PATTERN = re.compile(r"^\s*(?:>\s?)+")
 LINK_TARGET_PATTERN = re.compile(r"\]\([^)]*\)|https?://\S+")
 CODE_FENCE_PATTERN = re.compile(r"^\s*(?P<marker>`{3,}|~{3,})(?P<info>.*)$")
 SOURCE_DIFF_ATTACHMENT_NAME = "knowledge-writer-source.diff"
+SOURCE_FILE_HEADER = "==> {path} <=="
+SOURCE_FILE_TEXT_PATTERN = re.compile(r"^==> [^\n]+ <==$.*?(?=^diff --git |\Z)", re.MULTILINE | re.DOTALL)
 HARNESS_FOLDER = ".posthog"
 START_ARGUMENT = "start"
 WRITER_QUOTES_PATH = ".git/writer-quotes.json"
@@ -908,14 +910,30 @@ def is_quoted(quote: str, normalized_text: str) -> bool:
     return len(normalized_quote) >= MIN_QUOTE_CHARACTERS and normalized_quote in normalized_text
 
 
-def added_page_lines(changed_files: list[dict]) -> list[str]:
-    added_lines = (
-        line
+def page_patches(changed_files: list[dict]) -> list[str]:
+    return [
+        changed_file["patch"]
         for changed_file in changed_files
         if changed_file["filename"].endswith(DOCS_SOURCE_EXTENSIONS) and isinstance(changed_file.get("patch"), str)
-        for line in added_body_lines(changed_file["patch"])
-    )
+    ]
+
+
+def added_page_lines(changed_files: list[dict]) -> list[str]:
+    added_lines = (line for patch in page_patches(changed_files) for line in added_body_lines(patch))
     return list(dict.fromkeys(line for line in added_lines if is_groundable_line(line)))
+
+
+def version_numbers(text: str) -> set[str]:
+    return {version.removeprefix("v") for version in VERSION_PATTERN.findall(text)}
+
+
+def unstated_version_lines(changed_files: list[dict], source_text: str) -> list[str]:
+    removed_text = "\n".join(
+        line for patch in page_patches(changed_files) for line in patch.split("\n") if line.startswith("-")
+    )
+    source_diff = SOURCE_FILE_TEXT_PATTERN.sub("", source_text)
+    stated_versions = version_numbers(source_diff) | version_numbers(removed_text)
+    return [line for line in added_page_lines(changed_files) if not stated_versions.issuperset(version_numbers(line))]
 
 
 def added_body_lines(patch: str) -> list[str]:
@@ -1336,8 +1354,8 @@ def sandbox_change_check(settings: SandboxChangeSettings) -> int:
         show_agent(f"warning: {warning}")
     if companion.refused_path is not None:
         change.problems.append(companion_problem(companion.refused_path, change, settings))
-    for line in ungrounded_lines(change.changed_files):
-        show_agent(f"warning: no quote from the source change backs this added line: {line}")
+    for warning in source_warnings(change.changed_files):
+        show_agent(f"warning: {warning}")
     for page_path in extra_pages(change.changed_files, settings.docs_folders, settings.routed_page_keys):
         show_agent(f"warning: {page_path}: edits an existing page outside the pages likely affected")
     change.problems.extend(dense_block_problems(change.changed_files, change.base_texts, change.head_texts))
@@ -1646,7 +1664,7 @@ def applicable_rules_files(changed_files: list[dict], docs_folders: tuple[str, .
     return sorted(path.decode("utf-8", "replace") for path in listed.split(b"\0") if path)
 
 
-def ungrounded_lines(changed_files: list[dict]) -> list[str]:
+def source_warnings(changed_files: list[dict]) -> list[str]:
     page_lines = added_page_lines(changed_files)
     if not page_lines:
         return []
@@ -1654,9 +1672,20 @@ def ungrounded_lines(changed_files: list[dict]) -> list[str]:
     if not source_paths:
         show_agent("The source change is not attached, so the server checks each added line against it.")
         return []
-    quotable = quotable_source(source_paths[0].read_text(errors="replace"))
+    source_text = source_paths[0].read_text(errors="replace")
+    quotable = quotable_source(source_text)
     quote_by_line = read_quotes()
-    return [line for line in page_lines if not is_quoted(quote_by_line.get(normalized(line), ""), quotable)]
+    return [
+        *(
+            f"no quote from the source change backs this added line: {line}"
+            for line in page_lines
+            if not is_quoted(quote_by_line.get(normalized(line), ""), quotable)
+        ),
+        *(
+            f"this added line names a version number the source change does not state: {line}"
+            for line in unstated_version_lines(changed_files, source_text)
+        ),
+    ]
 
 
 def read_quotes() -> dict[str, str]:

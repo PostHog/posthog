@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from posthog.llm.gateway_client import build_anthropic_client, trace_id_from_seed
 
 from ...merge_check.sources import GitHubReader, LandedChange, read_diff_by_path, read_page_sources
-from .docs_pages import added_page_lines, is_quoted, quotable_source
+from .docs_pages import SOURCE_FILE_HEADER, added_page_lines, is_quoted, quotable_source, unstated_version_lines
 from .records import SourceChange
 
 logger = structlog.get_logger(__name__)
@@ -56,8 +56,9 @@ def ground_draft(
     commit_sha = next((source.commit_sha for source in github_by_source if source.commit_sha is not None), None)
     if source_text is None or commit_sha is None:
         return GROUNDING_NOT_RUN
+    lines_with_unstated_version = frozenset(unstated_version_lines(changed_files, source_text))
     try:
-        return grounded_lines(page_lines, source_text, commit_sha)
+        return grounded_lines(page_lines, source_text, commit_sha, lines_with_unstated_version)
     except Exception:
         logger.warning("knowledge_writer_grounding_failed", commit_sha=commit_sha, exc_info=True)
         return GROUNDING_NOT_RUN
@@ -101,10 +102,12 @@ def modified_file_text(github: GitHubReader, repository: str, commit_sha: str, d
     text_by_path = read_page_sources(
         github, repository, {path: path for path in modified_paths}, docs_commit_sha=commit_sha
     )
-    return "".join(f"\n==> {path} <==\n{text}" for path, text in text_by_path.items())
+    return "".join(f"\n{SOURCE_FILE_HEADER.format(path=path)}\n{text}" for path, text in text_by_path.items())
 
 
-def grounded_lines(page_lines: list[str], source_text: str, commit_sha: str) -> GroundingResult:
+def grounded_lines(
+    page_lines: list[str], source_text: str, commit_sha: str, lines_with_unstated_version: frozenset[str]
+) -> GroundingResult:
     from ...merge_check.judge import (  # noqa: PLC0415 - cycle via merge_check.gather
         JUDGE_AI_PRODUCT,
         JUDGE_MODEL,
@@ -138,6 +141,8 @@ def grounded_lines(page_lines: list[str], source_text: str, commit_sha: str) -> 
         if line.line_id <= len(sent_lines) and is_quoted(line.quote or "", quotable)
     }
     unsupported_lines = tuple(
-        line for line_id, line in enumerate(page_lines, start=1) if line_id not in supported_line_ids
+        line
+        for line_id, line in enumerate(page_lines, start=1)
+        if line_id not in supported_line_ids or line in lines_with_unstated_version
     )
     return GroundingResult(ran=True, unsupported_lines=unsupported_lines)

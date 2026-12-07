@@ -225,7 +225,11 @@ QUOTE_INSTRUCTION = (
     f"Before you run the check script, write `{docs_pages.WRITER_QUOTES_PATH}`: a JSON object that maps each line "
     "you added to a docs page to a short span copied verbatim from that attachment which backs the line. "
     "The check warns about each added line without a matching quote. "
-    "Rewrite or remove a line the attachment does not back."
+    "Rewrite or remove a line the attachment does not back. "
+    "State a version number on a docs page only when the diff in the attachment states that version. "
+    "Do not work a version out or look one up: when the diff states none, describe the change without one. "
+    "The check warns about each added line that names a version which neither that diff nor a line you "
+    "removed states."
 )
 
 
