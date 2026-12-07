@@ -172,6 +172,16 @@ def test_a_template_outside_the_subset_does_not_parse(_name: str, template: str)
             '{{ with printf "' + "%1000s" * 60 + '"' + ' "€"' * 60 + ' }}{{ printf ""' + " ." * 600 + " }}{{ end }}",
         ),
         (
+            "printf_reusing_a_long_format",
+            '{{ with printf "%%' + "%01000d" * 30 + 'd"' + " 0" * 30 + " }}" + "{{ printf . 1 }}" * 20 + "{{ end }}",
+        ),
+        (
+            "replacement_reused_for_many_calls",
+            '{{ with reReplaceAll "." "$$9" (printf "%1000s%1000s" "" "") }}'
+            + '{{ reReplaceAll "^" . "" }}' * 100
+            + "{{ end }}",
+        ),
+        (
             "printf_that_repeats_a_long_argument",
             '{{ printf "' + "%[1]x" * 600 + '" (printf "' + "%1000s" * 60 + '"' + ' ""' * 60 + ") }}",
         ),

@@ -8,8 +8,8 @@ The subset has `if`, `else if`, `else` and `with`, pipelines, parentheses, and t
 `_FUNCTIONS`. It has no `range`, no variable assignment and no `define` or `template`. So a render
 visits each node of the parse tree at most once, and the tree is no larger than the annotation. Patterns
 run on RE2, so one search is linear in its text, but `reReplaceAll` searches once per match. `_Budget`
-stops a render that writes more than `_MAX_RENDER_CHARS`, scans more than `_MAX_SCAN_STEPS`, or expands
-more than `_MAX_EXPANSION_PIECES` replacement pieces.
+stops a render that writes more than `_MAX_RENDER_CHARS`, scans more than `_MAX_SCAN_STEPS`, or takes more
+than `_MAX_STEPS` steps in Python reading formats and replacements or expanding matches.
 """
 
 import enum
@@ -30,7 +30,7 @@ _MAX_RENDER_CHARS: Final = 64 * 1024
 # RE2 falls back from its DFA, so the limit counts characters times instructions.
 _MAX_SCAN_STEPS: Final = 16 * 1024 * 1024
 _MAX_PATTERN_PROGRAM: Final = 256
-_MAX_EXPANSION_PIECES: Final = 256 * 1024
+_MAX_STEPS: Final = 256 * 1024
 # RE2's memory for one pattern, its lazily built DFA included. Past it RE2 falls back to a slower linear matcher.
 _MAX_PATTERN_MEMORY: Final = 256 * 1024
 _MAX_NESTING: Final = 32
@@ -621,7 +621,7 @@ class _Budget:
     def __init__(self) -> None:
         self.remaining = _MAX_RENDER_CHARS
         self.scan_remaining = _MAX_SCAN_STEPS
-        self.expansion_remaining = _MAX_EXPANSION_PIECES
+        self.steps_remaining = _MAX_STEPS
 
     def spend(self, text: str) -> str:
         self.remaining -= len(text)
@@ -637,11 +637,12 @@ class _Budget:
         if self.scan_remaining < 0:
             raise TemplateError("A template's patterns search too much text.")
 
-    def expand(self, pieces: int) -> None:
-        # Pieces are expanded in Python, a step far slower than RE2 scanning a character, so they get their own limit.
-        self.expansion_remaining -= pieces
-        if self.expansion_remaining < 0:
-            raise TemplateError("A template's replacements expand too many times.")
+    def step(self, count: int) -> None:
+        # Work done in Python, such as reading a printf format a character at a time, is far slower than RE2
+        # scanning a character, so it gets its own limit. Output it writes may be much smaller than the work.
+        self.steps_remaining -= count
+        if self.steps_remaining < 0:
+            raise TemplateError("A template does too much work to render.")
 
 
 def render(
@@ -885,6 +886,7 @@ def _digits(template: str, position: int) -> int:
 
 def sprintf(template: str, arguments: Sequence[Value], budget: _Budget) -> str:
     """Go's fmt.Sprintf for the verbs b, c, d, e, f, g, o, q, s, t, v and x, with `[n]` argument indexes and Go's `%!` markers for misuse."""
+    budget.step(len(template))
     parts: list[str] = []
     position = 0
     argument_number = 0
@@ -1233,7 +1235,7 @@ def _replacement_pieces(replacement: str, regex: re2._Regexp) -> tuple[str | int
 
 def _expand(pieces: Sequence[str | int], match: re2._Match, budget: _Budget, parts: list[str]) -> None:
     # A group that matched nothing still costs a step, so a long run of them is bounded too.
-    budget.expand(len(pieces))
+    budget.step(len(pieces))
     for piece in pieces:
         parts.append(budget.spend(piece if isinstance(piece, str) else match.group(piece) or ""))
 
@@ -1242,7 +1244,7 @@ def _re_replace_all(arguments: list[Value], budget: _Budget) -> Value:
     _arity("reReplaceAll", arguments, 3)
     pattern, replacement, text = (_string_argument("reReplaceAll", argument) for argument in arguments)
     regex = compile_pattern(pattern)
-    pieces = _replacement_pieces(replacement, regex)
+    pieces: tuple[str | int, ...] | None = None
     # finditer finds the matches Go's ReplaceAllString finds. Go does not replace an empty match that
     # starts where the previous match ended, unless it is at the start of the text.
     parts: list[str] = []
@@ -1253,6 +1255,9 @@ def _re_replace_all(arguments: list[Value], budget: _Budget) -> Value:
         budget.scan(len(text) - end, regex)
         parts.append(budget.spend(text[last_match_end:start]))
         if end > last_match_end or start == 0:
+            if pieces is None:
+                budget.step(len(replacement))
+                pieces = _replacement_pieces(replacement, regex)
             _expand(pieces, match, budget, parts)
         last_match_end = end
     parts.append(budget.spend(text[last_match_end:]))
