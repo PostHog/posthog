@@ -480,7 +480,7 @@ def _probe_params(config: GrafanaEndpointConfig) -> dict[str, Any]:
         params["page"] = config.first_page
     elif config.pagination == "time_window":
         params.update({"from": 0, "to": 1, "limit": 1})
-    elif config.pagination == "continue_token":
+    elif config.pagination == "continue_token" or "limit" in params:
         params["limit"] = 1
     return params
 
@@ -824,7 +824,14 @@ def get_rows(
         url = f"{base_url}{config.path}"
         if config.params:
             url = f"{url}?{urlencode(config.params)}"
-        items = _extract_items(fetch(url), config.data_key)
+        data = fetch(url)
+        if config.single_object:
+            items = [data] if isinstance(data, dict) else []
+        else:
+            items = _extract_items(data, config.data_key)
+        limit = config.params.get("limit")
+        if limit is not None and len(items) >= int(limit):
+            logger.warning(f"Grafana: {config.name} returned {len(items)} rows, the request limit; rows may be missing")
         if items:
             yield items
 
