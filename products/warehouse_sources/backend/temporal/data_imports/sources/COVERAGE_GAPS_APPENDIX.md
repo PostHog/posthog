@@ -5860,18 +5860,18 @@ Note: The repo already carries products/warehouse_sources/sources/firehydrant/ap
 
 ## FireworksAI — gaps
 
-Today (14): `account_usage`, `batch_inference_jobs`, `datasets`, `deployed_models`, `deployments`, `dpo_jobs`, `evaluation_jobs`, `evaluators`, `models`, `reinforcement_fine_tuning_jobs`, `reinforcement_fine_tuning_steps`, `routers`, `supervised_fine_tuning_jobs`, `users`
+Today (18): `account_usage`, `accounts`, `batch_inference_jobs`, `billing_summary`, `datasets`, `deployed_models`, `deployment_shape_versions`, `deployments`, `dpo_jobs`, `evaluation_jobs`, `evaluators`, `models`, `reinforcement_fine_tuning_jobs`, `reinforcement_fine_tuning_steps`, `responses`, `routers`, `supervised_fine_tuning_jobs`, `users`
 
 Diffed against: <https://docs.fireworks.ai/llms.txt>
 
 - [x] `GET /v1/accounts/{account_id}/usage (Get Account Usage)` — per-model token and spend usage, the headline analytical metric for an inference platform (high)
 - [x] `GET /v1/accounts/{account_id}/dpoJobs (List dpo jobs)` — a whole fine-tuning job type missing alongside the already-synced supervised and reinforcement jobs (high)
 - [x] `List Reinforcement Fine-tuning Steps` — per-step training progression under each RFT job, the state history behind job outcomes (high)
-- [ ] `List Responses` — stored inference response records - the closest thing to an event table this API offers (medium)
-- [ ] `Get billing summary` — account-level cost roll-up complementing raw usage (medium)
+- [x] `List Responses` — stored inference response records - the closest thing to an event table this API offers (medium)
+- [x] `Get billing summary` — account-level cost roll-up complementing raw usage (medium)
 - [x] `List Routers` — router definitions that requests are attributed to; needed to interpret usage by route (medium)
-- [ ] `List Deployment Shapes Versions` — lookup resolving the hardware shape referenced by every synced deployment row (medium)
-- [ ] `List Accounts` — lookup resolving the account each synced resource is namespaced under, for multi-account orgs (low)
+- [x] `List Deployment Shapes Versions` — lookup resolving the hardware shape referenced by every synced deployment row (medium)
+- [x] `List Accounts` — lookup resolving the account each synced resource is namespaced under, for multi-account orgs (low)
 - [ ] `List Quotas` — quota limits to compare against observed usage (low)
 
 Note: API keys and secrets endpoints exist but are excluded as credential plumbing. The inference endpoints (chat/completions, embeddings, rerank) are request-time, not queryable collections.
