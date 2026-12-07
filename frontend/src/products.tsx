@@ -3386,6 +3386,12 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             { name: 'My insights', href: urls.savedInsights(SavedInsightsTabs.Yours) },
             { name: 'Alerts', href: urls.alerts() },
             { name: 'Notifications', href: urls.savedInsights(SavedInsightsTabs.Notifications) },
+            {
+                name: 'Collections',
+                href: urls.analyticsSpaces(),
+                flag: FEATURE_FLAGS.TODAY_RAIL_NAV,
+                searchKeywords: ['spaces'],
+            },
         ],
         iconType: 'product_analytics',
         iconColor: ['var(--color-product-product-analytics-light)', 'var(--color-product-product-analytics-dark)'],
