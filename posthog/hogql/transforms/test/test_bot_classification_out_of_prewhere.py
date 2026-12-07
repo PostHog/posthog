@@ -60,6 +60,7 @@ class TestBotClassificationOutOfPrewhere(SimpleTestCase):
         native: bool = False,
         person_properties_on_events: bool = False,
         team_id: int | None = 1,
+        retention_months: int | None = None,
     ) -> ast.SelectQuery:
         column = MaterializedColumn(
             name="mat_backed",
@@ -84,6 +85,7 @@ class TestBotClassificationOutOfPrewhere(SimpleTestCase):
             modifiers=HogQLQueryModifiers(keepBotClassificationOutOfPrewhere=enabled),
         )
         context.property_swapper = PropertySwapper("UTC", {}, {}, {}, context, False)
+        context.events_retention_months = retention_months
         # Preparation loads property definitions from Postgres for a context with a project.
         with patch("posthog.hogql.transforms.property_types.load_property_metadata", return_value=metadata):
             prepared = prepare_ast_for_printing(parse_select(query.format(where=where)), context, "clickhouse")
@@ -276,14 +278,22 @@ class TestBotClassificationOutOfPrewhere(SimpleTestCase):
         prewhere, _ = self._split(f"event = 'plain' AND {BOT}", team_id=None)
         assert prewhere is None
 
-    def test_project_filter_runs_first_in_prewhere(self) -> None:
-        select = self._prepared(f"event = 'plain' AND {BOT}", team_id=7)
+    def test_project_filter_and_retention_floor_run_first_in_prewhere(self) -> None:
+        select = self._prepared(f"event = 'plain' AND {BOT}", team_id=7, retention_months=6)
 
         assert isinstance(select.prewhere, ast.And)
-        guard = select.prewhere.exprs[0]
-        assert isinstance(guard, ast.CompareOperation) and isinstance(guard.left, ast.Field)
-        assert (guard.op, guard.left.chain) == (ast.CompareOperationOp.Eq, ["team_id"])
-        assert isinstance(guard.right, ast.Constant) and guard.right.value == 7
+        project, floor, moved = select.prewhere.exprs
+        assert isinstance(project, ast.CompareOperation) and isinstance(project.left, ast.Field)
+        assert (project.op, project.left.chain) == (ast.CompareOperationOp.Eq, ["team_id"])
+        assert isinstance(project.right, ast.Constant) and project.right.value == 7
+        assert isinstance(floor, ast.CompareOperation) and isinstance(floor.left, ast.Field)
+        assert (floor.op, floor.left.chain) == (ast.CompareOperationOp.Gt, ["timestamp"])
+        assert _markers(moved) == ["plain"]
+
+    def test_read_without_a_retention_limit_gets_no_floor(self) -> None:
+        select = self._prepared(f"event = 'plain' AND {BOT}")
+
+        assert isinstance(select.prewhere, ast.And) and len(select.prewhere.exprs) == 2
 
     def test_filter_on_a_select_alias_stays(self) -> None:
         split = self._split(

@@ -15,9 +15,9 @@ moved filters are ordered here: first those that read only plain columns, then t
 column, then those that read a whole properties column or the element chain. Within a group they keep their written
 order.
 
-The PREWHERE starts with the project filter. The printer adds that filter to WHERE, which runs after PREWHERE, and a
-granule can hold the events of more than one project. With the project filter first, no moved filter is evaluated on
-an event of another project. The WHERE keeps its own copy.
+The PREWHERE starts with the project filter and, for a project with limited event retention, the retention floor. The
+printer adds both to WHERE, which runs after PREWHERE, and a granule can hold the events of more than one project.
+With them first, no moved filter is evaluated on an event that the query must not read. The WHERE keeps its own copy.
 
 A filter stays in WHERE when it is a classification, when it reads anything but a column of the events table that the
 query reads from (a joined table, a SELECT alias, a lambda argument), when it holds a subquery, when it tests cohort
@@ -38,6 +38,8 @@ The cost of the change is in a read that keeps only bots. ClickHouse reads the c
 the rows that pass PREWHERE. With the classification in WHERE, those are all the rows the other filters keep, not only
 the bots among them.
 """
+
+from typing import cast
 
 from posthog.hogql import ast
 from posthog.hogql.base import _T_AST
@@ -150,6 +152,23 @@ def _joins_allow_filtering_events_first(events_join: ast.JoinExpr) -> bool:
     return True
 
 
+def _read_guards(events_type: ast.TableType | ast.TableAliasType, context: HogQLContext) -> list[ast.Expr]:
+    """The filters the printer adds to every events read: the project, and the retention floor when there is one."""
+    # Deferred: the printer package imports this module.
+    from posthog.hogql.printer.clickhouse import retention_floor_for_table, team_id_guard_for_table  # noqa: PLC0415
+
+    guards = [team_id_guard_for_table(events_type, context)]
+    table_type = events_type.table_type if isinstance(events_type, ast.TableAliasType) else events_type
+    if context.events_retention_months is not None and isinstance(table_type, ast.TableType):
+        table = cast(EventsTable, table_type.table)
+        guards.append(
+            retention_floor_for_table(
+                events_type, context.events_retention_months, field_name=table.events_retention_field
+            )
+        )
+    return guards
+
+
 class _BotClassificationOutOfPrewhere(TraversingVisitor):
     def __init__(self, context: HogQLContext) -> None:
         super().__init__()
@@ -200,11 +219,8 @@ class _BotClassificationOutOfPrewhere(TraversingVisitor):
         if not moved:
             return
 
-        # Deferred: the printer package imports this module.
-        from posthog.hogql.printer.clickhouse import team_id_guard_for_table  # noqa: PLC0415
-
         moved.sort(key=lambda item: item[1].cost)
-        prewhere = ast.And(exprs=[team_id_guard_for_table(events_type, self.context), *(term for term, _ in moved)])
+        prewhere = ast.And(exprs=[*_read_guards(events_type, self.context), *(term for term, _ in moved)])
         self.splits.append((node, prewhere, ast.And(exprs=kept) if len(kept) > 1 else kept[0]))
 
 
