@@ -137,7 +137,8 @@ describe('annotation layout', () => {
             'UTC',
             'day'
         )
-        const clusters = clusterAnnotationGroups(groups, { dates, pointsX: [100, 110, 120], timezone: 'UTC' })
+        const layout = { dates, pointsX: [100, 110, 120], timezone: 'UTC' }
+        const clusters = clusterAnnotationGroups(groups, layout)
         expect(clusters).toEqual([
             {
                 time: utc('2022-08-10'),
@@ -154,6 +155,8 @@ describe('annotation layout', () => {
                 annotations: [expect.objectContaining({ id: 3 })],
             },
         ])
+        // The overlay keeps the groups between layouts, so a merge must not grow them.
+        expect(clusterAnnotationGroups(groups, layout)).toEqual(clusters)
     })
 
     it('places a badge between the two data points around its date', () => {

@@ -27,6 +27,10 @@ const FACE_CLASS =
 const COUNT_FACE_CLASS = 'h-4.5 min-w-4.5 px-0.5 text-[0.625rem]'
 const ADD_FACE_CLASS = 'size-4.5'
 const EMOJI_FACE_CLASS = 'h-6 min-w-6 text-base'
+// A blurred halo of the chart background hugs the glyph, where a solid disc would hide the axis line
+// behind it. The color arrives through a custom property, so no theme value is written into the filter.
+const EMOJI_HALO_FILTER =
+    'drop-shadow(0 0 1px var(--hog-chart-annotation-halo)) drop-shadow(0 0 2px var(--hog-chart-annotation-halo)) drop-shadow(0 0 3px var(--hog-chart-annotation-halo))'
 
 export function AnnotationBadge({
     time,
@@ -82,13 +86,14 @@ export function AnnotationBadge({
             {showsEmoji ? (
                 <span
                     className={`${FACE_CLASS} ${EMOJI_FACE_CLASS} ${shown ? 'scale-100' : 'scale-0'}`}
-                    style={{
-                        borderColor: 'transparent',
-                        outline,
-                        // A blurred halo of the chart background hugs the glyph, where a solid disc
-                        // would hide the axis line behind it.
-                        filter: `drop-shadow(0 0 1px ${backgroundColor}) drop-shadow(0 0 2px ${backgroundColor}) drop-shadow(0 0 3px ${backgroundColor})`,
-                    }}
+                    style={
+                        {
+                            '--hog-chart-annotation-halo': backgroundColor,
+                            borderColor: 'transparent',
+                            outline,
+                            filter: EMOJI_HALO_FILTER,
+                        } as React.CSSProperties
+                    }
                 >
                     {emoji}
                 </span>

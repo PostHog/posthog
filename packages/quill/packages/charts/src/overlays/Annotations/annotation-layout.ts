@@ -133,10 +133,18 @@ export function clusterAnnotationGroups<T extends ChartAnnotation>(
         .sort((a, b) => a.x - b.x)
 
     const clusters: AnnotationCluster<T>[] = []
+    // A cluster shares its first group's array until a second group merges in, then appends to its own copy.
+    let lastOwnsAnnotations = false
     for (const badge of positioned) {
         const last = clusters[clusters.length - 1]
         if (last && badge.x - last.x < MAX_CLUSTER_WIDTH_PX) {
-            last.annotations = [...last.annotations, ...badge.annotations]
+            if (!lastOwnsAnnotations) {
+                last.annotations = [...last.annotations]
+                lastOwnsAnnotations = true
+            }
+            for (const annotation of badge.annotations) {
+                last.annotations.push(annotation)
+            }
             last.endTime = badge.time
             last.endX = badge.x
         } else {
@@ -147,6 +155,7 @@ export function clusterAnnotationGroups<T extends ChartAnnotation>(
                 endX: badge.x,
                 annotations: badge.annotations,
             })
+            lastOwnsAnnotations = false
         }
     }
     return clusters
