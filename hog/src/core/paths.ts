@@ -106,6 +106,10 @@ export function hogDir(runtime: Pick<Runtime, 'env' | 'platform' | 'homeDir' | '
     return folder
 }
 
+export function hogDirHint(runtime: Pick<Runtime, 'env' | 'platform' | 'homeDir' | 'isDevelopment'>): string {
+    return `Check that you own ${hogDir(runtime)} and can read and write it. If hog runs in a sandbox, allow access to that folder.`
+}
+
 export function hogFile(
     runtime: Pick<Runtime, 'env' | 'platform' | 'homeDir' | 'isDevelopment'>,
     name: string

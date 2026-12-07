@@ -13,6 +13,7 @@ from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.client.connection import Workload
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.dataclasses import frozen
+from posthog.models.ai_events.sql import TABLE_BASE_NAME as AI_EVENTS_TABLE
 from posthog.tasks.usage_report import (
     AI_BILLING_EXCLUDED_TOOLS,
     AI_COST_MARKUP_PERCENT,
@@ -204,6 +205,8 @@ def get_ai_credits(
         "AND JSONExtractString(properties, '$ai_session_id') = %(session_id)s" if conversation_id else ""
     )
 
+    trace_session_filter = "AND session_id = %(session_id)s" if conversation_id else ""
+
     usage_report_kind = "posthog_ai_credits_for_conversation" if conversation_id else "posthog_ai_credits_for_team"
 
     with tags_context(
@@ -238,37 +241,32 @@ def get_ai_credits(
                 ) AS is_billable
             FROM (
                 SELECT
-                    JSONExtractString(properties, '$ai_trace_id') AS trace_id,
-                    JSONExtractString(properties, '$ai_session_id') AS session_id,
+                    trace_id,
+                    ifNull(session_id, '') AS session_id,
                     arrayFlatten(
                         arrayMap(
                             msg -> JSONExtractArrayRaw(msg, 'tool_calls'),
                             -- Only get messages from current turn (after last human message)
                             arraySlice(
-                                JSONExtractArrayRaw(
-                                    JSONExtractRaw(properties, '$ai_output_state'),
-                                    'messages'
-                                ),
+                                JSONExtractArrayRaw(ifNull(output_state, ''), 'messages'),
                                 -- Start from the position after the last human message
                                 arrayLastIndex(
                                     x -> JSONExtractString(x, 'type') = 'human',
-                                    JSONExtractArrayRaw(
-                                        JSONExtractRaw(properties, '$ai_output_state'),
-                                        'messages'
-                                    )
+                                    JSONExtractArrayRaw(ifNull(output_state, ''), 'messages')
                                 ) + 1
                             )
                         )
                     ) AS tool_calls,
                     arrayMap(tc -> JSONExtractString(tc, 'name'), tool_calls) AS tool_names
-                FROM events
+                -- $ai_output_state is stored on ai_events only.
+                FROM {AI_EVENTS_TABLE}
                 PREWHERE
                     team_id = %(team_to_query)s
                     {region_filter_clause}
                     AND timestamp >= %(begin)s
                     AND timestamp < %(end)s
                     AND event = '$ai_trace'
-                    {session_filter_prewhere}
+                    {trace_session_filter}
             )
         ),
         costs AS (

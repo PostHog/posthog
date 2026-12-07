@@ -699,6 +699,21 @@ class TestSourceMapsExamplesAPI(_StackFrameFactory, ClickhouseTestMixin, APIBase
             self._exception("fp-type-error", "Cannot read properties of undefined", [entry, crash_frame])
         self._exception("fp-fetch-error", "Failed to fetch", [not_found_frames[0]])
         self._exception("fp-unrelated", "Unrelated", [entry])
+        # A transformation that runs after Cymbal can remove the exception list, so only the fingerprint record
+        # still names the frame.
+        list_removed = self._issue("Load failed", "fp-list-removed")
+        _create_event(
+            event="$exception",
+            team=self.team,
+            distinct_id="user",
+            properties={
+                "$exception_fingerprint": "fp-list-removed",
+                "$exception_list": None,
+                "$exception_fingerprint_record": [
+                    {"type": "frame", "raw_id": f"{crash_frame.raw_id}/{crash_frame.part}", "pieces": []}
+                ],
+            },
+        )
 
         base = f"/api/environments/{self.team.id}/error_tracking/recommendations/source_maps_examples/"
         # A default row limit of 1 fails the test when a query relies on HogQL's default limit.
@@ -726,9 +741,15 @@ class TestSourceMapsExamplesAPI(_StackFrameFactory, ClickhouseTestMixin, APIBase
                                 "name": "TypeError",
                                 "description": "Cannot read properties of undefined",
                                 "occurrences": 2,
-                            }
+                            },
+                            {
+                                "id": str(list_removed.id),
+                                "name": "TypeError",
+                                "description": "Load failed",
+                                "occurrences": 1,
+                            },
                         ],
-                        "issue_count": 1,
+                        "issue_count": 2,
                         "issue_count_capped": True,
                         "example_exception": {
                             "issue_id": str(type_error.id),

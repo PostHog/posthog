@@ -22,7 +22,7 @@ from posthog.dataclasses import frozen
 
 from products.replay_vision.backend.core.scanners.stored_config import parse_scanner_config
 from products.replay_vision.backend.highlight_feed_groups import feed_group_cache
-from products.replay_vision.backend.highlight_rank import current_ranks
+from products.replay_vision.backend.highlight_rank.rank_store import current_ranks
 from products.replay_vision.backend.highlight_themes import ThemeAssignment, ThemeBatch, belongs_in_theme
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
 from products.replay_vision.backend.models.replay_scanner import PromptValence, ScannerType
@@ -88,6 +88,12 @@ def assign_semantics_batch(
     )
     if scanner is None or not items:
         return {}
+    keys = [_as_uuid(item.observation_id) for item in items]
+    ids = [key for key in keys if key]
+    ungrouped = current_ranks(team_id).filter(observation_id__in=ids, feed_group_id__isnull=True)
+    # A redelivered message or a re-run chunk whose ranks all have a group takes no centre lock.
+    if not ungrouped.exists():
+        return {}
     assigned: dict[str, SemanticAssignment] = {}
     try:
         with transaction.atomic():
@@ -99,19 +105,13 @@ def assign_semantics_batch(
                     defaults={"team_id": team_id, "vector_sum": pack(np.zeros(SEMANTIC_DIMENSIONS, dtype=np.float32))},
                 )
             )
-            keys = [_as_uuid(item.observation_id) for item in items]
-            ids = [key for key in keys if key]
             rows = {
                 row["id"]: row
                 for row in ReplayObservation.objects.filter(team_id=team_id, id__in=ids).values(
                     "id", "scanner_result", "scanner_snapshot"
                 )
             }
-            ranks = dict(
-                current_ranks(team_id)
-                .filter(observation_id__in=ids, feed_group_id__isnull=True)
-                .values_list("observation_id", "category")
-            )
+            ranks = dict(ungrouped.values_list("observation_id", "category"))
             center_sum = unpack(center.vector_sum).copy()
             member_count = center.member_count
             group_writes = ClusterWrites(ReplayScannerFeedGroup, team_id, scanner_id)
