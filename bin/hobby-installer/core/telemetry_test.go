@@ -37,7 +37,7 @@ func TestBuildEventReportsTheCommitsOfEachMode(t *testing.T) {
 			event:   "magic_curl_install_complete",
 			properties: posthog.Properties{
 				"domain": "posthog.example.com", "installer": "hobby-installer", "version": "latest",
-				"commit": "ddd", "repo_commit": "ccc",
+				"commit": "ddd", "repo_commit": "ccc", "stack_started": true,
 			},
 		},
 		{
@@ -61,6 +61,7 @@ func TestBuildEventReportsTheCommitsOfEachMode(t *testing.T) {
 			properties: posthog.Properties{
 				"domain": "posthog.example.com", "installer": "hobby-installer", "version": "latest",
 				"previous_commit": "bbb", "previous_repo_commit": "aaa", "commit": "ddd", "repo_commit": "ccc",
+				"stack_started": true,
 			},
 		},
 	} {

@@ -21,9 +21,8 @@ func init() {
 	}
 }
 
-// Commits identifies the code an install runs. Image is the commit the app image was built from,
-// which is the code that runs. Repo is the checkout that supplies the compose files. A tag such as
-// latest can point at a newer image than the checkout, so the two can differ.
+// Image is the commit the app image was built from, which is the code that runs. Repo is the checkout
+// that supplies the compose files. A tag such as latest can point at a newer image than the checkout.
 type Commits struct {
 	Repo  string
 	Image string
@@ -85,6 +84,9 @@ func buildEvent(cfg InstallConfig, phase string, previous, current Commits) post
 	setIfPresent(properties, "previous_repo_commit", previous.Repo)
 	setIfPresent(properties, "commit", current.Image)
 	setIfPresent(properties, "repo_commit", current.Repo)
+	if phase == "complete" {
+		properties.Set("stack_started", true)
+	}
 
 	return posthog.Capture{
 		DistinctId: cfg.Domain,

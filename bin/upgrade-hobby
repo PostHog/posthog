@@ -451,7 +451,7 @@ fi
 # Install and upgrade events tell us which commit hobby installs run. Keep the event names and
 # properties in step with bin/deploy-hobby and bin/hobby-installer/core/telemetry.go.
 send_event() {
-    curl -o /dev/null -L --header "Content-Type: application/json" -d "{
+    curl -o /dev/null -L --max-time 10 --header "Content-Type: application/json" -d "{
         \"api_key\": \"sTMFPsFhdP1Ssg\",
         \"distinct_id\": \"${DOMAIN}\",
         \"properties\": {\"domain\": \"${DOMAIN}\", \"installer\": \"upgrade-hobby\", \"version\": \"${POSTHOG_APP_TAG}\"${2:-}},
