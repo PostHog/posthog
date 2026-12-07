@@ -1,3 +1,4 @@
+import json
 from collections.abc import Mapping
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta
@@ -693,6 +694,13 @@ class PlatformAlertsFlagPermission(BasePermission):
 _NAME_AND_PAUSE_FIELDS = frozenset({"name", "enabled"})
 
 
+def _same_value(a: object, b: object) -> bool:
+    # Python counts 1, 1.0 and True as equal, but a filter matches each as different text.
+    if isinstance(a, dict | list) or isinstance(b, dict | list):
+        return json.dumps(a, sort_keys=True, default=str) == json.dumps(b, sort_keys=True, default=str)
+    return a == b
+
+
 class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     scope_object = "alert"
     scope_object_read_actions = ["list", "retrieve", "destinations", "events", "facets"]
@@ -857,7 +865,7 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
     ) -> PlatformAlertConfigurationEdit:
         edited = replace(stored, **fields)
         # An edit form sends unchanged settings back, so compare values, not keys.
-        changed = {name for name, value in fields.items() if getattr(stored, name) != value}
+        changed = {name for name, value in fields.items() if not _same_value(getattr(stored, name), value)}
         if (edited.enabled and not stored.enabled) or changed - _NAME_AND_PAUSE_FIELDS:
             self._require_pipeline_log_access(source_kind, edited.source_config)
             self._require_pipeline_log_access(source_kind, stored.source_config)
@@ -1009,6 +1017,7 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
         # Checked again by the delete, under the source row's lock.
         if current.owner != PlatformAlertOwner.PLATFORM:
             raise Conflict(f"This alert is managed by the {current.source_kind} product. Delete it there.")
+        self._require_pipeline_log_access(current.source_kind, current.source_config)
         try:
             deleted = platform_api.delete_configuration(
                 team_id=team_id, source_kinds=self._writable_source_kinds, configuration_id=configuration_id
@@ -1038,14 +1047,36 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
         configuration_id = serializers.UUIDField().run_validation(pk)
         team_id = self._canonical_team_id()
         self._writable_configuration(team_id, configuration_id, "snooze")
+        grouping_key = request.validated_data["grouping_key"]
+        snooze_until = request.validated_data["snooze_until"]
         try:
-            group = platform_api.snooze_group(
-                team_id=team_id,
-                source_kinds=self._writable_source_kinds,
-                configuration_id=configuration_id,
-                grouping_key=request.validated_data["grouping_key"],
-                snooze_until=request.validated_data["snooze_until"],
-            )
+            with transaction.atomic():
+                locked = platform_api.get_configuration(
+                    team_id=team_id,
+                    source_kinds=self._writable_source_kinds,
+                    configuration_id=configuration_id,
+                    lock=True,
+                )
+                if locked is None:
+                    raise NotFound()
+                # Group mutes change only under this lock, so the mute read here is the one being replaced.
+                snoozed_until = next(
+                    (alert.snooze_until for alert in locked.alerts if alert.grouping_key == grouping_key), None
+                )
+                # Ending a mute early sends the group's messages again, like turning the alert on.
+                if (
+                    snoozed_until is not None
+                    and snoozed_until > timezone.now()
+                    and (snooze_until is None or snooze_until < snoozed_until)
+                ):
+                    self._require_pipeline_log_access(locked.source_kind, locked.source_config)
+                group = platform_api.snooze_group(
+                    team_id=team_id,
+                    source_kinds=self._writable_source_kinds,
+                    configuration_id=configuration_id,
+                    grouping_key=grouping_key,
+                    snooze_until=snooze_until,
+                )
         except PlatformAlertNotEditable as error:
             raise Conflict(str(error)) from error
         except UnknownPlatformAlertGroup as error:
@@ -1130,13 +1161,19 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
         configuration_id = serializers.UUIDField().run_validation(pk)
         team_id = self._canonical_team_id()
         current = self._writable_configuration(team_id, configuration_id, "reset")
-        # A reset restarts the checks, like turning the alert on.
-        self._require_pipeline_log_access(current.source_kind, current.source_config)
         if current.owner != PlatformAlertOwner.PLATFORM:
             raise Conflict(f"This alert is managed by the {current.source_kind} product. Reset it there.")
         # The facade looks an alert up by its public id, which a migrated copy keeps from its source row.
         public_id = current.legacy_configuration_id or current.id
-        cleared = platform_api.reset_broken(team_id=team_id, public_id=public_id, at=timezone.now())
+        with transaction.atomic():
+            locked = platform_api.get_configuration(
+                team_id=team_id, source_kinds=self._writable_source_kinds, configuration_id=configuration_id, lock=True
+            )
+            if locked is None:
+                raise NotFound()
+            # A reset restarts the checks, like turning the alert on.
+            self._require_pipeline_log_access(locked.source_kind, locked.source_config)
+            cleared = platform_api.reset_broken(team_id=team_id, public_id=public_id, at=timezone.now())
         if cleared is None:
             raise ValidationError({"state": "Only broken alerts can be reset."})
         # The reset writes only runtime fields, which the model's own activity signal leaves out.
