@@ -39,6 +39,8 @@ PUSH_DEVICES_STEP = "push_devices"
 CONTACTS_STEP = "contacts"
 _PUSH_KINDS = ("apns", "firebase")
 # The iOS SDKs hex-encode the 32-byte APNs device token. Any other token goes to Firebase, which also sends to iOS.
+# An SMS step reads opt-outs under the number it sends to, so a distinct ID shaped like one reaches SMS too.
+_PHONE_NUMBER = re.compile(r"^\+[0-9][0-9 ().-]{6,}$")
 _APNS_TOKEN = re.compile(r"^(?:[0-9a-fA-F]{2}){32,}$")
 # A page names this many apps it skipped devices of, so one odd workspace can't fill the step's warnings.
 MAX_NAMED_APPS = 10
@@ -57,9 +59,10 @@ PUSH_DEVICE_COUNT_LABELS = (
     ),
     ("topic_opt_outs", "People opted out of the topics they left under each of their PostHog IDs"),
     (
+        # The key predates phone numbers and stays, because stored runs carry it.
         "push_off_email_id",
-        "Skipped because the person turned off only push and one of their PostHog IDs is an email address. Opting "
-        "them out of push would stop marketing email too",
+        "Skipped because the person turned off only push and one of their PostHog IDs is an email address or a phone "
+        "number. Opting them out of push would stop marketing email or SMS too",
     ),
     ("disabled", "Skipped because push is turned off on the device"),
     ("no_channel", "Skipped because PostHog has no push channel for this kind of device"),
@@ -184,16 +187,23 @@ def fetch_push_devices(
         yield ImportPage(processed=0, save=lambda: SavedPage(imported=0, warnings=(NO_PEOPLE_MESSAGE,)))
         return
     parts = [(plan, part) for plan in plans for part in range(plan.chunks)]
-    for index in range(int(checkpoint.get("part", 0)) if checkpoint else 0, len(parts)):
+    first = int(checkpoint.get("part", 0)) if checkpoint else 0
+    for index in range(first, len(parts)):
         plan, part = parts[index]
         people = read_staged_contacts(plan.storage_prefix, part)
         devices = read_devices(people)
-        # The page saves in a transaction while its devices already go to capture, so the opt-outs commit here
-        # first. A page that fails after capture still leaves no device without its person's opt-out.
-        opt_outs = write_push_opt_outs(context, devices)
+        if not (index == first and checkpoint and checkpoint.get("opted_out")):
+            # A page saves in a transaction while its devices already go to capture, so the opt-outs are a page of
+            # their own. They commit before any device is sent, so a page that fails after capture leaves no
+            # device without its person's opt-out.
+            yield ImportPage(
+                processed=0,
+                save=partial(save_push_opt_outs, context, devices),
+                checkpoint={"part": index, "opted_out": True},
+            )
         yield ImportPage(
             processed=len(people),
-            save=partial(save_push_devices, context, channels, devices, opt_outs, people_checked=len(people)),
+            save=partial(save_push_devices, context, channels, devices, people_checked=len(people)),
             checkpoint={"part": index + 1} if index + 1 < len(parts) else None,
         )
 
@@ -224,49 +234,38 @@ def _only(channels: Mapping[str, IntegrationRecord]) -> _Routed:
     return _Routed(channel=next(iter(channels.values())))
 
 
-@frozen
-class PushOptOutsWritten:
-    # By distinct ID of each person who unsubscribed, every ID of theirs that got the opt-out. Empty when the person
-    # turned off only push and has an email address as an ID, so their devices are skipped.
-    marketing: Mapping[str, tuple[str, ...]]
-    marketing_opt_outs: int
-    topic_opt_outs: int
-
-
-def write_push_opt_outs(context: ImportContext, devices: Sequence[ImportedPushDevice]) -> PushOptOutsWritten:
+def save_push_opt_outs(context: ImportContext, devices: Sequence[ImportedPushDevice]) -> SavedPage:
     choices = _choices(devices)
     ids = _person_ids(context.team_id, choices)
-    opt_outs = _opt_outs(choices, ids)
-    return PushOptOutsWritten(
-        marketing=opt_outs,
-        marketing_opt_outs=_import_opt_outs(
-            context,
-            {distinct_id: (ids, (ALL_MESSAGE_PREFERENCE_CATEGORY_ID,)) for distinct_id, ids in opt_outs.items()},
-        ),
-        topic_opt_outs=_import_opt_outs(
-            context,
-            {
-                distinct_id: (ids[distinct_id], choice.left_categories)
-                for distinct_id, choice in choices.items()
-                if choice.left_categories
-            },
-        ),
+    marketing = _import_opt_outs(
+        context,
+        {
+            distinct_id: (opted_out_ids, (ALL_MESSAGE_PREFERENCE_CATEGORY_ID,))
+            for distinct_id, opted_out_ids in _opt_outs(choices, ids).items()
+        },
     )
+    topics = _import_opt_outs(
+        context,
+        {
+            distinct_id: (ids[distinct_id], choice.left_categories)
+            for distinct_id, choice in choices.items()
+            if choice.left_categories
+        },
+    )
+    counts = {"marketing_opt_outs": marketing, "topic_opt_outs": topics}
+    return SavedPage(imported=0, counts={key: count for key, count in counts.items() if count})
 
 
 def save_push_devices(
     context: ImportContext,
     channels: PushChannels,
     devices: Sequence[ImportedPushDevice],
-    opt_outs: PushOptOutsWritten,
     *,
     people_checked: int,
 ) -> SavedPage:
-    counts: Counter[str] = Counter(
-        people_checked=people_checked,
-        marketing_opt_outs=opt_outs.marketing_opt_outs,
-        topic_opt_outs=opt_outs.topic_opt_outs,
-    )
+    counts: Counter[str] = Counter(people_checked=people_checked)
+    choices = _choices(devices)
+    opt_outs = _opt_outs(choices, _person_ids(context.team_id, choices))
     other_apps: set[str] = set()
     by_channel: dict[str, tuple[IntegrationRecord, list[dict[str, str]]]] = {}
     seen: set[tuple[str, str]] = set()
@@ -274,7 +273,7 @@ def save_push_devices(
         if (device.distinct_id, device.token) in seen:
             continue
         seen.add((device.distinct_id, device.token))
-        if opt_outs.marketing.get(device.distinct_id) == ():
+        if opt_outs.get(device.distinct_id) == ():
             counts["push_off_email_id"] += 1
             continue
         routed = route_device(device, channels)
@@ -341,16 +340,20 @@ def _person_ids(team_id: int, distinct_ids: Iterable[str]) -> dict[str, tuple[st
 def _opt_outs(choices: Mapping[str, _PersonChoices], ids: Mapping[str, tuple[str, ...]]) -> dict[str, tuple[str, ...]]:
     """By distinct ID of each person who unsubscribed, every ID of theirs to opt out of marketing push.
 
-    An empty tuple means the person turned off only push and has an email address as an ID, which marketing email
-    would find too.
+    An empty tuple means the person turned off only push and has an email address or a phone number as an ID, which
+    marketing email or SMS would find too.
     """
     return {
         distinct_id: ()
-        if choice.opted_out == PushOptOut.PUSH and any("@" in i for i in ids[distinct_id])
+        if choice.opted_out == PushOptOut.PUSH and any(_reaches_another_channel(i) for i in ids[distinct_id])
         else ids[distinct_id]
         for distinct_id, choice in choices.items()
         if choice.opted_out
     }
+
+
+def _reaches_another_channel(distinct_id: str) -> bool:
+    return "@" in distinct_id or bool(_PHONE_NUMBER.match(distinct_id))
 
 
 def _import_opt_outs(context: ImportContext, people: Mapping[str, tuple[tuple[str, ...], Iterable[str]]]) -> int:

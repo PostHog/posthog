@@ -551,6 +551,9 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
         _create_person(
             team=self.team, distinct_ids=["topics-id", "topics-app-id"], properties={"email": "topics@example.com"}
         )
+        _create_person(
+            team=self.team, distinct_ids=["+15550100123"], properties={"email": "push-off-phone@example.com"}
+        )
         flush_persons_and_events()
         self.workspace.topics = [
             {"id": 1, "identifier": "news", "name": "News", "subscribed_by_default": True},
@@ -580,6 +583,8 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
             # Their PostHog ID is their email, so an opt-out from push alone would stop marketing email too.
             person(10, "push-off-new@example.com", **push_off, devices=[device(FCM_TOKEN + "-10")]),
             person(11, "topics@example.com", **left_both, devices=[device(FCM_TOKEN + "-11")]),
+            # Their PostHog ID is a phone number, so an opt-out from push alone would stop marketing SMS too.
+            person(12, "push-off-phone@example.com", **push_off, devices=[device(FCM_TOKEN + "-12")]),
         ]
         self.customerio.failures = [(r"POST /customers/attributes", 429, {})]
 
@@ -602,14 +607,14 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
         }
         assert progress["counts"] == {
             "imported": 7,
-            "people_checked": 11,
+            "people_checked": 12,
             "fid": 1,
             "other_app": 1,
             "no_person": 1,
             "disabled": 1,
             "marketing_opt_outs": 2,
             "topic_opt_outs": 1,
-            "push_off_email_id": 1,
+            "push_off_email_id": 2,
         }
         assert "com.other.app" in " ".join(progress["warnings"])
         preferences = self._preferences()
@@ -625,6 +630,7 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
                 "left-old-id",
                 "push-off-id",
                 "push-off-new@example.com",
+                "+15550100123",
                 "topics-id",
                 "topics-app-id",
                 "app-id",
@@ -634,6 +640,7 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
             "left-old-id": {"$all": "OPTED_OUT"},
             "push-off-id": {"$all": "OPTED_OUT"},
             "push-off-new@example.com": None,
+            "+15550100123": None,
             "topics-id": left_topics,
             "topics-app-id": left_topics,
             "app-id": None,
