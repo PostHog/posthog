@@ -1,0 +1,116 @@
+from typing import Any
+
+from django.test import SimpleTestCase
+
+from parameterized import parameterized
+from rest_framework.exceptions import ValidationError
+
+from products.workflows.backend.services.transactional_steps import (
+    EmailSendClass,
+    email_send_class,
+    require_transactional_steps_allowed,
+)
+
+
+def _trigger(trigger_type: str, *event_ids: str) -> dict[str, Any]:
+    config: dict[str, Any] = {"type": trigger_type}
+    if event_ids:
+        config["filters"] = {"events": [{"id": event_id, "type": "events"} for event_id in event_ids]}
+    return {"id": "trigger", "type": "trigger", "config": config}
+
+
+def _email(step_id: str = "email", category_type: str | None = "transactional", **step: Any) -> dict[str, Any]:
+    config = {"template_id": "template-email"}
+    if category_type is not None:
+        config["message_category_type"] = category_type
+    return {"id": step_id, "name": step_id, "type": "function_email", "config": config, **step}
+
+
+SUPPORT = _trigger("internal-event", "$conversation_message_sent")
+ON_EVENT = _trigger("event", "$pageview")
+
+
+class TestEmailSendClass(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("api_send", "transactional_emails", _trigger("api"), _email("transactional_email"), EmailSendClass.API),
+            ("code_send", "transactional_email_keys", _trigger("api"), _email("transactional_email"), "api"),
+            ("another_step_of_an_api_send", "transactional_emails", _trigger("api"), _email("receipt_2"), "api"),
+            ("reserved_id_without_origin", None, _trigger("api"), _email("transactional_email"), "legacy"),
+            (
+                "reserved_id_off_the_api_trigger",
+                "transactional_emails",
+                ON_EVENT,
+                _email("transactional_email"),
+                "legacy",
+            ),
+            ("support_internal_event", None, SUPPORT, _email(), "support"),
+            (
+                "support_name_on_an_analytics_event",
+                None,
+                _trigger("event", "$conversation_message_sent"),
+                _email(),
+                "legacy",
+            ),
+            (
+                "support_beside_another_event",
+                None,
+                _trigger("internal-event", "$conversation_message_sent", "$x"),
+                _email(),
+                "legacy",
+            ),
+            ("marketing_on_support", None, SUPPORT, _email(category_type="marketing"), "marketing"),
+            ("no_category_type", None, ON_EVENT, _email(category_type=None), "marketing"),
+            ("event_workflow", None, ON_EVENT, _email(), "legacy"),
+            ("batch_workflow", None, _trigger("batch"), _email(), "marketing"),
+            ("schedule_workflow", None, _trigger("schedule"), _email(), "marketing"),
+            ("broadcast", "broadcasts", ON_EVENT, _email(), "marketing"),
+            ("generic_email_step", None, ON_EVENT, {**_email(), "type": "function"}, "legacy"),
+            ("sandbox_email_step", None, ON_EVENT, {**_email(), "type": "email_sandbox"}, "legacy"),
+            (
+                "generic_webhook_step",
+                None,
+                ON_EVENT,
+                {
+                    **_email(),
+                    "type": "function",
+                    "config": {"template_id": "template-webhook", "message_category_type": "transactional"},
+                },
+                "marketing",
+            ),
+        ]
+    )
+    def test_class(
+        self, _name: str, origin_product: str | None, trigger: dict, step: dict, expected: EmailSendClass
+    ) -> None:
+        assert email_send_class(origin_product=origin_product, actions=[trigger, step], step=step) == expected
+
+
+class TestRequireTransactionalStepsAllowed(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("new_event_workflow", None, [ON_EVENT, _email()], [], False),
+            ("new_support_workflow", None, [SUPPORT, _email()], [], True),
+            ("new_marketing_workflow", None, [ON_EVENT, _email(category_type="marketing")], [], True),
+            ("api_send_workflow", "transactional_emails", [_trigger("api"), _email("transactional_email")], [], True),
+            ("reserved_id_as_marketing", None, [ON_EVENT, _email("transactional_email", "marketing")], [], False),
+            ("reserved_push_id", None, [ON_EVENT, {"id": "transactional_push", "type": "function_push"}], [], False),
+            ("stored_live_step", None, [ON_EVENT, _email()], [[ON_EVENT, _email()], None], True),
+            ("stored_draft_step", None, [ON_EVENT, _email()], [[ON_EVENT], [ON_EVENT, _email()]], True),
+            ("another_step_id", None, [ON_EVENT, _email("other")], [[ON_EVENT, _email()], None], False),
+            ("stored_as_marketing", None, [ON_EVENT, _email()], [[ON_EVENT, _email(category_type="marketing")]], False),
+            ("stored_under_support", None, [ON_EVENT, _email()], [[SUPPORT, _email()]], False),
+            ("stored_under_batch", None, [ON_EVENT, _email()], [[_trigger("batch"), _email()]], False),
+            ("switched_to_batch", None, [_trigger("batch"), _email()], [[ON_EVENT, _email()]], False),
+            ("switched_to_schedule", None, [_trigger("schedule"), _email()], [[ON_EVENT, _email()]], False),
+            ("stored_broadcast", "broadcasts", [_trigger("batch"), _email()], [[_trigger("batch"), _email()]], False),
+            ("unhashable_step_id", None, [ON_EVENT, _email(["x"])], [[ON_EVENT, _email(["x"])]], False),
+        ]
+    )
+    def test_write(self, _name: str, origin_product: str | None, actions: list, stored: list, allowed: bool) -> None:
+        try:
+            require_transactional_steps_allowed(origin_product=origin_product, actions=actions, stored=stored)
+        except ValidationError:
+            assert not allowed
+        else:
+            assert allowed

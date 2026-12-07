@@ -29,6 +29,7 @@ from products.workflows.backend.facade.contracts import (
 )
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.services.email_sending_attribution import fold_email_totals_by_flow
+from products.workflows.backend.services.transactional_steps import EMAIL_TEMPLATE_ID, EmailSendClass, email_send_class
 
 logger = structlog.get_logger(__name__)
 
@@ -215,23 +216,23 @@ class PauseDecision:
         return "spam complaints" if self.threshold.signal == "complaint" else "emails to addresses that do not exist"
 
 
-def sends_only_transactional_email(actions: object) -> bool:
-    steps = [
-        (str(action.get("type")), config if isinstance(config := action.get("config"), dict) else {})
-        for action in (actions if isinstance(actions, list) else [])
-        if isinstance(action, dict)
-    ]
-    email_configs = [config for step_type, config in steps if step_type == "function_email"]
+def sends_only_transactional_email(*, origin_product: str | None, actions: object) -> bool:
+    steps = [action for action in actions if isinstance(action, dict)] if isinstance(actions, list) else []
+    email_steps = [step for step in steps if step.get("type") == "function_email"]
     runs_the_email_template_elsewhere = any(
-        step_type.startswith("function")
-        and step_type != "function_email"
-        and config.get("template_id") == "template-email"
-        for step_type, config in steps
+        str(step.get("type")).startswith("function")
+        and step.get("type") != "function_email"
+        and isinstance(config := step.get("config"), dict)
+        and config.get("template_id") == EMAIL_TEMPLATE_ID
+        for step in steps
     )
     return (
-        bool(email_configs)
+        bool(email_steps)
         and not runs_the_email_template_elsewhere
-        and all(config.get("message_category_type") == "transactional" for config in email_configs)
+        and all(
+            email_send_class(origin_product=origin_product, actions=steps, step=step) is not EmailSendClass.MARKETING
+            for step in email_steps
+        )
     )
 
 
@@ -245,8 +246,13 @@ def _transactional_by_flow(team_by_flow: dict[str, int]) -> dict[str, bool]:
     for batch in batched(team_by_flow, _TRANSACTIONAL_LOOKUP_BATCH_SIZE, strict=False):
         team_ids = {team_by_flow[flow_id] for flow_id in batch}
         # nosemgrep: idor-lookup-without-team (internal sweep across teams; ids come from the team-scoped candidate query)
-        rows = HogFlow.objects.filter(team_id__in=team_ids, id__in=batch).values_list("id", "actions")
-        transactional.update({str(flow_id): sends_only_transactional_email(actions) for flow_id, actions in rows})
+        rows = HogFlow.objects.filter(team_id__in=team_ids, id__in=batch).values_list("id", "origin_product", "actions")
+        transactional.update(
+            {
+                str(flow_id): sends_only_transactional_email(origin_product=origin_product, actions=actions)
+                for flow_id, origin_product, actions in rows
+            }
+        )
     return transactional
 
 

@@ -1,0 +1,232 @@
+from copy import deepcopy
+from typing import Any
+
+from posthog.test.base import APIBaseTest
+from unittest.mock import MagicMock, patch
+
+from parameterized import parameterized
+from rest_framework.exceptions import ValidationError
+
+from posthog.event_usage import EventSource
+from posthog.models.scoping import team_scope
+
+from products.cdp.backend.api.test.test_hog_function_templates import MOCK_NODE_TEMPLATES
+from products.cdp.backend.templates.hog_function_template import sync_template_to_db
+from products.messaging.backend.facade.testing import create_message_category_for_test
+from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
+from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
+from products.workflows.backend.presentation.views.data_suggestion_drafts import checked_draft
+from products.workflows.backend.presentation.views.hog_flow import set_workflow_enabled
+from products.workflows.backend.tests.api.test_workflow_proposals import _email_action, _email_template, _trigger_action
+
+ON_PAGEVIEW = _trigger_action()
+SUPPORT_REPLY = {
+    "id": "trigger_node",
+    "name": "trigger_1",
+    "type": "trigger",
+    "config": {
+        "type": "internal-event",
+        "filters": {"events": [{"id": "$conversation_message_sent", "type": "events"}]},
+    },
+}
+SUPPORT_NAME_ON_AN_ANALYTICS_EVENT = {
+    **ON_PAGEVIEW,
+    "config": {
+        "type": "event",
+        "filters": {
+            "events": [{"id": "$conversation_message_sent", "name": "$conversation_message_sent", "type": "events"}]
+        },
+    },
+}
+BATCH = {
+    **ON_PAGEVIEW,
+    "config": {
+        "type": "batch",
+        "filters": {"properties": [{"key": "email", "type": "person", "value": "a@example.com", "operator": "exact"}]},
+    },
+}
+
+
+class TestTransactionalStepRules(APIBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        sync_template_to_db(MOCK_NODE_TEMPLATES[0])
+        sync_template_to_db(_email_template())
+        self.categories = {
+            category_type: str(
+                create_message_category_for_test(
+                    team_id=self.team.id, key=category_type, name=category_type, category_type=category_type
+                )
+            )
+            for category_type in ("marketing", "transactional")
+        }
+
+    def _email(self, step_id: str = "email_1", category_type: str = "transactional", **config: Any) -> dict:
+        email = deepcopy(_email_action())
+        email["id"] = step_id
+        email["name"] = step_id
+        email["config"].update(
+            {"message_category_id": self.categories[category_type], "message_category_type": category_type, **config}
+        )
+        return email
+
+    def _stored(self, *actions: dict, **fields: Any) -> HogFlow:
+        return HogFlow.objects.create(team=self.team, name="Receipts", actions=list(actions), **fields)
+
+    def _url(self, flow: HogFlow, suffix: str = "") -> str:
+        return f"/api/projects/{self.team.id}/hog_flows/{flow.id}{suffix}"
+
+    @parameterized.expand(
+        [
+            ("transactional_on_an_event", ON_PAGEVIEW, {}, 400),
+            ("marketing_on_an_event", ON_PAGEVIEW, {"category_type": "marketing"}, 201),
+            ("support_reply", SUPPORT_REPLY, {}, 201),
+            ("support_name_on_an_analytics_event", SUPPORT_NAME_ON_AN_ANALYTICS_EVENT, {}, 400),
+            ("reserved_step_id", ON_PAGEVIEW, {"category_type": "marketing", "step_id": "transactional_email"}, 400),
+        ]
+    )
+    def test_create(self, _name: str, trigger: dict, email: dict, expected_status: int) -> None:
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/hog_flows",
+            {"name": "Receipts", "actions": [trigger, self._email(**email)]},
+            format="json",
+        )
+
+        assert response.status_code == expected_status, response.json()
+
+    @parameterized.expand([("transactional_emails",), ("transactional_email_keys",), ("transactional_push",)])
+    def test_create_refuses_a_transactional_origin(self, origin_product: str) -> None:
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/hog_flows",
+            {"name": "Receipts", "actions": [ON_PAGEVIEW], "origin_product": origin_product},
+            format="json",
+        )
+
+        assert response.status_code == 400, response.json()
+        assert response.json()["attr"] == "origin_product"
+
+    @parameterized.expand(
+        [
+            ("claimed_without_a_category", {"message_category_id": None}, 400, None),
+            (
+                "claimed_in_a_marketing_category",
+                {"category_type": "marketing", "message_category_type": "transactional"},
+                400,
+                None,
+            ),
+            ("marketing_in_a_transactional_category", {"message_category_type": "marketing"}, 400, None),
+            ("set_from_the_category", {"message_category_type": None}, 201, "transactional"),
+        ]
+    )
+    def test_the_category_sets_the_type(
+        self, _name: str, email: dict, expected_status: int, stored_type: str | None
+    ) -> None:
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/hog_flows",
+            {"name": "Support", "actions": [SUPPORT_REPLY, self._email(**email)]},
+            format="json",
+        )
+
+        assert response.status_code == expected_status, response.json()
+        if stored_type:
+            assert response.json()["actions"][1]["config"]["message_category_type"] == stored_type
+
+    @parameterized.expand(
+        [
+            ("kept", [ON_PAGEVIEW, "email_1"], 200),
+            ("added", [ON_PAGEVIEW, "email_1", "email_2"], 400),
+            ("moved_to_a_batch_trigger", [BATCH, "email_1"], 400),
+        ]
+    )
+    def test_update_keeps_only_stored_transactional_steps(
+        self, _name: str, actions: list, expected_status: int
+    ) -> None:
+        flow = self._stored(ON_PAGEVIEW, self._email())
+
+        response = self.client.patch(
+            self._url(flow),
+            {"actions": [self._email(step) if isinstance(step, str) else step for step in actions]},
+            format="json",
+        )
+
+        assert response.status_code == expected_status, response.json()
+
+    def test_update_refuses_a_stored_transactional_step_in_a_broadcast(self) -> None:
+        flow = self._stored(BATCH, self._email(), origin_product="broadcasts")
+
+        content = self.client.patch(self._url(flow), {"actions": [BATCH, self._email()]}, format="json")
+        name_only = self.client.patch(self._url(flow), {"name": "Renamed"}, format="json")
+        activation = self.client.patch(self._url(flow), {"status": "active"}, format="json")
+
+        assert content.status_code == 400, content.json()
+        assert name_only.status_code == 200, name_only.json()
+        assert activation.status_code == 400, activation.json()
+
+    def test_a_staged_draft_cannot_add_a_transactional_step(self) -> None:
+        flow = self._stored(ON_PAGEVIEW, self._email("email_1", "marketing"), status="active")
+
+        response = self.client.patch(
+            self._url(flow), {"actions": [ON_PAGEVIEW, self._email()], "stage_draft": True}, format="json"
+        )
+
+        assert response.status_code == 400, response.json()
+        flow.refresh_from_db()
+        assert flow.draft is None
+
+    def test_the_graph_endpoint_cannot_add_a_transactional_step(self) -> None:
+        flow = self._stored(ON_PAGEVIEW, self._email("email_1", "marketing"))
+
+        response = self.client.patch(
+            self._url(flow, "/graph"),
+            {"operations": [{"op": "add_action", "action": self._email("email_2")}]},
+            format="json",
+            HTTP_X_POSTHOG_CLIENT="mcp",
+        )
+
+        assert response.status_code == 400, response.json()
+
+    def test_publish_refuses_a_draft_that_moves_a_transactional_step_to_a_batch_trigger(self) -> None:
+        flow = self._stored(
+            ON_PAGEVIEW, self._email(), status="active", draft={"actions": [BATCH, self._email()], "edges": []}
+        )
+        with patch("products.workflows.backend.presentation.views.hog_flow.get_hog_flow_in_flight_count") as count:
+            count.return_value = MagicMock(status_code=200, json=lambda: {"count": 0})
+            preview = self.client.post(self._url(flow, "/publish"), {})
+
+        response = self.client.post(
+            self._url(flow, "/publish"), {"confirm": True, "confirm_token": preview.json()["confirm_token"]}
+        )
+
+        assert response.status_code == 400, response.json()
+        flow.refresh_from_db()
+        assert flow.trigger.get("type") != "batch"
+
+    def test_a_restored_revision_cannot_bring_back_a_transactional_step(self) -> None:
+        flow = self._stored(ON_PAGEVIEW, self._email("email_1", "marketing"), status="active")
+        with team_scope(self.team.id):
+            HogFlowRevision.objects.create(
+                team=self.team, hog_flow=flow, version=0, content={"actions": [ON_PAGEVIEW, self._email()], "edges": []}
+            )
+
+        response = self.client.post(self._url(flow, "/revisions/0/restore"), {})
+
+        assert response.status_code == 400, response.json()
+        flow.refresh_from_db()
+        assert flow.draft is None
+
+    def test_enabling_from_a_tool_refuses_a_broadcast_with_a_transactional_step(self) -> None:
+        flow = self._stored(BATCH, self._email(), origin_product="broadcasts")
+
+        with self.assertRaises(ValidationError):
+            set_workflow_enabled(team_id=self.team.id, user_id=self.user.id, workflow_id=flow.id, enabled=True)
+
+        flow.refresh_from_db()
+        assert flow.status == "draft"
+
+    def test_a_suggested_draft_cannot_carry_a_transactional_step(self) -> None:
+        with self.assertRaises(ValidationError):
+            checked_draft(
+                self.team,
+                {"name": "Receipts", "actions": [ON_PAGEVIEW, self._email()], "edges": []},
+                EventSource.WEB,
+            )

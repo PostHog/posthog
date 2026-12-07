@@ -34,6 +34,7 @@ def checked_draft(
             "event_source": event_source,
             # Checks gated on the user, like cohort conditions, need the caller's request.
             "request": request,
+            "authors_steps": True,
         },
     )
     validate_graph(workflow["actions"], workflow["edges"])

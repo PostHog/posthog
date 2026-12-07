@@ -369,6 +369,7 @@ from products.workflows.backend.facade.tasks import schedule_batch_run_settle
 from products.workflows.backend.facade.templates import get_function_template_schema
 from products.workflows.backend.facade.validation import (
     DURATION_PATTERN,
+    TRANSACTIONAL_ORIGINS,
     duration_cap_error,
     duration_error,
     duration_minutes,
@@ -378,9 +379,11 @@ from products.workflows.backend.facade.validation import (
     find_group_field,
     find_realtime_behavioral_cohort,
     is_duration,
+    is_email_step,
     is_signed_duration,
     realtime_audience_cohort,
     realtime_cohort_cant_finish_error,
+    require_transactional_steps_allowed,
 )
 from products.workflows.backend.facade.workflow_classification import (
     STEP_TYPE_TEMPLATE_IDS,
@@ -1133,6 +1136,16 @@ SANDBOX_SENDER_SETUP_FAILURES = Counter(
     labelnames=["path"],
 )
 WORKFLOW_SAVE_ACTIONS = frozenset({"create", "update", "partial_update", "graph", "action_email", "publish"})
+# A suggestion is checked like the publish it leads to, so its producer sees what the publish would refuse.
+STEP_AUTHORING_ACTIONS = WORKFLOW_SAVE_ACTIONS | {"proposals"}
+
+
+def _authors_steps(context: dict) -> bool:
+    """Whether a client wrote these steps. Internal rewrites, such as the bytecode refresh, keep stored steps as they
+    are, so the rules on what a client may author don't refuse them."""
+    return (
+        getattr(context.get("view"), "action", None) in STEP_AUTHORING_ACTIONS or context.get("authors_steps") is True
+    )
 
 
 def _with_default_senders_on_new_email_steps(data: Any, instance: Any, context: dict) -> Any:
@@ -2013,7 +2026,11 @@ class HogFlowActionSerializer(serializers.Serializer):
             "function_push also accepts sensitive?: <bool> (default false) - when true, the notification is "
             "still sent but PostHog keeps no copy of its title, subtitle, body or image, and the run keeps "
             "no variables, so it can't be rerun. "
-            "email_sandbox: {message_category_id?, message_category_type?: marketing|transactional, "
+            "Email steps (function_email, email_sandbox, and function with template_id 'template-email') take "
+            "message_category_id?: a marketing category id. PostHog sets message_category_type from the category "
+            "and refuses a value that doesn't match it. Workflow and broadcast email is marketing email: send "
+            "transactional email with the transactional email API. "
+            "email_sandbox: {message_category_id?, "
             "inputs: {email: {templating: hog|liquid, value: {to: {email, name?}, subject, preheader?, text?, "
             "html?, design?}}}}. Sends from the PostHog test sender to members of the organization only, "
             "so it takes no sender, reply-to, template, headers or attachments. Needs text or html. "
@@ -2515,8 +2532,44 @@ class HogFlowActionSerializer(serializers.Serializer):
             )
         return self.context["_sandbox_adoption_enabled"]
 
+    def _match_message_category_type(self, config: dict[str, Any]) -> None:
+        """Send-time exemptions read message_category_type, so it must follow the team's category and not the client.
+        A step with no category, or with a deleted one, is marketing. Node reads a missing type as marketing too."""
+        get_team = self.context.get("get_team")
+        flow = self.root.instance or self.context.get("instance")
+        if get_team is None or getattr(flow, "origin_product", None) in TRANSACTIONAL_ORIGINS:
+            # The send APIs set the type on the workflows they own, with or without a category.
+            return
+        category_type = "marketing"
+        category_id = config.get("message_category_id")
+        if category_id:
+            known = self.context.setdefault("_message_category_types", {})
+            if str(category_id) not in known:
+                try:
+                    known[str(category_id)] = get_category(get_team().id, category_id).category_type
+                except MessageCategoryMissing:
+                    known[str(category_id)] = "marketing"
+            category_type = known[str(category_id)]
+        claimed = config.get("message_category_type")
+        if claimed in (None, category_type):
+            if category_type == "transactional":
+                config["message_category_type"] = category_type
+            return
+        if claimed == "transactional":
+            error = (
+                "Transactional email needs a transactional message category. Choose one for this step, "
+                "or make the step marketing."
+            )
+        elif category_type == "transactional":
+            error = "This step's message category is transactional. Choose a marketing category instead."
+        else:
+            error = "Must be 'marketing' or 'transactional'."
+        raise serializers.ValidationError({"config": {"message_category_type": error}})
+
     def validate(self, data: dict[str, Any]) -> dict[str, Any]:
         is_draft = self.context.get("is_draft")
+        if is_email_step(data) and isinstance(data.get("config"), dict) and _authors_steps(self.context):
+            self._match_message_category_type(data["config"])
         # Drafts from the web builder stay lenient (incomplete graphs save fine); programmatic callers
         # (MCP/API) get full validation even on drafts so a broken or unsupported config fails at create
         # time rather than being silently stored and surfacing only at enable.
@@ -4167,8 +4220,8 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
         required=False,
         allow_null=True,
         help_text="Product surface that owns this workflow (e.g. `loops` for Desktop loops). Set only when "
-        "creating a workflow, and never to `transactional_email_keys`: the email send API sets that one. "
-        "Filter the list with `?origin_product=`.",
+        "creating a workflow, and never to `transactional_emails`, `transactional_email_keys` or "
+        "`transactional_push`: the transactional send APIs set those. Filter the list with `?origin_product=`.",
     )
     source_record = serializers.RegexField(
         r"^[a-z_]+:[A-Za-z0-9_-]+$",
@@ -4653,9 +4706,13 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
     def validate_origin_product(self, value: str | None) -> str | None:
         if value == HogFlowOriginProduct.TRANSACTIONAL_EMAIL_KEYS:
             raise serializers.ValidationError("A code send key's workflow is made by its first send.")
+        if value in TRANSACTIONAL_ORIGINS:
+            raise serializers.ValidationError(
+                "The transactional send API makes this workflow when you save a transactional template."
+            )
         return value
 
-    def validate(self, data):
+    def validate(self, data: dict[str, Any]) -> dict[str, Any]:
         instance = cast(Optional[WorkflowEditState], self.instance)
         is_draft = self.context.get("is_draft")
 
@@ -4673,6 +4730,7 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
         stored = instance or self.context.get("instance")
         actions = data.get("actions", instance.actions if instance else [])
         origin_product = stored.origin_product if stored else data.get("origin_product")
+        stored_step_lists: list[Any] = [stored.actions, (stored.draft or {}).get("actions")] if stored else []
         if origin_product and any(
             isinstance(action, dict) and action.get("type") == SANDBOX_EMAIL_ACTION_TYPE
             for action in data.get("actions", stored.actions if stored else None) or []
@@ -4754,6 +4812,13 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             # instance's in place). Route them through validated_data so the write re-strips them into
             # encrypted_inputs rather than persisting recovered secrets to the live actions blob.
             data["actions"] = actions
+
+        if "actions" in data and _authors_steps(self.context):
+            require_transactional_steps_allowed(
+                origin_product=origin_product,
+                actions=data["actions"],
+                stored=stored_step_lists,
+            )
 
         if status == HogFlowState.ACTIVE and not is_draft and get_team is not None:
             live_flow = instance or self.context.get("instance")
@@ -4918,7 +4983,7 @@ def set_workflow_enabled(*, team_id: int, user_id: int, workflow_id: uuid_mod.UU
                 locked,
                 data={"status": target},
                 partial=True,
-                context={"team_id": team_id, "get_team": lambda: team},
+                context={"team_id": team_id, "get_team": lambda: team, "authors_steps": True},
             )
             serializer.is_valid(raise_exception=True)
             return dict(serializer.validated_data)

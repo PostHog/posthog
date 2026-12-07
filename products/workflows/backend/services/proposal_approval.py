@@ -23,6 +23,7 @@ from products.workflows.backend.services.batch_jobs import broadcast_is_locked
 from products.workflows.backend.services.broadcast_shape import require_broadcast_shape
 from products.workflows.backend.services.hog_flow_content import snapshot_flow_content
 from products.workflows.backend.services.hog_flow_writes import field_values
+from products.workflows.backend.services.transactional_steps import require_transactional_steps_allowed
 from products.workflows.backend.services.workflow_proposals import (
     get_proposal,
     lock_proposal,
@@ -77,6 +78,11 @@ def approve_proposal(
         merged = merge_proposal_content(snapshot_flow_content(locked), staged.changes)
         # Create validated the merge against the graph as it was then; it can have moved since.
         check_runnable(merged)
+        require_transactional_steps_allowed(
+            origin_product=locked.origin_product,
+            actions=merged.get("actions"),
+            stored=[locked.actions, (locked.draft or {}).get("actions")],
+        )
         require_broadcast_shape(
             team_id=locked.team_id,
             origin_product=locked.origin_product,

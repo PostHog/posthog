@@ -34,6 +34,14 @@ _MAX_DELAY_SECONDS = 365 * 86400
 _MAX_WAIT_SECONDS = 30 * 86400
 _MIN_REENTRY_SECONDS = 60
 _MAX_REENTRY_SECONDS = 3 * 365 * 86400
+_SENDS_TO_UNSUBSCRIBED = (
+    "Customer.io sends this email to unsubscribed people too. Workflow email skips people who opted out. Send email "
+    "everyone must get, such as receipts, with the transactional email API."
+)
+_TRANSACTIONAL_TOPIC = (
+    "Customer.io sends this email under a subscription topic that maps to a transactional message category, and "
+    "workflow email is marketing email. Pick a marketing category, or send this email with the transactional email API."
+)
 # Unit, seconds per unit, and the largest amount a workflow accepts in that unit.
 _DURATION_UNITS: tuple[tuple[str, int, int | None], ...] = (
     ("d", 86400, None),
@@ -725,9 +733,12 @@ class _Builder:
             topic_id = self.campaign.get("subscription_topic_id")
         if topic_id:
             category = self.options.topic_categories.get(str(topic_id))
-            if category is not None:
+            if category is not None and category.category_type == "marketing":
                 config["message_category_id"] = category.id
                 config["message_category_type"] = category.category_type
+                return
+            if category is not None:
+                self.note(NoteLevel.NEEDS_INPUT, _TRANSACTIONAL_TOPIC, action)
                 return
             self.note(
                 NoteLevel.NEEDS_INPUT,
@@ -737,7 +748,7 @@ class _Builder:
                 action,
             )
         if source.get("send_to_unsubscribed"):
-            config["message_category_type"] = "transactional"
+            self.note(NoteLevel.APPROXIMATED, _SENDS_TO_UNSUBSCRIBED, action)
 
     def _webhook(self, source: dict[str, Any], action: dict[str, Any]) -> dict[str, Any]:
         template = self._template(source, action)

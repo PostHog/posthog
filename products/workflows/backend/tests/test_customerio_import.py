@@ -365,7 +365,7 @@ class TestCustomerioCampaignTranslation(BaseTest):
             senders={"team@example.com": ImportSender(integration_id=12, email="team@example.com", name="PostHog")},
             topic_categories={
                 "3": ImportCategory(id="cat-1", category_type="marketing"),
-                "4": ImportCategory(id="cat-2", category_type="marketing"),
+                "4": ImportCategory(id="cat-2", category_type="transactional"),
             },
             segments={"9": ImportSegment(name="Beta list", type="static")},
         )
@@ -386,9 +386,13 @@ class TestCustomerioCampaignTranslation(BaseTest):
         assert email["from"] == {"integrationId": 12, "email": "team@example.com", "name": "Team"}
         assert email["replyTo"] == "help@example.com"
         assert (welcome["message_category_id"], welcome["message_category_type"]) == ("cat-1", "marketing")
-        assert actions_by_id["cio_5"]["config"]["message_category_id"] == "cat-2"
+        activated_config = actions_by_id["cio_5"]["config"]
+        assert (activated_config.get("message_category_id"), activated_config.get("message_category_type")) == (
+            None,
+            None,
+        )
         nudge = actions_by_id["cio_7"]["config"]
-        assert (nudge.get("message_category_id"), nudge["message_category_type"]) == (None, "transactional")
+        assert (nudge.get("message_category_id"), nudge.get("message_category_type")) == (None, None)
         nudge_html = nudge["inputs"]["email"]["value"]["html"]
         assert "<title>Tips &amp; tricks for {{ person.properties.company }}</title>" in nudge_html
         assert "<h1>{{ message.subject | upcase }}</h1>" in nudge_html
@@ -396,6 +400,14 @@ class TestCustomerioCampaignTranslation(BaseTest):
         assert activated["from"]["email"] == "ops@example.com"
         assert activated["html"].startswith('<div style="font-family: Arial, Helvetica, sans-serif;">')
         messages = [(note.level, note.step_id, note.message) for note in translated.notes]
+        assert any(
+            level == NoteLevel.NEEDS_INPUT and step == "cio_5" and "marketing category" in text
+            for level, step, text in messages
+        )
+        assert any(
+            level == NoteLevel.APPROXIMATED and step == "cio_7" and "opted out" in text
+            for level, step, text in messages
+        )
         assert any(
             level == NoteLevel.NEEDS_INPUT and step == "cio_5" and "ops@example.com" in text
             for level, step, text in messages

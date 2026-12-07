@@ -31,6 +31,7 @@ from products.access_control.backend.facade.user_access_control import UserAcces
 from products.access_control.backend.models.access_control import AccessControl
 from products.cdp.backend.api.test.test_hog_function_templates import MOCK_NODE_TEMPLATES
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
+from products.messaging.backend.facade.testing import create_message_category_for_test
 from products.notifications.backend.facade.testing import stored_notification_for_resource
 from products.signals.backend.models import SignalScoutConfig
 from products.skills.backend.models.skills import LLMSkill
@@ -185,7 +186,7 @@ class TestWorkflowProposals(APIBaseTest):
             self._optimize(flow_id)
         return flow_id
 
-    def _propose(self, flow_id: str, user_agent: str | None = None, **overrides) -> dict:
+    def _propose(self, flow_id: str, user_agent: str | None = None, expected_status: int = 201, **overrides) -> dict:
         payload = {
             "title": "Point the webhook somewhere that answers",
             "rationale": "Every call to the current URL failed over the last week.",
@@ -213,7 +214,7 @@ class TestWorkflowProposals(APIBaseTest):
                 **({"user-agent": user_agent} if user_agent else {}),
             },
         )
-        assert response.status_code == 201, response.json()
+        assert response.status_code == expected_status, response.json()
         return response.json()
 
     def _publish(self, flow_id: str):
@@ -229,6 +230,38 @@ class TestWorkflowProposals(APIBaseTest):
         )
         assert response.status_code == 200, response.json()
         return response
+
+    def _transactional_email(self) -> dict:
+        category_id = create_message_category_for_test(
+            team_id=self.team.id, key="receipts", name="Receipts", category_type="transactional"
+        )
+        email = _email_action()
+        email["config"].update(message_category_id=str(category_id), message_category_type="transactional")
+        return email
+
+    def test_a_suggestion_cannot_make_an_email_transactional(self):
+        flow_id = self._create_active_flow()
+
+        self._propose(
+            flow_id,
+            expected_status=400,
+            content={"actions": [_trigger_action(), _webhook_action(), self._transactional_email()]},
+        )
+
+    def test_approving_a_suggestion_refuses_a_transactional_email_it_carries(self):
+        flow_id = self._create_active_flow()
+        proposal = self._propose(flow_id)
+        with team_scope(self.team.id):
+            WorkflowProposal.objects.filter(id=proposal["id"]).update(
+                content={"actions": [_trigger_action(), _webhook_action(), self._transactional_email()]}
+            )
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/hog_flows/{flow_id}/proposals/{proposal['id']}/approve/", {}
+        )
+
+        assert response.status_code == 400, response.json()
+        assert HogFlow.objects.get(pk=flow_id).draft is None
 
     def test_approve_stages_a_full_draft_and_leaves_live_alone(self):
         flow_id = self._create_active_flow()

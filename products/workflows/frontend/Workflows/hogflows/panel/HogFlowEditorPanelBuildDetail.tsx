@@ -156,6 +156,9 @@ export function HogFlowEditorPanelBuildDetail(): JSX.Element | null {
                                                 >)
                                             }}
                                             value={action.config.message_category_id ?? undefined}
+                                            emailStep={
+                                                action.type === 'function_email' || action.type === 'email_sandbox'
+                                            }
                                             placeholder={
                                                 action.config.message_category_type === 'transactional'
                                                     ? 'Transactional, no category'

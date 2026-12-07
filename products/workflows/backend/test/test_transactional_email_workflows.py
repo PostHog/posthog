@@ -273,13 +273,13 @@ class TestTransactionalEmailWorkflows(APIBaseTest):
             )
         )
 
-        created = self.client.post(
-            f"/api/projects/{self.team.id}/hog_flows/",
-            deepcopy({"name": flow.name, "status": "active", "actions": flow.actions, "edges": flow.edges}),
+        updated = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_flows/{flow.id}/",
+            deepcopy({"actions": flow.actions, "edges": flow.edges}),
             format="json",
         )
-        assert created.status_code == 201, created.json()
-        fetched = self.client.get(f"/api/projects/{self.team.id}/hog_flows/{created.json()['id']}/")
+        assert updated.status_code == 200, updated.json()
+        fetched = self.client.get(f"/api/projects/{self.team.id}/hog_flows/{flow.id}/")
         assert fetched.status_code == 200, fetched.json()
         body = fetched.json()
         assert body["trigger"] == flow.trigger == {"type": "api"}
@@ -297,21 +297,22 @@ class TestTransactionalEmailWorkflows(APIBaseTest):
 
         bad_actions = deepcopy(flow.actions)
         bad_actions[1]["config"]["click_tracking_enabled"] = "false"
-        rejected = self.client.post(
-            f"/api/projects/{self.team.id}/hog_flows/",
-            {"name": "Bad click tracking", "status": "draft", "actions": bad_actions, "edges": flow.edges},
+        rejected = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_flows/{flow.id}/",
+            {"actions": bad_actions, "edges": flow.edges},
             format="json",
         )
         assert rejected.status_code == 400, rejected.json()
+        assert rejected.json()["attr"] == "actions__1__config__click_tracking_enabled"
 
         null_actions = deepcopy(flow.actions)
         null_actions[1]["config"]["click_tracking_enabled"] = None
-        accepted = self.client.post(
-            f"/api/projects/{self.team.id}/hog_flows/",
-            {"name": "Null click tracking", "status": "active", "actions": null_actions, "edges": flow.edges},
+        accepted = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_flows/{flow.id}/",
+            {"actions": null_actions, "edges": flow.edges},
             format="json",
         )
-        assert accepted.status_code == 201, accepted.json()
+        assert accepted.status_code == 200, accepted.json()
         assert "click_tracking_enabled" not in accepted.json()["actions"][1]["config"]
 
     def test_restoring_multi_step_revision_keeps_matching_and_conservative_fallback_click_tracking(self):

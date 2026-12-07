@@ -16,6 +16,7 @@ import { ActorsQuery, DataTableNode, NodeKind, ProductKey } from '~/queries/sche
 import { AnyPersonScopeFilter, PropertyFilterType } from '~/types'
 
 import { AiEmailDraftStatus } from '../../MessageAudience/AiEmailDraftStatus'
+import { emailCategoryOptions } from '../../OptOuts/messageCategoryOptions'
 import { optOutCategoriesLogic } from '../../OptOuts/optOutCategoriesLogic'
 import { WORKFLOW_OPERATOR_ALLOWLIST } from '../../Workflows/hogflows/filters/HogFlowFilters'
 import { RealtimeCohortAudienceNotice } from '../../Workflows/hogflows/steps/components/RealtimeCohortAudienceNotice'
@@ -144,19 +145,26 @@ function MessageCategoryPicker(): JSX.Element {
                 }
                 options={[
                     { value: null, label: 'No category' },
-                    ...categories.map((category) => ({
-                        value: category.id,
-                        label: category.name,
-                        labelInMenu: `${category.name} (${category.category_type})`,
-                    })),
+                    ...(channel === 'push'
+                        ? categories.map((category) => ({
+                              value: category.id,
+                              label: category.name,
+                              labelInMenu: `${category.name} (${category.category_type})`,
+                          }))
+                        : emailCategoryOptions(categories, emailSettings.messageCategoryId)),
                 ]}
                 data-attr="broadcast-message-category"
             />
-            {selected?.category_type === 'transactional' && (
-                <span className="text-xs text-warning">
-                    Transactional emails go to everyone in the audience, including people who unsubscribed.
-                </span>
-            )}
+            {selected?.category_type === 'transactional' &&
+                (channel === 'push' ? (
+                    <span className="text-xs text-warning">
+                        Transactional notifications go to everyone in the audience, including people who unsubscribed.
+                    </span>
+                ) : (
+                    <span className="text-xs text-danger">
+                        Broadcasts send marketing email. Choose a marketing category to save this broadcast.
+                    </span>
+                ))}
         </div>
     )
 }
