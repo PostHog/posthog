@@ -219,9 +219,13 @@ const WIZARD_RUN_ERROR_CATALOG: Record<string, WizardRunErrorDetails> = {
     },
     PHW_GATEWAY_MINT_REFUSED: {
         title: 'The setup agent was not allowed to run',
-        description:
-            "PostHog refused the setup agent's AI access. Usually this account has used its Wizard runs for the week.",
-        resolution: 'Try again next week. If it still fails, contact PostHog support.',
+        description: "PostHog refused the setup agent's AI access for this run.",
+        resolution: 'Start the run again. If it fails again, contact PostHog support.',
+    },
+    PHW_GATEWAY_RUN_LIMIT: {
+        title: 'This account has used its Wizard runs for the week',
+        description: 'PostHog limits how many Wizard runs an account can start each week.',
+        resolution: 'Try again next week.',
     },
     PHW_SETTINGS_UNFIXABLE_CONFLICT: {
         title: 'A local settings conflict cannot be fixed automatically',

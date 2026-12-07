@@ -51,6 +51,11 @@ def _run(status: WizardRunStatus, stage: WizardRunStage | None = None, error_cod
             "The setup agent could not finish.",
         ),
         (
+            _run(WizardRunStatus.FAILED, error_code="PHW_GATEWAY_RUN_LIMIT"),
+            None,
+            "This account has used its Wizard runs for the week",
+        ),
+        (
             _run(WizardRunStatus.FAILED, error_code="PHW_GATEWAY_MINT_REFUSED"),
             None,
             "PostHog refused the setup agent's AI access",
