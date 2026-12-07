@@ -13,7 +13,9 @@ top-level functions, methods, class bodies and module bodies.
 - A changed config file, a file that matches one of snob's full-run patterns, a file that does not parse,
   or a file that is not Python and was read during collection requests a full run.
 - A changed file that is not Python and that no test read falls back to snob's selection when one is given.
-  So does a function the map does not know that existed at the base revision, a changed class body in a models module, and a migration.
+  So does a changed class body in a models module, a migration, and a function the map does not know
+  that existed at the base revision but not at the map's commit, or whose map has no commit.
+- A function the map does not know that existed at the map's commit never ran, so it selects nothing.
 - A change to Python source also runs the tests that spawn interpreters or read source, which the map cannot see.
 
 Print the selection in the shape `tools/test_selection_verdict.py` reads:
@@ -405,6 +407,12 @@ class RuntimeSelector:
             return
         self.select_units(selection, unit_id, f"{path}::{READ_UNIT}")
 
+    def functions_at_map_commit(self, path: str) -> dict[str, str]:
+        if self.test_map.source_commit is None:
+            return {}
+        units = SourceUnits.parse(self.blobs.read(self.test_map.source_commit, path))
+        return units.functions if units else {}
+
     def select_for_python_change(self, selection: RuntimeSelection, change: FileChange) -> None:
         if change.unparsable:
             selection.reasons.append(f"unparsable:{change.path}")
@@ -422,7 +430,11 @@ class RuntimeSelector:
         for function in sorted(change.changed_functions):
             unit_id = self.test_map.unit_id(change.path, function)
             if unit_id is None:
-                if function not in change.added_functions:
+                if function in change.added_functions:
+                    continue
+                if function in self.functions_at_map_commit(change.path):
+                    selection.reasons.append(f"unexercised:{change.path}::{function}")
+                else:
                     selection.reasons.append(f"unknown_unit:{change.path}::{function}")
                 continue
             selection.changed_functions += 1

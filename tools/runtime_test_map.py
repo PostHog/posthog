@@ -12,7 +12,7 @@ A unit is `path::name`:
 - `<read>`, a file that is not Python, opened while the test ran;
 - `<listdir>`, a directory whose entries the test listed.
 
-Units that ran during collection or in session- and package-scoped fixtures are global,
+Units that ran at startup, during collection or in session- and package-scoped fixtures are global,
 because one test pays for them and every other test depends on them.
 """
 

@@ -5,6 +5,7 @@ import sys
 import gzip
 import json
 import argparse
+import subprocess
 from datetime import datetime
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from _pytest.pathlib import visit
 from parameterized import parameterized
 
 from tools.runtime_test_map import FORMAT_VERSION, merge_command, read_record, write_record
-from tools.runtime_test_map_plugin import RuntimeTestMapRecorder
+from tools.runtime_test_map_plugin import REPO_ROOT, RuntimeTestMapRecorder
 from tools.runtime_test_selection import (
     SUBPROCESS_TESTS,
     ChangedPath,
@@ -227,6 +228,54 @@ def test_selects_tests_for_python_changes(
     assert (None if selected is None else set(selected)) == expected
 
 
+class SourceAtMapCommit:
+    def __init__(self, source: str | None) -> None:
+        self.source = source
+
+    def read(self, revision: str, path: str) -> str | None:
+        return self.source if revision == "0123abcd" else None
+
+
+@parameterized.expand(
+    [
+        ("function present at the map commit never ran", "0123abcd", REPORT_SOURCE, set(), "unexercised:"),
+        (
+            "function newer than the map commit falls back to snob",
+            "0123abcd",
+            REPORT_SOURCE.replace("def unmapped", "def other"),
+            {"posthog/test/test_snob_pick.py"},
+            "unknown_unit:",
+        ),
+        (
+            "file missing at the map commit falls back to snob",
+            "0123abcd",
+            None,
+            {"posthog/test/test_snob_pick.py"},
+            "unknown_unit:",
+        ),
+        (
+            "map commit missing locally falls back to snob",
+            "4567cdef",
+            REPORT_SOURCE,
+            {"posthog/test/test_snob_pick.py"},
+            "unknown_unit:",
+        ),
+    ]
+)
+def test_unmapped_function_checks_the_map_commit(
+    _name: str, source_commit: str, source_at_map_commit: str | None, expected: set[str], reason: str
+) -> None:
+    selector = RuntimeSelector(RuntimeTestMap({**PYTHON_RECORD, "source_commit": source_commit}), ImportGraph([]))
+    selector.blobs = SourceAtMapCommit(source_at_map_commit)  # type: ignore[assignment]
+    selection = RuntimeSelection()
+    selector.select_for_python_change(
+        selection,
+        FileChange.between("posthog/queries/report.py", REPORT_SOURCE, REPORT_SOURCE.replace("return 3", "return 30")),
+    )
+    assert hybrid_tests(selection, SNOB) == frozenset(expected)
+    assert selection.reasons == [f"{reason}posthog/queries/report.py::unmapped"]
+
+
 @parameterized.expand(
     [
         ("snob selection adds its tests", SNOB, {"posthog/test/test_snob_pick.py"}, [], True),
@@ -427,6 +476,35 @@ def test_recorder_maps_code_reads_and_listings_to_the_running_test(
         "data::<listdir>",
         "recorded_package/__init__.py::<module>",
         "recorded_package/child.py::<module>",
+    }
+
+
+def test_recorder_attributes_startup_code_to_global(tmp_path: Path) -> None:
+    probe = REPO_ROOT / "startup_probe.py"
+    (tmp_path / "startup_plugin.py").write_text(
+        "def pytest_load_initial_conftests(early_config):\n"
+        f"    exec(compile('def boot():\\n    pass\\nboot()', {str(probe)!r}, 'exec'), {{}})\n"
+    )
+    (tmp_path / "test_probe.py").write_text("def test_probe():\n    pass\n")
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
+    env = {key: value for key, value in os.environ.items() if key != "DJANGO_SETTINGS_MODULE"}
+    env |= {
+        "PYTHONPATH": os.pathsep.join([str(REPO_ROOT), str(tmp_path)]),
+        "PYTEST_PLUGINS": "tools.runtime_test_map_plugin,startup_plugin",
+        "RUNTIME_TEST_MAP_DIR": str(tmp_path / "out"),
+    }
+    subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:django", "-p", "no:cacheprovider", "test_probe.py"],
+        cwd=tmp_path,
+        env=env,
+        check=True,
+        capture_output=True,
+    )
+    [record_path] = (tmp_path / "out").iterdir()
+    record = read_record(record_path)
+    assert {record["units"][unit] for unit in record["global"]} == {
+        "startup_probe.py::<module>",
+        "startup_probe.py::boot",
     }
 
 
