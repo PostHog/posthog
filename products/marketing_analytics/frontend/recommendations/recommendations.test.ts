@@ -345,6 +345,40 @@ describe('recommendations', () => {
                 expected: [{ direction: 'save', currency: 'USD', amount: 500 }],
             },
             {
+                name: 'brand searches on search partners overlap the network saving',
+                rows: [
+                    campaignRow('search_settings', 'Generic', 400, 'save'),
+                    campaignRow('brand_leak', 'Generic', 400, 'save'),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 400 }],
+            },
+            {
+                name: 'a shared brand leak adds only what exceeds the network savings',
+                rows: [
+                    campaignRow('search_settings', 'Generic', 400, 'save'),
+                    recommendation({
+                        rule: 'brand_leak',
+                        level: 'account',
+                        subject: '2 non-brand campaigns',
+                        impact: 500,
+                    }),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 500 }],
+            },
+            {
+                name: 'a shared brand leak inside the network saving adds nothing',
+                rows: [
+                    campaignRow('search_settings', 'Generic', 400, 'save'),
+                    recommendation({
+                        rule: 'brand_leak',
+                        level: 'account',
+                        subject: '2 non-brand campaigns',
+                        impact: 300,
+                    }),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 400 }],
+            },
+            {
                 name: 'keep and zero amounts stay out',
                 rows: [
                     campaignRow('brand_overlap', 'Brand', 5000, 'keep'),

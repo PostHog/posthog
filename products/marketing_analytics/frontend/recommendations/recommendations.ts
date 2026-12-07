@@ -280,12 +280,19 @@ export function summarizeImpact(recommendations: MarketingAnalyticsRecommendatio
             currency: string | null
         }
     >()
+    // A shared brand leak spans campaigns, so it cannot share a campaign's bucket with that campaign's network saving.
+    const sharedSearchTerms = new Map<string, number>()
     recommendations.forEach((recommendation, index) => {
         const { impact, impactDirection: direction } = recommendation
         if (!impact || direction === 'keep') {
             return
         }
         const currency = recommendation.currency ?? null
+        if (recommendation.rule === 'brand_leak' && recommendation.level === 'account') {
+            const key = `${direction}|${currency}`
+            sharedSearchTerms.set(key, (sharedSearchTerms.get(key) ?? 0) + impact)
+            return
+        }
         const campaign = campaignOf(recommendation) ?? `#${index}`
         const key = `${direction}|${currency}|${campaign}`
         const bucket = byCampaign.get(key) ?? { whole: 0, network: 0, searchTerms: 0, rest: 0, direction, currency }
@@ -293,7 +300,7 @@ export function summarizeImpact(recommendations: MarketingAnalyticsRecommendatio
             bucket.whole = Math.max(bucket.whole, impact)
         } else if (recommendation.rule === 'search_settings') {
             bucket.network = Math.max(bucket.network, impact)
-        } else if (recommendation.level === 'search_term') {
+        } else if (recommendation.level === 'search_term' || recommendation.rule === 'brand_leak') {
             bucket.searchTerms += impact
         } else {
             bucket.rest += impact
@@ -301,6 +308,7 @@ export function summarizeImpact(recommendations: MarketingAnalyticsRecommendatio
         byCampaign.set(key, bucket)
     })
     const totals = new Map<string, RecommendationTotal>()
+    const campaignCovered = new Map<string, number>()
     for (const { whole, network, searchTerms, rest, direction, currency } of byCampaign.values()) {
         // Search partner spend also shows up as search terms, so both savings can count the same money.
         const partial = rest + Math.max(network, searchTerms)
@@ -309,6 +317,19 @@ export function summarizeImpact(recommendations: MarketingAnalyticsRecommendatio
         const key = `${direction}|${currency}`
         const total = totals.get(key) ?? { direction, currency, amount: 0 }
         total.amount += amount
+        totals.set(key, total)
+        campaignCovered.set(key, (campaignCovered.get(key) ?? 0) + whole + network)
+    }
+    for (const [key, shared] of sharedSearchTerms) {
+        const [direction, currency] = key.split('|')
+        const total = totals.get(key) ?? {
+            direction: direction as Direction,
+            currency: currency === 'null' ? null : currency,
+            amount: 0,
+        }
+        // The shared leak does not name its campaigns, so it counts only beyond the reviews and network savings that
+        // could already hold its spend.
+        total.amount += Math.max(0, shared - (campaignCovered.get(key) ?? 0))
         totals.set(key, total)
     }
     return [...totals.values()].sort(
