@@ -379,6 +379,40 @@ describe('recommendations', () => {
                 expected: [{ direction: 'save', currency: 'USD', amount: 400 }],
             },
             {
+                name: 'a reviewed campaign covers its network saving once against a shared brand leak',
+                rows: [
+                    campaignRow('review_campaign', 'Generic', 1000, 'save'),
+                    campaignRow('search_settings', 'Generic', 400, 'save'),
+                    recommendation({
+                        rule: 'brand_leak',
+                        level: 'account',
+                        subject: '2 non-brand campaigns',
+                        impact: 1500,
+                    }),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 1500 }],
+            },
+            {
+                name: 'one ad account saving does not cover a shared brand leak in another',
+                rows: [
+                    campaignRow('search_settings', 'Generic', 400, 'save'),
+                    recommendation({
+                        rule: 'brand_leak',
+                        level: 'account',
+                        subject: '2 non-brand campaigns',
+                        impact: 300,
+                        identity: {
+                            rule: 'brand_leak',
+                            source_type: 'google_ads',
+                            customer_id: '222',
+                            campaign_id: '',
+                            subject: 'acme',
+                        },
+                    }),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 700 }],
+            },
+            {
                 name: 'keep and zero amounts stay out',
                 rows: [
                     campaignRow('brand_overlap', 'Brand', 5000, 'keep'),

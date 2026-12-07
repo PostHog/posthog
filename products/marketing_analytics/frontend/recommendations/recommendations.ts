@@ -267,35 +267,34 @@ function campaignOf(recommendation: MarketingAnalyticsRecommendation): string | 
     return recommendation.level === 'campaign' ? recommendation.subject : (recommendation.campaign ?? null)
 }
 
-// The account-wide total, where overlapping recommendations on one campaign count once and "keep" stays out.
+// The total per direction and currency, where overlapping recommendations on one campaign count once and "keep" stays out.
 export function summarizeImpact(recommendations: MarketingAnalyticsRecommendation[]): RecommendationTotal[] {
-    const byCampaign = new Map<
+    // Savings only overlap inside one ad account, so each account settles its overlaps before currencies add up.
+    const byAccount = new Map<
         string,
         {
-            whole: number
-            network: number
-            searchTerms: number
-            rest: number
             direction: Direction
             currency: string | null
+            campaigns: Map<string, { whole: number; network: number; searchTerms: number; rest: number }>
+            sharedSearchTerms: number
         }
     >()
-    // A shared brand leak spans campaigns, so it cannot share a campaign's bucket with that campaign's network saving.
-    const sharedSearchTerms = new Map<string, number>()
     recommendations.forEach((recommendation, index) => {
         const { impact, impactDirection: direction } = recommendation
         if (!impact || direction === 'keep') {
             return
         }
         const currency = recommendation.currency ?? null
+        const accountKey = `${direction}|${currency}|${recommendation.identity.customer_id}`
+        const account = byAccount.get(accountKey) ?? { direction, currency, campaigns: new Map(), sharedSearchTerms: 0 }
+        byAccount.set(accountKey, account)
+        // A shared brand leak spans campaigns, so it cannot share a campaign's bucket with that campaign's network saving.
         if (recommendation.rule === 'brand_leak' && recommendation.level === 'account') {
-            const key = `${direction}|${currency}`
-            sharedSearchTerms.set(key, (sharedSearchTerms.get(key) ?? 0) + impact)
+            account.sharedSearchTerms += impact
             return
         }
         const campaign = campaignOf(recommendation) ?? `#${index}`
-        const key = `${direction}|${currency}|${campaign}`
-        const bucket = byCampaign.get(key) ?? { whole: 0, network: 0, searchTerms: 0, rest: 0, direction, currency }
+        const bucket = account.campaigns.get(campaign) ?? { whole: 0, network: 0, searchTerms: 0, rest: 0 }
         if (WHOLE_CAMPAIGN_RULES[direction]?.includes(recommendation.rule)) {
             bucket.whole = Math.max(bucket.whole, impact)
         } else if (recommendation.rule === 'search_settings') {
@@ -305,31 +304,25 @@ export function summarizeImpact(recommendations: MarketingAnalyticsRecommendatio
         } else {
             bucket.rest += impact
         }
-        byCampaign.set(key, bucket)
+        account.campaigns.set(campaign, bucket)
     })
     const totals = new Map<string, RecommendationTotal>()
-    const campaignCovered = new Map<string, number>()
-    for (const { whole, network, searchTerms, rest, direction, currency } of byCampaign.values()) {
-        // Search partner spend also shows up as search terms, so both savings can count the same money.
-        const partial = rest + Math.max(network, searchTerms)
-        // Reviewing a campaign covers every saving inside it; a budget raise and new keywords add up.
-        const amount = direction === 'save' ? Math.max(whole, partial) : whole + network + searchTerms + rest
-        const key = `${direction}|${currency}`
-        const total = totals.get(key) ?? { direction, currency, amount: 0 }
-        total.amount += amount
-        totals.set(key, total)
-        campaignCovered.set(key, (campaignCovered.get(key) ?? 0) + whole + network)
-    }
-    for (const [key, shared] of sharedSearchTerms) {
-        const [direction, currency] = key.split('|')
-        const total = totals.get(key) ?? {
-            direction: direction as Direction,
-            currency: currency === 'null' ? null : currency,
-            amount: 0,
+    for (const { direction, currency, campaigns, sharedSearchTerms } of byAccount.values()) {
+        let amount = 0
+        let covered = 0
+        for (const { whole, network, searchTerms, rest } of campaigns.values()) {
+            // Search partner spend also shows up as search terms, so both savings can count the same money.
+            const partial = rest + Math.max(network, searchTerms)
+            // Reviewing a campaign covers every saving inside it; a budget raise and new keywords add up.
+            amount += direction === 'save' ? Math.max(whole, partial) : whole + network + searchTerms + rest
+            covered += Math.max(whole, network)
         }
         // The shared leak does not name its campaigns, so it counts only beyond the reviews and network savings that
         // could already hold its spend.
-        total.amount += Math.max(0, shared - (campaignCovered.get(key) ?? 0))
+        amount += Math.max(0, sharedSearchTerms - covered)
+        const key = `${direction}|${currency}`
+        const total = totals.get(key) ?? { direction, currency, amount: 0 }
+        total.amount += amount
         totals.set(key, total)
     }
     return [...totals.values()].sort(
