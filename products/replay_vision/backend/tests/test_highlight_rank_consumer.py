@@ -8,8 +8,9 @@ from typing import Any
 from posthog.test.base import BaseTest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from django.db import OperationalError
+from django.db import OperationalError, connection
 from django.test import SimpleTestCase
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from asgiref.sync import async_to_sync
@@ -17,11 +18,14 @@ from confluent_kafka import KafkaException
 from parameterized import parameterized
 from prometheus_client import REGISTRY
 
+from posthog.models import Team
+
 from products.replay_vision.backend.embeddings import (
     EMBEDDING_DOCUMENT_TYPE,
     EMBEDDING_PRODUCT,
     OBSERVATION_EMBEDDING_MODEL,
 )
+from products.replay_vision.backend.highlight_feed_groups import feed_group_cache
 from products.replay_vision.backend.highlight_rank.rank_store import RankRequest
 from products.replay_vision.backend.highlight_rank_consumer import HighlightRankConsumer, parse_rank_request
 from products.replay_vision.backend.models.replay_observation import ObservationTrigger, ReplayObservation
@@ -90,7 +94,7 @@ class TestHighlightRankConsumer(BaseTest):
     def _observation(self, scanner: ReplayScanner, session_id: str, **overrides: Any) -> ReplayObservation:
         return ReplayObservation.objects.create(
             scanner=scanner,
-            team=self.team,
+            team_id=scanner.team_id,
             session_id=session_id,
             triggered_by=ObservationTrigger.ON_DEMAND,
             scanner_snapshot=snapshot_for(scanner),
@@ -178,7 +182,7 @@ class TestHighlightRankConsumer(BaseTest):
                 **{
                     "error.return_value": None,
                     "timestamp.return_value": (1, 0),
-                    "value.return_value": b"{}",
+                    "value.return_value": _result_message(observation_id=str(uuid.uuid4())),
                     "topic.return_value": "results",
                     "partition.return_value": 0,
                     "offset.return_value": offset,
@@ -188,19 +192,93 @@ class TestHighlightRankConsumer(BaseTest):
         ]
         consumer = MagicMock(**{"store_offsets.side_effect": store_error})
 
-        with patch.object(HighlightRankConsumer, "handle", AsyncMock(return_value=outcome)):
+        with patch.object(
+            HighlightRankConsumer, "_handle_team", AsyncMock(side_effect=lambda requests, _: [outcome] * len(requests))
+        ):
             async_to_sync(HighlightRankConsumer(MagicMock()).process_batch)(consumer, messages)
 
         assert [c.kwargs["message"] for c in consumer.store_offsets.call_args_list] == [messages[i] for i in stored]
         (seek,) = consumer.seek.call_args_list
         assert seek.args[0].offset == rewind_from
 
+    def _scanner(self, name: str, team: Team | None = None) -> ReplayScanner:
+        return ReplayScanner.objects.create(
+            team=team or self.team,
+            name=name,
+            scanner_type=ScannerType.MONITOR,
+            scanner_config={"prompt": "p"},
+            model=ScannerModel.GEMINI_3_8_FLASH,
+        )
+
+    def _kafka_messages(self, observations: list[ReplayObservation]) -> list[MagicMock]:
+        return [
+            MagicMock(
+                **{
+                    "error.return_value": None,
+                    "value.return_value": _result_message(
+                        team_id=observation.team_id,
+                        observation_id=str(observation.id),
+                        scanner_id=str(observation.scanner_id),
+                        vector=[1.0, 0.1 * (offset % 3), 0.05 * offset],
+                    ),
+                    "topic.return_value": "results",
+                    "partition.return_value": 0,
+                    "offset.return_value": offset,
+                }
+            )
+            for offset, observation in enumerate(observations)
+        ]
+
+    def _process(self, messages: list[MagicMock]) -> MagicMock:
+        kafka = MagicMock()
+        with (
+            patch(f"{_HIGHLIGHT_RANK}.classification.anchor_vectors", AsyncMock(return_value=self._ANCHORS)),
+            patch(f"{_CONSUMER}.close_old_connections"),
+            patch(f"{_CONSUMER}.name_theme", AsyncMock(return_value=None)),
+        ):
+            async_to_sync(HighlightRankConsumer(MagicMock()).process_batch)(kafka, messages)
+        return kafka
+
+    def test_a_batch_costs_a_bounded_number_of_statements(self) -> None:
+        other_team = Team.objects.create(organization=self.organization, project=self.team.project)
+        busy, quiet, elsewhere = self._scanner("busy"), self._scanner("quiet"), self._scanner("elsewhere", other_team)
+        observations = [
+            *(self._observation(busy, f"sess-{i}") for i in range(6)),
+            self._observation(quiet, "sess-quiet"),
+            self._observation(elsewhere, "sess-elsewhere"),
+        ]
+        feed_group_cache.clear()
+
+        with CaptureQueriesContext(connection) as queries:
+            kafka = self._process(self._kafka_messages(observations))
+
+        assert kafka.store_offsets.call_count == len(observations)
+        grouped = ReplayObservationRank.objects.unscoped().filter(feed_group_id__isnull=False).count()
+        assert grouped == len(observations)
+        assert len(queries) <= 60
+
+    def test_a_poison_message_fails_alone_and_the_rest_of_its_team_still_ranks(self) -> None:
+        scanner = self._scanner("busy")
+        observations = [self._observation(scanner, f"sess-{i}") for i in range(3)]
+        messages = self._kafka_messages(observations)
+        # The anchors are three-dimensional, so a two-dimensional vector fails to classify.
+        messages[1].value.return_value = _result_message(
+            team_id=self.team.id, observation_id=str(observations[1].id), scanner_id=str(scanner.id), vector=[1.0, 0.2]
+        )
+
+        with patch(f"{_CONSUMER}._ERROR_RETRY_WINDOW_S", 0):
+            kafka = self._process(messages)
+
+        assert kafka.store_offsets.call_count == len(observations)
+        grouped = ReplayObservationRank.objects.for_team(self.team.id).filter(feed_group_id__isnull=False)
+        assert set(grouped.values_list("observation_id", flat=True)) == {observations[0].id, observations[2].id}
+
     def test_a_deferred_failure_keeps_its_retry_window_in_the_next_batch(self) -> None:
         consumer = HighlightRankConsumer(MagicMock())
         message = _result_message()
 
         with (
-            patch(f"{_CONSUMER}.rank_observation", AsyncMock(side_effect=RuntimeError("postgres down"))),
+            patch.object(HighlightRankConsumer, "_rank_team", AsyncMock(side_effect=RuntimeError("postgres down"))),
             patch(f"{_CONSUMER}.close_old_connections"),
         ):
             for _ in range(2):
@@ -221,7 +299,7 @@ class TestHighlightRankConsumerRetries(SimpleTestCase):
         consumer._first_failed_at["obs-1"] = time.monotonic() - 90
 
         with (
-            patch(f"{_CONSUMER}.rank_observation", AsyncMock(side_effect=error)),
+            patch.object(HighlightRankConsumer, "_rank_team", AsyncMock(side_effect=error)),
             patch(f"{_CONSUMER}.close_old_connections"),
         ):
             assert async_to_sync(consumer.handle)(_result_message(), time.monotonic()) == outcome

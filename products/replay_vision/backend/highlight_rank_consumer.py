@@ -9,7 +9,9 @@ import time
 import uuid
 import signal
 import asyncio
-from collections.abc import Sequence
+from collections import defaultdict
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Any, Literal, Protocol
 
@@ -23,10 +25,13 @@ from asgiref.sync import sync_to_async
 from confluent_kafka import Consumer, KafkaException, Message, TopicPartition
 from prometheus_client import Counter, Gauge, Histogram
 
+from posthog.dataclasses import frozen
 from posthog.kafka_client import helper
 from posthog.kafka_client.client import _build_sasl_config, _KafkaSecurityProtocol
 from posthog.kafka_client.routing import get_profile_settings
 from posthog.kafka_client.topics import KAFKA_DOCUMENT_EMBEDDING_RESULTS_TOPIC
+from posthog.models.scoping import reset_current_team_id, set_current_team_id
+from posthog.models.scoping.manager import TeamScopeError, resolve_effective_team_id
 from posthog.temporal.common.liveness_tracker import LivenessTracker
 
 from products.replay_vision.backend.embeddings import (
@@ -35,9 +40,12 @@ from products.replay_vision.backend.embeddings import (
     OBSERVATION_EMBEDDING_MODEL,
 )
 from products.replay_vision.backend.highlight_feed_groups import feed_group_cache
-from products.replay_vision.backend.highlight_rank.rank_store import RankRequest, rank_observation
-from products.replay_vision.backend.highlight_semantics import SemanticAssignment, assign_semantics
+from products.replay_vision.backend.highlight_rank import classification
+from products.replay_vision.backend.highlight_rank.rank_store import RankRequest, RankState, rank_states, save_ranks
+from products.replay_vision.backend.highlight_rank.taxonomy import HighlightRank
+from products.replay_vision.backend.highlight_semantics import SemanticAssignment, SemanticItem, assign_semantics_batch
 from products.replay_vision.backend.highlight_themes import name_theme
+from products.replay_vision.backend.observation_ranks import one_feed_change_per_team
 
 logger = structlog.get_logger(__name__)
 
@@ -122,24 +130,77 @@ def parse_rank_request(value: bytes | None) -> RankRequest | None:
     return RankRequest(team_id=team_id, scanner_id=scanner_id, observation_id=observation_id, vector=vector)
 
 
-def _assign_with_timeouts(
-    *, team_id: int, scanner_id: str, observation_id: str, vector: list[float], now: datetime
-) -> SemanticAssignment | None:
-    """Assign under transaction-local timeouts, which survive transaction pooling where a session setting would not."""
+@frozen
+class _TeamStates:
+    canonical_team_id: int
+    states: dict[uuid.UUID, RankState]
+
+
+@frozen
+class _TeamWrite:
+    written: set[uuid.UUID]
+    assigned: dict[str, SemanticAssignment]
+
+
+def _as_uuid(observation_id: str) -> uuid.UUID | None:
+    # A message's document id is an unchecked string, so its spelling may differ from the UUID Postgres returns.
     try:
-        with transaction.atomic():
-            # A slow statement or a long wait on the scanner's lock fails and retries instead of hanging.
+        return uuid.UUID(observation_id)
+    except ValueError:
+        return None
+
+
+@contextmanager
+def _resolved_team_scope(team_id: int, canonical_team_id: int) -> Iterator[None]:
+    # Every `for_team(team_id)` inside reuses this resolution instead of reading the team row again.
+    token = set_current_team_id(canonical_team_id, resolved_from_team_id=team_id)
+    try:
+        yield
+    finally:
+        reset_current_team_id(token)
+
+
+def _read_team(team_id: int, observation_ids: set[uuid.UUID]) -> _TeamStates | None:
+    """The rank state of each observation that still exists, or None when the team is gone."""
+    try:
+        canonical_team_id = resolve_effective_team_id(team_id)
+    except TeamScopeError:
+        return None
+    with _resolved_team_scope(team_id, canonical_team_id):
+        return _TeamStates(canonical_team_id=canonical_team_id, states=rank_states(team_id, observation_ids))
+
+
+def _write_team(
+    *,
+    team_id: int,
+    canonical_team_id: int,
+    ranks: dict[str, HighlightRank],
+    items: dict[str, list[SemanticItem]],
+) -> _TeamWrite:
+    """Write one team's new ranks and their feed groups and themes in one transaction, under transaction-local timeouts
+    that survive transaction pooling where a session setting would not."""
+    try:
+        with (
+            _resolved_team_scope(team_id, canonical_team_id),
+            transaction.atomic(),
+            one_feed_change_per_team(),
+        ):
+            # A slow statement or a long wait on a scanner's lock fails and retries instead of hanging.
             with connection.cursor() as cursor:
                 cursor.execute(
                     "SELECT set_config('lock_timeout', '30s', true), set_config('statement_timeout', '60s', true)"
                 )
-            return assign_semantics(
-                team_id=team_id, scanner_id=scanner_id, observation_id=observation_id, vector=vector, now=now
-            )
+            written = save_ranks(team_id, ranks) if ranks else set()
+            assigned: dict[str, SemanticAssignment] = {}
+            # Centres are locked in scanner order, so two transactions that lock the same scanners never deadlock.
+            for scanner_id in sorted(items):
+                assigned.update(assign_semantics_batch(team_id=team_id, scanner_id=scanner_id, items=items[scanner_id]))
     except Exception:
-        # The commit happens here, outside the assignment's own guard, so a failed one must still drop the cache.
-        feed_group_cache.forget(scanner_id)
+        # The commit happens outside each assignment's own guard, so a failed one must still drop the cache.
+        for scanner_id in items:
+            feed_group_cache.forget(scanner_id)
         raise
+    return _TeamWrite(written=written, assigned=assigned)
 
 
 class BatchConsumer(Protocol):
@@ -171,14 +232,15 @@ class HighlightRankConsumer:
         request = parse_rank_request(value)
         if request is None:
             return "skipped"
+        return await self._handle_request(request, batch_deadline)
+
+    async def _handle_request(self, request: RankRequest, batch_deadline: float) -> Outcome:
         backoff = _RETRY_BACKOFF_S
         while True:
-            # Async ORM calls share one thread, so a connection that broke must be replaced before a retry.
+            # Async ORM calls share one thread, so a connection that broke must be replaced before the retry.
             await sync_to_async(close_old_connections)()
             try:
-                outcome = await rank_observation(request)
-                if outcome != "missing":
-                    await self._semantics(request)
+                (outcome,) = await self._rank_team([request])
                 self._first_failed_at.pop(request.observation_id, None)
                 return outcome
             except Exception as error:
@@ -187,7 +249,7 @@ class HighlightRankConsumer:
                     team_id=request.team_id,
                     observation_id=request.observation_id,
                 )
-                # A lock or statement timeout is an OperationalError, so it waits out the database like an outage.
+                # A lock or statement timeout is an OperationalError too, so it waits out the database like an outage.
                 window = (
                     _RETRY_WINDOW_S if isinstance(error, OperationalError | InterfaceError) else _ERROR_RETRY_WINDOW_S
                 )
@@ -204,24 +266,82 @@ class HighlightRankConsumer:
                 return "interrupted"
             backoff = min(backoff * 2, _RETRY_BACKOFF_MAX_S)
 
-    async def _semantics(self, request: RankRequest) -> None:
-        """Put a ranked observation in a feed group and a theme, and name the theme in the background once it is due."""
-        now = timezone.now()
-        assignment = await sync_to_async(_assign_with_timeouts)(
-            team_id=request.team_id,
-            scanner_id=request.scanner_id,
-            observation_id=request.observation_id,
-            vector=request.vector,
-            now=now,
-        )
-        if assignment is None or assignment.theme is None or not assignment.theme.name_due:
-            return
-        if len(self._naming) >= _MAX_NAMING_TASKS:
-            THEME_NAMING_TOTAL.labels(outcome="dropped").inc()
-            return
-        task = asyncio.create_task(self._name(request.team_id, assignment.theme.theme_id, now))
-        self._naming.add(task)
-        task.add_done_callback(self._naming.discard)
+    async def _handle_team(self, requests: Sequence[RankRequest], batch_deadline: float) -> list[Outcome]:
+        """Outcomes for one team's requests in order, up to the first deferred or interrupted one."""
+        if len(requests) > 1:
+            await sync_to_async(close_old_connections)()
+            try:
+                outcomes = await self._rank_team(requests)
+            except Exception:
+                # Each request then retries alone, so one bad message holds back only itself.
+                logger.exception("replay_vision.highlight_rank_consumer.team_failed", team_id=requests[0].team_id)
+            else:
+                for request in requests:
+                    self._first_failed_at.pop(request.observation_id, None)
+                return outcomes
+        outcomes = []
+        for request in requests:
+            outcome = await self._handle_request(request, batch_deadline)
+            self._liveness.record_heartbeat()
+            outcomes.append(outcome)
+            if outcome in ("deferred", "interrupted"):
+                break
+        return outcomes
+
+    async def _rank_team(self, requests: Sequence[RankRequest]) -> list[Outcome]:
+        """Rank one team's requests and put them in feed groups and themes, with outcomes in request order."""
+        team_id = requests[0].team_id
+        keys = [_as_uuid(request.observation_id) for request in requests]
+        team = await sync_to_async(_read_team)(team_id, {key for key in keys if key})
+        states = team.states if team else {}
+        # A redelivered message whose rank already has a group writes nothing, so it takes no centre lock.
+        pending: dict[uuid.UUID, RankRequest] = {}
+        for request, key in zip(requests, keys):
+            state = states.get(key) if key else None
+            if key and state and not state.grouped:
+                pending.setdefault(key, request)
+        written: set[uuid.UUID] = set()
+        if team and pending:
+            unranked = {key: request for key, request in pending.items() if not states[key].current}
+            ranks: dict[str, HighlightRank] = {}
+            if unranked:
+                anchors = await classification.anchor_vectors(team_id)
+                ranks = {
+                    str(key): classification.classify(request.vector, anchors) for key, request in unranked.items()
+                }
+            now = timezone.now()
+            items: dict[str, list[SemanticItem]] = defaultdict(list)
+            for key, request in pending.items():
+                items[request.scanner_id].append(SemanticItem(observation_id=str(key), vector=request.vector, now=now))
+            result = await sync_to_async(_write_team)(
+                team_id=team_id, canonical_team_id=team.canonical_team_id, ranks=ranks, items=dict(items)
+            )
+            written = set(result.written)
+            self._name_due_themes(team_id, result.assigned.values(), now)
+        outcomes: list[Outcome] = []
+        for key in keys:
+            if key not in states:
+                outcomes.append("missing")
+            elif key in written:
+                outcomes.append("ranked")
+                # A second copy of the message in the same batch found the rank already written.
+                written.discard(key)
+            else:
+                outcomes.append("already_ranked")
+        return outcomes
+
+    def _name_due_themes(self, team_id: int, assignments: Iterable[SemanticAssignment], now: datetime) -> None:
+        """Name each theme due a name in the background."""
+        due = {
+            assignment.theme.theme_id for assignment in assignments if assignment.theme and assignment.theme.name_due
+        }
+        for theme_id in due:
+            if len(self._naming) >= _MAX_NAMING_TASKS:
+                THEME_NAMING_TOTAL.labels(outcome="dropped").inc()
+                continue
+            task = asyncio.create_task(self._name(team_id, theme_id, now))
+            self._naming.add(task)
+            task.add_done_callback(self._naming.discard)
 
     @staticmethod
     async def _name(team_id: int, theme_id: uuid.UUID, now: datetime) -> None:
@@ -238,15 +358,31 @@ class HighlightRankConsumer:
             THEME_NAMING_TOTAL.labels(outcome="named" if name else "unnamed").inc()
 
     async def process_batch(self, consumer: BatchConsumer, messages: Sequence[Message]) -> None:
+        """Rank a batch one team at a time, then store offsets in message order up to the first unhandled message."""
         batch_deadline = time.monotonic() + _BATCH_BUDGET_S
-        for index, message in enumerate(messages):
+        requests = [None if message.error() else parse_rank_request(message.value()) for message in messages]
+        by_team: dict[int, list[tuple[int, RankRequest]]] = defaultdict(list)
+        for index, request in enumerate(requests):
+            if request is not None:
+                by_team[request.team_id].append((index, request))
+        outcomes: dict[int, Outcome] = {}
+        for team_requests in by_team.values():
             if self._stop.is_set():
-                return
+                break
+            team_outcomes = await self._handle_team([request for _, request in team_requests], batch_deadline)
+            self._liveness.record_heartbeat()
+            outcomes.update(zip((index for index, _ in team_requests), team_outcomes))
+            if len(team_outcomes) < len(team_requests) or team_outcomes[-1] in ("deferred", "interrupted"):
+                break
+        for index, message in enumerate(messages):
             if message.error():
                 logger.warning("replay_vision.highlight_rank_consumer.kafka_error", error=str(message.error()))
                 continue
-            outcome = await self.handle(message.value(), batch_deadline)
-            self._liveness.record_heartbeat()
+            outcome = "skipped" if requests[index] is None else outcomes.get(index)
+            if outcome is None:
+                # Shutdown, or a deferral earlier in the batch, left it unhandled.
+                self._rewind(consumer, messages[index:])
+                return
             MESSAGES_TOTAL.labels(outcome=outcome).inc()
             if outcome == "interrupted":
                 return
