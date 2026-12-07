@@ -2796,6 +2796,30 @@ describe("CodexAppServerAgent", () => {
       turnStarts: 1,
       turnCompletes: ["refusal"],
     },
+    {
+      scenario: "fails the turn when the rollout mixes in another thread",
+      fork: "foreign later",
+      continuationRejected: false,
+      outcome: "rejects",
+      turnStarts: 1,
+      turnCompletes: ["refusal"],
+    },
+    {
+      scenario: "fails the turn when the fork never answers",
+      fork: "times out",
+      continuationRejected: false,
+      outcome: "rejects",
+      turnStarts: 1,
+      turnCompletes: ["refusal"],
+    },
+    {
+      scenario: "interrupts a continuation cancelled before it started",
+      fork: "cancelled at start",
+      continuationRejected: false,
+      outcome: "cancelled",
+      turnStarts: 2,
+      turnCompletes: ["cancelled"],
+    },
   ])(
     "on a rejected replayed reasoning item, $scenario",
     async ({
@@ -2866,6 +2890,9 @@ describe("CodexAppServerAgent", () => {
             role: "assistant",
             content: [{ type: "output_text", text: "first answer" }],
           }),
+          ...(fork === "foreign later"
+            ? [entry("session_meta", { id: forkId, session_id: forkId })]
+            : []),
         ].join("\n")}\n`,
       );
       let forkedRollout = "";
@@ -2878,7 +2905,13 @@ describe("CodexAppServerAgent", () => {
         "thread/resume": (params: { threadId: string }) => ({
           thread: { id: params.threadId },
         }),
-        "turn/start": () => ({ turn: { id: `turn_${++turns}` } }),
+        "turn/start": async () => {
+          const id = `turn_${++turns}`;
+          if (fork === "cancelled at start" && turns === 2) {
+            await agent?.cancel({ sessionId: threadId });
+          }
+          return { turn: { id } };
+        },
         "thread/fork": async (params: { path: string }) => {
           forkRequests++;
           forkPath = params.path;
@@ -2888,6 +2921,10 @@ describe("CodexAppServerAgent", () => {
             await agent?.cancel({ sessionId: threadId });
           }
           if (fork === "stalls") return new Promise(() => {});
+          if (fork === "times out") {
+            vi.advanceTimersByTime(600_000);
+            return new Promise(() => {});
+          }
           return {
             thread: {
               id: forkId,
@@ -2914,6 +2951,9 @@ describe("CodexAppServerAgent", () => {
         prompt: [{ type: "text", text: "second question" }],
       } as unknown as PromptRequest);
       await vi.waitFor(() => expect(turns).toBe(1));
+      if (fork === "times out") {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      }
       stub.emit("error", rejectedReasoningError);
       if (fork === "succeeds") {
         await vi.waitFor(() => expect(turns).toBe(2));
@@ -2932,7 +2972,14 @@ describe("CodexAppServerAgent", () => {
         await expect(done).resolves.toMatchObject({ stopReason: outcome });
       }
       expect(turns).toBe(turnStarts);
-      expect(forkRequests).toBe(fork === "foreign" ? 0 : 1);
+      vi.useRealTimers();
+      expect(forkRequests).toBe(fork.startsWith("foreign") ? 0 : 1);
+      if (fork === "cancelled at start") {
+        expect(
+          stub.requests.filter((r) => r.method === "turn/interrupt").at(-1)
+            ?.params,
+        ).toMatchObject({ turnId: "turn_2" });
+      }
       if (fork === "succeeds" || fork === "fails") {
         expect(fs.existsSync(forkPath)).toBe(fork === "succeeds");
       }
