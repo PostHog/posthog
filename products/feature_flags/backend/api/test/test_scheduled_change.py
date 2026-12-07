@@ -107,10 +107,7 @@ class TestScheduledChange(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["code"] == "unsupported_config_version"
 
-    @parameterized.expand(
-        [("null_groups", {"operation": "add_release_condition", "value": {"groups": None}}), ("list", [])]
-    )
-    def test_a_v1_target_leaves_payload_shape_errors_to_the_applier(self, _name, payload):
+    def test_a_v1_target_leaves_a_payload_that_is_not_an_object_to_the_applier(self):
         flag = FeatureFlag.objects.create(
             team=self.team, created_by=self.user, key="v1", filters={"groups": [{"properties": []}]}
         )
@@ -121,7 +118,7 @@ class TestScheduledChange(APIBaseTest):
                 "record_id": str(flag.id),
                 "model_name": "FeatureFlag",
                 "scheduled_at": "2030-01-01T00:00:00Z",
-                "payload": payload,
+                "payload": [],
             },
             format="json",
         )
@@ -972,6 +969,36 @@ class TestScheduledChangeRestrictedProperties(APIBaseTest):
             assert response.json()["code"] == "restricted_property"
         stored_payloads = list(ScheduledChange.objects.filter(record_id=str(flag.id)).values_list("payload", flat=True))
         assert (self.RESTRICTED_PAYLOAD in stored_payloads) == (expected_status != status.HTTP_400_BAD_REQUEST)
+
+    @parameterized.expand(
+        [
+            # The merge succeeds once someone gives the flag a list of groups, and the schedule would then apply unchecked.
+            ("flag_has_null_groups", {"groups": None}, RESTRICTED_PAYLOAD),
+            (
+                "payload_has_null_groups",
+                {"groups": []},
+                {"operation": "add_release_condition", "value": {"groups": None}},
+            ),
+        ]
+    )
+    def test_schedule_that_cannot_merge_into_the_flag_is_refused(self, _name, filters, payload):
+        restrict_properties(self, [SALARY])
+        flag = FeatureFlag.objects.create(team=self.team, created_by=self.user, key="scheduled-flag", filters=filters)
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/scheduled_changes/",
+            {
+                "record_id": str(flag.id),
+                "model_name": "FeatureFlag",
+                "scheduled_at": (timezone.now() + timedelta(days=1)).isoformat(),
+                "payload": payload,
+            },
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["code"] == "schedule_cannot_apply"
+        assert not ScheduledChange.objects.filter(record_id=str(flag.id)).exists()
 
     def test_schedule_stores_a_float_property_key_as_the_name_the_access_check_reads(self):
         flag = FeatureFlag.objects.create(

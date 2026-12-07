@@ -1814,6 +1814,8 @@ class OrganizationFeatureFlagView(
                     warning = (
                         "Skipped a scheduled change because it uses a cohort that doesn't exist or has been deleted."
                     )
+                elif "schedule_cannot_apply" in codes:
+                    warning = "Skipped a scheduled change because it can't be applied to the copied flag's release conditions."
                 elif "invalid" in codes:
                     warning = (
                         "Skipped a scheduled change because it would make the flag's release conditions too large."

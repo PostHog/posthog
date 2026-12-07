@@ -4083,21 +4083,28 @@ class TestOrganizationFeatureFlagCopySchedules(APIBaseTest):
         [
             (
                 "missing_cohort",
-                [{"key": "id", "type": "cohort", "value": 999999}],
+                _add_release_condition_payload([{"key": "id", "type": "cohort", "value": 999999}]),
                 "uses a cohort that doesn't exist or has been deleted",
             ),
             (
                 "too_large",
-                [{"key": "email", "type": "person", "operator": "exact", "value": "x" * 2000}],
+                _add_release_condition_payload(
+                    [{"key": "email", "type": "person", "operator": "exact", "value": "x" * 2000}]
+                ),
                 "would make the flag's release conditions too large",
+            ),
+            (
+                "cannot_merge",
+                {"operation": "add_release_condition", "value": {"groups": None}},
+                "can't be applied to the copied flag's release conditions",
             ),
         ]
     )
-    def test_copy_flag_schedule_that_cannot_apply_warns_why(self, _name, properties, expected_warning):
+    def test_copy_flag_schedule_that_cannot_apply_warns_why(self, _name, payload, expected_warning):
         ScheduledChange.objects.create(
             record_id=str(self.feature_flag.id),
             model_name=ScheduledChange.AllowedModels.FEATURE_FLAG,
-            payload=_add_release_condition_payload(properties),
+            payload=payload,
             scheduled_at=timezone.now() + timedelta(days=1),
             team=self.team_1,
             created_by=self.user,

@@ -4625,14 +4625,19 @@ def reject_unreadable_scheduled_change(flag: FeatureFlag, payload: Any, user: Us
     or that adds a reference to a cohort ``user`` cannot view.
 
     Call it when the member saves the change. The schedule applies as saved when it fires, without checking again.
-    It accepts a payload too malformed to apply, and the applier refuses that payload when it fires.
+    It accepts a payload that names no operation it can apply, because the applier refuses that payload whatever the flag's state.
+    It refuses a payload that fails to merge into the flag's current conditions,
+    because the merge can succeed after the flag changes, and the schedule would then apply unchecked.
     """
     if not isinstance(payload, dict):
         return
     try:
         serializer_data = build_scheduled_change_serializer_data(flag, payload)
     except (TypeError, ValueError):
-        return
+        raise serializers.ValidationError(
+            "This change can't be applied to the flag's current release conditions. Fix the release conditions or the change, then save it again.",
+            code="schedule_cannot_apply",
+        )
     if serializer_data is None:
         return
     FeatureFlagSerializer(
