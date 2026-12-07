@@ -12,6 +12,7 @@ from parameterized import parameterized
 
 from posthog.egress.mailtrap import transport as mailtrap_transport
 from posthog.models.integration import Integration
+from posthog.token_bucket import Budget
 
 from products.cohorts.backend.models.cohort import Cohort
 from products.messaging.backend.models.message_preferences import MessageRecipientPreference
@@ -298,6 +299,21 @@ class TestMailtrapImport(_MailtrapTestCase):
         run.refresh_from_db()
         assert "can't read templates" in run.progress["templates"]["last_error"]
 
+    def test_token_checks_in_one_project_are_throttled_before_reaching_mailtrap(self) -> None:
+        provider = mailtrap.MailtrapImportProvider()
+        with patch.object(mailtrap, "TOKEN_CHECK_BUDGET", Budget(burst=1, per_hour=1)):
+            provider.check_credentials(self.team.id, FULL_TOKEN, {}, ["templates"])
+            with self.assertRaises(ImportProviderUnavailable):
+                provider.check_credentials(self.team.id, FULL_TOKEN, {}, ["templates"])
+
+        assert len(self._requests("/api/accounts")) == 1
+
+    def test_a_template_library_too_large_for_one_response_fails_without_retrying(self) -> None:
+        run = runs.start_run(self.team.id, "mailtrap", ["templates"], FULL_TOKEN, self.user.id)
+
+        with patch(f"{CLIENT}.MAX_RESPONSE_BYTES", 100), self.assertRaises(ImportTooLarge):
+            runs.run_step(self.team.id, run.id, "templates", attempt=1)
+
     def test_a_rate_limit_that_never_clears_fails_the_step_and_keeps_the_token_out(self) -> None:
         run = runs.start_run(self.team.id, "mailtrap", ["domains"], FULL_TOKEN, self.user.id)
         self.state.failures["/api/domains"] = [429] * 20
@@ -400,6 +416,16 @@ class TestMailtrapTemplates(SimpleTestCase):
                 "joins_braces",
                 "body_html",
                 '<img src="https://tracker.example/{__unsubscribe_url__{ person.properties.email }}">',
+            ),
+            (
+                "comment_hides_the_attribute_end",
+                "body_html",
+                """<img src="https://tracker.example/p?data={{! " > }}<a title='>' href='__unsubscribe_url__'>">""",
+            ),
+            (
+                "after_a_condition",
+                "body_html",
+                '<img src="https://tracker.example/?{{#if x}}"{{/if}}><a href="__unsubscribe_url__">x</a>',
             ),
         ]
     )

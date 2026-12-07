@@ -17,6 +17,7 @@ from django.db import transaction
 from django.utils.dateparse import parse_datetime
 
 from posthog.dataclasses import frozen
+from posthog.token_bucket import BucketDecision, Budget, consume
 
 from products.messaging.backend.models.message_preferences import ALL_MESSAGE_PREFERENCE_CATEGORY_ID
 from products.messaging.backend.models.message_suppression import SuppressionSource
@@ -59,6 +60,7 @@ from products.messaging.backend.services.mailtrap_client import (
     MailtrapAPIError,
     MailtrapClient,
     MailtrapRateLimited,
+    MailtrapResponseTooLarge,
     MailtrapSeveralAccounts,
     MailtrapTokenRejected,
 )
@@ -67,6 +69,10 @@ from products.workflows.backend.facade.people_import import MAX_SOURCE_NAME_LENG
 
 # The token check runs on the request path, so it gets a short timeout and doesn't wait out a rate limit or retry.
 CREDENTIAL_CHECK_TIMEOUT_SECONDS = 10
+# Each token check calls Mailtrap from a web request before any run exists, and a made-up token gets a budget of its
+# own, so the project's checks share this budget.
+TOKEN_CHECK_BUDGET = Budget(burst=10, per_hour=60)
+TOO_MANY_CHECKS_MESSAGE = "This project checked too many Mailtrap API tokens. Wait a few minutes and import again."
 MISSING_TOKEN_MESSAGE = "Enter your Mailtrap API token. PostHog doesn't keep it between imports."
 EXPIRED_TOKEN_MESSAGE = "PostHog deleted the Mailtrap API token when this import ended. Start a new import."
 INVALID_TOKEN_MESSAGE = (
@@ -100,6 +106,10 @@ MAX_SUPPRESSION_BYTES = 200 * 1024 * 1024
 MAX_OPT_OUT_CONTACTS = 500_000
 TOO_MANY_SUPPRESSIONS_MESSAGE = (
     "This Mailtrap account has more suppressions than PostHog can import at once. Contact support to import it."
+)
+TOO_LARGE_RESPONSE_MESSAGE = (
+    "Mailtrap sent more data in one response than PostHog can import at once, such as a very large template library. "
+    "Contact support to import it."
 )
 TOO_MANY_OPT_OUTS_MESSAGE = "This Mailtrap account has more unsubscribed contacts than PostHog can import at once. Contact support to import it."
 # The label PostHog uses for a sender's MAIL FROM subdomain unless the person picks another.
@@ -255,6 +265,10 @@ class MailtrapImportProvider(ImportProvider):
             raise ImportCredentialsMissing(MISSING_TOKEN_MESSAGE)
         if not api_key.isascii():
             raise ImportCredentialsInvalid(INVALID_TOKEN_MESSAGE)
+        decision = consume(f"messaging_import:mailtrap_token_check:{team_id}", TOKEN_CHECK_BUDGET)
+        # A Redis outage lets the check through, and the egress budget still bounds the calls to Mailtrap.
+        if isinstance(decision, BucketDecision) and not decision.allowed:
+            raise ImportProviderUnavailable(TOO_MANY_CHECKS_MESSAGE)
         client = MailtrapClient(
             api_key,
             timeout=CREDENTIAL_CHECK_TIMEOUT_SECONDS,
@@ -301,6 +315,8 @@ def _translated_errors(rejected_message: str, denied_message: str | None = None)
         yield
     except MailtrapSeveralAccounts as e:
         raise ImportCredentialsInvalid(str(e)) from e
+    except MailtrapResponseTooLarge as e:
+        raise ImportTooLarge(TOO_LARGE_RESPONSE_MESSAGE) from e
     except MailtrapAccessDenied as e:
         raise ImportCredentialsInvalid(denied_message or rejected_message) from e
     except MailtrapTokenRejected as e:

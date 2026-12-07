@@ -40,7 +40,10 @@ _ANY_UNSUBSCRIBE_LINK = re.compile(rf"{_OUTSIDE_TAGS}{_UNSUBSCRIBE_PLACEHOLDER}(
 # One attribute of a start tag, read the way browsers read it.
 _ATTRIBUTE = re.compile(r"""[\s/]*(?P<attr>[^\s/>][^\s/=>]*)(?:\s*=\s*(?P<value>'[^']*'|"[^"]*"|(?!['"])[^\s>]*))?""")
 # Stands in for PostHog's link while the template converts. The source holds no NUL, so a template can't forge it.
-_LINK_MARK = "\x00posthog-unsubscribe-url\x00"
+_LINK_MARK = "\x00posthog-link:{name}\x00"
+_MARKED_LINK = re.compile("\x00posthog-link:(?P<name>unsubscribe_url|manage_subscriptions_url)\x00")
+# A Liquid tag that can drop or repeat what follows it when the email renders, which `raw` can't.
+_CONTROL_TAG = re.compile(r"\{%-?\s*(?!(?:end)?raw\b)\w")
 _PREFERENCES_LINK = "{{ unsubscribe_url }}"
 _LIQUID_TAG = re.compile(r"\{[{%].{0,2000}?[%}]\}", re.DOTALL)
 _APP_VALUE = re.compile(r"\bvariables\.([\w-]+)")
@@ -72,20 +75,21 @@ def convert_text(source: str | None, *, is_html: bool, links_allowed: bool = Tru
     source = source.replace("\x00", "")
     if len(source) > _MAX_SOURCE_CHARS or source.count("{{") > _MAX_SOURCE_TAGS:
         return ConvertedText(text=_as_text(source, is_html), too_large=True)
-    source, swapped, removed = _place_links(source, is_html=is_html, links_allowed=links_allowed)
+    source, removed_early = _place_links(source, is_html=is_html, links_allowed=links_allowed)
     converter = HandlebarsToLiquid(is_html=is_html, dialect="mailtrap")
     try:
         converted = converter.convert(_parse_nodes(_tokenize(source, is_html)))
     except _Malformed:
-        return ConvertedText(text=_as_text(source.replace(_LINK_MARK, ""), is_html), malformed=True)
+        return ConvertedText(text=_as_text(_MARKED_LINK.sub("", source), is_html), malformed=True)
     except OutputTooLarge:
-        return ConvertedText(text=_as_text(source.replace(_LINK_MARK, ""), is_html), too_large=True)
+        return ConvertedText(text=_as_text(_MARKED_LINK.sub("", source), is_html), too_large=True)
+    text, swapped, removed_late = _finish_links(converted, is_html=is_html)
     return ConvertedText(
-        text=converted.replace(_LINK_MARK, _PREFERENCES_LINK),
+        text=text,
         unsupported=tuple(dict.fromkeys(converter.unsupported)),
         app_values=tuple(dict.fromkeys(_APP_VALUE.findall("".join(_LIQUID_TAG.findall(converted))))),
         links=tuple(dict.fromkeys((*swapped, *_unknown_links(converted)))),
-        links_removed=removed,
+        links_removed=removed_early or removed_late,
     )
 
 
@@ -93,45 +97,65 @@ def _unknown_links(converted: str) -> list[str]:
     return [link for link in _MAILTRAP_LINK.findall(converted) if link not in _UNSUBSCRIBE_LINKS]
 
 
-def _place_links(source: str, *, is_html: bool, links_allowed: bool) -> tuple[str, list[str], bool]:
-    """The source with each unsubscribe placeholder that is a whole link marked for PostHog's link and every other one
-    removed, the names marked, and whether any was removed.
+def _place_links(source: str, *, is_html: bool, links_allowed: bool) -> tuple[str, bool]:
+    """The source with each unsubscribe placeholder that looks like a whole link marked, and every other one removed.
 
     This runs on the source, before conversion, so a removed placeholder can't join the text around it into Liquid,
     as `{__unsubscribe_url__{ person.id }}` would. Anywhere but a whole link, PostHog's link would reach another site,
     such as an image's host."""
-    swapped: list[str] = []
-
-    def mark(match: re.Match[str]) -> str:
-        swapped.append(match["name"])
-        return _LINK_MARK
-
     if links_allowed and is_html:
         parts: list[str] = []
         done = 0
-        for start, end, name in _HrefPlaceholders.find(source):
-            parts += [source[done:start], _LINK_MARK]
-            swapped.append(name)
+        for start, end, name in _HrefLinks.find(source, _UNSUBSCRIBE_PLACEHOLDER):
+            parts += [source[done:start], _LINK_MARK.format(name=name)]
             done = end
         source = "".join([*parts, source[done:]])
     elif links_allowed:
-        source = _TEXT_LINK.sub(mark, source)
+        source = _TEXT_LINK.sub(lambda match: _LINK_MARK.format(name=match["name"]), source)
     source, removed = _ANY_UNSUBSCRIBE_LINK.subn("", source)
-    return source, swapped, removed > 0
+    return source, removed > 0
 
 
-class _HrefPlaceholders(HTMLParser):
-    """Finds each `<a>` tag whose href is exactly an unsubscribe placeholder. A parser, not a pattern, tells a real tag
-    from `<a href=` written inside another tag's attribute or a comment."""
+def _finish_links(converted: str, *, is_html: bool) -> tuple[str, list[str], bool]:
+    """The converted text with each marked link that is still a whole `<a href>` turned into PostHog's link and every
+    other one removed, the names turned, and whether any was removed.
 
-    def __init__(self, source: str) -> None:
+    The source pass can be fooled by what conversion drops, such as a Handlebars comment that seems to close an
+    attribute, so this checks the output again. A condition or loop before the link can drop text that closes an
+    attribute when the email renders, so a link after one is removed too."""
+    kept: set[int] | None = None
+    if is_html:
+        control = _CONTROL_TAG.search(converted)
+        limit = control.start() if control else len(converted)
+        kept = {start for start, end, _name in _HrefLinks.find(converted, _MARKED_LINK.pattern) if end <= limit}
+    swapped: list[str] = []
+    removed = False
+
+    def finish(match: re.Match[str]) -> str:
+        nonlocal removed
+        if kept is not None and match.start() not in kept:
+            removed = True
+            return ""
+        swapped.append(match["name"])
+        return _PREFERENCES_LINK
+
+    return _MARKED_LINK.sub(finish, converted), swapped, removed
+
+
+class _HrefLinks(HTMLParser):
+    """Finds each `<a>` tag whose href is exactly a match of a pattern. A parser, not a pattern, tells a real tag from
+    `<a href=` written inside another tag's attribute or a comment."""
+
+    def __init__(self, source: str, value: str) -> None:
         super().__init__(convert_charrefs=False)
         self._line_starts = [0, *(match.end() for match in re.finditer("\n", source))]
+        self._value = re.compile(value)
         self.spans: list[tuple[int, int, str]] = []
 
     @classmethod
-    def find(cls, source: str) -> list[tuple[int, int, str]]:
-        parser = cls(source)
+    def find(cls, source: str, value: str) -> list[tuple[int, int, str]]:
+        """Where each match sits in ``source``, and its ``name`` group."""
+        parser = cls(source, value)
         parser.feed(source)
         parser.close()
         return parser.spans
@@ -149,10 +173,10 @@ class _HrefPlaceholders(HTMLParser):
                 continue
             value = attribute["value"] or ""
             quoted = value[:1] in ("'", '"')
-            placeholder = re.fullmatch(_UNSUBSCRIBE_PLACEHOLDER, value[1:-1] if quoted else value)
-            if placeholder:
+            link = self._value.fullmatch(value[1:-1] if quoted else value)
+            if link:
                 start = offset + attribute.start("value") + quoted
-                self.spans.append((start, start + len(placeholder[0]), placeholder["name"]))
+                self.spans.append((start, start + len(link[0]), link["name"]))
             # A browser reads only the first href of a tag.
             return
 
@@ -190,9 +214,9 @@ def convert_template(template: Mapping[str, Any]) -> ConvertedTemplate:
     notes.extend(_link_notes({link for part in parts for link in part.links}))
     if any(part.links_removed for part in parts):
         notes.append(
-            "PostHog removed Mailtrap's unsubscribe link from places that aren't a link's address, such as an image or "
-            "the subject, so no other site gets the person's preferences link. Add {{ unsubscribe_url }} to a link "
-            "where you need one."
+            "PostHog removed Mailtrap's unsubscribe link where it couldn't be sure the link stays a link's address, such "
+            "as in an image, the subject or after a condition, so no other site gets the person's preferences link. Add "
+            "{{ unsubscribe_url }} to a link where you need one."
         )
     return ConvertedTemplate(
         subject=subject.text,
