@@ -27,172 +27,6 @@ import {
 } from '@/tools/tool-utils'
 import type { Context, ToolBase, ZodObjectAny } from '@/tools/types'
 
-const LlmaSessionGetSchema = () => {
-    const AiObservabilitySessionsTurnsRetrieveParams = orvalSchemas.AiObservabilitySessionsTurnsRetrieveParams()
-    const AiObservabilitySessionsTurnsRetrieveQueryParams =
-        orvalSchemas.AiObservabilitySessionsTurnsRetrieveQueryParams()
-    return z.preprocess(
-        normalizeParamAliases({ id: ['session_id'] }),
-        AiObservabilitySessionsTurnsRetrieveParams.omit({ project_id: true })
-            .extend(AiObservabilitySessionsTurnsRetrieveQueryParams.shape)
-            .extend({
-                id: AiObservabilitySessionsTurnsRetrieveParams.shape['id'].describe(
-                    'The session ID, as captured in $ai_session_id. Send it as it is. The tool encodes it.'
-                ),
-                timestamp_hint: AiObservabilitySessionsTurnsRetrieveQueryParams.shape['timestamp_hint'].describe(
-                    "When the session's first turn happened, such as a trace's createdAt. Send it every time you have it, so sessions older than the AI events retention still load."
-                ),
-            })
-    )
-}
-
-const llmaSessionGet = (): ToolBase<ReturnType<typeof LlmaSessionGetSchema>, Schemas.SessionTurnPage> =>
-    withUiApp('llm-session', {
-        name: 'llma-session-get',
-        schema: LlmaSessionGetSchema(),
-        handler: withToolHooks(
-            hooks_llmaSessionGet,
-            async (context: Context, params: z.infer<ReturnType<typeof LlmaSessionGetSchema>>) => {
-                const projectId = await context.stateManager.getProjectId()
-                const result = await context.api.request<Schemas.SessionTurnPage>({
-                    method: 'GET',
-                    path: `/api/projects/${encodeURIComponent(String(projectId))}/ai_observability/sessions/${encodeURIComponent(String(params.id))}/turns/`,
-                    query: {
-                        around: params.around,
-                        before_cursor: params.before_cursor,
-                        cursor: params.cursor,
-                        limit: params.limit,
-                        timestamp_hint: params.timestamp_hint,
-                    },
-                })
-                return result
-            }
-        ),
-        renderedNote:
-            "The person sees this session rendered as a conversation: each turn's messages and tool calls, its timing and errors, and a button that opens the turn's trace. Do not retell the conversation turn by turn. Keep your reply to what you found in the session and the turn to look at first.\n",
-    })
-
-const LlmaTraceGetSchema = () => {
-    const AiObservabilityTracesRetrieveParams = orvalSchemas.AiObservabilityTracesRetrieveParams()
-    const AiObservabilityTracesRetrieveQueryParams = orvalSchemas.AiObservabilityTracesRetrieveQueryParams()
-    return z.preprocess(
-        normalizeParamAliases({ id: ['trace_id'] }),
-        AiObservabilityTracesRetrieveParams.omit({ project_id: true })
-            .extend(AiObservabilityTracesRetrieveQueryParams.shape)
-            .extend({
-                id: AiObservabilityTracesRetrieveParams.shape['id'].describe(
-                    'The trace ID, as captured in $ai_trace_id. Send it as it is. The tool encodes it.'
-                ),
-                timestamp_hint: AiObservabilityTracesRetrieveQueryParams.shape['timestamp_hint'].describe(
-                    "The trace's createdAt. Send it every time you have it, so traces older than the AI events retention still load."
-                ),
-            })
-    )
-}
-
-const llmaTraceGet = (): ToolBase<ReturnType<typeof LlmaTraceGetSchema>, Schemas.Trace> =>
-    withUiApp('llm-trace', {
-        name: 'llma-trace-get',
-        schema: LlmaTraceGetSchema(),
-        handler: withToolHooks(
-            hooks_llmaTraceGet,
-            async (context: Context, params: z.infer<ReturnType<typeof LlmaTraceGetSchema>>) => {
-                const projectId = await context.stateManager.getProjectId()
-                const result = await context.api.request<Schemas.Trace>({
-                    method: 'GET',
-                    path: `/api/projects/${encodeURIComponent(String(projectId))}/ai_observability/traces/${encodeURIComponent(String(params.id))}/`,
-                    query: {
-                        timestamp_hint: params.timestamp_hint,
-                    },
-                })
-                return result
-            }
-        ),
-        renderedNote:
-            "The person sees this trace rendered: its span tree with each step's name, model, latency, tokens and cost, the trace totals, a timeline, and the selected step's input and output. Do not list the steps or totals again. Keep your reply to what you found in the trace and the step to look at first.\n",
-    })
-
-const LlmaTraceNodeGetSchema = () => {
-    const AiObservabilityTracesNodesRetrieveParams = orvalSchemas.AiObservabilityTracesNodesRetrieveParams()
-    const AiObservabilityTracesNodesRetrieveQueryParams = orvalSchemas.AiObservabilityTracesNodesRetrieveQueryParams()
-    return z.preprocess(
-        normalizeParamAliases({ id: ['trace_id'] }),
-        AiObservabilityTracesNodesRetrieveParams.omit({ project_id: true })
-            .extend(AiObservabilityTracesNodesRetrieveQueryParams.shape)
-            .extend({
-                id: AiObservabilityTracesNodesRetrieveParams.shape['id'].describe(
-                    'The trace ID, as captured in $ai_trace_id. Send it as it is. The tool encodes it.'
-                ),
-                node_id: AiObservabilityTracesNodesRetrieveParams.shape['node_id'].describe(
-                    "The step's id from the llma-trace-get tree. Send it as it is. The tool encodes it."
-                ),
-                timestamp_hint: AiObservabilityTracesNodesRetrieveQueryParams.shape['timestamp_hint'].describe(
-                    "The trace's createdAt. Send it every time you have it, so traces older than the AI events retention still load."
-                ),
-            })
-    )
-}
-
-const llmaTraceNodeGet = (): ToolBase<ReturnType<typeof LlmaTraceNodeGetSchema>, Schemas.TraceNodeDetail> => ({
-    name: 'llma-trace-node-get',
-    schema: LlmaTraceNodeGetSchema(),
-    handler: withToolHooks(
-        hooks_llmaTraceNodeGet,
-        async (context: Context, params: z.infer<ReturnType<typeof LlmaTraceNodeGetSchema>>) => {
-            const projectId = await context.stateManager.getProjectId()
-            const result = await context.api.request<Schemas.TraceNodeDetail>({
-                method: 'GET',
-                path: `/api/projects/${encodeURIComponent(String(projectId))}/ai_observability/traces/${encodeURIComponent(String(params.id))}/nodes/${encodeURIComponent(String(params.node_id))}/`,
-                query: {
-                    timestamp_hint: params.timestamp_hint,
-                },
-            })
-            return result
-        }
-    ),
-})
-
-const LlmaTraceNodeRawGetSchema = () => {
-    const AiObservabilityTracesNodesRawRetrieveParams = orvalSchemas.AiObservabilityTracesNodesRawRetrieveParams()
-    const AiObservabilityTracesNodesRawRetrieveQueryParams =
-        orvalSchemas.AiObservabilityTracesNodesRawRetrieveQueryParams()
-    return z.preprocess(
-        normalizeParamAliases({ id: ['trace_id'] }),
-        AiObservabilityTracesNodesRawRetrieveParams.omit({ project_id: true })
-            .extend(AiObservabilityTracesNodesRawRetrieveQueryParams.shape)
-            .extend({
-                id: AiObservabilityTracesNodesRawRetrieveParams.shape['id'].describe(
-                    'The trace ID, as captured in $ai_trace_id. Send it as it is. The tool encodes it.'
-                ),
-                node_id: AiObservabilityTracesNodesRawRetrieveParams.shape['node_id'].describe(
-                    "The step's id from the llma-trace-get tree. Send it as it is. The tool encodes it."
-                ),
-                timestamp_hint: AiObservabilityTracesNodesRawRetrieveQueryParams.shape['timestamp_hint'].describe(
-                    "The trace's createdAt. Send it every time you have it, so traces older than the AI events retention still load."
-                ),
-            })
-    )
-}
-
-const llmaTraceNodeRawGet = (): ToolBase<ReturnType<typeof LlmaTraceNodeRawGetSchema>, Schemas.TraceNodeRaw> => ({
-    name: 'llma-trace-node-raw-get',
-    schema: LlmaTraceNodeRawGetSchema(),
-    handler: withToolHooks(
-        hooks_llmaTraceNodeRawGet,
-        async (context: Context, params: z.infer<ReturnType<typeof LlmaTraceNodeRawGetSchema>>) => {
-            const projectId = await context.stateManager.getProjectId()
-            const result = await context.api.request<Schemas.TraceNodeRaw>({
-                method: 'GET',
-                path: `/api/projects/${encodeURIComponent(String(projectId))}/ai_observability/traces/${encodeURIComponent(String(params.id))}/nodes/${encodeURIComponent(String(params.node_id))}/raw/`,
-                query: {
-                    timestamp_hint: params.timestamp_hint,
-                },
-            })
-            return result
-        }
-    ),
-})
-
 const LlmaClusteringConfigGetSchema = () => z.object({})
 
 const llmaClusteringConfigGet = (): ToolBase<
@@ -3388,6 +3222,51 @@ const llmaScoreDefinitionVersionList = (): ToolBase<
     },
 })
 
+const LlmaSessionGetSchema = () => {
+    const AiObservabilitySessionsTurnsRetrieveParams = orvalSchemas.AiObservabilitySessionsTurnsRetrieveParams()
+    const AiObservabilitySessionsTurnsRetrieveQueryParams =
+        orvalSchemas.AiObservabilitySessionsTurnsRetrieveQueryParams()
+    return z.preprocess(
+        normalizeParamAliases({ id: ['session_id'] }),
+        AiObservabilitySessionsTurnsRetrieveParams.omit({ project_id: true })
+            .extend(AiObservabilitySessionsTurnsRetrieveQueryParams.shape)
+            .extend({
+                id: AiObservabilitySessionsTurnsRetrieveParams.shape['id'].describe(
+                    'The session ID, as captured in $ai_session_id. Send it as it is. The tool encodes it.'
+                ),
+                timestamp_hint: AiObservabilitySessionsTurnsRetrieveQueryParams.shape['timestamp_hint'].describe(
+                    "When the session's first turn happened, such as a trace's createdAt. Send it every time you have it, so sessions older than the AI events retention still load."
+                ),
+            })
+    )
+}
+
+const llmaSessionGet = (): ToolBase<ReturnType<typeof LlmaSessionGetSchema>, Schemas.SessionTurnPage> =>
+    withUiApp('llm-session', {
+        name: 'llma-session-get',
+        schema: LlmaSessionGetSchema(),
+        handler: withToolHooks(
+            hooks_llmaSessionGet,
+            async (context: Context, params: z.infer<ReturnType<typeof LlmaSessionGetSchema>>) => {
+                const projectId = await context.stateManager.getProjectId()
+                const result = await context.api.request<Schemas.SessionTurnPage>({
+                    method: 'GET',
+                    path: `/api/projects/${encodeURIComponent(String(projectId))}/ai_observability/sessions/${encodeURIComponent(String(params.id))}/turns/`,
+                    query: {
+                        around: params.around,
+                        before_cursor: params.before_cursor,
+                        cursor: params.cursor,
+                        limit: params.limit,
+                        timestamp_hint: params.timestamp_hint,
+                    },
+                })
+                return result
+            }
+        ),
+        renderedNote:
+            "The person sees this session rendered as a conversation: each turn's messages and tool calls, its timing and errors, and a button that opens the turn's trace. Do not retell the conversation turn by turn. Keep your reply to what you found in the session and the turn to look at first.\n",
+    })
+
 const LlmaSummarizationCreateSchema = () => {
     const LlmAnalyticsSummarizationCreateBody = orvalSchemas.LlmAnalyticsSummarizationCreateBody()
     return LlmAnalyticsSummarizationCreateBody
@@ -3439,6 +3318,127 @@ const llmaSummarizationCreate = (): ToolBase<
         })
         return result
     },
+})
+
+const LlmaTraceGetSchema = () => {
+    const AiObservabilityTracesRetrieveParams = orvalSchemas.AiObservabilityTracesRetrieveParams()
+    const AiObservabilityTracesRetrieveQueryParams = orvalSchemas.AiObservabilityTracesRetrieveQueryParams()
+    return z.preprocess(
+        normalizeParamAliases({ id: ['trace_id'] }),
+        AiObservabilityTracesRetrieveParams.omit({ project_id: true })
+            .extend(AiObservabilityTracesRetrieveQueryParams.shape)
+            .extend({
+                id: AiObservabilityTracesRetrieveParams.shape['id'].describe(
+                    'The trace ID, as captured in $ai_trace_id. Send it as it is. The tool encodes it.'
+                ),
+                timestamp_hint: AiObservabilityTracesRetrieveQueryParams.shape['timestamp_hint'].describe(
+                    "The trace's createdAt. Send it every time you have it, so traces older than the AI events retention still load."
+                ),
+            })
+    )
+}
+
+const llmaTraceGet = (): ToolBase<ReturnType<typeof LlmaTraceGetSchema>, Schemas.Trace> =>
+    withUiApp('llm-trace', {
+        name: 'llma-trace-get',
+        schema: LlmaTraceGetSchema(),
+        handler: withToolHooks(
+            hooks_llmaTraceGet,
+            async (context: Context, params: z.infer<ReturnType<typeof LlmaTraceGetSchema>>) => {
+                const projectId = await context.stateManager.getProjectId()
+                const result = await context.api.request<Schemas.Trace>({
+                    method: 'GET',
+                    path: `/api/projects/${encodeURIComponent(String(projectId))}/ai_observability/traces/${encodeURIComponent(String(params.id))}/`,
+                    query: {
+                        timestamp_hint: params.timestamp_hint,
+                    },
+                })
+                return result
+            }
+        ),
+        renderedNote:
+            "The person sees this trace rendered: its span tree with each step's name, model, latency, tokens and cost, the trace totals, a timeline, and the selected step's input and output. Do not list the steps or totals again. Keep your reply to what you found in the trace and the step to look at first.\n",
+    })
+
+const LlmaTraceNodeGetSchema = () => {
+    const AiObservabilityTracesNodesRetrieveParams = orvalSchemas.AiObservabilityTracesNodesRetrieveParams()
+    const AiObservabilityTracesNodesRetrieveQueryParams = orvalSchemas.AiObservabilityTracesNodesRetrieveQueryParams()
+    return z.preprocess(
+        normalizeParamAliases({ id: ['trace_id'] }),
+        AiObservabilityTracesNodesRetrieveParams.omit({ project_id: true })
+            .extend(AiObservabilityTracesNodesRetrieveQueryParams.shape)
+            .extend({
+                id: AiObservabilityTracesNodesRetrieveParams.shape['id'].describe(
+                    'The trace ID, as captured in $ai_trace_id. Send it as it is. The tool encodes it.'
+                ),
+                node_id: AiObservabilityTracesNodesRetrieveParams.shape['node_id'].describe(
+                    "The step's id from the llma-trace-get tree. Send it as it is. The tool encodes it."
+                ),
+                timestamp_hint: AiObservabilityTracesNodesRetrieveQueryParams.shape['timestamp_hint'].describe(
+                    "The trace's createdAt. Send it every time you have it, so traces older than the AI events retention still load."
+                ),
+            })
+    )
+}
+
+const llmaTraceNodeGet = (): ToolBase<ReturnType<typeof LlmaTraceNodeGetSchema>, Schemas.TraceNodeDetail> => ({
+    name: 'llma-trace-node-get',
+    schema: LlmaTraceNodeGetSchema(),
+    handler: withToolHooks(
+        hooks_llmaTraceNodeGet,
+        async (context: Context, params: z.infer<ReturnType<typeof LlmaTraceNodeGetSchema>>) => {
+            const projectId = await context.stateManager.getProjectId()
+            const result = await context.api.request<Schemas.TraceNodeDetail>({
+                method: 'GET',
+                path: `/api/projects/${encodeURIComponent(String(projectId))}/ai_observability/traces/${encodeURIComponent(String(params.id))}/nodes/${encodeURIComponent(String(params.node_id))}/`,
+                query: {
+                    timestamp_hint: params.timestamp_hint,
+                },
+            })
+            return result
+        }
+    ),
+})
+
+const LlmaTraceNodeRawGetSchema = () => {
+    const AiObservabilityTracesNodesRawRetrieveParams = orvalSchemas.AiObservabilityTracesNodesRawRetrieveParams()
+    const AiObservabilityTracesNodesRawRetrieveQueryParams =
+        orvalSchemas.AiObservabilityTracesNodesRawRetrieveQueryParams()
+    return z.preprocess(
+        normalizeParamAliases({ id: ['trace_id'] }),
+        AiObservabilityTracesNodesRawRetrieveParams.omit({ project_id: true })
+            .extend(AiObservabilityTracesNodesRawRetrieveQueryParams.shape)
+            .extend({
+                id: AiObservabilityTracesNodesRawRetrieveParams.shape['id'].describe(
+                    'The trace ID, as captured in $ai_trace_id. Send it as it is. The tool encodes it.'
+                ),
+                node_id: AiObservabilityTracesNodesRawRetrieveParams.shape['node_id'].describe(
+                    "The step's id from the llma-trace-get tree. Send it as it is. The tool encodes it."
+                ),
+                timestamp_hint: AiObservabilityTracesNodesRawRetrieveQueryParams.shape['timestamp_hint'].describe(
+                    "The trace's createdAt. Send it every time you have it, so traces older than the AI events retention still load."
+                ),
+            })
+    )
+}
+
+const llmaTraceNodeRawGet = (): ToolBase<ReturnType<typeof LlmaTraceNodeRawGetSchema>, Schemas.TraceNodeRaw> => ({
+    name: 'llma-trace-node-raw-get',
+    schema: LlmaTraceNodeRawGetSchema(),
+    handler: withToolHooks(
+        hooks_llmaTraceNodeRawGet,
+        async (context: Context, params: z.infer<ReturnType<typeof LlmaTraceNodeRawGetSchema>>) => {
+            const projectId = await context.stateManager.getProjectId()
+            const result = await context.api.request<Schemas.TraceNodeRaw>({
+                method: 'GET',
+                path: `/api/projects/${encodeURIComponent(String(projectId))}/ai_observability/traces/${encodeURIComponent(String(params.id))}/nodes/${encodeURIComponent(String(params.node_id))}/raw/`,
+                query: {
+                    timestamp_hint: params.timestamp_hint,
+                },
+            })
+            return result
+        }
+    ),
 })
 
 const LlmaTraceReviewCreateSchema = () => {
@@ -3920,10 +3920,6 @@ const AssistantTraceQuery = z.object({
 })
 
 export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
-    'llma-session-get': llmaSessionGet,
-    'llma-trace-get': llmaTraceGet,
-    'llma-trace-node-get': llmaTraceNodeGet,
-    'llma-trace-node-raw-get': llmaTraceNodeRawGet,
     'llma-clustering-config-get': llmaClusteringConfigGet,
     'llma-clustering-config-set-enabled': llmaClusteringConfigSetEnabled,
     'llma-clustering-config-set-event-filters': llmaClusteringConfigSetEventFilters,
@@ -4020,7 +4016,11 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'llma-score-definition-validate': llmaScoreDefinitionValidate,
     'llma-score-definition-version-get': llmaScoreDefinitionVersionGet,
     'llma-score-definition-version-list': llmaScoreDefinitionVersionList,
+    'llma-session-get': llmaSessionGet,
     'llma-summarization-create': llmaSummarizationCreate,
+    'llma-trace-get': llmaTraceGet,
+    'llma-trace-node-get': llmaTraceNodeGet,
+    'llma-trace-node-raw-get': llmaTraceNodeRawGet,
     'llma-trace-review-create': llmaTraceReviewCreate,
     'llma-trace-review-delete': llmaTraceReviewDelete,
     'llma-trace-review-get': llmaTraceReviewGet,
