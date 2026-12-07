@@ -18,11 +18,9 @@ from posthog.models.organization_integration import OrganizationIntegration
 from posthog.test.authentication_checks import covers_authentication
 
 from ee.api.authentication import BillingServiceAuthentication
-from ee.api.vercel.test.base import VERCEL_TEST_ACCESS_TOKEN, fake_vercel_token_endpoint
+from ee.api.vercel.test.base import VERCEL_OAUTH_TOKEN_URL, VERCEL_TEST_ACCESS_TOKEN, fake_vercel_token_endpoint
 from ee.api.vercel.vercel_proxy import forward_to_vercel
 from ee.models import License
-
-VERCEL_OAUTH_TOKEN_URL = "https://api.vercel.com/v2/oauth/access_token"
 
 
 @patch("ee.api.authentication.get_cached_instance_license")

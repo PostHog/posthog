@@ -41,6 +41,7 @@ def openai_auth_request(
     return _openai_auth_client.request(
         method,
         api_url(_API_URL, path),
+        allow_redirects=False,
         source=source,
         scope="codex-client",
         endpoint=endpoint,

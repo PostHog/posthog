@@ -25,7 +25,7 @@ from posthog.models.team import Team
 
 from ee.api.vercel.crypto import encrypt_payload
 from ee.api.vercel.tasks import backfill_vercel_connectable_resources
-from ee.api.vercel.test.base import fake_vercel_token_endpoint
+from ee.api.vercel.test.base import VERCEL_OAUTH_TOKEN_URL, fake_vercel_token_endpoint
 from ee.api.vercel.vercel_connect import (
     CONNECT_NONCE_COOKIE_PREFIX,
     CONNECT_SALT,
@@ -42,8 +42,6 @@ from ee.api.vercel.vercel_connect import (
 )
 from ee.vercel.client import OAuthTokenResponse, OperationResult, get_installation_access_token
 from ee.vercel.integration import _safe_vercel_sync
-
-VERCEL_OAUTH_TOKEN_URL = "https://api.vercel.com/v2/oauth/access_token"
 
 # Hardcoded independently of ee.vercel.integration.CLIENT_ENV_PREFIXES so a dropped prefix fails these tests.
 EXPECTED_ENV_PREFIXES = ["NEXT_PUBLIC_", "VITE_", "NUXT_PUBLIC_", "PUBLIC_"]

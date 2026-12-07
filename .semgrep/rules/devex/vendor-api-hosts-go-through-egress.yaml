@@ -13,21 +13,26 @@ rules:
           `# nosemgrep: vendor-api-hosts-go-through-egress -- <reason>`.
       languages: [python]
       severity: ERROR
+      # Report the literal where it is written, not every name that holds it.
+      options:
+          constant_propagation: false
       patterns:
           - pattern-either:
                 - pattern: '"$TEXT"'
                 - pattern: 'f"$TEXT"'
-          # One host, or host and path prefix, per egress domain. posthog/egress/test/test_domains.py
-          # fails when a domain's host constant does not match this regex.
+          # One host, or host and path prefix, per egress domain. The lookahead ends each entry at a
+          # URL delimiter, so a lookalike such as api.notion.com.example.org or slack.com/apiary does
+          # not match. posthog/egress/test/test_domains.py fails when a domain's host constant does not
+          # match this regex.
           - metavariable-regex:
                 metavariable: $TEXT
                 regex: >-
-                    (?is).*https?://(api\.notion\.com|slack\.com/api|api\.firecrawl\.dev|api\.typesafe\.ai|api\.harmonic\.ai|api\.logo\.dev|img\.logo\.dev|api\.vercel\.com|api\.workos\.com/radar|api\.pwnedpasswords\.com|auth\.openai\.com/oauth|gmail\.googleapis\.com/gmail|www\.googleapis\.com/calendar)
+                    (?is).*https?://(api\.notion\.com|slack\.com/api|api\.firecrawl\.dev|api\.typesafe\.ai|api\.harmonic\.ai|api\.logo\.dev|img\.logo\.dev|api\.vercel\.com|api\.workos\.com/radar|api\.pwnedpasswords\.com|auth\.openai\.com/oauth|gmail\.googleapis\.com/gmail|www\.googleapis\.com/calendar)(?=[/:?#"'{\s]|$)
       paths:
           exclude:
               - posthog/egress/**
               # Warehouse sources run on the customer's own credentials and keep their own clients.
-              - products/warehouse_sources/**
+              - products/warehouse_sources/sources/**
               - '**/test/**'
               - '**/tests/**'
               - '**/test_*.py'

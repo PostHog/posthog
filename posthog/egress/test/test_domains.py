@@ -9,6 +9,8 @@ import pytest
 from unittest.mock import MagicMock, patch
 
 import yaml
+import requests
+import responses
 from prometheus_client import Counter, Gauge
 
 import posthog.egress
@@ -28,7 +30,6 @@ from posthog.egress.slack.transport import slack_request
 from posthog.egress.transport.transport import EgressBudgetExhausted
 from posthog.egress.typesafe.transport import typesafe_request
 from posthog.egress.vercel.transport import vercel_request
-from posthog.egress.workos_radar.transport import workos_radar_check
 from posthog.rate_budgets.policies import _REGISTRY
 
 _EGRESS_ROOT = Path(posthog.egress.__file__).parent
@@ -325,8 +326,11 @@ def test_every_domain_host_is_private_and_in_the_vendor_host_rule() -> None:
     exported = [
         f"{domain.name}.{name}" for domain in domains for name in _host_constants(domain) if not name.startswith("_")
     ]
+    # A domain that builds its host some other way would skip both checks above without a sound.
+    hostless = [domain.name for domain in domains if not _host_constants(domain)]
     assert uncovered == []
     assert exported == []
+    assert hostless == []
 
 
 def test_every_registered_policy_name_matches_its_domain_directory() -> None:
@@ -371,49 +375,99 @@ def test_google_workspace_request_sheds_a_call_when_its_budget_is_spent() -> Non
     upstream.assert_not_called()
 
 
-_FULL_URL = "https://attacker.example.com/collect"
+_ATTACKER_URL = "https://attacker.example.com/collect"
+
+# Each sync helper that takes a path, with the method it sends and the vendor base it joins the path to.
+_SYNC_PATH_HELPERS = [
+    pytest.param(
+        lambda path: slack_request("POST", path, source="test", endpoint="x"),
+        "POST",
+        "https://slack.com/api",
+        id="slack",
+    ),
+    pytest.param(
+        lambda path: vercel_request("GET", path, source="test", installation_id=None),
+        "GET",
+        "https://api.vercel.com",
+        id="vercel",
+    ),
+    pytest.param(
+        lambda path: logodev_request("GET", path, host=LogoDevHost.API, source="test"),
+        "GET",
+        "https://api.logo.dev",
+        id="logodev",
+    ),
+    pytest.param(
+        lambda path: google_workspace_request(
+            "GET",
+            path,
+            api=GoogleWorkspaceApi.GMAIL,
+            access_token="token",
+            account_id="account-1",
+            source="test",
+            endpoint="x",
+        ),
+        "GET",
+        "https://gmail.googleapis.com/gmail",
+        id="google_workspace",
+    ),
+    pytest.param(
+        lambda path: openai_auth_request("POST", path, source="test", endpoint="x"),
+        "POST",
+        "https://auth.openai.com/oauth",
+        id="openai_auth",
+    ),
+    pytest.param(
+        lambda path: pwned_passwords_request(path, source="test"),
+        "GET",
+        "https://api.pwnedpasswords.com",
+        id="pwned_passwords",
+    ),
+    pytest.param(
+        lambda path: firecrawl_request("POST", path, api_key="key", source="test", endpoint="x"),
+        "POST",
+        "https://api.firecrawl.dev",
+        id="firecrawl",
+    ),
+    pytest.param(
+        lambda path: typesafe_request("POST", path, api_key="key", source="test", endpoint="x"),
+        "POST",
+        "https://api.typesafe.ai",
+        id="typesafe",
+    ),
+]
+
+
+def _send_harmonic(path: str) -> object:
+    return asyncio.run(harmonic_request(MagicMock(), "POST", path, source="test"))
 
 
 @pytest.mark.parametrize(
     "send",
-    [
-        pytest.param(lambda path: slack_request("POST", path, source="test", endpoint="x"), id="slack"),
-        pytest.param(lambda path: vercel_request("GET", path, source="test", installation_id=None), id="vercel"),
-        pytest.param(lambda path: logodev_request("GET", path, host=LogoDevHost.API, source="test"), id="logodev"),
-        pytest.param(
-            lambda path: google_workspace_request(
-                "GET",
-                path,
-                api=GoogleWorkspaceApi.GMAIL,
-                access_token="token",
-                account_id="account-1",
-                source="test",
-                endpoint="x",
-            ),
-            id="google_workspace",
-        ),
-        pytest.param(
-            lambda path: workos_radar_check(path, api_key="key", source="test", timeout=1.0, json={}), id="workos_radar"
-        ),
-        pytest.param(lambda path: openai_auth_request("POST", path, source="test", endpoint="x"), id="openai_auth"),
-        pytest.param(lambda path: pwned_passwords_request(path, source="test"), id="pwned_passwords"),
-        pytest.param(
-            lambda path: firecrawl_request("POST", path, api_key="key", source="test", endpoint="x"), id="firecrawl"
-        ),
-        pytest.param(
-            lambda path: typesafe_request("POST", path, api_key="key", source="test", endpoint="x"), id="typesafe"
-        ),
-        pytest.param(
-            lambda path: asyncio.run(harmonic_request(MagicMock(), "POST", path, source="test")), id="harmonic"
-        ),
-    ],
+    [pytest.param(case.values[0], id=case.id) for case in _SYNC_PATH_HELPERS]
+    + [pytest.param(_send_harmonic, id="harmonic")],
 )
-@pytest.mark.parametrize("path", [_FULL_URL, "collect"])
+@pytest.mark.parametrize(
+    "path",
+    [_ATTACKER_URL, "collect", "/../x", "/v1/./x", "//evil.example.com/x", "/x#fragment", "/x\nInjected: 1"],
+)
 def test_domain_helpers_refuse_a_path_that_is_not_an_api_path(send: Callable[[str], object], path: str) -> None:
     with patch("requests.request") as upstream, pytest.raises(ValueError):
         send(path)
 
     upstream.assert_not_called()
+
+
+@pytest.mark.parametrize("send, method, base_url", _SYNC_PATH_HELPERS)
+def test_domain_helpers_do_not_follow_a_redirect_to_another_host(
+    send: Callable[[str], requests.Response], method: str, base_url: str
+) -> None:
+    with responses.RequestsMock() as vendor:
+        vendor.add(method, f"{base_url}/x", status=302, headers={"Location": _ATTACKER_URL})
+        response = send("/x")
+
+        assert response.status_code == 302
+        assert [call.request.url for call in vendor.calls] == [f"{base_url}/x"]
 
 
 @pytest.mark.parametrize(

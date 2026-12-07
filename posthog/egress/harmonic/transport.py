@@ -100,6 +100,7 @@ async def harmonic_request(
         timed_session,
         method,
         api_url(_API_URL, path),
+        allow_redirects=False,
         source=source,
         scope=ACCOUNT_SCOPE_ID,
         priority=priority,

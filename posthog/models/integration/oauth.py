@@ -1262,8 +1262,9 @@ class OauthIntegration:
                 "grant_type": "authorization_code",
                 **({"code_verifier": code_verifier} if code_verifier else {}),
             }
-            # allow_redirects=False so a misconfigured/compromised token endpoint can't 30x us
-            # into resending client_secret + authorization code to another origin.
+            # Neither call follows a redirect (slack_request refuses them itself), so a misconfigured or
+            # compromised token endpoint can't 30x us into resending client_secret + authorization code
+            # to another origin.
             if kind == "slack":
                 res = slack_request(
                     "POST",
@@ -1273,7 +1274,6 @@ class OauthIntegration:
                     app_id="posthog",
                     data=token_request_data,
                     timeout=10,
-                    allow_redirects=False,
                 )
             else:
                 res = requests.post(

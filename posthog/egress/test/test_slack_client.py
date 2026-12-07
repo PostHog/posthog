@@ -3,6 +3,7 @@ from typing import Any
 import pytest
 from unittest.mock import patch
 
+import responses
 from prometheus_client import REGISTRY
 from slack_sdk.http_retry.builtin_handlers import RateLimitErrorRetryHandler
 from slack_sdk.http_retry.request import HttpRequest
@@ -11,6 +12,7 @@ from slack_sdk.http_retry.state import RetryState
 
 from posthog.egress.slack.async_client import SlackAsyncObservabilityHandler
 from posthog.egress.slack.client import SlackWebClient
+from posthog.egress.slack.transport import SlackFileRefusal, SlackFileRequestRefused, slack_file_request
 
 
 class ImmediateRateLimitRetryHandler(RateLimitErrorRetryHandler):
@@ -84,3 +86,32 @@ async def test_async_slack_client_normalizes_external_upload_ticket() -> None:
         assert await handler.can_retry_async(state=RetryState(), request=request, response=response) is False
 
     assert record_response.call_args.kwargs["endpoint"] == "files.uploadExternal.data"
+
+
+_FILE_URL = "https://files.slack.com/files-pri/T1-F1/download/report.pdf"
+
+
+@pytest.mark.parametrize(
+    "location, expected_refusal",
+    [
+        pytest.param("https://files-edge.slack-edge.com/report.pdf", None, id="slack_file_host"),
+        pytest.param("https://attacker.example.com/collect", SlackFileRefusal.HOST, id="other_host"),
+        pytest.param("http://files.slack.com/report.pdf", SlackFileRefusal.HOST, id="plain_http"),
+    ],
+)
+def test_slack_file_request_follows_redirects_only_to_slack_file_hosts(
+    location: str, expected_refusal: SlackFileRefusal | None
+) -> None:
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as slack:
+        slack.get(_FILE_URL, status=302, headers={"Location": location})
+        slack.get(location, status=200, body=b"file bytes")
+        if expected_refusal is None:
+            response = slack_file_request(_FILE_URL, source="test", endpoint="files.download", timeout=1.0)
+            assert response.content == b"file bytes"
+        else:
+            with pytest.raises(SlackFileRequestRefused) as refused:
+                slack_file_request(_FILE_URL, source="test", endpoint="files.download", timeout=1.0)
+            assert refused.value.reason is expected_refusal
+
+        expected_urls = [_FILE_URL, location] if expected_refusal is None else [_FILE_URL]
+        assert [call.request.url for call in slack.calls] == expected_urls

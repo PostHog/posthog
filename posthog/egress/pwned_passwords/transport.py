@@ -35,6 +35,7 @@ def pwned_passwords_request(
     return _pwned_passwords_client.request(
         "GET",
         api_url(_API_URL, path),
+        allow_redirects=False,
         source=source,
         scope="public",
         endpoint="range/{prefix}",
