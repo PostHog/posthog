@@ -1385,7 +1385,14 @@ def _eq(arguments: list[Value], budget: _Budget) -> Value:
     first = arguments[0]
     for other in arguments[1:]:
         _comparable("eq", first, other, ordered=False)
+        _charge_comparison(first, other, budget)
     return any(first == other for other in arguments[1:])
+
+
+def _charge_comparison(left: Value, right: Value, budget: _Budget) -> None:
+    # Two texts with a long common start are read up to the shorter one's end, for a one-word answer.
+    if isinstance(left, str) and isinstance(right, str):
+        budget.step(min(len(left), len(right)))
 
 
 def _ordering(name: str, compare: Callable[[str | int | float, str | int | float], object]) -> _Call:
@@ -1396,6 +1403,7 @@ def _ordering(name: str, compare: Callable[[str | int | float, str | int | float
             # Like NaN, no value is unequal to everything and neither above nor below anything.
             return name == "ne"
         _comparable(name, left, right, ordered=name != "ne")
+        _charge_comparison(left, right, budget)
         assert isinstance(left, str | int | float) and isinstance(right, str | int | float)
         return bool(compare(left, right))
 

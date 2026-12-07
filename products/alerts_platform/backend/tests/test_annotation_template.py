@@ -228,6 +228,10 @@ def test_a_template_outside_the_subset_does_not_parse(_name: str, template: str)
         ),
         ("printf_with_many_unclosed_argument_indexes", '{{ printf (printf "' + "%[1]s" * 200 + '" "%[%[%[%[%[") 1 }}'),
         (
+            "eq_comparing_a_long_text_many_times",
+            '{{ with printf "%1000s%1000s" "" "" }}{{ eq "' + " " * 1999 + 'x" ' + ". " * 500 + "}}{{ end }}",
+        ),
+        (
             "printf_that_repeats_a_long_argument",
             '{{ printf "' + "%[1]x" * 600 + '" (printf "' + "%1000s" * 60 + '"' + ' ""' * 60 + ") }}",
         ),
