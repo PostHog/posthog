@@ -4,6 +4,7 @@ import { LemonBanner } from '@posthog/lemon-ui'
 
 import { SceneStickyBar } from '~/layout/scenes/components/SceneStickyBar'
 
+import { ApiHealthSection } from './apiHealth/ApiHealthSection'
 import { ChartCard } from './ChartCard'
 import { errorTrackingInsightsLogic } from './errorTrackingInsightsLogic'
 import { InsightsFilters } from './InsightsFilters'
@@ -83,6 +84,10 @@ export function ErrorTrackingInsights(): JSX.Element {
 
                 <InsightsSection title="Releases">
                     <ReleaseBreakdownCards />
+                </InsightsSection>
+
+                <InsightsSection title="API health">
+                    <ApiHealthSection />
                 </InsightsSection>
             </div>
         </div>

@@ -29,6 +29,14 @@ import {
 import { issueFiltersLogic } from '../../../../components/IssueFilters/issueFiltersLogic'
 import { ERROR_TRACKING_SCENE_LOGIC_KEY } from '../../errorTrackingSceneLogic'
 import {
+    EndpointSeriesRow,
+    EndpointSummaryRow,
+    MAX_ENDPOINT_ROWS,
+    parseEndpointSeriesRows,
+    parseEndpointSummaryRows,
+} from './apiHealth/apiHealth'
+import { buildEndpointSeriesQuery, buildEndpointSummaryQuery } from './apiHealth/apiHealthQueries'
+import {
     ComparisonTotals,
     EMPTY_COMPARISON_TOTALS,
     InsightsMetrics,
@@ -78,6 +86,7 @@ export interface errorTrackingInsightsLogicValues {
     mergedFilterGroup: UniversalFiltersGroup // issueFiltersLogic
     timezone: string // teamLogic
     affectedUsersQuery: InsightVizNode<TrendsQuery>
+    apiHealthLoading: boolean
     appRows: ReleaseRow[]
     appRowsLoading: boolean
     bucketKeys: string[]
@@ -86,6 +95,10 @@ export interface errorTrackingInsightsLogicValues {
     crashFreeSessionsQuery: InsightVizNode<TrendsQuery>
     effectiveDateRange: DateRange
     effectiveProperties: AnyPropertyFilter[]
+    endpointSeriesRows: EndpointSeriesRow[]
+    endpointSeriesRowsLoading: boolean
+    endpointSummaryRows: EndpointSummaryRow[]
+    endpointSummaryRowsLoading: boolean
     exceptionVolumeQuery: InsightVizNode<TrendsQuery>
     incompleteTail: boolean
     insightQueryFilters: InsightQueryFilters
@@ -166,6 +179,36 @@ export interface errorTrackingInsightsLogicActions {
         comparisonTotals: ComparisonTotals
         payload?: void
     }
+    loadEndpointSeriesRows: (_: void) => void
+    loadEndpointSeriesRowsFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    loadEndpointSeriesRowsSuccess: (
+        endpointSeriesRows: EndpointSeriesRow[],
+        payload?: void
+    ) => {
+        endpointSeriesRows: EndpointSeriesRow[]
+        payload?: void
+    }
+    loadEndpointSummaryRows: (_: void) => void
+    loadEndpointSummaryRowsFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    loadEndpointSummaryRowsSuccess: (
+        endpointSummaryRows: EndpointSummaryRow[],
+        payload?: void
+    ) => {
+        endpointSummaryRows: EndpointSummaryRow[]
+        payload?: void
+    }
     loadInsights: () => void
     loadReleaseRows: (_: void) => void
     loadReleaseRowsFailure: (
@@ -219,6 +262,7 @@ export interface errorTrackingInsightsLogicMeta {
             interval: IntervalType
         ) => InsightsMetrics
         metricsLoading: (comparisonTotalsLoading: boolean, summaryBucketsLoading: boolean) => boolean
+        apiHealthLoading: (endpointSummaryRowsLoading: boolean, endpointSeriesRowsLoading: boolean) => boolean
         exceptionVolumeQuery: (
             effectiveDateRange: DateRange,
             insightQueryFilters: InsightQueryFilters
@@ -283,6 +327,8 @@ export const errorTrackingInsightsLogic = kea<errorTrackingInsightsLogicType>([
                 loadSummaryBucketsFailure: () => true,
                 loadReleaseRowsFailure: () => true,
                 loadAppRowsFailure: () => true,
+                loadEndpointSummaryRowsFailure: () => true,
+                loadEndpointSeriesRowsFailure: () => true,
             },
         ],
     }),
@@ -374,6 +420,52 @@ export const errorTrackingInsightsLogic = kea<errorTrackingInsightsLogicType>([
                 },
             },
         ],
+        endpointSummaryRows: [
+            [] as EndpointSummaryRow[],
+            {
+                loadEndpointSummaryRows: async (_: void, breakpoint): Promise<EndpointSummaryRow[]> => {
+                    await breakpoint(10)
+                    const window = buildComparisonWindow(
+                        values.effectiveDateRange.date_from ?? null,
+                        values.effectiveDateRange.date_to ?? null,
+                        values.timezone,
+                        values.interval
+                    )
+                    const response = (await api.query({
+                        kind: NodeKind.HogQLQuery,
+                        query: buildEndpointSummaryQuery(window.currentStart, values.timezone, MAX_ENDPOINT_ROWS),
+                        filters: {
+                            dateRange: { date_from: window.dateFrom, date_to: window.dateTo },
+                            filterTestAccounts: values.filterTestAccounts,
+                            properties: values.effectiveProperties,
+                        },
+                        tags: { productKey: ProductKey.ERROR_TRACKING },
+                    })) as HogQLQueryResponse
+                    breakpoint()
+                    return parseEndpointSummaryRows((response?.results as unknown[][]) ?? [])
+                },
+            },
+        ],
+        endpointSeriesRows: [
+            [] as EndpointSeriesRow[],
+            {
+                loadEndpointSeriesRows: async (_: void, breakpoint): Promise<EndpointSeriesRow[]> => {
+                    await breakpoint(10)
+                    const response = (await api.query({
+                        kind: NodeKind.HogQLQuery,
+                        query: buildEndpointSeriesQuery(values.interval, MAX_ENDPOINT_ROWS),
+                        filters: {
+                            dateRange: values.effectiveDateRange,
+                            filterTestAccounts: values.filterTestAccounts,
+                            properties: values.effectiveProperties,
+                        },
+                        tags: { productKey: ProductKey.ERROR_TRACKING },
+                    })) as HogQLQueryResponse
+                    breakpoint()
+                    return parseEndpointSeriesRows((response?.results as unknown[][]) ?? [], values.bucketKeys)
+                },
+            },
+        ],
     })),
 
     selectors({
@@ -443,6 +535,10 @@ export const errorTrackingInsightsLogic = kea<errorTrackingInsightsLogicType>([
             (s) => [s.comparisonTotalsLoading, s.summaryBucketsLoading],
             (totalsLoading: boolean, bucketsLoading: boolean): boolean => totalsLoading || bucketsLoading,
         ],
+        apiHealthLoading: [
+            (s) => [s.endpointSummaryRowsLoading, s.endpointSeriesRowsLoading],
+            (summaryLoading: boolean, seriesLoading: boolean): boolean => summaryLoading || seriesLoading,
+        ],
         exceptionVolumeQuery: [
             (s) => [s.effectiveDateRange, s.insightQueryFilters],
             (dateRange: DateRange, filters: InsightQueryFilters): InsightVizNode<TrendsQuery> =>
@@ -471,6 +567,8 @@ export const errorTrackingInsightsLogic = kea<errorTrackingInsightsLogicType>([
             actions.loadSummaryBuckets()
             actions.loadReleaseRows()
             actions.loadAppRows()
+            actions.loadEndpointSummaryRows()
+            actions.loadEndpointSeriesRows()
         },
         setDateRange: () => {
             actions.loadInsights()
@@ -481,11 +579,11 @@ export const errorTrackingInsightsLogic = kea<errorTrackingInsightsLogicType>([
         // A band with no value for a property filters on "is not set", so a click never leaves a stale
         // chip from the band clicked before it.
         filterByBand: ({ filters }) => {
-            for (const { key, value } of filters) {
+            for (const { key, value, operator } of filters) {
                 actions.addPropertyFilter(
                     key,
                     value,
-                    value === null ? PropertyOperator.IsNotSet : PropertyOperator.Exact,
+                    operator ?? (value === null ? PropertyOperator.IsNotSet : PropertyOperator.Exact),
                     false,
                     true
                 )

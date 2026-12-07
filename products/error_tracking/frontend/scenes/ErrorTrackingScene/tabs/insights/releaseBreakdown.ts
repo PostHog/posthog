@@ -1,5 +1,7 @@
 import { normalizeBucket } from 'lib/utils/timeBuckets'
 
+import { PropertyOperator } from '~/types'
+
 import {
     formatReleaseCount,
     formatReleaseVersion,
@@ -32,6 +34,7 @@ export interface ReleaseRow extends ReleaseIdentity {
 export interface BandFilter {
     key: string
     value: string | null
+    operator?: PropertyOperator
 }
 
 export interface ExceptionBand {
