@@ -2338,7 +2338,7 @@ def is_sandbox_agent_request(request, task_id: str) -> bool:
 # Command methods that inject caller-authored content and drive a new model turn.
 _HUMAN_STEERING_COMMAND_METHODS = frozenset({"user_message", "side_question"})
 _PI_TURN_COMMAND_TYPES = frozenset({"prompt", "steer", "follow_up"})
-_PI_READ_ONLY_COMMAND_TYPES = frozenset(
+_PI_UNGATED_READ_COMMAND_TYPES = frozenset(
     {
         "get_available_models",
         "get_available_thinking_levels",
@@ -2348,6 +2348,12 @@ _PI_READ_ONLY_COMMAND_TYPES = frozenset(
         "get_state",
     }
 )
+_PI_READ_ONLY_COMMAND_TYPES = _PI_UNGATED_READ_COMMAND_TYPES | {
+    "get_fork_messages",
+    "get_last_assistant_text",
+    "get_messages",
+    "get_tree",
+}
 
 
 def _pi_command_type(method: str, params: object) -> str | None:
@@ -4321,7 +4327,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         inner_type = _pi_command_type(method, params)
         if (
             method == "pi/rpc"
-            and inner_type not in _PI_READ_ONLY_COMMAND_TYPES | {"abort", "abort_bash"}
+            and inner_type not in _PI_UNGATED_READ_COMMAND_TYPES | {"abort", "abort_bash"}
             and not tasks_facade.task_exempt_from_code_access(task_id, self.team_id)
             and (
                 access_response := code_access_required_response(

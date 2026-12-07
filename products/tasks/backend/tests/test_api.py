@@ -16537,6 +16537,10 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
                     "get_commands",
                     "get_available_models",
                     "get_available_thinking_levels",
+                    "get_messages",
+                    "get_last_assistant_text",
+                    "get_fork_messages",
+                    "get_tree",
                 )
             ],
             ("pi_queue_get", Task.Runtime.PI, "queue_get", {}, False),
