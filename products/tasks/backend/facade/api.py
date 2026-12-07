@@ -3694,6 +3694,7 @@ TASK_RUN_FAILURE_ERROR_TYPES = (
     "turn_ended_without_response",
     "subscription_usage_limit",
     "task_spend_limit",
+    "gateway_usage_limit",
     "agent_error",
     "ActiveSessionCapError",
 )
