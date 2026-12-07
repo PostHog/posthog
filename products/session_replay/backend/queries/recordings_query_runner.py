@@ -116,6 +116,11 @@ class RecordingsQueryRunner(AnalyticsQueryRunner[RecordingsQueryResponse]):
             payload["email_restricted"] = True
         return payload
 
+    def _on_user_changed(self) -> None:
+        super()._on_user_changed()
+        self.__dict__.pop("_scoped", None)
+        self.__dict__.pop("_email_restricted", None)
+
     @cached_property
     def _email_restricted(self) -> bool:
         # A run with no signed-in user, such as a shared notebook, can't be checked against that user's access.
