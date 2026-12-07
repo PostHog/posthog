@@ -72,6 +72,15 @@ _TIMEOUT_MESSAGE = (
 )
 
 
+def _client_error(message: str, status_code: int) -> PromQLQueryError:
+    # Snuffle sends 422 for any failed execution, so the message tells a deadline or an outage from a bad query.
+    if status_code == 422 and any(marker in message for marker in _DEADLINE_MARKERS):
+        return PromQLQueryTimeoutError(_TIMEOUT_MESSAGE)
+    if status_code == 422 and "connection refused" in message:
+        return PromQLQueryError("The PromQL query backend cannot be reached. Try again later.", transient=True)
+    return PromQLQueryError(message)
+
+
 class PromQLResponseTooLargeError(PromQLQueryError):
     """The response passed the caller's `max_bytes`."""
 
@@ -168,15 +177,8 @@ def snuffle_payload(
     # Snuffle's rate limit, which passes once the budget refills.
     if response.status_code == 429:
         raise PromQLQueryError(_error_message(response, body), transient=True)
-    # Snuffle sends 422 for any failed execution, so the message tells a deadline or an outage from a bad query.
-    if response.status_code == 422:
-        message = _error_message(response, body)
-        if any(marker in message for marker in _DEADLINE_MARKERS):
-            raise PromQLQueryTimeoutError(_TIMEOUT_MESSAGE)
-        if "connection refused" in message:
-            raise PromQLQueryError("The PromQL query backend cannot be reached. Try again later.", transient=True)
     if response.status_code >= 400:
-        raise PromQLQueryError(_error_message(response, body))
+        raise _client_error(_error_message(response, body), response.status_code)
     try:
         payload = _decoded(response, body)
     except ValueError as exc:
