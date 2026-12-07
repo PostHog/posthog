@@ -608,7 +608,7 @@ class TeamAndOrgViewSetMixin(_GenericViewSet):
         return self.filter_queryset_as_list(queryset)
 
     def filter_queryset_as_list(self, queryset: QuerySet) -> QuerySet:
-        """Keep the rows the list action would show this user.
+        """Keep the rows that the list action's access filter lets this user see.
 
         get_queryset() applies this filter only to the list action. A detail=False action that returns
         many rows must call it, or it returns objects the user has no access to.

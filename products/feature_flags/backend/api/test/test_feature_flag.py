@@ -17780,6 +17780,7 @@ class TestFeatureFlagEvaluationReasons(APIBaseTest, ClickhouseTestMixin):
         enable_access_control(self.organization, role_based=True)
         FeatureFlag.objects.create(team=self.team, created_by=self.user, key="open")
         FeatureFlag.objects.create(team=self.team, created_by=self.user, key="open-off", active=False)
+        FeatureFlag.objects.create(team=self.team, created_by=self.user, key="gone-off", active=False, deleted=True)
         for key, active in (("denied", True), ("denied-off", False)):
             flag = FeatureFlag.objects.create(team=self.team, created_by=self.user, key=key, active=active)
             AccessControl.objects.create(

@@ -5995,7 +5995,7 @@ class FeatureFlagViewSet(
         return Response(response_data)
 
     def _visible_flags(self, flag_keys: builtins.list[str] | None) -> QuerySet[FeatureFlag]:
-        """The project's flags that are not deleted and that the flag list shows this user."""
+        """The project's undeleted flags that this user's access controls let them see."""
         queryset = FeatureFlag.objects.filter(team__project_id=self.project_id, deleted=False)
         if flag_keys:
             queryset = queryset.filter(key__in=flag_keys)
