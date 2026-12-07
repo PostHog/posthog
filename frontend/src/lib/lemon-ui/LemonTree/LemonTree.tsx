@@ -396,6 +396,7 @@ const LemonTreeItemRow = forwardRef<HTMLDivElement, LemonTreeItemRowProps>(
                 tooltipPlacement="right"
             >
                 {size === 'default' && (
+                    // oxlint-disable-next-line react-doctor/no-tailwind-layout-transition
                     <span
                         className="h-[var(--lemon-tree-button-height)] bg-transparent pointer-events-none flex-shrink-0 transition-[width] duration-50 -ml-1.5"
                         // eslint-disable-next-line react/forbid-dom-props

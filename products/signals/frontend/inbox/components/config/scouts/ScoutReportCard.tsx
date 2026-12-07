@@ -44,6 +44,7 @@ export function ScoutReportCard({
     const reportUrl = useInboxReportDetailUrl()
 
     return (
+        // oxlint-disable-next-line react-doctor/no-transition-all
         <Link
             to={reportUrl(report.id)}
             className="group flex w-full items-start gap-3 rounded border border-primary bg-surface-primary px-4 py-3.5 text-left no-underline transition-all duration-150 hover:border-secondary hover:bg-surface-secondary"

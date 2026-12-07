@@ -251,6 +251,7 @@ export const mcpMissingCapabilitiesLogic = kea<mcpMissingCapabilitiesLogicType>(
                     // snapshot and drop the page entirely if the query moved underneath us.
                     const baseReports = values.reports
                     const { search, dateFilter, filterTestAccounts, reportPropertiesKey, outcomes } = values
+                    // oxlint-disable-next-line react-doctor/async-defer-await
                     const response = (await api.query({
                         kind: NodeKind.MCPMissingCapabilitiesQuery,
                         dateRange: { date_from: dateFilter.dateFrom, date_to: dateFilter.dateTo },

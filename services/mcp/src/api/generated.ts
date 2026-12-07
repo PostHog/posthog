@@ -13429,6 +13429,8 @@ export namespace Schemas {
       scatter?: ScatterChartSettings | null;
       seriesBreakdownColumn?: string | null;
       showAnnotations?: boolean | null;
+      /** Dashes each line and area series into its last point, for a last row whose period is still in progress. */
+      showLastPointAsIncomplete?: boolean | null;
       showLegend?: boolean | null;
       showMovingAverage?: boolean | null;
       showNullsAsZero?: boolean | null;
@@ -67116,6 +67118,14 @@ export namespace Schemas {
       Connect: 'connect',
     } as const;
 
+    export type MetricsStatGoodDirection = typeof MetricsStatGoodDirection[keyof typeof MetricsStatGoodDirection];
+
+
+    export const MetricsStatGoodDirection = {
+      Up: 'up',
+      Down: 'down',
+    } as const;
+
     export type MetricsStatSummary = typeof MetricsStatSummary[keyof typeof MetricsStatSummary];
 
 
@@ -67172,6 +67182,8 @@ export namespace Schemas {
       nullMode?: MetricsNullMode | null;
       /** How scalar panels and legend calcs collapse a series to one number. */
       reduce?: MetricsReducer | null;
+      /** `stat` display only: which direction of change counts as good, which sets the change pill's color. */
+      statGoodDirection?: MetricsStatGoodDirection | null;
       /** `stat` display only: whether a graph of the series shows under the value. */
       statSparkline?: boolean | null;
       /** `stat` display only: which summary the headline value shows. */
@@ -70482,6 +70494,11 @@ export namespace Schemas {
       title: string;
       /** Project-specific evidence for this suggestion, in prose. */
       why_here: string;
+      /**
+         * One plain sentence saying what the scout would do. Blank on batches stored before the field existed, so a client falls back to `description`, then to the first sentence of `why_here`.
+         * @maxLength 200
+         */
+      goal?: string;
       /** Custom only: the one-line description the scout would be created with. */
       description: string;
       /** Custom only: the complete skill body the scout would be created with. */
@@ -101390,6 +101407,13 @@ export namespace Schemas {
       tabs?: PinnedSceneTab[];
       /** Tab descriptor for the user's chosen home page — the destination opened when they click the PostHog logo or hit `/`. Set to a tab descriptor to pick a homepage, send `null` or `{}` to clear it and fall back to the project default. */
       homepage?: PinnedSceneTab | null;
+      /**
+         * ID of the dashboard on the user's Today page in the current project. Setting it, or sending `null` for no dashboard, applies to this user only and replaces the project's `primary_dashboard` for them. The dashboard must belong to the current project and be visible to the user.
+         * @nullable
+         */
+      primary_dashboard?: number | null;
+      /** Whether the user has chosen their own Today dashboard. When false, `primary_dashboard` is null and the project's `primary_dashboard` applies. */
+      readonly primary_dashboard_is_personal?: boolean;
     }
 
     /**
@@ -107598,6 +107622,13 @@ export namespace Schemas {
       tabs?: PinnedSceneTab[];
       /** Tab descriptor for the user's chosen home page — the destination opened when they click the PostHog logo or hit `/`. Set to a tab descriptor to pick a homepage, send `null` or `{}` to clear it and fall back to the project default. */
       homepage?: PinnedSceneTab | null;
+      /**
+         * ID of the dashboard on the user's Today page in the current project. Setting it, or sending `null` for no dashboard, applies to this user only and replaces the project's `primary_dashboard` for them. The dashboard must belong to the current project and be visible to the user.
+         * @nullable
+         */
+      primary_dashboard?: number | null;
+      /** Whether the user has chosen their own Today dashboard. When false, `primary_dashboard` is null and the project's `primary_dashboard` applies. */
+      readonly primary_dashboard_is_personal: boolean;
     }
 
     export interface PinnedTaskIdsResponse {

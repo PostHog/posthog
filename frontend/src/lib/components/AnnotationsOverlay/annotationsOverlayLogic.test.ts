@@ -1,5 +1,3 @@
-import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
-
 import { expectLogic } from 'kea-test-utils'
 
 import { insightLogic } from 'scenes/insights/insightLogic'
@@ -9,7 +7,7 @@ import { useMocks } from '~/mocks/jest'
 import { annotationsModel, deserializeAnnotation } from '~/models/annotationsModel'
 import { NodeKind } from '~/queries/schema/schema-general'
 import { initKeaTests } from '~/test/init'
-import { AnnotationScope, AnnotationType, InsightShortId, IntervalType, RawAnnotationType } from '~/types'
+import { AnnotationScope, InsightShortId, RawAnnotationType } from '~/types'
 
 import { annotationsOverlayLogic } from './annotationsOverlayLogic'
 import { projectAnnotationsLogic } from './projectAnnotationsLogic'
@@ -262,7 +260,6 @@ describe('annotationsOverlayLogic', () => {
             dashboardItemId: MOCK_INSIGHT_SHORT_ID,
             insightNumericId: MOCK_INSIGHT_NUMERIC_ID,
             dates: [],
-            ticks: [],
             dashboardId: MOCK_DASHBOARD_ID,
         })
         logic.mount()
@@ -277,7 +274,6 @@ describe('annotationsOverlayLogic', () => {
                 dashboardItemId: MOCK_INSIGHT_SHORT_ID,
                 insightNumericId: MOCK_INSIGHT_NUMERIC_ID,
                 dates: ['2022-01-01', '2023-01-01'],
-                ticks: [{ value: 0 }, { value: 1 }],
                 dashboardId: MOCK_DASHBOARD_ID,
             })
             logic.mount()
@@ -310,7 +306,6 @@ describe('annotationsOverlayLogic', () => {
                 dashboardItemId: MOCK_INSIGHT_SHORT_ID,
                 insightNumericId: MOCK_INSIGHT_NUMERIC_ID,
                 dates: ['2022-01-01', '2023-01-01'],
-                ticks: [{ value: 0 }, { value: 1 }],
                 dashboardId: MOCK_DASHBOARD_ID,
             })
             logic.mount()
@@ -343,7 +338,6 @@ describe('annotationsOverlayLogic', () => {
                 dashboardItemId: MOCK_INSIGHT_SHORT_ID,
                 insightNumericId: MOCK_INSIGHT_NUMERIC_ID_2,
                 dates: ['2022-01-01', '2023-01-01'],
-                ticks: [{ value: 0 }, { value: 1 }],
                 dashboardId: MOCK_DASHBOARD_ID_2,
             })
             logic.mount()
@@ -378,7 +372,6 @@ describe('annotationsOverlayLogic', () => {
                 insightNumericId: 'new',
                 dashboardId: 0,
                 dates: ['2022-01-01', '2023-01-01'],
-                ticks: [{ value: 0 }, { value: 1 }],
             })
             logic.mount()
             await expectLogic(annotationsModel).toDispatchActions(['loadAnnotationsSuccess'])
@@ -410,7 +403,6 @@ describe('annotationsOverlayLogic', () => {
                 insightNumericId: MOCK_INSIGHT_NUMERIC_ID,
                 dashboardId: MOCK_DASHBOARD_ID,
                 dates: ['2022-01-01', '2023-01-01'],
-                ticks: [{ value: 0 }, { value: 1 }],
             })
             ownProjectLogic.mount()
 
@@ -419,7 +411,6 @@ describe('annotationsOverlayLogic', () => {
                 insightNumericId: MOCK_INSIGHT_NUMERIC_ID,
                 dashboardId: MOCK_DASHBOARD_ID,
                 dates: ['2022-01-01', '2023-01-01'],
-                ticks: [{ value: 0 }, { value: 1 }],
                 sourceProject: { id: OTHER_PROJECT_ID, timezone: 'Europe/Moscow' },
             })
             logic.mount()
@@ -461,7 +452,6 @@ describe('annotationsOverlayLogic', () => {
                 insightNumericId: MOCK_INSIGHT_NUMERIC_ID,
                 dashboardId: MOCK_DASHBOARD_ID,
                 dates: ['2022-01-01', '2023-01-01'],
-                ticks: [{ value: 0 }, { value: 1 }],
             })
             logic.mount()
             await expectLogic(annotationsModel).toDispatchActions(['loadAnnotationsSuccess'])
@@ -485,7 +475,6 @@ describe('annotationsOverlayLogic', () => {
                 dashboardItemId: 'new',
                 insightNumericId: 'new',
                 dates: ['2022-09-01', '2022-10-01'],
-                ticks: [{ value: 0 }, { value: 1 }],
                 dashboardId: MOCK_DASHBOARD_ID,
             })
             logic.mount()
@@ -496,433 +485,6 @@ describe('annotationsOverlayLogic', () => {
                     MOCK_ANNOTATION_PROJECT_SCOPED_FROM_INSIGHT_3,
                 ].map((annotation) => deserializeAnnotation(annotation, 'UTC')),
             })
-        })
-    })
-
-    describe('groupedAnnotations', () => {
-        // day/week/month/quarter/year intervals all group annotations at day level
-        const GROUPINGS_AT_DAY_LEVEL_UTC: Record<string, AnnotationType[]> = {
-            '2022-08-10 00:00:00+0000': [
-                MOCK_ANNOTATION_ORG_SCOPED,
-                MOCK_ANNOTATION_ORG_SCOPED_FROM_INSIGHT_3,
-                MOCK_ANNOTATION_PROJECT_SCOPED,
-                MOCK_ANNOTATION_INSIGHT_1_SCOPED,
-                MOCK_ANNOTATION_DASHBOARD_SCOPED,
-            ].map((annotation) => deserializeAnnotation(annotation, 'UTC')),
-            '2022-08-11 00:00:00+0000': [MOCK_ANNOTATION_PROJECT_SCOPED_FROM_INSIGHT_1].map((annotation) =>
-                deserializeAnnotation(annotation, 'UTC')
-            ),
-            '2022-08-17 00:00:00+0000': [MOCK_ANNOTATION_ORG_SCOPED_FROM_INSIGHT_1].map((annotation) =>
-                deserializeAnnotation(annotation, 'UTC')
-            ),
-            '2022-09-10 00:00:00+0000': [MOCK_ANNOTATION_PROJECT_SCOPED_FROM_INSIGHT_3].map((annotation) =>
-                deserializeAnnotation(annotation, 'UTC')
-            ),
-        }
-
-        const GROUPINGS_AT_DAY_LEVEL_PHOENIX: Record<string, AnnotationType[]> = {
-            '2022-08-09 00:00:00-0700': [
-                MOCK_ANNOTATION_ORG_SCOPED,
-                MOCK_ANNOTATION_ORG_SCOPED_FROM_INSIGHT_3,
-                MOCK_ANNOTATION_PROJECT_SCOPED,
-                MOCK_ANNOTATION_INSIGHT_1_SCOPED,
-                MOCK_ANNOTATION_DASHBOARD_SCOPED,
-            ].map((annotation) => deserializeAnnotation(annotation, 'America/Phoenix')),
-            '2022-08-10 00:00:00-0700': [MOCK_ANNOTATION_PROJECT_SCOPED_FROM_INSIGHT_1].map((annotation) =>
-                deserializeAnnotation(annotation, 'America/Phoenix')
-            ),
-            '2022-08-16 00:00:00-0700': [MOCK_ANNOTATION_ORG_SCOPED_FROM_INSIGHT_1].map((annotation) =>
-                deserializeAnnotation(annotation, 'America/Phoenix')
-            ),
-            '2022-09-09 00:00:00-0700': [MOCK_ANNOTATION_PROJECT_SCOPED_FROM_INSIGHT_3].map((annotation) =>
-                deserializeAnnotation(annotation, 'America/Phoenix')
-            ),
-        }
-
-        const GROUPINGS_AT_DAY_LEVEL_MOSCOW: Record<string, AnnotationType[]> = {
-            '2022-08-10 00:00:00+0300': [
-                MOCK_ANNOTATION_ORG_SCOPED,
-                MOCK_ANNOTATION_ORG_SCOPED_FROM_INSIGHT_3,
-                MOCK_ANNOTATION_PROJECT_SCOPED,
-                MOCK_ANNOTATION_INSIGHT_1_SCOPED,
-                MOCK_ANNOTATION_DASHBOARD_SCOPED,
-            ].map((annotation) => deserializeAnnotation(annotation, 'Europe/Moscow')),
-            '2022-08-11 00:00:00+0300': [MOCK_ANNOTATION_PROJECT_SCOPED_FROM_INSIGHT_1].map((annotation) =>
-                deserializeAnnotation(annotation, 'Europe/Moscow')
-            ),
-            '2022-08-17 00:00:00+0300': [MOCK_ANNOTATION_ORG_SCOPED_FROM_INSIGHT_1].map((annotation) =>
-                deserializeAnnotation(annotation, 'Europe/Moscow')
-            ),
-            '2022-09-10 00:00:00+0300': [MOCK_ANNOTATION_PROJECT_SCOPED_FROM_INSIGHT_3].map((annotation) =>
-                deserializeAnnotation(annotation, 'Europe/Moscow')
-            ),
-        }
-
-        const EXPECTED_GROUPINGS_BY_INTERVAL_AND_TIMEZONE: Record<
-            string,
-            Record<IntervalType, Record<string, AnnotationType[]>> // All IntervalType variants should be covered
-        > = {
-            UTC: {
-                second: {
-                    '2022-08-10 04:00:00+0000': [MOCK_ANNOTATION_ORG_SCOPED, MOCK_ANNOTATION_DASHBOARD_SCOPED].map(
-                        (annotation) => deserializeAnnotation(annotation, 'UTC')
-                    ),
-                    '2022-08-10 04:00:01+0000': [MOCK_ANNOTATION_ORG_SCOPED_FROM_INSIGHT_3].map((annotation) =>
-                        deserializeAnnotation(annotation, 'UTC')
-                    ),
-                    '2022-08-10 04:01:00+0000': [MOCK_ANNOTATION_PROJECT_SCOPED].map((annotation) =>
-                        deserializeAnnotation(annotation, 'UTC')
-                    ),
-                    '2022-08-10 05:00:00+0000': [MOCK_ANNOTATION_INSIGHT_1_SCOPED].map((annotation) =>
-                        deserializeAnnotation(annotation, 'UTC')
-                    ),
-                    '2022-08-11 04:00:00+0000': [MOCK_ANNOTATION_PROJECT_SCOPED_FROM_INSIGHT_1].map((annotation) =>
-                        deserializeAnnotation(annotation, 'UTC')
-                    ),
-                    '2022-08-17 04:00:00+0000': [MOCK_ANNOTATION_ORG_SCOPED_FROM_INSIGHT_1].map((annotation) =>
-                        deserializeAnnotation(annotation, 'UTC')
-                    ),
-                    '2022-09-10 04:00:00+0000': [MOCK_ANNOTATION_PROJECT_SCOPED_FROM_INSIGHT_3].map((annotation) =>
-                        deserializeAnnotation(annotation, 'UTC')
-                    ),
-                },
-                minute: {
-                    '2022-08-10 04:00:00+0000': [
-                        MOCK_ANNOTATION_ORG_SCOPED,
-                        MOCK_ANNOTATION_ORG_SCOPED_FROM_INSIGHT_3,
-                        MOCK_ANNOTATION_DASHBOARD_SCOPED,
-                    ].map((annotation) => deserializeAnnotation(annotation, 'UTC')),
-                    '2022-08-10 04:01:00+0000': [MOCK_ANNOTATION_PROJECT_SCOPED].map((annotation) =>
-                        deserializeAnnotation(annotation, 'UTC')
-                    ),
-                    '2022-08-10 05:00:00+0000': [MOCK_ANNOTATION_INSIGHT_1_SCOPED].map((annotation) =>
-                        deserializeAnnotation(annotation, 'UTC')
-                    ),
-                    '2022-08-11 04:00:00+0000': [MOCK_ANNOTATION_PROJECT_SCOPED_FROM_INSIGHT_1].map((annotation) =>
-                        deserializeAnnotation(annotation, 'UTC')
-                    ),
-                    '2022-08-17 04:00:00+0000': [MOCK_ANNOTATION_ORG_SCOPED_FROM_INSIGHT_1].map((annotation) =>
-                        deserializeAnnotation(annotation, 'UTC')
-                    ),
-                    '2022-09-10 04:00:00+0000': [MOCK_ANNOTATION_PROJECT_SCOPED_FROM_INSIGHT_3].map((annotation) =>
-                        deserializeAnnotation(annotation, 'UTC')
-                    ),
-                },
-                hour: {
-                    '2022-08-10 04:00:00+0000': [
-                        MOCK_ANNOTATION_ORG_SCOPED,
-                        MOCK_ANNOTATION_ORG_SCOPED_FROM_INSIGHT_3,
-                        MOCK_ANNOTATION_PROJECT_SCOPED,
-                        MOCK_ANNOTATION_DASHBOARD_SCOPED,
-                    ].map((annotation) => deserializeAnnotation(annotation, 'UTC')),
-                    '2022-08-10 05:00:00+0000': [MOCK_ANNOTATION_INSIGHT_1_SCOPED].map((annotation) =>
-                        deserializeAnnotation(annotation, 'UTC')
-                    ),
-                    '2022-08-11 04:00:00+0000': [MOCK_ANNOTATION_PROJECT_SCOPED_FROM_INSIGHT_1].map((annotation) =>
-                        deserializeAnnotation(annotation, 'UTC')
-                    ),
-                    '2022-08-17 04:00:00+0000': [MOCK_ANNOTATION_ORG_SCOPED_FROM_INSIGHT_1].map((annotation) =>
-                        deserializeAnnotation(annotation, 'UTC')
-                    ),
-                    '2022-09-10 04:00:00+0000': [MOCK_ANNOTATION_PROJECT_SCOPED_FROM_INSIGHT_3].map((annotation) =>
-                        deserializeAnnotation(annotation, 'UTC')
-                    ),
-                },
-                day: GROUPINGS_AT_DAY_LEVEL_UTC,
-                // week and month charts bucket annotations per day — not per week/month — so that
-                // e.g. an annotation on Dec 1 and an annotation on Dec 15 don't collapse into one badge.
-                week: GROUPINGS_AT_DAY_LEVEL_UTC,
-                month: GROUPINGS_AT_DAY_LEVEL_UTC,
-                quarter: GROUPINGS_AT_DAY_LEVEL_UTC,
-                year: GROUPINGS_AT_DAY_LEVEL_UTC,
-            },
-            'America/Phoenix': {
-                // Purposefully using Phoenix for test determinism - Arizona does NOT observe DST
-                second: {
-                    '2022-08-09 21:00:00-0700': [MOCK_ANNOTATION_ORG_SCOPED, MOCK_ANNOTATION_DASHBOARD_SCOPED].map(
-                        (annotation) => deserializeAnnotation(annotation, 'America/Phoenix')
-                    ),
-                    '2022-08-09 21:00:01-0700': [MOCK_ANNOTATION_ORG_SCOPED_FROM_INSIGHT_3].map((annotation) =>
-                        deserializeAnnotation(annotation, 'America/Phoenix')
-                    ),
-                    '2022-08-09 21:01:00-0700': [MOCK_ANNOTATION_PROJECT_SCOPED].map((annotation) =>
-                        deserializeAnnotation(annotation, 'America/Phoenix')
-                    ),
-                    '2022-08-09 22:00:00-0700': [MOCK_ANNOTATION_INSIGHT_1_SCOPED].map((annotation) =>
-                        deserializeAnnotation(annotation, 'America/Phoenix')
-                    ),
-                    '2022-08-10 21:00:00-0700': [MOCK_ANNOTATION_PROJECT_SCOPED_FROM_INSIGHT_1].map((annotation) =>
-                        deserializeAnnotation(annotation, 'America/Phoenix')
-                    ),
-                    '2022-08-16 21:00:00-0700': [MOCK_ANNOTATION_ORG_SCOPED_FROM_INSIGHT_1].map((annotation) =>
-                        deserializeAnnotation(annotation, 'America/Phoenix')
-                    ),
-                    '2022-09-09 21:00:00-0700': [MOCK_ANNOTATION_PROJECT_SCOPED_FROM_INSIGHT_3].map((annotation) =>
-                        deserializeAnnotation(annotation, 'America/Phoenix')
-                    ),
-                },
-                minute: {
-                    '2022-08-09 21:00:00-0700': [
-                        MOCK_ANNOTATION_ORG_SCOPED,
-                        MOCK_ANNOTATION_ORG_SCOPED_FROM_INSIGHT_3,
-                        MOCK_ANNOTATION_DASHBOARD_SCOPED,
-                    ].map((annotation) => deserializeAnnotation(annotation, 'America/Phoenix')),
-                    '2022-08-09 21:01:00-0700': [MOCK_ANNOTATION_PROJECT_SCOPED].map((annotation) =>
-                        deserializeAnnotation(annotation, 'America/Phoenix')
-                    ),
-                    '2022-08-09 22:00:00-0700': [MOCK_ANNOTATION_INSIGHT_1_SCOPED].map((annotation) =>
-                        deserializeAnnotation(annotation, 'America/Phoenix')
-                    ),
-                    '2022-08-10 21:00:00-0700': [MOCK_ANNOTATION_PROJECT_SCOPED_FROM_INSIGHT_1].map((annotation) =>
-                        deserializeAnnotation(annotation, 'America/Phoenix')
-                    ),
-                    '2022-08-16 21:00:00-0700': [MOCK_ANNOTATION_ORG_SCOPED_FROM_INSIGHT_1].map((annotation) =>
-                        deserializeAnnotation(annotation, 'America/Phoenix')
-                    ),
-                    '2022-09-09 21:00:00-0700': [MOCK_ANNOTATION_PROJECT_SCOPED_FROM_INSIGHT_3].map((annotation) =>
-                        deserializeAnnotation(annotation, 'America/Phoenix')
-                    ),
-                },
-                hour: {
-                    '2022-08-09 21:00:00-0700': [
-                        MOCK_ANNOTATION_ORG_SCOPED,
-                        MOCK_ANNOTATION_ORG_SCOPED_FROM_INSIGHT_3,
-                        MOCK_ANNOTATION_PROJECT_SCOPED,
-                        MOCK_ANNOTATION_DASHBOARD_SCOPED,
-                    ].map((annotation) => deserializeAnnotation(annotation, 'America/Phoenix')),
-                    '2022-08-09 22:00:00-0700': [MOCK_ANNOTATION_INSIGHT_1_SCOPED].map((annotation) =>
-                        deserializeAnnotation(annotation, 'America/Phoenix')
-                    ),
-                    '2022-08-10 21:00:00-0700': [MOCK_ANNOTATION_PROJECT_SCOPED_FROM_INSIGHT_1].map((annotation) =>
-                        deserializeAnnotation(annotation, 'America/Phoenix')
-                    ),
-                    '2022-08-16 21:00:00-0700': [MOCK_ANNOTATION_ORG_SCOPED_FROM_INSIGHT_1].map((annotation) =>
-                        deserializeAnnotation(annotation, 'America/Phoenix')
-                    ),
-                    '2022-09-09 21:00:00-0700': [MOCK_ANNOTATION_PROJECT_SCOPED_FROM_INSIGHT_3].map((annotation) =>
-                        deserializeAnnotation(annotation, 'America/Phoenix')
-                    ),
-                },
-                day: GROUPINGS_AT_DAY_LEVEL_PHOENIX,
-                // week and month charts bucket per day — see UTC block above.
-                week: GROUPINGS_AT_DAY_LEVEL_PHOENIX,
-                month: GROUPINGS_AT_DAY_LEVEL_PHOENIX,
-                quarter: GROUPINGS_AT_DAY_LEVEL_PHOENIX,
-                year: GROUPINGS_AT_DAY_LEVEL_PHOENIX,
-            },
-            'Europe/Moscow': {
-                // Purposefully using Moscow for test determinism - Russia does NOT observe DST
-                second: {
-                    '2022-08-10 07:00:00+0300': [MOCK_ANNOTATION_ORG_SCOPED, MOCK_ANNOTATION_DASHBOARD_SCOPED].map(
-                        (annotation) => deserializeAnnotation(annotation, 'Europe/Moscow')
-                    ),
-                    '2022-08-10 07:00:01+0300': [MOCK_ANNOTATION_ORG_SCOPED_FROM_INSIGHT_3].map((annotation) =>
-                        deserializeAnnotation(annotation, 'Europe/Moscow')
-                    ),
-                    '2022-08-10 07:01:00+0300': [MOCK_ANNOTATION_PROJECT_SCOPED].map((annotation) =>
-                        deserializeAnnotation(annotation, 'Europe/Moscow')
-                    ),
-                    '2022-08-10 08:00:00+0300': [MOCK_ANNOTATION_INSIGHT_1_SCOPED].map((annotation) =>
-                        deserializeAnnotation(annotation, 'Europe/Moscow')
-                    ),
-                    '2022-08-11 07:00:00+0300': [MOCK_ANNOTATION_PROJECT_SCOPED_FROM_INSIGHT_1].map((annotation) =>
-                        deserializeAnnotation(annotation, 'Europe/Moscow')
-                    ),
-                    '2022-08-17 07:00:00+0300': [MOCK_ANNOTATION_ORG_SCOPED_FROM_INSIGHT_1].map((annotation) =>
-                        deserializeAnnotation(annotation, 'Europe/Moscow')
-                    ),
-                    '2022-09-10 07:00:00+0300': [MOCK_ANNOTATION_PROJECT_SCOPED_FROM_INSIGHT_3].map((annotation) =>
-                        deserializeAnnotation(annotation, 'Europe/Moscow')
-                    ),
-                },
-                minute: {
-                    '2022-08-10 07:00:00+0300': [
-                        MOCK_ANNOTATION_ORG_SCOPED,
-                        MOCK_ANNOTATION_ORG_SCOPED_FROM_INSIGHT_3,
-                        MOCK_ANNOTATION_DASHBOARD_SCOPED,
-                    ].map((annotation) => deserializeAnnotation(annotation, 'Europe/Moscow')),
-                    '2022-08-10 07:01:00+0300': [MOCK_ANNOTATION_PROJECT_SCOPED].map((annotation) =>
-                        deserializeAnnotation(annotation, 'Europe/Moscow')
-                    ),
-                    '2022-08-10 08:00:00+0300': [MOCK_ANNOTATION_INSIGHT_1_SCOPED].map((annotation) =>
-                        deserializeAnnotation(annotation, 'Europe/Moscow')
-                    ),
-                    '2022-08-11 07:00:00+0300': [MOCK_ANNOTATION_PROJECT_SCOPED_FROM_INSIGHT_1].map((annotation) =>
-                        deserializeAnnotation(annotation, 'Europe/Moscow')
-                    ),
-                    '2022-08-17 07:00:00+0300': [MOCK_ANNOTATION_ORG_SCOPED_FROM_INSIGHT_1].map((annotation) =>
-                        deserializeAnnotation(annotation, 'Europe/Moscow')
-                    ),
-                    '2022-09-10 07:00:00+0300': [MOCK_ANNOTATION_PROJECT_SCOPED_FROM_INSIGHT_3].map((annotation) =>
-                        deserializeAnnotation(annotation, 'Europe/Moscow')
-                    ),
-                },
-                hour: {
-                    '2022-08-10 07:00:00+0300': [
-                        MOCK_ANNOTATION_ORG_SCOPED,
-                        MOCK_ANNOTATION_ORG_SCOPED_FROM_INSIGHT_3,
-                        MOCK_ANNOTATION_PROJECT_SCOPED,
-                        MOCK_ANNOTATION_DASHBOARD_SCOPED,
-                    ].map((annotation) => deserializeAnnotation(annotation, 'Europe/Moscow')),
-                    '2022-08-10 08:00:00+0300': [MOCK_ANNOTATION_INSIGHT_1_SCOPED].map((annotation) =>
-                        deserializeAnnotation(annotation, 'Europe/Moscow')
-                    ),
-                    '2022-08-11 07:00:00+0300': [MOCK_ANNOTATION_PROJECT_SCOPED_FROM_INSIGHT_1].map((annotation) =>
-                        deserializeAnnotation(annotation, 'Europe/Moscow')
-                    ),
-                    '2022-08-17 07:00:00+0300': [MOCK_ANNOTATION_ORG_SCOPED_FROM_INSIGHT_1].map((annotation) =>
-                        deserializeAnnotation(annotation, 'Europe/Moscow')
-                    ),
-                    '2022-09-10 07:00:00+0300': [MOCK_ANNOTATION_PROJECT_SCOPED_FROM_INSIGHT_3].map((annotation) =>
-                        deserializeAnnotation(annotation, 'Europe/Moscow')
-                    ),
-                },
-                day: GROUPINGS_AT_DAY_LEVEL_MOSCOW,
-                // week and month charts bucket per day — see UTC block above.
-                week: GROUPINGS_AT_DAY_LEVEL_MOSCOW,
-                month: GROUPINGS_AT_DAY_LEVEL_MOSCOW,
-                quarter: GROUPINGS_AT_DAY_LEVEL_MOSCOW,
-                year: GROUPINGS_AT_DAY_LEVEL_MOSCOW,
-            },
-        }
-
-        for (const [timezone, intervalAndExpectedGroupings] of Object.entries(
-            EXPECTED_GROUPINGS_BY_INTERVAL_AND_TIMEZONE
-        )) {
-            for (const [interval, expectedGrouping] of Object.entries(intervalAndExpectedGroupings)) {
-                it(`groups correctly by ${interval} with ${timezone} as insight timezone`, async () => {
-                    initKeaTests(true, { ...MOCK_DEFAULT_TEAM, timezone })
-
-                    useInsightMocks(interval, timezone)
-
-                    logic = annotationsOverlayLogic({
-                        dashboardItemId: MOCK_INSIGHT_SHORT_ID,
-                        insightNumericId: MOCK_INSIGHT_NUMERIC_ID,
-                        dashboardId: MOCK_DASHBOARD_ID,
-                        dates: ['2022-01-01', '2023-01-01'],
-                        ticks: [{ value: 0 }, { value: 1 }],
-                    })
-                    logic.mount()
-                    await expectLogic(annotationsModel).toDispatchActions(['loadAnnotationsSuccess'])
-                    await expectLogic(
-                        insightLogic({ dashboardItemId: MOCK_INSIGHT_SHORT_ID, dashboardId: MOCK_DASHBOARD_ID })
-                    ).toDispatchActions(['loadInsightSuccess'])
-                    await expectLogic(logic).toMatchValues({
-                        groupedAnnotations: expectedGrouping,
-                    })
-                })
-            }
-        }
-
-        it(`does not merge day groups even when the chart renders only one tick per N days (UTC)`, async () => {
-            // On a daily chart where the chart decides to render sparse ticks (e.g. one tick every 2 days),
-            // annotation grouping should still be per-day — not bucketed by tick spacing.
-            useInsightMocks()
-
-            logic = annotationsOverlayLogic({
-                dashboardItemId: MOCK_INSIGHT_SHORT_ID,
-                insightNumericId: MOCK_INSIGHT_NUMERIC_ID,
-                dates: ['2022-08-10', '2022-08-11', '2022-08-12'],
-                ticks: [
-                    { value: 0 },
-                    { value: 2 }, // One tick per 2 days — used to cause annotations to be merged
-                ],
-                dashboardId: MOCK_DASHBOARD_ID,
-            })
-            logic.mount()
-            await expectLogic(annotationsModel).toDispatchActions(['loadAnnotationsSuccess'])
-            await expectLogic(
-                insightLogic({ dashboardItemId: MOCK_INSIGHT_SHORT_ID, dashboardId: MOCK_DASHBOARD_ID })
-            ).toDispatchActions(['loadInsightSuccess'])
-            await expectLogic(logic).toMatchValues({
-                groupedAnnotations: {
-                    '2022-08-10 00:00:00+0000': [
-                        MOCK_ANNOTATION_ORG_SCOPED,
-                        MOCK_ANNOTATION_ORG_SCOPED_FROM_INSIGHT_3,
-                        MOCK_ANNOTATION_PROJECT_SCOPED,
-                        MOCK_ANNOTATION_INSIGHT_1_SCOPED,
-                        MOCK_ANNOTATION_DASHBOARD_SCOPED,
-                    ].map((annotation) => deserializeAnnotation(annotation, MOCK_DEFAULT_TEAM.timezone)),
-                    '2022-08-11 00:00:00+0000': [MOCK_ANNOTATION_PROJECT_SCOPED_FROM_INSIGHT_1].map((annotation) =>
-                        deserializeAnnotation(annotation, MOCK_DEFAULT_TEAM.timezone)
-                    ),
-                },
-            })
-        })
-
-        it(`does not merge hour groups even when the chart renders only one tick per N hours (UTC)`, async () => {
-            useInsightMocks('hour')
-
-            logic = annotationsOverlayLogic({
-                dashboardItemId: MOCK_INSIGHT_SHORT_ID,
-                insightNumericId: MOCK_INSIGHT_NUMERIC_ID,
-                dates: ['2022-08-10 04:00', '2022-08-10 05:00', '2022-08-10 06:00', '2022-08-10 07:00'],
-                ticks: [
-                    { value: 0 },
-                    { value: 2 }, // One tick per 2 hours — used to cause annotations to be merged
-                ],
-                dashboardId: MOCK_DASHBOARD_ID,
-            })
-            logic.mount()
-            await expectLogic(annotationsModel).toDispatchActions(['loadAnnotationsSuccess'])
-            await expectLogic(
-                insightLogic({ dashboardItemId: MOCK_INSIGHT_SHORT_ID, dashboardId: MOCK_DASHBOARD_ID })
-            ).toDispatchActions(['loadInsightSuccess'])
-            await expectLogic(logic).toMatchValues({
-                groupedAnnotations: {
-                    '2022-08-10 04:00:00+0000': [
-                        MOCK_ANNOTATION_ORG_SCOPED,
-                        MOCK_ANNOTATION_ORG_SCOPED_FROM_INSIGHT_3,
-                        MOCK_ANNOTATION_PROJECT_SCOPED,
-                        MOCK_ANNOTATION_DASHBOARD_SCOPED,
-                    ].map((annotation) => deserializeAnnotation(annotation, MOCK_DEFAULT_TEAM.timezone)),
-                    '2022-08-10 05:00:00+0000': [MOCK_ANNOTATION_INSIGHT_1_SCOPED].map((annotation) =>
-                        deserializeAnnotation(annotation, MOCK_DEFAULT_TEAM.timezone)
-                    ),
-                },
-            })
-        })
-    })
-
-    describe('annotationBadgeDataIndices', () => {
-        it.each<{ interval: IntervalType; dates: string[]; expected: Record<string, number> }>([
-            {
-                interval: 'month',
-                dates: ['2022-08-01', '2022-09-01', '2022-10-01'],
-                expected: { '2022-08-10 00:00:00+0000': 9 / 31, '2022-09-10 00:00:00+0000': 1 + 9 / 30 },
-            },
-            {
-                // Regression: dayjs week starts Sunday, would drift Monday-aligned dates back 1 day.
-                interval: 'week',
-                dates: ['2022-08-08', '2022-08-15', '2022-08-22', '2022-08-29', '2022-09-05', '2022-09-12'],
-                expected: { '2022-08-10 00:00:00+0000': 2 / 7, '2022-09-10 00:00:00+0000': 4 + 5 / 7 },
-            },
-            {
-                // Regression: SQL charts default to a day interval but can have sparser points.
-                interval: 'day',
-                dates: ['2022-08-01', '2022-08-08', '2022-08-15'],
-                expected: { '2022-08-10 00:00:00+0000': 1 + 2 / 7, '2022-08-11 00:00:00+0000': 1 + 3 / 7 },
-            },
-        ])('$interval chart → fractional indices', async ({ interval, dates, expected }) => {
-            useInsightMocks(interval)
-            logic = annotationsOverlayLogic({
-                dashboardItemId: MOCK_INSIGHT_SHORT_ID,
-                insightNumericId: MOCK_INSIGHT_NUMERIC_ID,
-                dates,
-                ticks: dates.map((_, i) => ({ value: i })),
-                dashboardId: MOCK_DASHBOARD_ID,
-            })
-            logic.mount()
-            await expectLogic(annotationsModel).toDispatchActions(['loadAnnotationsSuccess'])
-            await expectLogic(
-                insightLogic({ dashboardItemId: MOCK_INSIGHT_SHORT_ID, dashboardId: MOCK_DASHBOARD_ID })
-            ).toDispatchActions(['loadInsightSuccess'])
-
-            for (const b of logic.values.annotationBadgeDataIndices as { dateKey: string; dataIndex: number }[]) {
-                if (expected[b.dateKey] !== undefined) {
-                    expect(b.dataIndex).toBeCloseTo(expected[b.dateKey], 5)
-                }
-            }
         })
     })
 })

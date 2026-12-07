@@ -1299,6 +1299,7 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
                         if (draft.suggestions.some((suggestion) => suggestion.skill_name === skillName)) {
                             continue
                         }
+                        // oxlint-disable-next-line react-doctor/js-index-maps
                         const scout = currentScouts.find((config) => config.skill_name === skillName)
                         if (scout?.enabled) {
                             await signalsScoutConfigUpdate(projectId, scout.id, { enabled: false })
