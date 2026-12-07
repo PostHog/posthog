@@ -2176,6 +2176,7 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
 
         with transaction.atomic():
             alert = self._get_locked_alert()
+            self._require_pipeline_log_access(alert)
             refuse_untrackable_terraform_create(request.headers.get("user-agent") or "")
 
             def record(
