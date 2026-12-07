@@ -287,6 +287,14 @@ interface PermissionAnswer {
   confirmPersistentApproval?: boolean;
 }
 
+function mcpToolApprovalsFrom(
+  policies: Map<string, McpToolPolicy>,
+): McpToolApprovals {
+  return Object.fromEntries(
+    [...policies].map(([key, policy]) => [key, policy.approvalState]),
+  );
+}
+
 function mcpToolApprovalCancel(
   policy: McpToolPolicy,
   reason: string,
@@ -766,9 +774,7 @@ export class AgentServer {
     policies: Map<string, McpToolPolicy>,
   ): McpToolApprovals {
     this.mcpToolPolicies = policies;
-    return Object.fromEntries(
-      [...policies].map(([key, policy]) => [key, policy.approvalState]),
-    );
+    return mcpToolApprovalsFrom(policies);
   }
 
   private needsApprovalMcpTool(
@@ -2061,18 +2067,19 @@ export class AgentServer {
           relayServerCount: relayServers.length,
         });
 
-        return await this.session.clientConnection.extMethod(
+        const policies = await this.loadMcpToolPolicies(
+          mcpServers as McpServerConnection[],
+          this.mcpToolPolicies,
+        );
+        const refreshed = await this.session.clientConnection.extMethod(
           POSTHOG_METHODS.REFRESH_SESSION,
           {
             mcpServers: toAcpMcpServers(refreshedMcpServers),
-            mcpToolApprovals: this.applyMcpToolPolicies(
-              await this.loadMcpToolPolicies(
-                mcpServers as McpServerConnection[],
-                this.mcpToolPolicies,
-              ),
-            ),
+            mcpToolApprovals: mcpToolApprovalsFrom(policies),
           },
         );
+        this.mcpToolPolicies = policies;
+        return refreshed;
       }
 
       case POSTHOG_METHODS.SIDE_QUESTION:
