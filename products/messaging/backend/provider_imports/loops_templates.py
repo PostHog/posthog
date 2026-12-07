@@ -509,7 +509,8 @@ def convert_email(message: Mapping[str, Any], kind: EmailKind) -> ConvertedEmail
 def _convert(message: Mapping[str, Any], kind: EmailKind) -> ConvertedEmail:
     variables = _Variables(message, kind)
     subject = variables.text(str(message.get("subject") or ""), is_html=False)
-    preview_text = variables.text(str(message.get("previewText") or ""), is_html=False)
+    # Sends insert the preheader into the HTML as it is.
+    preview_text = variables.text(str(message.get("previewText") or ""))
     notes: list[str] = []
     lmx = str(message.get("lmx") or "")
     body = ""

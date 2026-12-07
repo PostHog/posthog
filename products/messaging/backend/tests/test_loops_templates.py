@@ -158,13 +158,18 @@ class TestLmxToLiquid(SimpleTestCase):
 
         assert any(note in text for text in converted.notes), converted.notes
 
-    def test_a_subject_keeps_its_characters_and_its_fallback(self) -> None:
+    def test_a_subject_keeps_its_characters_and_the_preview_text_is_escaped(self) -> None:
         converted = convert_email(
-            {"subject": "Tom & Jerry <3 {DATA_VARIABLE:name}", "dataVariablesFallbacks": {"name": "you"}},
+            {
+                "subject": "Tom & Jerry <3 {DATA_VARIABLE:name}",
+                "previewText": "<img src=x onerror=alert(1)> {DATA_VARIABLE:name}",
+                "dataVariablesFallbacks": {"name": "you"},
+            },
             "transactional",
         )
 
         assert converted.subject == "Tom & Jerry <3 {{ variables.name | default: 'you' }}"
+        assert converted.preview_text == "&lt;img src=x onerror=alert(1)&gt; {{ variables.name | default: 'you' }}"
 
     def test_a_body_too_large_to_convert_keeps_the_subject(self) -> None:
         converted = convert_email(
