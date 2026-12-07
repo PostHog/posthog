@@ -210,11 +210,7 @@ vi.mock('@/hono/request-context', async () => {
 })
 
 import type { RedisLike } from '@/hono/cache/RedisCache'
-import {
-    MCP_CURSOR_EXEC_MODE_FLAG,
-    MCP_EXEC_SKILLS_FEATURE_FLAG,
-    MCP_SELF_DRIVING_NUDGE_FLAG,
-} from '@/hono/constants'
+import { MCP_CURSOR_EXEC_MODE_FLAG, MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_SELF_DRIVING_NUDGE_FLAG } from '@/hono/constants'
 import { MCP_GET_STARTED_FLAG } from '@/hono/get-started'
 import { GUIDANCE_RULE_FLAGS } from '@/hono/guidance/rules'
 import { MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG } from '@/hono/guidance/rules'
@@ -458,6 +454,27 @@ describe('RequestStateResolver MCP client contexts', () => {
             caller: 'Cursor in the text arm',
             variant: 'text',
             props: { clientUserAgent: 'Cursor/1.0', mcpClientName: 'cursor' },
+            listed: true,
+            exposures: ['text'],
+        },
+        {
+            caller: 'Codex through the ChatGPT app in the text arm',
+            variant: 'text',
+            props: { clientUserAgent: 'openai-mcp/1.0.0 (Codex)', mcpClientName: 'openai-mcp' },
+            listed: true,
+            exposures: ['text'],
+        },
+        {
+            caller: 'ChatGPT in the text arm',
+            variant: 'text',
+            props: { clientUserAgent: 'openai-mcp/1.0.0', mcpClientName: 'openai-mcp' },
+            listed: false,
+            exposures: [],
+        },
+        {
+            caller: 'an unrecognized agent in the text arm',
+            variant: 'text',
+            props: { clientUserAgent: 'example-agent/1.0.0', mcpClientName: 'example-agent' },
             listed: false,
             exposures: [],
         },

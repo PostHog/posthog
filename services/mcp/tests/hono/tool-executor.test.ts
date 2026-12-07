@@ -1091,7 +1091,9 @@ describe('ToolExecutor', () => {
         const setupPrompt = 'Set up PostHog with https://posthog.com/install.sh'
 
         function getStartedState(options: {
-            vendorClient: string
+            vendorClient?: string
+            clientName?: string
+            userAgent?: string
             variant: GetStartedVariant
             sessionVendorClient?: string
             tools?: { name: string }[]
@@ -1113,7 +1115,12 @@ describe('ToolExecutor', () => {
             const state = makeToolExecutorState(options.tools ?? [{ name: 'wizard-install-start' }], {
                 useSingleExec: true,
                 getStarted: { variant: options.variant, awaitingFirstEvent: !options.ingestedEvent },
-                requestContext: { ...base.requestContext, mcpVendorClient: options.vendorClient },
+                requestContext: {
+                    ...base.requestContext,
+                    mcpVendorClient: options.vendorClient,
+                    mcpClientName: options.clientName ?? base.requestContext.mcpClientName,
+                    clientUserAgent: options.userAgent,
+                },
                 sessionContext: options.sessionVendorClient ? { mcpVendorClient: options.sessionVendorClient } : null,
                 context: {
                     ...base.context,
@@ -1189,10 +1196,23 @@ describe('ToolExecutor', () => {
             },
             {
                 caller: 'an unknown Claude product on a connection without wizard-install-start',
-                vendorClient: 'PersonalAgent',
+                vendorClient: 'ExampleAgent',
                 tools: [],
                 includes: [hogSteps, '`phc_example`'],
                 excludes: ['wizard-install-start', githubConnectUrl],
+            },
+            {
+                caller: 'Codex through the ChatGPT app, known only by its User-Agent',
+                userAgent: 'openai-mcp/1.0.0 (Codex)',
+                includes: [hogSteps],
+                excludes: [githubConnectUrl],
+            },
+            {
+                caller: 'Claude Code through mcp-remote, known only by its client name',
+                clientName: 'claude-code (via mcp-remote 0.17.4)',
+                userAgent: 'undici',
+                includes: [hogSteps],
+                excludes: [githubConnectUrl],
             },
             {
                 caller: 'Claude Code on EU Cloud',
@@ -1262,6 +1282,8 @@ describe('ToolExecutor', () => {
             'answers $caller',
             async ({
                 vendorClient,
+                clientName,
+                userAgent,
                 sessionVendorClient,
                 tools,
                 apiHost,
@@ -1275,6 +1297,8 @@ describe('ToolExecutor', () => {
             }) => {
                 const state = getStartedState({
                     vendorClient,
+                    clientName,
+                    userAgent,
                     sessionVendorClient,
                     tools,
                     apiHost,

@@ -91,8 +91,8 @@ type GetStartedCaller = Pick<
     | 'requestContext'
 >
 
-// The experiment measures signups through the Claude connector, so every other client stays out of every arm.
-// A connection that narrows its tool list gets no extra tool.
+// The experiment measures signups through the Claude connector and through coding agents that can run the setup
+// prompt, so every other client stays out of every arm. A connection that narrows its tool list gets no extra tool.
 function isExperimentCaller(caller: GetStartedCaller): boolean {
     const { requestContext } = caller
     return (
@@ -101,7 +101,7 @@ function isExperimentCaller(caller: GetStartedCaller): boolean {
         !caller.isTaskBound &&
         !caller.sandboxTaskId &&
         resolveScopePreset(caller.apiKeyScopes) === MCP_SCOPE_PRESET.USER &&
-        caller.clientProfile.isAnthropicConnector() &&
+        (caller.clientProfile.isAnthropicConnector() || caller.clientProfile.shellAccess() === 'yes') &&
         !caller.clientProfile.isArtifactRuntime() &&
         !requestContext.tools?.length &&
         !requestContext.features?.length &&
