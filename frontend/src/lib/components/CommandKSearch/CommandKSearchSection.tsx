@@ -22,6 +22,7 @@ export function CommandKSearchSection({
     }
     if (section.key === 'loading-more') {
         return (
+            // oxlint-disable-next-line react-doctor/no-transition-all
             <div
                 role="status"
                 className="flex h-8 items-center gap-2 px-3 text-xs text-muted-foreground opacity-100 delay-150 duration-200 starting:opacity-0 motion-safe:transition-opacity"

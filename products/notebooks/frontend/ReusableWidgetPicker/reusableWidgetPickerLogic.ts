@@ -210,11 +210,13 @@ export const reusableWidgetPickerLogic: LogicWrapper<reusableWidgetPickerLogicTy
                     const frames = collectNotebookFrameNodes(props.getContent()).filter((frame) => frame.hasRun)
                     for (const slot of widget?.current_version.frame_names ?? []) {
                         const binding = bindings[slot]
+                        // oxlint-disable-next-line react-doctor/js-index-maps
                         const frame = frames.find((frame) => frame.name === binding?.source)
                         if (!frame) {
                             return `Choose a dataframe for "${slot}".`
                         }
                         const columns =
+                            // oxlint-disable-next-line react-doctor/js-index-maps
                             widget?.current_version.input_contract.find((input) => input.slot === slot)?.columns ?? []
                         if (columns.length && !widgetInputMatches(columns, frame) && !binding.hog.trim()) {
                             return `Match the columns for "${slot}" or add a mapping with AI.`

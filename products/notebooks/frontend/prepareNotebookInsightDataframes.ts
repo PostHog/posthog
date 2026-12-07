@@ -76,6 +76,7 @@ export async function prepareNotebookInsightDataframes(
         try {
             await logic.asyncActions.syncDataframe()
             // Discovery can use the remaining dataframes; explicit dependencies must be available.
+            // oxlint-disable-next-line react-doctor/js-cache-property-access
             if (logic.values.error && names) {
                 throw new Error(logic.values.error)
             }
