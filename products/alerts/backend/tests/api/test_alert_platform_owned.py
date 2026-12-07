@@ -1132,6 +1132,7 @@ class TestPlatformOwnedInsightAlertWrites(APIBaseTest):
     def _give_the_insight_a_breakdown(self) -> None:
         insight = Insight.objects.get(id=self.alert.insight_id)
         # A time series, because anomaly detection refuses the fixture's bold-number display before this check.
+        assert insight.query is not None
         query = {key: value for key, value in insight.query.items() if key != "trendsFilter"}
         insight.query = {**query, "breakdownFilter": {"breakdown": "$browser", "breakdown_type": "event"}}
         insight.save(update_fields=["query"])
