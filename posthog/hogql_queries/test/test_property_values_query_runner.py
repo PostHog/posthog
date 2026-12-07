@@ -124,9 +124,7 @@ class TestPropertyValuesQueryRunner(ClickhouseTestMixin, APIBaseTest):
             ("new_events_schema", True),
         ]
     )
-    def test_numeric_event_property_values_keep_their_stored_form(self, _name, use_new_events_schema):
-        # A Numeric definition makes HogQL wrap the property in toFloat(), so ClickHouse returns 1.0 for a stored 1.
-        # The suggestion must show 1, the form a property filter's toString() comparison sees.
+    def test_numeric_event_property_values_match_clickhouse_string_form(self, _name, use_new_events_schema):
         PropertyDefinition.objects.create(
             team=self.team, name="step", property_type="Numeric", type=PropertyDefinition.Type.EVENT
         )

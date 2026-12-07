@@ -645,7 +645,7 @@ class TestEvents(ClickhouseTestMixin, APIBaseTest):
             assert len(response["results"]) == 1
             assert response["results"][0]["name"] == "both filters"
 
-    def test_property_values_with_property_filters_keep_numeric_stored_form(self):
+    def test_property_values_with_property_filters_match_numeric_clickhouse_string_form(self):
         PropertyDefinition.objects.create(
             team=self.team, name="step", property_type="Numeric", type=PropertyDefinition.Type.EVENT
         )
