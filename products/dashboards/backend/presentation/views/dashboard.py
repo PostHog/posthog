@@ -130,9 +130,6 @@ from products.access_control.backend.presentation.access_control import (
     UserAccessControlSerializerMixin,
 )
 from products.ai_observability.backend.facade import api as ai_observability_api
-from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.enums import Action
-from products.authorization.backend.presentation.resources import resource_for_object
 from products.dashboards.backend.facade.access import (
     dashboard_access_method,
     record_dashboard_access,
@@ -3324,10 +3321,6 @@ def _lock_dashboard_row(dashboard: Dashboard, *, include_deleted: bool = False) 
         raise exceptions.NotFound()
 
 
-def _can_view(obj: Dashboard | Insight) -> bool:
-    return authorization.check(resource=resource_for_object(obj), action=Action.VIEW)
-
-
 @extend_schema_view(
     list=extend_schema(
         parameters=[
@@ -3941,7 +3934,7 @@ class DashboardsViewSet(
                         raise exceptions.ValidationError("Widget tile is missing its widget.")
                     DashboardSerializer._check_widget_tile_product_access(tile.widget, user_access_control)
                 if tile.insight is not None:
-                    if not _can_view(tile.insight):
+                    if not user_access_control.check_access_level_for_object(tile.insight, "viewer"):
                         raise exceptions.PermissionDenied("You don't have permission to view this insight.")
                     # The destination's public link must not expose a query the editor can't run.
                     check_can_add_insight_to_dashboard(
@@ -3982,7 +3975,7 @@ class DashboardsViewSet(
 
         source_dashboard = get_object_or_404(Dashboard, id=from_dashboard_id, team__project_id=self.team.project_id)
         user_access_control = UserAccessControl(user=cast(User, request.user), team=self.team)
-        if not _can_view(source_dashboard):
+        if not user_access_control.check_access_level_for_object(source_dashboard, "viewer"):
             raise exceptions.PermissionDenied("You don't have permission to view the source dashboard.")
 
         tile = get_object_or_404(
@@ -4018,6 +4011,15 @@ class DashboardsViewSet(
         request: Request, tile: DashboardTile, destination: Dashboard, user_access_control: UserAccessControl
     ) -> None:
         user = cast(User, request.user)
+        # Locked and read again, so that the overrides checked here are the overrides the copy writes.
+        try:
+            tile.refresh_from_db(
+                from_queryset=DashboardTile.objects.select_for_update(of=("self",)).filter(
+                    dashboard_id=tile.dashboard_id
+                )
+            )
+        except DashboardTile.DoesNotExist:
+            raise exceptions.NotFound()
         DashboardSerializer._check_delivered_dashboard_filters_access(
             user, destination, {"tiles": [{"filters_overrides": tile.filters_overrides}]}
         )
@@ -4029,7 +4031,7 @@ class DashboardsViewSet(
             return
 
         if tile.insight is not None:
-            if not _can_view(tile.insight):
+            if not user_access_control.check_access_level_for_object(tile.insight, "viewer"):
                 raise exceptions.PermissionDenied("You don't have permission to view this insight.")
             if DashboardTile.objects.filter(dashboard=destination, insight=tile.insight).exists():
                 raise exceptions.ValidationError("This insight is already on the destination dashboard.")
@@ -4049,20 +4051,9 @@ class DashboardsViewSet(
 
         source = get_object_or_404(Dashboard, id=source_id, team__project_id=self.team.project_id, deleted=False)
         access = UserAccessControl(user=cast(User, request.user), team=self.team)
-        if not _can_view(source):
+        if not access.check_access_level_for_object(source, "viewer"):
             raise exceptions.PermissionDenied("You don't have permission to view the source dashboard.")
-        tiles = list(
-            DashboardTile.objects.filter(dashboard=source, group_key=group_key).select_related("insight", "widget")
-        )
-        if not tiles:
-            raise exceptions.NotFound("Tile group not found.")
-
         new_key = uuid.uuid4().hex
-        source_tops = {
-            size: min(tile.layouts[size].get("y", 0) for tile in tiles if size in tile.layouts)
-            for size in ("sm", "xs")
-            if any(size in tile.layouts for tile in tiles)
-        }
         try:
             with transaction.atomic():
                 # Without this lock, two copies into the same dashboard would overwrite each other's groups.
@@ -4072,6 +4063,20 @@ class DashboardsViewSet(
                     )
                 except Dashboard.DoesNotExist:
                     raise exceptions.NotFound()
+                # Locked, so that the overrides checked here are the overrides the copy writes.
+                tiles = list(
+                    DashboardTile.objects.select_for_update(of=("self",))
+                    .filter(dashboard=source, group_key=group_key)
+                    .select_related("insight", "widget")
+                    .order_by("id")
+                )
+                if not tiles:
+                    raise exceptions.NotFound("Tile group not found.")
+                source_tops = {
+                    size: min(tile.layouts[size].get("y", 0) for tile in tiles if size in tile.layouts)
+                    for size in ("sm", "xs")
+                    if any(size in tile.layouts for tile in tiles)
+                }
                 DashboardSerializer._check_delivered_dashboard_filters_access(
                     cast(User, request.user),
                     destination,
@@ -4087,7 +4092,7 @@ class DashboardsViewSet(
                         insight = tile.insight
                         if insight is None:
                             raise exceptions.ValidationError("Insight tile is missing its insight.")
-                        if not _can_view(insight):
+                        if not access.check_access_level_for_object(insight, "viewer"):
                             raise exceptions.PermissionDenied(
                                 "You don't have permission to view an insight in this group."
                             )
