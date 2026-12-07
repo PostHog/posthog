@@ -67,6 +67,23 @@ impl ReadAt for &[u8] {
     }
 }
 
+// One slice of a universal file. A read must lie inside the slice, and its offsets count from the
+// start of the slice, as the slice's own headers do.
+struct Slice<'a, R> {
+    file: &'a mut R,
+    start: u64,
+    len: u64,
+}
+
+impl<R: ReadAt> ReadAt for Slice<'_, R> {
+    fn read_at(&mut self, offset: u64, len: usize) -> Option<Vec<u8>> {
+        if offset.checked_add(len as u64)? > self.len {
+            return None;
+        }
+        self.file.read_at(self.start.checked_add(offset)?, len)
+    }
+}
+
 // Charges each read against READ_BUDGET, and fails a read past it.
 struct Budgeted<'a, R> {
     file: &'a mut R,
@@ -101,15 +118,23 @@ fn holds_bun_app(file: &mut impl ReadAt) -> bool {
     };
     // A universal program, which `lipo` makes from one `bun build --compile` per architecture.
     if magic == FAT_MAGIC {
-        return fat_slices(file).unwrap_or_default().into_iter().any(|at| {
-            let section = macho_section(file, at);
-            ends_with_bun_app(file, section)
-        });
+        return fat_slices(file)
+            .unwrap_or_default()
+            .into_iter()
+            .any(|(start, len)| {
+                let mut slice = Slice {
+                    file: &mut *file,
+                    start,
+                    len,
+                };
+                let section = macho_section(&mut slice);
+                ends_with_bun_app(&mut slice, section)
+            });
     }
     let section = if magic == ELF_MAGIC {
         elf_section(file)
     } else if magic == MACHO_MAGIC {
-        macho_section(file, 0)
+        macho_section(file)
     } else if magic.starts_with(PE_MAGIC) {
         pe_section(file)
     } else {
@@ -166,9 +191,9 @@ fn elf_section(file: &mut impl ReadAt) -> Option<(u64, u64)> {
     })
 }
 
-// The file offset and the size of the `__BUN,__bun` section of the Mach-O file that starts at `start`.
-fn macho_section(file: &mut impl ReadAt, start: u64) -> Option<(u64, u64)> {
-    let header = file.read_at(start, MACHO_HEADER_LEN)?;
+// The file offset and the size of the `__BUN,__bun` section.
+fn macho_section(file: &mut impl ReadAt) -> Option<(u64, u64)> {
+    let header = file.read_at(0, MACHO_HEADER_LEN)?;
     if header.get(..4)? != MACHO_MAGIC {
         return None;
     }
@@ -176,7 +201,7 @@ fn macho_section(file: &mut impl ReadAt, start: u64) -> Option<(u64, u64)> {
     let commands_len = usize::try_from(u32_at(&header, 20)?)
         .ok()
         .filter(|&len| len <= MAX_HEADERS_LEN)?;
-    let commands = file.read_at(start.checked_add(MACHO_HEADER_LEN as u64)?, commands_len)?;
+    let commands = file.read_at(MACHO_HEADER_LEN as u64, commands_len)?;
     let mut at: usize = 0;
     for _ in 0..count {
         let command_len = usize::try_from(u32_at(&commands, at.checked_add(4)?)?).ok()?;
@@ -186,9 +211,8 @@ fn macho_section(file: &mut impl ReadAt, start: u64) -> Option<(u64, u64)> {
         }
         let command = commands.get(at..at.checked_add(command_len)?)?;
         if u32_at(command, 0)? == LC_SEGMENT_64 {
-            if let Some((offset, len)) = segment_section(command) {
-                // The offsets of a slice of a universal file count from the start of the slice.
-                return Some((start.checked_add(offset)?, len));
+            if let Some(section) = segment_section(command) {
+                return Some(section);
             }
         }
         at += command_len;
@@ -213,21 +237,23 @@ fn segment_section(segment: &[u8]) -> Option<(u64, u64)> {
         })
 }
 
-// Where each architecture's slice starts in a universal Mach-O file. Its header is big-endian.
-fn fat_slices(file: &mut impl ReadAt) -> Option<Vec<u64>> {
+// Where each architecture's slice starts in a universal Mach-O file, and its size. The header is
+// big-endian.
+fn fat_slices(file: &mut impl ReadAt) -> Option<Vec<(u64, u64)>> {
     let count = u32::from_be_bytes(file.read_at(4, 4)?.try_into().ok()?);
     let archs_len = usize::try_from(count)
         .ok()?
         .checked_mul(FAT_ARCH_LEN)
         .filter(|&len| len <= MAX_HEADERS_LEN)?;
     let archs = file.read_at(8, archs_len)?;
+    let be_u32 = |arch: &[u8], at: usize| {
+        Some(u64::from(u32::from_be_bytes(
+            arch.get(at..at + 4)?.try_into().ok()?,
+        )))
+    };
     archs
         .chunks_exact(FAT_ARCH_LEN)
-        .map(|arch| {
-            Some(u64::from(u32::from_be_bytes(
-                arch.get(8..12)?.try_into().ok()?,
-            )))
-        })
+        .map(|arch| Some((be_u32(arch, 8)?, be_u32(arch, 12)?)))
         .collect()
 }
 
@@ -383,6 +409,15 @@ pub(crate) mod test_support {
             file.extend_from_slice(&LC_UUID.to_le_bytes());
             file.extend_from_slice(&8u32.to_le_bytes());
         }
+        file
+    }
+
+    // A universal file whose only slice, by its declared size, ends where its Bun section starts.
+    pub(crate) fn universal_macho_with_section_past_its_slice() -> Vec<u8> {
+        let mut file = universal_macho(&[macho_with_bun_section(&bun_app())]);
+        let header_len = super::MACHO_HEADER_LEN + super::SEGMENT_LEN + super::SECTION_LEN;
+        // The size of the first architecture's slice.
+        file[20..24].copy_from_slice(&(header_len as u32).to_be_bytes());
         file
     }
 

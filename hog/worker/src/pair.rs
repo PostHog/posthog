@@ -858,6 +858,11 @@ mod tests {
             bun::test_support::universal_macho_repeating_one_slice(),
         )
         .unwrap();
+        fs::write(
+            folder.join("past-slice"),
+            bun::test_support::universal_macho_with_section_past_its_slice(),
+        )
+        .unwrap();
         fs::write(folder.join("mz"), b"MZ, and no PE headers after it").unwrap();
         fs::write(
             folder.join("stalling"),
@@ -896,6 +901,11 @@ mod tests {
             (
                 "a universal file that repeats one slice 200,000 times",
                 Place::Copy("repeating"),
+                false,
+            ),
+            (
+                "a universal file whose Bun section lies past its slice",
+                Place::Copy("past-slice"),
                 false,
             ),
             (
