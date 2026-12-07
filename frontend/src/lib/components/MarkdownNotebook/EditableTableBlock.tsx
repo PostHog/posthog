@@ -83,8 +83,6 @@ export function tableControlStyle(variables: Record<string, string>): CSSPropert
 
 // Keep in sync with the 1.25rem add-zone size in MarkdownNotebook.scss
 const TABLE_INSERT_ZONE_SIZE_REM = 1.25
-// Keep in sync with the 1.5rem row remove zone width in MarkdownNotebook.scss
-const TABLE_REMOVE_ZONE_SIZE_REM = 1.5
 const DEFAULT_ROOT_FONT_SIZE_PX = 16
 
 export function getTableInsertZoneSize(element: Element): number {
@@ -265,11 +263,12 @@ export function EditableTableBlock({
         }
     }
 
-    const removeTableRow = (rowIndex: number): void => {
+    const removeTableRow = (rowIndex: number, source: 'keyboard' | 'pointer'): void => {
         if (!rows.length) {
             return
         }
 
+        posthog.capture('notebook table structure changed', { action: 'remove', dimension: 'row', source })
         const removeIndex = Math.max(0, Math.min(rowIndex, rows.length - 1))
         const nextRowCount = rows.length - 1
         updateNode(node.id, (currentNode) => {
@@ -336,11 +335,12 @@ export function EditableTableBlock({
         }
     }
 
-    const removeTableColumn = (columnIndex: number): void => {
+    const removeTableColumn = (columnIndex: number, source: 'keyboard' | 'pointer'): void => {
         if (columnCount <= 1) {
             return
         }
 
+        posthog.capture('notebook table structure changed', { action: 'remove', dimension: 'column', source })
         const removeIndex = Math.max(0, Math.min(columnIndex, columnCount - 1))
         const nextColumnIndex = Math.max(0, Math.min(removeIndex, columnCount - 2))
         updateNode(node.id, (currentNode) => {
@@ -451,12 +451,6 @@ export function EditableTableBlock({
         controlLayout?.columnInsertLefts ?? [],
         hoverPosition?.x,
         insertZoneSize / 2
-    )
-    // The band covers the add-column and remove zones, so that the pointer can reach the remove control.
-    const rowRemoveBandWidth = insertZoneSize * (1 + TABLE_REMOVE_ZONE_SIZE_REM / TABLE_INSERT_ZONE_SIZE_REM)
-    const activeRowRemove = nearestIndex(
-        controlLayout?.rowRemoveRects.map(({ top, height }) => top + height / 2) ?? [],
-        hoverPosition && hoverPosition.x >= tableLeft + tableWidth - rowRemoveBandWidth ? hoverPosition.y : undefined
     )
     const activeColumnRemove = nearestIndex(
         controlLayout?.columnRemoveRects.map(({ left, width }) => left + width / 2) ?? [],
@@ -586,11 +580,7 @@ export function EditableTableBlock({
                                 const rowRect = controlLayout?.rowRemoveRects[rowIndex]
                                 return (
                                     <div
-                                        className={clsx(
-                                            'MarkdownNotebook__table-remove-zone MarkdownNotebook__table-row-remove-zone',
-                                            activeRowRemove === rowIndex &&
-                                                'MarkdownNotebook__table-control-zone--active'
-                                        )}
+                                        className="MarkdownNotebook__table-remove-zone MarkdownNotebook__table-row-remove-zone"
                                         key={`remove-row-${rowIndex}`}
                                         style={tableControlStyle({
                                             '--table-control-left': `${tableLeft + tableWidth}px`,
@@ -599,11 +589,11 @@ export function EditableTableBlock({
                                         })}
                                     >
                                         <TableStructureControlButton
-                                            label={`Remove row ${rowIndex + 1}`}
-                                            tooltip="Remove row"
-                                            icon={<IconMinus />}
+                                            label={`Delete row ${rowIndex + 1}`}
+                                            tooltip="Delete row"
+                                            icon={<IconTrash />}
                                             dataAttr="markdown-notebook-table-remove-row"
-                                            onClick={() => removeTableRow(rowIndex)}
+                                            onClick={(source) => removeTableRow(rowIndex, source)}
                                         />
                                     </div>
                                 )
@@ -632,7 +622,7 @@ export function EditableTableBlock({
                                             disabledReason={
                                                 columnCount <= 1 ? 'Tables need at least one column' : undefined
                                             }
-                                            onClick={() => removeTableColumn(columnIndex)}
+                                            onClick={(source) => removeTableColumn(columnIndex, source)}
                                         />
                                     </div>
                                 )

@@ -9256,7 +9256,7 @@ ${' '}
 | Pageview | 12 |
 |  |  |`)
 
-        fireEvent.click(getButton('Remove row 2'))
+        fireEvent.click(getButton('Delete row 2'))
 
         expect(onChange).toHaveBeenLastCalledWith(`${TEST_NOTEBOOK_TITLE_MARKDOWN}
 
@@ -9266,7 +9266,7 @@ ${' '}
     })
 
     it.each([
-        ['row', 'Add row after row 1', 'Remove row 2', '--table-pointer-x', '350px', 4],
+        ['row', 'Add row after row 1', 'Delete row 2', '--table-pointer-x', '350px', 4],
         ['column', 'Add column after column 2', 'Remove column 3', '--table-pointer-y', '75px', 3],
     ] as const)(
         'keeps the snapped %s control near the pointer and clickable',
