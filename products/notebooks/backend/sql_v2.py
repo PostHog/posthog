@@ -12,6 +12,7 @@ hardening swaps them for the RS256 sandbox event-ingest JWTs used by PostHog Des
 """
 
 import hmac
+import json
 import time
 import uuid
 import hashlib
@@ -313,6 +314,7 @@ def _server_version(server_url: str, connect_token: str | None) -> str | None:
             f"{server_url.rstrip('/')}/health",
             headers=_sandbox_auth_headers(connect_token),
             timeout=2,
+            allow_redirects=False,
         )
         if response.status_code != 200:
             return None
@@ -495,6 +497,7 @@ def dispatch_sql_v2_run(
         json=payload,
         headers=_sandbox_auth_headers(runtime.server_connect_token, command_token),
         timeout=_RUN_POST_TIMEOUT_SECONDS,
+        allow_redirects=False,
     )
     response.raise_for_status()
 
@@ -531,6 +534,7 @@ def fetch_sql_v2_page(notebook: Notebook, user: User | None, run: NotebookNodeRu
             json=payload,
             headers=_sandbox_auth_headers(runtime.server_connect_token, command_token),
             timeout=_PAGE_POST_TIMEOUT_SECONDS,
+            allow_redirects=False,
         )
     except requests.RequestException as exc:
         raise SQLV2KernelNotRunning() from exc
@@ -548,7 +552,12 @@ def fetch_sql_v2_page(notebook: Notebook, user: User | None, run: NotebookNodeRu
     return response.json()
 
 
-def interrupt_sql_v2_run(notebook: Notebook, user: User | None, run: NotebookNodeRun) -> bool:
+_INTERRUPT_ACK_MAX_BYTES = 4096
+
+
+def interrupt_sql_v2_run(
+    notebook: Notebook, user: User | None, run: NotebookNodeRun, runtime: KernelRuntime | None = None
+) -> bool:
     """Ask the kernel-server to interrupt a run; return whether the kernel knew the run.
 
     False means the run never reached the kernel (dispatch still in flight) or already
@@ -556,7 +565,7 @@ def interrupt_sql_v2_run(notebook: Notebook, user: User | None, run: NotebookNod
     when no reachable kernel exists at all, in which case the run's callback can never
     arrive and the caller may mark the run terminal itself.
     """
-    runtime = find_running_runtime(notebook, user)
+    runtime = runtime or find_running_runtime(notebook, user)
     if runtime is None or not runtime.server_url:
         raise SQLV2KernelNotRunning()
 
@@ -565,16 +574,32 @@ def interrupt_sql_v2_run(notebook: Notebook, user: User | None, run: NotebookNod
         response = requests.post(
             f"{runtime.server_url.rstrip('/')}/interrupt",
             json={"run_id": str(run.id)},
-            headers=_sandbox_auth_headers(runtime.server_connect_token, command_token),
+            headers={
+                **_sandbox_auth_headers(runtime.server_connect_token, command_token),
+                "Accept-Encoding": "identity",
+            },
             timeout=_INTERRUPT_POST_TIMEOUT_SECONDS,
+            allow_redirects=False,
+            # The acknowledgement is a few bytes, and the sandbox runs user code, so read no more than that.
+            stream=True,
         )
     except requests.RequestException as exc:
         raise SQLV2KernelNotRunning() from exc
-    if response.status_code != 200:
-        raise SQLV2KernelNotRunning()
     try:
-        body = response.json()
+        if response.status_code != 200:
+            raise SQLV2KernelNotRunning()
+        try:
+            # Undecoded, so a compressed body can't expand past the cap; one the sandbox compresses anyway fails to parse.
+            raw = response.raw.read(_INTERRUPT_ACK_MAX_BYTES + 1, decode_content=False)
+        except Exception as exc:
+            raise SQLV2KernelNotRunning() from exc
+    finally:
+        response.close()
+    try:
+        body = json.loads(raw) if len(raw) <= _INTERRUPT_ACK_MAX_BYTES else None
     except ValueError:
+        body = None
+    if not isinstance(body, dict):
         return True
     # A pre-run-scoped kernel-server omits `known`; treat its interrupt as delivered.
     return bool(body.get("known", True))
@@ -601,6 +626,7 @@ def introspect_in_kernel(
             json={**payload, "run_id": request_id},
             headers=_sandbox_auth_headers(runtime.server_connect_token, command_token),
             timeout=_INTROSPECTION_POST_TIMEOUT_SECONDS,
+            allow_redirects=False,
         )
     except requests.RequestException:
         return None

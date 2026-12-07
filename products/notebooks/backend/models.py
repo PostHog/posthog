@@ -279,6 +279,8 @@ class NotebookRun(TeamScopedRootMixin, UUIDModel):
     # Resources whose `posthog.*` tables the credential that started this may not read, though its user
     # may (a scoped key). Every query the run makes later, without that request, is denied them too.
     credential_denied_scopes: JSONField = JSONField(default=None, null=True, blank=True)
+    # A plain id rather than an FK, because a deleted key must deny the run rather than null the column.
+    credential_personal_api_key_id = models.CharField(max_length=50, null=True, blank=True)
     # How far through `cell_plan` the orchestrator is; the status endpoint reads it.
     current_index = models.IntegerField(default=0, db_default=0)
     failed_node_id = models.CharField(max_length=128, null=True, blank=True)
@@ -383,6 +385,8 @@ class NotebookNodeRun(TeamScopedRootMixin, UUIDModel):
     # Resources whose `posthog.*` tables the credential that started this may not read, though its user
     # may (a scoped key). Every query the run makes later, without that request, is denied them too.
     credential_denied_scopes: JSONField = JSONField(default=None, null=True, blank=True)
+    # A plain id rather than an FK, because a deleted key must deny the run rather than null the column.
+    credential_personal_api_key_id = models.CharField(max_length=50, null=True, blank=True)
     error = models.TextField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

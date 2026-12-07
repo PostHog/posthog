@@ -53,7 +53,12 @@ from posthog.models.activity_logging.activity_log import Change, changes_between
 from posthog.models.activity_logging.activity_page import activity_page_response, parse_activity_page_params
 from posthog.models.utils import UUIDT
 from posthog.permissions import request_subject
-from posthog.query_status_access import assert_read_scopes_readable, read_scopes_readable, unreadable_read_scopes
+from posthog.query_status_access import (
+    assert_read_scopes_readable,
+    read_scopes_readable,
+    request_personal_api_key_id,
+    unreadable_read_scopes,
+)
 from posthog.renderers import ServerSentEventRenderer
 from posthog.settings import SERVER_GATEWAY_INTERFACE
 from posthog.utils import relative_date_parse
@@ -2351,6 +2356,7 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
             connection_id=connection_id,
             send_raw_query=bool(serializer.validated_data["send_raw_query"]) and connection_id is not None,
             reuse_results=serializer.validated_data["reuse_results"],
+            personal_api_key_id=request_personal_api_key_id(request),
         )
         try:
             dispatch = dispatch_cell_run(
@@ -2423,6 +2429,7 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
                     # A session cookie is the editor; anything else is a programmatic client.
                     trigger=classify_request_source(request)[0],
                     include_prepared_insights=include_prepared_insights,
+                    personal_api_key_id=request_personal_api_key_id(request),
                 )
         except (NotebookRunNothingToRun, NotebookCellLimitExceeded, ExposedHogQLError) as e:
             return Response({"detail": str(e)}, status=400)
