@@ -1420,7 +1420,7 @@ class Database(BaseModel):
         timezone: str | None = None,
         week_start_day: WeekStartDay | None = None,
         include_posthog_tables: bool = True,
-    ):
+    ) -> None:
         super().__init__(tables=build_database_root_node(include_posthog_tables=include_posthog_tables))
         try:
             self._timezone = str(ZoneInfo(timezone)) if timezone else None
