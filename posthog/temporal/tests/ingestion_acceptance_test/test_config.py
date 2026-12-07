@@ -35,15 +35,15 @@ class TestLoadConfig:
         assert config.lane == DEFAULT_LANE  # flat runs report as the "main" lane
 
     def test_lane_config_reads_per_lane_env(self, clean_env: pytest.MonkeyPatch) -> None:
-        clean_env.setenv("INGESTION_ACCEPTANCE_TEST_LANE_TEAM2_API_HOST", "https://team2.example.com/")
-        clean_env.setenv("INGESTION_ACCEPTANCE_TEST_LANE_TEAM2_PROJECT_API_KEY", "phc_team2")
-        clean_env.setenv("INGESTION_ACCEPTANCE_TEST_LANE_TEAM2_TEAM_ID", "222")
+        clean_env.setenv("INGESTION_ACCEPTANCE_TEST_LANE_TURBO_API_HOST", "https://turbo.example.com/")
+        clean_env.setenv("INGESTION_ACCEPTANCE_TEST_LANE_TURBO_PROJECT_API_KEY", "phc_turbo")
+        clean_env.setenv("INGESTION_ACCEPTANCE_TEST_LANE_TURBO_TEAM_ID", "222")
 
-        config = load_config("team2")
+        config = load_config("turbo")
 
-        assert config.lane == "team2"
-        assert config.api_host == "https://team2.example.com"  # trailing slash stripped
-        assert config.project_api_key == "phc_team2"
+        assert config.lane == "turbo"
+        assert config.api_host == "https://turbo.example.com"  # trailing slash stripped
+        assert config.project_api_key == "phc_turbo"
         assert config.team_id == 222
 
     def test_lane_name_normalized_to_env_segment(self, clean_env: pytest.MonkeyPatch) -> None:
@@ -57,16 +57,16 @@ class TestLoadConfig:
         assert config.team_id == 333
 
     def test_missing_lane_env_raises_descriptive_error(self, clean_env: pytest.MonkeyPatch) -> None:
-        with pytest.raises(ValueError, match="Lane 'team2' is misconfigured"):
-            load_config("team2")
+        with pytest.raises(ValueError, match="Lane 'turbo' is misconfigured"):
+            load_config("turbo")
 
     def test_non_integer_team_id_raises_descriptive_error(self, clean_env: pytest.MonkeyPatch) -> None:
-        clean_env.setenv("INGESTION_ACCEPTANCE_TEST_LANE_TEAM2_API_HOST", "https://team2.example.com")
-        clean_env.setenv("INGESTION_ACCEPTANCE_TEST_LANE_TEAM2_PROJECT_API_KEY", "phc_team2")
-        clean_env.setenv("INGESTION_ACCEPTANCE_TEST_LANE_TEAM2_TEAM_ID", "not-a-number")
+        clean_env.setenv("INGESTION_ACCEPTANCE_TEST_LANE_TURBO_API_HOST", "https://turbo.example.com")
+        clean_env.setenv("INGESTION_ACCEPTANCE_TEST_LANE_TURBO_PROJECT_API_KEY", "phc_turbo")
+        clean_env.setenv("INGESTION_ACCEPTANCE_TEST_LANE_TURBO_TEAM_ID", "not-a-number")
 
         with pytest.raises(ValueError, match="TEAM_ID must be an integer"):
-            load_config("team2")
+            load_config("turbo")
 
     def test_shared_settings_come_from_flat_env_for_lane(self, clean_env: pytest.MonkeyPatch) -> None:
         clean_env.setenv("INGESTION_ACCEPTANCE_TEST_LANE_MAIN_API_HOST", "https://main.example.com")
@@ -86,8 +86,8 @@ class TestConfiguredLanes:
     @pytest.mark.parametrize(
         "raw,expected",
         [
-            ("main,team2", ["main", "team2"]),
-            (" main , , team2 ,", ["main", "team2"]),
+            ("main,turbo", ["main", "turbo"]),
+            (" main , , turbo ,", ["main", "turbo"]),
         ],
     )
     def test_parses_lanes(self, clean_env: pytest.MonkeyPatch, raw: str, expected: list[str]) -> None:

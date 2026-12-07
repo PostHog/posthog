@@ -5,7 +5,6 @@ from datetime import timedelta
 
 from django.conf import settings
 
-import structlog
 from temporalio import common
 from temporalio.client import Client, Schedule, ScheduleActionStartWorkflow, ScheduleIntervalSpec, ScheduleSpec
 
@@ -18,14 +17,6 @@ SCHEDULE_ID = "ingestion-acceptance-test-schedule"
 SCHEDULE_INTERVAL = timedelta(minutes=15)
 WORKFLOW_NAME = "ingestion-acceptance-test"
 
-# Lanes whose ingestion routing has been torn down. Their schedules are deleted on
-# deploy and never upserted, even if an environment still lists them in
-# INGESTION_ACCEPTANCE_TEST_LANES, so a stale env var can't keep a test running
-# against a lane that no longer exists.
-RETIRED_LANES = frozenset({"turbo"})
-
-logger = structlog.get_logger(__name__)
-
 
 def _lane_schedule_id(lane: str) -> str:
     return f"ingestion-acceptance-test-{lane}-schedule"
@@ -36,25 +27,14 @@ async def create_ingestion_acceptance_test_schedule(client: Client) -> None:
 
     Each schedule runs every 15 minutes to verify the ingestion pipeline is healthy.
 
-    When INGESTION_ACCEPTANCE_TEST_LANES is set (e.g. "main,team2"), one schedule
+    When INGESTION_ACCEPTANCE_TEST_LANES is set (e.g. "main,turbo"), one schedule
     is created per lane, each targeting that lane's ingestion routing. Lanes are
     declared per environment, so a region only schedules the lanes it lists.
     When unset, a single schedule using the flat env config is created (the
     pre-lane behavior).
-
-    Schedules for RETIRED_LANES are deleted rather than upserted.
     """
-    for lane in sorted(RETIRED_LANES):
-        schedule_id = _lane_schedule_id(lane)
-        if await a_schedule_exists(client, schedule_id):
-            await a_delete_schedule(client, schedule_id)
-
-    configured = configured_lanes()
-    for lane in configured:
-        if lane in RETIRED_LANES:
-            logger.warning("ingestion_acceptance_test.retired_lane_configured", lane=lane)
-    lanes = [lane for lane in configured if lane not in RETIRED_LANES]
-    if configured:
+    lanes = configured_lanes()
+    if lanes:
         # Retire the pre-lane schedule so "main" isn't tested by both it and the
         # main lane schedule after the lane cutover deploys.
         if await a_schedule_exists(client, SCHEDULE_ID):
