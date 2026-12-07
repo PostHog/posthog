@@ -21,10 +21,6 @@
             "enum": ["repeat_viewers", "viewers"],
             "type": "string"
         },
-        "search": {
-            "description": "A search term.",
-            "type": "string"
-        },
         "type": {
             "description": "Only rank items of this type, such as `dashboard`, `notebook`, `canvas` or `insight`. Omit it to rank items of every type together.",
             "maxLength": 150,
