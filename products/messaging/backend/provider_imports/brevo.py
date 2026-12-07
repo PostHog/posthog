@@ -512,7 +512,10 @@ def _read_blocked_contacts(client: BrevoClient) -> _BlockedList:
                     blocked.unsubscribed.add(exact)
                 continue
             source, text = _SUPPRESSIONS[code]
-            blocked.blocked_for_all_senders = blocked.blocked_for_all_senders or not _text(entry.get("senderEmail"))
+            # A hard bounce means the address takes no mail at all, whichever sender Brevo names on it.
+            blocked.blocked_for_all_senders = (
+                blocked.blocked_for_all_senders or code == "hardBounce" or not _text(entry.get("senderEmail"))
+            )
             current = blocked.suppression
             if current is None or _SUPPRESSION_RANK[source] > _SUPPRESSION_RANK[current.source]:
                 # Brevo lists an address here only when it blocks transactional email to it.
@@ -557,13 +560,7 @@ def _save_blocked_contacts(context: ImportContext, entries: list[_BlockedAddress
         context.team_id, {email: [ALL_MESSAGE_PREFERENCE_CATEGORY_ID] for email in unsubscribed}, context.created_by_id
     )
     # PostHog can't block an address for one sender, or block transactional email by opting out, so these are named.
-    widened = sum(
-        1
-        for entry in entries
-        if entry.suppression is not None
-        and entry.suppression.source != SuppressionSource.BOUNCE
-        and not entry.blocked_for_all_senders
-    )
+    widened = sum(1 for entry in entries if entry.suppression is not None and not entry.blocked_for_all_senders)
     still_sent = sum(1 for entry in entries if entry.unsubscribed and entry.suppression is None)
     items: list[ImportItem] = []
     if widened:
@@ -583,7 +580,8 @@ def _save_blocked_contacts(context: ImportContext, entries: list[_BlockedAddress
                 label="Unsubscribed from transactional email in Brevo",
                 status="skipped",
                 notes=(
-                    f"{still_sent} addresses unsubscribed from transactional email in Brevo. PostHog opts them out of "
+                    f"{'1 address' if still_sent == 1 else f'{still_sent} addresses'} unsubscribed from transactional "
+                    "email in Brevo. PostHog opts them out of "
                     "marketing email but still sends them transactional email. Add them to your suppression list if "
                     "they shouldn't get any.",
                 ),
