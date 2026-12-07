@@ -127,11 +127,15 @@ fi
 # off the staged lines and owed removal records). Every outcome but a clean pass blocks the push,
 # including a Hoglint that cannot run, because a push that skipped the check would read as checked.
 # The checkout's flox venv comes first for the same reason as in the pre-commit hook.
+# hoglint_hook_telemetry.py sends one `hoglint_run` event per checked branch, from the JSON the
+# same run writes, so the event can be read against the pre-commit hook's.
 if [ -x .flox/cache/venv/bin/hoglint ]; then
     hoglint_bin=.flox/cache/venv/bin/hoglint
 else
     hoglint_bin="$(command -v hoglint 2>/dev/null || true)"
 fi
+hoglint_python="$(dirname "${hoglint_bin:-.}")/python"
+[ -x "$hoglint_python" ] || hoglint_python=python3
 checked_shas=''
 while read -r local_ref local_sha remote_ref remote_sha
 do
@@ -156,8 +160,12 @@ do
         echo "pre-push: hoglint found no merge base of ${remote_ref#refs/heads/} with origin/master, so this push stops. Run 'git fetch origin master', then push again."
         exit 1
     fi
+    hoglint_started_ns="$("$hoglint_python" -I -S -c 'import time; print(time.time_ns())' 2>/dev/null || true)"
+    hoglint_json="$(mktemp)"
     hoglint_status=0
-    "$hoglint_bin" compare --base "$merge_base" --head "$local_sha" </dev/null || hoglint_status=$?
+    "$hoglint_bin" compare --base "$merge_base" --head "$local_sha" --json-out "$hoglint_json" </dev/null || hoglint_status=$?
+    "$hoglint_python" .github/scripts/hoglint_hook_telemetry.py "$hoglint_json" --hook pre-push --status "$hoglint_status" --base "$merge_base" --head "$local_sha" --started-ns "$hoglint_started_ns" --telemetry-opt-out "${POSTHOG_TELEMETRY_OPT_OUT:-}" </dev/null || true
+    rm -f "$hoglint_json"
     if [ "$hoglint_status" -ne 0 ]; then
         echo "pre-push: hoglint stopped the push of ${remote_ref#refs/heads/} (exit $hoglint_status). Fix what it lists above, commit, and push again."
         exit 1
