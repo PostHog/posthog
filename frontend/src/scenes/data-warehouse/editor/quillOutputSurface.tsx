@@ -11,19 +11,25 @@ import {
     Spinner,
 } from '@posthog/quill'
 
-import type { OutputStateViews } from './outputStateViews'
+import type { OutputStateViews, OutputSurface } from './outputSurface'
 import { QuillOutputEmptyState } from './QuillOutputEmptyState'
 import { QuillOutputErrorState } from './QuillOutputErrorState'
+import { QuillOutputFooter } from './QuillOutputFooter'
+import { QuillOutputToolbar } from './QuillOutputToolbar'
+import { QuillSplitOutput } from './QuillSplitOutput'
 import { sqlEditorLogic } from './sqlEditorLogic'
 
-export const QUILL_OUTPUT_STATE_VIEWS: OutputStateViews = {
+const QUILL_OUTPUT_STATE_VIEWS: OutputStateViews = {
     Empty: function QuillEmpty({ kind }) {
         const { singleStatement } = useValues(sqlEditorLogic)
         return <QuillOutputEmptyState kind={kind} singleStatement={!!singleStatement} />
     },
     NoRows: function QuillNoRows() {
         return (
-            <Empty className="flex-1" data-attr="sql-editor-output-pane-no-rows-state">
+            <Empty
+                className="min-h-0 flex-1 justify-center-safe! overflow-y-auto"
+                data-attr="sql-editor-output-pane-no-rows-state"
+            >
                 <EmptyHeader>
                     <EmptyTitle>No rows</EmptyTitle>
                     <EmptyDescription>The query ran and returned no rows.</EmptyDescription>
@@ -42,7 +48,11 @@ export const QUILL_OUTPUT_STATE_VIEWS: OutputStateViews = {
     },
     ChoosingChart: function QuillChoosingChart({ onSkip }) {
         return (
-            <Empty className="flex-1" data-attr="sql-editor-chart-loading" aria-busy="true">
+            <Empty
+                className="min-h-0 flex-1 justify-center-safe! overflow-y-auto"
+                data-attr="sql-editor-chart-loading"
+                aria-busy="true"
+            >
                 <EmptyHeader>
                     <EmptyMedia variant="icon">
                         <Spinner />
@@ -57,4 +67,13 @@ export const QUILL_OUTPUT_STATE_VIEWS: OutputStateViews = {
             </Empty>
         )
     },
+}
+
+export const QUILL_OUTPUT_SURFACE: OutputSurface = {
+    stateViews: QUILL_OUTPUT_STATE_VIEWS,
+    rootClassName: 'OutputPane--quill bg-background',
+    chartFrameClassName: '',
+    Footer: QuillOutputFooter,
+    Toolbar: QuillOutputToolbar,
+    SplitOutput: QuillSplitOutput,
 }

@@ -9,7 +9,10 @@ import {
     moveInspectorTab,
     normalizeSqlEditorLayout,
     openInspectorTab,
+    setInspectorOpen,
+    setInspectorSide,
     setInspectorTabVisible,
+    setResultsPlacement,
 } from './sqlEditorLayout'
 
 export type SqlEditorPanelSizes = Record<string, number>
@@ -18,6 +21,7 @@ export type SqlEditorPanelSizes = Record<string, number>
 export interface sqlEditorLayoutLogicValues {
     editorSizes: SqlEditorPanelSizes | null
     inspectorOverlayOpen: boolean
+    inspectorWidth: number | null
     isCustomized: boolean
     layout: SqlEditorLayout
     storedLayout: SqlEditorLayout
@@ -84,6 +88,15 @@ export type sqlEditorLayoutLogicType = MakeLogicType<
     sqlEditorLayoutLogicMeta
 >
 
+/**
+ * Persisted state can come from an older version of this logic, so every change starts from the
+ * normalized layout rather than trusting what was stored.
+ */
+const updateLayout =
+    <P>(change: (layout: SqlEditorLayout, payload: P) => SqlEditorLayout) =>
+    (state: SqlEditorLayout, payload: P): SqlEditorLayout =>
+        change(normalizeSqlEditorLayout(state), payload)
+
 export const sqlEditorLayoutLogic = kea<sqlEditorLayoutLogicType>([
     // pinned: the path is the localStorage key prefix for the persisted reducers below; renaming it
     // resets everyone's layout
@@ -106,27 +119,15 @@ export const sqlEditorLayoutLogic = kea<sqlEditorLayoutLogicType>([
             DEFAULT_SQL_EDITOR_LAYOUT as SqlEditorLayout,
             { persist: true },
             {
-                setInspectorOpen: (state, { open }) => {
-                    const layout = normalizeSqlEditorLayout(state)
-                    return { ...layout, inspector: { ...layout.inspector, open } }
-                },
-                toggleInspector: (state) => {
-                    const layout = normalizeSqlEditorLayout(state)
-                    return { ...layout, inspector: { ...layout.inspector, open: !layout.inspector.open } }
-                },
-                setInspectorTab: (state, { tab }) => openInspectorTab(normalizeSqlEditorLayout(state), tab),
-                setInspectorTabVisible: (state, { tab, visible }) =>
-                    setInspectorTabVisible(normalizeSqlEditorLayout(state), tab, visible),
-                moveInspectorTab: (state, { tab, toIndex }) =>
-                    moveInspectorTab(normalizeSqlEditorLayout(state), tab, toIndex),
-                setInspectorSide: (state, { side }) => {
-                    const layout = normalizeSqlEditorLayout(state)
-                    return { ...layout, inspector: { ...layout.inspector, side } }
-                },
-                setResultsPlacement: (state, { placement }) => {
-                    const layout = normalizeSqlEditorLayout(state)
-                    return { ...layout, results: { placement } }
-                },
+                setInspectorOpen: updateLayout((layout, { open }) => setInspectorOpen(layout, open)),
+                toggleInspector: updateLayout((layout) => setInspectorOpen(layout, !layout.inspector.open)),
+                setInspectorTab: updateLayout((layout, { tab }) => openInspectorTab(layout, tab)),
+                setInspectorTabVisible: updateLayout((layout, { tab, visible }) =>
+                    setInspectorTabVisible(layout, tab, visible)
+                ),
+                moveInspectorTab: updateLayout((layout, { tab, toIndex }) => moveInspectorTab(layout, tab, toIndex)),
+                setInspectorSide: updateLayout((layout, { side }) => setInspectorSide(layout, side)),
+                setResultsPlacement: updateLayout((layout, { placement }) => setResultsPlacement(layout, placement)),
                 resetLayout: () => DEFAULT_SQL_EDITOR_LAYOUT,
             },
         ],
@@ -137,6 +138,17 @@ export const sqlEditorLayoutLogic = kea<sqlEditorLayoutLogicType>([
                 setWorkspaceSizes: (_, { sizes }) => sizes,
                 // Sizes are keyed by panel id, and moving the inspector or the results changes which
                 // panels share a group, so the old sizes no longer fit.
+                setInspectorSide: () => null,
+                resetLayout: () => null,
+            },
+        ],
+        // The side panel's width when it was last released open, as a percentage of the workspace, so
+        // opening it after a drag closed it returns to that width rather than the drag's minimum.
+        inspectorWidth: [
+            null as number | null,
+            { persist: true },
+            {
+                setWorkspaceSizes: (state, { sizes }) => (sizes.inspector ? sizes.inspector : state),
                 setInspectorSide: () => null,
                 resetLayout: () => null,
             },

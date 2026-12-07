@@ -14,7 +14,7 @@ export function QuillOutputFooter({
     speedTips: JSX.Element
 }): JSX.Element {
     return (
-        <div className="flex min-h-8 flex-wrap items-center justify-between gap-x-4 border-t px-2 text-sm text-muted-foreground">
+        <div className="box-content flex min-h-6 flex-wrap items-center justify-between gap-x-4 border-t px-2 text-xs text-muted-foreground">
             <div className="flex min-h-4 flex-wrap items-center gap-x-4">
                 {response ? <QuillOutputSummary localResponse={response} /> : null}
             </div>

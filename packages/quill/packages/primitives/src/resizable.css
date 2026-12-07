@@ -39,7 +39,9 @@
         transform: translateY(-50%);
     }
 
-    .quill-resizable__handle:hover::after {
+    /* A drag can leave the pointer off the handle, so the active state repeats the hover look. */
+    .quill-resizable__handle:hover::after,
+    .quill-resizable__handle[data-separator='active']::after {
         background-color: color-mix(in oklab, var(--primary) 10%, transparent);
     }
 
@@ -71,7 +73,8 @@
         rotate: 90deg;
     }
 
-    .quill-resizable__handle:hover > div {
+    .quill-resizable__handle:hover > div,
+    .quill-resizable__handle[data-separator='active'] > div {
         background-color: color-mix(in oklab, var(--primary) 80%, transparent);
     }
 }

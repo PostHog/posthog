@@ -25,7 +25,12 @@ export function QuillOutputEmptyState({
     singleStatement: boolean
 }): JSX.Element {
     return (
-        <Empty className="flex-1 border-0" data-attr="sql-editor-output-pane-empty-state">
+        // A short results panel scrolls the state rather than spilling it over the footer. Safe centering
+        // keeps its top reachable when it overflows.
+        <Empty
+            className="min-h-0 flex-1 justify-center-safe! overflow-y-auto border-0"
+            data-attr="sql-editor-output-pane-empty-state"
+        >
             <EmptyHeader>
                 <EmptyMedia variant="icon">
                     {kind === 'chart' ? (

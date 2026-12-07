@@ -79,6 +79,18 @@ export function normalizeSqlEditorLayout(raw: unknown): SqlEditorLayout {
     }
 }
 
+export function setInspectorOpen(layout: SqlEditorLayout, open: boolean): SqlEditorLayout {
+    return { ...layout, inspector: { ...layout.inspector, open } }
+}
+
+export function setInspectorSide(layout: SqlEditorLayout, side: SqlEditorInspectorSide): SqlEditorLayout {
+    return { ...layout, inspector: { ...layout.inspector, side } }
+}
+
+export function setResultsPlacement(layout: SqlEditorLayout, placement: SqlEditorResultsPlacement): SqlEditorLayout {
+    return { ...layout, results: { placement } }
+}
+
 export function setInspectorTabVisible(
     layout: SqlEditorLayout,
     tab: SqlEditorInspectorTab,

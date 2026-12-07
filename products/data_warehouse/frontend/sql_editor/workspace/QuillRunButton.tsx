@@ -16,9 +16,9 @@ import { keyBinds } from 'lib/components/Shortcuts/shortcuts'
 import { RunButtonHostProps, useRunButtonState } from 'scenes/data-warehouse/editor/useRunButtonState'
 import { Scene } from 'scenes/sceneTypes'
 
-export function QuillRunButton({ runQueryDisabledReason, ...hostProps }: RunButtonHostProps): JSX.Element {
-    const { showCancel, tooltip, loading, showRunOptions, onClick, runAtCursor, runInnermostSubquery } =
-        useRunButtonState(hostProps)
+export function QuillRunButton(hostProps: RunButtonHostProps): JSX.Element {
+    const { runQueryDisabledReason } = hostProps
+    const { showCancel, tooltip, loading, onClick, runOptions } = useRunButtonState(hostProps)
 
     const button = (
         <Shortcut
@@ -39,7 +39,7 @@ export function QuillRunButton({ runQueryDisabledReason, ...hostProps }: RunButt
                 {showCancel ? <IconStopFilled /> : <IconPlayFilled />}
                 {showCancel ? 'Cancel' : 'Run'}
                 {!showCancel ? (
-                    <KbdGroup aria-hidden="true" className={showRunOptions ? 'me-0.5' : undefined}>
+                    <KbdGroup aria-hidden="true" className={runOptions ? 'me-0.5' : undefined}>
                         <Kbd>⌘</Kbd>
                         <Kbd>↵</Kbd>
                     </KbdGroup>
@@ -48,7 +48,7 @@ export function QuillRunButton({ runQueryDisabledReason, ...hostProps }: RunButt
         </Shortcut>
     )
 
-    if (!showRunOptions) {
+    if (!runOptions) {
         return button
     }
 
@@ -72,14 +72,14 @@ export function QuillRunButton({ runQueryDisabledReason, ...hostProps }: RunButt
             </ButtonGroup>
             <DropdownMenuContent align="start">
                 <DropdownMenuGroup>
-                    <DropdownMenuItem onClick={runAtCursor}>
+                    <DropdownMenuItem onClick={runOptions.runAtCursor}>
                         Run query at cursor
                         <KbdGroup className="ml-auto">
                             <Kbd>⌘</Kbd>
                             <Kbd>↵</Kbd>
                         </KbdGroup>
                     </DropdownMenuItem>
-                    <DropdownMenuItem onClick={runInnermostSubquery}>
+                    <DropdownMenuItem onClick={runOptions.runInnermostSubquery}>
                         Run innermost subquery at cursor
                         <KbdGroup className="ml-auto">
                             <Kbd>⌘</Kbd>

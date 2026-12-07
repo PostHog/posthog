@@ -1,7 +1,6 @@
 import { Monaco } from '@monaco-editor/react'
 import { useActions, useValues } from 'kea'
 import type { editor as importedEditor } from 'monaco-editor'
-import type { ComponentProps } from 'react'
 
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { registerHogQLFormattingProvider } from 'lib/monaco/hogQLFormattingProvider'
@@ -10,7 +9,7 @@ import { databaseTableListLogic } from 'scenes/data-management/database/database
 import { sqlEditorVimLogic } from 'products/data_warehouse/frontend/shared/logics/sqlEditorVimLogic'
 import { registerSqlTableHover } from 'products/data_warehouse/frontend/shared/sqlTableHover'
 
-import { QueryPane } from './QueryPane'
+import type { QueryPaneEditorProps } from './QueryPaneEditor'
 import { sqlEditorLogic, tabModelPath } from './sqlEditorLogic'
 
 export interface QueryPaneHostOptions {
@@ -31,7 +30,7 @@ export function useQueryPaneProps({
     runQueryLoading,
     autoFocusQueryPane,
     captureQueryTelemetry,
-}: QueryPaneHostOptions): Omit<ComponentProps<typeof QueryPane>, 'constrainHeight'> {
+}: QueryPaneHostOptions): QueryPaneEditorProps {
     const logic = sqlEditorLogic({ tabId, captureQueryTelemetry })
     const {
         queryInput,

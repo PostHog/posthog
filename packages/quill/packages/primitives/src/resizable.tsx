@@ -23,14 +23,24 @@ function ResizablePanel({ ...props }: ResizablePrimitive.PanelProps): React.Reac
     return <ResizablePrimitive.Panel data-slot="resizable-panel" {...props} />
 }
 
-function ResizableHandle({
-    withHandle,
-    className,
-    ...props
-}: ResizablePrimitive.SeparatorProps & {
-    withHandle?: boolean
-}): React.ReactElement {
-    const elementRef = React.useRef<HTMLDivElement>(null)
+const ResizableHandle = React.forwardRef<
+    HTMLDivElement,
+    Omit<ResizablePrimitive.SeparatorProps, 'elementRef'> & {
+        withHandle?: boolean
+    }
+>(function ResizableHandle({ withHandle, className, ...props }, forwardedRef) {
+    const elementRef = React.useRef<HTMLDivElement | null>(null)
+    const setElementRef = React.useCallback(
+        (element: HTMLDivElement | null) => {
+            elementRef.current = element
+            if (typeof forwardedRef === 'function') {
+                forwardedRef(element)
+            } else if (forwardedRef) {
+                forwardedRef.current = element
+            }
+        },
+        [forwardedRef]
+    )
 
     React.useEffect(() => {
         const el = elementRef.current
@@ -48,14 +58,14 @@ function ResizableHandle({
         <ResizablePrimitive.Separator
             data-quill
             data-slot="resizable-handle"
-            elementRef={elementRef}
+            elementRef={setElementRef}
             className={cn('quill-resizable__handle flex items-center justify-center', className)}
             {...props}
         >
             {withHandle && <div />}
         </ResizablePrimitive.Separator>
     )
-}
+})
 
 /**
  * The look of `ResizableHandle` (a line with a pill) without a panel group, for an edge that resizes something

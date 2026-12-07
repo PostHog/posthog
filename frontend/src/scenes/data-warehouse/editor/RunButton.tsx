@@ -9,22 +9,14 @@ import { Scene } from 'scenes/sceneTypes'
 import { RunButtonHostProps, useRunButtonState } from './useRunButtonState'
 
 export function RunButton({
-    runQueryDisabledReason,
     scope = Scene.SQLEditor,
     ...hostProps
 }: RunButtonHostProps & {
     scope?: Scene.SQLEditor | Scene.BusinessIntelligence
 }): JSX.Element {
-    const {
-        showCancel,
-        hasChangesToRun,
-        tooltip,
-        loading,
-        showRunOptions,
-        onClick,
-        runAtCursor,
-        runInnermostSubquery,
-    } = useRunButtonState(hostProps, { allowRunOptions: scope !== Scene.BusinessIntelligence })
+    const { showCancel, hasChangesToRun, tooltip, loading, onClick, runOptions } = useRunButtonState(hostProps, {
+        allowRunOptions: scope !== Scene.BusinessIntelligence,
+    })
 
     return (
         <Shortcut
@@ -48,7 +40,7 @@ export function RunButton({
                 size="small"
                 tooltip={tooltip}
                 sideAction={
-                    showRunOptions
+                    runOptions
                         ? {
                               dropdown: {
                                   placement: 'bottom-end' as const,
@@ -56,14 +48,14 @@ export function RunButton({
                                       <>
                                           <LemonButton
                                               fullWidth
-                                              onClick={runAtCursor}
+                                              onClick={runOptions.runAtCursor}
                                               sideIcon={<span className="text-muted text-xs">⌘↵</span>}
                                           >
                                               Run query at cursor
                                           </LemonButton>
                                           <LemonButton
                                               fullWidth
-                                              onClick={runInnermostSubquery}
+                                              onClick={runOptions.runInnermostSubquery}
                                               sideIcon={<span className="text-muted text-xs">⌘⇧↵</span>}
                                           >
                                               Run innermost subquery at cursor
@@ -75,7 +67,7 @@ export function RunButton({
                         : undefined
                 }
                 loading={loading}
-                disabledReason={runQueryDisabledReason}
+                disabledReason={hostProps.runQueryDisabledReason}
             >
                 {showCancel ? 'Cancel' : 'Run'}
             </LemonButton>

@@ -7,6 +7,7 @@ import {
     DropdownMenuContent,
     DropdownMenuTrigger,
     Input,
+    Skeleton,
     TreeItemActions,
     TreeItemIcon,
     TreeItemLabel,
@@ -31,6 +32,14 @@ const formatRowCount = (count: number | undefined): string | null =>
         ? new Intl.NumberFormat('en', { notation: 'compact', compactDisplay: 'short' }).format(count).toLowerCase()
         : null
 
+const SKELETON_LABEL_WIDTHS = ['w-24', 'w-32', 'w-20']
+
+/** The logic numbers its skeleton rows at the end of their ids (`…-2/`), which picks each row's width. */
+function skeletonLabelWidth(id: string): string {
+    const index = Number(/-(\d+)\/$/.exec(id)?.[1] ?? 0)
+    return SKELETON_LABEL_WIDTHS[index % SKELETON_LABEL_WIDTHS.length]
+}
+
 export function QuillSchemaTreeRow({
     item,
     section,
@@ -46,6 +55,18 @@ export function QuillSchemaTreeRow({
 }): JSX.Element {
     const { searchText, expandedItemIds, editingDraftId } = useValues(queryDatabaseLogic)
     const { setPropertyDefinitionSearch, renameDraft, setEditingDraft } = useActions(queryDatabaseLogic)
+
+    if (item.type === 'loading-indicator') {
+        return (
+            <>
+                <TreeItemIcon>
+                    <Skeleton className="size-4" />
+                </TreeItemIcon>
+                <Skeleton className={`h-3 ${skeletonLabelWidth(item.id)}`} />
+                <span className="sr-only">{item.name}</span>
+            </>
+        )
+    }
     const record = item.record
     const isColumn = record?.type === 'column'
     const FieldIcon = isColumn ? getFieldTypeIconComponent(record?.field?.type) : null

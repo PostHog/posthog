@@ -42,7 +42,6 @@ import { LoadingBar } from 'lib/lemon-ui/LoadingBar'
 import { Resizer } from 'lib/lemon-ui/Resizer/Resizer'
 import { type ResizerLogicProps, resizerLogic } from 'lib/lemon-ui/Resizer/resizerLogic'
 import { Spinner } from 'lib/lemon-ui/Spinner/Spinner'
-import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { tryJsonParse } from 'lib/utils/json'
@@ -90,11 +89,7 @@ import { QuerySpeedTips } from './components/QuerySpeedTips'
 import { QueryTrustNotice } from './components/QueryTrustNotice'
 import { RESULTS_COPY_FORMATS, copyResults } from './outputPaneCopy'
 import { OutputTab, outputPaneLogic } from './outputPaneLogic'
-import { OutputErrorViewProps, OutputStateViews } from './outputStateViews'
-import { QuillOutputFooter } from './QuillOutputFooter'
-import { QUILL_OUTPUT_STATE_VIEWS } from './quillOutputStateViews'
-import { QuillOutputToolbar } from './QuillOutputToolbar'
-import { QuillSplitOutput } from './QuillSplitOutput'
+import { OutputErrorViewProps, OutputFooterProps, OutputStateViews, OutputSurface } from './outputSurface'
 import { sqlEditorLogic } from './sqlEditorLogic'
 import TabScroller from './TabScroller'
 
@@ -548,6 +543,7 @@ interface OutputPaneProps {
     showToolbar?: boolean
     biMode?: boolean
     onShareTab?: () => void
+    surface?: OutputSurface
 }
 
 /** The copyable text for a right-clicked grid cell, or null when the cell should fall through to the
@@ -570,15 +566,17 @@ export function extractGridCellValue(columnKey: string, row: Record<string, any>
     return String(value)
 }
 
-export function OutputPane({ tabId, showToolbar = true, biMode = false, onShareTab }: OutputPaneProps): JSX.Element {
+export function OutputPane({
+    tabId,
+    showToolbar = true,
+    biMode = false,
+    onShareTab,
+    surface = LEMON_OUTPUT_SURFACE,
+}: OutputPaneProps): JSX.Element {
     const { activeTab } = useValues(outputPaneLogic)
     const { setActiveTab } = useActions(outputPaneLogic)
-    const quillSurface = useQuillSurface()
-    const stateViews = quillSurface ? QUILL_OUTPUT_STATE_VIEWS : LEMON_OUTPUT_STATE_VIEWS
-    // The quill workspace draws one toolbar above the pane, for split view too, in place of the
-    // Lemon pane's per-section toolbars.
-    const showLemonToolbar = showToolbar && !quillSurface
-    const showQuillToolbar = showToolbar && quillSurface && !biMode
+    const { Toolbar, SplitOutput, Footer } = surface
+    const showSectionToolbars = showToolbar && !Toolbar
 
     const {
         sourceQuery,
@@ -822,7 +820,7 @@ export function OutputPane({ tabId, showToolbar = true, biMode = false, onShareT
         showVisualizationSettings: showToolbar && isChartSettingsPanelOpen,
         showQueryScan: !biMode,
         isEmbeddedMode,
-        stateViews,
+        surface,
     }
     const sharedActionsProps = {
         response,
@@ -864,8 +862,8 @@ export function OutputPane({ tabId, showToolbar = true, biMode = false, onShareT
             ) : null}
             <Content activeTab={OutputTab.Visualization} {...sharedContentProps} />
         </div>
-    ) : splitView && quillSurface ? (
-        <QuillSplitOutput renderContent={(tab) => <Content activeTab={tab} {...sharedContentProps} />} />
+    ) : splitView && SplitOutput ? (
+        <SplitOutput renderContent={(tab) => <Content activeTab={tab} {...sharedContentProps} />} />
     ) : splitView ? (
         <div className="flex flex-1 min-h-0 bg-dark @max-[48rem]/sql-output:flex-col @max-[48rem]/sql-output:overflow-y-auto">
             <div
@@ -874,7 +872,7 @@ export function OutputPane({ tabId, showToolbar = true, biMode = false, onShareT
                 // eslint-disable-next-line react/forbid-dom-props
                 style={{ width: splitPaneWidth, maxWidth: 'calc(100% - 16rem)' }}
             >
-                {showLemonToolbar ? (
+                {showSectionToolbars ? (
                     <div className="flex flex-row justify-between align-center w-full min-h-[41px] overflow-y-auto border-r">
                         <div className="flex min-h-[41px] gap-2 ml-4">
                             {splitToggle}
@@ -893,7 +891,7 @@ export function OutputPane({ tabId, showToolbar = true, biMode = false, onShareT
                 </div>
             </div>
             <div className="flex min-w-0 flex-1 flex-col bg-white dark:bg-black @max-[48rem]/sql-output:min-h-80 @max-[48rem]/sql-output:shrink-0">
-                {showLemonToolbar ? (
+                {showSectionToolbars ? (
                     <div className="flex flex-row justify-between align-center w-full min-h-[41px] overflow-y-auto">
                         <div className="flex min-h-[41px] gap-2 ml-4">
                             <OutputTabLabel tab={outputTabs[1]} active />
@@ -910,7 +908,7 @@ export function OutputPane({ tabId, showToolbar = true, biMode = false, onShareT
         </div>
     ) : (
         <>
-            {showLemonToolbar ? (
+            {showSectionToolbars ? (
                 <div className="flex flex-row justify-between align-center w-full min-h-[41px] overflow-y-auto">
                     <div className="flex min-h-[41px] gap-2 ml-4">
                         {splitToggle}
@@ -938,37 +936,20 @@ export function OutputPane({ tabId, showToolbar = true, biMode = false, onShareT
         <div
             className={clsx(
                 'OutputPane @container/sql-output flex flex-col w-full flex-1 min-h-0',
-                quillSurface ? 'OutputPane--quill bg-background' : 'bg-white dark:bg-black'
+                surface.rootClassName
             )}
         >
             {choosingChart ? (
-                <stateViews.ChoosingChart onSkip={skipRecommendation} />
+                <surface.stateViews.ChoosingChart onSkip={skipRecommendation} />
             ) : (
                 <>
-                    {showQuillToolbar ? (
-                        <QuillOutputToolbar
-                            activeTab={activeTab}
-                            onActiveTabChange={setActiveTab}
-                            {...sharedActionsProps}
-                        />
+                    {showToolbar && Toolbar && !biMode ? (
+                        <Toolbar activeTab={activeTab} onActiveTabChange={setActiveTab} {...sharedActionsProps} />
                     ) : null}
                     {outputContent}
                 </>
             )}
-            {quillSurface ? (
-                <QuillOutputFooter response={responseError ? undefined : response} speedTips={speedTips} />
-            ) : (
-                <div className="flex flex-wrap justify-between gap-x-4 px-2 border-t">
-                    <div className="flex min-h-4 flex-wrap items-center gap-x-4">
-                        {response && !responseError ? <LoadPreviewText localResponse={response} /> : null}
-                    </div>
-                    <div className="flex items-center gap-4">
-                        {speedTips}
-                        <ElapsedTime />
-                        <QueryExecutionDetails />
-                    </div>
-                </div>
-            )}
+            <Footer response={responseError ? undefined : response} speedTips={speedTips} />
             <RowDetailsModal
                 isOpen={!!selectedRow}
                 onClose={() => setSelectedRow(null)}
@@ -1218,6 +1199,21 @@ function LemonOutputEmpty({ kind }: { kind: 'results' | 'chart' }): JSX.Element 
     )
 }
 
+function LemonOutputFooter({ response, speedTips }: OutputFooterProps): JSX.Element {
+    return (
+        <div className="flex flex-wrap justify-between gap-x-4 px-2 border-t">
+            <div className="flex min-h-4 flex-wrap items-center gap-x-4">
+                {response ? <LoadPreviewText localResponse={response} /> : null}
+            </div>
+            <div className="flex items-center gap-4">
+                {speedTips}
+                <ElapsedTime />
+                <QueryExecutionDetails />
+            </div>
+        </div>
+    )
+}
+
 const LEMON_OUTPUT_STATE_VIEWS: OutputStateViews = {
     Empty: LemonOutputEmpty,
     NoRows: function LemonOutputNoRows() {
@@ -1251,6 +1247,15 @@ const LEMON_OUTPUT_STATE_VIEWS: OutputStateViews = {
     },
 }
 
+const LEMON_OUTPUT_SURFACE: OutputSurface = {
+    stateViews: LEMON_OUTPUT_STATE_VIEWS,
+    rootClassName: 'bg-white dark:bg-black',
+    chartFrameClassName: 'border-t',
+    Footer: LemonOutputFooter,
+    Toolbar: null,
+    SplitOutput: null,
+}
+
 const Content = ({
     activeTab,
     responseError,
@@ -1272,9 +1277,9 @@ const Content = ({
     showVisualizationSettings,
     showQueryScan,
     isEmbeddedMode,
-    stateViews,
+    surface,
 }: any): JSX.Element | null => {
-    const quillSurface = useQuillSurface()
+    const { stateViews } = surface as OutputSurface
     const { selectedDirectSource } = useValues(sqlEditorLogic)
     const { responseErrorObject } = useValues(dataNodeLogic)
     // dataNodeLogic's timer resets on every loadData dispatch, so a rerun issued while a
@@ -1354,7 +1359,12 @@ const Content = ({
         }
 
         return (
-            <div className={clsx('absolute inset-0 flex flex-col overflow-hidden', !quillSurface && 'border-t')}>
+            <div
+                className={clsx(
+                    'absolute inset-0 flex flex-col overflow-hidden',
+                    (surface as OutputSurface).chartFrameClassName
+                )}
+            >
                 <QueryTrustNotice warnings={response?.warnings} />
                 <div className="flex flex-col flex-1 min-h-0 hide-scrollbar overflow-auto">
                     <InternalDataTableVisualization
