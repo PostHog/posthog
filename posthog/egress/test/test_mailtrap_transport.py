@@ -9,7 +9,7 @@ from parameterized import parameterized
 from prometheus_client import REGISTRY
 
 from posthog.egress.limiter.policies import Priority, resolve_policy
-from posthog.egress.mailtrap.limiter import mailtrap_account_key
+from posthog.egress.mailtrap.limiter import mailtrap_budget_key
 from posthog.egress.mailtrap.transport import MailtrapEgressBudgetExhausted, mailtrap_request, mailtrap_token_scope
 
 _TOKEN = "invented0mailtrap0token0value000"
@@ -39,9 +39,10 @@ def _request_count(scope: str, status_code: str, endpoint: str = "/api/suppressi
     return REGISTRY.get_sample_value("egress_api_requests_total", labels) or 0
 
 
-def _get(path: str, scope: str, stream: bool = False) -> requests.Response:
+def _get(path: str, account: str | None, token: str = _TOKEN, stream: bool = False) -> requests.Response:
+    scope = mailtrap_token_scope(token, account)
     return mailtrap_request(
-        "GET", path, api_token=_TOKEN, source="test", scope=scope, timeout=5, priority=Priority.BATCH, stream=stream
+        "GET", path, api_token=token, source="test", scope=scope, timeout=5, priority=Priority.BATCH, stream=stream
     )
 
 
@@ -151,15 +152,30 @@ class TestMailtrapTransport(SimpleTestCase):
             assert len(mailtrap.calls) == 3
 
     @override_settings(MAILTRAP_EGRESS_PER_10_SECONDS_BUDGET=2, MAILTRAP_EGRESS_CONTACTS_PER_MINUTE_BUDGET=100)
-    def test_a_contacts_read_also_spends_the_accounts_general_budget(self) -> None:
-        account = str(uuid.uuid4().int % 10**9)
+    def test_a_contacts_read_also_spends_the_tokens_general_budget(self) -> None:
+        account, token = str(uuid.uuid4().int % 10**9), uuid.uuid4().hex
         with responses.RequestsMock() as mailtrap:
             mailtrap.add(responses.GET, f"{_HOST}/api/contacts", json={"data": []})
 
-            _get("/api/contacts", account)
-            _get("/api/contacts", account)
+            _get("/api/contacts", account, token)
+            _get("/api/contacts", account, token)
             with self.assertRaises(MailtrapEgressBudgetExhausted):
-                _get("/api/domains", account)
+                _get("/api/domains", account, token)
+
+            assert len(mailtrap.calls) == 2
+
+    @override_settings(MAILTRAP_EGRESS_PER_10_SECONDS_BUDGET=2)
+    def test_a_tokens_calls_share_one_general_budget_before_and_after_its_account_is_known(self) -> None:
+        account, token = str(uuid.uuid4().int % 10**9), uuid.uuid4().hex
+        with responses.RequestsMock() as mailtrap:
+            mailtrap.add(responses.GET, f"{_HOST}/api/accounts", json=[{"id": account}])
+            mailtrap.add(responses.GET, f"{_HOST}/api/domains", json={"data": []})
+
+            _get("/api/accounts", None, token)
+            _get("/api/domains", account, token)
+            # Mailtrap counts both against the token's limit, so a second counter would admit a call Mailtrap refuses.
+            with self.assertRaises(MailtrapEgressBudgetExhausted):
+                _get("/api/domains", account, token)
 
             assert len(mailtrap.calls) == 2
 
@@ -170,7 +186,8 @@ class TestMailtrapTransport(SimpleTestCase):
     )
     def test_each_budget_comes_from_the_setting_it_is_named_after(self) -> None:
         paths = ("/api/suppressions", "/api/contacts/lists", "/api/domains")
-        limits = {path: resolve_policy(mailtrap_account_key("1", path)).limits for path in paths}
+        scope = mailtrap_token_scope(_TOKEN, "1")
+        limits = {path: resolve_policy(mailtrap_budget_key(scope, path)).limits for path in paths}
 
         assert limits == {
             "/api/suppressions": ((3, 60.0),),

@@ -1,9 +1,9 @@
 """Mailtrap egress budgets, keyed by the Mailtrap account a token reads.
 
 Mailtrap meters the contacts and suppressions APIs per account, and every request per token. Imports in different
-projects can read the same account at the same time, so each call draws on a budget keyed by that account. Each API
-that Mailtrap meters on its own gets its own policy, so a contacts read never spends the suppressions budget, and every
-call also draws on the general budget.
+projects can read the same account at the same time, so a contacts or suppressions call draws on a budget keyed by
+that account, and every call draws on a general budget keyed by its token. A contacts read never spends the
+suppressions budget.
 The budgets sit at Mailtrap's documented limits, and the default reserve keeps a BATCH caller to 70% of each.
 
 Importing this module registers the policies as a side effect, so import it (directly or via ``consume_mailtrap_sync``)
@@ -57,19 +57,35 @@ def _limiter_domain(path_or_url: str) -> str:
     return MAILTRAP_DOMAIN
 
 
-def mailtrap_account_key(scope: str, url: str) -> str:
-    """Limiter key for the endpoint budget ``url`` draws on. ``scope`` is the account id, or a token's fingerprint
-    while the token's account isn't known yet."""
-    return f"{_limiter_domain(url)}:account:{scope}"
+def mailtrap_scope(account_id: str | None, token_fingerprint: str) -> str:
+    """The scope a call passes: the account it reads, empty while that isn't known, and its token's fingerprint."""
+    return f"{account_id or ''}|{token_fingerprint}"
+
+
+def mailtrap_scope_account(scope: str) -> str:
+    return scope.partition("|")[0]
+
+
+def mailtrap_budget_key(scope: str, url: str) -> str:
+    """Limiter key for the endpoint budget ``url`` draws on: the account's for contacts and suppressions, and the
+    token's for everything else, as Mailtrap meters them."""
+    domain = _limiter_domain(url)
+    account, _, token = scope.partition("|")
+    if domain == MAILTRAP_DOMAIN:
+        return f"{MAILTRAP_DOMAIN}:token:{token}"
+    if not account:
+        raise ValueError("A Mailtrap contacts or suppressions call needs the account it reads.")
+    return f"{domain}:account:{account}"
 
 
 def _keys(scope: str, url: str) -> list[str]:
     # The endpoint's own budget first: it is the smaller one, so a shed call spends nothing from the general budget.
-    return list(dict.fromkeys((mailtrap_account_key(scope, url), f"{MAILTRAP_DOMAIN}:account:{scope}")))
+    general = f"{MAILTRAP_DOMAIN}:token:{scope.partition('|')[2]}"
+    return list(dict.fromkeys((mailtrap_budget_key(scope, url), general)))
 
 
 def consume_mailtrap_sync(scope: str, url: str, *, priority: Priority, source: str) -> bool:
-    """Reserve one request against the account's budget for ``url`` and its general budget. Returns False when a
+    """Reserve one request against the budget for ``url`` and the token's general budget. Returns False when a
     budget, or this ``priority``'s reserved floor, is spent."""
     limiter = get_outbound_rate_limiter()
     return all(limiter.consume_sync(key, priority=priority, source=source) for key in _keys(scope, url))

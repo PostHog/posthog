@@ -8,16 +8,16 @@ The token picks the account, so no path names one. A request only ever goes to M
 `next_token` back as a parameter and never follows a URL from a response.
 """
 
-import json
 import time
 from collections.abc import Iterator, Mapping
 from typing import Any
 
+import orjson
 import requests
 
 from posthog.dataclasses import frozen
 from posthog.egress.limiter.policies import Priority
-from posthog.egress.mailtrap.limiter import admission_interval_mailtrap, mailtrap_account_key, pace_seconds_mailtrap
+from posthog.egress.mailtrap.limiter import admission_interval_mailtrap, mailtrap_budget_key, pace_seconds_mailtrap
 from posthog.egress.mailtrap.transport import MailtrapEgressBudgetExhausted, mailtrap_request, mailtrap_token_scope
 
 SUPPRESSION_PAGE_SIZE = 1000
@@ -30,8 +30,9 @@ TRANSIENT_RETRY_BASE_SECONDS = 2
 DEFAULT_TIMEOUT_SECONDS = 30
 EGRESS_SOURCE = "messaging_provider_import"
 USER_AGENT = "posthog-messaging-import/1.0"
-# Templates arrive in one response with their content, so a response's size is capped while it downloads.
-MAX_RESPONSE_BYTES = 50 * 1024 * 1024
+# Templates arrive in one response with their content, so a response's size is capped while it downloads. Parsing
+# takes several times the response's size, so the cap stays well under what one worker can hold.
+MAX_RESPONSE_BYTES = 10 * 1024 * 1024
 RESPONSE_CHUNK_BYTES = 64 * 1024
 STALLED_CURSOR_MESSAGE = "Mailtrap sent the same page position twice, so PostHog couldn't read the rest of the {what}."
 BROKEN_PAGE_MESSAGE = (
@@ -58,6 +59,10 @@ class MailtrapAccessDenied(MailtrapAPIError):
 
 class MailtrapRateLimited(MailtrapAPIError):
     """Mailtrap, or PostHog's budget for the account, kept asking the client to wait."""
+
+
+class MailtrapResponseTooLarge(MailtrapAPIError):
+    """A response past MAX_RESPONSE_BYTES, such as a template library too large for one import."""
 
 
 class MailtrapSeveralAccounts(MailtrapAPIError):
@@ -154,13 +159,12 @@ class MailtrapClient:
             token = next_after
 
     def get(self, path: str, params: Mapping[str, str | int] | None = None) -> Any:
-        return self._get(path, params, self.account_id())
+        return self._get(path, params, mailtrap_token_scope(self._api_token, self.account_id()))
 
     def account_id(self) -> str:
         """The account the token reads. A token that reads several, such as an organization token, raises
         MailtrapSeveralAccounts, because its reads would split one account's budget across tokens."""
         if self._account_id is None:
-            # Before the account is known, this read draws on a budget keyed on the token.
             rows = _rows(self._get("/api/accounts", None, mailtrap_token_scope(self._api_token)), "/api/accounts")
             ids = sorted({str(row["id"]) for row in rows if row.get("id") is not None})
             if len(ids) != 1:
@@ -223,7 +227,7 @@ class MailtrapClient:
         )
 
     def _pace(self, scope: str, path: str) -> None:
-        key = mailtrap_account_key(scope, path)
+        key = mailtrap_budget_key(scope, path)
         now = time.monotonic()
         wait = max(
             self._next_request_at.get(key, 0.0) - now, pace_seconds_mailtrap(scope, path, priority=Priority.BATCH)
@@ -262,8 +266,9 @@ def _parse(response: requests.Response, path: str) -> Any:
     for chunk in response.iter_content(RESPONSE_CHUNK_BYTES):
         body += chunk
         if len(body) > MAX_RESPONSE_BYTES:
-            raise MailtrapAPIError(f"Mailtrap's response for {path} is too large for one import.", status_code=status)
+            raise MailtrapResponseTooLarge(f"Mailtrap's response for {path} is too large for one import.", status)
     try:
-        return json.loads(body)
-    except ValueError:
+        # orjson parses the bytes as they are, where json would first decode them into a second, larger copy.
+        return orjson.loads(body)
+    except orjson.JSONDecodeError:
         raise MailtrapAPIError("Mailtrap sent an unexpected response.", status_code=status) from None
