@@ -5,8 +5,6 @@ from typing import Annotated
 
 from pydantic import Field
 
-from posthog.schema import MaxRecordingUniversalFilters
-
 from products.replay_vision.backend.facade.contracts import JsonValue
 
 # What the model reads, and the artifact the frontend gets.
@@ -81,13 +79,6 @@ def billing_sync_pending(lead: str) -> ToolReply:
     )
 
 
-def too_many_running(lead: str) -> ToolReply:
-    return refusal(
-        ToolError.CAPPED,
-        f"{lead}: too many scans are already running for this project. Try again in a few minutes.",
-    )
-
-
 def unexpected_error(action: str) -> ToolReply:
     # The model may relay this to the user, so it never carries the exception text.
     return refusal(ToolError.UNEXPECTED_ERROR, f"Something went wrong {action}. Please try again.")
@@ -110,39 +101,9 @@ ObservationId = Annotated[
     ),
 ]
 
-SessionIds = Annotated[
-    list[str],
-    Field(
-        description=(
-            "Session recording ids: the `session_id` values that filter_session_recordings or "
-            "search_replay_vision_observations return. Ask the user rather than guessing if you don't have them. "
-            "Don't substitute the recording open in the player for one the user asked about."
-        )
-    ),
-]
+MinScore = Annotated[float | None, Field(description="Scorers only: scores at or above this value.")]
 
-MinScore = Annotated[float | None, Field(description="Scorers only: keep scores at or above this value.")]
-
-MaxScore = Annotated[float | None, Field(description="Scorers only: keep scores at or below this value.")]
-
-_FILTERS_SHAPE = (
-    "Which recordings the scanner picks up, in the same shape as filter_session_recordings takes. Dates, "
-    "ordering and session ids don't apply: the schedule controls time, so leave them out."
-)
-
-NewRecordingsFilters = Annotated[
-    MaxRecordingUniversalFilters | None,
-    Field(description=f"{_FILTERS_SHAPE} Leave unset to scan every recording."),
-]
-
-ChangedRecordingsFilters = Annotated[
-    MaxRecordingUniversalFilters | None,
-    Field(description=f"Replaces the scanner's selection. {_FILTERS_SHAPE} Leave unset to keep the current one."),
-]
-
-SamplingRate = Annotated[
-    float, Field(description="Fraction of matching recordings to scan, 0 to 1. Lower this to control spend.")
-]
+MaxScore = Annotated[float | None, Field(description="Scorers only: scores at or below this value.")]
 
 ChangedSamplingRate = Annotated[
     float | None,

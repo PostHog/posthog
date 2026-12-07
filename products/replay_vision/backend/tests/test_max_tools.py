@@ -511,7 +511,7 @@ class TestSearchReplayVisionObservationsTool(BaseTest):
             content, artifact = await self._tool()._arun_impl(query="button", scanner_id=str(scanner.id))
 
         assert artifact["error"] == "embedding_unavailable"
-        assert "AI data processing" in content
+        assert "AI analysis of recordings" in content
 
 
 class TestReplayVisionChargeConfirmation(BaseTest):

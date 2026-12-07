@@ -31,15 +31,11 @@ from products.replay_vision.backend.experiment_variants import experiment_varian
 from products.replay_vision.backend.facade.contracts import JsonValue
 from products.replay_vision.backend.impact import compute_scanner_impact, create_affected_cohort
 from products.replay_vision.backend.max_tool_contracts import (
-    ChangedRecordingsFilters,
     ChangedSamplingRate,
     MaxScore,
     MinScore,
-    NewRecordingsFilters,
     ObservationId,
-    SamplingRate,
     ScannerId,
-    SessionIds,
     ToolError,
     ToolReply,
     billing_sync_pending,
@@ -48,7 +44,6 @@ from products.replay_vision.backend.max_tool_contracts import (
     refusal,
     scan_not_found,
     scanner_not_found,
-    too_many_running,
     unexpected_error,
 )
 from products.replay_vision.backend.models.replay_observation import (
@@ -378,7 +373,6 @@ class CompareReplayVisionVariantsTool(ReplayVisionGatesMixin, MaxTool):
 
     @database_sync_to_async
     def _compare(self, scanner_id: str) -> ToolReply:
-        # The same gate as the variants endpoint: the scanner's RBAC and its experiment's access.
         scanner = _ToolAccess(self._team, self.user_access_control).scanner_for_reading(scanner_id)
         if scanner is None:
             return scanner_not_found(scanner_id)
@@ -570,7 +564,7 @@ class SearchReplayVisionObservationsTool(ReplayVisionGatesMixin, MaxTool):
             return refusal(
                 ToolError.EMBEDDING_UNAVAILABLE,
                 "Couldn't run the search because the embedding service didn't respond. If this persists, check "
-                "that the organization has enabled AI data processing (Settings > AI).",
+                "that the organization has enabled AI analysis of recordings in organization settings.",
             )
 
         return await self._rank_and_format(
@@ -814,7 +808,13 @@ included. Recordings that can't be found are reported up front and are not scann
 
 
 class ScanSessionsArgs(BaseModel):
-    session_ids: SessionIds
+    session_ids: list[str] = Field(
+        description=(
+            "Session recording ids to scan: the `session_id` values that filter_session_recordings or "
+            "search_replay_vision_observations return. Ask the user rather than guessing if you don't have them. "
+            "Don't substitute the recording open in the player for one the user asked about."
+        )
+    )
     prompt: str | None = Field(
         default=None,
         description=(
@@ -1092,7 +1092,8 @@ def _read_request(
             lines.append(_result_line(session.observation))
             counts[str(session.observation.status)] += 1
         else:
-            reason = "".join(f": {reason}" for reason in unanswered_reasons(session))
+            reasons = unanswered_reasons(session)
+            reason = f": {reasons[0]}" if reasons else ""
             lines.append(f"- (session {session.session_id}) {session.state.value}{reason}")
             counts[session.state.value] += 1
         reported.add(session.session_id)
@@ -1321,7 +1322,7 @@ class RetryReplayVisionObservationTool(ReplayVisionGatesMixin, MaxTool):
                 ToolError.QUOTA_EXHAUSTED, "Not retried: this project's monthly Replay Vision credits are used up."
             )
         except Throttled:
-            return too_many_running("Not retried")
+            outcome = RetryOutcome.CAPPED
         if outcome is RetryOutcome.NOT_RETRYABLE:
             return refusal(ToolError.NOT_RETRYABLE, "Only failed or ineligible observations can be retried.")
         if outcome is RetryOutcome.ALREADY_RUNNING:
@@ -1330,7 +1331,10 @@ class RetryReplayVisionObservationTool(ReplayVisionGatesMixin, MaxTool):
                 "The previous run for that recording is still finishing. Try again in a moment.",
             )
         if outcome is RetryOutcome.CAPPED:
-            return too_many_running("Not retried")
+            return refusal(
+                ToolError.CAPPED,
+                "Not retried: too many scans are already running for this project. Try again in a few minutes.",
+            )
         if outcome is not RetryOutcome.STARTED:
             return refusal(ToolError.START_FAILED, "Couldn't start the retry. Try again in a moment.")
         return (
@@ -1478,6 +1482,11 @@ def _scanner_facts(scanner: ReplayScanner) -> str:
     )
 
 
+_RECORDINGS_FILTERS_SHAPE = (
+    "Which recordings the scanner picks up, in the same shape as filter_session_recordings takes. Dates, "
+    "ordering and session ids don't apply: the schedule controls time, so leave them out."
+)
+
 # The schedule owns time, and pinned session ids would turn a standing watch into a one-off scan.
 _SCANNER_QUERY_IGNORED_KEYS = ("date_from", "date_to", "limit", "order", "order_direction", "session_ids")
 
@@ -1606,8 +1615,13 @@ class CreateScannerArgs(BaseModel):
             "variant, which is what a comparison needs."
         ),
     )
-    recordings_filters: NewRecordingsFilters = None
-    sampling_rate: SamplingRate = 1.0
+    recordings_filters: MaxRecordingUniversalFilters | None = Field(
+        default=None, description=f"{_RECORDINGS_FILTERS_SHAPE} Leave unset to scan every recording."
+    )
+    sampling_rate: float = Field(
+        default=1.0,
+        description="Fraction of matching recordings to scan, 0 to 1. Lower this to control spend.",
+    )
     enabled: bool = Field(
         default=False,
         description=(
@@ -1793,7 +1807,8 @@ class CreateReplayVisionScannerTool(ReplayVisionGatesMixin, MaxTool):
         # checking only for enabled ones turned the disabled path into an unhandled exception.
         if not await self._consent_given():
             return no_ai_consent()
-        args = CreateScannerArgs(
+        # Already validated against `args_schema`, which may be the scoped subclass, so not validated again.
+        args = CreateScannerArgs.model_construct(
             name=name,
             prompt=prompt,
             scanner_type=scanner_type,
@@ -1861,10 +1876,10 @@ class CreateReplayVisionScannerTool(ReplayVisionGatesMixin, MaxTool):
         )
         if not isinstance(saved, ReplayScanner):
             return saved
-        scanner, enabled = saved, args.enabled
+        scanner = saved
         state = (
             "It's running and will scan new recordings as they arrive."
-            if enabled
+            if args.enabled
             else "It's turned off for now, so it isn't scanning or spending anything. Enable it when you're ready."
         )
         # The name stays out of `content`, which the model reads: it's user-editable from here on, and
@@ -1875,7 +1890,7 @@ class CreateReplayVisionScannerTool(ReplayVisionGatesMixin, MaxTool):
             {
                 "scanner_name": scanner.name,
                 "scanner_id": str(scanner.id),
-                "enabled": enabled,
+                "enabled": args.enabled,
             },
         )
 
@@ -1931,7 +1946,10 @@ class UpdateScannerArgs(BaseModel):
         description="New instruction for the scanner. Leave unset to keep the current one.",
     )
     sampling_rate: ChangedSamplingRate = None
-    recordings_filters: ChangedRecordingsFilters = None
+    recordings_filters: MaxRecordingUniversalFilters | None = Field(
+        default=None,
+        description=f"Replaces the scanner's selection. {_RECORDINGS_FILTERS_SHAPE} Leave unset to keep the current one.",
+    )
 
 
 class UpdateReplayVisionScannerTool(ReplayVisionGatesMixin, MaxTool):
