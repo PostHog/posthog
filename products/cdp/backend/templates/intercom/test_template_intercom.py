@@ -259,6 +259,14 @@ class TestTemplateIntercom(BaseHogFunctionTemplateTest):
                 "Error from intercom api (status 409): {'type': 'error.list', 'errors': [{'code': 'conflict', 'message': 'A contact matching those details already exists with id=abc123'}]}",
             ),
             (
+                "conflicting_contact_matches_mapped_email_but_not_lookup_email",
+                {"properties": {"email": "someone-else@example.com"}},
+                "A contact matching those details already exists with id=abc123",
+                {"status": 200, "body": {"id": "abc123", "email": "someone-else@example.com"}},
+                None,
+                "Error from intercom api (status 409): {'type': 'error.list', 'errors': [{'code': 'conflict', 'message': 'A contact matching those details already exists with id=abc123'}]}",
+            ),
+            (
                 "conflict_id_with_extra_path",
                 {},
                 "A contact matching those details already exists with id=abc123/tags",

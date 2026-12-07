@@ -111,9 +111,11 @@ if (user.body.total_count == 1) {
                     }
                 })
                 // Intercom also answers 409 for a duplicate external_id, which can belong to a contact with another email.
-                // Update the contact only when it already has the email this update sends, so that this path never changes a contact's email.
+                // Update the contact only when it already has both the lookup email and the email this update sends.
+                // This path then never changes a contact's email, nor reaches a contact the lookup email did not name.
                 if (existing.status < 400) {
-                    if (lower(existing.body.email ?? '') == lower(payload.email ?? '')) {
+                    let existingEmail := lower(existing.body.email ?? '')
+                    if (existingEmail == lower(inputs.email) and existingEmail == lower(payload.email ?? '')) {
                         res := fetch(f'https://{regions[inputs.oauth['app.region']]}/contacts/{contactId}', {
                             'method': 'PUT',
                             'headers': {
