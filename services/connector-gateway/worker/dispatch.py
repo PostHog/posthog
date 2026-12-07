@@ -315,6 +315,9 @@ class ForkserverDispatcher:
             return _exchange(sock, body, deadline)
 
 
+_REFUSALS = frozenset({ExitReason.DRAINING, ExitReason.BUSY, ExitReason.EXPIRED, ExitReason.FORK_FAILED})
+
+
 class _Expired(Exception):
     pass
 
@@ -358,6 +361,10 @@ def _exchange(sock: socket.socket, body: bytes, deadline: Deadline) -> Message:
                 if message.header.get("event") != EVENT_FORKED:
                     if cancelled:
                         raise _Cancelled()
+                    if forked and message.header.get("reason") in _REFUSALS:
+                        # Only the forkserver refuses, and only before a child runs. Once a child ran, a
+                        # refusal is a child's forgery that would make the router retry an action that ran.
+                        raise _ForkserverFailed("the child sent a refusal after it started", retry_safe=False)
                     return message
                 forked = True
                 metrics.CHILDREN_IN_FLIGHT.inc()

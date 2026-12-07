@@ -636,26 +636,12 @@ def _set_limit(kind: int, soft: int, hard: int) -> None:
     resource.setrlimit(kind, (min(soft, hard), hard))
 
 
-def _prefer_for_oom_kill() -> None:
-    # A process that is not dumpable cannot write its own oom_score_adj, so the child is dumpable for this write
-    # only, before it reads any call data. The score is a preference, so a runtime that refuses it is not fatal.
-    try:
-        _prctl(_PR_SET_DUMPABLE, 1)
-        try:
-            Path("/proc/self/oom_score_adj").write_text("1000")
-        finally:
-            _prctl(_PR_SET_DUMPABLE, 0)
-    except OSError:
-        pass
-
-
 def apply_child_limits(*, config: ForkserverConfig, expires_at: float) -> None:
     # A child that the forkserver outlives gets SIGKILL from the kernel. `no_new_privs` makes setuid binaries
     # run without their privileges.
     _prctl(_PR_SET_PDEATHSIG, signal.SIGKILL)
     _prctl(_PR_SET_NO_NEW_PRIVS, 1)
     _set_limit(resource.RLIMIT_CORE, 0, 0)
-    _prefer_for_oom_kill()
     # The child starts with all the forkserver mapped (Django, every source), so the limit is relative to it.
     address_space = _mapped_bytes() + config.memory_headroom_bytes
     _set_limit(resource.RLIMIT_AS, address_space, address_space)

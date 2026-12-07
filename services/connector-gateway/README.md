@@ -117,7 +117,7 @@ The test `test_full_bootstrap_has_one_thread_and_children_cannot_use_the_orm` ca
 | The call's deadline                                                                                  | The forkserver kills the child                                                         | `timeout`        |
 | `RLIMIT_AS`: the forkserver's mapped size at the fork + `CONNECTOR_GATEWAY_CHILD_MEMORY_HEADROOM_MB` | An allocation raises `MemoryError`                                                     | `resource_limit` |
 | `RLIMIT_CPU`: the deadline rounded up to whole seconds, + 1 (soft) and + 2 (hard)                    | `SIGXCPU`, then `SIGKILL`. Only work on several threads gets there before the deadline | `resource_limit` |
-| The pod's memory limit. A child sets `oom_score_adj` to 1000 where the runtime allows it             | The kernel's out-of-memory killer sends `SIGKILL`                                      | `resource_limit` |
+| The pod's memory limit                                                                               | The kernel's out-of-memory killer sends `SIGKILL`                                      | `resource_limit` |
 | `RLIMIT_NOFILE`: `CONNECTOR_GATEWAY_CHILD_OPEN_FILES`                                                | Opening a file or socket fails, and the handler sees the error                         | the handler's    |
 | `RLIMIT_CORE` 0, `PR_SET_NO_NEW_PRIVS`, `PR_SET_PDEATHSIG`                                           | No core files, no privileges from setuid binaries, the child dies with the forkserver  | none             |
 

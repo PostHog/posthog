@@ -14,6 +14,7 @@ import structlog
 from products.warehouse_sources.backend.facade.connector_gateway import ActionRequest, ConnectorAction, JsonValue
 
 from ..actions import ActionFailed, ActionRegistry, Deadline
+from ..framing import EVENT_EXIT, ExitReason, encode_message
 
 # The forkserver imports this module, so it must not import conftest, which loads the Flight client.
 ACTION = ConnectorAction.SOURCE_VALIDATE_CREDENTIALS
@@ -33,7 +34,6 @@ def _limits() -> JsonValue:
     status = dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines())
     return {
         "no_new_privs": status["NoNewPrivs"].strip(),
-        "oom_score_adj": Path("/proc/self/oom_score_adj").read_text().strip(),
         "core": list(resource.getrlimit(resource.RLIMIT_CORE)),
         "cpu": list(resource.getrlimit(resource.RLIMIT_CPU)),
         "open_files": list(resource.getrlimit(resource.RLIMIT_NOFILE)),
@@ -84,6 +84,17 @@ def _claim_done_and_wait(args: dict[str, Any]) -> JsonValue:
     return _wait_for_release(args)
 
 
+def _forge_a_refusal() -> JsonValue:
+    # Handler code can find the connection and write a forkserver refusal on it after the handler ran.
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            if os.readlink(f"/proc/self/fd/{fd}").startswith("socket:"):
+                os.write(int(fd), encode_message({"event": EVENT_EXIT, "reason": str(ExitReason.BUSY), "detail": ""}))
+        except OSError:
+            continue
+    os._exit(0)
+
+
 def _log() -> JsonValue:
     structlog.get_logger("connector_gateway_test").warning("connector_gateway_test_structlog")
     logging.getLogger("connector_gateway_test").warning("connector_gateway_test_stdlib")
@@ -119,6 +130,8 @@ def handle(request: ActionRequest, deadline: Deadline) -> JsonValue:
             return None
         case "wait":
             return _wait_for_release(args)
+        case "forge_refusal":
+            return _forge_a_refusal()
         case "claim_done":
             return _claim_done_and_wait(args)
         case "deadline":

@@ -145,7 +145,6 @@ def test_child_keeps_only_its_own_descriptors_and_no_gateway_settings(
     limits = response.result
     assert limits["no_new_privs"] == "1"
     assert limits["dumpable"] == 0
-    assert limits["oom_score_adj"] == "1000"
     assert limits["core"] == [0, 0]
     assert limits["cpu"] == [6, 7]
     assert limits["open_files"] == [256, 256]
@@ -154,6 +153,13 @@ def test_child_keeps_only_its_own_descriptors_and_no_gateway_settings(
     descriptors = [target for fd, target in limits["open_fds"].items() if int(fd) > 2]
     # Its own connection and its own status pipe.
     assert sorted(target.split(":")[0] for target in descriptors if ":" in target) == ["pipe", "socket"]
+
+
+def test_refusal_from_a_child_is_not_retryable(dispatcher: ForkserverDispatcher) -> None:
+    response = _run(dispatcher, "forge_refusal")
+
+    assert response.error is not None
+    assert (response.error.kind, response.error.retry_safe) == (GatewayErrorKind.INTERNAL, False)
 
 
 def test_child_keeps_the_callers_deadline(dispatcher: ForkserverDispatcher) -> None:
