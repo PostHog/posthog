@@ -224,23 +224,53 @@ export class CanvasDataService {
       input.distinctId ??
       (await this.getUserDistinctId()) ??
       FALLBACK_DISTINCT_ID;
-    const response = await fetch(`${apiHost}/i/v0/e/`, {
+    const sentAt = new Date().toISOString();
+    const uuid = globalThis.crypto.randomUUID();
+    const response = await fetch(`${apiHost}/i/v1/analytics/events`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+        "User-Agent": "posthog-canvas/1.0",
+        "PostHog-Sdk-Info": "posthog-canvas/1.0",
+        "PostHog-Attempt": "1",
+        "PostHog-Request-Id": globalThis.crypto.randomUUID(),
+        "PostHog-Request-Timestamp": sentAt,
+      },
       body: JSON.stringify({
-        api_key: apiKey,
-        event: input.event,
-        distinct_id: distinctId,
-        properties: {
-          ...input.properties,
-          $lib: "posthog-canvas",
-        },
+        created_at: sentAt,
+        batch: [
+          {
+            event: input.event,
+            uuid,
+            distinct_id: distinctId,
+            timestamp: sentAt,
+            properties: {
+              ...input.properties,
+              $lib: "posthog-canvas",
+            },
+          },
+        ],
       }),
     });
 
     if (!response.ok) {
       this.log.warn("Canvas capture failed", { status: response.status });
       throw new Error(`Capture failed (${response.status})`);
+    }
+    const outcome = (
+      (await response.json()) as {
+        results?: Record<string, { result: string; details?: string }>;
+      }
+    ).results?.[uuid];
+    // Capture answers with one result per event, so no ok or warning result means delivery is unconfirmed.
+    if (outcome?.result !== "ok" && outcome?.result !== "warning") {
+      this.log.warn("Canvas capture not stored", {
+        result: outcome?.result ?? "none",
+      });
+      throw new Error(
+        `Capture did not store the event (${outcome ? (outcome.details ?? outcome.result) : "no result"})`,
+      );
     }
     return { ok: true };
   }

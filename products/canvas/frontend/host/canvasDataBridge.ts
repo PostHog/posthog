@@ -297,23 +297,48 @@ export class CanvasDataBridge {
         if (!captureToken) {
             throw new Error('This project has no capture key')
         }
-        const response = await fetch(`${apiHostOrigin()}/i/v0/e/`, {
+        const sentAt = new Date().toISOString()
+        const uuid = crypto.randomUUID()
+        const response = await fetch(`${apiHostOrigin()}/i/v1/analytics/events`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+                Authorization: `Bearer ${captureToken}`,
+                'Content-Type': 'application/json',
+                'PostHog-Sdk-Info': `${CANVAS_CAPTURE_LIB}/1.0`,
+                'PostHog-Attempt': '1',
+                'PostHog-Request-Id': crypto.randomUUID(),
+                'PostHog-Request-Timestamp': sentAt,
+            },
             credentials: 'omit',
             body: JSON.stringify({
-                api_key: captureToken,
-                event,
-                distinct_id:
-                    (typeof input.distinctId === 'string' && input.distinctId) || distinctId || 'freeform-canvas',
-                properties: {
-                    ...(input.properties as Record<string, unknown> | undefined),
-                    $lib: CANVAS_CAPTURE_LIB,
-                },
+                created_at: sentAt,
+                batch: [
+                    {
+                        event,
+                        uuid,
+                        distinct_id:
+                            (typeof input.distinctId === 'string' && input.distinctId) ||
+                            distinctId ||
+                            'freeform-canvas',
+                        timestamp: sentAt,
+                        properties: {
+                            ...(input.properties as Record<string, unknown> | undefined),
+                            $lib: CANVAS_CAPTURE_LIB,
+                        },
+                    },
+                ],
             }),
         })
         if (!response.ok) {
             throw new Error(`Capture failed (${response.status})`)
+        }
+        const outcome = ((await response.json()) as { results?: Record<string, { result: string; details?: string }> })
+            .results?.[uuid]
+        // Capture answers with one result per event, so no ok or warning result means delivery is unconfirmed.
+        if (outcome?.result !== 'ok' && outcome?.result !== 'warning') {
+            throw new Error(
+                `Capture did not store the event (${outcome ? (outcome.details ?? outcome.result) : 'no result'})`
+            )
         }
         return { ok: true }
     }
