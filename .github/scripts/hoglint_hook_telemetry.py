@@ -21,7 +21,7 @@ The script always exits 0: telemetry never changes what a hook decides.
 
     hoglint_hook_telemetry.py <json file> --hook pre-commit --status <exit> [--started-ns <ns>]
         [--telemetry-opt-out <value>]
-    hoglint_hook_telemetry.py <json file> --hook pre-push --status <exit> --base <sha> --head <sha>
+    hoglint_hook_telemetry.py <json file> --hook pre-push --status <exit> --base <sha> --head <sha> --ref <ref>
         [--started-ns <ns>] [--telemetry-opt-out <value>]
 """
 
@@ -52,6 +52,8 @@ MAX_PAYLOAD_BYTES = 32 * 1024
 TELEMETRY_KEY_FILE = "hoglint-telemetry-key"
 # The hex text of 32 random bytes.
 TELEMETRY_KEY_LENGTH = 64
+# The pushed branch's name rides to the sender with the event and is hashed there, never sent.
+PUSHED_BRANCH = "pushed_branch"
 
 
 def fingerprint(row: dict[str, Any]) -> str:
@@ -273,10 +275,23 @@ def keyed(key: bytes, text: str, length: int) -> str:
     return hmac.new(key, text.encode(), hashlib.sha256).hexdigest()[:length]
 
 
-def worktree_branch_key(key: bytes) -> str:
+def worktree_branch_key(key: bytes, branch: str | None) -> str:
     """Groups the runs of one worktree and branch, because one person can run several agents in
-    parallel under one anonymous id."""
-    return keyed(key, f"{git_text('rev-parse', '--show-toplevel')}\0{git_text('branch', '--show-current')}", 16)
+    parallel under one anonymous id. A push names its branch, which need not be the checked-out one."""
+    if branch is None:
+        branch = git_text("branch", "--show-current")
+    return keyed(key, f"{git_text('rev-parse', '--show-toplevel')}\0{branch}", 16)
+
+
+def pushed_branch(ref: str) -> str:
+    """The local branch a pushed ref line names. A source that is no branch, such as a commit or a
+    reflog entry, groups with the runs on a detached HEAD, where `git branch --show-current` is
+    empty too."""
+    if ref == "HEAD":
+        return git_text("branch", "--show-current")
+    if ref.startswith("refs/heads/"):
+        return ref.removeprefix("refs/heads/")
+    return ""
 
 
 def installed_version(package: str) -> str | None:
@@ -293,11 +308,13 @@ def event_properties(properties: dict[str, Any]) -> dict[str, Any]:
     from hogli_commands.telemetry_props import invocation_identity_properties
 
     key = telemetry_key()
+    properties = dict(properties)
+    branch = properties.pop(PUSHED_BRANCH, None)
     return {
         **properties,
         "fingerprints": [keyed(key, value, 12) for value in properties.get("fingerprints", [])],
         "hoglint_version": installed_version("hoglint"),
-        "worktree_branch_key": worktree_branch_key(key),
+        "worktree_branch_key": worktree_branch_key(key, branch),
         "os": platform.system(),
         **invocation_identity_properties(),
     }
@@ -337,6 +354,8 @@ def print_event(properties: dict[str, Any], hook: str) -> None:
 
 def report_run(args: argparse.Namespace) -> None:
     properties = run_properties(args)
+    if args.ref is not None:
+        properties[PUSHED_BRANCH] = pushed_branch(args.ref)
     if os.environ.get(DRY_RUN_ENV) == "1":
         print_event(properties, args.hook)
         return
@@ -350,6 +369,7 @@ def main() -> int:
     parser.add_argument("--status", type=int, default=0, help="hoglint's exit code")
     parser.add_argument("--base", help="pre-push: the merge base hoglint compared against")
     parser.add_argument("--head", help="pre-push: the pushed commit")
+    parser.add_argument("--ref", help="pre-push: the local ref or source the push names")
     parser.add_argument("--started-ns", help="the time the hook started hoglint, from time.time_ns()")
     parser.add_argument(
         "--telemetry-opt-out",

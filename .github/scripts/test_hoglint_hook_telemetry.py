@@ -259,7 +259,7 @@ class TestTelemetrySender:
     RAW_FINGERPRINT = "910b98787de0e8940def4d89512c6b45b29f958253bbc55a640e0842a62544cd"
 
     def sent_events(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, active: bool
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, active: bool, pushed_ref: str | None = None
     ) -> list[tuple[str, dict[str, Any]]]:
         # The script tests run without hogli installed, so a stand-in for hogli's client records
         # what the child hands to it.
@@ -279,7 +279,9 @@ class TestTelemetrySender:
         if not (tmp_path / ".git").exists():
             git_in(tmp_path, "init", "-q")
         monkeypatch.chdir(tmp_path)
-        event = {"outcome": "blocked", "fingerprints": [self.RAW_FINGERPRINT]}
+        event: dict[str, Any] = {"outcome": "blocked", "fingerprints": [self.RAW_FINGERPRINT]}
+        if pushed_ref is not None:
+            event[hoglint_hook_telemetry.PUSHED_BRANCH] = hoglint_hook_telemetry.pushed_branch(pushed_ref)
         monkeypatch.setattr(sys, "stdin", types.SimpleNamespace(read=lambda *_: json.dumps(event)))
         assert hoglint_hook_telemetry.send_telemetry() == 0
         return sent
@@ -298,6 +300,19 @@ class TestTelemetrySender:
         assert properties["actor"] == "agent"
         assert properties["git_hook"] == "pre-push"
         assert len(str(properties["worktree_branch_key"])) == 16
+
+    def test_a_push_groups_with_the_branch_it_pushes_and_never_sends_its_name(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        git_in(tmp_path, "init", "-q", "-b", "main")
+        [(_, commit)] = self.sent_events(monkeypatch, tmp_path, active=True)
+        keys = {}
+        for ref in ["HEAD", "refs/heads/main", "refs/heads/feature", "HEAD@{1 minute ago}"]:
+            [(_, push)] = self.sent_events(monkeypatch, tmp_path, active=True, pushed_ref=ref)
+            assert hoglint_hook_telemetry.PUSHED_BRANCH not in push
+            keys[ref] = push["worktree_branch_key"]
+        assert keys["HEAD"] == keys["refs/heads/main"] == commit["worktree_branch_key"]
+        assert len({keys["refs/heads/main"], keys["refs/heads/feature"], keys["HEAD@{1 minute ago}"]}) == 3
 
     # pytest's parametrize, because parameterized does not pass pytest fixtures.
     @pytest.mark.parametrize("left_behind", [None, b"", b"0123"], ids=["no_key_yet", "empty_key", "short_key"])
