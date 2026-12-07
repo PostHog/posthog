@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import time_machine
 from posthog.test.base import APIBaseTest, BaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
@@ -593,16 +593,19 @@ class TestConversationEvents(BaseTest):
 
     @parameterized.expand(
         [
-            ("current_org_is_the_newer_membership", "newer", "newer"),
-            ("no_current_org", None, "older"),
-            ("current_org_is_not_a_membership", "elsewhere", "older"),
+            ("current_org_is_the_newer_membership", "newer", None, "newer"),
+            ("no_current_org", None, None, "older"),
+            ("current_org_is_not_a_membership", "elsewhere", None, "older"),
+            # The current project's organization wins, so the organization and project groups match.
+            ("current_project_is_in_another_membership", "older", "newer", "newer"),
         ]
     )
     @patch("products.conversations.backend.events.capture_internal")
     @patch("products.conversations.backend.events.get_persons_by_distinct_ids")
     def test_capture_ticket_created_multi_org_requester_gets_current_org(
-        self, _name, current_org, expected_org, mock_get_persons, mock_capture
+        self, _name, current_org, current_project_org, expected_org, mock_get_persons, mock_capture
     ):
+        from posthog.models import Team
         from posthog.models.person.person import Person
 
         orgs = {
@@ -611,10 +614,18 @@ class TestConversationEvents(BaseTest):
             "elsewhere": Organization.objects.create(name="Org They Left"),
         }
         person_user = User.objects.create(email="customer@example.com", distinct_id="customer-123")
-        OrganizationMembership.objects.create(user=person_user, organization=orgs["older"])
+        # The older membership is created second, so only `joined_at` makes it the oldest.
         OrganizationMembership.objects.create(user=person_user, organization=orgs["newer"])
+        older = OrganizationMembership.objects.create(user=person_user, organization=orgs["older"])
+        OrganizationMembership.objects.filter(pk=older.pk).update(joined_at=older.joined_at - timedelta(days=365))
+        current_project = (
+            Team.objects.create(organization=orgs[current_project_org], name="Customer project")
+            if current_project_org
+            else None
+        )
         person_user.current_organization = orgs[current_org] if current_org else None
-        person_user.save(update_fields=["current_organization"])
+        person_user.current_team = current_project
+        person_user.save(update_fields=["current_organization", "current_team"])
 
         mock_get_persons.return_value = [Person(team_id=self.team.id, is_identified=True)]
 
@@ -622,6 +633,7 @@ class TestConversationEvents(BaseTest):
 
         groups = mock_capture.call_args.kwargs["properties"]["$groups"]
         assert groups["organization"] == str(orgs[expected_org].id)
+        assert groups.get("project") == (str(current_project.uuid) if current_project else None)
         self.ticket.refresh_from_db()
         assert self.ticket.organization_id == str(orgs[expected_org].id)
 
