@@ -706,6 +706,11 @@ class MissingDates(StrEnum):
     ZERO = "zero"
 
 
+class PivotInitialState(StrEnum):
+    EXPANDED = "expanded"
+    COLLAPSED = "collapsed"
+
+
 class BIDateBucket(StrEnum):
     MINUTE = "minute"
     HOUR = "hour"

@@ -6931,6 +6931,11 @@
                     "$ref": "#/definitions/BIPaneSettings",
                     "description": "Split the returned groups into charts using these ordered dimension IDs."
                 },
+                "pivotInitialState": {
+                    "description": "Initial state of row and column groups, including on dashboard tiles. Unset means expanded.",
+                    "enum": ["expanded", "collapsed"],
+                    "type": "string"
+                },
                 "querySnapshot": {
                     "$ref": "#/definitions/HogQLQuery",
                     "description": "Executable catalog query snapshot. Dates and grouping belong to the definition, not the shelves."

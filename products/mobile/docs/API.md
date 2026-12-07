@@ -120,7 +120,7 @@ the phone shows no code context.
 ## Session replay
 
 `src/api/recordings.ts`, `src/api/replayVision.ts` and `src/api/replayVideo.ts`. Types are written by hand and name the
-serializers they mirror: `SessionRecordingSerializer` in `products/session_replay/backend/api/session_recording_api.py`,
+serializers they mirror: `SessionRecordingSerializer` in `products/session_replay/backend/presentation/views/recording_serializers.py`,
 `ReplayObservationSerializer`, `InlineScanResponseSerializer` and `WatchFeedResponseSerializer` in
 `products/replay_vision/backend/api/`, and `ExportedAssetSerializer` in `products/exports/backend/api/exports.py`. The
 summary's `model_output` follows `SummarizerOutput` in `products/replay_vision/backend/core/scanners/summarizer.py`.

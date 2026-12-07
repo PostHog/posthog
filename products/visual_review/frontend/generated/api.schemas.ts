@@ -459,6 +459,10 @@ export interface RunApi {
     readonly gate: RunGateEnumApi
     /** How many open approvals this run rests on have a baseline that changed after the approval, because another pull request merged a different picture for the same snapshot. A run that would pass gets a failing commit status while this is above 0. Update the branch and review the new run. Only for current `commit_status` pull request runs, and only on the single-run read: 0 elsewhere and in lists. */
     readonly stale_approval_count: number
+    /** The identifiers of the snapshots counted in `stale_approval_count`, sorted. Empty wherever `stale_approval_count` is 0. */
+    readonly stale_approval_identifiers: readonly string[]
+    /** Whether a finalize leaves the run red because of stale approvals. False when finalizing replaces each of them, which happens when another merge landed the same picture this run shows for the snapshot. When true, update the branch and review the new run instead. */
+    readonly stale_approvals_block_finalize: boolean
     id: string
     repo_id: string
     status: string
