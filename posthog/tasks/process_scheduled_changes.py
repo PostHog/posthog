@@ -344,6 +344,8 @@ def process_scheduled_changes() -> None:
                             scheduled_change.change_request = new_change_request
                             scheduled_change.scheduled_at = next_run
                             scheduled_change.last_executed_at = now
+                            # A failure of an earlier occurrence does not describe the next one.
+                            scheduled_change.failure_reason = None
                             scheduled_change.save()
                     else:
                         # One-time schedule: mark as completed

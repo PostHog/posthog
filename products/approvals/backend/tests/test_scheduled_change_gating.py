@@ -950,14 +950,18 @@ class TestScheduledChangeGating(APIBaseTest):
         FeatureFlag.objects.filter(pk=flag.pk).update(version=(flag.version or 0) + 1)
 
         process_scheduled_changes()
-        process_scheduled_changes()
 
         scheduled.refresh_from_db()
         failure = json.loads(scheduled.failure_reason or "{}")
         assert failure["error_type"] == "PreconditionFailed"
+        assert failure["will_retry"] is recurring
         assert FeatureFlag.objects.get(pk=flag.pk).active is False
+
+        process_scheduled_changes()
+
+        scheduled.refresh_from_db()
         if recurring:
-            assert failure["will_retry"] is True
+            assert scheduled.failure_reason is None
             assert scheduled.failure_count == 0
             assert scheduled.executed_at is None
             assert scheduled.scheduled_at > timezone.now()
@@ -965,5 +969,4 @@ class TestScheduledChangeGating(APIBaseTest):
             assert scheduled.change_request.id != approved_cr.id
             assert scheduled.change_request.state == ChangeRequestState.PENDING
         else:
-            assert failure["will_retry"] is False
             assert scheduled.executed_at is not None

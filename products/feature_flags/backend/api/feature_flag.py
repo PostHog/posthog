@@ -3464,17 +3464,15 @@ class FeatureFlagSerializer(
             self._reject_restricted_dependents(_transitive_dependent_flags(flag))
         if not writes_filters:
             return
-        hidden_cohort = self._added_hidden_cohort(serializer_data["filters"], flag.filters or {})
-        if hidden_cohort is not None:
-            raise _cohort_access_denied(hidden_cohort)
-        # The hidden-cohort check counts a missing cohort as viewable. A later cohort could take that id.
-        # The schedule would then fire without checking the new cohort's view access.
+        # The schedule fires without checking view access, so it may not add a missing cohort that a later cohort could take the id of.
         added_ids = {
             key[0] for key in _cohort_references(serializer_data["filters"]) - _cohort_references(flag.filters or {})
         }
         added_cohorts = _load_condition_cohort_objects(added_ids, flag.team.project_id)
-        viewable_ids = {pk for pk, viewable in self._cohort_viewable.items() if viewable}
+        viewable_ids = _viewable_cohort_ids(added_cohorts.values(), self.context.get("request"))
         for cohort_id in added_ids:
+            if cohort_id in added_cohorts and cohort_id not in viewable_ids:
+                raise _cohort_access_denied(cohort_id)
             _validate_cohort_reference(cohort_id, added_cohorts, viewable_ids)
         self._reject_unreadable_targeting(
             # The builder only returns filters for a config version 1 flag, so the guarded v1 read cannot raise.

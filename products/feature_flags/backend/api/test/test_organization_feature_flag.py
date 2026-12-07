@@ -4078,6 +4078,24 @@ class TestOrganizationFeatureFlagCopySchedules(APIBaseTest):
         if not expect_copied:
             self.assertIn("properties or cohorts you don't have access to", result["schedule_copy_warning"])
 
+    def test_copy_flag_schedule_with_a_missing_cohort_warns_that_it_does_not_exist(self):
+        ScheduledChange.objects.create(
+            record_id=str(self.feature_flag.id),
+            model_name=ScheduledChange.AllowedModels.FEATURE_FLAG,
+            payload=_add_release_condition_payload([{"key": "id", "type": "cohort", "value": 999999}]),
+            scheduled_at=timezone.now() + timedelta(days=1),
+            team=self.team_1,
+            created_by=self.user,
+        )
+
+        response = self._post_copy_flag(copy_schedule=True)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        result = response.json()["success"][0]
+        self.assertIn("uses a cohort that doesn't exist or has been deleted", result["schedule_copy_warning"])
+        copied_flag = FeatureFlag.objects.get(key=self.feature_flag_key, team=self.team_2)
+        self.assertFalse(ScheduledChange.objects.filter(record_id=str(copied_flag.id), team=self.team_2).exists())
+
     def test_copy_flag_schedule_unresolved_dependency_warning_skips_unsafe_schedule(self):
         ScheduledChange.objects.create(
             record_id=str(self.feature_flag.id),
