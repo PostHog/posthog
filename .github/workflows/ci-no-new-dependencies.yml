@@ -1,0 +1,36 @@
+name: No new dependencies
+
+on:
+    pull_request:
+        paths:
+            - '.github/workflows/ci-no-new-dependencies.yml'
+            - '.github/scripts/check-no-new-dependencies.py'
+            - '**/package.json'
+            - '**/pyproject.toml'
+            - '**/requirements*.txt'
+            - '**/go.mod'
+            - '**/Cargo.toml'
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+    cancel-in-progress: true
+
+permissions:
+    contents: read
+
+jobs:
+    check:
+        name: No new dependencies
+        runs-on: ubuntu-24.04
+        timeout-minutes: 5
+
+        steps:
+            # HEAD is the merge commit of the pull request and HEAD^1 is the base. The script reads
+            # both trees from git objects, so it needs the parent commit and no history beyond it.
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+              with:
+                  fetch-depth: 2
+                  persist-credentials: false
+
+            - name: Check for new third-party dependencies
+              run: python3 .github/scripts/check-no-new-dependencies.py --against HEAD^1

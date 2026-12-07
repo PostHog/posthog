@@ -58,6 +58,12 @@ rules:
           - '/actions/setup-uv/'
       owners: team-devex
       sensitive: true
+    # The exemption list in the script is the approval record for a new third-party dependency.
+    - match:
+          - '/workflows/ci-no-new-dependencies.yml'
+          - '/scripts/check-no-new-dependencies.py'
+      owners: team-security
+      sensitive: true
     - match: '/shared-image-releases.yaml'
       owners:
           - team-devex
