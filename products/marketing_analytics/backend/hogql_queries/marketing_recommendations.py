@@ -1106,12 +1106,12 @@ class _Recommender:
             actions.append(f"turn off {label}")
             conversions = f"{spend.conversions:,.2f}".rstrip("0").rstrip(".")
             findings.append(
-                f"Its ads on {label} cost {self._money(spend.cost / spend.conversions)} per conversion "
+                f"Its ads on {label} cost {self._money(spend.cost / spend.conversions)} per Google Ads conversion "
                 f"({self._money(spend.cost)} for {conversions} conversion{'' if conversions == '1' else 's'}), "
                 f"against {self._money(search_cpa)} on Google Search."
                 if spend.conversions
-                else f"Its ads on {label} cost {self._money(spend.cost)} with no conversions, against "
-                f"{self._money(search_cpa)} per conversion on Google Search."
+                else f"Its ads on {label} cost {self._money(spend.cost)} with no Google Ads conversions, against "
+                f"{self._money(search_cpa)} per Google Ads conversion on Google Search."
             )
             checkboxes.append(checkbox)
             savings += spend.cost - spend.conversions * search_cpa
