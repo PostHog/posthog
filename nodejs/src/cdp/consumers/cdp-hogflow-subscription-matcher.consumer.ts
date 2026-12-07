@@ -1266,9 +1266,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         )
     }
 
-    // Every goal a watcher of the team can hold: each goal its workflows have had live, plus the current goals of
-    // its cached flows. 'any' while the goals may be missing one: shortly after a flow change, or when the last
-    // read is too old.
     // A watcher pinned before signing has no signatures, while the stored goal of the same program gets them from
     // Django. A signature only checks out for the same bytecode and team, so taking it trusts no other code.
     private withStoredGoalSignatures(teamId: number, goal: PinnedConversionGoal): PinnedConversionGoal {
@@ -1287,6 +1284,9 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         }
     }
 
+    // Every goal a watcher of the team can hold: each goal its workflows have had live, plus the current goals of
+    // its cached flows. 'any' while the goals may be missing one: shortly after a flow change, or when the last
+    // read is too old.
     private pinnedGoalsForTeam(teamId: number, flows: HogFlow[]): PinnedGoalEntry[] | 'any' {
         if (!this.pinnedGoalsFresh() || this.pinnedGoalChanges.has(teamId)) {
             return 'any'
@@ -1355,10 +1355,22 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                 pinnedGoalsByTeam.set(row.team_id, entries)
             }
             const existing = entries.get(entry.key)
-            // Equal goals keep the version that matches any event name.
-            if (!existing || (existing.eventNames && entry.eventNames === null)) {
+            if (!existing) {
                 entries.set(entry.key, entry)
+                continue
             }
+            // Equal goals keep the version that matches any event name. They hold the same bytecode, so a signature
+            // either one carries checks out for both.
+            const kept = existing.eventNames && entry.eventNames === null ? entry : existing
+            const other = kept === entry ? existing : entry
+            entries.set(entry.key, {
+                ...kept,
+                goal: {
+                    ...kept.goal,
+                    properties_sig: kept.goal.properties_sig ?? other.goal.properties_sig,
+                    events_sigs: kept.goal.events_sigs ?? other.goal.events_sigs,
+                },
+            })
         }
         // A team over the cap looks up every event, so its goals are not kept.
         const teamsOverGoalCap = new Set<number>()

@@ -2138,6 +2138,21 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                     eventBytecode('wuc_cancelled'),
                     true,
                 ],
+                [
+                    'counts when another workflow stores the same program unsigned and is read first',
+                    [
+                        {
+                            ...signedGoalRow(eventBytecode('wuc_cancelled')),
+                            id: 'goal-unsigned',
+                            hog_flow_id: 'flow-2',
+                            goal: { events: [eventBytecode('wuc_cancelled')] },
+                            event_names: null,
+                        },
+                        signedGoalRow(eventBytecode('wuc_cancelled')),
+                    ],
+                    eventBytecode('wuc_cancelled'),
+                    true,
+                ],
                 ['is refused when no stored goal is signed', [], eventBytecode('wuc_cancelled'), false],
                 [
                     'is refused when only a different program is signed',
