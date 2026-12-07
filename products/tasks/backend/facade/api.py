@@ -194,10 +194,12 @@ from products.tasks.backend.logic.services.space_setup import (
     space_setup_task_title,
 )
 from products.tasks.backend.logic.services.thread_forwarding import (
+    THREAD_FORWARD_ID_PREFIX as THREAD_FORWARD_ID_PREFIX,
     claim_thread_message_forward,
     confirm_thread_message_forward,
     release_thread_message_forward,
     release_warm_activation_claim,
+    thread_forward_signal_id,
 )
 from products.tasks.backend.logic.services.unattended_plan import (
     can_bill_plan_unattended as can_bill_plan_unattended,
@@ -13364,7 +13366,7 @@ def forward_thread_message(
     content = f"[Thread comment from {author_name}] {message.content}"
     # Signal outside the claim's transaction: a warm run's claim locks the task and run rows until commit.
     outcome = "signal_failed"
-    forward_id = str(uuid4())
+    forward_id = thread_forward_signal_id(message.id)
     try:
         if signal_task_run_user_message(
             run.id,

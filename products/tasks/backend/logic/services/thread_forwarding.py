@@ -16,6 +16,7 @@ logger = structlog.get_logger(__name__)
 ClaimOutcome = Literal["claimed", "not_found", "already_forwarded", "no_run"]
 
 UNCONFIRMED_CLAIM_TIMEOUT = timedelta(minutes=5)
+THREAD_FORWARD_ID_PREFIX = "thread-forward:"
 
 
 @frozen
@@ -81,3 +82,7 @@ def release_warm_activation_claim(run_id: UUID, team_id: int, message_id: str) -
         state.pop("warm_activation_message_id", None)
         run.state = state
         run.save(update_fields=["state", "updated_at"])
+
+
+def thread_forward_signal_id(message_id: UUID) -> str:
+    return f"{THREAD_FORWARD_ID_PREFIX}{message_id}"
