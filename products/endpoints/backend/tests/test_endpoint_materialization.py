@@ -21,11 +21,13 @@ from posthog.hogql.errors import QueryError
 from posthog.hogql.query import execute_hogql_query
 
 from posthog.constants import RETENTION_FIRST_EVER_OCCURRENCE, TREND_FILTER_TYPE_EVENTS, AvailableFeature
+from posthog.models import OrganizationMembership
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.models.team.team_revenue_analytics_config import TeamRevenueAnalyticsConfig
 from posthog.sync import database_sync_to_async
 
+from products.access_control.backend.facade.testing import create_access_control
 from products.data_modeling.backend.facade.api import (
     UnsatisfiableFrequencyError,
     clamp_dag_targets_to_plan_floor,
@@ -2855,6 +2857,49 @@ class TestEndpointMaterialization(ClickhouseTestMixin, APIBaseTest):
         self.assertFalse(user_saved_query.is_materialized)
         version = endpoint.get_version()
         self.assertIsNone(version.saved_query_id)
+
+    @parameterized.expand([("current_version", {}), ("explicit_version", {"version": 1})])
+    def test_enable_materialization_refuses_a_source_the_user_cannot_read(self, _name, version_target):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        table = DataWarehouseTable.objects.create(
+            team=self.team,
+            name="denied_source",
+            columns={"id": {"hogql": "StringDatabaseField", "clickhouse": "String", "valid": True}},
+            format=DataWarehouseTable.TableFormat.Parquet,
+            url_pattern="s3://test-bucket/denied-source/*.parquet",
+        )
+        create_access_control(
+            team_id=self.team.pk,
+            resource="warehouse_table",
+            resource_id=str(table.id),
+            access_level="none",
+            organization_member_id=self.organization_membership.id,
+        )
+        endpoint = create_endpoint_with_version(
+            name="denied-source-endpoint",
+            team=self.team,
+            query={"kind": "HogQLQuery", "query": "SELECT id FROM denied_source"},
+            created_by=self.user,
+            is_active=True,
+        )
+
+        with mock.patch("posthog.hogql.database.database.feature_enabled_or_false", return_value=True):
+            response = self.client.patch(
+                f"/api/environments/{self.team.id}/endpoints/{endpoint.name}/",
+                {"is_materialized": True, **version_target},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.json())
+        self.assertIsNone(endpoint.get_version().saved_query_id)
+        self.assertFalse(
+            DataWarehouseSavedQuery.objects.filter(team=self.team, name="denied-source-endpoint_v1").exists()
+        )
 
 
 @pytest.mark.asyncio
