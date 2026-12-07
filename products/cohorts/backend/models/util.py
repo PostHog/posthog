@@ -33,7 +33,6 @@ from posthog.hogql.hogql import HogQLContext
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.printer import prepare_and_print_ast
 from posthog.hogql.resolver_utils import extract_select_queries
-from posthog.hogql.restricted_properties import restricted_property_keys_for_table_type
 from posthog.hogql.visitor import TraversingVisitor, clone_expr
 
 from posthog.clickhouse.client import sync_execute
@@ -1386,18 +1385,15 @@ class _HiddenTableReads(TraversingVisitor):
         if isinstance(table_type, ast.TableType | ast.LazyTableType):
             if isinstance(table_type.table, PostgresTable):
                 self.hidden.add(f"system.{table_type.table.name}")
-            if restricted_property_keys_for_table_type(table_type, self.context):
-                self.hidden.add("property_definition")
         super().visit_join_expr(node)
 
 
 def hidden_reads_in_cohort_query(query: dict, *, team: Team, user: User) -> set[str]:
     """What a cohort's source query reads that the user may not see in full. Empty when the user can read everything.
 
-    Access rules usually drop rows or mask values instead of failing, so the query is compiled as the user and
-    checked for each rule that changed it: an access scope whose rows were filtered, a table whose properties are
-    masked, and any system table. A system table can filter rows on rules that record nothing, so every read of one
-    counts. Errors other than an access denial propagate, because a query that can't be compiled can't be checked.
+    Access rules usually drop rows instead of failing, so the query is compiled as the user and checked for each rule
+    that changed it: an access scope whose rows were filtered, and any system table. A system table can filter rows on
+    rules that record nothing, so every read of one counts. Errors other than an access denial propagate, because a query that can't be compiled can't be checked.
     """
     from posthog.hogql_queries.query_runner import get_query_runner  # noqa: PLC0415
 

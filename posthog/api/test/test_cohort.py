@@ -60,7 +60,6 @@ from posthog.tasks.calculate_cohort import (
 from posthog.test.db_context_capturing import capture_db_queries
 from posthog.test.persons import create_person
 
-from products.access_control.backend.facade.testing import set_member_property_access
 from products.access_control.backend.facade.testing import create_access_control
 from products.access_control.backend.models.access_control import AccessControl
 from products.actions.backend.facade.testing import create_action
@@ -10733,12 +10732,6 @@ class TestCohortMembershipAccessControl(ClickhouseTestMixin, APIBaseTest):
                 False,
                 400,
             ),
-            (
-                "masked_property_by_editor",
-                "SELECT person_id FROM events WHERE properties.private_note = 'x'",
-                False,
-                400,
-            ),
             ("uncompilable_by_editor", "SELECT id FROM no_such_table", False, 400),
             ("unrestricted_by_editor", "SELECT id FROM persons", False, 200),
         ]
@@ -10747,7 +10740,6 @@ class TestCohortMembershipAccessControl(ClickhouseTestMixin, APIBaseTest):
     def test_query_save_needs_access_to_everything_it_reads(
         self, _name: str, sql: str, saver_is_creator: bool, expected_status: int, _mock_delay: MagicMock
     ) -> None:
-        set_member_property_access(team=self.team, membership=self.organization_membership, access="restricted")
         target = Cohort.objects.create(
             team=self.team, name="Target", is_static=True, created_by=self.user if saver_is_creator else self.owner
         )
