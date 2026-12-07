@@ -20,13 +20,13 @@ from products.data_warehouse.backend.facade.api import (
     pause_external_data_schedule,
     unpause_external_data_schedule,
 )
-from products.warehouse_sources.backend.connector_gateway.cdc import (
+from products.warehouse_sources.backend.facade.connector_cdc import (
     check_cdc_prerequisites_for_source,
     cleanup_cdc_resources,
     get_cdc_status,
     setup_cdc_resources,
 )
-from products.warehouse_sources.backend.connector_gateway.executor import get_executor
+from products.warehouse_sources.backend.facade.connector_executor import get_executor
 from products.warehouse_sources.backend.facade.models import (
     DataWarehouseTable,
     ExternalDataJob,
