@@ -35,6 +35,8 @@ from posthog.test.persons import create_person, delete_person
 
 from products.access_control.backend.models.role import Role
 from products.customer_analytics.backend.facade.team_extension import TeamCustomerAnalyticsConfig
+from products.dashboards.backend.facade import api as dashboards_api
+from products.dashboards.backend.facade.testing import create_dashboard
 from products.experiments.backend.facade.api import get_team_experiments_settings
 from products.experiments.backend.facade.testing import set_team_experiments_config
 from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
@@ -658,49 +660,84 @@ class TestProjectAPI(team_api_test_factory()):  # type: ignore
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("retention_days must be one of", response.json()["detail"])
 
+    def _grant_replay_retention(self, years: int) -> None:
+        self.organization.available_product_features = [
+            *(self.organization.available_product_features or []),
+            {
+                "key": AvailableFeature.SESSION_REPLAY_DATA_RETENTION,
+                "name": "Session replay retention",
+                "limit": years,
+                "unit": "year",
+            },
+        ]
+        self.organization.save()
+
     @parameterized.expand(
         [
-            ("above_entitlement", True, "/api/projects/", "5y", status.HTTP_403_FORBIDDEN),
+            ("create_above_plan", True, 1, "post", "/api/projects/", "5y", status.HTTP_403_FORBIDDEN),
             (
-                "above_entitlement_org_route",
+                "create_above_plan_org_route",
                 True,
+                1,
+                "post",
                 "/api/organizations/{org}/projects/",
                 "5y",
                 status.HTTP_403_FORBIDDEN,
             ),
-            ("within_entitlement", True, "/api/projects/", "1y", status.HTTP_201_CREATED),
-            ("self_hosted_without_billing", False, "/api/projects/", "5y", status.HTTP_201_CREATED),
+            ("create_within_plan", True, 1, "post", "/api/projects/", "1y", status.HTTP_201_CREATED),
+            ("create_without_plan_shortest", True, None, "post", "/api/projects/", "30d", status.HTTP_201_CREATED),
+            ("create_without_plan_longer", True, None, "post", "/api/projects/", "90d", status.HTTP_403_FORBIDDEN),
+            ("create_self_hosted", False, None, "post", "/api/projects/", "5y", status.HTTP_201_CREATED),
+            ("update_above_plan", True, 1, "patch", "/api/projects/@current/", "5y", status.HTTP_403_FORBIDDEN),
+            ("update_self_hosted", False, None, "patch", "/api/projects/@current/", "5y", status.HTTP_200_OK),
         ]
     )
-    def test_project_creation_checks_replay_retention_entitlement(
-        self, _name: str, cloud: bool, url: str, retention_period: str, expected_status: int
+    def test_replay_retention_entitlement(
+        self,
+        _name: str,
+        cloud: bool,
+        plan_years: int | None,
+        method: str,
+        url: str,
+        retention_period: str,
+        expected_status: int,
     ) -> None:
         self._set_unlimited_projects()
-        if cloud:
-            self.organization.available_product_features = [
-                *(self.organization.available_product_features or []),
-                {
-                    "key": AvailableFeature.SESSION_REPLAY_DATA_RETENTION,
-                    "name": "Session replay retention",
-                    "limit": 1,
-                    "unit": "year",
-                },
-            ]
-            self.organization.save()
+        if plan_years is not None:
+            self._grant_replay_retention(plan_years)
+        self.team.session_recording_retention_period = "30d"
+        self.team.save()
 
         with self.is_cloud(cloud):
-            response = self.client.post(
+            response = getattr(self.client, method)(
                 url.format(org=self.organization.id),
                 {"name": "Replay Project", "session_recording_retention_period": retention_period},
                 format="json",
             )
 
         assert response.status_code == expected_status, response.json()
-        assert Team.objects.filter(organization=self.organization, name="Replay Project").exists() == (
-            expected_status == status.HTTP_201_CREATED
-        )
-        if expected_status == status.HTTP_201_CREATED:
+        succeeded = expected_status in (status.HTTP_200_OK, status.HTTP_201_CREATED)
+        if method == "post":
+            assert Team.objects.filter(organization=self.organization, name="Replay Project").exists() == succeeded
+        else:
+            self.team.refresh_from_db()
+            assert self.team.session_recording_retention_period == (retention_period if succeeded else "30d")
+        if succeeded:
             assert response.json()["session_recording_retention_period"] == retention_period
+
+    def test_refused_replay_retention_update_writes_nothing(self) -> None:
+        self._grant_replay_retention(1)
+        dashboard_id = create_dashboard(team_id=self.team.id, name="Home")
+
+        with self.is_cloud(True):
+            response = self.client.patch(
+                "/api/projects/@current/",
+                {"home_tab_dashboard": dashboard_id, "session_recording_retention_period": "5y"},
+                format="json",
+            )
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+        assert dashboards_api.home_tab_dashboard_id(team_id=self.team.id) is None
 
     def test_member_cannot_create_project_by_default(self):
         self._set_unlimited_projects()

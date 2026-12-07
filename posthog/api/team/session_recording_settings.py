@@ -276,10 +276,9 @@ def verify_session_recording_retention_entitlement(organization: Organization, r
         return
 
     retention_feature = organization.get_available_feature(AvailableFeature.SESSION_REPLAY_DATA_RETENTION)
-    highest_retention_entitlement = parse_feature_to_entitlement(retention_feature)
-
-    if highest_retention_entitlement is None:
-        raise exceptions.APIException(detail="Invalid retention entitlement.")  # HTTP 500
+    # A Cloud organization whose plan grants no retention, for example before billing first syncs, gets the
+    # shortest period, so a missing entitlement refuses longer periods instead of failing the request.
+    highest_retention_entitlement = parse_feature_to_entitlement(retention_feature) or VALID_RETENTION_PERIODS[0]
 
     # Should be validated already, but let's be extra sure to avoid IndexErrors below
     if not validate_retention_period(retention_period):

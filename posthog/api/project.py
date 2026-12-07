@@ -1306,6 +1306,12 @@ class ProjectBackwardCompatSerializer(
         conversations_lock_applied = patch_conversations_settings or "conversations_enabled" in validated_data
 
         team = instance.passthrough_team
+        # Before any write: update() runs without a transaction, so a refusal must not follow partial writes.
+        if "session_recording_retention_period" in validated_data:
+            session_recording_settings.verify_session_recording_retention_entitlement(
+                team.organization, validated_data["session_recording_retention_period"]
+            )
+
         team_before_update = team.__dict__.copy()
         if "home_tab_dashboard" in validated_data:
             team_before_update["home_tab_dashboard"] = dashboards_api.home_tab_dashboard_id(team_id=team.id)
@@ -1332,11 +1338,6 @@ class ProjectBackwardCompatSerializer(
             dashboard = validated_data.pop("home_tab_dashboard")
             home_tab_dashboard_id = dashboard.id if dashboard else None
             dashboards_api.set_home_tab_dashboard(team_id=team.id, dashboard_id=home_tab_dashboard_id)
-
-        if "session_recording_retention_period" in validated_data:
-            session_recording_settings.verify_session_recording_retention_entitlement(
-                team.organization, validated_data["session_recording_retention_period"]
-            )
 
         if "survey_config" in validated_data:
             if team.survey_config is not None and validated_data.get("survey_config") is not None:

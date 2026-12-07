@@ -694,6 +694,12 @@ class TeamSerializer(serializers.ModelSerializer, UserPermissionsSerializerMixin
         return team
 
     def update(self, instance: Team, validated_data: dict[str, Any]) -> Team:
+        # Before any write: update() runs without a transaction, so a refusal must not follow partial writes.
+        if "session_recording_retention_period" in validated_data:
+            session_recording_settings.verify_session_recording_retention_entitlement(
+                instance.organization, validated_data["session_recording_retention_period"]
+            )
+
         before_update = instance.__dict__.copy()
         # The settings patch persisted under lock below must not be written again from the
         # stale request snapshot; the token handler can add the key later, so capture the
@@ -727,11 +733,6 @@ class TeamSerializer(serializers.ModelSerializer, UserPermissionsSerializerMixin
             dashboard = validated_data.pop("home_tab_dashboard")
             home_tab_dashboard_id = dashboard.id if dashboard else None
             dashboards_api.set_home_tab_dashboard(team_id=instance.id, dashboard_id=home_tab_dashboard_id)
-
-        if "session_recording_retention_period" in validated_data:
-            session_recording_settings.verify_session_recording_retention_entitlement(
-                instance.organization, validated_data["session_recording_retention_period"]
-            )
 
         if "survey_config" in validated_data:
             if instance.survey_config is not None and validated_data.get("survey_config") is not None:
