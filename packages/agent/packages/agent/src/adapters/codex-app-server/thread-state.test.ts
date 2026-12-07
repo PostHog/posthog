@@ -263,30 +263,35 @@ describe("resolveCodexSessionThread", () => {
     },
   );
 
-  it("skips the index where file owners cannot be checked", async () => {
-    await writeRollout("sessions", "a");
-    await writeRollout("sessions", "b");
-    await recordCodexSessionThread(codexHome, "a", "b");
-    const getuid = process.getuid;
-    Object.defineProperty(process, "getuid", {
-      value: undefined,
-      configurable: true,
-    });
-    onTestFinished(() => {
-      Object.defineProperty(process, "getuid", {
-        value: getuid,
+  it.each(["darwin", "win32"])(
+    "skips the index on %s, where modes do not cover ACLs",
+    async (platform) => {
+      await writeRollout("sessions", "a");
+      await writeRollout("sessions", "b");
+      await recordCodexSessionThread(codexHome, "a", "b");
+      const actual = process.platform;
+      Object.defineProperty(process, "platform", {
+        value: platform,
         configurable: true,
       });
-    });
+      onTestFinished(() => {
+        Object.defineProperty(process, "platform", {
+          value: actual,
+          configurable: true,
+        });
+      });
 
-    await expect(recordCodexSessionThread(codexHome, "c", "d")).resolves.toBe(
-      true,
-    );
-    await expect(resolveCodexSessionThread(codexHome, "a")).resolves.toBe("a");
-    await expect(
-      access(join(codexHome, "sessions", "posthog-thread-successors", "c")),
-    ).rejects.toThrow();
-  });
+      await expect(recordCodexSessionThread(codexHome, "c", "d")).resolves.toBe(
+        true,
+      );
+      await expect(resolveCodexSessionThread(codexHome, "a")).resolves.toBe(
+        "a",
+      );
+      await expect(
+        access(join(codexHome, "sessions", "posthog-thread-successors", "c")),
+      ).rejects.toThrow();
+    },
+  );
 
   it("stops at a successor entry that is not a regular file", async () => {
     await writeRollout("sessions", "a");

@@ -95,7 +95,7 @@ export async function recordCodexSessionThread(
   if (!THREAD_ID_PATTERN.test(sessionId) || !THREAD_ID_PATTERN.test(threadId)) {
     throw new Error("Invalid codex thread id");
   }
-  if (!process.getuid) return owns();
+  if (process.platform !== "linux") return owns();
   const dir = sessionThreadDir(home);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   if (!(await isPrivateDirectory(dir))) {
@@ -135,7 +135,9 @@ export async function resolveCodexSessionThread(
   sessionId: string,
 ): Promise<string> {
   const dir = sessionThreadDir(home);
-  if (!(await isPrivateDirectory(dir))) return sessionId;
+  if (process.platform !== "linux" || !(await isPrivateDirectory(dir))) {
+    return sessionId;
+  }
   const sessions = path.join(home || codexHome(), "sessions");
   const archived = path.join(home || codexHome(), "archived_sessions");
   const budget = sessionScanBudget();
