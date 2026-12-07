@@ -18,7 +18,14 @@ export function useHomeSections(
     enabled: boolean
 ): HomeSections {
     const briefing = useBriefing(app, projectId, days, enabled)
-    const feed = useLatestEvents(app, projectId, { enabled, listening: false })
     const dashboard = useHomeDashboard(enabled ? app : null, projectId)
+    const feed = useLatestEvents(app, projectId, {
+        enabled,
+        listening: false,
+        onRevisionChange: () => {
+            briefing.retry()
+            dashboard.retry()
+        },
+    })
     return { briefing, feed, dashboard }
 }

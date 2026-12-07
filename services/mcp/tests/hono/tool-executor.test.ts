@@ -23,6 +23,7 @@ import type { HomeAccess } from '@/hono/home'
 import * as homeDashboards from '@/hono/home-dashboards'
 import * as homeInsights from '@/hono/home-insights'
 import type { HomeGallery } from '@/hono/home-insights'
+import { HomeRevisions } from '@/hono/home-revision'
 import { InstructionsBuilder } from '@/hono/instructions'
 import type { ResolvedState } from '@/hono/request-state-resolver'
 import { ToolCatalog, toMcpInputSchema } from '@/hono/tool-catalog'
@@ -1684,6 +1685,36 @@ describe('ToolExecutor', () => {
                     insights: [insight],
                 })
             })
+
+            it.each([
+                { tool: 'home', mode: 'single-exec mode', useSingleExec: true },
+                { tool: 'home', mode: 'tools mode', useSingleExec: false },
+                { tool: 'home-data', mode: 'single-exec mode', useSingleExec: true },
+                { tool: 'home-data', mode: 'tools mode', useSingleExec: false },
+            ])(
+                'does not count the page loading itself when it calls $tool in $mode',
+                async ({ tool, useSingleExec }) => {
+                    const incr = vi.fn()
+                    const state = getStartedState({
+                        vendorClient: 'ClaudeAI',
+                        home: testArm,
+                        ingestedEvent: true,
+                        rendersApps: true,
+                    })
+                    state.useSingleExec = useSingleExec
+                    state.homeRevisions = new HomeRevisions({ get: vi.fn(), incr, expire: vi.fn() })
+                    state.context.getDistinctId = vi.fn().mockResolvedValue('user-1')
+                    state.context.stateManager.getProjectId = vi.fn().mockResolvedValue('7')
+                    const args = tool === 'home' ? {} : { part: 'home', project_id: 7 }
+
+                    const result = (await executor.handleToolCall({ name: tool, arguments: args }, state)) as any
+                    await new Promise((resolve) => setTimeout(resolve, 0))
+
+                    expect(result.isError).toBeFalsy()
+                    expect(result.structuredContent?.state).toBe('ready')
+                    expect(incr).not.toHaveBeenCalled()
+                }
+            )
 
             it.each<{ caller: string; home: HomeAccess; served: boolean }>([
                 {

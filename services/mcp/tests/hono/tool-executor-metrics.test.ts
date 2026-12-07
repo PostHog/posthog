@@ -39,6 +39,8 @@ import { z } from 'zod'
 
 import { ApiClient } from '@/api/client'
 import { trackExecuteSqlGeneration, trackToolCall, trackToolSpan } from '@/hono/analytics'
+import type { HomeAccess } from '@/hono/home'
+import { HomeRevisions } from '@/hono/home-revision'
 import { InstructionsBuilder } from '@/hono/instructions'
 import type { ResolvedState } from '@/hono/request-state-resolver'
 import { ToolCatalog } from '@/hono/tool-catalog'
@@ -1292,6 +1294,144 @@ describe('ToolExecutor metrics', () => {
                 $mcp_input_keys: ['toolName'],
                 $mcp_error_type: 'validation',
             })
+        })
+    })
+
+    describe('home revision', () => {
+        const servedHome: HomeAccess = { host: 'claude', flag: 'test', audience: true, awaitingFirstEvent: false }
+        const revisionKey = 'mcp:home-revision:user-1:7'
+
+        function fakeRedis(): { counters: Map<string, number>; redis: ConstructorParameters<typeof HomeRevisions>[0] } {
+            const counters = new Map<string, number>()
+            return {
+                counters,
+                redis: {
+                    get: vi.fn(async (key: string) => (counters.has(key) ? String(counters.get(key)) : null)),
+                    incr: vi.fn(async (key: string) => {
+                        counters.set(key, (counters.get(key) ?? 0) + 1)
+                        return counters.get(key)!
+                    }),
+                    expire: vi.fn(async () => 1),
+                },
+            }
+        }
+
+        function revisionState(
+            tool: { name: string; annotations: { readOnlyHint: boolean } },
+            options: {
+                home?: HomeAccess | undefined
+                useSingleExec: boolean
+                redis: ReturnType<typeof fakeRedis>['redis']
+                handler?: () => Promise<unknown>
+            }
+        ): ResolvedState {
+            const base = makeToolExecutorState([])
+            const fake = makeFakeTool(tool.name, options.handler)
+            vi.spyOn(catalog, 'getToolByName').mockReturnValue(fake as any)
+            return makeToolExecutorState([{ ...tool, ...fake.base }], {
+                useSingleExec: options.useSingleExec,
+                home: options.home,
+                homeRevisions: new HomeRevisions(options.redis),
+                context: {
+                    ...base.context,
+                    getDistinctId: vi.fn().mockResolvedValue('user-1'),
+                    stateManager: {
+                        getProjectId: vi.fn().mockResolvedValue('7'),
+                        getApiKey: vi.fn().mockResolvedValue({ suppress_analytics: false }),
+                    },
+                } as any,
+            })
+        }
+
+        async function call(name: string, state: ResolvedState, useSingleExec: boolean): Promise<unknown> {
+            const result = await executor.handleToolCall(
+                useSingleExec ? { name: 'exec', arguments: { command: `call ${name} {}` } } : { name, arguments: {} },
+                state
+            )
+            await new Promise((resolve) => setTimeout(resolve, 0))
+            return result
+        }
+
+        const write = { name: 'dashboard-update', annotations: { readOnlyHint: false } }
+
+        it.each([
+            { mode: 'a direct call', useSingleExec: false },
+            { mode: 'an exec call', useSingleExec: true },
+        ])('counts a successful write through $mode for that user and project', async ({ useSingleExec }) => {
+            const { counters, redis } = fakeRedis()
+
+            await call(write.name, revisionState(write, { home: servedHome, useSingleExec, redis }), useSingleExec)
+
+            expect(counters.get(revisionKey)).toBe(1)
+            expect(redis.expire).toHaveBeenCalledWith(revisionKey, 24 * 60 * 60)
+        })
+
+        it.each([
+            { mode: 'a direct call', useSingleExec: false },
+            { mode: 'an exec call', useSingleExec: true },
+        ])('does not count a read-only call through $mode', async ({ useSingleExec }) => {
+            const { counters, redis } = fakeRedis()
+            const read = { name: 'dashboard-get', annotations: { readOnlyHint: true } }
+
+            await call(read.name, revisionState(read, { home: servedHome, useSingleExec, redis }), useSingleExec)
+
+            expect(counters.size).toBe(0)
+        })
+
+        it.each([
+            { mode: 'a direct call', useSingleExec: false },
+            { mode: 'an exec call', useSingleExec: true },
+        ])('does not count a failed write through $mode', async ({ useSingleExec }) => {
+            const { counters, redis } = fakeRedis()
+
+            await call(
+                write.name,
+                revisionState(write, {
+                    home: servedHome,
+                    useSingleExec,
+                    redis,
+                    handler: () => Promise.reject(new Error('boom')),
+                }),
+                useSingleExec
+            )
+
+            expect(counters.size).toBe(0)
+        })
+
+        it.each(['home', 'home-data'])('does not count a call to %s', async (name) => {
+            const { counters, redis } = fakeRedis()
+            const tool = { name, annotations: { readOnlyHint: false } }
+
+            await call(name, revisionState(tool, { home: servedHome, useSingleExec: false, redis }), false)
+
+            expect(counters.size).toBe(0)
+        })
+
+        it.each([
+            { caller: 'a caller in the control arm', home: { ...servedHome, flag: 'control' as const } },
+            { caller: 'a caller outside the audience', home: { ...servedHome, audience: false } },
+            { caller: 'a caller with no home access', home: undefined },
+        ])('does not count a write from $caller', async ({ home }) => {
+            const { counters, redis } = fakeRedis()
+
+            await call(write.name, revisionState(write, { home, useSingleExec: false, redis }), false)
+
+            expect(counters.size).toBe(0)
+        })
+
+        it('answers a write that succeeded when the counter cannot be stored, and reports the error', async () => {
+            const { redis } = fakeRedis()
+            redis.incr = vi.fn().mockRejectedValue(new Error('redis down'))
+            const captureException = vi.spyOn(getPostHogClient(), 'captureException').mockImplementation(() => {})
+
+            const result = await call(
+                write.name,
+                revisionState(write, { home: servedHome, useSingleExec: false, redis }),
+                false
+            )
+
+            expect(result).not.toMatchObject({ isError: true })
+            await vi.waitFor(() => expect(captureException).toHaveBeenCalledTimes(1))
         })
     })
 })

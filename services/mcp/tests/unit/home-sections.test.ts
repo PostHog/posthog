@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HomeEvent, HomeMetricFormat, HomeTile, HomeTileResult } from '@/ui-apps/apps/home-data'
-import { eventPollDelay, mergeEvents, nextQuietPolls } from '@/ui-apps/components/home/activity/activity-feed'
+import {
+    eventPollDelay,
+    mergeEvents,
+    nextQuietPolls,
+    revisionMoved,
+} from '@/ui-apps/components/home/activity/activity-feed'
 import { formatMetricValue, metricDelta } from '@/ui-apps/components/home/briefing/briefing-format'
 import {
     createTileLoader,
@@ -87,6 +92,14 @@ describe('latest activity', () => {
 
         expect(merged.events.map((event) => event.uuid)).toEqual(order)
         expect(merged.added).toEqual(added)
+    })
+
+    it.each([
+        { name: 'the first answer only records the revision', previous: null, next: 4, moved: false },
+        { name: 'the same revision keeps the sections', previous: 4, next: 4, moved: false },
+        { name: 'a changed revision reloads them', previous: 4, next: 5, moved: true },
+    ])('$name', ({ previous, next, moved }) => {
+        expect(revisionMoved(previous, next)).toBe(moved)
     })
 
     it('slows to every 30 s after five quiet polls and speeds back up when an event arrives', () => {

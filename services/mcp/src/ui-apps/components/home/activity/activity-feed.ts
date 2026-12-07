@@ -36,6 +36,10 @@ export function eventPollDelay(quietPolls: number, listening: boolean): number {
     return !listening && quietPolls >= QUIET_AFTER_POLLS ? QUIET_POLL_MS : ACTIVE_POLL_MS
 }
 
+export function revisionMoved(previous: number | null, next: number): boolean {
+    return previous !== null && previous !== next
+}
+
 const EVENT_LABELS: Record<string, string> = {
     $pageview: 'Pageview',
     $pageleave: 'Page leave',

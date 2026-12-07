@@ -19,6 +19,7 @@ import {
     startDeadline,
 } from './home-data-api'
 import { loadEvents } from './home-events'
+import type { HomeRevisions } from './home-revision'
 import type { ResolvedState } from './request-state-resolver'
 import { toMcpInputSchema } from './tool-catalog'
 
@@ -145,7 +146,7 @@ async function answerHomeData(context: Context, state: ResolvedState, request: H
     if (request.part === 'home') {
         return loadHomePart(context, state, request.project_id)
     }
-    return runHomeData(context, request)
+    return runHomeData(context, request, state.homeRevisions)
 }
 
 async function loadHomePart(context: Context, state: ResolvedState, projectId: number | null): Promise<HomePartResult> {
@@ -160,27 +161,35 @@ async function loadHomePart(context: Context, state: ResolvedState, projectId: n
     }
 }
 
-export async function runHomeData(context: Context, request: HomeSectionArgs): Promise<HomePartResult> {
+export async function runHomeData(
+    context: Context,
+    request: HomeSectionArgs,
+    revisions?: HomeRevisions
+): Promise<HomePartResult> {
     const failed = recover(context, request.part, homePartError(request.part, FAILED_MESSAGES[request.part]))
     if (POLLED_PARTS.has(request.part)) {
-        return loadPart(context, request, Promise.resolve(null)).catch(failed)
+        return loadPart(context, request, Promise.resolve(null), revisions).catch(failed)
     }
     const access = readProjectAccess(context, request)
     const project = access.then((result) => (result.state === 'open' ? result.project : null))
-    const [{ state }, result] = await Promise.all([access, loadPart(context, request, project).catch(failed)])
+    const [{ state }, result] = await Promise.all([
+        access,
+        loadPart(context, request, project, revisions).catch(failed),
+    ])
     return state === 'denied' ? homePartError(request.part, CANNOT_OPEN_PROJECT_MESSAGE) : result
 }
 
 function loadPart(
     context: Context,
     request: HomeSectionArgs,
-    project: Promise<HomeProject | null>
+    project: Promise<HomeProject | null>,
+    revisions: HomeRevisions | undefined
 ): Promise<HomePartResult> {
     switch (request.part) {
         case 'briefing':
             return loadBriefing(context, request, project)
         case 'events':
-            return loadEvents(context, request)
+            return loadEvents(context, request, revisions)
         case 'dashboards':
             return loadDashboardList(context, request.project_id)
         case 'dashboard':

@@ -207,6 +207,8 @@ export interface HomeEvents {
     // Newest first.
     events: HomeEvent[]
     url: string
+    // Moves when a tool call changes the user's PostHog data. 0 until one has.
+    rev: number
 }
 
 export interface HomeDashboardRef {

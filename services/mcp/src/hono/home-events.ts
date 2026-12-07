@@ -2,6 +2,7 @@ import type { Context } from '@/tools/types'
 import type { HomeEvent, HomeEvents, HomePartError } from '@/ui-apps/apps/home-data'
 
 import { captureHomeError, homePartError, runHogQL, startDeadline, textOrNull } from './home-data-api'
+import type { HomeRevisions } from './home-revision'
 
 const EVENTS_LIMIT = 20
 const EVENTS_BUDGET_MS = 10 * 1000
@@ -35,11 +36,13 @@ interface EventsRequest {
 
 export async function loadEvents(
     context: Context,
-    { project_id, after }: EventsRequest
+    { project_id, after }: EventsRequest,
+    revisions?: HomeRevisions
 ): Promise<HomeEvents | HomePartError> {
     const deadline = startDeadline(EVENTS_BUDGET_MS)
     // The page polls with the newest timestamp it holds, so a cached result would hide the events it polls for.
     const options = { refresh: 'force_blocking' as const, signal: deadline.signal, timeoutMs: EVENTS_BUDGET_MS }
+    const rev = readRevision(context, project_id, revisions)
     try {
         let rows =
             after === null
@@ -59,12 +62,26 @@ export async function loadEvents(
             state: 'ready',
             events: rows.flatMap(toHomeEvent),
             url: `${context.api.getProjectBaseUrl(String(project_id))}/activity/live`,
+            rev: await rev,
         }
     } catch (error) {
         captureHomeError(context, 'events', error)
         return homePartError('events', FAILED_MESSAGE)
     } finally {
         deadline.clear()
+    }
+}
+
+async function readRevision(
+    context: Context,
+    projectId: number,
+    revisions: HomeRevisions | undefined
+): Promise<number> {
+    try {
+        return (await revisions?.read(context, projectId)) ?? 0
+    } catch (error) {
+        captureHomeError(context, 'events', error)
+        return 0
     }
 }
 

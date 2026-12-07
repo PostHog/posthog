@@ -106,9 +106,11 @@ import {
     listsHome,
     MCP_HOME_FLAG,
     reportsHomeExposure,
+    servesHomePage,
     withOptionalHomeInputs,
 } from './home'
 import { buildHomeDataToolEntry, createHomeDataTool, HOME_DATA_TOOL_DESCRIPTION } from './home-data'
+import { captureHomeError } from './home-data-api'
 import type { InstructionsBuilder } from './instructions'
 import {
     carriesContextHandle,
@@ -720,6 +722,7 @@ export class ToolExecutor {
             }
 
             toolCallsTotal.inc({ tool: tool.name, status: 'success' })
+            this.recordDataChange(state, tool.name)
             const guidance = await this.guidanceFor(state, {
                 toolName: tool.name,
                 args: validation.data,
@@ -895,6 +898,21 @@ export class ToolExecutor {
             toolResponsesShortenedTotal.inc({ tool: toolName })
         }
         return capped
+    }
+
+    private recordDataChange(state: ResolvedState, toolName: string): void {
+        if (
+            !state.homeRevisions ||
+            !servesHomePage(state) ||
+            toolName === HOME_TOOL_NAME ||
+            toolName === HOME_DATA_TOOL_NAME ||
+            state.allTools.find((tool) => tool.name === toolName)?.annotations?.readOnlyHint === true
+        ) {
+            return
+        }
+        state.homeRevisions.bump(state.context).catch((error: unknown) => {
+            captureHomeError(state.context, 'events', error, HOME_TOOL_NAME)
+        })
     }
 
     private async callExecTool(
@@ -1200,6 +1218,9 @@ export class ToolExecutor {
             execMetrics.resultEmpty = properties.result_empty === true
             const status = properties.success ? 'success' : properties.validation_error ? 'validation_error' : 'error'
             toolCallsTotal.inc({ tool: toolName, status })
+            if (properties.success) {
+                this.recordDataChange(state, toolName)
+            }
             // Mirror the native path: schema rejections never start a handler, so
             // they get no duration observation (`callTool` starts its timer only
             // after validation passes).

@@ -53,6 +53,7 @@ import { GUIDANCE_RULE_FLAGS } from './guidance/rules'
 import type { SelfDrivingGuidanceCaller } from './guidance/self-driving-activation'
 import { withSelfDrivingStatusNotes } from './guidance/self-driving-status-note'
 import { type HomeAccess, MCP_HOME_FLAG, resolveHomeAccess } from './home'
+import { HomeRevisions } from './home-revision'
 import { isInboxNudgeEligible, isInboxNudgeShown } from './inbox-nudge'
 import { MCP_INTENT_PROMPT_FLAG, resolveIntentPrompt } from './intent-prompt'
 import {
@@ -112,6 +113,7 @@ export interface ResolvedState {
     inboxWaitingCount?: number | undefined
     getStarted?: GetStartedExperiment | undefined
     home?: HomeAccess | undefined
+    homeRevisions?: HomeRevisions | undefined
     oauthClientId: string | undefined
     clientProfile: MCPClientProfile
     requestContext: MCPRequestContext
@@ -542,6 +544,7 @@ export class RequestStateResolver {
             inboxWaitingCount,
             getStarted,
             home,
+            homeRevisions: new HomeRevisions(this.redis),
             suppliedHandleHadNoSavedSelection: pinned?.hasSavedSelection === false,
             sessionContext,
             allTools,

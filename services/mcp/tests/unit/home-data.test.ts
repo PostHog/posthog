@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { buildHomeDataToolEntry, HOME_DATA_SCHEMA, type HomeSectionArgs, runHomeData } from '@/hono/home-data'
+import { HomeRevisions } from '@/hono/home-revision'
 import { PostHogApiError } from '@/lib/errors'
 import type { Context } from '@/tools/types'
 import type { HomeBriefing, HomePartResult } from '@/ui-apps/apps/home-data'
@@ -918,7 +919,31 @@ describe('home data', () => {
                       ]
                     : [],
                 url: `${BASE_URL}/activity/live`,
+                rev: 0,
             })
+        })
+
+        it('returns the revision stored for this user and project', async () => {
+            const { context } = fakeApi({ '/api/projects/7/query/': () => ({ results: [] }) })
+            const get = vi.fn(async (key: string) => (key === 'mcp:home-revision:user-1:7' ? '3' : '9'))
+            const revisions = new HomeRevisions({ get, incr: vi.fn(), expire: vi.fn() })
+
+            const result = await runHomeData(context, { part: 'events', project_id: 7, after: null }, revisions)
+
+            expect(result).toMatchObject({ state: 'ready', rev: 3 })
+        })
+
+        it('still answers the events when the revision cannot be read', async () => {
+            const { context } = fakeApi({ '/api/projects/7/query/': () => ({ results: [] }) })
+            const revisions = new HomeRevisions({
+                get: vi.fn().mockRejectedValue(new Error('redis down')),
+                incr: vi.fn(),
+                expire: vi.fn(),
+            })
+
+            const result = await runHomeData(context, { part: 'events', project_id: 7, after: null }, revisions)
+
+            expect(result).toMatchObject({ state: 'ready', rev: 0 })
         })
     })
 })
