@@ -6,7 +6,7 @@ from django.db.models import Q
 from temporalio import activity
 
 from posthog.clickhouse.client import sync_execute
-from posthog.clickhouse.query_tagging import Product, tags_context
+from posthog.clickhouse.query_tagging import tags_context
 from posthog.clickhouse.workload import Workload
 
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner
@@ -58,7 +58,7 @@ def meter_scanner_read_bytes_activity() -> MeterScannerReadsResult:
     now = dt.datetime.now(dt.UTC)
     # Hour-aligned so every scanned hour bucket is covered in full, making the overwrite monotone-correct.
     since = now.replace(minute=0, second=0, microsecond=0) - dt.timedelta(hours=_FULL_HOURS_RESCANNED)
-    with tags_context(product=Product.REPLAY_VISION, query_type="ReplayVisionScannerReadMeterQuery"):
+    with tags_context(query_type="ReplayVisionScannerReadMeterQuery"):
         rows = sync_execute(
             _READ_BYTES_BY_SCANNER_HOUR_SQL,
             {

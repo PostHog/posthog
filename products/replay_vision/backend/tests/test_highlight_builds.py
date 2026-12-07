@@ -249,9 +249,13 @@ class TestHighlightBuilds(BaseTest):
         self._ranked(10, age=timedelta(hours=1))
 
         unbuilt = stored_generation(self.team.id, _NOW)
-        swept = rebuild_changed_feeds(ANCHOR_VERSION)
+        with time_machine.travel(_NOW + timedelta(minutes=1), tick=False):
+            swept = rebuild_changed_feeds(ANCHOR_VERSION)
+            # A load that started before the first build stays on the live ranking for its later pages.
+            later_page = stored_generation(self.team.id, _NOW)
+            next_load = stored_generation(self.team.id, timezone.now())
 
-        assert (unbuilt, swept, stored_generation(self.team.id, _NOW)) == (None, 1, 1)
+        assert (unbuilt, swept, later_page, next_load) == (None, 1, None, 1)
 
     def test_the_rebuild_activity_works_through_every_due_batch(self) -> None:
         other = Team.objects.create(organization=self.organization, name="other")

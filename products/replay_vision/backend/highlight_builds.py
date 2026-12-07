@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from django.db import connection, transaction
-from django.db.models import Exists, F, OuterRef, Q
+from django.db.models import Case, Exists, F, OuterRef, Q, Value, When
 from django.utils import timezone
 
 import structlog
@@ -218,20 +218,20 @@ def build_highlight_feed(team_id: int, anchor_version: int, *, wait: bool = True
 
 def stored_generation(team_id: int, as_of: datetime) -> int | None:
     """The stored build a load at `as_of` reads: the newest kept build that was current by then, so later pages stay on
-    the build the first page read. None when the team has no build yet, so the load ranks its window on the spot until
-    the sweep builds one. Never writes, because page loads read it."""
+    the build the first page read. None when no build was current by then, so the load ranks its window on the spot.
+    Never writes, because page loads read it."""
     state = ReplayHighlightFeedState.objects.for_team(team_id).first()
-    if state is None or state.built_at is None:
+    if state is None:
         return None
     current_by_then = [build[0] for build in state.builds if datetime.fromisoformat(build[1]) <= as_of]
-    # A load that began before any kept build reads the oldest one, which its first page read.
-    return max(current_by_then) if current_by_then else min(build[0] for build in state.builds)
+    # A load that began before every kept build ranked its first page on the spot, so its later pages do too.
+    return max(current_by_then, default=None)
 
 
 def rebuild_changed_feeds(anchor_version: int, *, on_team: Callable[[], bool] | None = None) -> int:
-    """Rebuild teams whose ranks changed since their last build, or whose non-empty build went stale, least recently tried
-    first, skipping any team another process is building. A team whose build fails waits behind the others. `on_team` runs before each team's build, and
-    a false return stops the sweep.
+    """Rebuild teams whose ranks changed since their last build, then teams whose non-empty build went stale, least
+    recently tried first, skipping any team another process is building. A team whose build fails waits behind the
+    others. `on_team` runs before each team's build, and a false return stops the sweep.
     Returns how many it built."""
     now = timezone.now()
     states = ReplayHighlightFeedState.objects.unscoped()
@@ -241,12 +241,14 @@ def rebuild_changed_feeds(anchor_version: int, *, on_team: Callable[[], bool] | 
             team_id=OuterRef("team_id"), generation=OuterRef("generation")
         )
     )
+    changed = Q(changes__gt=F("built_changes"))
     due = list(
         # Every team's state, since the sweep picks which teams to build.
-        states.filter(Q(changes__gt=F("built_changes")) | (Q(built_at__lt=now - STALE_AFTER) & has_entries))
+        states.filter(changed | (Q(built_at__lt=now - STALE_AFTER) & has_entries))
         .filter(Q(built_at__isnull=True) | Q(built_at__lt=now - REBUILD_DEBOUNCE))
         .filter(Q(attempted_at__isnull=True) | Q(attempted_at__lt=now - REBUILD_DEBOUNCE))
-        .order_by(F("attempted_at").asc(nulls_first=True))
+        # A stale build only slides its windows forward, so new ranks take the sweep's slots first.
+        .order_by(Case(When(changed, then=Value(0)), default=Value(1)), F("attempted_at").asc(nulls_first=True))
         .values_list("team_id", flat=True)[:REBUILDS_PER_SWEEP]
     )
     states.filter(team_id__in=due).update(attempted_at=now)
