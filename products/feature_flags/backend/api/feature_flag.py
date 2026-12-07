@@ -5865,13 +5865,10 @@ class FeatureFlagViewSet(
         flag_keys = request.validated_query_data.get("flag_keys") or None
 
         flags_qs = (
-            FeatureFlag.objects.filter(team__project_id=self.project_id, deleted=False)
+            self._visible_flags(flag_keys)
             .exclude(Q(id__in=survey_flag_ids))
             .exclude(Q(id__in=product_tour_internal_targeting_flags))
         )
-        if flag_keys:
-            flags_qs = flags_qs.filter(key__in=flag_keys)
-        flags_qs = self.filter_queryset_as_list(flags_qs)
 
         feature_flags = list(
             flags_qs.annotate(
@@ -5986,9 +5983,9 @@ class FeatureFlagViewSet(
         # Filter through per-object ACLs so a caller can't probe IDs to learn keys of flags they've been denied.
         # The queryset is project-scoped (team__project_id) while the AC filter is team-scoped — equivalent today
         # since team_id == project_id, asymmetric only under the deprecated multi-team-per-project ("environments")
-        # path being removed. Mirrors the list endpoint's ACL filtering.
+        # path being removed.
         queryset = FeatureFlag.objects.filter(id__in=flag_ids, team__project_id=self.project_id)
-        queryset = self.user_access_control.filter_queryset_by_access_level(queryset, include_all_if_admin=True)
+        queryset = self.filter_queryset_as_list(queryset)
         flags = queryset.values_list("id", "key")
 
         # Create mapping of ID to key
@@ -5996,6 +5993,13 @@ class FeatureFlagViewSet(
         response_data["keys"] = keys_mapping
 
         return Response(response_data)
+
+    def _visible_flags(self, flag_keys: builtins.list[str] | None) -> QuerySet[FeatureFlag]:
+        """The project's flags that are not deleted and that the flag list shows this user."""
+        queryset = FeatureFlag.objects.filter(team__project_id=self.project_id, deleted=False)
+        if flag_keys:
+            queryset = queryset.filter(key__in=flag_keys)
+        return self.filter_queryset_as_list(queryset)
 
     def _ids_user_can_edit(self, queryset: QuerySet[FeatureFlag]) -> builtins.list[int]:
         """IDs of the flags in `queryset` that the user can edit, with the same check as the serializer's `get_can_edit`."""
@@ -6556,16 +6560,10 @@ class FeatureFlagViewSet(
         flags_data = result.get("flags", {})
         flags_with_evaluation_reasons = {}
 
-        visible_flags_qs = self.filter_queryset_as_list(
-            FeatureFlag.objects.filter(team__project_id=self.project_id, deleted=False)
-        )
-        if flag_keys:
-            visible_flags_qs = visible_flags_qs.filter(key__in=flag_keys)
-        visible_flags = list(visible_flags_qs.values_list("key", "active"))
-        visible_keys = {key for key, _ in visible_flags}
+        visible_flags = dict(self._visible_flags(flag_keys).values_list("key", "active"))
 
         for flag_key, flag_data in flags_data.items():
-            if flag_key not in visible_keys:
+            if flag_key not in visible_flags:
                 continue
             value = (
                 flag_data.get("variant") if flag_data.get("variant") is not None else flag_data.get("enabled", False)
@@ -6581,7 +6579,7 @@ class FeatureFlagViewSet(
                 },
             }
 
-        disabled_flags = [key for key, active in visible_flags if not active]
+        disabled_flags = [key for key, active in visible_flags.items() if not active]
 
         for flag_key in disabled_flags:
             flags_with_evaluation_reasons[flag_key] = {

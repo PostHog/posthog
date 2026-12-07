@@ -61,6 +61,7 @@ from posthog.test.persons import (
     create_group_type_mapping,
     create_person,
 )
+from posthog.test.project_access import enable_access_control
 from posthog.test.test_utils import create_group_type_mapping_without_created_at
 
 from products.access_control.backend.facade.contracts import PropertyAccessLevel
@@ -17776,11 +17777,7 @@ class TestFeatureFlagEvaluationReasons(APIBaseTest, ClickhouseTestMixin):
 
     @patch("products.feature_flags.backend.api.feature_flag.get_flags_from_service")
     def test_evaluation_reasons_omits_flags_the_user_cannot_access(self, mock_get_flags):
-        self.organization.available_product_features = [
-            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
-            {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
-        ]
-        self.organization.save()
+        enable_access_control(self.organization, role_based=True)
         FeatureFlag.objects.create(team=self.team, created_by=self.user, key="open")
         FeatureFlag.objects.create(team=self.team, created_by=self.user, key="open-off", active=False)
         for key, active in (("denied", True), ("denied-off", False)):
@@ -17839,11 +17836,7 @@ class TestFeatureFlagMyFlags(APIBaseTest, ClickhouseTestMixin):
     )
     @patch("products.feature_flags.backend.api.feature_flag.get_flags_from_service")
     def test_my_flags_returns_only_flags_the_list_shows(self, _name, level, is_creator, expected_keys, mock_get):
-        self.organization.available_product_features = [
-            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
-            {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
-        ]
-        self.organization.save()
+        enable_access_control(self.organization, role_based=True)
         FeatureFlag.objects.create(team=self.team, created_by=self.user, key="open")
         denied = FeatureFlag.objects.create(team=self.team, created_by=self.user, key="denied")
         FeatureFlag.objects.create(team=self.team, created_by=self.user, key="soft-deleted", deleted=True)
