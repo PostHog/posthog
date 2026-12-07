@@ -1230,15 +1230,18 @@ def _humanize_percentage(value: Value) -> str:
     return format_float(_float_argument("humanizePercentage", value) * 100, "g", 4) + "%"
 
 
-def _pattern_options() -> re2.Options:
+def _pattern_options(*, captures: bool) -> re2.Options:
     options = re2.Options()
     options.max_mem = _MAX_PATTERN_MEMORY
     # RE2 otherwise writes a refused pattern to stderr, and a pattern can come from a label value.
     options.log_errors = False
+    # Rebuilding captures can copy every group at each step of a repetition, which `match` never reads.
+    options.never_capture = not captures
     return options
 
 
-_PATTERN_OPTIONS: Final = _pattern_options()
+_PATTERN_OPTIONS: Final = _pattern_options(captures=True)
+_MATCH_ONLY_OPTIONS: Final = _pattern_options(captures=False)
 
 
 # A `\C` after an even run of backslashes, so `\\C` (an escaped backslash, then C) is allowed.
@@ -1251,6 +1254,18 @@ def compile_pattern(pattern: str, work: RenderWork) -> re2._Regexp:
         raise TemplateError(f"A regular expression can be at most {_MAX_PATTERN_CHARS} characters.")
     work.step(len(pattern) * _COMPILE_STEPS_PER_CHAR)
     return _compiled(pattern)
+
+
+def _match_only_pattern(pattern: str, work: RenderWork) -> re2._Regexp:
+    """The pattern with no capturing groups, for a search that only asks whether it matches."""
+    compile_pattern(pattern, work)
+    return _compiled_without_captures(pattern)
+
+
+@functools.lru_cache(maxsize=64)
+def _compiled_without_captures(pattern: str) -> re2._Regexp:
+    # The capturing compile above already refused anything Go would not compile.
+    return re2.compile(pattern, _MATCH_ONLY_OPTIONS)
 
 
 @functools.lru_cache(maxsize=64)
@@ -1335,7 +1350,7 @@ def _re_replace_all(arguments: list[Value], budget: _Budget) -> Value:
 def _match(arguments: list[Value], budget: _Budget) -> Value:
     _arity("match", arguments, 2)
     pattern, text = (_string_argument("match", argument) for argument in arguments)
-    regex = compile_pattern(pattern, budget.work)
+    regex = _match_only_pattern(pattern, budget.work)
     budget.scan(len(text), regex)
     return regex.search(text) is not None
 
