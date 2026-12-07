@@ -356,6 +356,7 @@ export interface signalSourcesLogicValues {
     isZendeskTicketsToggling: boolean
     linearIssuesConfig: SignalSourceConfig | null
     linearTeamsPicker: LinearTeamsPickerState | null
+    linkedSource: AgentRosterSource | null
     onboardingState: InboxOnboardingStateApi | null
     onboardingStateLoading: boolean
     pgAnalyzeIssuesConfig: SignalSourceConfig | null
@@ -957,6 +958,7 @@ export interface signalSourcesLogicMeta {
             >,
             ciSignalsConfig: CISignalsConfigApi | null
         ) => AgentRosterGroup[]
+        linkedSource: (rosterGroups: AgentRosterGroup[], hashParams: Record<string, any>) => AgentRosterSource | null
         recommendedSources: (
             externalAgents: AgentRosterDefinition[],
             externalSourceStates: Record<
@@ -1654,6 +1656,13 @@ export const signalSourcesLogic = kea<signalSourcesLogicType>([
                               )
                             : group.agents.filter((agent) => !agent.flag || featureFlags[agent.flag]),
                 })),
+        ],
+        linkedSource: [
+            (s) => [s.rosterGroups, router.selectors.hashParams],
+            (rosterGroups: AgentRosterGroup[], hashParams: Record<string, unknown>): AgentRosterSource | null =>
+                rosterGroups
+                    .flatMap((group) => group.agents)
+                    .find((agent) => agent.sourceProduct === hashParams.expandSource)?.source ?? null,
         ],
         // A recommendation built before configs, connections, and integrations finish loading can
         // tell someone to connect a tool they already use.

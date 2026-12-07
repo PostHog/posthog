@@ -17,6 +17,7 @@ from posthog.models import Team
 
 from products.signals.backend.enums import SignalSourceProduct, SignalSourceType
 from products.signals.backend.models import SignalReport, SignalScoutRun, SignalSpend
+from products.signals.backend.ranking.inventory import BORN_VISIBLE_STATUSES
 from products.signals.backend.signal_metadata import EMBEDDING_MODEL, _deduped_signals_subquery, _signals_query_context
 
 
@@ -39,6 +40,8 @@ class SpendOverview:
     period_end: datetime
     scouts: list[ScoutSpend]
     scout_spend: SpendAmount
+    implementation_spend: SpendAmount
+    report_count: int
 
 
 @frozen
@@ -108,6 +111,7 @@ class SpendReporting:
             for name in sorted(run_counts)
         ]
         total_spend = float(sum(row["total"] for row in totals)) if totals else None
+        implementation = self._implementation(team, start, end)
         return SpendOverview(
             period_start=start,
             period_end=end,
@@ -116,13 +120,44 @@ class SpendReporting:
                 total_spend=total_spend if run_counts else 0,
                 incomplete=any(scout.spend.incomplete or scout.spend.total_spend is None for scout in scouts),
             ),
+            # An implementation task writes its receipt when it starts, so no receipts means no tasks ran.
+            implementation_spend=SpendAmount(
+                total_spend=implementation.total_spend or 0, incomplete=implementation.incomplete
+            ),
+            report_count=self._report_count(team, start, end),
+        )
+
+    def _implementation(self, team: Team, start: datetime, end: datetime) -> SpendAmount:
+        return self._amount(
+            SignalSpend.objects.for_team(team.id).filter(
+                kind__in=[
+                    SignalSpend.Kind.REVIEWER_TRIGGERED_IMPLEMENTATION,
+                    SignalSpend.Kind.SCOUT_TRIGGERED_IMPLEMENTATION,
+                ],
+                created_at__gte=start,
+                created_at__lt=end,
+            )
+        )
+
+    def _report_count(self, team: Team, start: datetime, end: datetime) -> int:
+        # Spend receipts are stored on the canonical project, so the count has to cover its environments too.
+        # The team ids are resolved first because a join on the parent team keeps Postgres off the
+        # (team, status, promoted_at) index, which also needs the positive status list.
+        team_ids = list(Team.objects.filter(Q(id=team.id) | Q(parent_team_id=team.id)).values_list("id", flat=True))
+        return (
+            SignalReport.objects.filter(team_id__in=team_ids, status__in=BORN_VISIBLE_STATUSES)
+            .filter(
+                Q(promoted_at__gte=start, promoted_at__lt=end)
+                | Q(promoted_at__isnull=True, created_at__gte=start, created_at__lt=end)
+            )
+            .count()
         )
 
     def scouts(self) -> SpendOverview:
         team = self.team.parent_team or self.team
         return cast(
             SpendOverview,
-            cache.get_or_set(f"signals:usage:scouts:v1:{team.id}", lambda: self._scouts(team), timeout=60),
+            cache.get_or_set(f"signals:usage:scouts:v2:{team.id}", lambda: self._scouts(team), timeout=60),
         )
 
     def _sources(self) -> list[SourceSpend]:

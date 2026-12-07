@@ -7170,6 +7170,50 @@ class TestScoutSpendOverview(APIBaseTest):
 
         assert response.status_code == status.HTTP_403_FORBIDDEN
 
+    def test_spend_overview_totals_implementation_usage_and_counts_inbox_reports(self) -> None:
+        child = Team.objects.create(organization=self.organization, parent_team=self.team)
+        other_team = Team.objects.create(organization=self.organization)
+        now = timezone.now()
+        for team, kind, amount, finalized, age_days in [
+            (self.team, "reviewer_triggered_implementation", 300.5, True, 0),
+            (self.team, "scout_triggered_implementation", 100.25, False, 0),
+            (self.team, "research", 999, True, 0),
+            (self.team, "reviewer_triggered_implementation", 999, True, 40),
+            (other_team, "reviewer_triggered_implementation", 999, True, 0),
+        ]:
+            owner: dict[str, object] = (
+                {"signal_id": uuid.uuid4()}
+                if kind == "research"
+                else {"report": SignalReport.objects.create(team=team)}
+            )
+            spend = SignalSpend.objects.for_team(team.id).create(
+                team_id=team.id,
+                kind=kind,
+                task_run_id=uuid.uuid4(),
+                spend=amount,
+                finalized_at=now if finalized else None,
+                **owner,
+            )
+            SignalSpend.objects.for_team(team.id).filter(id=spend.id).update(created_at=now - timedelta(days=age_days))
+        for team, report_status, promoted_days_ago in [
+            (self.team, SignalReport.Status.READY, 1),
+            (child, SignalReport.Status.RESOLVED, None),
+            (self.team, SignalReport.Status.READY, 40),
+            (self.team, SignalReport.Status.SUPPRESSED, None),
+            (other_team, SignalReport.Status.READY, 1),
+        ]:
+            SignalReport.objects.create(
+                team=team,
+                status=report_status,
+                promoted_at=None if promoted_days_ago is None else now - timedelta(days=promoted_days_ago),
+            )
+
+        response = self.client.get(f"/api/projects/{self.team.id}/signals/spend/")
+
+        assert response.status_code == 200, response.content
+        assert response.json()["implementation_spend"] == {"total_spend": 400.75, "incomplete": True}
+        assert response.json()["report_count"] == 2
+
     @parameterized.expand([("empty", False, 0), ("untracked", True, None)])
     def test_total_without_receipts(self, _name: str, has_run: bool, expected: float | None) -> None:
         if has_run:
@@ -7177,3 +7221,4 @@ class TestScoutSpendOverview(APIBaseTest):
         response = self.client.get(f"/api/projects/{self.team.id}/signals/spend/")
         assert response.status_code == 200, response.content
         assert response.json()["scout_spend"] == {"total_spend": expected, "incomplete": has_run}
+        assert response.json()["implementation_spend"] == {"total_spend": 0, "incomplete": False}

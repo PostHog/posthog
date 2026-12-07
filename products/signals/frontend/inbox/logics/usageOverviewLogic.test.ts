@@ -40,33 +40,63 @@ describe('usageOverviewLogic', () => {
             scoutAmount: null,
             expected: [{ sourceProduct: 'signals_scout', amount: null }],
         },
-    ])('$name', async ({ sources, scoutAmount, expected }) => {
-        initKeaTests()
-        useMocks({
-            get: {
-                '/api/projects/:id/signals/source_spend/': sources.map(
-                    ({ source_product, source_type, amount }): SourceSpendApi => ({
-                        source_product,
-                        source_type,
-                        signal_count: 1,
-                        spend: { total_spend: amount, incomplete: amount === null },
-                    })
-                ),
-                '/api/projects/:id/signals/spend/': {
-                    period_start: '2026-06-01T00:00:00Z',
-                    period_end: '2026-07-01T00:00:00Z',
-                    scout_spend: { total_spend: scoutAmount, incomplete: scoutAmount === null },
-                    scouts: [],
+        {
+            name: 'adds implementation usage and averages all tracked usage over the reports',
+            sources: [
+                { source_product: 'error_tracking', source_type: 'issue_created', amount: 50 },
+                { source_product: 'linear', source_type: 'issue', amount: null },
+            ],
+            scoutAmount: 30,
+            implementationAmount: 400,
+            reportCount: 4,
+            expected: [
+                { sourceProduct: 'implementation', amount: 400 },
+                { sourceProduct: 'error_tracking', amount: 50 },
+                { sourceProduct: 'signals_scout', amount: 30 },
+                { sourceProduct: 'linear', amount: null },
+            ],
+            expectedAverage: { reportCount: 4, amount: 120 },
+        },
+    ])(
+        '$name',
+        async ({
+            sources,
+            scoutAmount,
+            implementationAmount = 0,
+            reportCount = 0,
+            expected,
+            expectedAverage = { reportCount: 0, amount: null },
+        }) => {
+            initKeaTests()
+            useMocks({
+                get: {
+                    '/api/projects/:id/signals/source_spend/': sources.map(
+                        ({ source_product, source_type, amount }): SourceSpendApi => ({
+                            source_product,
+                            source_type,
+                            signal_count: 1,
+                            spend: { total_spend: amount, incomplete: amount === null },
+                        })
+                    ),
+                    '/api/projects/:id/signals/spend/': {
+                        period_start: '2026-06-01T00:00:00Z',
+                        period_end: '2026-07-01T00:00:00Z',
+                        scout_spend: { total_spend: scoutAmount, incomplete: scoutAmount === null },
+                        implementation_spend: { total_spend: implementationAmount, incomplete: false },
+                        report_count: reportCount,
+                        scouts: [],
+                    },
                 },
-            },
-        })
-        const logic = usageOverviewLogic({ teamId: MOCK_DEFAULT_TEAM.id })
-        logic.mount()
-        try {
-            await expectLogic(logic).toFinishAllListeners()
-            expect(logic.values.buckets).toEqual(expected)
-        } finally {
-            logic.unmount()
+            })
+            const logic = usageOverviewLogic({ teamId: MOCK_DEFAULT_TEAM.id })
+            logic.mount()
+            try {
+                await expectLogic(logic).toFinishAllListeners()
+                expect(logic.values.buckets).toEqual(expected)
+                expect(logic.values.averagePerReport).toEqual(expectedAverage)
+            } finally {
+                logic.unmount()
+            }
         }
-    })
+    )
 })
