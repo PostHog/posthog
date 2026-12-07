@@ -1,6 +1,6 @@
 name: Opened PR
 
-# Reusable workflow, called by pr-housekeeping.yml on PR opened/ready_for_review.
+# Reusable workflow, called by pr-housekeeping.yml on PR opened.
 
 on:
     workflow_call:
@@ -14,47 +14,6 @@ permissions:
     pull-requests: write
 
 jobs:
-    check-description:
-        name: Check that PR has description
-        runs-on: ubuntu-24.04
-        timeout-minutes: 5
-        if: github.event.pull_request.draft == false
-
-        steps:
-            - name: Check if PR is shame-worthy
-              id: is-shame-worthy
-              run: |
-                  FILTERED_BODY=$( \
-                      sed -r -e \
-                      '/^(\.\.\.)|(\*)|(#+ )|(<!--)|(👉)/d' \
-                      <<< $RAW_BODY \
-                  )
-                  echo "::debug::Filtered PR body to $FILTERED_BODY"
-                  if [[ -z "${FILTERED_BODY//[[:space:]]/}" ]]; then
-                      echo "is-shame-worthy=true" >> $GITHUB_OUTPUT
-                  else
-                      echo "is-shame-worthy=false" >> $GITHUB_OUTPUT
-                  fi
-              env:
-                  RAW_BODY: ${{ github.event.pull_request.body }}
-
-            # `gh` CLI in the next step requires the repo to be checked out
-            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-              if: steps.is-shame-worthy.outputs.is-shame-worthy == 'true'
-              with:
-                  # make the checkout extremely quickly
-                  sparse-checkout: 'README.md'
-
-            - name: Shame if PR has no description
-              if: steps.is-shame-worthy.outputs.is-shame-worthy == 'true'
-              env:
-                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-                  PR_ACTOR: ${{ github.actor }}
-                  PR_NUMBER: ${{ github.event.pull_request.number }}
-              run: |
-                  SHAME_BODY="Hey @${PR_ACTOR}! 👋\nThis pull request seems to contain no description. Please add useful context, rationale, and/or any other information that will help make sense of this change now and in the distant Mars-based future."
-                  gh pr comment "$PR_NUMBER" --body "$SHAME_BODY"
-
     author-hygiene:
         name: Assign PR author and nudge non-PostHog git email
         runs-on: ubuntu-24.04

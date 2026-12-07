@@ -2004,6 +2004,22 @@ class MonitoringReadingSerializer(serializers.Serializer):
     )
 
 
+class ReportOpenCheckSerializer(serializers.Serializer):
+    id = serializers.UUIDField(help_text="The follow-up check's ID.")
+    title = serializers.CharField(help_text="Short label for what the check expects after the fix ships.")
+    kind = serializers.ChoiceField(
+        choices=SignalReportCheck.Kind.choices,
+        help_text="`metric_threshold` compares one query result with a target. `agent` has a scout judge the claim.",
+    )
+    status = serializers.ChoiceField(
+        choices=SignalReportCheck.Status.choices,
+        help_text=(
+            "`pending` waits for the fix to ship: for Monitoring to start where the organization has it on, "
+            "otherwise for the report to resolve. `active` is scheduled to run."
+        ),
+    )
+
+
 class MonitoringLeadCheckSerializer(serializers.Serializer):
     check_id = serializers.UUIDField(help_text="The follow-up check this summary is drawn from.")
     title = serializers.CharField(help_text="The check's short label.")
@@ -3241,6 +3257,12 @@ class SignalReportSerializer(serializers.ModelSerializer):
             "already addressed), with the reason stored with it and who set it. Always null in list responses."
         ),
     )
+    open_checks = serializers.SerializerMethodField(
+        help_text=(
+            "Follow-up checks that will test whether this report's fix worked, and have no verdict yet, newest "
+            "first. Empty when there are none. Always null in list responses."
+        ),
+    )
 
     class Meta:
         model = SignalReport
@@ -3297,6 +3319,7 @@ class SignalReportSerializer(serializers.ModelSerializer):
             "channel_id",
             "ranking",
             "plan",
+            "open_checks",
         ]
         read_only_fields = fields
         extra_kwargs = {
@@ -3420,6 +3443,18 @@ class SignalReportSerializer(serializers.ModelSerializer):
             return None
         value = data.get("already_addressed")
         return value if isinstance(value, bool) else None
+
+    @extend_schema_field(ReportOpenCheckSerializer(many=True, allow_null=True))
+    def get_open_checks(self, obj: SignalReport) -> list[dict[str, object]] | None:
+        if isinstance(self, SignalReportListSerializer):
+            return None
+        checks = SignalReportCheck.objects.for_team(obj.team_id).filter(
+            report_id=obj.id, status__in=SignalReportCheck.OPEN_STATUSES
+        )
+        return [
+            dict(ReportOpenCheckSerializer(check).data)
+            for check in checks.only("id", "title", "kind", "status").order_by("-created_at")
+        ]
 
     @extend_schema_field(ReportDecisionsSerializer(allow_null=True))
     def get_decisions(self, obj: SignalReport) -> dict | None:

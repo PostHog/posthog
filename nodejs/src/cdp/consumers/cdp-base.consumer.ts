@@ -3,6 +3,7 @@ import { RedisV2 } from '~/common/redis/redis-v2'
 import { QuotaLimiting } from '~/common/services/quota-limiting.service'
 import { GeoIPService } from '~/common/utils/geoip'
 import { logger } from '~/common/utils/logger'
+import { failureToThrow, settleAll } from '~/common/utils/settle-all'
 
 import type { CommonConfig } from '../../common/config'
 import { HealthCheckResult, PluginServerService, Team, TeamId } from '../../types'
@@ -54,7 +55,7 @@ import {
 } from '../services/organization-admission'
 import { SegmentDestinationExecutorService } from '../services/segment-destination-executor.service'
 import { CdpUsageReporterService } from '../services/usage/cdp-usage-reporter.service'
-import { CyclotronJobInvocation, HogFunctionType, HogFunctionTypeType } from '../types'
+import { HogFunctionType, HogFunctionTypeType } from '../types'
 
 /** `hogFlows` holds only the trigger types asked for, if any; `hasHogFlows` counts a flow of any trigger type. */
 export type TeamWork = { team: Team; hogFunctions: HogFunctionType[]; hogFlows: HogFlow[]; hasHogFlows: boolean }
@@ -78,6 +79,8 @@ export interface TeamIDWithConfig {
     teamId: TeamId | null
     consoleLogIngestionEnabled: boolean
 }
+
+type Build = { release: () => Promise<void> }
 
 export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = CdpConsumerBaseConfig> {
     redis: RedisV2
@@ -213,21 +216,19 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
      * Builds run in parallel and each writes masking claims as it goes. When one fails the batch is retried,
      * so the builds that succeeded release their claims, or the retry masks their invocations as duplicates.
      */
-    protected async buildAllOrRelease(
-        builds: Promise<{
-            invocations: CyclotronJobInvocation[]
-            release: (persisted?: CyclotronJobInvocation[]) => Promise<void>
-        }>[]
-    ): Promise<CyclotronJobInvocation[][]> {
-        const settled = await Promise.allSettled(builds)
-        const failure = settled.find((result) => result.status === 'rejected')
-        if (failure) {
-            await Promise.allSettled(
-                settled.flatMap((result) => (result.status === 'fulfilled' ? [result.value.release()] : []))
-            )
-            throw failure.reason
+    protected async buildAllOrRelease<A extends Build, B extends Build>(
+        builds: [Promise<A>, Promise<B>]
+    ): Promise<[A, B]> {
+        const [a, b] = await Promise.allSettled(builds)
+        if (a.status === 'fulfilled' && b.status === 'fulfilled') {
+            return [a.value, b.value]
         }
-        return settled.map((result) => (result.status === 'fulfilled' ? result.value.invocations : []))
+        const settled = [a, b]
+        await Promise.allSettled(
+            settled.flatMap((build) => (build.status === 'fulfilled' ? [build.value.release()] : []))
+        )
+        const failures = settled.flatMap((build) => (build.status === 'rejected' ? [build.reason] : []))
+        throw failureToThrow(failures)
     }
 
     /** The team, or null when it has no hog function of these types and no hog flow. */
@@ -243,7 +244,9 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
         hogTypes: HogFunctionTypeType[],
         hogFlowTriggerTypes: readonly HogFlowTriggerType[] | undefined
     ): Promise<TeamWork | null> {
-        const [loaded, hogFlows] = await Promise.all([
+        // Settles every read before it fails, so a read that hangs while its sibling fails fast is
+        // waited on here. A held batch would otherwise read again and add a waiter on each attempt.
+        const [loaded, hogFlows] = await settleAll([
             this.loadTeamWithHogFunctionsAndFlowIds(teamId, hogTypes),
             this.hogFlowManager.getHogFlowsForTeam(teamId, hogFlowTriggerTypes),
         ])
@@ -254,7 +257,7 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
         teamId: TeamId,
         hogTypes: HogFunctionTypeType[]
     ): Promise<Omit<TeamWork, 'hogFlows'> | null> {
-        const [hogFunctions, hogFlowIds, team] = await Promise.all([
+        const [hogFunctions, hogFlowIds, team] = await settleAll([
             this.hogFunctionManager.getHogFunctionsForTeam(teamId, hogTypes),
             this.hogFlowManager.getHogFlowIdsForTeams([teamId]),
             this.deps.teamManager.getTeam(teamId),

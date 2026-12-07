@@ -28,7 +28,14 @@ if TYPE_CHECKING:
     import requests
 
 from posthog.egress.limiter.outbound import get_outbound_rate_limiter
-from posthog.egress.limiter.policies import DEFAULT_RESERVE, Priority, RatePolicy, register_policy
+from posthog.egress.limiter.policies import (
+    DEFAULT_RESERVE,
+    Priority,
+    RatePolicy,
+    per_minute_and_hourly_policy,
+    register_policy,
+    resolve_policy,
+)
 
 GITHUB_DOMAIN = "github"
 GITHUB_SEARCH_DOMAIN = "github_search"
@@ -303,6 +310,38 @@ def github_installation_key(
     budget is scoped to. The resource picks the domain (its own counter); the scope stays the
     installation."""
     return f"{_RESOURCE_DOMAINS[resource]}:installation:{installation_id}"
+
+
+def _agent_read_policy(key: str) -> RatePolicy:
+    shared_key = key.replace("github_agent_read", "github", 1)
+    shared = resolve_policy(shared_key)
+    limits = shared.limits
+    if shared_key.startswith(f"{GITHUB_DOMAIN}:"):
+        hourly, per_minute = _tier_budgets(get_observed_core_limit(installation_id_from_key(key)) or 5000)
+        limits = ((per_minute, 60.0), (hourly, 3600.0))
+    return RatePolicy(
+        limits=tuple((max(1, count // 10), window) for count, window in limits),
+        in_memory_divider=4,
+        scope_in_metrics=True,
+    )
+
+
+register_policy("github_agent_read", _agent_read_policy)
+register_policy("github_agent_read_search", _agent_read_policy)
+register_policy("github_agent_read_code_search", _agent_read_policy)
+register_policy(
+    "github_agent_mint",
+    per_minute_and_hourly_policy(
+        per_minute_setting="GITHUB_AGENT_MINT_PER_MINUTE",
+        per_minute_default=30,
+        hourly_setting="GITHUB_AGENT_MINT_PER_HOUR",
+        hourly_default=300,
+    ),
+)
+
+
+def github_agent_read_key(installation_id: str | int, *, resource: GitHubRateResource) -> str:
+    return github_installation_key(installation_id, resource=resource).replace("github", "github_agent_read", 1)
 
 
 def _note_demand_if_interactive(installation_id: str | int, priority: Priority, resource: GitHubRateResource) -> None:

@@ -1,6 +1,7 @@
 import { instrumentFn, instrumented } from '~/common/tracing/tracing-utils'
 import { logger } from '~/common/utils/logger'
 import { captureException } from '~/common/utils/posthog'
+import { settleAll } from '~/common/utils/settle-all'
 
 import { RedisV2 } from '../../common/redis/redis-v2'
 import { KeyedRateLimitRequest, KeyedRateLimiterService } from '../../common/services/keyed-rate-limiter.service'
@@ -118,7 +119,7 @@ export class HogFunctionInvocationPipeline {
         ])
 
         const possibleInvocations = (
-            await Promise.all(
+            await settleAll(
                 invocationGlobals.map(async (globals) => {
                     const teamHogFunctions = opts.invocationFilterFn
                         ? hogFunctionsByTeam[globals.project.id].filter((fn) => opts.invocationFilterFn!(fn, globals))

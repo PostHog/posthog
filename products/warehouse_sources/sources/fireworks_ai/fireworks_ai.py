@@ -4,12 +4,16 @@ from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Optional
 
+from requests import Response
+
 from products.warehouse_sources.sources.fireworks_ai.settings import (
-    ACCOUNT_USAGE,
+    BILLING_SUMMARY,
     FIREWORKS_AI_ENDPOINTS,
     PAGE_SIZE,
+    RESPONSES_PAGE_SIZE,
     USAGE_BACKFILL_DAYS,
     USAGE_MAX_WINDOW_DAYS,
+    WINDOWED_REPORTS,
     FireworksAIEndpointConfig,
 )
 from products.warehouse_sources.sources.sdk import (
@@ -22,8 +26,6 @@ from products.warehouse_sources.sources.sdk import (
     make_tracked_session,
     rest_api_resource,
 )
-
-FIREWORKS_AI_BASE_URL = "https://api.fireworks.ai/v1"
 
 _ACCOUNT_ID_REGEX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
@@ -46,11 +48,24 @@ _USAGE_DIMENSIONS: dict[str, tuple[str, ...]] = {
     "training": ("jobId", "trainingSessionId", "jobType", "usageType", "acceleratorType", "baseModel"),
 }
 
+# Fields that identify a billing summary line item within its daily bucket. The unit price is part of
+# the identity because one product can bill the same model at several prices (for example batch and
+# non-batch). quantity and totalCost are the metrics and stay out, as for the usage buckets.
+_BILLING_LINE_ITEM_DIMENSIONS: tuple[str, ...] = (
+    "category",
+    "series",
+    "groupingKey",
+    "groupingValue",
+    "secondaryGroupingKey",
+    "secondaryGroupingValue",
+)
+
 
 @frozen
 class FireworksAIResumeConfig:
     # Opaque nextPageToken from the last committed page. The API requires all other params to
-    # match the original call, so the transport re-sends the same pageSize alongside it.
+    # match the original call, so the transport re-sends the same pageSize alongside it. For the
+    # responses table it holds the `after` cursor (a response id) instead.
     page_token: str = ""
     # ISO 8601 start of the first billingUsage window not yet yielded. The usage report paginates
     # by time window rather than page token, so it checkpoints on its own field.
@@ -86,6 +101,32 @@ def is_valid_account_id(account_id: str) -> bool:
     return _ACCOUNT_ID_REGEX.match(account_id) is not None
 
 
+class FireworksAIResponsesPaginator(JSONResponseCursorPaginator):
+    """The Responses API echoes `last_id` on its final page too, so `has_more` decides the stop."""
+
+    def __init__(self) -> None:
+        super().__init__(cursor_path="last_id", cursor_param="after")
+
+    def update_state(self, response: Response, data: Optional[list[Any]] = None) -> None:
+        super().update_state(response, data)
+        try:
+            body = response.json()
+        except Exception:
+            body = None
+        if not isinstance(body, dict) or not body.get("has_more"):
+            self._has_next_page = False
+
+
+def _endpoint_path(endpoint_config: FireworksAIEndpointConfig, account_id: str) -> str:
+    if not endpoint_config.account_scoped:
+        return endpoint_config.path
+    return f"accounts/{normalize_account_id(account_id)}/{endpoint_config.path}"
+
+
+def _endpoint_url(endpoint_config: FireworksAIEndpointConfig, account_id: str) -> str:
+    return f"{endpoint_config.base_url}/{_endpoint_path(endpoint_config, account_id)}"
+
+
 def _get_headers(api_key: str) -> dict[str, str]:
     return {
         "Authorization": f"Bearer {api_key}",
@@ -103,15 +144,30 @@ def _as_utc_datetime(value: Any) -> datetime:
     return datetime.fromisoformat(str(value).strip().replace("Z", "+00:00")).astimezone(UTC)
 
 
+def _stable_id(parts: list[Any]) -> str:
+    # Sentinel for None so a missing dimension cannot collide with an empty-string value.
+    joined = "|".join("\x00" if part is None else str(part) for part in parts)
+    return hashlib.sha256(joined.encode()).hexdigest()
+
+
 def _usage_row_id(category: str, item: dict[str, Any]) -> str:
     parts: list[Any] = [category, item.get("startTime"), item.get("endTime")]
     parts.extend(item.get(name) for name in _USAGE_DIMENSIONS[category])
     group = item.get("group")
     if isinstance(group, dict):
         parts.extend(f"{key}={group[key]}" for key in sorted(group))
-    # Sentinel for None so a missing dimension cannot collide with an empty-string value.
-    joined = "|".join("\x00" if part is None else str(part) for part in parts)
-    return hashlib.sha256(joined.encode()).hexdigest()
+    return _stable_id(parts)
+
+
+def _billing_line_item_id(start_time: Any, end_time: Any, item: dict[str, Any]) -> str:
+    parts: list[Any] = [start_time, end_time]
+    parts.extend(item.get(name) for name in _BILLING_LINE_ITEM_DIMENSIONS)
+    unit_amount = item.get("unitAmount")
+    if isinstance(unit_amount, dict):
+        parts.extend(unit_amount.get(name) for name in ("currencyCode", "units", "nanos"))
+    else:
+        parts.append(None)
+    return _stable_id(parts)
 
 
 def _usage_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -125,6 +181,29 @@ def _usage_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
     # past buckets still waiting in a later chunk, and a crash in between would lose them.
     rows.sort(key=lambda row: str(row.get("startTime") or ""))
     return rows
+
+
+def _billing_summary_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """One row per line item of each daily bucket. The range-wide `lineItems` total is not kept."""
+    rows: list[dict[str, Any]] = []
+    for bucket in payload.get("usageBuckets") or []:
+        start_time, end_time = bucket.get("startTime"), bucket.get("endTime")
+        for item in bucket.get("lineItems") or []:
+            rows.append(
+                {
+                    **item,
+                    "id": _billing_line_item_id(start_time, end_time, item),
+                    "startTime": start_time,
+                    "endTime": end_time,
+                }
+            )
+    # Same reason as _usage_rows: the watermark must not pass a bucket still waiting in a later chunk.
+    rows.sort(key=lambda row: str(row.get("startTime") or ""))
+    return rows
+
+
+def _next_utc_midnight(now: datetime) -> datetime:
+    return datetime(now.year, now.month, now.day, tzinfo=UTC) + timedelta(days=1)
 
 
 def _usage_windows(
@@ -154,13 +233,19 @@ def _usage_windows(
     return windows
 
 
-def _fetch_usage_window(session: Any, api_key: str, url: str, window: UsageWindow) -> dict[str, Any]:
-    response = session.get(
-        url,
-        params={"startTime": format_datetime(window.start, "iso_z"), "endTime": format_datetime(window.end, "iso_z")},
-        headers=_get_headers(api_key),
-        timeout=60,
-    )
+def _window_params(endpoint: str, window: UsageWindow) -> dict[str, Any]:
+    params: dict[str, Any] = {
+        "startTime": format_datetime(window.start, "iso_z"),
+        "endTime": format_datetime(window.end, "iso_z"),
+    }
+    if endpoint == BILLING_SUMMARY:
+        # Without a granularity the summary returns only range-wide totals and no usageBuckets.
+        params["granularity"] = "DAILY"
+    return params
+
+
+def _fetch_usage_window(session: Any, api_key: str, url: str, params: dict[str, Any]) -> dict[str, Any]:
+    response = session.get(url, params=params, headers=_get_headers(api_key), timeout=60)
     response.raise_for_status()
     return response.json()
 
@@ -168,12 +253,14 @@ def _fetch_usage_window(session: Any, api_key: str, url: str, window: UsageWindo
 def _iter_usage_windows(
     api_key: str,
     url: str,
+    endpoint: str,
     windows: list[UsageWindow],
     resumable_source_manager: ResumableSourceManager[FireworksAIResumeConfig],
 ) -> Iterator[list[dict[str, Any]]]:
     session = make_tracked_session(redact_values=(api_key,))
+    to_rows = _billing_summary_rows if endpoint == BILLING_SUMMARY else _usage_rows
     for index, window in enumerate(windows):
-        yield _usage_rows(_fetch_usage_window(session, api_key, url, window))
+        yield to_rows(_fetch_usage_window(session, api_key, url, _window_params(endpoint, window)))
         if index + 1 < len(windows):
             # Checkpoint names the first window not yet yielded, so a restart replays at most the
             # window that was in progress and merge dedupes it on the synthesized id.
@@ -211,22 +298,28 @@ def _source_response(
     )
 
 
-def _account_usage_source(
+def _windowed_report_source(
     api_key: str,
     account_id: str,
     endpoint_config: FireworksAIEndpointConfig,
     resumable_source_manager: ResumableSourceManager[FireworksAIResumeConfig],
     db_incremental_field_last_value: Optional[Any],
 ) -> SourceResponse:
-    url = f"{FIREWORKS_AI_BASE_URL}/accounts/{normalize_account_id(account_id)}/{endpoint_config.path}"
+    url = _endpoint_url(endpoint_config, account_id)
+    now = datetime.now(UTC)
+    if endpoint_config.name == BILLING_SUMMARY:
+        # The summary reads only the date part of the window and excludes the end date, so an end
+        # of `now` would never include today. Ending at the next midnight keeps every window whole
+        # days and re-reads the open day on each run.
+        now = _next_utc_midnight(now)
     windows = _usage_windows(
         db_incremental_field_last_value,
-        datetime.now(UTC),
+        now,
         resume_from=_resume_usage_window_start(resumable_source_manager),
     )
     return _source_response(
         endpoint_config,
-        lambda: _iter_usage_windows(api_key, url, windows, resumable_source_manager),
+        lambda: _iter_usage_windows(api_key, url, endpoint_config.name, windows, resumable_source_manager),
     )
 
 
@@ -240,23 +333,30 @@ def fireworks_ai_source(
     db_incremental_field_last_value: Optional[Any] = None,
 ) -> SourceResponse:
     endpoint_config = FIREWORKS_AI_ENDPOINTS[endpoint]
-    if endpoint == ACCOUNT_USAGE:
-        return _account_usage_source(
+    if endpoint in WINDOWED_REPORTS:
+        return _windowed_report_source(
             api_key, account_id, endpoint_config, resumable_source_manager, db_incremental_field_last_value
         )
 
-    path = f"accounts/{normalize_account_id(account_id)}/{endpoint_config.path}"
+    path = _endpoint_path(endpoint_config, account_id)
+    if endpoint_config.pagination == "after_id":
+        paginator: JSONResponseCursorPaginator = FireworksAIResponsesPaginator()
+        params: dict[str, Any] = {"limit": RESPONSES_PAGE_SIZE}
+    else:
+        # AIP list pagination: nextPageToken in the body echoed back as the pageToken query param;
+        # an absent/empty token ends the walk. pageSize is re-sent on every page; the API requires
+        # it to match the original call alongside the pageToken.
+        paginator = JSONResponseCursorPaginator(cursor_path="nextPageToken", cursor_param="pageToken")
+        params = {"pageSize": PAGE_SIZE}
 
     rest_config: RESTAPIConfig = {
         "client": {
-            "base_url": FIREWORKS_AI_BASE_URL,
+            "base_url": endpoint_config.base_url,
             # Auth (Bearer) is supplied via the framework auth config so the key is redacted from
             # logs and raised error messages; only the non-secret Accept header is set here.
             "headers": {"Accept": "application/json"},
             "auth": {"type": "bearer", "token": api_key},
-            # AIP list pagination: nextPageToken in the body echoed back as the pageToken query
-            # param; an absent/empty token ends the walk.
-            "paginator": JSONResponseCursorPaginator(cursor_path="nextPageToken", cursor_param="pageToken"),
+            "paginator": paginator,
         },
         "resource_defaults": {},
         "resources": [
@@ -264,9 +364,7 @@ def fireworks_ai_source(
                 "name": endpoint,
                 "endpoint": {
                     "path": path,
-                    # pageSize is re-sent on every page; the API requires it to match the original
-                    # call alongside the pageToken.
-                    "params": {"pageSize": PAGE_SIZE},
+                    "params": params,
                     # Proto3 JSON omits empty repeated fields, so a missing collection key is a
                     # legitimate empty page (not a shape error) — no data_selector_required.
                     "data_selector": endpoint_config.data_key,
@@ -306,18 +404,17 @@ def get_status_code(api_key: str, account_id: str, endpoint: str | None = None) 
         # Models is account-scoped and readable by any key — a cheap token + account check.
         endpoint_config = FIREWORKS_AI_ENDPOINTS["models"]
 
-    if endpoint_config.name == ACCOUNT_USAGE:
-        # billingUsage rejects a call with no window, so probe the last day instead of asking the
+    if endpoint_config.name in WINDOWED_REPORTS:
+        # The reports reject a call with no window, so probe the last day instead of asking the
         # collection endpoints' single row.
         now = datetime.now(UTC)
-        params: dict[str, Any] = {
-            "startTime": format_datetime(now - timedelta(days=1), "iso_z"),
-            "endTime": format_datetime(now, "iso_z"),
-        }
+        params = _window_params(endpoint_config.name, UsageWindow(start=now - timedelta(days=1), end=now))
+    elif endpoint_config.pagination == "after_id":
+        params = {"limit": 1}
     else:
         params = {"pageSize": 1}
 
-    url = f"{FIREWORKS_AI_BASE_URL}/accounts/{normalize_account_id(account_id)}/{endpoint_config.path}"
+    url = _endpoint_url(endpoint_config, account_id)
     response = make_tracked_session(redact_values=(api_key,)).get(
         url, params=params, headers=_get_headers(api_key), timeout=10
     )
