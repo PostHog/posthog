@@ -929,8 +929,11 @@ class ReplayObservationFilter(django_filters.FilterSet):
         tags = [t for t in (t.strip() for t in value.split(",")) if t]
         if not tags:
             return queryset
-        # The queryset can span scanners, so the vocabulary is every fixed tag those scanners list.
-        scanners = ReplayScanner.all_origins.filter(id__in=queryset.values("scanner_id")).only(
+        if self._team is None:
+            return queryset.none()
+        # The team's classifiers rather than the queryset's scanners, so resolving spellings reads no observations;
+        # an extra spelling only ever names the same slug.
+        scanners = ReplayScanner.all_origins.filter(team_id=self._team.id, scanner_type=ScannerType.CLASSIFIER).only(
             "scanner_type", "scanner_config"
         )
         return queryset.filter(carries_any_tag_q(tags, fixed_tag_vocabulary(scanners)))
