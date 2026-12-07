@@ -7,7 +7,7 @@ from collections.abc import Callable, Sequence
 
 from posthog.dataclasses import frozen
 from posthog.resource_references.contracts import ReferencingResource, ResourceReference, ResourceReferenceType
-from posthog.resource_references.creators import resource_creators
+from posthog.resource_references.creators import references_with_creators
 from posthog.resource_references.visibility import visible_to_viewer
 
 from products.authorization.backend.facade.enums import ResourceType
@@ -107,20 +107,7 @@ def find(*, team_id: int, project_id: int, action_id: int) -> list[ResourceRefer
     picked = [(kind, resource) for (kind, _), resources in zip(found, visible) for resource in resources][
         :REFERENCE_CAP
     ]
-    creators = resource_creators(
-        {resource.created_by_id for _, resource in picked if resource.created_by_id is not None}
-    )
-    return [
-        ResourceReference(
-            type=kind.type,
-            id=resource.url_id,
-            name=resource.name or "Unnamed",
-            url=kind.url(resource.url_id),
-            created_at=resource.created_at,
-            created_by=creators.get(resource.created_by_id) if resource.created_by_id is not None else None,
-        )
-        for kind, resource in picked
-    ]
+    return references_with_creators((kind.type, kind.url, resource) for kind, resource in picked)
 
 
 def count(*, team_id: int, project_id: int, action_ids: Sequence[int]) -> dict[int, int]:

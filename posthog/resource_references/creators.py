@@ -1,8 +1,13 @@
-from collections.abc import Collection
+from collections.abc import Callable, Collection, Iterable
 
 from posthog.constants import UserType
 from posthog.models.user import User
-from posthog.resource_references.contracts import ResourceCreator
+from posthog.resource_references.contracts import (
+    ReferencingResource,
+    ResourceCreator,
+    ResourceReference,
+    ResourceReferenceType,
+)
 
 
 def resource_creators(user_ids: Collection[int]) -> dict[int, ResourceCreator]:
@@ -24,3 +29,27 @@ def resource_creators(user_ids: Collection[int]) -> dict[int, ResourceCreator]:
         )
         for user in User.objects.filter(id__in=list(user_ids))
     }
+
+
+def references_with_creators(
+    picked: Iterable[tuple[ResourceReferenceType, Callable[[str], str], ReferencingResource]],
+) -> list[ResourceReference]:
+    """Each picked resource in the shared response shape, in order, with every creator read in one query.
+
+    A pick pairs the resource with its type and the function that builds its URL from its URL id.
+    """
+    picks = list(picked)
+    creators = resource_creators(
+        {resource.created_by_id for _, _, resource in picks if resource.created_by_id is not None}
+    )
+    return [
+        ResourceReference(
+            type=reference_type,
+            id=resource.url_id,
+            name=resource.name or "Unnamed",
+            url=url(resource.url_id),
+            created_at=resource.created_at,
+            created_by=creators.get(resource.created_by_id) if resource.created_by_id is not None else None,
+        )
+        for reference_type, url, resource in picks
+    ]
