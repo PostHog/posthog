@@ -36,6 +36,7 @@ from posthog.hogql.database.schema.duckdb_table_functions import is_dangerous_ta
 
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
+from posthog.psycopg_helpers import UserServerCursor
 
 from products.warehouse_sources.backend.temporal.data_imports.naming_convention import NamingConvention
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arrow_utils import (
@@ -903,6 +904,12 @@ def _statement_timeout_as_non_retryable(
     )
 
 
+_FULL_TABLE_TIMEOUT_ERROR = (
+    "Reading this table hit your database's statement timeout before it finished. Switch the "
+    "table to incremental replication in its sync settings so each run reads less."
+)
+
+
 def _full_table_timeout_error() -> Exception:
     """Build the timeout error for a full-table read cancelled by the statement_timeout.
 
@@ -910,12 +917,11 @@ def _full_table_timeout_error() -> Exception:
     to propagate psycopg's raw "canceling statement due to statement timeout" — driver text that
     names neither the table nor anything the customer can change. This stays a plain retryable
     Exception, matching no key in `get_non_retryable_errors`: a full-table read restarts from
-    scratch, so unlike an incremental read it can still finish on a later attempt.
+    scratch, so unlike an incremental read it can still finish on a later attempt. The source lists
+    the text in `get_retryable_errors`, because the timeout is the customer's own setting and not
+    a PostHog defect to report on every attempt.
     """
-    return Exception(
-        "Reading this table hit your database's statement timeout before it finished. Switch the "
-        "table to incremental replication in its sync settings so each run reads less."
-    )
+    return Exception(_FULL_TABLE_TIMEOUT_ERROR)
 
 
 def _keyset_page_timeout_error(keyset_primary_keys: list[str]) -> Exception:
@@ -1102,6 +1108,9 @@ def _open_connection(
             source_type=_HOST_CHECK_SOURCE_TYPE,
         )
     )
+    # The source database is user-controlled, so its cursors refuse binary-format results. A caller
+    # that passes `cursor_factory=None` asks for the default cursor, which must be the guarded one.
+    connect_kwargs["cursor_factory"] = connect_kwargs.get("cursor_factory") or UserServerCursor
     try:
         return psycopg.connect(**connect_kwargs)
     except psycopg.OperationalError as e:
@@ -4318,7 +4327,7 @@ def postgres_source(
         with _tunnel_with_handshake_translation(tunnel) as (host, port):
             cursor_factory = psycopg.ServerCursor if not using_read_replica and not is_duckdb else None
 
-            def get_connection():
+            def get_connection() -> psycopg.Connection:
                 try:
                     connection = _open_connection(
                         team_id=team_id,
@@ -4384,7 +4393,7 @@ def postgres_source(
                     # ServerCursor and requires a `name` arg, breaking an unnamed cursor()).
                     with (
                         client_side_deadline(connection, STREAM_SESSION_SETUP_CLIENT_DEADLINE_SECONDS),
-                        psycopg.Cursor(connection) as setup_cursor,
+                        UserServerCursor(connection) as setup_cursor,
                     ):
                         setup_cursor.execute(sql.SQL("SET DateStyle TO 'ISO, MDY'"))
                         setup_cursor.execute(
@@ -4426,7 +4435,7 @@ def postgres_source(
                         # name, so take an unnamed client cursor directly.
                         with (
                             client_side_deadline(probe_connection, STREAM_STATEMENT_CLIENT_DEADLINE_SECONDS),
-                            psycopg.Cursor(probe_connection) as probe_cursor,
+                            UserServerCursor(probe_connection) as probe_cursor,
                         ):
                             fresh_table = _get_table(probe_cursor, schema, table_name, logger)
                 except Exception as e:
@@ -4572,7 +4581,7 @@ def postgres_source(
                             # raise "ServerCursor.__init__() missing 1 required positional
                             # argument: 'name'". This LIMIT/OFFSET fetchall path wants an
                             # unnamed client cursor.
-                            with psycopg.Cursor(connection) as cursor:
+                            with UserServerCursor(connection) as cursor:
                                 query_with_limit_sql = build_page_query(min(requested_rows, page_limit))
                                 logger.debug(f"Postgres query: {query_with_limit_sql}")
                                 # Check the first page that actually seeks. Page 1 carries no `key >`
