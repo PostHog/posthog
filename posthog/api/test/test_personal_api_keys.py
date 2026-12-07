@@ -15,6 +15,7 @@ from rest_framework import status
 
 from posthog.schema import EventsQuery
 
+from posthog.api.personal_api_key import PersonalAPIKeyViewSet
 from posthog.auth import PersonalAPIKeyAuthentication
 from posthog.constants import AvailableFeature
 from posthog.helpers.dev_api_key import get_local_dev_api_key_value
@@ -240,6 +241,25 @@ class TestPersonalAPIKeysAPI(APIBaseTest):
         key.refresh_from_db()
         assert key.scoped_teams == [self.team.id]
         assert key.provisioned_by_id == partner.id
+
+    def test_an_edit_does_not_undo_a_roll_that_commits_while_it_runs(self):
+        key = PersonalAPIKey.objects.create(
+            label="Test", user=self.user, secure_value=hash_key_value(generate_random_token_personal())
+        )
+        rolled_secure_value = hash_key_value(generate_random_token_personal())
+        get_object = PersonalAPIKeyViewSet.get_object
+
+        def get_object_then_roll(viewset: PersonalAPIKeyViewSet) -> PersonalAPIKey:
+            stale_key = get_object(viewset)
+            PersonalAPIKey.objects.filter(id=stale_key.id).update(secure_value=rolled_secure_value)
+            return stale_key
+
+        with patch.object(PersonalAPIKeyViewSet, "get_object", get_object_then_roll):
+            response = self.client.patch(f"/api/personal_api_keys/{key.id}", {"label": "Renamed"})
+
+        assert response.status_code == 200
+        key.refresh_from_db()
+        assert (key.label, key.secure_value) == ("Renamed", rolled_secure_value)
 
     @parameterized.expand(
         [
@@ -778,6 +798,22 @@ class TestPersonalAPIKeysAPIAuthentication(PersonalAPIKeysBaseTest):
         key_after = PersonalAPIKey.objects.get(id=self.key_390000.id).secure_value
         self.assertEqual(key_after, hash_key_value(self.value_390000))
         self.assertNotEqual(key_after, key_before)
+
+    def test_a_key_rolled_during_its_hash_upgrade_refuses_the_old_value(self):
+        rolled_secure_value = hash_key_value(generate_random_token_personal())
+
+        def roll_concurrently(_key: PersonalAPIKey) -> bool:
+            PersonalAPIKey.objects.filter(id=self.key_390000.id).update(secure_value=rolled_secure_value)
+            return False
+
+        # Authentication reads is_expired between the lookup and the upgrade, so the roll lands in that window.
+        with patch.object(PersonalAPIKey, "is_expired", property(roll_concurrently)):
+            response = self.client.get(
+                f"/api/projects/{self.team.id}/dashboards/", headers={"authorization": f"Bearer {self.value_390000}"}
+            )
+
+        assert response.status_code == 401
+        assert PersonalAPIKey.objects.get(id=self.key_390000.id).secure_value != hash_key_value(self.value_390000)
 
     def test_header_hardcoded(self):
         response = self.client.get(

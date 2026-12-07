@@ -351,7 +351,12 @@ class PersonalAPIKeySerializer(serializers.ModelSerializer):
                 validated_data.get("scoped_organizations", instance.scoped_organizations),
                 validated_data.get("scoped_teams", instance.scoped_teams),
             )
-        return super().update(instance, validated_data)
+        for field, value in validated_data.items():
+            setattr(instance, field, value)
+        # A full save would write back the key value read at the start of the request and undo a roll
+        # that committed since.
+        instance.save(update_fields=list(validated_data))
+        return instance
 
     def roll(
         self,

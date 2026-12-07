@@ -383,7 +383,14 @@ class PersonalAPIKeyAuthentication(ActivityCredentialMixin, authentication.BaseA
         if mode_used != "sha256":
             with tracer.start_as_current_span("posthog.auth.personal_api_key.mode_upgrade") as upgrade_span:
                 upgrade_span.set_attribute("auth.hash_mode_used", mode_used or "")
-                key_to_update = PersonalAPIKey.objects.select_for_update().get(id=personal_api_key_object.id)
+                # A roll that commits after the lookup replaces the hash, and the upgrade must not write the old value back.
+                key_to_update = (
+                    PersonalAPIKey.objects.select_for_update()
+                    .filter(id=personal_api_key_object.id, secure_value=personal_api_key_object.secure_value)
+                    .first()
+                )
+                if key_to_update is None:
+                    raise AuthenticationFailed(detail=f"Personal API key found in request {source_display} is invalid.")
                 key_to_update.secure_value = hash_key_value(personal_api_key)
                 key_to_update.save(update_fields=["secure_value"])
 
