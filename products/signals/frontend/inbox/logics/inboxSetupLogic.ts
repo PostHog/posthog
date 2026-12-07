@@ -1458,7 +1458,7 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
         cache.disposables.add(() => {
             const now = Date.now()
             if (
-                values.savedState?.github_optional_available &&
+                (values.savedState?.github_optional_available || values.savedState?.github_disconnect_id) &&
                 !values.savedStateLoading &&
                 now - lastRefetch >= 5000
             ) {

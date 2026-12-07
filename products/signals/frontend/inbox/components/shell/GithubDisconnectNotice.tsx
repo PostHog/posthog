@@ -18,8 +18,9 @@ export function GithubDisconnectNotice(): JSX.Element | null {
         <LemonBanner type="warning">
             <strong>GitHub was disconnected</strong>
             <p className="mb-2">
-                Research and scouts are paused. Continue using project data, or reconnect GitHub to investigate code and
-                open pull requests.
+                {savedState.github_optional_available
+                    ? 'Research and scouts are paused. Continue using project data, or reconnect GitHub to investigate code and open pull requests.'
+                    : 'Research and scouts are paused. Reconnect GitHub to investigate code and open pull requests.'}
             </p>
             <div className="flex flex-wrap gap-2">
                 {savedState.github_optional_available && (
@@ -39,7 +40,7 @@ export function GithubDisconnectNotice(): JSX.Element | null {
                     </LemonButton>
                 )}
                 <LemonButton
-                    type="secondary"
+                    type={savedState.github_optional_available ? 'secondary' : 'primary'}
                     size="small"
                     to={urls.settings('environment-integrations', 'integration-github')}
                 >

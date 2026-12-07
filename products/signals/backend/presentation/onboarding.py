@@ -172,9 +172,14 @@ class ContinueWithoutGithubSerializer(serializers.Serializer):
 
 @extend_schema_serializer(many=False)
 class InboxOnboardingStateSerializer(serializers.Serializer):
-    can_confirm_github_disconnect = serializers.BooleanField(required=False)
+    can_confirm_github_disconnect = serializers.BooleanField(
+        required=False,
+        help_text="Whether the current user can confirm continuing Self-driving without GitHub in the Inbox reports feed while a disconnect is pending.",
+    )
     github_disconnect_id = serializers.UUIDField(
-        allow_null=True, required=False, help_text="The disconnect awaiting a project decision, if any."
+        allow_null=True,
+        required=False,
+        help_text="Pending GitHub disconnect ID. When set, research and scouts are paused until GitHub is reconnected or continuing without GitHub is confirmed.",
     )
     github_optional_available = serializers.BooleanField(
         required=False, help_text="Whether this project can activate Self-driving without connecting GitHub."

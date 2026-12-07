@@ -3816,6 +3816,8 @@ const selfDrivingStatusGet = (): ToolBase<
         const filtered = pickResponseFields(result, [
             'completed_at',
             'github_optional_available',
+            'github_disconnect_id',
+            'can_confirm_github_disconnect',
             'jobs',
             'first_report',
         ]) as typeof result
