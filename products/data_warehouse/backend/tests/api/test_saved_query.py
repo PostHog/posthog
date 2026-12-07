@@ -466,7 +466,7 @@ class TestSavedQuery(APIBaseTest):
 
         self.assertEqual(response.status_code, expected, response.content)
         view.refresh_from_db()
-        self.assertEqual(view.incremental_config["enabled"], expected != 200)
+        self.assertEqual((view.incremental_config or {}).get("enabled"), expected != 200)
 
     @parameterized.expand(
         [
