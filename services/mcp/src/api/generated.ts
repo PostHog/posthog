@@ -372,7 +372,7 @@ export namespace Schemas {
     } as const;
 
     export interface AEOEngineSetting {
-      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** 'web_search' when the engine searches the web while answering, 'no_search' when it answers from training data alone. A no-search engine never cites, so read its mention rate.
        *
@@ -389,6 +389,45 @@ export namespace Schemas {
        * * `every_3_days` - Every 72 hours
        * * `weekly` - Weekly */
       frequency: CheckFrequencyEnum;
+    }
+
+    export interface AEOHeadToHeadTopic {
+      /** The prompt topic the checks ran with. Spellings that differ only in letter case are one topic. Empty for prompts with no topic. */
+      topic: string;
+      /** Answered checks whose text names both the project's brand and the competitor: the denominator of 'own_first_share'. An answer that only cites one of them is not shared, because it has no mention order. */
+      shared_answers: number;
+      /** Of those, the answers whose text names the project's brand before the competitor. */
+      own_first: number;
+      /** Share (0-1) of the shared answers that name the project's brand first. */
+      own_first_share: number;
+      /** The project's average place in the shared answers, by first mention among the ranked brands. 1 means named before every other ranked brand; lower is better. */
+      own_average_place: number;
+      /** The competitor's average place in the shared answers, by first mention among the ranked brands. Brands named at one offset share a place. */
+      rival_average_place: number;
+    }
+
+    export interface AEOHeadToHead {
+      /** The shared answers per topic, the topics with the most first, and the prompts with no topic last. */
+      topics: AEOHeadToHeadTopic[];
+      /** Answered checks whose text names both the project's brand and the competitor: the denominator of 'own_first_share'. An answer that only cites one of them is not shared, because it has no mention order. */
+      shared_answers: number;
+      /** Of those, the answers whose text names the project's brand before the competitor. */
+      own_first: number;
+      /** Share (0-1) of the shared answers that name the project's brand first. */
+      own_first_share: number;
+    }
+
+    export interface AEOHeadToHeadPrompt {
+      /** ID of the tracked prompt. */
+      prompt_id: string;
+      /** The prompt's current text. */
+      prompt: string;
+      /** Answered checks whose text names both the project's brand and the competitor: the denominator of 'own_first_share'. An answer that only cites one of them is not shared, because it has no mention order. */
+      shared_answers: number;
+      /** Of those, the answers whose text names the project's brand before the competitor. */
+      own_first: number;
+      /** Share (0-1) of the shared answers that name the project's brand first. */
+      own_first_share: number;
     }
 
     export interface AEOKeyword {
@@ -418,7 +457,7 @@ export namespace Schemas {
     }
 
     export interface AEOModifierEngineCount {
-      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** Answers from this engine whose searches used the modifier. */
       answers: number;
@@ -659,7 +698,7 @@ export namespace Schemas {
     }
 
     export interface AEOPromptEngineCheck {
-      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** 'web_search' when the engine could search the web, 'no_search' when it answered from training data alone.
        *
@@ -802,7 +841,7 @@ export namespace Schemas {
       id: string;
       /** Groups the checks of one daily run across prompts and engines. */
       run_id: string;
-      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** 'web_search' when the engine could search the web, 'no_search' when it answered from training data alone and so never cites.
        *
@@ -871,7 +910,7 @@ export namespace Schemas {
       id: string;
       /** Groups the checks of one daily run across prompts and engines. */
       run_id: string;
-      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** 'web_search' when the engine could search the web, 'no_search' when it answered from training data alone and so never cites.
        *
@@ -944,7 +983,7 @@ export namespace Schemas {
     export interface AEOPromptDailyEngineStats {
       /** Day, in the project's timezone. */
       date: string;
-      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** Checks on this engine that day, failed ones included. */
       checks: number;
@@ -962,7 +1001,7 @@ export namespace Schemas {
     }
 
     export interface AEOPromptEngineDomainShare {
-      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** One of the most cited domains across all engines in the window. */
       domain: string;
@@ -973,7 +1012,7 @@ export namespace Schemas {
     }
 
     export interface AEOPromptEngineSentiment {
-      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** Answers in the last 30 days whose brand sentences read positive. */
       positive: number;
@@ -996,7 +1035,7 @@ export namespace Schemas {
          * @nullable
          */
       readonly mention_rate: number | null;
-      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** Checks of the prompt on this engine, failed ones included. */
       checks: number;
@@ -1125,14 +1164,14 @@ export namespace Schemas {
          * @nullable
          */
       avg_position: number | null;
-      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
     }
 
     export interface AEOPromptSetEngineTopicCounts {
       /** Share (0-1) of the answers that name the brand: 'mentioned' over 'answers'. */
       readonly mention_rate: number;
-      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** Topic the checks ran with. Empty for prompts that have no topic. Matches 'topic' in 'topics'. */
       topic: string;
@@ -1140,6 +1179,34 @@ export namespace Schemas {
       answers: number;
       /** Of those answers, how many name the brand. A cited answer counts as a mention. */
       mentioned: number;
+    }
+
+    export interface AEOPromptSetHeadToHeadPrompts {
+      /** Every prompt of the topic with a shared answer, the ones with the most first. */
+      prompts: AEOHeadToHeadPrompt[];
+      /** Length of the window in days. */
+      days: number;
+      /** First day of the window, in the project's timezone. */
+      window_from: string;
+      /** Last day of the window, in the project's timezone. */
+      window_to: string;
+      /** Which checks every count covers: 'all', 'branded' or 'non_branded' prompts, as requested.
+       *
+       * * `all` - All
+       * * `branded` - Branded
+       * * `non_branded` - Non-branded */
+      branded: BrandedSegmentEnum;
+      /**
+         * The answer engine every count covers, as requested. Null when every engine counts.
+         * @nullable
+         */
+      engine: string | null;
+      /** The topic the prompts ran with, as requested. Empty for prompts with no topic. */
+      topic: string;
+      /** The competitor's registrable domain. */
+      domain: string;
+      /** The competitor's name in the brand catalog. */
+      name: string;
     }
 
     export interface AEOPromptSetMovers {
@@ -1296,6 +1363,8 @@ export namespace Schemas {
     }
 
     export interface AEORankedBrand {
+      /** Mention order against the project's brand in the answers that name both. Null for the project's own brand, and for a competitor no answer names next to it. */
+      head_to_head: AEOHeadToHead | null;
       /** Registrable domain of the brand, for example 'example.com'. */
       domain: string;
       /** The word an answer must contain to count as naming the brand. For the project's own brand, a comma-separated list where any name counts. */
@@ -1319,11 +1388,23 @@ export namespace Schemas {
          * @nullable
          */
       previous_visibility: number | null;
+      /** Answers in the current window that name the brand and have a sentiment for it: the base of 'positive_share', 'neutral_share' and 'negative_share'. */
+      sentiment_scored: number;
       /**
-         * The share (0-1) of scored answers naming the brand whose sentences about it were positive. Null when none of them was scored yet.
+         * Share (0-1) of the scored answers naming the brand whose sentences about it were positive. Null when none of them was scored yet.
          * @nullable
          */
       positive_share: number | null;
+      /**
+         * Share (0-1) of the scored answers naming the brand whose sentences about it were neutral. Null when none of them was scored yet.
+         * @nullable
+         */
+      neutral_share: number | null;
+      /**
+         * Share (0-1) of the scored answers naming the brand whose sentences about it were negative. Null when none of them was scored yet.
+         * @nullable
+         */
+      negative_share: number | null;
     }
 
     export interface AEORankedBrandDay {
@@ -15388,7 +15469,7 @@ export namespace Schemas {
     }
 
     /**
-     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
      */
     export type AlertManagedVia = {[key: string]: string};
 
@@ -16095,7 +16176,7 @@ export namespace Schemas {
       investigation_inconclusive_action?: AlertInvestigationInconclusiveActionEnum;
       /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of a searched field) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`. */
       readonly search_match_type: SearchMatchTypeEnum | null;
-      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
       readonly managed_via: AlertManagedVia;
     }
 
@@ -19352,6 +19433,36 @@ export namespace Schemas {
     } as const;
 
     /**
+     * * `search` - Search
+     * * `refresh` - Refresh
+     * * `waiting_for_outcomes` - Waiting for outcomes
+     * * `needs_attention` - Needs attention
+     */
+    export type AutoresearchPipelineResearchModeEnum = typeof AutoresearchPipelineResearchModeEnum[keyof typeof AutoresearchPipelineResearchModeEnum];
+
+
+    export const AutoresearchPipelineResearchModeEnum = {
+      Search: 'search',
+      Refresh: 'refresh',
+      WaitingForOutcomes: 'waiting_for_outcomes',
+      NeedsAttention: 'needs_attention',
+    } as const;
+
+    /**
+     * * `backend` - Backend
+     * * `agent` - Agent
+     * * `person` - Person
+     */
+    export type AutoresearchPipelineResearchModeSourceEnum = typeof AutoresearchPipelineResearchModeSourceEnum[keyof typeof AutoresearchPipelineResearchModeSourceEnum];
+
+
+    export const AutoresearchPipelineResearchModeSourceEnum = {
+      Backend: 'backend',
+      Agent: 'agent',
+      Person: 'person',
+    } as const;
+
+    /**
      * * `draft` - Draft
      * * `bootstrapping` - Bootstrapping
      * * `running` - Running
@@ -19498,6 +19609,29 @@ export namespace Schemas {
          * @nullable
          */
       readonly research_backoff_failed_runs: number | null;
+      /** What the next scheduled research run is. search: the agent's full search, on the explore and maintain schedule. refresh: a run that only refits the champion on fresh data, with 1 iteration, every research_interval_days. waiting_for_outcomes: no scheduled research until the champion has realized results. needs_attention: no scheduled research until a person looks. In every mode a live pipeline keeps scoring, and a champion that cannot score still gets a rescue run.
+       *
+       * * `search` - Search
+       * * `refresh` - Refresh
+       * * `waiting_for_outcomes` - Waiting for outcomes
+       * * `needs_attention` - Needs attention */
+      readonly research_mode: AutoresearchPipelineResearchModeEnum;
+      /** Who set research_mode: agent (a training run's verdict, which the backend's evidence supported), backend (PostHog moved the pipeline back to search) or person. Null until the mode first changes.
+       *
+       * * `backend` - Backend
+       * * `agent` - Agent
+       * * `person` - Person */
+      readonly research_mode_source: AutoresearchPipelineResearchModeSourceEnum | null;
+      /**
+         * Why research_mode was set: the agent's verdict reason, or the backend's reason for moving back to search. Null when a person set it, or before the mode first changed.
+         * @nullable
+         */
+      readonly research_mode_reason: string | null;
+      /**
+         * When research_mode last changed. Null before the mode first changed.
+         * @nullable
+         */
+      readonly research_mode_changed_at: string | null;
       /**
          * Why the best model of the newest completed training run did not go live, for example a failed fit or a failed scorability check. Set only while the pipeline is bootstrapping with no champion.
          * @nullable
@@ -19685,6 +19819,13 @@ export namespace Schemas {
          * @nullable
          */
       agent_reasoning_effort?: string | null;
+      /** Update only. What the next scheduled research run is: 'search' (the agent's full search, which costs a full run of iterations_per_run), 'refresh' (only refit the current model on fresh data, 1 iteration per run) or 'needs_attention' (no scheduled research until a person changes it). 'waiting_for_outcomes' cannot be set by a person. A mode you set is never changed by the agent or by PostHog, except that 'search' hands the choice back to the agent's verdicts from the next run.
+       *
+       * * `search` - Search
+       * * `refresh` - Refresh
+       * * `waiting_for_outcomes` - Waiting for outcomes
+       * * `needs_attention` - Needs attention */
+      research_mode?: AutoresearchPipelineResearchModeEnum;
       /**
          * Target AUC threshold (0-1). Training stops early if reached. Default: 0.75.
          * @minimum 0
@@ -19887,6 +20028,7 @@ export namespace Schemas {
      * * `scheduled` - Scheduled
      * * `rescue` - Rescue
      * * `manual` - Manual
+     * * `refresh` - Refresh
      */
     export type AutoresearchTrainingRunKickoffReasonEnum = typeof AutoresearchTrainingRunKickoffReasonEnum[keyof typeof AutoresearchTrainingRunKickoffReasonEnum];
 
@@ -19896,6 +20038,7 @@ export namespace Schemas {
       Scheduled: 'scheduled',
       Rescue: 'rescue',
       Manual: 'manual',
+      Refresh: 'refresh',
     } as const;
 
     /**
@@ -20050,12 +20193,13 @@ export namespace Schemas {
        * * `completed` - Completed
        * * `failed` - Failed */
       readonly status: ZendeskImportJobStatusEnum;
-      /** Why the run started: explore (the first burst of daily runs), scheduled (the research interval), rescue (the champion cannot score) or manual (a person or an agent asked). Null for older runs.
+      /** Why the run started: explore (the first burst of daily runs), scheduled (the research interval), refresh (the pipeline's research mode is refresh, so the run only refits the champion), rescue (the champion cannot score) or manual (a person or an agent asked). Null for older runs.
        *
        * * `explore` - Explore
        * * `scheduled` - Scheduled
        * * `rescue` - Rescue
-       * * `manual` - Manual */
+       * * `manual` - Manual
+       * * `refresh` - Refresh */
       readonly kickoff_reason: AutoresearchTrainingRunKickoffReasonEnum | null;
       /**
          * Runtime that drove the training agent, 'claude' or 'codex'. Null for older runs and runs with no task.
@@ -20107,7 +20251,7 @@ export namespace Schemas {
          * @nullable
          */
       readonly next_steps: readonly string[] | null;
-      /** The training agent's advice on what the pipeline's research should do next: continue, refresh_only, wait_for_outcomes or needs_attention. Evidence only; it does not change the schedule. Null when the agent gave none.
+      /** The training agent's advice on what the pipeline's research should do next: continue, refresh_only, wait_for_outcomes or needs_attention. Advice: completion applies it to the pipeline's research mode only when the backend's evidence supports it (see verdict_applied). Null when the agent gave none.
        *
        * * `continue` - Continue
        * * `refresh_only` - Refresh only
@@ -20124,6 +20268,11 @@ export namespace Schemas {
          * @nullable
          */
       readonly verdict_next_run_in_days: number | null;
+      /**
+         * Whether completion applied the verdict to the pipeline's research mode. False when the run was started by hand or by an external agent (advice only), when a person set the mode, or when the backend's evidence did not support the verdict. Null when the run has no verdict, or completed before verdicts were applied.
+         * @nullable
+         */
+      readonly verdict_applied: boolean | null;
       /** Facts the backend computed about the pipeline's research when this run completed. Null until the run completes, and for runs completed before the evidence existed or whose evidence could not be computed. */
       readonly research_evidence: AutoresearchResearchEvidence | null;
       /** Per-iteration breakdown — every recipe the agent tried this run, kept or discarded, with its model spec, holdout/train AUC, and one-line rationale. Ordered by iteration_number. */
@@ -24351,34 +24500,40 @@ export namespace Schemas {
       target: string;
     }
 
+    /**
+     * A usage status item as the project routes serve it, without the limit.
+     */
     export interface UsageStatusItem {
       kind: CatalogKindEnum;
       key: string;
       /** @nullable */
       usage_key: string | null;
-      /** @nullable */
-      usage_limit: number | null;
       has_exceeded_limit: boolean;
       approaching_limit: boolean;
       /** @nullable */
       quota_limited_until: string | null;
       /** @nullable */
       quota_limiting_suspended_until: string | null;
+      /** @nullable */
+      usage_limit: number | null;
     }
 
+    /**
+     * A usage status item as the project routes serve it, without the limit.
+     */
     export interface ProductUsageStatus {
       kind: CatalogKindEnum;
       key: string;
       /** @nullable */
       usage_key: string | null;
-      /** @nullable */
-      usage_limit: number | null;
       has_exceeded_limit: boolean;
       approaching_limit: boolean;
       /** @nullable */
       quota_limited_until: string | null;
       /** @nullable */
       quota_limiting_suspended_until: string | null;
+      /** @nullable */
+      usage_limit: number | null;
       addons: UsageStatusItem[];
     }
 
@@ -30210,6 +30365,11 @@ export namespace Schemas {
     }
 
     /**
+     * The same `settings` you'd start the import with, such as Mailgun's `region`.
+     */
+    export type CheckDomainSetupSettings = {[key: string]: string};
+
+    /**
      * * `customerio` - Customer.io
      * * `resend` - Resend
      * * `postmark` - Postmark
@@ -30244,6 +30404,8 @@ export namespace Schemas {
          * @maxLength 512
          */
       api_key: string;
+      /** The same `settings` you'd start the import with, such as Mailgun's `region`. */
+      settings?: CheckDomainSetupSettings;
     }
 
     export interface CheckFailedSignalExtra {
@@ -33304,7 +33466,7 @@ export namespace Schemas {
       next_steps?: string[] | null;
       /** Short id of the report notebook you built for this run. Stored in the run summary only if the notebook exists in this project; an unknown id is dropped and does not fail the completion. */
       report_notebook_short_id?: string;
-      /** Your advice on what this pipeline's research should do next: 'continue' (the search still finds gains or has more to try), 'refresh_only' (the search is finished; keep the model fresh with retrains), 'wait_for_outcomes' (nothing more can be learned until realized results arrive) or 'needs_attention' (the data or the definition has a problem that training cannot fix). The backend treats it as evidence and checks it against its own data. An unknown value is dropped and does not fail the completion.
+      /** Your advice on what this pipeline's research should do next: 'continue' (the search still finds gains or has more to try), 'refresh_only' (the search is finished; keep the model fresh with retrains), 'wait_for_outcomes' (nothing more can be learned until realized results arrive) or 'needs_attention' (the data or the definition has a problem that training cannot fix). The backend checks it against its own data and sets the pipeline's research mode only when the data supports it, and never on a run started by hand or by an external agent. An unknown value is dropped and does not fail the completion.
        *
        * * `continue` - Continue
        * * `refresh_only` - Refresh only
@@ -74210,6 +74372,7 @@ export namespace Schemas {
      * * `project` - Project
      * * `default` - Default
      * * `code` - Code
+     * * `project_setting` - Project Setting
      */
     export type LimitSourceEnum = typeof LimitSourceEnum[keyof typeof LimitSourceEnum];
 
@@ -74218,6 +74381,7 @@ export namespace Schemas {
       Project: 'project',
       Default: 'default',
       Code: 'code',
+      ProjectSetting: 'project_setting',
     } as const;
 
     /**
@@ -74817,7 +74981,7 @@ export namespace Schemas {
     export type LogsAlertConfigurationAnnotations = {[key: string]: string};
 
     /**
-     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
      */
     export type LogsAlertConfigurationManagedVia = {[key: string]: string};
 
@@ -75009,7 +75173,7 @@ export namespace Schemas {
       annotations?: LogsAlertConfigurationAnnotations;
       /** Whether the alert's destinations get a message when the alert resolves. Incident destinations such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on update to keep the current value. */
       send_resolved?: boolean;
-      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
       readonly managed_via: LogsAlertConfigurationManagedVia;
       /** Whether the alerts platform evaluates this alert and sends its notifications. Only such an alert can set labels, annotations, or a grouping other than single. */
       readonly platform_owned: boolean;
@@ -75039,7 +75203,7 @@ export namespace Schemas {
     export type LogsAlertConfigurationDetailAnnotations = {[key: string]: string};
 
     /**
-     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
      */
     export type LogsAlertConfigurationDetailManagedVia = {[key: string]: string};
 
@@ -75181,7 +75345,7 @@ export namespace Schemas {
       annotations?: LogsAlertConfigurationDetailAnnotations;
       /** Whether the alert's destinations get a message when the alert resolves. Incident destinations such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on update to keep the current value. */
       send_resolved?: boolean;
-      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
       readonly managed_via: LogsAlertConfigurationDetailManagedVia;
       /** Whether the alerts platform evaluates this alert and sends its notifications. Only such an alert can set labels, annotations, or a grouping other than single. */
       readonly platform_owned: boolean;
@@ -87300,6 +87464,11 @@ export namespace Schemas {
      */
     export type PlatformAlertConfigurationAnnotations = {[key: string]: string};
 
+    /**
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
+     */
+    export type PlatformAlertConfigurationManagedVia = {[key: string]: string};
+
     export interface PlatformAlertConfiguration {
       /** Unique identifier of the alert configuration. */
       readonly id: string;
@@ -87391,6 +87560,8 @@ export namespace Schemas {
       readonly labels: PlatformAlertConfigurationLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
       readonly annotations: PlatformAlertConfigurationAnnotations;
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
+      readonly managed_via: PlatformAlertConfigurationManagedVia;
       /** Who created the alert. Null when it was created by a system or the user is gone. Set on reads of the list and of one alert. */
       readonly created_by: UserBasic | null;
       /**
@@ -90263,6 +90434,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly personal_reason: string | null;
+      /** How many reviewers the report's newest reviewer suggestion names. */
+      readonly suggested_reviewer_count: number;
       /** Progress of the current Monitoring period, for the inbox row. Null unless the report is in Monitoring with follow-up checks, or, with `view=monitoring_recent`, left Monitoring in the last 14 days. */
       readonly monitoring_summary: ReportMonitoringSummary | null;
       /** How Monitoring ended, for a resolved or closed report that went through it. Null otherwise, and when Monitoring is disabled. */
@@ -95341,7 +95514,7 @@ export namespace Schemas {
     }
 
     /**
-     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
      */
     export type PatchedAlertManagedVia = {[key: string]: string};
 
@@ -95443,7 +95616,7 @@ export namespace Schemas {
       investigation_inconclusive_action?: AlertInvestigationInconclusiveActionEnum;
       /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of a searched field) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`. */
       readonly search_match_type?: SearchMatchTypeEnum | null;
-      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
       readonly managed_via?: PatchedAlertManagedVia;
     }
 
@@ -95701,6 +95874,13 @@ export namespace Schemas {
          * @nullable
          */
       agent_reasoning_effort?: string | null;
+      /** Update only. What the next scheduled research run is: 'search' (the agent's full search, which costs a full run of iterations_per_run), 'refresh' (only refit the current model on fresh data, 1 iteration per run) or 'needs_attention' (no scheduled research until a person changes it). 'waiting_for_outcomes' cannot be set by a person. A mode you set is never changed by the agent or by PostHog, except that 'search' hands the choice back to the agent's verdicts from the next run.
+       *
+       * * `search` - Search
+       * * `refresh` - Refresh
+       * * `waiting_for_outcomes` - Waiting for outcomes
+       * * `needs_attention` - Needs attention */
+      research_mode?: AutoresearchPipelineResearchModeEnum;
       /**
          * Target AUC threshold (0-1). Training stops early if reached. Default: 0.75.
          * @minimum 0
@@ -100063,7 +100243,7 @@ export namespace Schemas {
     export type PatchedLogsAlertConfigurationAnnotations = {[key: string]: string};
 
     /**
-     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
      */
     export type PatchedLogsAlertConfigurationManagedVia = {[key: string]: string};
 
@@ -100160,7 +100340,7 @@ export namespace Schemas {
       annotations?: PatchedLogsAlertConfigurationAnnotations;
       /** Whether the alert's destinations get a message when the alert resolves. Incident destinations such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on update to keep the current value. */
       send_resolved?: boolean;
-      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
       readonly managed_via?: PatchedLogsAlertConfigurationManagedVia;
       /** Whether the alerts platform evaluates this alert and sends its notifications. Only such an alert can set labels, annotations, or a grouping other than single. */
       readonly platform_owned?: boolean;
@@ -103896,7 +104076,12 @@ export namespace Schemas {
          */
       max_messages_per_day?: number | null;
       /**
-         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.
+         * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+         * @nullable
+         */
+      combine_messages?: boolean | null;
+      /**
+         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts and never during a run, so the scout can go over it by the cost of one run. Set it together with `spend_limit_window`, or set both to null.
          * @minimum 0.01
          * @exclusiveMaximum 100000000
          * @nullable
@@ -109798,6 +109983,46 @@ export namespace Schemas {
     }
 
     /**
+     * A usage status item as the project routes serve it, without the limit.
+     */
+    export interface ProjectUsageStatusItem {
+      kind: CatalogKindEnum;
+      key: string;
+      /** @nullable */
+      usage_key: string | null;
+      has_exceeded_limit: boolean;
+      approaching_limit: boolean;
+      /** @nullable */
+      quota_limited_until: string | null;
+      /** @nullable */
+      quota_limiting_suspended_until: string | null;
+    }
+
+    /**
+     * A usage status item as the project routes serve it, without the limit.
+     */
+    export interface ProjectProductUsageStatus {
+      kind: CatalogKindEnum;
+      key: string;
+      /** @nullable */
+      usage_key: string | null;
+      has_exceeded_limit: boolean;
+      approaching_limit: boolean;
+      /** @nullable */
+      quota_limited_until: string | null;
+      /** @nullable */
+      quota_limiting_suspended_until: string | null;
+      addons: ProjectUsageStatusItem[];
+    }
+
+    export interface ProjectBillingUsageStatus {
+      billing_period: BillingPeriod | null;
+      /** @nullable */
+      usage_reported_through: string | null;
+      products: ProjectProductUsageStatus[];
+    }
+
+    /**
      * `inventory.project_context` — free-form orientation about the project's product.
      */
     export interface ProjectContext {
@@ -110653,29 +110878,33 @@ export namespace Schemas {
       training_spend_usd: number;
       /** When training_spend_usd resets to 0: the start of the next UTC calendar month. */
       training_spend_resets_at: string;
-      /** Where max_training_runs_per_day comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+      /** Where max_training_runs_per_day comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
        *
        * * `project` - Project
        * * `default` - Default
-       * * `code` - Code */
+       * * `code` - Code
+       * * `project_setting` - Project Setting */
       max_training_runs_per_day_source: LimitSourceEnum;
-      /** Where max_iterations_per_run comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+      /** Where max_iterations_per_run comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
        *
        * * `project` - Project
        * * `default` - Default
-       * * `code` - Code */
+       * * `code` - Code
+       * * `project_setting` - Project Setting */
       max_iterations_per_run_source: LimitSourceEnum;
-      /** Where max_live_pipelines comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+      /** Where max_live_pipelines comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
        *
        * * `project` - Project
        * * `default` - Default
-       * * `code` - Code */
+       * * `code` - Code
+       * * `project_setting` - Project Setting */
       max_live_pipelines_source: LimitSourceEnum;
-      /** Where max_training_spend_usd_per_month comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+      /** Where max_training_spend_usd_per_month comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
        *
        * * `project` - Project
        * * `default` - Default
-       * * `code` - Code */
+       * * `code` - Code
+       * * `project_setting` - Project Setting */
       max_training_spend_usd_per_month_source: LimitSourceEnum;
     }
 
@@ -111277,7 +111506,7 @@ export namespace Schemas {
     }
 
     export interface ProjectUsageSummary {
-      /** The period the usage covers. Null when the organization has no billing period yet, and the usage then covers the current calendar month in UTC. */
+      /** The billing period the usage covers. An organization without a subscription has a rolling 30-day period. Null when billing returns no period, and the usage then covers the current calendar month in UTC. */
       billing_period: BillingPeriod | null;
       /** One entry per usage counter the project reported. */
       results: ProjectUsageItem[];
@@ -116966,6 +117195,11 @@ export namespace Schemas {
       record_ids: string[];
     }
 
+    export interface RecordVisitRequest {
+      /** Whether to refresh the user's achievement tracks after recording the visit. Defaults to true. */
+      recompute_achievements?: boolean;
+    }
+
     export interface RecordVisitResponse {
       /** True once today's visit row exists for the user. */
       recorded: boolean;
@@ -122375,6 +122609,11 @@ export namespace Schemas {
          * @nullable
          */
       max_messages_per_day?: number | null;
+      /**
+         * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+         * @nullable
+         */
+      combine_messages?: boolean | null;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       lifecycle_locked?: boolean;
       /**
@@ -122743,6 +122982,11 @@ export namespace Schemas {
          * @nullable
          */
       readonly max_messages_per_day: number | null;
+      /**
+         * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+         * @nullable
+         */
+      readonly combine_messages: boolean | null;
       /** The message limit this scout's runs apply in any 24 hours: `max_messages_per_day`, or the project default when it is null, capped at the project's ceiling. */
       readonly message_cap: number;
       /** The project default message limit, which applies while `max_messages_per_day` is null. */
@@ -122750,7 +122994,7 @@ export namespace Schemas {
       /** The highest `max_messages_per_day` this project allows. */
       readonly message_cap_ceiling: number;
       /**
-         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.
+         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts and never during a run, so the scout can go over it by the cost of one run. Set it together with `spend_limit_window`, or set both to null.
          * @minimum 0.01
          * @exclusiveMaximum 100000000
          * @nullable
@@ -128142,6 +128386,11 @@ export namespace Schemas {
          * @nullable
          */
       max_messages_per_day?: number | null;
+      /**
+         * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+         * @nullable
+         */
+      combine_messages?: boolean | null;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       lifecycle_locked?: boolean;
       /**
@@ -146686,6 +146935,60 @@ export namespace Schemas {
       NonBranded: 'non_branded',
     } as const;
 
+    export type AeoPromptsHeadToHeadPromptsParams = {
+    /**
+     * Registrable domain of a competitor in the rankings' 'brands', for example 'example.com'.
+     * @minLength 1
+     * @maxLength 253
+     */
+    brand: string;
+    /**
+     * Which checks to count, by the prompt as it ran: 'all' (default), 'branded' (the prompt names the brand) or 'non_branded'. Every count, the window before included, uses the same checks. Use 'non_branded' to judge visibility, since a prompt that names the brand almost always gets an answer that mentions it. A prompt is branded when its text names the brand: the registrable name of a target domain as a word, case ignored, so 'example' and 'example.com' both name example.com. Branded prompts almost always get answers that mention the brand.
+     *
+     * * `all` - All
+     * * `branded` - Branded
+     * * `non_branded` - Non-branded
+     * @minLength 1
+     */
+    branded?: AeoPromptsHeadToHeadPromptsBranded;
+    /**
+     * Count only the checks of prompts that aren't archived. Setup's first results use it, so the answers to prompts archived by a reset don't count.
+     */
+    current_prompts?: boolean;
+    /**
+     * First day of the window. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default '-30d'. The window from date_from to date_to can cover at most 91 days.
+     * @maxLength 32
+     * @nullable
+     */
+    date_from?: string | null;
+    /**
+     * Last day of the window, included. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default today. A later day is read as today.
+     * @maxLength 32
+     * @nullable
+     */
+    date_to?: string | null;
+    /**
+     * Only count checks from this answer engine, for example 'claude-web-search'. Omit to count every engine.
+     * @maxLength 64
+     * @nullable
+     */
+    engine?: string | null;
+    /**
+     * The topic whose prompts to list, as in the competitor's 'head_to_head.topics'. Empty for prompts with no topic.
+     * @maxLength 200
+     */
+    topic: string;
+    };
+
+    export type AeoPromptsHeadToHeadPromptsBranded = typeof AeoPromptsHeadToHeadPromptsBranded[keyof typeof AeoPromptsHeadToHeadPromptsBranded];
+
+
+    export const AeoPromptsHeadToHeadPromptsBranded = {
+      All: 'all',
+      Branded: 'branded',
+      NonBranded: 'non_branded',
+    } as const;
+
     export type AeoPromptsMoversParams = {
     /**
      * Which checks to count, by the prompt as it ran: 'all' (default), 'branded' (the prompt names the brand) or 'non_branded'. Every count, the window before included, uses the same checks. Use 'non_branded' to judge visibility, since a prompt that names the brand almost always gets an answer that mentions it. A prompt is branded when its text names the brand: the registrable name of a target domain as a word, case ignored, so 'example' and 'example.com' both name example.com. Branded prompts almost always get answers that mention the brand.
@@ -160364,6 +160667,10 @@ export namespace Schemas {
      */
     exclude?: string[];
     /**
+     * Put the reports `view=for_you` returns before every other report, each part in the requested order. Lets a client that shows a For you group page through it before the rest. Defaults to false.
+     */
+    for_you_first?: boolean;
+    /**
      * Filter reports by whether an implementation pull request is attached. 'true' keeps only reports with a PR; 'false' keeps only those without. Pair with count_only=true to return only the filtered total.
      */
     has_implementation_pr?: boolean;
@@ -160638,7 +160945,7 @@ export namespace Schemas {
 
     export type SignalsReportsSearchParams = {
     /**
-     * ISO 8601 datetime. Keeps reports created at or after this time.
+     * ISO 8601 datetime. Keeps reports created at or after this time. Defaults to 30 days ago. Pass an earlier time to search older reports.
      */
     created_after?: string;
     /**

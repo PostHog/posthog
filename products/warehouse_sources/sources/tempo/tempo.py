@@ -4,23 +4,23 @@ from typing import Any, Optional
 from urllib.parse import urlencode
 
 from products.warehouse_sources.sources.sdk import (
+    ClientConfig,
+    Endpoint,
     JSONResponsePaginator,
     RESTAPIConfig,
     ResumableSourceManager,
     SourceResponse,
     SyncWindow,
+    build_dependent_resource,
     make_tracked_session,
     rest_api_resource,
     validate_via_probe,
 )
-from products.warehouse_sources.sources.tempo.settings import TEMPO_ENDPOINTS, TempoEndpointConfig
+from products.warehouse_sources.sources.tempo.settings import PAGE_SIZE, TEMPO_ENDPOINTS, TempoEndpointConfig
 
 # Universal base path; Tempo also offers api.eu.tempo.io / api.us.tempo.io for geographic routing,
 # but the universal host serves every region.
 TEMPO_BASE_URL = "https://api.tempo.io/4"
-# List endpoints default to 50 rows per page; 100 keeps round trips down without risking
-# undocumented per-endpoint caps.
-PAGE_SIZE = 100
 # The plans endpoint requires a `from`/`to` window, so a full sync sends a wide fixed one. Plans
 # are resource allocations that can extend into the future, hence the years of headroom.
 PLANS_WINDOW_START = "2001-01-01"
@@ -36,6 +36,36 @@ class TempoResumeConfig:
     # offset, and any filters). A crashed sync resumes from the page after the last one yielded;
     # merge dedupes the re-pulled page on the primary key. `None` means start from the first page.
     next_url: str | None = None
+    # Fan-out endpoints (account_links): the state `build_dependent_resource` checkpoints.
+    fanout_state: dict[str, Any] | None = None
+
+
+def _client_config(api_token: str) -> ClientConfig:
+    return {
+        "base_url": TEMPO_BASE_URL,
+        # Auth (Bearer) rides in the framework auth config so its value is redacted from logs
+        # and raised error messages; only the non-secret Accept header is set here.
+        "headers": {"Accept": "application/json"},
+        "auth": {"type": "bearer", "token": api_token},
+        # `metadata.next` is server-controlled and the session carries the Bearer token, so a
+        # tampered response or poisoned resume URL could point the credentialed request off-host.
+        # Pin every request (next-page + seeded resume URLs) to the Tempo API host and reject
+        # redirects so the token can't be exfiltrated. allowed_hosts=[] means "base_url host only".
+        "allowed_hosts": [],
+        "allow_redirects": False,
+    }
+
+
+def _list_endpoint_extra() -> Endpoint:
+    return {
+        # `metadata.next` is a full next-page URL (absent on the last page and on unpaginated
+        # endpoints, which terminates pagination).
+        "paginator": JSONResponsePaginator(next_url_path="metadata.next"),
+        "data_selector": "results",
+        # A 200 whose body isn't the expected `{"results": [...], ...}` envelope (non-dict, or
+        # missing/non-list `results`) is treated as a transient bad shape and retried.
+        "data_selector_malformed_retryable": True,
+    }
 
 
 def _headers(api_token: str) -> dict[str, str]:
@@ -115,46 +145,59 @@ def tempo_source(
         config, should_use_incremental_field, db_incremental_field_last_value, incremental_field
     )
 
+    client_config = _client_config(api_token)
+    resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
+    response_kwargs: dict[str, Any] = {
+        "name": endpoint,
+        "primary_keys": config.primary_keys,
+        "partition_count": 1,
+        "partition_size": 1,
+        "partition_mode": "datetime" if config.partition_key else None,
+        "partition_format": "month" if config.partition_key else None,
+        "partition_keys": [config.partition_key] if config.partition_key else None,
+    }
+
+    if config.fanout is not None:
+
+        def save_fanout_checkpoint(state: Optional[dict[str, Any]]) -> None:
+            if state:
+                resumable_source_manager.save_state(TempoResumeConfig(fanout_state=state))
+
+        child = build_dependent_resource(
+            endpoint_configs=TEMPO_ENDPOINTS,
+            child_endpoint=endpoint,
+            fanout=config.fanout,
+            client_config=client_config,
+            path_format_values={},
+            team_id=team_id,
+            job_id=job_id,
+            db_incremental_field_last_value=None,
+            parent_endpoint_extra=_list_endpoint_extra(),
+            child_endpoint_extra=_list_endpoint_extra(),
+            resume_hook=save_fanout_checkpoint,
+            initial_paginator_state=resume.fanout_state if resume is not None else None,
+            # The account listing saves its own page, so a resume starts there instead of keeping
+            # every finished account in the state.
+            resume_parent_pagination=True,
+        )
+        return SourceResponse(items=lambda: child, sort_mode=None, **response_kwargs)
+
+    endpoint_config: Endpoint = {"path": config.path, "params": params, **_list_endpoint_extra()}
+    if config.method == "POST":
+        endpoint_config["method"] = "POST"
+        # The search endpoints page with limit/offset in the query; an empty filter matches everything.
+        endpoint_config["json"] = {}
+
     rest_config: RESTAPIConfig = {
-        "client": {
-            "base_url": TEMPO_BASE_URL,
-            # Auth (Bearer) rides in the framework auth config so its value is redacted from logs
-            # and raised error messages; only the non-secret Accept header is set here.
-            "headers": {"Accept": "application/json"},
-            "auth": {"type": "bearer", "token": api_token},
-            # `metadata.next` is a full next-page URL (absent on the last page and on unpaginated
-            # endpoints, which terminates pagination).
-            "paginator": JSONResponsePaginator(next_url_path="metadata.next"),
-            # `metadata.next` is server-controlled and the session carries the Bearer token, so a
-            # tampered response or poisoned resume URL could point the credentialed request off-host.
-            # Pin every request (next-page + seeded resume URLs) to the Tempo API host and reject
-            # redirects so the token can't be exfiltrated. allowed_hosts=[] means "base_url host only".
-            "allowed_hosts": [],
-            "allow_redirects": False,
-        },
+        "client": client_config,
         # Per-resource settings are fully specified below, so no shared defaults are needed.
         "resource_defaults": {},
-        "resources": [
-            {
-                "name": endpoint,
-                "endpoint": {
-                    "path": config.path,
-                    "params": params,
-                    "data_selector": "results",
-                    # A 200 whose body isn't the expected `{"results": [...], ...}` envelope (non-dict,
-                    # or missing/non-list `results`) is treated as a transient bad shape and retried —
-                    # matching the old TempoRetryableError raised on an unexpected payload.
-                    "data_selector_malformed_retryable": True,
-                },
-            }
-        ],
+        "resources": [{"name": endpoint, "endpoint": endpoint_config}],
     }
 
     initial_paginator_state: Optional[dict[str, Any]] = None
-    if resumable_source_manager.can_resume():
-        resume = resumable_source_manager.load_state()
-        if resume is not None and resume.next_url:
-            initial_paginator_state = {"next_url": resume.next_url}
+    if resume is not None and resume.next_url:
+        initial_paginator_state = {"next_url": resume.next_url}
 
     def save_checkpoint(state: Optional[dict[str, Any]]) -> None:
         # Persist only while a next page remains; the checkpoint lands AFTER a page is yielded so a
@@ -173,17 +216,7 @@ def tempo_source(
         initial_paginator_state=initial_paginator_state,
     )
 
-    return SourceResponse(
-        name=endpoint,
-        items=lambda: resource,
-        primary_keys=config.primary_keys,
-        partition_count=1,
-        partition_size=1,
-        partition_mode="datetime" if config.partition_key else None,
-        partition_format="month" if config.partition_key else None,
-        partition_keys=[config.partition_key] if config.partition_key else None,
-        sort_mode=config.sort_mode,
-    )
+    return SourceResponse(items=lambda: resource, sort_mode=config.sort_mode, **response_kwargs)
 
 
 def check_access(api_token: str, endpoint: str = DEFAULT_PROBE_ENDPOINT) -> tuple[int, Optional[str]]:
@@ -194,7 +227,7 @@ def check_access(api_token: str, endpoint: str = DEFAULT_PROBE_ENDPOINT) -> tupl
     """
     config = TEMPO_ENDPOINTS[endpoint]
     probe_params = _probe_params(config)
-    url = f"{TEMPO_BASE_URL}{config.path}"
+    url = f"{TEMPO_BASE_URL}{config.probe_path or config.path}"
     if probe_params:
         url = f"{url}?{urlencode(probe_params)}"
 
