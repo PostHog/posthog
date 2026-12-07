@@ -1490,21 +1490,18 @@ export class CdpApi {
     // executing). Django calls this to show publish/edit impact before a live workflow changes.
     private getHogFlowInFlightCount = async (req: ModifiedRequest, res: express.Response): Promise<any> => {
         try {
-            if (!this.batchResolverProducer) {
-                return res.status(503).json({
-                    error: 'Cyclotron producer not initialized (CYCLOTRON_NODE_DATABASE_URL unset)',
-                })
-            }
-
             const enabledJwts = this.inFlightCountJwts.filter((jwt) => jwt.enabled)
             if (enabledJwts.length === 0) {
-                return res.status(503).json({
-                    error: 'Workflows scoped auth not configured (WORKFLOWS_CANCEL_JWT_SECRET and WORKFLOWS_RESCHEDULE_JWT_SECRET unset)',
-                })
+                logger.error(
+                    'In-flight count refused: WORKFLOWS_CANCEL_JWT_SECRET and WORKFLOWS_RESCHEDULE_JWT_SECRET unset'
+                )
             }
-            const authorized = enabledJwts.some((jwt) => scopedWorkflowJwtMatches(jwt, req))
-            if (!authorized) {
+            if (!enabledJwts.some((jwt) => scopedWorkflowJwtMatches(jwt, req))) {
                 return res.status(401).json({ error: 'Unauthorized: Invalid in-flight count token' })
+            }
+
+            if (!this.batchResolverProducer) {
+                return res.status(503).json({ error: 'Workflow run counts are unavailable' })
             }
 
             const { team_id, id } = req.params
