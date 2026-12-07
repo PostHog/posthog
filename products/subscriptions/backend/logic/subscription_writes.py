@@ -68,7 +68,11 @@ from products.subscriptions.backend.logic.teams_subscriptions import (
     TEAMS_WEBHOOK_URL_ERROR,
     TEAMS_WEBHOOK_URL_MASKED_ERROR,
 )
-from products.subscriptions.backend.models.subscription import Subscription, attribute_subscription_saves
+from products.subscriptions.backend.models.subscription import (
+    Subscription,
+    attribute_subscription_saves,
+    schedule_timezone,
+)
 from products.subscriptions.backend.models.subscription_context import SubscriptionContext, context_ref
 from products.subscriptions.backend.temporal.ai_subscription.spec_generator import (
     PROMPT_MAX_LENGTH as AI_PROMPT_MAX_LENGTH,
@@ -479,7 +483,13 @@ class _SubscriptionWrite:
             or self.instance is None
             or (self.instance is not None and self.instance.enabled and bool(Subscription.RRULE_FIELDS & attrs.keys()))
         )
-        if check_schedule and Subscription.project_next_delivery_date(instance=self.instance, **attrs) is None:
+        if (
+            check_schedule
+            and Subscription.project_next_delivery_date(
+                timezone_info=schedule_timezone(self.team), instance=self.instance, **attrs
+            )
+            is None
+        ):
             base = "Subscription schedule has reached its end date. Extend until_date or remove count"
             if is_re_enabling:
                 raise SubscriptionRequestInvalidError({"enabled": [f"{base} before re-enabling."]})

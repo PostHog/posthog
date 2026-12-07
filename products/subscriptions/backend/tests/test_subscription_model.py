@@ -1,3 +1,4 @@
+import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -17,6 +18,7 @@ from parameterized import parameterized
 from posthog.constants import AvailableFeature
 from posthog.event_usage import EventSource
 from posthog.jwt import PosthogJwtAudience
+from posthog.models.team import Team
 
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.product_analytics.backend.facade.models import Insight
@@ -52,6 +54,8 @@ class TestSubscriptionScheduling:
                 "daily_weekdays",
                 "daily",
                 ["monday", "tuesday", "wednesday", "thursday", "friday"],
+                "UTC",
+                datetime(2024, 1, 1, 9, 0, tzinfo=ZoneInfo("UTC")),
                 datetime(2024, 1, 5, 9, 0, tzinfo=ZoneInfo("UTC")),
                 datetime(2024, 1, 8, 9, 0, tzinfo=ZoneInfo("UTC")),
             ),
@@ -59,8 +63,28 @@ class TestSubscriptionScheduling:
                 "weekly_multiple_days",
                 "weekly",
                 ["wednesday", "friday"],
+                "UTC",
+                datetime(2024, 1, 1, 9, 0, tzinfo=ZoneInfo("UTC")),
                 datetime(2024, 1, 1, 9, 0, tzinfo=ZoneInfo("UTC")),
                 datetime(2024, 1, 3, 9, 0, tzinfo=ZoneInfo("UTC")),
+            ),
+            (
+                "weekday_matches_project_date_not_utc_date",
+                "weekly",
+                ["friday"],
+                "America/Chicago",
+                datetime(2024, 1, 5, 18, 0, tzinfo=ZoneInfo("America/Chicago")),
+                datetime(2024, 1, 6, 1, 0, tzinfo=ZoneInfo("UTC")),
+                datetime(2024, 1, 12, 18, 0, tzinfo=ZoneInfo("America/Chicago")),
+            ),
+            (
+                "local_hour_holds_across_dst",
+                "weekly",
+                ["monday"],
+                "America/New_York",
+                datetime(2024, 1, 1, 9, 0, tzinfo=ZoneInfo("America/New_York")),
+                datetime(2024, 3, 12, 0, 0, tzinfo=ZoneInfo("UTC")),
+                datetime(2024, 3, 18, 9, 0, tzinfo=ZoneInfo("America/New_York")),
             ),
         ]
     )
@@ -70,22 +94,75 @@ class TestSubscriptionScheduling:
         _name: str,
         frequency: str,
         byweekday: list[str],
+        project_timezone: str,
+        start_date: datetime,
         from_dt: datetime,
         expected_next_delivery: datetime,
     ) -> None:
         next_delivery_date = Subscription._compute_next_delivery_date(
+            timezone_info=ZoneInfo(project_timezone),
             frequency=frequency,
             interval=1,
-            start_date=datetime(2024, 1, 1, 9, 0, tzinfo=ZoneInfo("UTC")),
+            start_date=start_date,
             from_dt=from_dt,
             byweekday=byweekday,
         )
 
         assert next_delivery_date == expected_next_delivery
 
+    @parameterized.expand(
+        [
+            (
+                "east_of_utc_moves_earlier",
+                "Europe/Berlin",
+                datetime(2024, 1, 8, 0, 30, tzinfo=ZoneInfo("Europe/Berlin")),
+                ["monday"],
+                datetime(2024, 1, 15, 23, 30, tzinfo=ZoneInfo("UTC")),
+                datetime(2024, 1, 14, 23, 30, tzinfo=ZoneInfo("UTC")),
+            ),
+            (
+                "decades_old_start_date",
+                "Europe/Berlin",
+                datetime(1990, 1, 1, 0, 30, tzinfo=ZoneInfo("Europe/Berlin")),
+                None,
+                datetime(2024, 1, 15, 23, 30, tzinfo=ZoneInfo("UTC")),
+                datetime(2024, 1, 14, 23, 30, tzinfo=ZoneInfo("UTC")),
+            ),
+            (
+                "aligned_date_is_its_own_nearest",
+                "America/Chicago",
+                datetime(2024, 1, 5, 18, 0, tzinfo=ZoneInfo("America/Chicago")),
+                ["friday"],
+                datetime(2024, 1, 13, 0, 0, tzinfo=ZoneInfo("UTC")),
+                datetime(2024, 1, 13, 0, 0, tzinfo=ZoneInfo("UTC")),
+            ),
+        ]
+    )
+    def test_nearest_scheduled_delivery_date(
+        self,
+        _name: str,
+        project_timezone: str,
+        start_date: datetime,
+        byweekday: list[str] | None,
+        stored: datetime,
+        expected: datetime,
+    ) -> None:
+        subscription = Subscription(
+            team=Team(timezone=project_timezone, organization_id=uuid.uuid4()),
+            frequency=Subscription.SubscriptionFrequency.WEEKLY,
+            interval=1,
+            start_date=start_date,
+            byweekday=byweekday,
+            next_delivery_date=stored,
+        )
+
+        with patch("posthog.permissions.posthog_feature_flag_enabled", return_value=True):
+            assert subscription.nearest_scheduled_delivery_date() == expected
+
     @time_machine.travel("2024-01-01 08:00:00", tick=False)
     def test_daily_interval_without_a_possible_weekday_returns_none(self) -> None:
         next_delivery_date = Subscription._compute_next_delivery_date(
+            timezone_info=ZoneInfo("UTC"),
             frequency="daily",
             interval=7,
             start_date=datetime(2024, 1, 1, 9, 0, tzinfo=ZoneInfo("UTC")),
@@ -145,14 +222,37 @@ class TestSubscription(BaseTest):
 
     def _create_subscription(self, **kwargs) -> Subscription:
         return Subscription.objects.create(
-            team=self.team,
-            target_type="email",
-            target_value="tests@posthog.com",
-            frequency="weekly",
-            interval=1,
-            start_date=datetime(2022, 1, 1, tzinfo=ZoneInfo("UTC")),
-            **kwargs,
+            **{
+                "team": self.team,
+                "target_type": "email",
+                "target_value": "tests@posthog.com",
+                "frequency": "weekly",
+                "interval": 1,
+                "start_date": datetime(2022, 1, 1, tzinfo=ZoneInfo("UTC")),
+                **kwargs,
+            }
         )
+
+    @parameterized.expand(
+        [
+            ("flag_on_uses_project_timezone", True, datetime(2022, 1, 7, 18, tzinfo=ZoneInfo("America/Chicago"))),
+            ("flag_off_keeps_utc", False, datetime(2022, 1, 14, 0, tzinfo=ZoneInfo("UTC"))),
+        ]
+    )
+    def test_schedule_timezone_follows_flag(self, _name: str, flag_enabled: bool, expected: datetime) -> None:
+        self.team.timezone = "America/Chicago"
+        self.team.save()
+
+        with patch(
+            "posthog.permissions.posthog_feature_flag_enabled",
+            return_value=flag_enabled,
+        ):
+            subscription = self._create_subscription(
+                start_date=datetime(2022, 1, 7, 18, tzinfo=ZoneInfo("America/Chicago")),
+                byweekday=["friday"],
+            )
+
+        assert subscription.next_delivery_date == expected
 
     def test_analytics_event_runs_after_the_subscription_transaction_commits(self) -> None:
         with (

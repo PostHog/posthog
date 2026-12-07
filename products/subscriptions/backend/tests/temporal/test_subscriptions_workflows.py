@@ -3181,3 +3181,60 @@ async def test_fetch_due_subscriptions_includes_ai_with_resource_type(team, user
     match = next((s for s in fetched if s.subscription_id == sub.id), None)
     assert match is not None, "due AI subscription must be picked up by the shared scheduler fetch"
     assert match.resource_type == Subscription.ResourceType.AI_PROMPT
+
+
+@time_machine.travel("2024-01-12T00:05:00Z", tick=False)
+async def test_fetch_due_subscriptions_defers_a_stale_date_onto_the_realigned_schedule(team, user):
+    team.timezone = "America/Chicago"
+    await sync_to_async(team.save)()
+    insight = await sync_to_async(Insight.objects.create)(team=team, short_id="realign1", name="Realign")
+    subscription = await sync_to_async(create_subscription)(
+        team=team,
+        insight=insight,
+        created_by=user,
+        frequency="weekly",
+        start_date=datetime(2024, 1, 5, 18, 0, tzinfo=ZoneInfo("America/Chicago")),
+        byweekday=["friday"],
+    )
+    await sync_to_async(Subscription.objects.filter(pk=subscription.id).update)(
+        next_delivery_date=datetime(2024, 1, 12, 0, 0, tzinfo=ZoneInfo("UTC"))
+    )
+
+    with patch("posthog.permissions.posthog_feature_flag_enabled", return_value=True):
+        fetched = await ActivityEnvironment().run(
+            fetch_due_subscriptions_activity, FetchDueSubscriptionsActivityInputs(buffer_minutes=15)
+        )
+
+    assert subscription.id not in [due.subscription_id for due in fetched]
+    await sync_to_async(subscription.refresh_from_db)()
+    assert subscription.next_delivery_date == datetime(2024, 1, 13, 0, 0, tzinfo=ZoneInfo("UTC"))
+
+
+@time_machine.travel("2024-01-12T00:05:00Z", tick=False)
+async def test_fetch_due_subscriptions_keeps_a_schedule_the_owner_saved_mid_fetch(team, user):
+    insight = await sync_to_async(Insight.objects.create)(team=team, short_id="realign2", name="Realign race")
+    subscription = await sync_to_async(create_subscription)(
+        team=team,
+        insight=insight,
+        created_by=user,
+        frequency="weekly",
+        start_date=datetime(2024, 1, 5, 18, 0, tzinfo=ZoneInfo("America/Chicago")),
+        byweekday=["friday"],
+    )
+    await sync_to_async(Subscription.objects.filter(pk=subscription.id).update)(
+        next_delivery_date=datetime(2024, 1, 12, 0, 0, tzinfo=ZoneInfo("UTC"))
+    )
+    owner_saved_date = datetime(2024, 1, 19, 0, 0, tzinfo=ZoneInfo("UTC"))
+
+    def owner_saves_while_scheduler_computes(_subscription: Subscription) -> datetime:
+        Subscription.objects.filter(pk=subscription.id).update(next_delivery_date=owner_saved_date)
+        return datetime(2024, 1, 13, 0, 0, tzinfo=ZoneInfo("UTC"))
+
+    with patch.object(Subscription, "nearest_scheduled_delivery_date", owner_saves_while_scheduler_computes):
+        fetched = await ActivityEnvironment().run(
+            fetch_due_subscriptions_activity, FetchDueSubscriptionsActivityInputs(buffer_minutes=15)
+        )
+
+    assert subscription.id not in [due.subscription_id for due in fetched]
+    await sync_to_async(subscription.refresh_from_db)()
+    assert subscription.next_delivery_date == owner_saved_date

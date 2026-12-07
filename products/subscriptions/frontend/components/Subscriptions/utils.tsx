@@ -267,7 +267,8 @@ export function selectedDaysToDayPickerLabel(selectedDays: WeekdayType[]): strin
 }
 
 export function formatSubscriptionSchedule(
-    subscription: Pick<SubscriptionType, 'frequency' | 'interval' | 'start_date' | 'byweekday'>
+    subscription: Pick<SubscriptionType, 'frequency' | 'interval' | 'start_date' | 'byweekday'>,
+    timezone: string
 ): string {
     const frequency =
         subscription.interval === 1
@@ -277,7 +278,7 @@ export function formatSubscriptionSchedule(
         ? ` ${formatSelectedDeliveryDays(subscription.byweekday ?? [])}`
         : ''
 
-    return `Every ${subscription.interval} ${frequency}${selectedDays} at ${dayjs(subscription.start_date).format('h:mm A')}`
+    return `Every ${subscription.interval} ${frequency}${selectedDays} at ${dayjs(subscription.start_date).tz(timezone).format('h:mm A')}`
 }
 
 export function getSubscriptionAdvancedSettings(
