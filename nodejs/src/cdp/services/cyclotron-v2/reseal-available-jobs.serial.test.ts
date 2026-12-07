@@ -122,7 +122,7 @@ describe('resealAvailableJobs', () => {
     it("moves a batch resolver's sealed variables to the first key", async () => {
         const id = uuidv7()
         const state = { teamId: TEAM_ID, batchJobId: id, hogFlowId: uuidv7(), variables: { code: '123456' } }
-        const sealed = sealResolverVariables(state as BatchResolverState, new EncryptedFields(OLD_SEAL))
+        const sealed = sealResolverVariables(state as unknown as BatchResolverState, new EncryptedFields(OLD_SEAL))
         await pool.query(
             `INSERT INTO cyclotron_jobs (id, team_id, function_id, queue_name, status, priority, scheduled, created, last_transition, state)
              VALUES ($1, $2, $3, 'hogflow_batch_resolve', 'available', 0, now() + interval '1 day', now(), now(), $4)`,
