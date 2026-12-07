@@ -164,10 +164,13 @@ class SuggestionRun:
 def stored_drafts(team_id: int, digests: Iterable[str]) -> dict[str, ProposalDraft | None]:
     """The stored draft of each measure, or None for a measure the drafter called noise.
 
-    A draft from another model is not reused, so a change of the draft model redrafts every measure once.
+    A draft from another model is not reused, so a change of the draft model redrafts every measure once. An expired
+    draft is not reused either, so a run that sees the measure again drafts it from the current sample.
     """
     rows = MetricSuggestion.objects.for_team(team_id).filter(
-        fingerprint_digest__in=list(digests), draft_model=DRAFT_MODEL
+        fingerprint_digest__in=list(digests),
+        draft_model=DRAFT_MODEL,
+        renewed_at__gte=timezone.now() - SUGGESTION_LIFETIME,
     )
     return {
         row.fingerprint_digest: None

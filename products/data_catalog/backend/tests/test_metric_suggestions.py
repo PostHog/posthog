@@ -446,6 +446,18 @@ class TestSuggestMetricsForTeam(BaseTest):
         assert (len(racing.prompts), listed_after_the_race, len(next_run.prompts)) == (0, [], 1)
         assert [item.proposal.name for item in suggested_metrics(self.team.id)] == ["proSessionLength"]
 
+    def test_a_run_drafts_again_a_measure_whose_stored_draft_expired(self) -> None:
+        self._run(_Drafter(), [self._shape(3, DURATION)])
+        MetricSuggestion.objects.for_team(self.team.id).update(renewed_at=END - timedelta(days=40))
+        next_run = _Drafter()
+
+        self._run(next_run, [self._shape(3, DURATION)])
+
+        assert (len(next_run.prompts), [item.proposal.name for item in suggested_metrics(self.team.id)]) == (
+            1,
+            ["proSessionLength"],
+        )
+
     def test_the_cleanup_deletes_each_row_no_run_renewed_also_for_a_team_without_runs(self) -> None:
         self._run(_Drafter(), [self._shape(1, REVENUE), self._shape(2, ERRORS), self._shape(3, DURATION)])
         before_the_lifetime = END - timedelta(days=40)
@@ -684,11 +696,10 @@ class TestMetricSuggestionAPI(APIBaseTest):
         proposal = _proposal("paidRevenue", digests=["a"], definition="select count() from events")
         draft = ProposalDraft(name="paidRevenue", description="d", definition=proposal.definition, merge_key="p")
         events = {"a": StoredSample(sql="select count() from events", insight_ids=None)}
-        store_suggestions(self.team.id, {"a": draft}, [], events)
-        store_suggestions(
-            self.team.id, {}, [], {"a": StoredSample(sql="select sum(amount) from billing", insight_ids=None)}
-        )
-        store_suggestions(self.team.id, {}, [proposal], events)
+        billing = {"a": StoredSample(sql="select sum(amount) from billing", insight_ids=None)}
+        store_suggestions(self.team.id, {"a": draft}, [], events, renewed=["a"])
+        store_suggestions(self.team.id, {"a": draft}, [], billing, renewed=["a"], reused=["a"])
+        store_suggestions(self.team.id, {"a": draft}, [proposal], events, renewed=["a"], reused=["a"])
 
         with patch(_UI_FLAG, return_value=True):
             response = self.client.get(self.url)
