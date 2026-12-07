@@ -23,6 +23,7 @@ from posthog.schema import DateRange, MetricsDashboardVariable, MetricsDashboard
 
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
+from posthog.hogql.database.request_scope import SharedDatabases, sharing_databases
 from posthog.hogql.database.schema.metrics import HOGQL_MAX_BYTES_TO_READ_FOR_METRICS_USER_QUERIES
 from posthog.hogql.parser import parse_select
 from posthog.hogql.query import execute_hogql_query
@@ -878,38 +879,42 @@ def list_metric_names(
     searches are not. Behind the derived series flag, the derived metrics the
     team can query follow the ingested names, within `limit`.
     """
-    if names:
-        derived_names = [name for name in names if _is_derived_metric_name(name)]
-        ingested_names = [name for name in names if not _is_derived_metric_name(name)]
-        ingested = (
-            MetricNamesQueryRunner(team=team, services=services, names=ingested_names, limit=len(ingested_names)).run()
-            if ingested_names
-            else []
+    # Without the scope, each HogQL query below builds the team's whole catalog again.
+    with sharing_databases(SharedDatabases()):
+        if names:
+            derived_names = [name for name in names if _is_derived_metric_name(name)]
+            ingested_names = [name for name in names if not _is_derived_metric_name(name)]
+            ingested = (
+                MetricNamesQueryRunner(
+                    team=team, services=services, names=ingested_names, limit=len(ingested_names)
+                ).run()
+                if ingested_names
+                else []
+            )
+            if not derived_names or not derived_metrics_enabled(team):
+                return ingested
+            available = {metric.name for metric in list_derived_metric_names(team)}
+            return [*ingested, *(_derived_name_row(get_derived_metric(n)) for n in derived_names if n in available)]
+        ingested = cached_metric_names(
+            team=team,
+            search=search,
+            limit=limit,
+            services=services,
+            match=match,
+            include_sparklines=include_sparklines,
+            include_first_seen=include_first_seen,
+            include_series_stats=include_series_stats,
         )
-        if not derived_names or not derived_metrics_enabled(team):
+        if fold_histograms:
+            ingested = fold_classic_histograms(ingested)
+        if not derived_metrics_enabled(team):
             return ingested
-        available = {metric.name for metric in list_derived_metric_names(team)}
-        return [*ingested, *(_derived_name_row(get_derived_metric(n)) for n in derived_names if n in available)]
-    ingested = cached_metric_names(
-        team=team,
-        search=search,
-        limit=limit,
-        services=services,
-        match=match,
-        include_sparklines=include_sparklines,
-        include_first_seen=include_first_seen,
-        include_series_stats=include_series_stats,
-    )
-    if fold_histograms:
-        ingested = fold_classic_histograms(ingested)
-    if not derived_metrics_enabled(team):
-        return ingested
-    derived = [
-        _derived_name_row(metric, include_first_seen=include_first_seen, include_series_stats=include_series_stats)
-        for metric in list_derived_metric_names(team)
-        if name_matches(metric.name, search, match)
-    ]
-    return [*ingested, *derived][:limit]
+        derived = [
+            _derived_name_row(metric, include_first_seen=include_first_seen, include_series_stats=include_series_stats)
+            for metric in list_derived_metric_names(team)
+            if name_matches(metric.name, search, match)
+        ]
+        return [*ingested, *derived][:limit]
 
 
 def _derived_name_row(
