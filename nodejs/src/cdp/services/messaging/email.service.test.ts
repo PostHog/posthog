@@ -27,6 +27,7 @@ import { FakeSes, FakeSesAttachment, FakeSesFault, startFakeSes } from '~/cdp/_t
 import { createExampleInvocation, insertIntegration } from '~/cdp/_tests/fixtures'
 import { postgresThatDropsConnections } from '~/cdp/_tests/postgres-that-drops-connections'
 import { CdpApi } from '~/cdp/cdp-api'
+import { createCdpCoreServices } from '~/cdp/cdp-services'
 import { getDefaultCdpConfig } from '~/cdp/config'
 import { EMAIL_STATUS_OUTPUT } from '~/cdp/outputs/outputs'
 import {
@@ -65,12 +66,11 @@ import { createTestTeamFixture } from '~/tests/helpers/sql'
 import { INVALID_TEAM_ID_KEYS } from '~/tests/helpers/team'
 
 import { Hub, Team } from '../../../types'
-import { SesBucket } from '../job-queue/job-queue-rate-limited-postgres-v2'
+import { SES_GLOBAL_BUCKET_KEY, SesBucket } from '../job-queue/job-queue-rate-limited-postgres-v2'
 import { RecipientsManagerService } from '../managers/recipients-manager.service'
 import { TeamWorkflowsConfigService } from '../managers/team-workflows-config.service'
 import { HogFunctionMonitoringService } from '../monitoring/hog-function-monitoring.service'
 import { MAX_PENDING_EMAIL_REPORTS, WorkflowsActivationReporter } from '../monitoring/workflows-activation-reporter'
-import { onTestClock } from '../rate-limiter/_tests/on-test-clock'
 import { OPTIONAL_VALKEY_TIMEOUT_MS, createSesRateLimiterValkeyPool } from '../rate-limiter/rate-limiter-valkey-pool'
 import { RateLimiterService } from '../rate-limiter/rate-limiter.service'
 import { AttachmentStore } from './attachment-store'
@@ -80,6 +80,7 @@ import { EmailSuppressionService, emailSuppressionConfigFromEnv } from './email-
 import {
     EmailService,
     EmailServiceConfig,
+    SesTestSendMetering,
     formatMailbox,
     parseAddressList,
     parseTierCaps,
@@ -262,7 +263,7 @@ describe('EmailService', () => {
             workflowEmailRateLimiter?: RateLimiterService
             teamEmailRateLimiter?: RateLimiterService
             sesCopyBucket?: SesBucket
-            sesTestSendBucket?: SesBucket
+            sesTestSendMetering?: SesTestSendMetering
         } = {},
         collaborators: {
             attachmentStore?: AttachmentStore
@@ -295,8 +296,32 @@ describe('EmailService', () => {
             limiters.teamEmailRateLimiter ?? null,
             collaborators.attachmentStore ?? null,
             limiters.sesCopyBucket ?? null,
-            limiters.sesTestSendBucket ?? null
+            limiters.sesTestSendMetering ?? null
         )
+    // The limiter's script reads the time from Redis, which a test cannot freeze. This client answers
+    // TIME from Date.now instead, so a test that freezes Date.now also stops the bucket's refill.
+    const limiterTimeCall = "redis.call('TIME')"
+    const onTestClock = (redis: RedisV2): RedisV2 => ({
+        ...redis,
+        useClient: (options, callback) =>
+            redis.useClient(options, (client) =>
+                callback(
+                    new Proxy(client, {
+                        get: (target, property, receiver) =>
+                            property === 'eval'
+                                ? (script: string, ...args: [number, ...string[]]) => {
+                                      if (!script.includes(limiterTimeCall)) {
+                                          throw new Error('The limiter script no longer reads the time from Redis')
+                                      }
+                                      const nowMs = Date.now()
+                                      const time = `{'${Math.floor(nowMs / 1000)}', '${(nowMs % 1000) * 1000}'}`
+                                      return target.eval(script.replace(limiterTimeCall, time), ...args)
+                                  }
+                                : Reflect.get(target, property, receiver),
+                    })
+                )
+            ),
+    })
     const limiterValkeyPool = (poolMaxSize: number): RedisV2 =>
         createRedisV2PoolFromConfig({
             connection: hub.CDP_REDIS_HOST
@@ -1935,7 +1960,7 @@ describe('EmailService', () => {
                     await bucket.limiter.claimUpTo({ ...bucket, requested: spent })
                     const before = await testSendTokens(outcome)
 
-                    const result = await createService({}, { sesTestSendBucket: bucket }).executeSendEmail(
+                    const result = await createService({}, { sesTestSendMetering: bucket }).executeSendEmail(
                         invocation,
                         true
                     )
@@ -1950,15 +1975,86 @@ describe('EmailService', () => {
                     expect(await testSendTokens(outcome)).toBe(before + 3)
                 })
 
-                it('counts the recipients without touching the bucket when metering is off', async () => {
-                    const before = await testSendTokens('shadow')
+                it.each([
+                    {
+                        name: 'counts shadow and calls no Valkey when metering is off',
+                        on: false,
+                        valkey: 'recording',
+                        capacity: 10,
+                        outcome: 'shadow',
+                    },
+                    {
+                        name: 'counts unconfigured and sends when metering is on without Valkey',
+                        on: true,
+                        valkey: 'none',
+                        capacity: 10,
+                        outcome: 'unconfigured',
+                    },
+                    {
+                        name: 'charges the global bucket when metering is on',
+                        on: true,
+                        valkey: 'real',
+                        capacity: 10,
+                        outcome: 'charged',
+                    },
+                    {
+                        name: 'refuses the send when metering is on and the global bucket is too small',
+                        on: true,
+                        valkey: 'real',
+                        capacity: 2,
+                        outcome: 'rejected',
+                    },
+                ] as const)('$name', async ({ on, valkey, capacity, outcome }) => {
+                    const valkeyCalls: string[] = []
+                    const recordingValkey: RedisV2 = {
+                        useClient: (options) => {
+                            valkeyCalls.push(options.name)
+                            return Promise.reject(new Error('metering is off'))
+                        },
+                        usePipeline: (options) => {
+                            valkeyCalls.push(options.name)
+                            return Promise.reject(new Error('metering is off'))
+                        },
+                    }
+                    const realValkey = chargesBeforeReadsValkey!
+                    const globalBucket = async (): Promise<Record<string, string> | null> =>
+                        await realValkey.useClient({ name: 'test-read' }, (client) =>
+                            client.hgetall(SES_GLOBAL_BUCKET_KEY)
+                        )
+                    await realValkey.useClient({ name: 'test-reset' }, (client) => client.del(SES_GLOBAL_BUCKET_KEY))
+                    const { emailService } = createCdpCoreServices(
+                        {
+                            ...hub,
+                            CDP_SES_RATE_LIMIT_METER_TEST_SENDS: on,
+                            CDP_SES_RATE_LIMIT_CAPACITY: capacity,
+                            CDP_SES_RATE_LIMIT_REFILL_PER_SECOND: 0,
+                            CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS: '*',
+                        },
+                        {
+                            ...createCdpConsumerDeps(hub),
+                            emailValidationValkey: { recording: recordingValkey, none: null, real: realValkey }[valkey],
+                        }
+                    )
+                    valkeyCalls.length = 0
+                    const before = await testSendTokens(outcome)
 
-                    const result = await createService({}, { sesCopyBucket: bucket }).executeSendEmail(invocation, true)
+                    try {
+                        const result = await emailService.executeSendEmail(invocation, true)
 
-                    expect(result.error).toBeUndefined()
-                    expect(ses.sent).toHaveLength(1)
-                    expect(await tokensLeft()).toBe(10)
-                    expect(await testSendTokens('shadow')).toBe(before + 3)
+                        expect(ses.sent).toHaveLength(outcome === 'rejected' ? 0 : 1)
+                        expect(result.error).toBe(
+                            outcome === 'rejected'
+                                ? 'The test email was not sent because it has more recipients than the sending rate limit allows at once. Remove some recipients and try again.'
+                                : undefined
+                        )
+                        expect(await testSendTokens(outcome)).toBe(before + 3)
+                        expect(valkeyCalls).toEqual([])
+                        expect((await globalBucket())?.pool).toBe(outcome === 'charged' ? '7' : undefined)
+                    } finally {
+                        await realValkey.useClient({ name: 'test-reset' }, (client) =>
+                            client.del(SES_GLOBAL_BUCKET_KEY)
+                        )
+                    }
                 })
 
                 const valkeyThatNeverAnswers = async (
@@ -1999,7 +2095,7 @@ describe('EmailService', () => {
                             const sender = createService(
                                 {},
                                 {
-                                    sesTestSendBucket: {
+                                    sesTestSendMetering: {
                                         ...bucket,
                                         limiter: new RateLimiterService(pool, {
                                             name: 'ses-test-sends',
@@ -2009,11 +2105,14 @@ describe('EmailService', () => {
                                 }
                             )
 
+                            const startedAt = performance.now()
                             const result = await sender.executeSendEmail(invocation, true)
+                            const elapsedMs = performance.now() - startedAt
 
                             expect(result.error).toBeUndefined()
                             expect(ses.sent).toHaveLength(1)
                             expect(await testSendTokens('error')).toBe(before + 3)
+                            expect(elapsedMs).toBeLessThan(1_500)
                         } finally {
                             await valkey.close()
                         }
@@ -2023,7 +2122,7 @@ describe('EmailService', () => {
                 it('takes nothing for a production send', async () => {
                     const before = await testSendTokens('charged')
 
-                    await createService({}, { sesTestSendBucket: bucket }).executeSendEmail(invocation, false)
+                    await createService({}, { sesTestSendMetering: bucket }).executeSendEmail(invocation, false)
 
                     expect(ses.sent).toHaveLength(1)
                     expect(await tokensLeft()).toBe(10)
@@ -2044,7 +2143,7 @@ describe('EmailService', () => {
                         cc: copies(copyCount),
                     })
 
-                    const result = await createService({}, { sesTestSendBucket: bucket }).executeSendEmail(
+                    const result = await createService({}, { sesTestSendMetering: bucket }).executeSendEmail(
                         invocation,
                         true
                     )
@@ -2053,7 +2152,7 @@ describe('EmailService', () => {
                     expect(result.error).toBe(
                         sent
                             ? undefined
-                            : 'The test email was not sent because email sending is at its rate limit. Try again in a few seconds.'
+                            : 'The test email was not sent because it has more recipients than the sending rate limit allows at once. Remove some recipients and try again.'
                     )
                     expect(await tokensLeft()).toBe(left)
                 })
@@ -2064,7 +2163,7 @@ describe('EmailService', () => {
 
                     const largeBucket = { ...bucket, capacity: 60 }
 
-                    const result = await createService({}, { sesTestSendBucket: largeBucket }).executeSendEmail(
+                    const result = await createService({}, { sesTestSendMetering: largeBucket }).executeSendEmail(
                         invocation,
                         true
                     )

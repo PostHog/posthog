@@ -52,7 +52,12 @@ import { EmailStatusService } from './services/messaging/email-status.service'
 import { EmailSuppressionService } from './services/messaging/email-suppression.service'
 import { EmailTrackingService } from './services/messaging/email-tracking.service'
 import { EmailValidationService } from './services/messaging/email-validation.service'
-import { EmailService, parseTeamEmailCapMode, parseTierCaps } from './services/messaging/email.service'
+import {
+    EmailService,
+    SesTestSendMetering,
+    parseTeamEmailCapMode,
+    parseTierCaps,
+} from './services/messaging/email.service'
 import { EmailTrackingCodeSigner } from './services/messaging/helpers/tracking-code'
 import { MessageAssetsService } from './services/messaging/message-assets.service'
 import { PushNotificationService } from './services/messaging/push-notification.service'
@@ -598,16 +603,17 @@ export function createCdpCoreServices(
                   })
               )
             : null
-    const sesTestSendBucket =
-        config.CDP_SES_RATE_LIMIT_METER_TEST_SENDS && deps.emailValidationValkey
-            ? sesGlobalBucket(
-                  config,
-                  new RateLimiterService(deps.emailValidationValkey, {
-                      name: 'ses-test-sends',
-                      claimDeadlineMs: OPTIONAL_VALKEY_TIMEOUT_MS,
-                  })
-              )
-            : null
+    const sesTestSendMetering: SesTestSendMetering = !config.CDP_SES_RATE_LIMIT_METER_TEST_SENDS
+        ? null
+        : deps.emailValidationValkey
+          ? sesGlobalBucket(
+                config,
+                new RateLimiterService(deps.emailValidationValkey, {
+                    name: 'ses-test-sends',
+                    claimDeadlineMs: OPTIONAL_VALKEY_TIMEOUT_MS,
+                })
+            )
+          : 'unconfigured'
     const attachmentStore = buildAttachmentStore(config)
     const emailService = new EmailService(
         {
@@ -640,7 +646,7 @@ export function createCdpCoreServices(
         teamEmailRateLimiter,
         attachmentStore,
         sesCopyBucket,
-        sesTestSendBucket
+        sesTestSendMetering
     )
     const recipientTokensService = new RecipientTokensService(config.ENCRYPTION_SALT_KEYS, config.SITE_URL)
     const hogInputsService = new HogInputsService(deps.integrationManager, recipientTokensService, deps.encryptedFields)
