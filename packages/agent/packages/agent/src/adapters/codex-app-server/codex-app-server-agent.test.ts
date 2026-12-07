@@ -2825,6 +2825,14 @@ describe("CodexAppServerAgent", () => {
       turnCompletes: ["refusal"],
     },
     {
+      scenario: "fails the turn when a rollout line is malformed",
+      fork: "malformed",
+      continuationRejected: false,
+      outcome: "rejects",
+      turnStarts: 1,
+      turnCompletes: ["refusal"],
+    },
+    {
       scenario: "fails the turn when compacted metadata is misaligned",
       fork: "misaligned",
       continuationRejected: false,
@@ -2932,6 +2940,7 @@ describe("CodexAppServerAgent", () => {
             content: [{ type: "output_text", text: "first answer" }],
           }),
           entry("session_meta", { id: otherId, session_id: otherId }),
+          ...(fork === "malformed" ? ['{"type":"response_item","pay'] : []),
         ].join("\n")}\n`,
       );
       let forkedRollout = "";
@@ -3017,7 +3026,7 @@ describe("CodexAppServerAgent", () => {
       }
       expect(turns).toBe(turnStarts);
       expect(forkRequests).toBe(
-        fork === "foreign" || fork === "misaligned" ? 0 : 1,
+        ["foreign", "misaligned", "malformed"].includes(fork) ? 0 : 1,
       );
       if (fork === "cancelled at start" || fork === "cancelled after start") {
         expect(
@@ -3059,6 +3068,9 @@ describe("CodexAppServerAgent", () => {
         expect(
           stub.requests.filter((r) => r.method === "turn/start").at(-1)?.params,
         ).toMatchObject({ threadId: forkId });
+        expect(
+          stub.requests.find((r) => r.method === "thread/fork")?.params,
+        ).toMatchObject({ excludeTurns: true });
       }
     },
   );
