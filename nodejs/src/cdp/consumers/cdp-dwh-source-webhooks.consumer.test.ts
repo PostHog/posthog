@@ -19,6 +19,7 @@ import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
 import { createTestTeamFixture } from '~/tests/helpers/sql'
 import { Hub, Team } from '~/types'
 
+import { TEST_SIGNING_KEY } from '../_tests/signed-bytecode'
 import { compileInputs } from '../templates/test/test-helpers'
 import { setHogBytecodeSignatureConfig, signBytecode } from '../utils/hog-bytecode-signature'
 
@@ -364,7 +365,7 @@ describe('DWH source webhooks', () => {
                 await doDwhPostRequest({ webhookId: fn.id, headers: webhookReq.headers, body: webhookReq.body })
                 await waitForBackgroundTasks()
             } finally {
-                setHogBytecodeSignatureConfig({ mode: 'off', keys: [] })
+                setHogBytecodeSignatureConfig({ mode: 'metric', keys: [TEST_SIGNING_KEY] })
             }
 
             expect(getDwhKafkaMessages()).toHaveLength(produced)

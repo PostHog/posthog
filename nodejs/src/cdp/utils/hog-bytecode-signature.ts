@@ -50,8 +50,15 @@ export type SignedBytecode = {
 
 // A configuration error, so a refused event is not parked as our own failure and replayed into the same refusal.
 export class HogBytecodeSignatureError extends HogConfigurationError {
-    constructor(public readonly result: Exclude<BytecodeCheckResult, 'valid'>) {
-        super(`Refused to run code without a valid signature (${result}). Saving it again recompiles it and signs it.`)
+    constructor(
+        public readonly result: Exclude<BytecodeCheckResult, 'valid'>,
+        scope?: BytecodeScope
+    ) {
+        super(
+            scope === 'template'
+                ? `Refused to run template code without a valid signature (${result}).`
+                : `Refused to run code without a valid signature (${result}). Saving it again recompiles it and signs it.`
+        )
         this.name = 'HogBytecodeSignatureError'
     }
 }
@@ -280,5 +287,5 @@ export function verifyBytecode(input: SignedBytecode): HogBytecodeSignatureError
     if (result !== 'no_key') {
         logFailure(input, result, mode)
     }
-    return mode === 'enforce' ? new HogBytecodeSignatureError(result) : undefined
+    return mode === 'enforce' ? new HogBytecodeSignatureError(result, input.scope) : undefined
 }

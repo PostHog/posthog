@@ -1137,9 +1137,10 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                 byDistinctId,
                 byPersonId
             ).filter((globals) => arrivedAt(globals).getTime() < new Date(row.expires_at).getTime())
+            const signedGoal = this.withStoredGoalSignatures(row.team_id, row.goal)
             const goal: PinnedConversionGoal = eventsOnly
-                ? pinnedGoalWithoutPersonReads(row.goal, readsPerson)
-                : row.goal
+                ? pinnedGoalWithoutPersonReads(signedGoal, readsPerson)
+                : signedGoal
             for (const globals of candidateGlobals) {
                 const conversionType = await matchesPinnedGoal(goal, filterGlobalsFor(globals), {
                     teamId: row.team_id,
@@ -1268,6 +1269,24 @@ export class CdpHogflowSubscriptionMatcherConsumer<
     // Every goal a watcher of the team can hold: each goal its workflows have had live, plus the current goals of
     // its cached flows. 'any' while the goals may be missing one: shortly after a flow change, or when the last
     // read is too old.
+    // A watcher pinned before signing has no signatures, while the stored goal of the same program gets them from
+    // Django. A signature only checks out for the same bytecode and team, so taking it trusts no other code.
+    private withStoredGoalSignatures(teamId: number, goal: PinnedConversionGoal): PinnedConversionGoal {
+        const unsigned = (goal.properties?.length && !goal.properties_sig) || (goal.events?.length && !goal.events_sigs)
+        if (!unsigned) {
+            return goal
+        }
+        const stored = this.pinnedGoalsByTeam.get(teamId)?.get(goalKey(goal))?.goal
+        if (!stored) {
+            return goal
+        }
+        return {
+            ...goal,
+            properties_sig: goal.properties_sig ?? stored.properties_sig,
+            events_sigs: goal.events_sigs ?? stored.events_sigs,
+        }
+    }
+
     private pinnedGoalsForTeam(teamId: number, flows: HogFlow[]): PinnedGoalEntry[] | 'any' {
         if (!this.pinnedGoalsFresh() || this.pinnedGoalChanges.has(teamId)) {
             return 'any'

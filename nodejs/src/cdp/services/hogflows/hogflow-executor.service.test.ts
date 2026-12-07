@@ -1802,7 +1802,7 @@ describe('Hogflow Executor', () => {
                     }
                 )
                 invocation2.queueCreatedAt = DateTime.fromISO('2026-11-01T09:59:58Z')
-                // Enforce refuses a conversion check that lost the goal's signature, and the workflow would not exit.
+                // The conversion keeps the goal's signature, so enforce still runs its check and the workflow exits.
                 setHogBytecodeSignatureConfig({ mode: 'enforce', keys: [TEST_SIGNING_KEY] })
                 let result2: Awaited<ReturnType<typeof executor.execute>>
                 try {

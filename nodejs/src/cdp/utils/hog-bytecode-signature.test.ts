@@ -129,6 +129,18 @@ describe('hog bytecode signatures', () => {
         expect(await checkCount('invalid', 'enforce')).toBe(1)
     })
 
+    it.each([
+        [1, 'Saving it again recompiles it and signs it.'],
+        ['template' as const, 'Refused to run template code without a valid signature (missing).'],
+    ])('tells the user what fixes a refusal of scope %s', async (scope, message) => {
+        const result = await execHog(
+            { scope, bytecode, signature: undefined, source: 'hog_function' },
+            { globals: { event: { event: '$pageview' } } }
+        )
+
+        expect(result.error?.message).toContain(message)
+    })
+
     it.each<[HogBytecodeSignatureMode, string | undefined]>([
         ['metric', undefined],
         ['enforce', 'no_key'],

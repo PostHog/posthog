@@ -1,5 +1,3 @@
-import { createHash } from 'node:crypto'
-
 import type { HogFunctionMappingType, HogFunctionType } from '../types'
 import { HogConfigurationError } from './hog-error-classification'
 import { findRebuildMapping, mappingFingerprint, rebuildableInputsSource } from './rebuildable-inputs'
@@ -14,18 +12,11 @@ const mapping: HogFunctionMappingType = {
     },
 }
 
-const fingerprintOf = (filters: Record<string, unknown>): string =>
-    createHash('sha256')
-        .update(JSON.stringify({ filters, name: 'Purchase' }))
-        .digest('hex')
-        .slice(0, 32)
-
-// What a pod from before signatures computes, both for the jobs it queues and for the jobs it runs.
-const preSignatureFingerprint = fingerprintOf({
-    bytecode_sig: 'v1.signature',
-    events: [{ id: 'purchase', type: 'events' }],
-})
-const unsignedFingerprint = fingerprintOf({ events: [{ id: 'purchase', type: 'events' }] })
+// What a pod from before signatures computed for this mapping, for the jobs it queued and the jobs it ran. Fixed, because
+// it is the format already in queued jobs.
+const preSignatureFingerprint = '09b6e03668fc43f444f08ae2a8031216'
+// The same mapping before Django signed its filters.
+const unsignedFingerprint = '6786c5787f4a0a5d035673f32e9a1a85'
 
 describe('findRebuildMapping', () => {
     const hogFunction = { mappings: [mapping] } as unknown as HogFunctionType

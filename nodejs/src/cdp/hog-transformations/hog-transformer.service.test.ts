@@ -1,6 +1,7 @@
 import { mockProducer, mockProducerObserver } from '~/tests/helpers/mocks/producer.mock'
 
 import { DateTime } from 'luxon'
+import { register } from 'prom-client'
 
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { parseJSON } from '~/common/utils/json-parse'
@@ -15,9 +16,11 @@ import { forSnapshot } from '../../../tests/helpers/snapshots'
 import { createTestTeamFixture } from '../../../tests/helpers/sql'
 import { Hub } from '../../types'
 import { createHogFunction, insertHogFunction } from '../_tests/fixtures'
+import { TEST_SIGNING_KEY } from '../_tests/signed-bytecode'
 import { posthogPluginGeoip } from '../legacy-plugins/_transformations/posthog-plugin-geoip/template'
 import { propertyFilterPlugin } from '../legacy-plugins/_transformations/property-filter-plugin/template'
 import { HogFunctionTemplate, HogFunctionType } from '../types'
+import { setHogBytecodeSignatureConfig } from '../utils/hog-bytecode-signature'
 import type { HogTransformerServiceConfig } from './hog-transformer.service'
 import { HogTransformerService, createHogTransformerService } from './hog-transformer.service'
 import { resetHogvmNodeModuleCacheForTests } from './rust-vm'
@@ -1842,6 +1845,32 @@ describe('HogTransformer', () => {
 
             expect(mockHogvmNode.executeSync).not.toHaveBeenCalled()
             expect(result.event?.properties).toEqual(properties)
+        })
+
+        it('counts a refused program once and leaves the event as it was', async () => {
+            const checks = async (): Promise<number> =>
+                ((await register.getSingleMetric('hog_bytecode_signature_check_total')?.get())?.values ?? [])
+                    .filter(({ labels }) => labels.result === 'missing')
+                    .reduce((sum, { value }) => sum + value, 0)
+            const unsigned = createHogFunction({
+                type: 'transformation',
+                team_id: teamId,
+                hog: defaultTemplate.code,
+                bytecode,
+                bytecode_sig: null,
+            })
+            setHogBytecodeSignatureConfig({ mode: 'enforce', keys: [TEST_SIGNING_KEY] })
+            try {
+                const before = await checks()
+                const result = await hogTransformer.transformEvent(createPluginEvent({}, teamId), [unsigned])
+
+                expect(await checks()).toBe(before + 1)
+                expect(mockHogvmNode.executeSync).not.toHaveBeenCalled()
+                expect(result.invocationResults[0].error).toContain('without a valid signature')
+                expect(result.event?.properties).toMatchObject({ $current_url: 'https://example.com' })
+            } finally {
+                setHogBytecodeSignatureConfig({ mode: 'metric', keys: [TEST_SIGNING_KEY] })
+            }
         })
 
         it('routes through executeBatch instead of executeSync when batch execution is enabled', async () => {
