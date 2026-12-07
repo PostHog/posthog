@@ -126,7 +126,24 @@ def validated_registry(*experiments: ScoutExperiment) -> tuple[ScoutExperiment, 
     return experiments
 
 
-SCOUT_EXPERIMENTS: tuple[ScoutExperiment, ...] = validated_registry()
+_PLAIN_WRITING_STYLE = "Write everything you produce in plain, direct language."
+
+SCOUT_EXPERIMENTS: tuple[ScoutExperiment, ...] = validated_registry(
+    ScoutExperiment(
+        flag_key="scout-report-writing-style",
+        variants=(CONTROL_VARIANT, "plain"),
+        unit=ExperimentUnit.PROJECT,
+        varies=ExperimentVaries.PROMPT_SECTION,
+        description="Simplified Technical English against plain language in reports, research and implementation",
+        prompt_sections={
+            ScoutPromptSection.REPORT_WRITING_STYLE: {
+                "plain": "- **Style:** write the title and summary in plain, direct language."
+            },
+            ScoutPromptSection.RESEARCH_WRITING_STYLE: {"plain": _PLAIN_WRITING_STYLE},
+            ScoutPromptSection.IMPLEMENTATION_WRITING_STYLE: {"plain": _PLAIN_WRITING_STYLE},
+        },
+    ),
+)
 
 
 def experiment_prompt_text(
