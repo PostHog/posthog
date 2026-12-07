@@ -12,6 +12,7 @@ stops a render that writes more than `_MAX_RENDER_CHARS`, scans more than `_MAX_
 than `_MAX_STEPS` steps in Python reading formats and replacements or expanding matches.
 """
 
+import re
 import enum
 import math
 import operator
@@ -42,9 +43,11 @@ _MAX_NESTING: Final = 32
 _MAX_FORMAT_WIDTH: Final = 1024
 
 _TRIM_SPACE: Final = " \t\r\n"
-_IDENTIFIER: Final = re2.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
-_FIELD_CHAIN: Final = re2.compile(r"(?:\.[a-zA-Z_][a-zA-Z0-9_]*)+")
-_NUMBER: Final = re2.compile(r"[+-]?(?:0[xX][0-9a-fA-F]+|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)")
+# The lexer's own patterns use `re`, which matches from an offset in place. The re2 binding re-encodes the whole
+# source on every call, which makes lexing quadratic. None of these can backtrack more than linearly.
+_IDENTIFIER: Final = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
+_FIELD_CHAIN: Final = re.compile(r"(?:\.[a-zA-Z_][a-zA-Z0-9_]*)+")
+_NUMBER: Final = re.compile(r"[+-]?(?:0[xX][0-9a-fA-F]+|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)")
 _UNSUPPORTED_KEYWORDS: Final = frozenset({"range", "define", "template", "block", "break", "continue"})
 _VARIABLES: Final = frozenset({"$", "$labels", "$value"})
 
@@ -1335,6 +1338,9 @@ def _length(arguments: list[Value], budget: _Budget) -> Value:
     _arity("len", arguments, 1)
     value = arguments[0]
     if isinstance(value, str):
+        if value.isascii():
+            return len(value)
+        budget.step(len(value))
         return len(value.encode())
     if isinstance(value, Mapping):
         return len(value)

@@ -213,6 +213,16 @@ def test_a_template_outside_the_subset_does_not_parse(_name: str, template: str)
             + "{{ end }}",
         ),
         (
+            "len_of_a_long_non_ascii_value_measured_many_times",
+            '{{ with printf "'
+            + "%1000s" * 60
+            + '"'
+            + ' "€"' * 60
+            + " }}"
+            + "{{ if len . }}{{ end }}" * 10
+            + "{{ end }}",
+        ),
+        (
             "printf_that_repeats_a_long_argument",
             '{{ printf "' + "%[1]x" * 600 + '" (printf "' + "%1000s" * 60 + '"' + ' ""' * 60 + ") }}",
         ),
