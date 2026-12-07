@@ -43,7 +43,7 @@ const dashboard = {
 }
 
 describe('importPostHog', () => {
-    const { dashboard: board, report } = importPostHog(dashboard)
+    const { dashboard: board, report } = importPostHog(dashboard, [])
     const tiles = board.tabs.flatMap((tab) => ('tiles' in tab ? tab.tiles : []))
     const byTitle = Object.fromEntries(
         tiles.map((tile) => [
@@ -87,14 +87,17 @@ describe('importPostHog', () => {
     })
 
     const grouped = (display: string): any =>
-        importPostHog({
-            name: 'Grouped',
-            customization: { group_display: display, groups: { main: { title: 'Main' } } },
-            tiles: [
-                insightTile('Loose tile', trends(), { x: 0, y: 0, w: 6, h: 4 }),
-                insightTile('Grouped tile', trends(), { x: 0, y: 4, w: 6, h: 5 }, { group_key: 'main' }),
-            ],
-        }).dashboard
+        importPostHog(
+            {
+                name: 'Grouped',
+                customization: { group_display: display, groups: { main: { title: 'Main' } } },
+                tiles: [
+                    insightTile('Loose tile', trends(), { x: 0, y: 0, w: 6, h: 4 }),
+                    insightTile('Grouped tile', trends(), { x: 0, y: 4, w: 6, h: 5 }, { group_key: 'main' }),
+                ],
+            },
+            []
+        ).dashboard
 
     it('turns tile groups into tabs, each starting at the top', () => {
         const board = grouped('tabs')
@@ -117,9 +120,12 @@ describe('importPostHog', () => {
         ['data:text/html,x', null],
         ['java\tscript:alert(1)', null],
     ])('converts button %s to %s', (url, markdown) => {
-        const { dashboard: board } = importPostHog({
-            tiles: [{ button_tile: { url, text: 'Go <x> [y]' }, layouts: {} }],
-        })
+        const { dashboard: board } = importPostHog(
+            {
+                tiles: [{ button_tile: { url, text: 'Go <x> [y]' }, layouts: {} }],
+            },
+            []
+        )
         const panel = (board.tabs[0] as any).tiles[0].panel
         if (markdown) {
             expect(panel.config.text).toBe(markdown)
@@ -129,9 +135,12 @@ describe('importPostHog', () => {
     })
 
     it('leaves out deleted tiles', () => {
-        const { report } = importPostHog({
-            tiles: [insightTile('Kept', trends()), insightTile('Gone', trends(), undefined, { deleted: true })],
-        })
+        const { report } = importPostHog(
+            {
+                tiles: [insightTile('Kept', trends()), insightTile('Gone', trends(), undefined, { deleted: true })],
+            },
+            []
+        )
         expect(report.tiles.map((tile) => tile.title)).toEqual(['Kept'])
     })
 
@@ -147,24 +156,104 @@ describe('importPostHog', () => {
         ['a trends scatter plot', trends('ScatterPlot'), null],
         ['a direct warehouse query', { kind: 'DataVisualizationNode', source: { ...hogql, connectionId: 'c' } }, null],
     ])('draws %s as a chart that can show it, or keeps it as a note', (_name, query, viz) => {
-        const { dashboard: board } = importPostHog({ tiles: [insightTile('Tile', query)] })
+        const { dashboard: board } = importPostHog({ tiles: [insightTile('Tile', query)] }, [])
         const panel = (board.tabs[0] as any).tiles[0].panel
         expect(viz ? panel.config.viz : panel.type).toEqual(viz ?? 'markdown')
     })
 
     it('grows a tile to its chart type minimum size', () => {
-        const { dashboard: board } = importPostHog({
-            tiles: [insightTile('Small table', trends('ActionsTable'), { x: 0, y: 0, w: 2, h: 2 })],
-        })
+        const { dashboard: board } = importPostHog(
+            {
+                tiles: [insightTile('Small table', trends('ActionsTable'), { x: 0, y: 0, w: 2, h: 2 })],
+            },
+            []
+        )
         expect((board.tabs[0] as any).tiles[0].place).toMatchObject({ w: 6, h: 10 })
     })
 
-    it('keeps a number or boolean SQL variable at its saved value instead of a text filter', () => {
-        const { dashboard: board } = importPostHog({
-            tiles: [],
-            variables: { a: { code_name: 'amount', value: 10 }, b: { code_name: 'on', value: true } },
+    const sqlTile = (name: string, value?: unknown): object =>
+        insightTile(name, {
+            kind: 'DataVisualizationNode',
+            source: {
+                kind: 'HogQLQuery',
+                query: 'select {variables.v}',
+                variables: { id: { variableId: 'id', code_name: 'v', ...(value === undefined ? {} : { value }) } },
+            },
         })
-        expect(board.filters?.map((filter) => filter.type)).toEqual(['time'])
+    const definition = (extra: object): any => ({ id: 'id', name: 'My variable', code_name: 'v', ...extra })
+    const set = (value: unknown): object => ({ id: { variableId: 'id', code_name: 'v', value } })
+
+    it.each([
+        [
+            'a number the dashboard sets',
+            { variables: set(10), tiles: [] },
+            definition({ type: 'Number', default_value: 1 }),
+            { name: 'v', source: 'textbox', default: { values: ['10'] } },
+        ],
+        [
+            'a boolean as a true or false list',
+            { variables: set(true), tiles: [] },
+            definition({ type: 'Boolean' }),
+            { name: 'v', source: 'custom', options: ['true', 'false'], default: { values: ['true'] } },
+        ],
+        [
+            'a multiselect list with its options',
+            { variables: set(['eu']), tiles: [] },
+            definition({ type: 'List', values: ['eu', 'us', 'asia'], is_multi: true }),
+            {
+                name: 'v',
+                source: 'custom',
+                options: ['eu', 'us', 'asia'],
+                multi: true,
+                default: { values: ['eu'] },
+            },
+        ],
+        [
+            'a list whose options come from a query',
+            { variables: set('eu'), tiles: [] },
+            definition({ type: 'List', values_query: 'select region from regions' }),
+            { name: 'v', source: 'query', query: 'select region from regions', default: { values: ['eu'] } },
+        ],
+        [
+            'a list whose options query runs on a warehouse connection, with its fixed options',
+            { variables: set('a'), tiles: [] },
+            definition({ type: 'List', values: ['a', 'b'], values_query: 'select 1', values_query_connection_id: 'c' }),
+            { name: 'v', source: 'custom', options: ['a', 'b'], default: { values: ['a'] } },
+        ],
+        [
+            'a list value that is no longer an option, as an extra option',
+            { variables: set('eu'), tiles: [] },
+            definition({ type: 'List', values: ['us', 'asia'] }),
+            { name: 'v', source: 'custom', options: ['us', 'asia', 'eu'], default: { values: ['eu'] } },
+        ],
+        [
+            'a variable the dashboard set to no value, with no value',
+            { variables: { id: { variableId: 'id', code_name: 'v', isNull: true } }, tiles: [sqlTile('A', 'eu')] },
+            definition({ type: 'String', default_value: 'us' }),
+            { name: 'v', source: 'textbox' },
+        ],
+        [
+            'a variable only a tile names, at the value the tile was saved with',
+            { tiles: [sqlTile('A', 'eu')] },
+            definition({ type: 'String', default_value: 'us' }),
+            { name: 'v', source: 'textbox', default: { values: ['eu'] } },
+        ],
+        [
+            'a variable a tile left unset, at its default',
+            { tiles: [sqlTile('A')] },
+            definition({ type: 'String', default_value: 'us' }),
+            { name: 'v', source: 'textbox', default: { values: ['us'] } },
+        ],
+        [
+            'a variable its tiles saved differently, with no value so each tile keeps its own',
+            { tiles: [sqlTile('A', 'eu'), sqlTile('B', 'us')] },
+            definition({ type: 'String', default_value: 'asia' }),
+            { name: 'v', source: 'textbox' },
+        ],
+    ])('carries over %s', (_, input, variable, config) => {
+        const { dashboard: board } = importPostHog(input, [variable])
+        expect(validateDashboard(board, DEFAULT_PANELS, [TIME_FILTER_SPEC, variableFilterSpec()])).toEqual([])
+        expect(board.filters?.slice(1)).toEqual([{ id: 'variable-v', type: 'variable', label: 'My variable', config }])
     })
 
     it.each([
@@ -172,9 +261,12 @@ describe('importPostHog', () => {
         ['only a heading', '## Section', 6, '## Section', 3, 'Section'],
         ['more text than its v1 card showed', 'line\n'.repeat(40), 2, 'line\n'.repeat(40), 9, ''],
     ])('keeps a text card with %s as its text, sized to it', (_name, body, v1Rows, text, rows, title) => {
-        const { dashboard: board, report } = importPostHog({
-            tiles: [{ text: { body }, layouts: { sm: { x: 0, y: 0, w: 12, h: v1Rows } } }],
-        })
+        const { dashboard: board, report } = importPostHog(
+            {
+                tiles: [{ text: { body }, layouts: { sm: { x: 0, y: 0, w: 12, h: v1Rows } } }],
+            },
+            []
+        )
         const tile = (board.tabs[0] as any).tiles[0]
         expect(tile.panel.title).toBeUndefined()
         expect(tile.panel.config.text).toBe(text)

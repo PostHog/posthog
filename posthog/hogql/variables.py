@@ -18,6 +18,16 @@ from products.product_analytics.backend.facade.enums import InsightVariableType
 T = TypeVar("T", bound=ast.Expr)
 
 
+# `int` and `float` also parse `007`, `1_000`, ` 10`, `nan` and digits from other scripts, which must stay text.
+_PLAIN_NUMBER = re.compile(r"-?(0|[1-9][0-9]{0,17})(\.[0-9]{1,18})?", re.ASCII)
+
+
+def _as_number(text: str) -> int | float | str:
+    if not _PLAIN_NUMBER.fullmatch(text):
+        return text
+    return float(text) if "." in text else int(text)
+
+
 def replace_variables(node: T, variables: list[HogQLVariable], team: Team) -> T:
     return ReplaceVariables(variables, team).visit(node)
 
@@ -71,6 +81,13 @@ class ReplaceVariables(CloningVisitor):
                 return ast.Array(exprs=[ast.Constant(value=item) for item in items])
             if isinstance(value, list):
                 value = value[0] if value else None
+
+        # A dashboard variable filter and a URL override both send text, which a comparison would bind as a string.
+        if isinstance(value, str):
+            if variable_definition.type == InsightVariableType.NUMBER:
+                value = _as_number(value)
+            elif variable_definition.type == InsightVariableType.BOOLEAN and value.lower() in ("true", "false"):
+                value = value.lower() == "true"
 
         if (
             variable_definition.type == InsightVariableType.DATE

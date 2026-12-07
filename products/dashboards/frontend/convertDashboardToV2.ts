@@ -8,6 +8,7 @@ import { addProjectIdIfMissing } from 'lib/utils/kea-router'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
+import { listAllInsightVariables } from '~/queries/nodes/DataVisualization/Components/Variables/variableDataLogic'
 import { AccessControlLevel, AccessControlResourceType, type DashboardType } from '~/types'
 
 export function useCanConvertToV2(dashboard: Pick<DashboardType, 'user_access_level'> | null): boolean {
@@ -48,7 +49,7 @@ export async function convertDashboardToV2(dashboard: DashboardType): Promise<vo
             import('products/dashboards_v2/frontend/dashboard/saved/createBoard'),
             import('products/dashboards_v2/frontend/import/core/importReport'),
         ])
-        const result = checkedImport(importPostHog(dashboard))
+        const result = checkedImport(importPostHog(dashboard, await listAllInsightVariables()))
         if ('error' in result) {
             tab?.close()
             lemonToast.error(result.error)

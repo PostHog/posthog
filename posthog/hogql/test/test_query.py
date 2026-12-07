@@ -2209,6 +2209,34 @@ class TestQuery(ClickhouseTestMixin, APIBaseTest):
 
         self.assertEqual(response.results, [(expected,)])
 
+    @parameterized.expand(
+        [
+            ("whole_number", InsightVariable.Type.NUMBER, "10", 10, "UInt8"),
+            ("negative_decimal", InsightVariable.Type.NUMBER, "-1.5", -1.5, "Float64"),
+            ("true", InsightVariable.Type.BOOLEAN, "true", 1, "UInt8"),
+            ("false_capitalised", InsightVariable.Type.BOOLEAN, "False", 0, "UInt8"),
+            ("leading_zero_stays_text", InsightVariable.Type.NUMBER, "007", "007", "String"),
+            ("not_a_number_stays_text", InsightVariable.Type.NUMBER, "nan", "nan", "String"),
+            ("underscored_stays_text", InsightVariable.Type.NUMBER, "1_000", "1_000", "String"),
+            ("string_variable_stays_text", InsightVariable.Type.STRING, "10", "10", "String"),
+        ]
+    )
+    def test_text_value_of_a_number_or_boolean_variable_is_bound_as_its_type(
+        self, _name: str, variable_type: str, value: str, expected: object, expected_type: str
+    ) -> None:
+        insight_variable = InsightVariable.objects.create(
+            team=self.team, name="Typed", code_name="typed", type=variable_type
+        )
+        variables = {
+            "typed": HogQLVariable(code_name="typed", value=value, variableId=str(insight_variable.id)),
+        }
+
+        response = execute_hogql_query(
+            "SELECT {variables.typed}, toTypeName({variables.typed})", team=self.team, variables=variables
+        )
+
+        self.assertEqual(response.results, [(expected, expected_type)])
+
     @time_machine.travel("2026-08-06 12:00:00", tick=False)
     def test_relative_date_variable_is_resolved_when_the_query_runs(self):
         insight_variable = InsightVariable.objects.create(

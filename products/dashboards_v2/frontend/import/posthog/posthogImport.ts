@@ -12,6 +12,7 @@ import type { TimeRange } from '../../filters/time/timeRangeSchema'
 import {
     VARIABLE_FILTER_TYPE,
     type VariableFilterConfig,
+    refersTo,
     variableNameProblem,
 } from '../../filters/variable/variableFilterSpec'
 import type { ChartConfig } from '../../panels/chart/chartSpec'
@@ -228,27 +229,115 @@ function textRows(text: string, columns: number): number {
     return Math.max(markdownSpec.size.minH ?? 1, Math.ceil((px + GRID.gapPx) / V2_ROW_PX))
 }
 
+/** A SQL variable's saved definition, as the `insight_variables` API returns it. */
+export interface SqlVariableDefinition {
+    id: string
+    name: string
+    code_name?: string | null
+    type: 'String' | 'Number' | 'Boolean' | 'List' | 'Date'
+    default_value?: unknown
+    values?: unknown
+    is_multi?: boolean
+    values_query?: string | null
+    values_query_connection_id?: string | null
+}
+
+/** `set` is the dashboard's own entry for the variable, and `saved` the entries of the tiles that name it. */
+type UsedVariable = { id: string; name: string; set?: Json; saved: Json[] }
+
+/** The SQL variables the dashboard sets or a tile's query names, as v1 lists them above the dashboard. */
+function usedVariables(root: Json): UsedVariable[] {
+    const used = new Map<string, UsedVariable>()
+    const add = (id: string, variable: Json): UsedVariable | undefined => {
+        const name = String(variable?.code_name ?? '')
+        if (!name) {
+            return undefined
+        }
+        const entry = used.get(id) ?? { id, name, saved: [] }
+        used.set(id, entry)
+        return entry
+    }
+    const set = root.variables && typeof root.variables === 'object' ? root.variables : {}
+    for (const [id, variable] of Object.entries<Json>(set)) {
+        const entry = add(String(variable?.variableId ?? id), variable)
+        if (entry) {
+            entry.set = variable
+        }
+    }
+    for (const tile of root.tiles) {
+        const node = insightSource(tile?.insight?.query)
+        if (typeof node?.query !== 'string' || !node.variables || typeof node.variables !== 'object') {
+            continue
+        }
+        for (const [id, variable] of Object.entries<Json>(node.variables)) {
+            if (refersTo(node.query, String(variable?.code_name ?? ''))) {
+                add(String(variable?.variableId ?? id), variable)?.saved.push(variable)
+            }
+        }
+    }
+    return [...used.values()]
+}
+
+function variableValues(raw: unknown): string[] {
+    if (Array.isArray(raw)) {
+        return raw.map(String)
+    }
+    return raw === undefined || raw === null || raw === '' ? [] : [String(raw)]
+}
+
+/** The value a variable starts with: the dashboard's, or else the one its tiles were saved with, or else its default. */
+function startingValues({ set, saved }: UsedVariable, definition: SqlVariableDefinition | undefined): string[] {
+    if (set && typeof set === 'object' && ('value' in set || set.isNull)) {
+        return set.isNull ? [] : variableValues(set.value)
+    }
+    const perTile = saved.map((variable) => (variable.isNull ? [] : variableValues(variable.value)))
+    // Tiles saved with different values each keep their own until a viewer picks one, as they do on the v1 dashboard.
+    const tilesDisagree = new Set(perTile.map((values) => JSON.stringify(values))).size > 1
+    if (tilesDisagree) {
+        return []
+    }
+    return perTile[0]?.length ? perTile[0] : variableValues(definition?.default_value)
+}
+
+function variableSource(
+    definition: SqlVariableDefinition | undefined,
+    values: string[]
+): Partial<VariableFilterConfig> {
+    if (definition?.type === 'Boolean') {
+        return { source: 'custom', options: ['true', 'false'] }
+    }
+    if (definition?.type !== 'List') {
+        return {}
+    }
+    const multi = definition.is_multi ? { multi: true } : {}
+    // The board runs an options query against PostHog, so one on a warehouse connection keeps its fixed list.
+    if (definition.values_query && !definition.values_query_connection_id) {
+        return { source: 'query', query: definition.values_query, ...multi }
+    }
+    // A value saved before the list was edited stays an option, so a viewer can pick it again.
+    const options = [...new Set([...variableValues(definition.values), ...values])]
+    return options.length > 0 ? { source: 'custom', options, ...multi } : multi
+}
+
 function variableFilters(
-    variables: Json,
+    root: Json,
+    definitions: SqlVariableDefinition[],
     report: ReturnType<typeof reportBuilder>
 ): { filters: SavedFilter[]; imported: ImportedVariable[] } {
     const filters: SavedFilter[] = []
     const imported: ImportedVariable[] = []
-    for (const variable of Object.values<Json>(variables && typeof variables === 'object' ? variables : {})) {
-        const name = String(variable?.code_name ?? '')
-        if (!name) {
-            continue
+    const byId = new Map(definitions.map((definition) => [definition.id, definition]))
+    const byCodeName = new Map(definitions.map((definition) => [definition.code_name, definition]))
+    for (const variable of usedVariables(root)) {
+        const { id, name, set } = variable
+        const definition = byId.get(id) ?? byCodeName.get(name)
+        const values = startingValues(variable, definition)
+        if (set?.isNull) {
+            report.note(
+                `The SQL variable ${inline(name)} was set to no value, which a board filter can't hold, so each chart uses its own saved value.`
+            )
         }
-        const raw = variable.isNull ? undefined : variable.value
-        let values: string[] = []
-        if (Array.isArray(raw)) {
-            values = raw.map(String)
-        } else if (raw !== undefined && raw !== null) {
-            values = [String(raw)]
-        }
-        // Board variables hold text, and HogQL would bind a number or boolean sent as text as a string.
-        const typed = [raw].flat().some((value) => typeof value === 'number' || typeof value === 'boolean')
-        const problem = typed ? 'typed' : variableNameProblem(name, filters)
+        const problem = variableNameProblem(name, filters)
         if (problem) {
             report.note(`The SQL variable ${inline(name)} couldn't become a filter, so queries use its saved value.`)
         } else {
@@ -256,9 +345,15 @@ function variableFilters(
                 name,
                 source: 'textbox',
                 ...(values.length > 1 ? { multi: true } : {}),
+                ...variableSource(definition, values),
                 ...(values.length > 0 ? { default: { values } } : {}),
             }
-            filters.push({ id: `variable-${name}`, type: VARIABLE_FILTER_TYPE, label: name, config })
+            filters.push({
+                id: `variable-${name}`,
+                type: VARIABLE_FILTER_TYPE,
+                label: definition?.name || name,
+                config,
+            })
         }
         imported.push({
             name,
@@ -381,7 +476,7 @@ function convertTile(tile: Json, report: ReturnType<typeof reportBuilder>): Conv
  * A PostHog dashboard, as the dashboards API returns it, as a board. Each insight becomes a chart running the insight's
  * query inline, so later edits to the insight don't reach the board. Text cards and buttons become markdown.
  */
-export function importPostHog(input: unknown): ImportResult {
+export function importPostHog(input: unknown, sqlVariables: SqlVariableDefinition[]): ImportResult {
     const root = input as Json
     if (!root || typeof root !== 'object' || !Array.isArray(root.tiles)) {
         throw new Error("This isn't a PostHog dashboard.")
@@ -468,7 +563,7 @@ export function importPostHog(input: unknown): ImportResult {
         tabs.push({ id: tabId('Overview'), title: 'Overview', tiles })
     }
 
-    const { filters: variables, imported } = variableFilters(root.variables, report)
+    const { filters: variables, imported } = variableFilters(root, sqlVariables, report)
     report.report.variables = imported
     const leftOut = Object.keys(filters)
         .filter((key) => !DATE_KEYS.has(key) && hasValue(filters[key]))
