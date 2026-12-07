@@ -30,10 +30,22 @@ export interface ConnectionSelectorState {
     managedTrinoDisabledReason: string | undefined
     /** Restricted selectors hide source management and only list connections the config allows. */
     restricted: boolean
-    /** The current value is listed but can't be picked, e.g. a connection the config no longer allows. */
+    /** The current value can't be picked, e.g. a connection the config no longer allows, or Trino where it isn't enabled. */
     selectedOptionDisabled: boolean
     loadConnectionOptions: () => void
     select: (value: string | null) => void
+}
+
+/** "PostHog (Trino)" is never one of the groups' options, so its own disabled reason decides for it. */
+export function isSelectedConnectionDisabled(
+    value: string | null,
+    groups: ConnectionSelectOptionGroup[],
+    managedTrinoDisabledReason: string | undefined
+): boolean {
+    if (value === MANAGED_TRINO_CONNECTION) {
+        return !!managedTrinoDisabledReason
+    }
+    return groups.some((group) => group.options.some((option) => option.value === value && option.disabledReason))
 }
 
 export function useConnectionSelectorState(
@@ -90,17 +102,16 @@ export function useConnectionSelectorState(
         connectionSelectorConfig,
         connectionOptionsLoadFailed
     )
+    const managedTrinoDisabledReason = hostedTrinoEnabled
+        ? undefined
+        : 'PostHog (Trino) queries are not enabled for this organization'
     return {
         value,
         groups,
         showManagedTrino: !restricted && (hostedTrinoEnabled || managedTrinoSelected),
-        managedTrinoDisabledReason: hostedTrinoEnabled
-            ? undefined
-            : 'PostHog (Trino) queries are not enabled for this organization',
+        managedTrinoDisabledReason,
         restricted,
-        selectedOptionDisabled: groups.some((group) =>
-            group.options.some((option) => option.value === value && option.disabledReason)
-        ),
+        selectedOptionDisabled: isSelectedConnectionDisabled(value, groups, managedTrinoDisabledReason),
         loadConnectionOptions: maybeLoadConnectionOptions,
         select: (nextValue) => {
             if (
