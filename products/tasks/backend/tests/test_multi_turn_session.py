@@ -1829,7 +1829,7 @@ class TestMultiTurnSessionRetry:
 
     async def _send_followups_over_growing_log(
         self, turns: list[list[str]], messages: list[str]
-    ) -> tuple[list[str], list[str | BaseException]]:
+    ) -> tuple[MultiTurnSession, list[str], list[str | BaseException]]:
         previous_turn = [_agent_message_line("previous response"), _end_turn_line()]
         sent: list[str] = []
         reads = {"since_signal": 0}
@@ -1862,11 +1862,11 @@ class TestMultiTurnSessionRetry:
                     outcomes.append(await session.send_followup_raw(message))
                 except (AgentTurnFailed, EmptyAgentTurnError) as error:
                     outcomes.append(error)
-        return sent, outcomes
+        return session, sent, outcomes
 
     @pytest.mark.asyncio
     async def test_unmarked_refusal_keeps_the_nudge_retry(self) -> None:
-        sent, outcomes = await self._send_followups_over_growing_log(
+        _session, sent, outcomes = await self._send_followups_over_growing_log(
             [
                 [_user_message_line("question"), _refusal_line()],
                 [_user_message_line("question"), _agent_message_line("answer"), _end_turn_line()],
@@ -1879,7 +1879,7 @@ class TestMultiTurnSessionRetry:
 
     @pytest.mark.asyncio
     async def test_rejected_refusal_leaves_the_session_usable_for_the_next_turn(self) -> None:
-        sent, outcomes = await self._send_followups_over_growing_log(
+        _session, sent, outcomes = await self._send_followups_over_growing_log(
             [
                 [_user_message_line("first"), _REJECTED_REFUSAL_LINE],
                 [_user_message_line("second"), _agent_message_line("second answer"), _end_turn_line()],
@@ -1891,6 +1891,32 @@ class TestMultiTurnSessionRetry:
         assert isinstance(outcomes[0], AgentTurnFailed)
         assert outcomes[0].category == "upstream_request_rejected"
         assert outcomes[1] == "second answer"
+
+    @parameterized.expand(
+        [
+            ("refused_last", ["first"], {"run-1": "upstream_request_rejected"}),
+            ("recovered_after_the_refusal", ["first", "second"], {}),
+        ]
+    )
+    @pytest.mark.asyncio
+    async def test_failed_end_records_the_category_of_a_refused_last_turn(
+        self, _name: str, messages: list[str], expected: dict[str, str]
+    ) -> None:
+        session, _sent, _outcomes = await self._send_followups_over_growing_log(
+            [
+                [_user_message_line("first"), _REJECTED_REFUSAL_LINE],
+                [_user_message_line("second"), _agent_message_line("second answer"), _end_turn_line()],
+            ],
+            messages,
+        )
+        recorded: dict[str, str] = {}
+        with patch(
+            "products.tasks.backend.logic.services.custom_prompt_multi_turn_runner.record_run_failure_cause",
+            side_effect=lambda run_id, error_type: recorded.update({run_id: error_type}),
+        ):
+            await session.end(status="failed", error="caller gave up")
+
+        assert recorded == expected
 
     @pytest.mark.asyncio
     async def test_advances_offsets_from_error_before_retrying(self):
