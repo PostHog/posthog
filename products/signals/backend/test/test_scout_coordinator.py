@@ -949,16 +949,22 @@ _NO_ENROLLMENT = Enrollment(wildcard=False, explicit=set(), skip=set())
 
 @pytest.mark.django_db
 class TestBackgroundEnrollment:
-    def _team(self, *, approved: bool = True) -> Team:
-        org = Organization.objects.create(name="background-org", is_ai_data_processing_approved=approved)
+    def _team(self, **org_fields) -> Team:
+        org = Organization.objects.create(
+            name="background-org", **{"is_ai_data_processing_approved": True, **org_fields}
+        )
         return Team.objects.create(organization=org, name="background-team")
 
-    def test_creates_only_the_background_config_on_consented_teams(self):
-        approved, unapproved = self._team(), self._team(approved=False)
+    @pytest.mark.parametrize(
+        "org_fields",
+        [{"is_ai_data_processing_approved": False}, {"is_active": False}, {"is_pending_deletion": True}],
+    )
+    def test_creates_only_the_background_config_on_teams_that_can_run(self, org_fields):
+        approved, refused = self._team(), self._team(**org_fields)
 
-        _collect_planned_runs(_NO_ENROLLMENT, background_lanes=_lanes(_background({approved.id, unapproved.id})))
+        _collect_planned_runs(_NO_ENROLLMENT, background_lanes=_lanes(_background({approved.id, refused.id})))
 
-        configs = list(SignalScoutConfig.all_teams.filter(team__in=[approved, unapproved]))
+        configs = list(SignalScoutConfig.all_teams.filter(team__in=[approved, refused]))
         assert [(c.team_id, c.skill_name, c.managed_by, c.run_interval_minutes) for c in configs] == [
             (approved.id, _GENERAL, SignalScoutConfig.ManagedBy.BACKGROUND, 720)
         ]
@@ -974,17 +980,21 @@ class TestBackgroundEnrollment:
         assert SignalScoutConfig.all_teams.filter(team__in=teams).count() == 2
 
     @pytest.mark.parametrize(
-        "approved,block,expect_dispatch",
+        "org_fields,block,expect_dispatch",
         [
-            (True, "enabled", True),
-            (False, "enabled", False),  # consent withdrawn after setup
-            (True, "disabled", False),  # kill switch
-            (True, "absent", False),  # explicit enrollment alone never runs a background config
-            (True, "requires_missing_precheck", False),  # the general scout ships no default pre-check
+            ({}, "enabled", True),
+            ({"is_ai_data_processing_approved": False}, "enabled", False),  # consent withdrawn after setup
+            ({"is_active": False}, "enabled", False),
+            ({"is_pending_deletion": True}, "enabled", False),
+            ({"is_active": None}, "enabled", True),
+            ({"is_pending_deletion": None}, "enabled", True),
+            ({}, "disabled", False),  # kill switch
+            ({}, "absent", False),  # explicit enrollment alone never runs a background config
+            ({}, "requires_missing_precheck", False),  # the general scout ships no default pre-check
         ],
     )
-    def test_dispatch_is_gated_on_consent_and_the_block(self, approved, block, expect_dispatch):
-        team = self._team(approved=approved)
+    def test_dispatch_is_gated_on_the_organization_and_the_block(self, org_fields, block, expect_dispatch):
+        team = self._team(**org_fields)
         with team_scope(team.id, canonical=True):
             _create_skill(team, _GENERAL)
             _create_config(team, _GENERAL, managed_by=SignalScoutConfig.ManagedBy.BACKGROUND)
@@ -1462,15 +1472,26 @@ class TestFailureStreakProbeCollection:
 
 @pytest.mark.asyncio
 @pytest.mark.django_db
-@pytest.mark.parametrize("approved", [True, False, None])
-async def test_planning_dispatches_a_probe_for_a_breaker_paused_lane(ateam, aorganization, approved):
+@pytest.mark.parametrize(
+    "org_fields,expect_dispatch",
+    [
+        ({"is_ai_data_processing_approved": True}, True),
+        ({"is_ai_data_processing_approved": False}, False),
+        ({"is_ai_data_processing_approved": None}, False),
+        ({"is_active": False}, False),
+        ({"is_pending_deletion": True}, False),
+        ({"is_active": None}, True),
+        ({"is_pending_deletion": None}, True),
+    ],
+)
+async def test_planning_dispatches_a_probe_for_a_breaker_paused_lane(ateam, aorganization, org_fields, expect_dispatch):
     # Wiring guard for the whole half-open path: a lane the breaker paused is invisible to the
     # `enabled=True` dispatch query, so only `_collect_probe_runs` inside `_collect_planned_runs`
     # can bring it back — if that call is dropped, a wedged lane whose cause was fixed stays
     # paused forever with no human in the loop.
-    # Without AI data processing consent every output is dropped, so neither lane may dispatch.
-    aorganization.is_ai_data_processing_approved = approved
-    await sync_to_async(aorganization.save)(update_fields=["is_ai_data_processing_approved"])
+    # Without AI data processing consent every output is dropped, and the tasks backend refuses
+    # every run of a deactivated or deleting organization, so neither lane may dispatch.
+    await Organization.objects.filter(pk=aorganization.pk).aupdate(**org_fields)
     await database_sync_to_async(_create_skill)(ateam, "signals-scout-errors")
     await database_sync_to_async(_create_config)(ateam, "signals-scout-errors", enabled=True)
     await database_sync_to_async(_create_skill)(ateam, "signals-scout-broken")
@@ -1485,7 +1506,7 @@ async def test_planning_dispatches_a_probe_for_a_breaker_paused_lane(ateam, aorg
 
     planned = await _run_activity()
 
-    expected = ["signals-scout-broken", "signals-scout-errors"] if approved is True else []
+    expected = ["signals-scout-broken", "signals-scout-errors"] if expect_dispatch else []
     assert [p.skill_name for p in planned] == expected
 
 
