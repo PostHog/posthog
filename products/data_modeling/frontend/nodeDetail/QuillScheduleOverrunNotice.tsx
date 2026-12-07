@@ -1,10 +1,11 @@
-import { useActions, useValues } from 'kea'
+import { useValues } from 'kea'
+import { useState } from 'react'
 
 import { IconX } from '@posthog/icons'
 import { Button, Item, ItemActions, ItemContent, ItemDescription } from '@posthog/quill'
 
 import { dayjs } from 'lib/dayjs'
-import { lemonBannerLogic } from 'lib/lemon-ui/LemonBanner/lemonBannerLogic'
+import { readLogoutScoped, writeLogoutScoped } from 'lib/utils/logoutScopedStorage'
 import { materializationJobsLogic } from 'scenes/data-warehouse/saved_queries/materializationJobsLogic'
 import { everyCadence } from 'scenes/data-warehouse/saved_queries/PlanFloorClampBanner'
 
@@ -25,13 +26,17 @@ export function QuillScheduleOverrunNotice({ id }: { id: string }): JSX.Element 
             kind: node?.type === 'endpoint' ? 'endpoint' : 'view',
         })
     )
+    const [dismissedAt, setDismissedAt] = useState<string | null>(null)
     const overrun = (currentSavedQuery ?? initialSavedQuery)?.schedule_overrun
-    const logic = lemonBannerLogic({ dismissKey: `schedule-overrun-${node?.saved_query_id}-${overrun?.at}` })
-    const { isDismissed } = useValues(logic)
-    const { dismiss } = useActions(logic)
+    const dismissKey = `schedule-overrun-dismissed:${node?.saved_query_id}`
 
-    if (!overrun || isDismissed) {
+    if (!overrun || dismissedAt === overrun.at || readLogoutScoped<string>(dismissKey) === overrun.at) {
         return null
+    }
+
+    const dismiss = (): void => {
+        writeLogoutScoped(dismissKey, overrun.at)
+        setDismissedAt(overrun.at)
     }
 
     return (
