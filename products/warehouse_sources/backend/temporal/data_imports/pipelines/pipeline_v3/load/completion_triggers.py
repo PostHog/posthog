@@ -1,7 +1,10 @@
 """Fire-and-forget Temporal starts after a run completes: DuckLake registration, post-import and the schedule resume."""
 
 import uuid
+import functools
+from collections.abc import Callable
 from time import monotonic
+from typing import Literal
 
 from django.conf import settings
 
@@ -95,23 +98,37 @@ _REGISTRATION_CHECKS_MAX_TEAMS = 50_000
 _registration_checks: dict[int, tuple[float, bool | None]] = {}
 
 
-def _ducklake_registration_allowed(team_id: int) -> bool | None:
-    """The registration gate's first condition for the team, kept for a few minutes. None when it cannot answer."""
+def _organization_id_for_team(team_id: int) -> str | None:
+    """The team's organization id, or None when the lookup fails."""
+    try:
+        from posthog.models import Team
+
+        return str(Team.objects.only("organization_id").get(id=team_id).organization_id)
+    except Exception:
+        logger.warning("registration_organization_lookup_failed", team_id=team_id, exc_info=True)
+        return None
+
+
+def _ducklake_registration_allowed(organization_id: str | None) -> bool | None:
+    """The registration gate's first condition for the organization. None when it cannot answer."""
+    if organization_id is None:
+        return None
+    try:
+        from products.managed_warehouse.backend.facade.access import data_imports_registration_allowed
+
+        return data_imports_registration_allowed(organization_id, only_evaluate_locally=False)
+    except Exception:
+        logger.warning("ducklake_registration_precheck_failed", organization_id=organization_id, exc_info=True)
+        return None
+
+
+def _cached_registration_allowed(team_id: int, organization_id: Callable[[], str | None]) -> bool | None:
+    """The registration gate's first condition for the team, kept for a few minutes."""
     now = monotonic()
     cached = _registration_checks.get(team_id)
     if cached is not None and now - cached[0] < _REGISTRATION_CHECK_TTL_SECONDS:
         return cached[1]
-    allowed: bool | None
-    try:
-        from posthog.models import Team
-
-        from products.managed_warehouse.backend.facade.access import data_imports_registration_allowed
-
-        organization_id = Team.objects.only("organization_id").get(id=team_id).organization_id
-        allowed = data_imports_registration_allowed(str(organization_id), only_evaluate_locally=False)
-    except Exception:
-        logger.warning("ducklake_registration_precheck_failed", team_id=team_id, exc_info=True)
-        allowed = None
+    allowed = _ducklake_registration_allowed(organization_id())
     if len(_registration_checks) >= _REGISTRATION_CHECKS_MAX_TEAMS:
         _registration_checks.clear()
     _registration_checks[team_id] = (now, allowed)
@@ -124,6 +141,97 @@ def _skip_switch_on() -> bool:
     if _skip_switch is None or now - _skip_switch[0] >= _SKIP_SWITCH_TTL_SECONDS:
         _skip_switch = (now, is_global_flag_enabled(DUCKLAKE_REGISTRATION_SKIP_FLAG))
     return _skip_switch[1]
+
+
+def _start_register_workflow(
+    export_signal: ExportSignalMessage, prepared_queryable_folder: str, *, destination: Literal["gigahog"] | None
+) -> None:
+    from posthog.temporal.common.client import async_connect
+
+    from products.managed_warehouse.backend.facade.temporal import (
+        DuckLakeRegisterDataImportsInputs,
+        DuckLakeRegisterDataImportsWorkflow,
+        build_register_data_imports_workflow_id,
+    )
+
+    # Connect and start inside one event loop: sync_connect() builds the client in
+    # asgiref's loop, and the start would then run on the loop async_to_sync spins up
+    # here. Start is fire-and-forget — we only need the start ack, not the result.
+    @retry(
+        retry=retry_if_exception(_is_retryable_temporal_rpc_error),
+        stop=stop_after_attempt(3),
+        wait=wait_exponential_jitter(initial=1, max=5),
+        reraise=True,
+    )
+    async def _start() -> None:
+        temporal = await async_connect()
+        await temporal.start_workflow(
+            DuckLakeRegisterDataImportsWorkflow.run,
+            DuckLakeRegisterDataImportsInputs(
+                team_id=export_signal.team_id,
+                job_id=export_signal.job_id,
+                schema_id=uuid.UUID(export_signal.schema_id),
+                prepared_queryable_folder=prepared_queryable_folder,
+                destination=destination,
+            ),
+            id=build_register_data_imports_workflow_id(
+                team_id=export_signal.team_id,
+                schema_id=export_signal.schema_id,
+                destination=destination,
+            ),
+            task_queue=settings.DUCKLAKE_TASK_QUEUE,
+        )
+
+    async_to_sync(_start)()
+
+
+def _gigahog_shadow_enabled(organization_id: str | None) -> bool:
+    """Whether the flag answers that the organization has the Gigahog shadow registration. A missing answer counts as off.
+
+    Starting a run on a missing answer would double the workflow starts of every import whenever a process has no
+    flag answer. A skipped shadow run is not lost, because the next sync registers the current generation.
+    """
+    if organization_id is None:
+        return False
+    from products.managed_warehouse.backend.facade.access import data_imports_gigahog_shadow_enabled
+
+    return data_imports_gigahog_shadow_enabled(organization_id) is True
+
+
+def _trigger_gigahog_shadow_registration(
+    export_signal: ExportSignalMessage, prepared_queryable_folder: str, organization_id: str | None
+) -> None:
+    """Start a second registration run that writes the import to Gigahog next to the primary one.
+
+    The run has its own workflow id, so it cannot collide with the primary run, and it never raises, so it cannot
+    affect the primary trigger or the sync. The workflow decides from the organization's backend whether it applies.
+    """
+    try:
+        if not _gigahog_shadow_enabled(organization_id):
+            return
+        _start_register_workflow(export_signal, prepared_queryable_folder, destination="gigahog")
+        logger.info(
+            "gigahog_registration_workflow_started",
+            team_id=export_signal.team_id,
+            external_data_schema_id=export_signal.schema_id,
+            external_data_job_id=export_signal.job_id,
+        )
+    except WorkflowAlreadyStartedError:
+        logger.info(
+            "gigahog_registration_workflow_already_started",
+            team_id=export_signal.team_id,
+            external_data_schema_id=export_signal.schema_id,
+            external_data_job_id=export_signal.job_id,
+        )
+    except Exception as e:
+        logger.error(
+            "failed_to_start_gigahog_registration_workflow",
+            team_id=export_signal.team_id,
+            external_data_schema_id=export_signal.schema_id,
+            external_data_job_id=export_signal.job_id,
+            exc_info=True,
+        )
+        capture_exception(e)
 
 
 def trigger_ducklake_register_data_imports(export_signal: ExportSignalMessage, prepared_queryable_folder: str) -> None:
@@ -144,7 +252,10 @@ def trigger_ducklake_register_data_imports(export_signal: ExportSignalMessage, p
         # check discards anyway.
         return
 
-    registration_allowed = _ducklake_registration_allowed(export_signal.team_id)
+    # One lookup, made only when the primary check or the shadow check needs it, and shared by both.
+    organization_id = functools.cache(lambda: _organization_id_for_team(export_signal.team_id))
+
+    registration_allowed = _cached_registration_allowed(export_signal.team_id, organization_id)
     if registration_allowed is False and _skip_switch_on():
         DUCKLAKE_REGISTRATION_SKIPPED_TOTAL.inc()
         logger.info(
@@ -153,44 +264,11 @@ def trigger_ducklake_register_data_imports(export_signal: ExportSignalMessage, p
             external_data_schema_id=export_signal.schema_id,
             external_data_job_id=export_signal.job_id,
         )
+        _trigger_gigahog_shadow_registration(export_signal, prepared_queryable_folder, organization_id())
         return
 
     try:
-        from posthog.temporal.common.client import async_connect
-
-        from products.managed_warehouse.backend.facade.temporal import (
-            DuckLakeRegisterDataImportsInputs,
-            DuckLakeRegisterDataImportsWorkflow,
-            build_register_data_imports_workflow_id,
-        )
-
-        # Connect and start inside one event loop: sync_connect() builds the client in
-        # asgiref's loop, and the start would then run on the loop async_to_sync spins up
-        # here. Start is fire-and-forget — we only need the start ack, not the result.
-        @retry(
-            retry=retry_if_exception(_is_retryable_temporal_rpc_error),
-            stop=stop_after_attempt(3),
-            wait=wait_exponential_jitter(initial=1, max=5),
-            reraise=True,
-        )
-        async def _start() -> None:
-            temporal = await async_connect()
-            await temporal.start_workflow(
-                DuckLakeRegisterDataImportsWorkflow.run,
-                DuckLakeRegisterDataImportsInputs(
-                    team_id=export_signal.team_id,
-                    job_id=export_signal.job_id,
-                    schema_id=uuid.UUID(export_signal.schema_id),
-                    prepared_queryable_folder=prepared_queryable_folder,
-                ),
-                id=build_register_data_imports_workflow_id(
-                    team_id=export_signal.team_id,
-                    schema_id=export_signal.schema_id,
-                ),
-                task_queue=settings.DUCKLAKE_TASK_QUEUE,
-            )
-
-        async_to_sync(_start)()
+        _start_register_workflow(export_signal, prepared_queryable_folder, destination=None)
         logger.info(
             "ducklake_registration_workflow_started",
             team_id=export_signal.team_id,
@@ -216,6 +294,8 @@ def trigger_ducklake_register_data_imports(export_signal: ExportSignalMessage, p
             exc_info=True,
         )
         capture_exception(e)
+
+    _trigger_gigahog_shadow_registration(export_signal, prepared_queryable_folder, organization_id())
 
 
 def trigger_post_import_workflow(export_signal: ExportSignalMessage, table_size_written: bool = False) -> None:

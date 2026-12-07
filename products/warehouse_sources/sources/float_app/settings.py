@@ -14,8 +14,8 @@ PUBLIC_HOLIDAY_YEARS_BACK = 3
 PUBLIC_HOLIDAY_YEARS_AHEAD = 1
 
 # The report endpoints require a `start_date`/`end_date` and return the aggregate over it with no
-# pagination, so `/reports/people` is walked one calendar month at a time to give the table a
-# monthly grain instead of a single window whose meaning shifts every sync.
+# pagination, so `/reports/people` and `/reports/projects` are walked one calendar month at a time to
+# give each table a monthly grain instead of a single window whose meaning shifts every sync.
 REPORT_LOOKBACK_MONTHS = 12
 
 PaginationMode = Literal["page", "cursor", "report_window"]
@@ -90,6 +90,13 @@ FLOAT_ENDPOINTS: dict[str, FloatEndpointConfig] = {
         path="/reports/people",
         # One row per person per report window, so `people_id` alone repeats across windows.
         primary_keys=["people_id", "start_date"],
+        partition_key="start_date",
+        pagination="report_window",
+    ),
+    "reports_projects": FloatEndpointConfig(
+        name="reports_projects",
+        path="/reports/projects",
+        primary_keys=["project_id", "start_date"],
         partition_key="start_date",
         pagination="report_window",
     ),

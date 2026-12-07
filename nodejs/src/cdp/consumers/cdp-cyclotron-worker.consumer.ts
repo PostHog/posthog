@@ -198,6 +198,7 @@ export class CdpCyclotronWorker<
             await this.cyclotronJobQueue.dequeueInvocations(dequeueable.map((x) => x.invocation))
         }
 
+        this.organizationAdmission.count(loadedInvocations, (x) => x.teamId, 'hog_function_dispatch')
         return loadedInvocations
     }
 

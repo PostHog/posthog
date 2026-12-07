@@ -130,6 +130,11 @@ class OnboardingStep:
     def render(self, ctx: OnboardingContext) -> list[dict]:
         raise NotImplementedError
 
+    def reminder_blocks(self, ctx: OnboardingContext) -> list[dict]:
+        """Blocks the reminder shows under its text. A step that returns blocks lets the person act from the
+        reminder, so the reminder does not tell them to scroll up to the step."""
+        return []
+
     def handles(self, action_id: str) -> bool:
         return action_id in self.action_ids
 

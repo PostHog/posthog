@@ -197,7 +197,7 @@ class StartProviderImportSerializer(serializers.Serializer):
         required=False,
         write_only=True,
         max_length=512,
-        help_text="The provider's API key. For Customer.io, an App API key: leave it out to reuse the stored key. For Resend, a full access key. For Postmark, a server token or the account token. For SendGrid, a key with read access to the selected steps. For Mailgun, an account key that can read suppressions. For Mailchimp, a Marketing API key ending in its data center, such as -us21. PostHog deletes a Resend, Postmark, SendGrid, Mailgun or Mailchimp key when the run ends, so send it every time.",
+        help_text="The provider's API key. For Customer.io, an App API key: leave it out to reuse the stored key. For Resend, a full access key. For Postmark, a server token or the account token. For SendGrid, a key with read access to the selected steps. For Mailgun, an account key that can read suppressions. For Mailchimp, a Marketing API key ending in its data center, such as -us21. For Loops, an API key. PostHog deletes a Resend, Postmark, SendGrid, Mailgun, Mailchimp or Loops key when the run ends, so send it every time.",
     )
     settings = serializers.DictField(
         child=serializers.CharField(max_length=64),
@@ -212,6 +212,11 @@ class CheckDomainSetupSerializer(serializers.Serializer):
         write_only=True,
         max_length=512,
         help_text="The provider's API key, the same one you'd start the import with. It isn't stored.",
+    )
+    settings = serializers.DictField(
+        child=serializers.CharField(max_length=64),
+        required=False,
+        help_text="The same `settings` you'd start the import with, such as Mailgun's `region`.",
     )
 
 
@@ -411,7 +416,13 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if data["provider"] not in {provider.key for provider in self._providers()}:
             raise ValidationError(f"Unknown import provider: {data['provider']}.")
         try:
-            check = check_domain_setup(self.team_id, str(self.team.organization_id), data["provider"], data["api_key"])
+            check = check_domain_setup(
+                self.team_id,
+                str(self.team.organization_id),
+                data["provider"],
+                data["api_key"],
+                data.get("settings") or {},
+            )
         except ProviderImportRejected as e:
             raise ValidationError(str(e)) from e
         except ProviderImportUnavailable as e:

@@ -36,6 +36,14 @@ def team_local_today(team: Team) -> date:
     return datetime.now(team.timezone_info).date()
 
 
+def record_web_analytics_visit(team: Team, user: User) -> None:
+    WebAnalyticsVisit.objects.get_or_create(
+        team_id=team.parent_team_id or team.id,
+        user_id=user.id,
+        visit_date=team_local_today(team),
+    )
+
+
 def streak_arm_for_user(user: User) -> str | None:
     if not user.distinct_id:
         return None

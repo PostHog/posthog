@@ -815,7 +815,6 @@ class PostHogPreviewStack:
     def _leader_write_path_env(self) -> list[str]:
         # Ingestion writes persons through the PersonHog leader, so Django's person deletes go through it too.
         return [
-            "      - PERSONHOG_WRITE_PATH=leader",
             "      - PERSONHOG_LIFECYCLE_ADDR=personhog-router-leader:50054",
         ]
 

@@ -69,6 +69,7 @@ class AdapterVerdict:
 class Adapter(Protocol):
     source: ClassVar[DocsRequestSource]
     instructions: ClassVar[str]
+    evidence_instructions: ClassVar[str]
 
 
 @dataclass(frozen=True, config={"extra": "forbid"})

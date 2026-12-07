@@ -1,10 +1,11 @@
+import threading
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
 from posthog.test.base import BaseTest, ClickhouseTestMixin
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from django.test import SimpleTestCase
 
@@ -39,6 +40,7 @@ from products.error_tracking.backend.logic.issue_tags.registry import IssueTagDe
 from products.error_tracking.backend.logic.issue_tags.runner import IssueTaggingSkipReason, TaggerRun, run_issue_taggers
 from products.error_tracking.backend.logic.issue_tags.sync import sync_issue_tag_to_clickhouse
 from products.error_tracking.backend.logic.issue_tags.taggers.rule import RuleTagger
+from products.error_tracking.backend.logic.issue_tags.writer import set_issue_tag
 from products.error_tracking.backend.logic.rules import MAX_SEVERITY_RULE_BYTECODE_OPS, compile_filter_bytecode
 from products.error_tracking.backend.models import (
     ErrorTrackingIssue,
@@ -47,6 +49,7 @@ from products.error_tracking.backend.models import (
     ErrorTrackingIssueTagRule,
 )
 from products.error_tracking.backend.temporal.lifecycle.issue_created.activities import (
+    tag_issue_created_activity,
     tag_issue_created_merge_target_activity,
 )
 from products.error_tracking.backend.temporal.lifecycle.issue_created.types import (
@@ -60,9 +63,8 @@ from products.ml_inference.backend.facade.enums import DecisionQuestionType
 Source = ErrorTrackingIssueTag.Source
 
 DECIDE = "products.error_tracking.backend.logic.issue_tags.taggers.jev.ml_inference.decide_when_available"
-FETCH_EVENT_PROPERTIES = (
-    "products.error_tracking.backend.temporal.lifecycle.issue_created.activities.fetch_event_properties"
-)
+ACTIVITIES = "products.error_tracking.backend.temporal.lifecycle.issue_created.activities"
+FETCH_EVENT_PROPERTIES = f"{ACTIVITIES}.fetch_event_properties"
 
 # No $exception_list, so the event has no stack trace.
 BIG_UNHANDLED_ORDER: dict[str, object] = {"revenue": 25, "$exception_handled": False, "$lib": "posthog-python"}
@@ -103,6 +105,20 @@ def _no_event_read(team: Team) -> dict[str, object]:
 def _event_filter(key: str, operator: str, value: Any) -> dict[str, Any]:
     leaf = {"key": key, "type": "event", "operator": operator, "value": value}
     return {"type": "AND", "values": [{"type": "AND", "values": [leaf]}]}
+
+
+def _issue_created_inputs(team_id: int, issue_id: str, fingerprint: str = "fingerprint") -> IssueCreatedWorkflowInputs:
+    return IssueCreatedWorkflowInputs(
+        notification_id=str(uuid4()),
+        team_id=team_id,
+        issue_id=issue_id,
+        issue=IssueCreatedSnapshot(
+            name="TypeError", description=None, status="active", created_at="2026-07-21T12:00:00Z"
+        ),
+        fingerprint=fingerprint,
+        event_uuid=str(uuid4()),
+        event_timestamp="2026-07-21T12:00:00Z",
+    )
 
 
 class _IssueTagRuleTest(BaseTest):
@@ -152,12 +168,14 @@ class _IssueTagRuleTest(BaseTest):
         order_key: int,
         version: int = 1,
         bytecode: list[Any] | None = None,
+        team: Team | None = None,
     ) -> ErrorTrackingIssueTagRule:
-        return ErrorTrackingIssueTagRule.objects.for_team(self.team.id).create(
-            team=self.team,
+        team = team or self.team
+        return ErrorTrackingIssueTagRule.objects.for_team(team.id).create(
+            team=team,
             label=label,
             filters=filters,
-            bytecode=compile_filter_bytecode(self.team.id, filters) if bytecode is None else bytecode,
+            bytecode=compile_filter_bytecode(team.id, filters) if bytecode is None else bytecode,
             order_key=order_key,
             version=version,
         )
@@ -405,17 +423,7 @@ class TestIssueTagRules(_IssueTagRuleTest):
 
     def _merged_inputs(self, fingerprint: str) -> IssueCreatedWorkflowInputs:
         # The merge deleted the issue that cymbal created for the exception, so issue_id names no issue.
-        return IssueCreatedWorkflowInputs(
-            notification_id=str(uuid4()),
-            team_id=self.team.id,
-            issue_id=str(uuid4()),
-            issue=IssueCreatedSnapshot(
-                name="TypeError", description=None, status="active", created_at="2026-07-21T12:00:00Z"
-            ),
-            fingerprint=fingerprint,
-            event_uuid=str(uuid4()),
-            event_timestamp="2026-07-21T12:00:00Z",
-        )
+        return _issue_created_inputs(self.team.id, str(uuid4()), fingerprint)
 
 
 @patch.object(team_flags, "feature_enabled_or_false", new=lambda *args, **kwargs: True)
@@ -485,6 +493,80 @@ class TestDecisionModelIssueTagRules(_IssueTagRuleTest):
         decide.assert_called_once()
         tag = ErrorTrackingIssueTag.objects.for_team(self.team.id).get(issue=issue, key=self.card_declined.key)
         assert (tag.source, tag.value) == (Source.MANUAL, False)
+
+    def test_another_teams_new_issue_gets_its_rule_tags_while_a_model_call_is_open(self) -> None:
+        other_team = Team.objects.create(organization=self.organization)
+        every_issue = self._rule("Every issue", {"type": "AND", "values": []}, order_key=1, team=other_team)
+        waiting = ErrorTrackingIssue.objects.create(team=self.team)
+        other = ErrorTrackingIssue.objects.create(team=other_team)
+        tag_slots = threading.BoundedSemaphore(1)
+        jev_slots = threading.BoundedSemaphore(1)
+
+        def tag_the_other_issue_then_answer(*args: object, **kwargs: object) -> DecisionResult:
+            assert not jev_slots.acquire(blocking=False), "the model call must hold a Jev slot"
+            tag_issue_created_activity(_issue_created_inputs(other.team_id, str(other.id)))
+            return self._answer(0.95)
+
+        with (
+            patch(f"{ACTIVITIES}.ISSUE_TAG_WORKER_SLOTS", tag_slots),
+            patch(f"{ACTIVITIES}.JEV_CALL_WORKER_SLOTS", jev_slots),
+            patch(FETCH_EVENT_PROPERTIES, return_value=BIG_UNHANDLED_ORDER_WITH_TRACE),
+            patch(DECIDE, side_effect=tag_the_other_issue_then_answer) as decide,
+        ):
+            tag_issue_created_activity(_issue_created_inputs(waiting.team_id, str(waiting.id)))
+
+        decide.assert_called_once()
+        other_tags = ErrorTrackingIssueTag.objects.for_team(other_team.id).filter(issue=other)
+        assert list(other_tags.values_list("key", "source")) == [(every_issue.key, Source.RULE)]
+        assert tag_slots.acquire(blocking=False)
+        assert jev_slots.acquire(blocking=False)
+
+    def test_a_new_issue_keeps_its_rule_tags_and_skips_its_questions_when_no_model_call_slot_is_free(self) -> None:
+        issue = ErrorTrackingIssue.objects.create(team=self.team)
+        jev_slots = threading.BoundedSemaphore(1)
+        jev_slots.acquire()
+
+        with (
+            patch(f"{ACTIVITIES}.JEV_CALL_WORKER_SLOTS", jev_slots),
+            patch(FETCH_EVENT_PROPERTIES, return_value=BIG_UNHANDLED_ORDER_WITH_TRACE),
+            patch(DECIDE) as decide,
+            patch(f"{ACTIVITIES}.ERROR_TRACKING_ISSUE_TAGGER_OUTCOMES") as outcomes,
+        ):
+            tag_issue_created_activity(_issue_created_inputs(issue.team_id, str(issue.id)))
+
+        decide.assert_not_called()
+        rows = ErrorTrackingIssueTag.objects.for_team(self.team.id).filter(issue=issue)
+        assert set(rows.values_list("key", flat=True)) == {self.big_order.key, self.unhandled.key}
+        assert outcomes.labels.call_args_list == [
+            call(tagger="rule", outcome="answered"),
+            call(tagger="jev", outcome="model_busy"),
+        ]
+
+    def test_a_new_issue_skips_its_questions_while_another_issue_stores_its_model_answers(self) -> None:
+        storing = ErrorTrackingIssue.objects.create(team=self.team)
+        arriving = ErrorTrackingIssue.objects.create(team=self.team)
+        jev_slots = threading.BoundedSemaphore(1)
+
+        def tag_the_arriving_issue_then_store(*args: Any) -> bool:
+            issue_id, source = args[1], args[4]
+            if issue_id == storing.id and source == Source.JEV:
+                tag_issue_created_activity(_issue_created_inputs(self.team.id, str(arriving.id)))
+            return set_issue_tag(*args)
+
+        with (
+            patch(f"{ACTIVITIES}.JEV_CALL_WORKER_SLOTS", jev_slots),
+            patch(FETCH_EVENT_PROPERTIES, return_value=BIG_UNHANDLED_ORDER_WITH_TRACE),
+            patch(DECIDE, return_value=self._answer(0.95)) as decide,
+            patch.object(runner, "set_issue_tag", side_effect=tag_the_arriving_issue_then_store),
+            patch(f"{ACTIVITIES}.ERROR_TRACKING_ISSUE_TAGGER_OUTCOMES") as outcomes,
+        ):
+            tag_issue_created_activity(_issue_created_inputs(self.team.id, str(storing.id)))
+
+        decide.assert_called_once()
+        assert call(tagger="jev", outcome="model_busy") in outcomes.labels.call_args_list
+        arriving_tags = ErrorTrackingIssueTag.objects.for_team(self.team.id).filter(issue=arriving)
+        assert set(arriving_tags.values_list("key", flat=True)) == {self.big_order.key, self.unhandled.key}
+        assert jev_slots.acquire(blocking=False)
 
     def _answer(self, probability: float) -> DecisionResult:
         return DecisionResult(

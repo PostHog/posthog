@@ -10,5 +10,6 @@ def read_task_filesystem_script() -> bytes:
     return TASK_FILESYSTEM_LOCAL_SCRIPT.read_bytes()
 
 
-def task_filesystem_command(command: str) -> str:
-    return f"/usr/bin/python3 -I {TASK_FILESYSTEM_SCRIPT} enter -- /bin/bash -c {shlex.quote(command)}"
+def task_filesystem_command(command: str, *, inline: bool = False) -> str:
+    script = ["-c", read_task_filesystem_script().decode()] if inline else [TASK_FILESYSTEM_SCRIPT]
+    return shlex.join(["/usr/bin/python3", "-I", *script, "enter", "--", "/bin/bash", "-c", command])
