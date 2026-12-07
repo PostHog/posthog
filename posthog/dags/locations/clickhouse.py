@@ -17,10 +17,11 @@ from posthog.dags import (
     person_pg_cleanup_drain,
     postgres_to_clickhouse_etl,
     property_definitions,
-    replay_metadata_purge,
     warehouse_object_reads_daily,
 )
 from posthog.dags.common import deletion_run_log
+
+from products.session_replay.dags import replay_metadata_purge
 
 from . import loggers, resources
 

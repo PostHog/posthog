@@ -101,6 +101,10 @@ export const REALTIME_NOTIFICATION_TYPE_META: Record<string, { label: string; de
         label: 'Feature flag failures',
         description: 'When a feature flag in your project fails to evaluate',
     },
+    messaging_workflow_failing: {
+        label: 'Workflow failures',
+        description: 'When a workflow you manage keeps failing',
+    },
 }
 
 export function NotificationTitle({

@@ -181,7 +181,7 @@ class TestDashboardQueries(ClickhouseTestMixin, NonAtomicBaseTest):
         self._check(self.team, 2, "what is Acme", "analytics", cited=True, answer="acme")
         # A no-search answer never cites, so every tile leaves it out rather than count it as uncited.
         self._check(
-            self.team, 2, "best analytics tool", "analytics", answer="acme", engine="claude-no-search", mode="no_search"
+            self.team, 2, "best analytics tool", "analytics", answer="acme", engine="openai-no-search", mode="no_search"
         )
         # The week before. "beta" is another team's brand, so the prompt is non-branded here.
         # The topic differs only in case, so it is the same topic as "analytics".

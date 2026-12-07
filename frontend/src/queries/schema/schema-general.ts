@@ -6282,6 +6282,7 @@ export type FileSystemIconType =
     | 'sql_editor'
     | 'business_intelligence'
     | 'web_analytics'
+    | 'ai_visibility'
     | 'error_tracking'
     | 'heatmap'
     | 'session_replay'
@@ -9401,6 +9402,7 @@ export type MarketingAnalyticsRecommendationRule =
     | 'striking_distance'
     | 'keyword_tracking'
     | 'conversion_mismatch'
+    | 'search_settings'
 
 export type MarketingAnalyticsRecommendationLevel = 'account' | 'campaign' | 'search_term'
 

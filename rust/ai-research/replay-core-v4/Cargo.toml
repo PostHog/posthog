@@ -17,8 +17,9 @@ store = ["dep:async-trait", "dep:aws-sdk-dynamodb", "dep:aws-sdk-kms", "dep:chro
 aes-gcm = "0.10"
 anyhow = { workspace = true }
 async-trait = { workspace = true, optional = true }
-aws-sdk-dynamodb = { workspace = true, optional = true }
-aws-sdk-kms = { workspace = true, optional = true }
+# Disable default features so the legacy rustls 0.21 + hyper 0.14 stack is not enabled alongside default-https-client (rustls 0.23 + hyper 1.x).
+aws-sdk-dynamodb = { version = "1.55.0", default-features = false, features = ["default-https-client", "rt-tokio"], optional = true }
+aws-sdk-kms = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"], optional = true }
 base64 = { workspace = true }
 chrono = { workspace = true, optional = true }
 cssparser = { version = "0.38", default-features = false, features = ["fast_match_byte"] }

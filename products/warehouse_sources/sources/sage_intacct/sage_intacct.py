@@ -7,6 +7,7 @@ from requests import Request, Response
 from products.warehouse_sources.sources.sage_intacct._config import SageIntacctSourceConfig
 from products.warehouse_sources.sources.sage_intacct.settings import (
     BASE_URL,
+    EXCLUDED_FIELDS,
     PAGE_SIZE,
     QUERY_ROWS_OBJECTS,
     QUERY_ROWS_PAGE_SIZE,
@@ -136,6 +137,17 @@ def _nest(row: dict[str, Any]) -> dict[str, Any]:
     return nested
 
 
+def _drop_fields(record: dict[str, Any], paths: tuple[str, ...]) -> dict[str, Any]:
+    for path in paths:
+        *parents, leaf = path.split(".")
+        node: Any = record
+        for part in parents:
+            node = node.get(part) if isinstance(node, dict) else None
+        if isinstance(node, dict):
+            node.pop(leaf, None)
+    return record
+
+
 def sage_intacct_rows(
     config: SageIntacctSourceConfig,
     object_name: str,
@@ -146,6 +158,7 @@ def sage_intacct_rows(
     client = make_client(config)
     next_start: int | None = None
     query_rows = object_name in QUERY_ROWS_OBJECTS
+    excluded_fields = EXCLUDED_FIELDS.get(object_name, ())
 
     def page_state_hook(next_state: dict[str, Any] | None, has_next_page: bool) -> None:
         nonlocal next_start
@@ -183,7 +196,7 @@ def sage_intacct_rows(
                 ):
                     if len(records) != 1 or not isinstance(records[0], dict) or records[0].get("key") != key:
                         raise ValueError("Sage Intacct returned an invalid record")
-                    rows.append(records[0])
+                    rows.append(_drop_fields(records[0], excluded_fields))
             # Save only after every record in this page is ready for the pipeline.
             if next_start is not None:
                 manager.save_state(SageIntacctResumeConfig(next_start=next_start))
