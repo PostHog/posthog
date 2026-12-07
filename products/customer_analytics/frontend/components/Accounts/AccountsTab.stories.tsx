@@ -548,7 +548,7 @@ export const FeatureGateOff: Story = {
     parameters: {
         featureFlags: [FEATURE_FLAGS.CUSTOMER_ANALYTICS],
         testOptions: {
-            waitForSelector: '[data-attr="customer-analytics-tabs"]',
+            waitForSelector: '[data-attr="customer-analytics-configure-activity-event"]',
         },
     },
     decorators: [
