@@ -2,6 +2,7 @@ import io
 import os
 import sys
 import signal
+import struct
 import zipfile
 import subprocess
 
@@ -401,6 +402,11 @@ class TestParseFileSecurity:
         with patch("products.business_knowledge.backend.file_parse.MAX_PARSED_FILE_TEXT_BYTES", 2 * len(data)):
             with pytest.raises(FileTooLargeError, match="CSV"):
                 parse_file(data, "wide.csv")
+
+    def test_zip_with_false_directory_size_rejected(self) -> None:
+        end_record = struct.pack("<4s4H2LH", b"PK\x05\x06", 0, 0, 1, 1, 0xFFFFFFF0, 0, 0)
+        with pytest.raises(FileParseError, match="corrupt"):
+            parse_file(b"PK\x03\x04" + b"x" * 20 + end_record, "forged.docx")
 
     def test_zip_bomb_docx_rejected(self) -> None:
         content_types_xml = (

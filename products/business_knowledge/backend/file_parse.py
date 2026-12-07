@@ -38,6 +38,7 @@ logger = structlog.get_logger(__name__)
 # message and the server log gets only the exception class name.
 PDF_UNREADABLE_MESSAGE = "Couldn't read this PDF. Check that it opens in a PDF viewer, then upload it again."
 DOCX_UNREADABLE_MESSAGE = "Couldn't read this DOCX file. Check that it opens in Word, then upload it again."
+ZIP_CORRUPT_MESSAGE = "File appears corrupt — cannot read ZIP contents."
 CSV_UNPARSEABLE_MESSAGE = "Couldn't parse this CSV. Check that it's a valid CSV file, then upload it again."
 
 
@@ -97,7 +98,12 @@ def detect_content_type(data: bytes, filename: str) -> str:
 
     # Only the end-of-archive record is read here. The archive's entries are opened in the child process,
     # which confirms that the container is a DOCX file, because that work has no bound in this process.
-    if data[:2] == b"PK" and zipfile.is_zipfile(io.BytesIO(data)):
+    try:
+        is_zip = data[:2] == b"PK" and zipfile.is_zipfile(io.BytesIO(data))
+    except ValueError:
+        # zipfile seeks to a negative offset when the end-of-archive record gives a false directory size.
+        raise FileParseError(ZIP_CORRUPT_MESSAGE) from None
+    if is_zip:
         return DOCX_CONTENT_TYPE
 
     lower = os.path.basename(filename).lower()
@@ -228,7 +234,7 @@ def _parse_docx(data: bytes, filename: str) -> ParsedFile:
     if error == file_extract.ERROR_ZIP_TOO_LARGE:
         raise ZipBombError(f"Decompressed size exceeds the {MAX_FILE_DECOMPRESSED_BYTES // (1024 * 1024)} MB cap.")
     if error == file_extract.ERROR_ZIP_CORRUPT:
-        raise FileParseError("File appears corrupt — cannot read ZIP contents.")
+        raise FileParseError(ZIP_CORRUPT_MESSAGE)
     if error == file_extract.ERROR_ZIP_UNSUPPORTED:
         raise FileParseError("File is encrypted or uses an unsupported compression method.")
     if error == file_extract.ERROR_NOT_DOCX:

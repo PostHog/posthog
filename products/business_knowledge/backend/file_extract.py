@@ -144,7 +144,7 @@ def _zip_error(data: bytes, max_decompressed_bytes: int) -> str | None:
                     is_docx = b"wordprocessingml" in content_types.read(4096)
             except KeyError:
                 is_docx = False
-    except (zipfile.BadZipFile, OSError):
+    except (zipfile.BadZipFile, OSError, ValueError):
         return ERROR_ZIP_CORRUPT
     except (RuntimeError, NotImplementedError):
         # zipfile raises these for an encrypted entry and for a compression method it does not have.
