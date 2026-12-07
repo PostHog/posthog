@@ -2356,7 +2356,7 @@ def delete_person_profiles_op(
     context: dagster.OpExecutionContext,
     person_removal: PersonRemovalContext,
 ) -> PersonRemovalContext:
-    """Tombstone Person rows in Postgres and publish the ClickHouse tombstones, last.
+    """Delete the persons through personhog, last.
 
     On per-person failures, errors are recorded in op metadata and the request is allowed to
     transition to COMPLETED — Postgres rows remain for the failed UUIDs and the operator can
@@ -2365,9 +2365,7 @@ def delete_person_profiles_op(
     request to FAILED after upstream events/recordings ops have already done their work.
 
     The one exception is the Postgres tombstone: when it fails, those persons are still live in
-    Postgres, so the op raises and the request finalizes as FAILED for a retry. A failed
-    ClickHouse publish after a Postgres tombstone does not raise, because the person is deleted
-    and the weekly deletion sweep republishes it.
+    Postgres, so the op raises and the request finalizes as FAILED for a retry.
     """
     if not person_removal.drop_profiles:
         context.log.info("drop_profiles=False, skipping profile deletion")
