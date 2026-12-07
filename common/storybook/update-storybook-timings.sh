@@ -41,19 +41,12 @@ fi
 
 echo "Downloading JUnit artifacts..."
 for RUN_ID in "${RUN_IDS[@]}"; do
-    # Without pagination the API returns only the first 30 artifacts, which drops whole shards.
-    ARTIFACT_NAMES=$(gh api --paginate "repos/{owner}/{repo}/actions/runs/$RUN_ID/artifacts?per_page=100" \
-        --jq '.artifacts[] | select(.name | startswith("junit-results-storybook-")) | .name')
-
-    if [ -z "$ARTIFACT_NAMES" ]; then
+    # A pattern puts each artifact in its own directory, which the parser reads the browser from.
+    if ! gh run download "$RUN_ID" -p 'junit-results-storybook-*' -D "$TMPDIR/$RUN_ID"; then
         echo "ERROR: No JUnit artifacts found for run $RUN_ID" >&2
         echo "Make sure the run used --junit and has JEST_JUNIT_SUITE_NAME='{filepath}'" >&2
         exit 1
     fi
-
-    while IFS= read -r name; do
-        gh run download "$RUN_ID" -n "$name" -D "$TMPDIR/$RUN_ID/$name"
-    done <<< "$ARTIFACT_NAMES"
 done
 
 echo "Extracting timings from JUnit XML..."
@@ -68,10 +61,10 @@ from statistics import mean
 tmpdir, output = Path(sys.argv[1]), Path(sys.argv[2])
 run_ids = sys.argv[3:]
 
-# browser -> story file -> seconds measured in each run that ran the browser
 samples: dict[str, dict[str, list[float]]] = {}
-# The first run that measured a browser decides which story files it keeps. The caller passes runs
-# newest first, so a story file that was deleted after an older run leaves the manifest.
+# The newest run that measured a browser decides which story files it keeps, so a deleted story
+# file leaves the manifest. .github/scripts/optimize_test_durations.py averages backend durations
+# the same way.
 members: dict[str, set[str]] = {}
 
 for run_id in run_ids:

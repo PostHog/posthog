@@ -9,7 +9,9 @@ A story that renders two different pictures for the same code blocks unrelated P
 CI balances story files across shards using measured durations from a timing manifest.
 `ci-storybook-update-test-timing.yml` refreshes the manifest several times a day from recent master runs, and publishes it to the CI cache and as an artifact.
 Each Storybook CI run pins one copy in its build job, so every shard of the run, and every re-run of a shard, uses the same manifest.
-The committed `storybook-timings.json` is the fallback when neither the cache nor the artifact has one, and the manifest that local sharded runs use.
+When neither the cache nor the artifact has a valid manifest, CI uses the committed `storybook-timings.json` from the base branch.
+Local sharded runs use the committed file too.
+Nothing refreshes the committed file automatically. Run `common/storybook/update-storybook-timings.sh` to refresh it by hand.
 For new files, the sequencer estimates duration from the built index’s runnable story count and the median measured duration per story.
 Without an index or comparable measured stories, it uses the median file duration instead.
 The estimate changes scheduling only; every selected file still runs.

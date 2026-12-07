@@ -8,13 +8,10 @@ on:
                 required: false
                 type: string
     schedule:
-        # Merge the JUnit artifacts of recent successful master Storybook runs into the timing
-        # manifest, and publish it to the cache and as an artifact. Storybook CI pins one copy per
-        # run for its shard bin-packing (common/storybook/test-sequencer.js) and its shard count
-        # (bin/find-affected-stories). The first run of the day follows the 02:27 UTC nightly
-        # run, which is the only source of webkit and firefox timings. Cheap: no story runs, only
-        # artifact downloads and an XML parse.
-        - cron: '0 4,10,16,22 * * *'
+        # Refresh the timing manifest from the JUnit artifacts of recent master Storybook runs.
+        # The first run of the day follows the nightly Storybook run, which is the only source of
+        # webkit and firefox timings. No stories run, so a refresh is cheap.
+        - cron: '41 4,10,16,22 * * *'
 
 permissions:
     contents: read
@@ -24,9 +21,8 @@ jobs:
     collect-and-refresh:
         name: Refresh storybook timing manifest from CI artifacts
         if: github.repository == 'PostHog/posthog'
-        # Depot, so that the cache save below lands in Depot Cache, where Storybook CI's
-        # build-storybook job restores it. GitHub-hosted jobs read a separate cache store and
-        # take the artifact instead.
+        # Depot, so that the cache save lands in Depot Cache, which build-storybook in
+        # ci-storybook.yml restores from.
         runs-on: depot-ubuntu-24.04
         timeout-minutes: 15
         steps:
@@ -66,17 +62,13 @@ jobs:
               env:
                   GH_TOKEN: ${{ steps.app-token.outputs.token }}
                   INPUT_RUN_ID: ${{ inputs.storybook_run_id }}
-                  # Optional repo variable for how many chromium runs the manifest averages.
-                  STORYBOOK_RUNS_TO_AVERAGE: ${{ vars.STORYBOOK_RUNS_TO_AVERAGE }}
               run: |
                   # Master pushes run the chromium shards and the nightly scheduled run runs the
                   # webkit and firefox shards, so the manifest is refreshed from runs of each.
                   # The nightly run is found by its webkit shards; its firefox artifacts come with it.
-                  # A single run's timings are noisy, so the chromium timings average up to N master
-                  # pushes. JUnit artifacts expire after one day, so only one nightly run is ever
-                  # available.
-                  N="${STORYBOOK_RUNS_TO_AVERAGE:-5}"
-                  [[ "$N" =~ ^[1-9][0-9]*$ ]] || N=5
+                  # A single run's timings are noisy, so the chromium timings are the mean over up to
+                  # N master pushes.
+                  N=5
                   validate_run() {
                       local run_id="$1" event="$2" browser="$3" shard_count="$4"
                       local run_json artifact_names
@@ -108,8 +100,9 @@ jobs:
                   # repo is busy enough that master runs can fall outside a plain `gh run list -L 20`
                   # window, so query the workflow's master runs directly. The event is matched
                   # here rather than with the API's `event` parameter, which returns stale pages.
-                  # Runs created more than 26 hours ago are skipped without a check, because their
-                  # artifacts have expired and each check costs two API calls.
+                  # Skip runs created more than 26 hours ago without a check. Their 1-day artifacts
+                  # have expired, and the extra 2 hours covers the run duration. Each check costs two
+                  # API calls.
                   find_runs() {
                       local event="$1" limit="$2"
                       shift 2
@@ -164,24 +157,12 @@ jobs:
                   # Newest first within each browser, which update-storybook-timings.sh relies on.
                   echo "run_ids=$chromium_run_ids $webkit_run_id" >> "$GITHUB_OUTPUT"
 
-            - name: Restore the previous manifest from the cache
+            - name: Start from the last published manifest
               # The refresh keeps a browser's timings from the previous manifest when no live run
               # covers that browser, which is every run without a nightly run from the past day.
-              # The committed manifest is the floor when neither the cache nor the artifact holds one.
-              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/cache/restore@v5.1.0
-              id: previous-cache
+              # The committed manifest is the floor when no published one is available.
               continue-on-error: true
-              with:
-                  path: common/storybook/storybook-timings.json
-                  # run_id never matches, which forces the prefix restore-key to the newest entry.
-                  key: storybook-timings-${{ github.run_id }}
-                  restore-keys: |
-                      storybook-timings-
-
-            - name: Fall back to the last published manifest
-              if: steps.previous-cache.outputs.cache-matched-key == ''
-              continue-on-error: true
+              timeout-minutes: 2
               env:
                   GH_TOKEN: ${{ steps.app-token.outputs.token }}
               run: |
@@ -221,25 +202,19 @@ jobs:
                       echo "::error::The refreshed manifest does not have the shape Storybook CI accepts, so nothing is published"
                       exit 1
                   fi
-                  jq -r '"\(length) story files"' "$manifest"
-
-            - name: Compute the cache key
-              id: cache-key
-              # One entry per run. Cache keys are immutable, and Storybook CI restores the newest
-              # entry by the storybook-timings- prefix.
-              run: echo "key=storybook-timings-$(date -u +%FT%H%M%SZ)" >> "$GITHUB_OUTPUT"
 
             - name: Save the manifest to the cache
+              # Cache keys are immutable, so each run saves its own entry. Storybook CI restores the
+              # newest entry by the storybook-timings- prefix.
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
               uses: actions/cache/save@v5.1.0
               continue-on-error: true
               with:
                   path: common/storybook/storybook-timings.json
-                  key: ${{ steps.cache-key.outputs.key }}
+                  key: storybook-timings-${{ github.run_id }}-${{ github.run_attempt }}
 
             - name: Publish the manifest as an artifact
-              # The floor for GitHub-hosted jobs, which cannot read Depot Cache, and for a cache miss.
-              # Storybook CI downloads it from the newest successful run of this workflow.
+              # Storybook CI downloads this artifact when its cache restore misses.
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
               uses: actions/upload-artifact@v6.0.0
               with:

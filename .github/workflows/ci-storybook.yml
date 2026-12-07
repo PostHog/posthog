@@ -302,16 +302,16 @@ jobs:
 
             # The timing manifest sizes the narrowed shard count (select-stories) and balances the
             # visual-regression shards (common/storybook/test-sequencer.js). Every shard bin-packs all
-            # story files and keeps its own slice, so shards that read different manifests can skip
-            # or repeat story files. This job pins one manifest for the whole run, and re-runs of
-            # failed shards reuse it. ci-storybook-update-test-timing.yml publishes the manifest to
-            # Depot Cache and as an artifact. The pull request's committed manifest is used only when
-            # both miss. These steps run before any step that runs pull request code, so that code
-            # cannot replace the manifest that the run pins.
+            # story files and keeps its own slice, so shards that read different manifests skip or
+            # repeat story files. This job pins one manifest for the whole run, and re-runs of failed
+            # shards reuse it. These steps run before any step that runs pull request code, so that
+            # code cannot replace the manifest that select-stories reads.
             - name: Restore the timing manifest from the cache
               id: timings-cache
-              # A GitHub-hosted fork run reads GitHub's cache store, which the refresh never writes,
-              # so it misses here and takes the artifact below.
+              # ci-storybook-update-test-timing.yml saves to Depot Cache. A GitHub-hosted fork run
+              # reads GitHub's cache store, so it misses here and takes the artifact below. Depot
+              # Cache has no branch isolation, so a same-repository pull request can save a newer
+              # entry. The check in the pin step limits the effect to shard balance.
               continue-on-error: true
               timeout-minutes: 2
               uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -333,20 +333,21 @@ jobs:
                   run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci-storybook-update-test-timing.yml \
                       --branch master --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
                   if [ -z "$run_id" ]; then
-                      echo "::warning::No published timing manifest, so this run uses the committed one"
-                      exit 0
+                      echo "::warning::No published timing manifest"
+                      exit 1
                   fi
-                  if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name storybook-timings --dir "$RUNNER_TEMP/published-timings" \
-                      && cp "$RUNNER_TEMP/published-timings/storybook-timings.json" common/storybook/storybook-timings.json; then
-                      echo "source=the artifact of ci-storybook-update-test-timing.yml run $run_id" >> "$GITHUB_OUTPUT"
-                  else
-                      echo "::warning::Timing manifest artifact of run $run_id unavailable, so this run uses the committed one"
-                  fi
+                  gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name storybook-timings --dir "$RUNNER_TEMP/published-timings"
+                  cp "$RUNNER_TEMP/published-timings/storybook-timings.json" common/storybook/storybook-timings.json
+                  echo "Using the timing manifest of ci-storybook-update-test-timing.yml run $run_id"
 
             - name: Pin the timing manifest for this run
               env:
-                  CACHE_KEY: ${{ steps.timings-cache.outputs.cache-matched-key }}
-                  ARTIFACT_SOURCE: ${{ steps.timings-artifact.outputs.source }}
+                  GH_TOKEN: ${{ github.token }}
+                  PUBLISHED: ${{ steps.timings-cache.outputs.cache-matched-key != '' || steps.timings-artifact.outcome == 'success' }}
+                  # The checkout is the pull request head, so on a pull request the fallback reads the
+                  # base branch's committed manifest, which the pull request cannot change.
+                  BASE_REPO: ${{ github.event.pull_request.base.repo.full_name || github.repository }}
+                  BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
               run: |
                   manifest=common/storybook/storybook-timings.json
                   plan="$RUNNER_TEMP/storybook-timings-plan"
@@ -363,35 +364,27 @@ jobs:
                       )' "$1" >/dev/null
                   }
 
-                  if [ -n "$CACHE_KEY" ]; then
-                      source="cache entry $CACHE_KEY"
-                  elif [ -n "$ARTIFACT_SOURCE" ]; then
-                      source="$ARTIFACT_SOURCE"
-                  else
-                      source="the committed manifest"
-                  fi
-                  if ! valid "$manifest"; then
-                      echo "::warning::The timing manifest from $source is malformed, so this run uses the committed one"
-                      git checkout -- "$manifest" 2>/dev/null || true
-                      source="the committed manifest"
+                  if [ "$PUBLISHED" != true ] || ! valid "$manifest"; then
+                      echo "::warning::No valid published timing manifest, so this run uses the base branch's committed one"
+                      gh api "repos/$BASE_REPO/contents/$manifest?ref=$BASE_SHA" -H "Accept: application/vnd.github.raw" > "$manifest" \
+                          || rm -f "$manifest"
                   fi
                   if valid "$manifest"; then
                       cp "$manifest" "$plan/storybook-timings.json"
                   else
                       # The shards then all use the default hash-based sharding.
-                      source="no manifest"
+                      echo "::warning::No valid timing manifest, so the shards use hash-based sharding"
                   fi
-                  echo "$source" > "$plan/source.txt"
-                  echo "Pinned timing manifest: $source"
 
             - name: Upload the pinned timing manifest
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
               with:
                   name: storybook-timings-plan
                   path: ${{ runner.temp }}/storybook-timings-plan
-                  if-no-files-found: error
+                  # Absent only when no valid manifest exists. select-stories then reads the base checkout's copy.
+                  if-no-files-found: ignore
                   retention-days: 1
-                  # A "re-run all jobs" attempt pins again.
+                  # A "re-run all jobs" attempt pins a new manifest, which replaces this artifact.
                   overwrite: true
 
             - name: Install pnpm
@@ -479,6 +472,15 @@ jobs:
               with:
                   path: common/storybook/node_modules/.vite
                   key: storybook-vite-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+            # The shards read the pinned manifest from the build artifact, which they download anyway.
+            # The shards run the pull request's own sequencer, so they need one manifest for the run,
+            # and the copy made after the build is enough for that.
+            - name: Add the pinned timing manifest to the build
+              run: |
+                  if [ -f "$RUNNER_TEMP/storybook-timings-plan/storybook-timings.json" ]; then
+                      cp "$RUNNER_TEMP/storybook-timings-plan/storybook-timings.json" common/storybook/dist/storybook-timings.json
+                  fi
 
             - name: Upload Storybook build artifact
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -1020,21 +1022,15 @@ jobs:
                   name: storybook-build
                   path: common/storybook/dist
 
-            # Not continue-on-error: a shard that fell back to its checkout's manifest while the
-            # others used the pinned one would bin-pack differently and skip or repeat story files.
-            - name: Download the pinned timing manifest
-              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-              with:
-                  name: storybook-timings-plan
-                  path: storybook-timings-plan
-
+            # Every shard takes the manifest that build-storybook pinned, or none, so that all shards
+            # bin-pack the same way.
             - name: Apply the pinned timing manifest
               run: |
-                  echo "Timing manifest: $(cat storybook-timings-plan/source.txt)"
-                  if [ -f storybook-timings-plan/storybook-timings.json ]; then
-                      cp storybook-timings-plan/storybook-timings.json common/storybook/storybook-timings.json
+                  rm -f common/storybook/storybook-timings.json
+                  if [ -f common/storybook/dist/storybook-timings.json ]; then
+                      cp common/storybook/dist/storybook-timings.json common/storybook/storybook-timings.json
                   else
-                      rm -f common/storybook/storybook-timings.json
+                      echo "No pinned timing manifest, so this shard uses hash-based sharding"
                   fi
 
             - name: Serve Storybook in the background
