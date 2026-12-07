@@ -6751,6 +6751,17 @@ class HogQLQueryModifiers(BaseModel):
         description=("If these are provided, the query will fail if these skip indexes are not used"),
     )
     formatCsvAllowDoubleQuotes: bool | None = None
+    ignoreUnreadColumnSkipIndexes: bool | None = Field(
+        default=None,
+        description=(
+            "On a query that filters on a bot classification (`$virt_is_bot`,"
+            " `$virt_traffic_type` and the related fields and functions), set"
+            " `ignore_data_skipping_indices` to the minmax indexes of the materialized"
+            " event columns that the query never reads. ClickHouse otherwise builds a"
+            " condition from the whole filter for each of them. The rows returned do"
+            " not change."
+        ),
+    )
     inCohortVia: InCohortVia | None = None
     inlineCohortCalculation: InlineCohortCalculation | None = None
     materializationMode: MaterializationMode | None = None

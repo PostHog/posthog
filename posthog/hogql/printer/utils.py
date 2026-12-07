@@ -37,6 +37,7 @@ from posthog.hogql.transforms.events_predicate_pushdown import apply_events_pred
 from posthog.hogql.transforms.events_read_in_order import order_events_reads_by_sort_key
 from posthog.hogql.transforms.fast_property_filters_first import put_fast_property_filters_first
 from posthog.hogql.transforms.flag_calls_from_flag_evaluations import resolve_flag_calls_from_flag_evaluations
+from posthog.hogql.transforms.ignore_unread_column_skip_indexes import ignore_unread_column_skip_indexes
 from posthog.hogql.transforms.in_cohort import resolve_in_cohorts, resolve_in_cohorts_conjoined
 from posthog.hogql.transforms.json_property_pushdown import (
     has_rewritable_json_extract,
@@ -493,6 +494,9 @@ def prepare_ast_for_printing(
             )
 
             node = clickhouse_property_resolution(node, context, settings)
+
+        with context.timings.measure("ignore_unread_column_skip_indexes"):
+            ignore_unread_column_skip_indexes(node, context, settings)
 
         if context.order_events_reads_by_sort_key:
             # After property resolution, so the timestamp column is already wrapped and every table type is final.
