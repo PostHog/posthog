@@ -53,11 +53,11 @@ tools:
             as person-property conditions and/or cohort references (empty properties means everyone), then a
             function_email with id 'email_1', config.template_id 'template-email' and config.inputs.email.value
             {to:{email:'{{ person.properties.email }}', name:''}, from:{email, name, integrationId}, subject, preheader,
-            design}, then an exit with id 'exit_node'. Any other shape does not open in the wizard. Put a verified
-            email sender in from when the project has one; otherwise leave from empty and the user picks one in the
-            wizard. Write the email as design {emailDocument: {doc}}, the email editor's document (see the
-            designing-email-templates skill), and leave out html and text: the server renders both. Refine it
-            afterwards with workflows-patch-action-email.
+            design}, then an exit with id 'exit_node'. Any other shape does not open in the wizard. Put a verified email
+            sender in from when the project has one; otherwise leave from empty and the user picks one in the wizard.
+            Write the email as design {emailDocument: {doc}}, the email editor's document (see the
+            designing-email-templates skill), and leave out html and text: the server renders both. Refine it afterwards
+            with workflows-patch-action-email.
         inject_body:
             origin_product: broadcasts
         url_prefix: /broadcasts
