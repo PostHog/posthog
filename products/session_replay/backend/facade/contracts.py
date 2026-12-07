@@ -1,6 +1,6 @@
 import json
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 from urllib import parse
 from uuid import UUID
 
@@ -477,14 +477,6 @@ class PlaylistNotFoundError(LookupError):
 
 class PlaylistWriteRejectedError(ValueError):
     """The write breaks a playlist rule; the message is safe to show to the user."""
-
-
-class RateLimitedRequest(Protocol):
-    """The DRF request a recordings rate limit charges, opaque to the facade."""
-
-
-class RateLimitedView(Protocol):
-    """The DRF view serving that request; the rate limit reads the project from it."""
 
 
 @frozen
