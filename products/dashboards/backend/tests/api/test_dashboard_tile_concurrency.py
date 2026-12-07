@@ -17,6 +17,7 @@ from posthog.test.warehouse_access import WAREHOUSE_ACCESS_CONTROL_FLAG, deny_wa
 
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile, Text
+from products.product_analytics.backend.facade.models import Insight
 
 
 class TestDashboardTileConcurrency(NonAtomicAPIBaseTest):
@@ -29,6 +30,7 @@ class TestDashboardTileConcurrency(NonAtomicAPIBaseTest):
         backend: Queue[int],
         *,
         text_update: bool = False,
+        copy_tile: bool = False,
         after_lock: Callable[[], None] | None = None,
     ) -> int:
         conn = connections["default"]
@@ -58,11 +60,12 @@ class TestDashboardTileConcurrency(NonAtomicAPIBaseTest):
             client.force_authenticate(self.user)
             with conn.execute_wrapper(trace_lock):
                 url = f"/api/projects/{self.team.id}/dashboards/{dashboard.id}/"
-                response = (
-                    client.post(f"{url}update_text_tile/", payload, format="json")
-                    if text_update
-                    else client.patch(url, payload, format="json")
-                )
+                if text_update:
+                    response = client.post(f"{url}update_text_tile/", payload, format="json")
+                elif copy_tile:
+                    response = client.post(f"{url}copy_tile/", payload, format="json")
+                else:
+                    response = client.patch(url, payload, format="json")
             return response.status_code
         finally:
             conn.close()
@@ -162,3 +165,33 @@ class TestDashboardTileConcurrency(NonAtomicAPIBaseTest):
 
         dashboard.refresh_from_db()
         self.assertEqual(dashboard.filters, {})
+
+    @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
+    def test_tile_copy_racing_an_insight_edit_checks_the_edited_query(self, _flag: Mock) -> None:
+        deny_warehouse_table_to_member(self.organization, self.team, self.user)
+        source = Dashboard.objects.create(team=self.team, created_by=self.user, name="Source")
+        destination = Dashboard.objects.create(team=self.team, created_by=self.user, name="Destination")
+        SharingConfiguration.objects.create(team=self.team, dashboard=destination, enabled=True)
+        insight = Insight.objects.create(
+            team=self.team, created_by=self.user, query={"kind": "HogQLQuery", "query": "SELECT 1"}
+        )
+        tile = DashboardTile.objects.create(dashboard=source, insight=insight)
+        backend: Queue[int] = Queue()
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            with transaction.atomic():
+                Insight.objects.select_for_update(no_key=True).get(pk=insight.pk)
+                Insight.objects.filter(pk=insight.pk).update(
+                    query={"kind": "HogQLQuery", "query": "SELECT count() FROM denied_warehouse_table"}
+                )
+                pending = executor.submit(
+                    self._request,
+                    destination,
+                    {"fromDashboardId": source.pk, "tileId": tile.pk},
+                    backend,
+                    copy_tile=True,
+                )
+                self._wait_for_blocked_request(backend.get(timeout=10))
+            self.assertEqual(pending.result(timeout=15), status.HTTP_400_BAD_REQUEST)
+
+        self.assertFalse(DashboardTile.objects.filter(dashboard=destination).exists())

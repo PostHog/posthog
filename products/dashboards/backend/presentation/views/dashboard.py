@@ -251,7 +251,11 @@ from products.notifications.backend.facade.api import (
     create_notification,
     has_been_dispatched,
 )
-from products.product_analytics.backend.facade.api import insight_serializer_alerts_prefetch, insight_variables_for_team
+from products.product_analytics.backend.facade.api import (
+    insight_serializer_alerts_prefetch,
+    insight_variables_for_team,
+    lock_insight_for_evaluation,
+)
 from products.product_analytics.backend.facade.models import Insight
 from products.product_analytics.backend.presentation.insight import (
     INCLUDE_DASHBOARDS_PARAMETER,
@@ -3314,6 +3318,14 @@ def _record_dashboard_view(dashboard: Dashboard, access_method: DashboardAccessM
         dashboard.last_accessed_at = last_accessed_at
 
 
+def _lock_insight_query(insight: Insight) -> None:
+    # An insight save takes this lock before it checks its query, so the query checked after
+    # this call is the query the tile shows once the transfer commits.
+    if not lock_insight_for_evaluation(team_id=insight.team_id, insight_id=insight.id):
+        raise exceptions.NotFound()
+    insight.refresh_from_db(fields=["query"])
+
+
 def _lock_dashboard_row(dashboard: Dashboard, *, include_deleted: bool = False) -> None:
     # Enabling sharing locks this row too, so the share state checked under this lock can't change before commit.
     manager = Dashboard.objects_including_soft_deleted if include_deleted else Dashboard.objects
@@ -3936,6 +3948,7 @@ class DashboardsViewSet(
                 if tile.insight is not None:
                     if not user_access_control.check_access_level_for_object(tile.insight, "viewer"):
                         raise exceptions.PermissionDenied("You don't have permission to view this insight.")
+                    _lock_insight_query(tile.insight)
                     # The destination's public link must not expose a query the editor can't run.
                     check_can_add_insight_to_dashboard(
                         request_user, to_dashboard_obj, tile.insight.query, user_access_control
@@ -4035,6 +4048,7 @@ class DashboardsViewSet(
                 raise exceptions.PermissionDenied("You don't have permission to view this insight.")
             if DashboardTile.objects.filter(dashboard=destination, insight=tile.insight).exists():
                 raise exceptions.ValidationError("This insight is already on the destination dashboard.")
+            _lock_insight_query(tile.insight)
             # The destination's public link must not expose a query the editor can't run.
             check_can_add_insight_to_dashboard(user, destination, tile.insight.query, user_access_control)
         elif tile.text is not None:
@@ -4100,6 +4114,7 @@ class DashboardsViewSet(
                             raise exceptions.ValidationError(
                                 "An insight in this group is already on the destination dashboard."
                             )
+                        _lock_insight_query(insight)
                         check_can_add_insight_to_dashboard(cast(User, request.user), destination, insight.query, access)
                     elif tile.text_id:
                         if DashboardTile.objects.filter(dashboard=destination, text_id=tile.text_id).exists():
