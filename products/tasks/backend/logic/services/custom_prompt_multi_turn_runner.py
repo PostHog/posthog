@@ -415,6 +415,7 @@ class MultiTurnSession:
     async def _send_and_poll(self, message: str, *, label: str, attempt: int) -> str | None:
         """Signal the followup and poll for the next turn. Returns None on empty end_turn."""
         assert self._workflow_handle is not None
+        self._last_turn_error_type = None
         if self.poll_deadline is not None and time.monotonic() >= self.poll_deadline:
             raise TimeoutError("The case time budget expired before the next turn")
         await self._workflow_handle.signal(ProcessTaskWorkflow.send_followup_message, message)
@@ -438,7 +439,6 @@ class MultiTurnSession:
             self.log_lines_seen = turn.total_lines
             self.printed_lines = turn.printed_lines
             self.last_full_log = turn.full_log or ""
-            self._last_turn_error_type = None
             return turn.last_message
         except AgentTurnRefused as e:
             self.log_lines_seen = e.total_lines
