@@ -163,12 +163,7 @@ def dashboard_filter_leaves(filters: Any) -> list[dict[str, Any]]:
     since the check cannot classify it."""
     if not isinstance(filters, dict):
         return []
-    properties = filters.get("properties")
-    leaves = [
-        leaf
-        for leaf in (properties if isinstance(properties, list) else [])
-        if isinstance(leaf, dict) and isinstance(leaf.get("type"), str)
-    ]
+    leaves = _property_leaves(filters.get("properties"))
     breakdown_filter = filters.get("breakdown_filter")
     if not isinstance(breakdown_filter, dict):
         return leaves
@@ -185,6 +180,21 @@ def dashboard_filter_leaves(filters: Any) -> list[dict[str, Any]]:
             if isinstance(breakdown_type, str) and isinstance(key, str):
                 if expr := _breakdown_as_hogql(breakdown_type, key):
                     leaves.append({"type": "hogql", "key": expr})
+    return leaves
+
+
+def _property_leaves(properties: Any) -> list[dict[str, Any]]:
+    # Rendering flattens AND/OR groups, so a leaf nested in one must be checked too.
+    if isinstance(properties, dict):
+        return _property_leaves(properties.get("values"))
+    leaves: list[dict[str, Any]] = []
+    for leaf in properties if isinstance(properties, list) else []:
+        if not isinstance(leaf, dict) or not isinstance(leaf.get("type"), str):
+            continue
+        if leaf["type"] in ("AND", "OR"):
+            leaves += _property_leaves(leaf.get("values"))
+        else:
+            leaves.append(leaf)
     return leaves
 
 

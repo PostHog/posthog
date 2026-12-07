@@ -321,6 +321,54 @@ class TestUpsertDashboardTool(BaseTest):
             await tool.ainvoke(action)
             self.assertEqual(await DashboardTile.objects.filter(dashboard=dashboard).acount(), 3)
 
+    @parameterized.expand([("add_insights",), ("update",)])
+    @patch("posthog.api.sharing_publish_gate.denied_query_resources", return_value=[])
+    @patch(
+        "posthog.api.sharing_publish_gate.table_blocking_property_filters",
+        side_effect=lambda _user, _team, leaves: "restricted_table" if leaves else None,
+    )
+    async def test_restoring_hidden_tile_checks_its_overrides(
+        self, mode: str, _blocking: MagicMock, _denied: MagicMock
+    ):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        await self.organization.asave()
+        await OrganizationMembership.objects.filter(user=self.user, organization=self.organization).aupdate(
+            level=OrganizationMembership.Level.MEMBER
+        )
+        dashboard = await Dashboard.objects.acreate(team=self.team, name="Dashboard", created_by=self.user)
+        await SharingConfiguration.objects.acreate(team=self.team, dashboard=dashboard, enabled=True)
+        insight = await self._create_insight("Hidden")
+        hidden_tile = await DashboardTile.objects.acreate(
+            dashboard=dashboard,
+            insight=insight,
+            deleted=True,
+            filters_overrides={"properties": [{"type": "hogql", "key": "1"}]},
+        )
+        tool = UpsertDashboardTool(
+            team=self.team, user=self.user, state=AssistantState(messages=[], root_tool_call_id=str(uuid4()))
+        )
+
+        with self.assertRaisesRegex(MaxToolRetryableError, "restricted_table"):
+            if mode == "add_insights":
+                await tool.ainvoke(
+                    {
+                        "action": {
+                            "action": "add_insights",
+                            "dashboard_id": str(dashboard.id),
+                            "insight_ids": [insight.short_id],
+                        }
+                    }
+                )
+            else:
+                await tool._arun_impl(
+                    UpdateDashboardToolArgs(dashboard_id=str(dashboard.id), insight_ids=[insight.short_id])
+                )
+
+        await hidden_tile.arefresh_from_db()
+        self.assertTrue(hidden_tile.deleted)
+
     @parameterized.expand(
         [
             ("trends", TrendsQuery(series=[EventsNode(name="$pageview")])),

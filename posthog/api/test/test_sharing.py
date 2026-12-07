@@ -2954,7 +2954,10 @@ class TestSaveTimeAccessBlock(APIBaseTest):
         denied_filter = deny_warehouse_table_to_member(self.organization, self.team, self.user)
         dashboard = Dashboard.objects.create(team=self.team, created_by=self.user)
         tile = DashboardTile.objects.create(
-            dashboard=dashboard, insight=self.insight, deleted=True, filters_overrides={"properties": [denied_filter]}
+            dashboard=dashboard,
+            insight=self.insight,
+            deleted=True,
+            filters_overrides={"properties": {"type": "AND", "values": [{"type": "OR", "values": [denied_filter]}]}},
         )
         Insight.objects.filter(pk=self.insight.pk).update(deleted=True)
         SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
