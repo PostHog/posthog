@@ -2159,6 +2159,8 @@ class ImpersonationReadOnlyMiddleware:
             return False
 
 
+_FORMAT_SUFFIX = re.compile(r"\.[a-z0-9]+/?$")
+
 IMPERSONATION_BLOCKED_PATHS: list[str] = [
     "/api/users/",
     "/api/personal_api_keys/",
@@ -2200,10 +2202,9 @@ class ImpersonationBlockedPathsMiddleware:
         )
 
     def _is_path_blocked(self, path: str) -> bool:
-        # DefaultRouterPlusPlus accepts an optional trailing slash, so /api/personal_api_keys
-        # and /api/personal_api_keys/ both reach the same viewset. Normalize before matching
-        # so the slashless form cannot bypass the block list.
-        normalized_path = path if path.endswith("/") else f"{path}/"
+        # The router also routes paths with no trailing slash or with a format suffix (.json) to the same viewset.
+        normalized_path = _FORMAT_SUFFIX.sub("", path)
+        normalized_path = normalized_path if normalized_path.endswith("/") else f"{normalized_path}/"
         return any(normalized_path.startswith(blocked_path) for blocked_path in IMPERSONATION_BLOCKED_PATHS)
 
     def _is_allowed_users_request(self, request: HttpRequest) -> bool:
