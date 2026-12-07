@@ -203,6 +203,14 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
         assert erasure.verify_sources
         assert not erasure.completed
 
+    def test_delayed_fill_cannot_recreate_the_barrier_of_a_deleted_project(self) -> None:
+        doomed = Team.objects.create(organization=self.organization)
+        stale = snapshot_barrier(doomed)
+        Team.objects.filter(pk=doomed.pk).delete()
+        with self.assertRaisesMessage(IntentWritesFrozen, "deleted"), locked_fill(doomed, stale):
+            self.fail("published a fill for a deleted project")
+        assert not MCPIntentWriteBarrier.objects.unscoped().filter(team_id=doomed.pk).exists()
+
     def test_copy_saved_by_a_writer_finishing_during_drain_requires_source_verification(self) -> None:
         def drained_after_a_late_write(*, erasure: IntentErasure, cluster: object) -> None:
             _insert_assignment(self.team.pk, "a" * 64, "topic", intent_text="late copy")
