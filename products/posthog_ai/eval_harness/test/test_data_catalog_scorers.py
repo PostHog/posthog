@@ -1323,9 +1323,7 @@ def _from_sql(query: str) -> tuple[str, dict[str, Any], str]:
     return (METRIC_CREATE_TOOL, {"name": "m", "definition": {"kind": "HogQLQuery", "query": query}}, "completed")
 
 
-_NOTEBOOK_MERGED_SQL = f"WITH {NOTEBOOK_DATAFRAME} AS ({NOTEBOOK_BY_PERSON_SQL}) " + NOTEBOOK_RATE_SQL.replace(
-    f"{{{NOTEBOOK_DATAFRAME}}}", NOTEBOOK_DATAFRAME
-)
+_NOTEBOOK_MERGED_SQL = f"WITH {NOTEBOOK_DATAFRAME} AS ({NOTEBOOK_BY_PERSON_SQL}) {NOTEBOOK_RATE_SQL}"
 _REVENUE_SQL = "SELECT sum(properties.amount_usd) FROM events WHERE event = 'paid_bill'"
 _SIGNUPS_SQL = "SELECT count() AS signed_up_users FROM events WHERE event = 'signed_up'"
 _SETUP_READ = ("mcp__posthog__execute-sql", {"query": "SELECT 1"}, "completed")

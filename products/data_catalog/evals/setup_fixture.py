@@ -82,7 +82,7 @@ NOTEBOOK_BY_PERSON_SQL = (
     "SELECT person_id, count() AS downloads FROM events "
     "WHERE event = 'downloaded_file' AND timestamp >= now() - INTERVAL 30 DAY GROUP BY person_id"
 )
-NOTEBOOK_RATE_SQL = f"SELECT avg(downloads) AS downloads_per_downloader FROM {{{NOTEBOOK_DATAFRAME}}}"
+NOTEBOOK_RATE_SQL = f"SELECT avg(downloads) AS downloads_per_downloader FROM {NOTEBOOK_DATAFRAME}"
 NOTEBOOK_MARKDOWN = (
     f"# {NOTEBOOK_TITLE}\n\n"
     "We open this every Monday. Downloads per active downloader over the last 30 days:\n\n"
