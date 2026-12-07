@@ -4,19 +4,19 @@ from uuid import UUID, uuid4
 
 from django.db import transaction
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 import structlog
 
 from posthog.dataclasses import frozen
 
-from products.tasks.backend.models import Task, TaskRun, TaskThreadMessage
+from products.tasks.backend.models import THREAD_FORWARD_SIGNAL_ID_PREFIX, Task, TaskRun, TaskThreadMessage
 
 logger = structlog.get_logger(__name__)
 
 ClaimOutcome = Literal["claimed", "not_found", "already_forwarded", "no_run"]
 
 UNCONFIRMED_CLAIM_TIMEOUT = timedelta(minutes=5)
-THREAD_FORWARD_ID_PREFIX = "thread-forward:"
 FORWARD_SIGNAL_ID_KEY = "forward_signal_id"
 FORWARD_SIGNAL_RUN_KEY = "forward_signal_run_id"
 
@@ -61,7 +61,7 @@ def claim_thread_message_forward(message_id: str | UUID, task: Task, team_id: in
         signal_id = payload.get(FORWARD_SIGNAL_ID_KEY)
         if not isinstance(signal_id, str) or not signal_id or payload.get(FORWARD_SIGNAL_RUN_KEY) != str(run.id):
             # Random and never serialized, so a caller can't pre-deliver the id and have the agent drop this forward.
-            signal_id = f"{THREAD_FORWARD_ID_PREFIX}{uuid4()}"
+            signal_id = f"{THREAD_FORWARD_SIGNAL_ID_PREFIX}{uuid4()}"
             message.payload = {**payload, FORWARD_SIGNAL_ID_KEY: signal_id, FORWARD_SIGNAL_RUN_KEY: str(run.id)}
             update_fields.append("payload")
         message.save(update_fields=update_fields)
@@ -97,10 +97,43 @@ def release_warm_activation_claim(run_id: UUID, team_id: int, message_id: str) -
         state = (run.state if run is not None else None) or {}
         if run is None or not state.get("await_user_message") or state.get("warm_activation_message_id") != message_id:
             return
-        state.pop("warm_activation_started", None)
-        state.pop("warm_activation_message_id", None)
-        run.state = state
-        run.save(update_fields=["state", "updated_at"])
+        _clear_warm_activation_claim(run, state)
+
+
+def release_abandoned_forward_warm_claim(run_id: UUID, team_id: int, signal_id: str) -> None:
+    with transaction.atomic():
+        run = TaskRun.objects.select_for_update().filter(id=run_id, team_id=team_id).first()
+        state = (run.state if run is not None else None) or {}
+        owner_id = state.get("warm_activation_message_id")
+        claimed_at = parse_datetime(str(state.get("warm_activation_claimed_at") or ""))
+        stale_before = timezone.now() - UNCONFIRMED_CLAIM_TIMEOUT
+        if (
+            run is None
+            or not state.get("await_user_message")
+            or not state.get("warm_activation_started")
+            or owner_id == signal_id
+            or not is_reserved_signal_id(owner_id)
+            or claimed_at is None
+            or claimed_at > stale_before
+        ):
+            return
+        owner = TaskThreadMessage.objects.filter(
+            team_id=team_id, task_id=run.task_id, payload__forward_signal_id=owner_id
+        ).first()
+        if owner is not None and (
+            owner.forwarded_run_id is not None
+            or (owner.forwarded_to_agent_at is not None and owner.forwarded_to_agent_at > stale_before)
+        ):
+            return
+        logger.warning("thread_forward_warm_claim_taken_over", run_id=str(run_id), owner_id=owner_id)
+        _clear_warm_activation_claim(run, state)
+
+
+def _clear_warm_activation_claim(run: TaskRun, state: dict) -> None:
+    for key in ("warm_activation_started", "warm_activation_message_id", "warm_activation_claimed_at"):
+        state.pop(key, None)
+    run.state = state
+    run.save(update_fields=["state", "updated_at"])
 
 
 def visible_thread_message_payload(message: TaskThreadMessage) -> dict:
@@ -109,4 +142,4 @@ def visible_thread_message_payload(message: TaskThreadMessage) -> dict:
 
 
 def is_reserved_signal_id(value: str | int | float | None) -> bool:
-    return isinstance(value, str) and value.startswith(THREAD_FORWARD_ID_PREFIX)
+    return isinstance(value, str) and value.startswith(THREAD_FORWARD_SIGNAL_ID_PREFIX)

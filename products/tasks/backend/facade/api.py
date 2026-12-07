@@ -197,6 +197,7 @@ from products.tasks.backend.logic.services.thread_forwarding import (
     claim_thread_message_forward,
     confirm_thread_message_forward,
     is_reserved_signal_id as is_reserved_signal_id,
+    release_abandoned_forward_warm_claim,
     release_failed_thread_forward,
     release_warm_activation_claim,
     visible_thread_message_payload,
@@ -3527,7 +3528,10 @@ _PROTECTED_RUN_STATE_KEYS = frozenset(
         "await_user_message",
         "warm_activation_started",
         "warm_activation_message_id",
+        "warm_activation_claimed_at",
         "warm_activation_submission_id",
+        "pending_followup_messages",
+        "echoed_followup_message_ids",
         "warm_permission_mode_failed",
         "warm_activated",
         TASK_RUN_SUMMARY_STATE_KEY,
@@ -6630,7 +6634,12 @@ def signal_task_run_user_message(
                 claimed_warm_run = not state.get("warm_activation_started", False)
                 if claimed_warm_run:
                     task.refuse_run_beside_live_run(source="warm_activation", exclude_run_id=run.id)
-                claimed.state = {**state, "warm_activation_started": True, "warm_activation_message_id": message_id}
+                claimed.state = {
+                    **state,
+                    "warm_activation_started": True,
+                    "warm_activation_message_id": message_id,
+                    "warm_activation_claimed_at": django_timezone.now().isoformat(),
+                }
                 claimed.save(update_fields=["state", "updated_at"])
     accepted_at = django_timezone.now()
     try:
@@ -10094,7 +10103,7 @@ def _apply_warm_permission_mode(run: TaskRun, mode: str) -> None:
         TaskRun.update_state_atomic(
             run.id,
             updates={"warm_permission_mode_failed": True},
-            remove_keys=["warm_activation_started", "warm_activation_message_id"],
+            remove_keys=["warm_activation_started", "warm_activation_message_id", "warm_activation_claimed_at"],
         )
         raise WarmPermissionModeUnavailable() from error
 
@@ -13369,6 +13378,7 @@ def forward_thread_message(
     # Signal outside the claim's transaction: a warm run's claim locks the task and run rows until commit.
     outcome = "signal_failed"
     confirmed = False
+    release_abandoned_forward_warm_claim(run.id, team_id, forward_id)
     try:
         if signal_task_run_user_message(
             run.id,

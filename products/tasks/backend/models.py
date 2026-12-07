@@ -199,8 +199,9 @@ def _parse_entry_timestamp(value: Any) -> datetime | None:
 
 PENDING_FOLLOWUP_MESSAGES_STATE_KEY = "pending_followup_messages"
 ECHOED_FOLLOWUP_MESSAGE_IDS_STATE_KEY = "echoed_followup_message_ids"
+THREAD_FORWARD_SIGNAL_ID_PREFIX = "thread-forward:"
 MAX_PENDING_FOLLOWUP_MESSAGES = 20
-MAX_ECHOED_FOLLOWUP_MESSAGE_IDS = 50
+MAX_ECHOED_FOLLOWUP_MESSAGE_IDS = 500
 MEMORY_READ_METHOD = "_posthog/memory_read"
 MAX_MEMORY_READ_FIELD_CHARS = 200
 MAX_MEMORY_READS_PER_APPEND = 50
@@ -3512,7 +3513,7 @@ class TaskRun(models.Model):
                     remaining.append(entry)
                 else:
                     unclaimed.pop(claimed)
-                    if isinstance(entry.get("id"), str):
+                    if isinstance(entry.get("id"), str) and entry["id"].startswith(THREAD_FORWARD_SIGNAL_ID_PREFIX):
                         echoed_ids.append(entry["id"])
             if echoed_ids:
                 previous = state.get(ECHOED_FOLLOWUP_MESSAGE_IDS_STATE_KEY)
