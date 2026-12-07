@@ -76,7 +76,7 @@ pub struct Config {
     pub health_probe_mode: ProbeMode,
 
     /// Worker HTTP port that serves the readiness path. HTTP probe only.
-    #[envconfig(default = "8080")]
+    #[envconfig(default = "8001")]
     pub health_probe_port: u16,
 
     /// Worker readiness path. HTTP probe only.
@@ -309,6 +309,8 @@ mod tests {
         assert!(c.validate().is_ok());
         assert_eq!(c.worker_discovery_mode, DiscoveryMode::EndpointSlice);
         assert_eq!(c.health_probe_mode, ProbeMode::Http);
+        assert_eq!(c.health_probe_port, 8001);
+        assert_eq!(c.health_probe_path, "/_readiness");
         assert_eq!(c.grpc_max_connection_age(), Some(Duration::from_secs(300)));
         assert_eq!(c.router_settings().max_request_bytes, 1024 * 1024);
         assert_eq!(c.router_settings().max_response_bytes, 16 * 1024 * 1024);

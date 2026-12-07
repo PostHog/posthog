@@ -64,7 +64,7 @@ The probe is `GET http://{worker ip}:{HEALTH_PROBE_PORT}{HEALTH_PROBE_PATH}` by 
 | `WORKER_PORT`                     | `8815`                     | Flight port on the worker pods.                                     |
 | `WORKER_SLOTS`                    | `8`                        | Calls one worker runs at once.                                      |
 | `HEALTH_PROBE_MODE`               | `http`                     | `http` or `flight`.                                                 |
-| `HEALTH_PROBE_PORT`               | `8080`                     | Worker HTTP port of the readiness path.                             |
+| `HEALTH_PROBE_PORT`               | `8001`                     | Worker HTTP port of the readiness path (`CONNECTOR_GATEWAY_HTTP_PORT` on the worker). |
 | `HEALTH_PROBE_PATH`               | `/_readiness`              | Worker readiness path.                                              |
 | `WORKER_PROBE_INTERVAL_MS`        | `1000`                     | Probe interval. A probe times out after half of it.                 |
 | `WORKER_PROBE_FAILURE_THRESHOLD`  | `2`                        | Failed probes that make a worker Unhealthy.                         |

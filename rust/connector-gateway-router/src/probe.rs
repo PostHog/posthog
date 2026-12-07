@@ -117,19 +117,19 @@ mod tests {
 
     #[test]
     fn test_http_probe_url_swaps_port_and_path() {
-        let probe = HttpHealthProbe::new(8080, "/_readiness", Duration::from_secs(1));
+        let probe = HttpHealthProbe::new(8001, "/_readiness", Duration::from_secs(1));
         let cases = [
             (
                 "http://10.0.0.1:8815",
-                Some("http://10.0.0.1:8080/_readiness"),
+                Some("http://10.0.0.1:8001/_readiness"),
             ),
             (
                 "http://[fd00::1]:8815",
-                Some("http://[fd00::1]:8080/_readiness"),
+                Some("http://[fd00::1]:8001/_readiness"),
             ),
             (
                 "http://worker:8815/x?y=1",
-                Some("http://worker:8080/_readiness"),
+                Some("http://worker:8001/_readiness"),
             ),
             ("not a url", None),
         ];
