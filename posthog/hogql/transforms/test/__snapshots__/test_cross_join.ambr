@@ -55,7 +55,7 @@
             toTimeZone(r.timestamp, %(hogql_val_0)s) AS timestamp
      FROM events AS r
      WHERE and(equals(r.team_id, 99999), equals(r.event, %(hogql_val_1)s), greaterOrEquals(r.timestamp, toDateTime(%(hogql_val_2)s, %(hogql_val_3)s)), less(r.timestamp, toDateTime(%(hogql_val_4)s, %(hogql_val_5)s)))) AS r ON equals(l.distinct_id, r.distinct_id)
-  WHERE and(equals(l.team_id, 99999), equals(l.event, %(hogql_val_6)s), equals(r.event, %(hogql_val_7)s), greaterOrEquals(l.timestamp, toDateTime64(r.timestamp, 6, %(hogql_val_8)s)), ifNull(greaterOrEquals(r.timestamp, toDateTime(%(hogql_val_9)s, %(hogql_val_10)s)), 0), ifNull(less(r.timestamp, toDateTime(%(hogql_val_11)s, %(hogql_val_12)s)), 0))
+  WHERE and(equals(l.team_id, 99999), equals(l.event, %(hogql_val_6)s), equals(r.event, %(hogql_val_7)s), greaterOrEquals(l.timestamp, toDateTime64(r.timestamp, 6, %(hogql_val_8)s)), greaterOrEquals(r.timestamp, toDateTime(%(hogql_val_9)s, %(hogql_val_10)s)), less(r.timestamp, toDateTime(%(hogql_val_11)s, %(hogql_val_12)s)))
   ORDER BY l.distinct_id ASC,
            r.distinct_id ASC
   LIMIT 100 SETTINGS readonly=2,
