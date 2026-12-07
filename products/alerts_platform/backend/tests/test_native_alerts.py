@@ -182,10 +182,15 @@ class TestNativeAlerts(ClickhouseTestMixin, APIBaseTest):
         assert snoozed == [(until, (PlatformAlertState.NOT_FIRING,)), (None, (PlatformAlertState.NOT_FIRING,))]
 
     @parameterized.expand(
-        [("unmuted", False, True), ("muted_group", True, True), ("resolve_message_off", False, False)]
+        [
+            ("unmuted", False, True, False),
+            ("muted_group", True, True, False),
+            ("resolve_message_off", False, False, False),
+            ("quiet_hours", False, True, True),
+        ]
     )
     def test_resolving_a_firing_group_announces_it_in_its_firing_and_fences_a_running_check(
-        self, _name: str, muted: bool, send_resolved: bool
+        self, _name: str, muted: bool, send_resolved: bool, quiet_hours: bool
     ) -> None:
         spec = replace(self.spec, event_ids_by_kind={AlertEventKind.RESOLVED.value: "$x_alert_resolved"})
         configuration_id = self._create()
@@ -196,8 +201,16 @@ class TestNativeAlerts(ClickhouseTestMixin, APIBaseTest):
                 PlatformAlert.objects.filter(configuration_id=configuration_id).update(
                     snooze_until=django_timezone.now() + timedelta(hours=1)
                 )
-            PlatformAlertConfiguration.objects.filter(id=configuration_id).update(send_resolved=send_resolved)
-        silent = muted or not send_resolved
+            now = django_timezone.now()
+            window = {
+                "start": (now - timedelta(hours=1)).strftime("%H:%M"),
+                "end": (now + timedelta(hours=1)).strftime("%H:%M"),
+            }
+            PlatformAlertConfiguration.objects.filter(id=configuration_id).update(
+                send_resolved=send_resolved,
+                schedule_restriction={"blocked_windows": [window]} if quiet_hours else None,
+            )
+        silent = muted or not send_resolved or quiet_hours
         sent: list[AlertDeliveryRequest] = []
 
         with (

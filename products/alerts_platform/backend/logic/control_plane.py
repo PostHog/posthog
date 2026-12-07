@@ -15,7 +15,10 @@ from uuid import UUID
 
 from django.db import transaction
 
+import structlog
+
 from posthog.dataclasses import frozen
+from posthog.models import Team
 
 from products.alerts_platform.backend.facade.contracts import (
     AlertDeliveryRequest,
@@ -28,6 +31,7 @@ from products.alerts_platform.backend.facade.contracts import (
 from products.alerts_platform.backend.facade.enums import PlatformAlertState
 from products.alerts_platform.backend.facade.grouping import parts_for
 from products.alerts_platform.backend.facade.lifecycle import NotificationAction
+from products.alerts_platform.backend.facade.scheduling import is_utc_datetime_blocked, parse_blocked_windows_tuples
 from products.alerts_platform.backend.logic import source_configs
 from products.alerts_platform.backend.logic.platform_alert_events import PlatformAlertEventRow
 from products.alerts_platform.backend.logic.platform_lifecycle import (
@@ -40,6 +44,8 @@ from products.alerts_platform.backend.logic.platform_lifecycle import (
     record_history_after_commit,
 )
 from products.alerts_platform.backend.models import PlatformAlert, PlatformAlertConfiguration
+
+logger = structlog.get_logger(__name__)
 
 # The settings whose change makes a firing meaningless, as a threshold or filter change does on the
 # logs stack. A rename or a quiet-hours change leaves it running.
@@ -148,7 +154,8 @@ def resolve_instance(
     found = composed_instance(configuration, alert)
     episode_started_at = alert.firing_started_at
     was_firing = alert.state == PlatformAlertState.FIRING or episode_started_at is not None
-    muted = found.snooze_until is not None and found.snooze_until > now
+    # Quiet hours hold the message as a check's evaluation holds it, the same way a mute does.
+    muted = (found.snooze_until is not None and found.snooze_until > now) or _in_quiet_hours(configuration, now)
     # An alert set to send no resolve message stores this row as a check's resolve is stored for it.
     sends_resolved = configuration.send_resolved
     announces = was_firing and not muted and sends_resolved
@@ -178,6 +185,18 @@ def resolve_instance(
         record_history_after_commit(pending.team_id, pending.rows)
         return None
     return pending
+
+
+def _in_quiet_hours(configuration: PlatformAlertConfiguration, now: datetime) -> bool:
+    if not configuration.schedule_restriction:
+        return False
+    tz_name = Team.objects.filter(id=configuration.team_id).values_list("timezone", flat=True).first() or "UTC"
+    try:
+        return is_utc_datetime_blocked(now, tz_name, parse_blocked_windows_tuples(configuration.schedule_restriction))
+    except Exception:
+        # A restriction that cannot be read must not hold back the resolve, as on the check path.
+        logger.exception("Unparseable schedule restriction on a platform alert", configuration_id=str(configuration.id))
+        return False
 
 
 def announce_after_commit(pending: PendingClose | None) -> None:
