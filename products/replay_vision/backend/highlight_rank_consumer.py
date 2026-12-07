@@ -174,6 +174,7 @@ def _write_team(
     canonical_team_id: int,
     ranks: dict[str, HighlightRank],
     items: dict[str, list[SemanticItem]],
+    liveness: LivenessTracker,
 ) -> _TeamWrite:
     """Write one team's new ranks and their feed groups and themes in one transaction, under transaction-local timeouts
     that survive transaction pooling where a session setting would not."""
@@ -193,6 +194,8 @@ def _write_team(
             # Centres are locked in scanner order, so two transactions that lock the same scanners never deadlock.
             for scanner_id in sorted(items):
                 assigned.update(assign_semantics_batch(team_id=team_id, scanner_id=scanner_id, items=items[scanner_id]))
+                # A team with many scanners can run past the health check timeout, so each scanner counts as progress.
+                liveness.record_heartbeat()
     except Exception:
         # The commit happens outside each assignment's own guard, so a failed one must still drop the cache.
         for scanner_id in items:
@@ -317,7 +320,11 @@ class HighlightRankConsumer:
             for key, request in pending.items():
                 items[request.scanner_id].append(SemanticItem(observation_id=str(key), vector=request.vector, now=now))
             result = await sync_to_async(_write_team)(
-                team_id=team_id, canonical_team_id=team.canonical_team_id, ranks=ranks, items=dict(items)
+                team_id=team_id,
+                canonical_team_id=team.canonical_team_id,
+                ranks=ranks,
+                items=dict(items),
+                liveness=self._liveness,
             )
             written = set(result.written)
             self._name_due_themes(team_id, result.assigned.values(), now)
