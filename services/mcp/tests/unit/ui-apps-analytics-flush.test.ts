@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const ANALYTICS_HOST = 'https://analytics.example.com'
-const TWO_BYTE_CHARACTER = 'é'
 
 interface Page {
     analytics: typeof import('@/ui-apps/analytics/posthog')
@@ -10,12 +9,12 @@ interface Page {
 }
 
 interface SentBatch {
-    keepalive: boolean | undefined
+    keepalive: boolean
     links: Array<string | undefined>
 }
 
 interface BatchBody {
-    batch: Array<{ properties: { url?: string } }>
+    batch: Array<{ distinct_id: string; properties: { url?: string } }>
 }
 
 const originStorage = new Map<string, string>()
@@ -28,17 +27,26 @@ const localStorage = {
 
 let requests: Array<{ url: string; init: RequestInit }> = []
 
+function fetchFromRemovedIframe(url: string, init: RequestInit): Promise<Response> {
+    requests.push({ url, init })
+    return new Promise(() => {})
+}
+
+function fetchRefusingKeepalive(url: string, init: RequestInit): Promise<Response> {
+    if (!init.keepalive) {
+        return fetchFromRemovedIframe(url, init)
+    }
+    requests.push({ url, init })
+    return Promise.reject(new TypeError('Failed to fetch'))
+}
+
 beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
     originStorage.clear()
     requests = []
     vi.stubGlobal('__POSTHOG_UI_APPS_TOKEN__', 'phc_test_token')
     vi.stubGlobal('__POSTHOG_MCP_APPS_ANALYTICS_BASE_URL__', ANALYTICS_HOST)
-    // The host has removed the iframe, so no response arrives.
-    vi.stubGlobal('fetch', (url: string, init: RequestInit): Promise<Response> => {
-        requests.push({ url, init })
-        return new Promise(() => {})
-    })
+    vi.stubGlobal('fetch', fetchFromRemovedIframe)
 })
 
 afterEach(() => {
@@ -72,13 +80,21 @@ async function nextTask(): Promise<void> {
     await new Promise((resolve) => setImmediate(resolve))
 }
 
-function sentBatches(): SentBatch[] {
+function sentBodies(): Array<{ keepalive: boolean; body: BatchBody }> {
     return requests
         .filter(({ url }) => url === `${ANALYTICS_HOST}/batch/`)
-        .map(({ init }) => ({
-            keepalive: init.keepalive,
-            links: (JSON.parse(String(init.body)) as BatchBody).batch.map(({ properties }) => properties.url),
-        }))
+        .map(({ init }) => ({ keepalive: init.keepalive === true, body: JSON.parse(String(init.body)) as BatchBody }))
+}
+
+function sentBatches(): SentBatch[] {
+    return sentBodies().map(({ keepalive, body }) => ({
+        keepalive,
+        links: body.batch.map(({ properties }) => properties.url),
+    }))
+}
+
+function sentDistinctIds(): string[] {
+    return sentBodies().flatMap(({ body }) => body.batch.map(({ distinct_id }) => distinct_id))
 }
 
 describe('ui-apps posthog analytics flush', () => {
@@ -95,18 +111,21 @@ describe('ui-apps posthog analytics flush', () => {
         expect(sentBatches()).toEqual([{ keepalive: true, links: ['https://example.com/docs'] }])
     })
 
-    it('sends a batch over 64 KiB of UTF-8 as an ordinary request', async () => {
+    it('sends the batch again as an ordinary request when the browser refuses keepalive', async () => {
+        vi.stubGlobal('fetch', fetchRefusingKeepalive)
         const page = await openPage()
-        const link = `https://example.com/${TWO_BYTE_CHARACTER.repeat(40 * 1024)}`
-        page.analytics.captureLinkOpened(link)
+        page.analytics.captureLinkOpened('https://example.com/docs')
 
         firePagehide(page)
         await nextTask()
 
-        expect(sentBatches()).toEqual([{ keepalive: false, links: [link] }])
+        expect(sentBatches()).toEqual([
+            { keepalive: true, links: ['https://example.com/docs'] },
+            { keepalive: false, links: ['https://example.com/docs'] },
+        ])
     })
 
-    it('does not send a batch again from the next app on the same origin', async () => {
+    it('keeps the distinct id but not the queue for the next app on the same origin', async () => {
         const first = await openPage()
         first.analytics.captureLinkOpened('https://example.com/first')
         firePagehide(first)
@@ -121,5 +140,6 @@ describe('ui-apps posthog analytics flush', () => {
             ['https://example.com/first'],
             ['https://example.com/second'],
         ])
+        expect(new Set(sentDistinctIds()).size).toBe(1)
     })
 })

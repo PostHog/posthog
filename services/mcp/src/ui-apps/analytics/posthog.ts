@@ -15,10 +15,6 @@ const POSTHOG_HOST =
     (typeof __POSTHOG_MCP_APPS_ANALYTICS_BASE_URL__ !== 'undefined' && __POSTHOG_MCP_APPS_ANALYTICS_BASE_URL__) ||
     undefined
 
-// Browsers refuse a keepalive request if the keepalive bodies in flight from the page would then exceed 64 KiB.
-// Batches are the only keepalive requests, and the client sends one batch at a time. The client keeps a batch
-// after a network error, so a batch over the limit would fail on every retry.
-const KEEPALIVE_BODY_LIMIT_BYTES = 64 * 1024
 const BATCH_PATH = '/batch/'
 const QUEUE_PROPERTY = 'queue'
 
@@ -29,16 +25,15 @@ class UiAppPostHog extends PostHog {
     private queue: unknown
 
     fetch(url: string, options: FetchOptions): ReturnType<PostHog['fetch']> {
-        const keepalive =
-            url.endsWith(BATCH_PATH) &&
-            typeof options.body === 'string' &&
-            new Blob([options.body]).size <= KEEPALIVE_BODY_LIMIT_BYTES
-        const requestOptions: FetchOptions & Pick<RequestInit, 'keepalive'> = { ...options, keepalive }
-        return super.fetch(url, requestOptions)
+        if (!url.endsWith(BATCH_PATH)) {
+            return super.fetch(url, options)
+        }
+        // A keepalive request outlives the iframe, but browsers refuse one past their limits, such as a 64 KiB body.
+        const keepaliveOptions: FetchOptions & Pick<RequestInit, 'keepalive'> = { ...options, keepalive: true }
+        return super.fetch(url, keepaliveOptions).catch(() => super.fetch(url, options))
     }
 
-    // The client removes a batch from its queue only when the response arrives, and no response arrives after the
-    // host removes the iframe. A queue kept in localStorage would be sent again by the next app from the same origin.
+    // A teardown batch never gets its response, so a localStorage queue would make the next app send it again.
     getPersistedProperty<T>(key: PersistedProperty): T | undefined {
         return key === QUEUE_PROPERTY ? (this.queue as T | undefined) : super.getPersistedProperty<T>(key)
     }
@@ -77,8 +72,7 @@ export function initPostHog(appName: string, appVersion: string): void {
         // posthog-js-lite reads localStorage during construction, which can fail in a sandboxed iframe.
         client = new UiAppPostHog(POSTHOG_TOKEN, {
             host: POSTHOG_HOST,
-            // Gzip runs asynchronously. A compressed flush that starts on pagehide calls fetch() only after
-            // the host has removed the iframe, so the browser never sends it.
+            // Gzip runs asynchronously, so a flush on pagehide would call fetch() after the iframe is gone.
             disableCompression: true,
         })
     } catch (error) {
