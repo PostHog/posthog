@@ -97,6 +97,7 @@ interface FirstEventWatchHost {
     check: () => Promise<CheckAnswer>
     isHidden: () => boolean
     onFirstEvent: (afterWaiting: boolean) => void
+    onBackOnProject: () => void
     onStop: (reason: CheckStopReason) => void
 }
 
@@ -116,6 +117,7 @@ export class FirstEventWatch {
     private timer: ReturnType<typeof setTimeout> | undefined
     private calling = false
     private sawNoEvents = false
+    private awayFromProject = false
     private disposed = false
 
     constructor(
@@ -226,6 +228,10 @@ export class FirstEventWatch {
         }
         if (step.state === 'checking' && step.failures === 0) {
             this.sawNoEvents = true
+            if (this.awayFromProject) {
+                this.awayFromProject = false
+                this.host.onBackOnProject()
+            }
         }
         // A check after the card stopped can only turn it green.
         if (status.state !== 'checking') {
@@ -243,6 +249,9 @@ export class FirstEventWatch {
     private stop(reason: CheckStopReason): void {
         clearTimeout(this.timer)
         this.status = { state: 'stopped', reason }
+        if (reason === 'other_project') {
+            this.awayFromProject = true
+        }
         this.host.onStop(reason)
     }
 }

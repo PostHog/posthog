@@ -17,6 +17,7 @@ type WatchStep =
     | 'show'
     | 'first event arrives'
     | 'chat switches project'
+    | 'chat switches back'
     | 'server stalls'
     | 'server answers'
     | 'check again'
@@ -39,6 +40,7 @@ async function watchCard(steps: WatchStep[], builtMinutesAgo = 0): Promise<{ che
             },
             isHidden: () => hidden,
             onFirstEvent: (afterWaiting) => outcomes.push(`first event, after waiting: ${afterWaiting}`),
+            onBackOnProject: () => outcomes.push('back on the project'),
             onStop: (reason) => outcomes.push(`stopped: ${reason}`),
         },
         7
@@ -56,6 +58,8 @@ async function watchCard(steps: WatchStep[], builtMinutesAgo = 0): Promise<{ che
             hasEvents = true
         } else if (step === 'chat switches project') {
             projectId = 8
+        } else if (step === 'chat switches back') {
+            projectId = 7
         } else if (step === 'server stalls') {
             answered = new Promise((resolve) => {
                 answer = resolve
@@ -307,6 +311,18 @@ describe('get-started card', () => {
                 steps: ['wait 30 min', 'first event arrives', 'check again'],
                 checks: 30,
                 outcomes: ['stopped: time_limit', 'first event, after waiting: true'],
+            },
+            {
+                case: 'a click on Check again after the chat switched project and back',
+                steps: ['chat switches project', 'wait 1 min', 'chat switches back', 'check again'],
+                checks: 2,
+                outcomes: ['stopped: other_project', 'back on the project'],
+            },
+            {
+                case: 'a click on Check again while the chat stays on another project',
+                steps: ['chat switches project', 'wait 1 min', 'check again'],
+                checks: 2,
+                outcomes: ['stopped: other_project', 'stopped: other_project'],
             },
         ])('checks for $case', async ({ builtMinutesAgo, steps, checks, outcomes }) => {
             expect(await watchCard(steps, builtMinutesAgo)).toEqual({ checks, outcomes })

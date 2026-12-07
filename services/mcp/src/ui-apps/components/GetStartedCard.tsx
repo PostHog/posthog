@@ -139,6 +139,7 @@ export function GetStartedCard({
     const [actions] = useState(() => cardActions(initial, { canSendMessages }))
     const [check, setCheck] = useState(initialCheck)
     const [detected, setDetected] = useState(false)
+    const [projectMoved, setProjectMoved] = useState(false)
     const [chatSends, setChatSends] = useState<Partial<Record<ChatAction, SendState>>>({})
     const [failedSend, setFailedSend] = useState<ChatAction | null>(null)
     const [copied, setCopied] = useState<CardAction | null>(null)
@@ -188,10 +189,17 @@ export function GetStartedCard({
     const onStop = useCallback(
         (reason: CheckStopReason) => {
             setCheck({ state: 'stopped', reason })
+            if (reason === 'other_project') {
+                setProjectMoved(true)
+                setFailedSend(null)
+                setManualCopy(null)
+            }
             track('mcp_ui_app_get_started_check_stopped', { reason })
         },
         [track]
     )
+
+    const onBackOnProject = useCallback(() => setProjectMoved(false), [])
 
     const restartChecks = useFirstEventWatch({
         app,
@@ -200,6 +208,7 @@ export function GetStartedCard({
         issuedAt: Date.parse(initial.issued_at),
         initialCheck,
         onFirstEvent,
+        onBackOnProject,
         onStop,
     })
 
@@ -232,6 +241,7 @@ export function GetStartedCard({
 
     const scene = sceneFor(check, detected)
     const [lead, ...others] = actions
+    const showInstall = check.state !== 'received' && !projectMoved
 
     const details: Partial<Record<Scene, string>> = {
         other_project: `This chat now uses another project. Switch back to ${initial.project_name}.`,
@@ -344,14 +354,16 @@ export function GetStartedCard({
                     See what was captured
                 </ChatButton>
             ) : null}
-            {check.state !== 'received' && lead ? (
+            {(showInstall && lead) || recovery ? (
                 <div className="flex flex-col items-center gap-1.5">
                     <div className="flex flex-wrap items-center justify-center gap-2">
-                        {actionButton(lead, 'lead')}
-                        {failedSend === 'run_hog_setup' ? actionButton('copy_hog_prompt', 'beside') : null}
+                        {showInstall && lead ? actionButton(lead, 'lead') : null}
+                        {showInstall && failedSend === 'run_hog_setup'
+                            ? actionButton('copy_hog_prompt', 'beside')
+                            : null}
                         {recovery}
                     </div>
-                    {captions[lead] ? (
+                    {showInstall && lead && captions[lead] ? (
                         <Text size="xs" variant="muted">
                             {captions[lead]}
                         </Text>
@@ -365,7 +377,7 @@ export function GetStartedCard({
                         : "Couldn't send it to the chat. Try again."}
                 </Text>
             ) : null}
-            {check.state !== 'received' && others.length > 0 ? (
+            {showInstall && others.length > 0 ? (
                 <Collapsible
                     className="flex flex-col items-center bg-transparent"
                     onOpenChange={(open) => {
@@ -477,6 +489,7 @@ function useFirstEventWatch({
     issuedAt,
     initialCheck,
     onFirstEvent,
+    onBackOnProject,
     onStop,
 }: {
     app: App | null
@@ -485,6 +498,7 @@ function useFirstEventWatch({
     issuedAt: number
     initialCheck: CheckState
     onFirstEvent: (afterWaiting: boolean) => void
+    onBackOnProject: () => void
     onStop: (reason: CheckStopReason) => void
 }): () => void {
     const watchRef = useRef<FirstEventWatch | null>(null)
@@ -498,6 +512,7 @@ function useFirstEventWatch({
                 check: () => checkFirstEvent(app, conversationId),
                 isHidden: () => document.visibilityState === 'hidden',
                 onFirstEvent,
+                onBackOnProject,
                 onStop,
             },
             projectId
@@ -515,7 +530,7 @@ function useFirstEventWatch({
             watch.dispose()
             watchRef.current = null
         }
-    }, [app, projectId, conversationId, issuedAt, initialCheck, onFirstEvent, onStop])
+    }, [app, projectId, conversationId, issuedAt, initialCheck, onFirstEvent, onBackOnProject, onStop])
 
     return useCallback(() => watchRef.current?.checkAgain(), [])
 }
