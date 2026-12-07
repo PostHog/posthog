@@ -10,8 +10,7 @@ import { urls } from 'scenes/urls'
 
 import type { TransactionalEmailLogEntryApi } from 'products/messaging/frontend/generated/api.schemas'
 
-import { EMAIL_STATUS_LABEL, EMAIL_STATUS_TAG } from '../../../Transactional/log/emailLogStatus'
-import { PeekLink } from '../../drawer/PeekLink'
+import { SEND_MESSAGE_COLUMN, SEND_RECIPIENT_COLUMN, SEND_STATUS_COLUMN } from '../activity/sendColumns'
 import { RECIPIENTS_PAGE_SIZE, Recipient, emailLocalPart, recipientsLogic } from './recipientsLogic'
 
 function RecipientStatusTags({ recipient }: { recipient: Recipient }): JSX.Element {
@@ -30,13 +29,7 @@ function RecipientStatusTags({ recipient }: { recipient: Recipient }): JSX.Eleme
     if (status.optedOutOfAll) {
         tags.push(
             <LemonTag key="all" type="warning">
-                Opted out of all
-            </LemonTag>
-        )
-    } else if (status.optedOutTopics) {
-        tags.push(
-            <LemonTag key="topics" type="warning">
-                {status.optedOutTopics === 1 ? 'Opted out of 1 topic' : `Opted out of ${status.optedOutTopics} topics`}
+                Opted out of all marketing
             </LemonTag>
         )
     }
@@ -46,7 +39,7 @@ function RecipientStatusTags({ recipient }: { recipient: Recipient }): JSX.Eleme
     if (status.suppressed === null || status.optedOutOfAll === null) {
         return <span className="text-xs text-tertiary">Status unavailable</span>
     }
-    return <LemonTag type="success">Reachable by email</LemonTag>
+    return <LemonTag type="success">Not opted out or suppressed</LemonTag>
 }
 
 const COLUMNS: LemonTableColumns<Recipient> = [
@@ -75,7 +68,8 @@ const COLUMNS: LemonTableColumns<Recipient> = [
     {
         title: 'Email status',
         key: 'status',
-        tooltip: 'Whether the person opted out of messages or is on the suppression list.',
+        tooltip:
+            'Whether the person opted out of all marketing messages or is on the suppression list. Opt-outs from single topics are under Topics.',
         render: (_, recipient) => <RecipientStatusTags recipient={recipient} />,
     },
     {
@@ -92,34 +86,9 @@ const COLUMNS: LemonTableColumns<Recipient> = [
 ]
 
 const SEND_COLUMNS: LemonTableColumns<TransactionalEmailLogEntryApi> = [
-    {
-        title: 'Recipient',
-        key: 'recipient',
-        render: (_, send) => (
-            <PeekLink
-                target={{ kind: 'send', id: send.message_id }}
-                title={send.template_name || null}
-                className="ph-no-capture block max-w-[20rem] truncate font-semibold text-primary hover:underline"
-            >
-                {send.recipient}
-            </PeekLink>
-        ),
-    },
-    {
-        title: 'Message',
-        key: 'template',
-        render: (_, send) => (
-            <span className="ph-no-capture block max-w-[18rem] truncate">{send.template_name || 'Deleted email'}</span>
-        ),
-    },
-    {
-        title: 'Status',
-        key: 'status',
-        width: 0,
-        render: (_, send) => (
-            <LemonTag type={EMAIL_STATUS_TAG[send.status]}>{EMAIL_STATUS_LABEL[send.status]}</LemonTag>
-        ),
-    },
+    SEND_RECIPIENT_COLUMN,
+    SEND_MESSAGE_COLUMN,
+    SEND_STATUS_COLUMN,
     {
         title: 'Sent',
         key: 'created_at',

@@ -57,7 +57,9 @@ export function MessagingChannels(): JSX.Element {
                                     ) : (
                                         <IconWarning className="shrink-0 text-warning" />
                                     )}
-                                    <span className="min-w-0 flex-1 truncate text-sm font-medium">{domain}</span>
+                                    <span className="ph-no-capture min-w-0 flex-1 truncate text-sm font-medium">
+                                        {domain}
+                                    </span>
                                     <LemonButton
                                         size="xsmall"
                                         type="secondary"
@@ -88,7 +90,9 @@ export function MessagingChannels(): JSX.Element {
                                 <div className="text-sm font-medium">
                                     {CHANNEL_COPY[integration.kind === 'apns' ? 'apns' : 'firebase'].name}
                                 </div>
-                                <div className="truncate text-xs text-tertiary">{integration.display_name}</div>
+                                <div className="ph-no-capture truncate text-xs text-tertiary">
+                                    {integration.display_name}
+                                </div>
                             </div>
                             <LemonTag size="small" type={integration.errors ? 'danger' : 'success'}>
                                 {integration.errors ? 'Needs attention' : 'Connected'}

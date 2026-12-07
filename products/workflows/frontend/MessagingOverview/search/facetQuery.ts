@@ -31,7 +31,6 @@ export type FacetSuggestion =
     | { kind: 'key'; key: string; label: string; negated: boolean }
     | { kind: 'value'; key: string; value: string; label: string; negated: boolean }
 
-export const EMPTY_FACET_QUERY: FacetQuery = { filters: [], text: '' }
 export const MAX_FACET_FILTERS = 20
 const MAX_VALUE_LENGTH = 255
 const MAX_SUGGESTIONS = 8

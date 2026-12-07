@@ -115,17 +115,11 @@ export function EngagementTab({ overview }: { overview: MessagingOverviewApi }):
             </div>
             <div className="flex flex-col gap-2">
                 <h3 className="m-0 text-sm font-semibold">Audience</h3>
-                <div className="grid grid-cols-1 gap-2 @min-[48rem]/main-content:grid-cols-3">
-                    <StatTile
-                        label="People"
-                        value={counterText(counters?.people, countersLoading)}
-                        help="People in this project."
-                        data-attr="messaging-hub-engagement-people"
-                    />
+                <div className="grid grid-cols-1 gap-2 @min-[48rem]/main-content:grid-cols-2">
                     <StatTile
                         label="Opted out"
                         value={counterText(counters?.optedOut, countersLoading)}
-                        help="Recipients who opted out of all marketing messages or of a topic."
+                        help="Recipients who opted out of all marketing messages."
                         data-attr="messaging-hub-engagement-opted-out"
                     />
                     <StatTile
@@ -145,7 +139,7 @@ export function EngagementTab({ overview }: { overview: MessagingOverviewApi }):
                 )}
                 {templateStats?.status === 'forbidden' ? (
                     <span className="text-sm text-secondary">
-                        You need access to people to see transactional email stats.
+                        You need access to workflows to see transactional email stats.
                     </span>
                 ) : templateStats?.status === 'error' ? (
                     <span className="text-sm text-secondary">Couldn't load transactional email stats.</span>

@@ -28,8 +28,10 @@ import {
     HubRange,
     HubSection,
     HubUrlState,
+    ACTIVITY_PAGE_SIZE,
     MESSAGES_PAGE_SIZE,
     hubSearchParams,
+    pageStart,
     hubStateFromSearchParams,
     isHubUrlKey,
     mergeHubStateFromUrl,
@@ -71,8 +73,10 @@ export interface messagingOverviewLogicValues {
     overview: MessagingOverviewApi | null
     overviewEnabled: boolean
     overviewFailed: boolean
+    overviewLoadedKey: string | null
     overviewLoading: boolean
     overviewRequestKey: string | null
+    overviewStale: boolean
     request: HogFlowsMessagingOverviewRetrieveParams
 }
 
@@ -150,8 +154,10 @@ export interface messagingOverviewLogicActions {
     }
     setSection: (
         section: HubSection,
-        sub?: AudienceSub | null
+        sub?: AudienceSub | null,
+        messagesView?: string | null
     ) => {
+        messagesView: string | null | undefined
         section:
             | 'activity'
             | 'audience'
@@ -163,6 +169,9 @@ export interface messagingOverviewLogicActions {
             | 'settings'
             | 'templates'
         sub: 'engagement' | 'recipients' | 'suppression' | 'topics' | null
+    }
+    teamChanged: () => {
+        value: true
     }
     updateMessageTags: (
         workflowId: string,
@@ -182,6 +191,11 @@ export interface messagingOverviewLogicMeta {
         request: (hub: HubUrlState) => HogFlowsMessagingOverviewRetrieveParams
         load: (request: HogFlowsMessagingOverviewRetrieveParams, currentTeamId: number | null) => OverviewLoad | null
         loadKey: (load: OverviewLoad | null) => string | null
+        overviewStale: (
+            overview: MessagingOverviewApi | null,
+            overviewLoadedKey: string | null,
+            loadKey: string | null
+        ) => boolean
         messagesQuery: (hub: HubUrlState) => FacetQuery
     }
 }
@@ -200,7 +214,12 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
         actions: [featureFlagLogic, ['setFeatureFlags'], teamLogic, ['loadCurrentTeamSuccess']],
     })),
     actions({
-        setSection: (section: HubSection, sub: AudienceSub | null = null) => ({ section, sub }),
+        /** A messages view passed here lands in the same history entry as the section change. */
+        setSection: (section: HubSection, sub: AudienceSub | null = null, messagesView?: string | null) => ({
+            section,
+            sub,
+            messagesView,
+        }),
         setRange: (range: HubRange) => ({ range }),
         setMessagesQuery: (query: string) => ({ query }),
         setMessagesView: (view: string | null, query?: string) => ({ view, query }),
@@ -213,6 +232,7 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
         refreshOverview: true,
         ensureOverviewFresh: true,
         updateMessageTags: (workflowId: string, tags: string[]) => ({ workflowId, tags }),
+        teamChanged: true,
     }),
     loaders(({ values }) => ({
         overview: [
@@ -233,10 +253,11 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
         hub: [
             DEFAULT_HUB_STATE,
             {
-                setSection: (state, { section, sub }) => ({
+                setSection: (state, { section, sub, messagesView }) => ({
                     ...state,
                     section,
                     sub: section === 'audience' ? (sub ?? state.sub) : null,
+                    ...(messagesView !== undefined ? { messagesView, messagesStart: 0 } : {}),
                 }),
                 setRange: (state, { range }) => ({ ...state, range }),
                 setMessagesQuery: (state, { query }) => ({ ...state, messagesQuery: query, messagesStart: 0 }),
@@ -246,7 +267,10 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
                     messagesQuery: query ?? state.messagesQuery,
                     messagesStart: 0,
                 }),
-                setMessagesStart: (state, { start }) => ({ ...state, messagesStart: Math.max(start, 0) }),
+                setMessagesStart: (state, { start }) => ({
+                    ...state,
+                    messagesStart: pageStart(start, MESSAGES_PAGE_SIZE),
+                }),
                 setActivityQuery: (state, { query }) => ({ ...state, activityQuery: query, activityStart: 0 }),
                 setActivityView: (state, { view, query }) => ({
                     ...state,
@@ -254,14 +278,27 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
                     activityQuery: query ?? state.activityQuery,
                     activityStart: 0,
                 }),
-                setActivityStart: (state, { start }) => ({ ...state, activityStart: Math.max(start, 0) }),
+                setActivityStart: (state, { start }) => ({
+                    ...state,
+                    activityStart: pageStart(start, ACTIVITY_PAGE_SIZE),
+                }),
                 setHubFromUrl: (_, { hub }) => hub,
             },
         ],
+        overview: { teamChanged: () => null },
         overviewRequestKey: [
             null as string | null,
             {
                 loadOverview: (_, load) => JSON.stringify(load),
+                loadOverviewFailure: () => null,
+                teamChanged: () => null,
+            },
+        ],
+        overviewLoadedKey: [
+            null as string | null,
+            {
+                loadOverviewSuccess: (_, { payload }) => (payload ? JSON.stringify(payload) : null),
+                teamChanged: () => null,
             },
         ],
         overviewFailed: [
@@ -296,12 +333,18 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
                 currentTeamId ? { teamId: currentTeamId, request } : null,
         ],
         loadKey: [(s) => [s.load], (load: OverviewLoad | null): string | null => (load ? JSON.stringify(load) : null)],
+        // The overview on screen answers an earlier request, so after a failed refresh it no longer matches the filters.
+        overviewStale: [
+            (s) => [s.overview, s.overviewLoadedKey, s.loadKey],
+            (overview: MessagingOverviewApi | null, loadedKey: string | null, loadKey: string | null): boolean =>
+                overview !== null && loadedKey !== loadKey,
+        ],
         messagesQuery: [
             (s) => [s.hub],
             (hub: HubUrlState): FacetQuery => parseFacetQuery(hub.messagesQuery, MESSAGE_FACETS),
         ],
     }),
-    listeners(({ actions, values }) => ({
+    listeners(({ actions, values, cache }) => ({
         checkAccess: () => {
             if (!values.flagResolved) {
                 return
@@ -319,7 +362,13 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
             actions.ensureOverviewFresh()
         },
         setFeatureFlags: () => actions.checkAccess(),
-        loadCurrentTeamSuccess: () => actions.ensureOverviewFresh(),
+        loadCurrentTeamSuccess: ({ currentTeam }) => {
+            if (currentTeam?.id !== cache.teamId) {
+                cache.teamId = currentTeam?.id
+                actions.teamChanged()
+            }
+            actions.ensureOverviewFresh()
+        },
         refreshOverview: () => {
             if (values.overviewEnabled && values.load) {
                 actions.loadOverview(values.load)
@@ -336,8 +385,11 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
         setMessagesView: () => actions.ensureOverviewFresh(),
         setMessagesStart: () => actions.ensureOverviewFresh(),
         setHubFromUrl: () => actions.ensureOverviewFresh(),
-        setSection: ({ section, sub }) => {
+        setSection: ({ section, sub, messagesView }) => {
             posthog.capture('messaging hub section viewed', { section, sub })
+            if (messagesView !== undefined) {
+                actions.ensureOverviewFresh()
+            }
         },
         updateMessageTags: async ({ workflowId, tags }) => {
             if (!values.currentTeamId) {
@@ -387,7 +439,8 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
             }
         },
     })),
-    afterMount(({ actions }) => {
+    afterMount(({ actions, values, cache }) => {
+        cache.teamId = values.currentTeamId
         actions.checkAccess()
     }),
 ])

@@ -17,6 +17,8 @@ export interface messagingChannelsLogicValues {
     currentTeamId: number | null // teamLogic
     domainStatuses: Record<string, EmailDomainStatusApi | null>
     domainStatusesLoading: boolean
+    domainStatusesLoadingTeamId: number | null
+    domainStatusesRequestedTeamId: number | null
     domainStatusesTeamId: number | null
     pushIntegrations: IntegrationType[]
 }
@@ -40,7 +42,7 @@ export interface messagingChannelsLogicActions {
     ensureDomainStatuses: (teamId: number) => {
         teamId: number
     }
-    loadDomainStatuses: (_: void) => void
+    loadDomainStatuses: (teamId: number) => number
     loadDomainStatusesFailure: (
         error: string,
         errorObject?: any
@@ -50,10 +52,10 @@ export interface messagingChannelsLogicActions {
     }
     loadDomainStatusesSuccess: (
         domainStatuses: Record<string, EmailDomainStatusApi | null>,
-        payload?: void
+        payload?: number
     ) => {
         domainStatuses: Record<string, EmailDomainStatusApi | null>
-        payload?: void
+        payload?: number
     }
     resetDomainStatuses: () => {
         value: true
@@ -95,25 +97,35 @@ export const messagingChannelsLogic = kea<messagingChannelsLogicType>([
         domainStatuses: [
             {} as Record<string, EmailDomainStatusApi | null>,
             {
-                loadDomainStatuses: async (_: void, breakpoint) => {
-                    // Each status check can call the email provider and DNS, so a project with many domains checks a few at a time.
-                    const groups = values.domainGroupedEmailIntegrations
-                    const teamId = String(values.currentTeamId)
+                loadDomainStatuses: async (teamId: number, breakpoint) => {
+                    // A settled check, verified or failed, is kept for its project, so only new domains are checked.
+                    const settled = values.domainStatusesTeamId === teamId ? values.domainStatuses : {}
                     const statuses: Record<string, EmailDomainStatusApi | null> = {}
+                    const groups = values.domainGroupedEmailIntegrations
+                    for (const { domain } of groups) {
+                        if (domain in settled) {
+                            statuses[domain] = settled[domain]
+                        }
+                    }
+                    // Each status check can call the email provider and DNS, so a project with many domains checks a few at a time.
+                    const pending = groups.filter(({ domain }) => !(domain in statuses))
                     let next = 0
                     const checkNext = async (): Promise<void> => {
-                        while (next < groups.length) {
+                        while (next < pending.length) {
                             breakpoint()
-                            const { domain, integrations } = groups[next++]
+                            const { domain, integrations } = pending[next++]
                             try {
-                                statuses[domain] = await integrationsEmailStatusRetrieve(teamId, integrations[0].id)
+                                statuses[domain] = await integrationsEmailStatusRetrieve(
+                                    String(teamId),
+                                    integrations[0].id
+                                )
                             } catch {
                                 statuses[domain] = null
                             }
                         }
                     }
                     await Promise.all(
-                        Array.from({ length: Math.min(DOMAIN_STATUS_CONCURRENCY, groups.length) }, checkNext)
+                        Array.from({ length: Math.min(DOMAIN_STATUS_CONCURRENCY, pending.length) }, checkNext)
                     )
                     breakpoint()
                     return statuses
@@ -122,10 +134,26 @@ export const messagingChannelsLogic = kea<messagingChannelsLogicType>([
         ],
     })),
     reducers({
-        domainStatusesTeamId: [
+        domainStatusesRequestedTeamId: [
             null as number | null,
             {
                 ensureDomainStatuses: (_, { teamId }) => teamId,
+                resetDomainStatuses: () => null,
+            },
+        ],
+        domainStatusesLoadingTeamId: [
+            null as number | null,
+            {
+                loadDomainStatuses: (_, teamId) => teamId,
+                loadDomainStatusesSuccess: () => null,
+                loadDomainStatusesFailure: () => null,
+                resetDomainStatuses: () => null,
+            },
+        ],
+        domainStatusesTeamId: [
+            null as number | null,
+            {
+                loadDomainStatusesSuccess: (_, { payload }) => payload ?? null,
                 resetDomainStatuses: () => null,
             },
         ],
@@ -143,22 +171,37 @@ export const messagingChannelsLogic = kea<messagingChannelsLogicType>([
         ],
     }),
     // Status checks can reach the email provider and DNS, so they start only once a view that shows them asks.
-    listeners(({ actions, values }) => ({
-        ensureDomainStatuses: () => {
-            const loaded = Object.keys(values.domainStatuses).length > 0
-            if (values.integrations && !loaded && !values.domainStatusesLoading) {
-                actions.loadDomainStatuses()
+    listeners(({ actions, values }) => {
+        const checkUnsettledDomains = (teamId: number): void => {
+            const settled = values.domainStatusesTeamId === teamId ? values.domainStatuses : {}
+            if (
+                values.integrations &&
+                values.domainGroupedEmailIntegrations.some(({ domain }) => !(domain in settled))
+            ) {
+                actions.loadDomainStatuses(teamId)
             }
-        },
-        loadIntegrationsSuccess: () => {
-            if (values.domainStatusesTeamId !== null) {
-                actions.loadDomainStatuses()
-            }
-        },
-        loadCurrentTeamSuccess: ({ currentTeam }) => {
-            if (values.domainStatusesTeamId !== null && currentTeam?.id !== values.domainStatusesTeamId) {
-                actions.resetDomainStatuses()
-            }
-        },
-    })),
+        }
+        return {
+            ensureDomainStatuses: ({ teamId }) => {
+                if (teamId === values.currentTeamId && values.domainStatusesLoadingTeamId !== teamId) {
+                    checkUnsettledDomains(teamId)
+                }
+            },
+            loadIntegrationsSuccess: () => {
+                const teamId = values.domainStatusesRequestedTeamId
+                if (teamId !== null && teamId === values.currentTeamId) {
+                    checkUnsettledDomains(teamId)
+                }
+            },
+            loadCurrentTeamSuccess: ({ currentTeam }) => {
+                const { domainStatusesRequestedTeamId: requested, domainStatusesTeamId: held } = values
+                if (
+                    (requested !== null && requested !== currentTeam?.id) ||
+                    (held !== null && held !== currentTeam?.id)
+                ) {
+                    actions.resetDomainStatuses()
+                }
+            },
+        }
+    }),
 ])

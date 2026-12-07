@@ -50,13 +50,6 @@ export function FacetSearchBar({
     const inputRef = useRef<HTMLInputElement | null>(null)
     const committedText = useRef(query.text)
 
-    useEffect(() => {
-        if (query.text !== committedText.current) {
-            committedText.current = query.text
-            setInput(query.text)
-        }
-    }, [query.text])
-
     const fragment = lastFragment(input)
     const suggestions = useMemo(
         () => buildFacetSuggestions(fragment, facets, query.filters),
@@ -74,6 +67,15 @@ export function FacetSearchBar({
         })
     }
     const commitTextLater = useDebouncedCallback((text: string) => commit(query.filters, text), TEXT_DEBOUNCE_MS)
+
+    // A query set from outside, such as a saved view or Back, replaces typing that hasn't been committed yet.
+    useEffect(() => {
+        if (query.text !== committedText.current) {
+            commitTextLater.cancel()
+            committedText.current = query.text
+            setInput(query.text)
+        }
+    }, [query.text, commitTextLater])
 
     const withoutFragment = (): string => input.slice(0, input.length - fragment.length).trimEnd()
 

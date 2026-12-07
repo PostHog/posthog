@@ -2,28 +2,22 @@ import { useActions, useMountedLogic, useValues } from 'kea'
 import { useMemo } from 'react'
 
 import { IconCursorClick, IconEye, IconLock } from '@posthog/icons'
-import { LemonButton, LemonTable, LemonTableColumns, LemonTag, Tooltip } from '@posthog/lemon-ui'
+import { LemonButton, LemonTable, LemonTableColumns, LemonTag } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
 
 import type { TransactionalEmailLogEntryApi } from 'products/messaging/frontend/generated/api.schemas'
 import type { MessagingOverviewApi } from 'products/workflows/frontend/generated/api.schemas'
 
-import {
-    EMAIL_STATUS_DESCRIPTION,
-    EMAIL_STATUS_LABEL,
-    EMAIL_STATUS_TAG,
-    emailReasonText,
-} from '../../../Transactional/log/emailLogStatus'
-import { PeekLink } from '../../drawer/PeekLink'
 import { clickRowLink } from '../../drawer/rowLink'
-import { ACTIVITY_PAGE_SIZE } from '../../hubUrl'
+import { ACTIVITY_PAGE_SIZE, canPageForward } from '../../hubUrl'
 import { messagingOverviewLogic } from '../../messagingOverviewLogic'
 import { serializeFacetQuery } from '../../search/facetQuery'
 import { activityFacetsWithMessages } from '../../search/facets'
 import { FacetSearchBar } from '../../search/FacetSearchBar'
 import { BuiltInView, SavedViewTabs } from '../../search/SavedViewTabs'
 import { activityLogic } from './activityLogic'
+import { SEND_MESSAGE_COLUMN, SEND_RECIPIENT_COLUMN, SEND_STATUS_COLUMN } from './sendColumns'
 
 const BUILT_IN_VIEWS: (BuiltInView & { query: string })[] = [
     { id: 'all', name: 'All', query: '' },
@@ -33,40 +27,9 @@ const BUILT_IN_VIEWS: (BuiltInView & { query: string })[] = [
 ]
 
 const COLUMNS: LemonTableColumns<TransactionalEmailLogEntryApi> = [
-    {
-        title: 'Recipient',
-        key: 'recipient',
-        render: (_, send) => (
-            <PeekLink
-                target={{ kind: 'send', id: send.message_id }}
-                title={send.template_name || null}
-                className="ph-no-capture block max-w-[20rem] truncate font-semibold text-primary hover:underline"
-            >
-                {send.recipient}
-            </PeekLink>
-        ),
-    },
-    {
-        title: 'Message',
-        key: 'template',
-        render: (_, send) => (
-            <span className="ph-no-capture block max-w-[18rem] truncate" title={send.template_name}>
-                {send.template_name || <span className="text-secondary">Deleted email</span>}
-            </span>
-        ),
-    },
-    {
-        title: 'Status',
-        key: 'status',
-        width: 0,
-        render: (_, send) => (
-            <Tooltip title={emailReasonText(send.reason) ?? EMAIL_STATUS_DESCRIPTION[send.status]}>
-                <LemonTag type={EMAIL_STATUS_TAG[send.status]} className="whitespace-nowrap">
-                    {EMAIL_STATUS_LABEL[send.status]}
-                </LemonTag>
-            </Tooltip>
-        ),
-    },
+    SEND_RECIPIENT_COLUMN,
+    SEND_MESSAGE_COLUMN,
+    SEND_STATUS_COLUMN,
     {
         title: 'Engagement',
         key: 'engagement',
@@ -186,7 +149,9 @@ export function ActivitySection({ overview }: { overview: MessagingOverviewApi |
                                 ? () => setActivityStart(hub.activityStart - ACTIVITY_PAGE_SIZE)
                                 : undefined,
                         onForward:
-                            activity?.status === 'ready' && activity.hasMore
+                            activity?.status === 'ready' &&
+                            activity.hasMore &&
+                            canPageForward(hub.activityStart, ACTIVITY_PAGE_SIZE)
                                 ? () => setActivityStart(hub.activityStart + ACTIVITY_PAGE_SIZE)
                                 : undefined,
                     }}

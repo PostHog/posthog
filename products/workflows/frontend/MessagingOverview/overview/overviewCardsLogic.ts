@@ -1,8 +1,7 @@
-import { MakeLogicType, actions, afterMount, connect, kea, listeners, path } from 'kea'
+import { MakeLogicType, actions, afterMount, connect, kea, listeners, path, reducers } from 'kea'
 import { loaders } from 'kea-loaders'
 
 import api from 'lib/api'
-import { ApiError } from 'lib/api-error'
 import { dayjs } from 'lib/dayjs'
 import { teamLogic } from 'scenes/teamLogic'
 
@@ -13,15 +12,12 @@ import { hogFlowsSendCalendarRetrieve } from 'products/workflows/frontend/genera
 
 import { CalendarSend, calendarSendsForFlow } from '../../SendCalendar/sendCalendarUtils'
 import { HubUrlState, rangeStart } from '../hubUrl'
+import { apiErrorStatus } from '../messagingMetrics'
 import { messagingOverviewLogic } from '../messagingOverviewLogic'
 
 export const POST_CLICK_LIMIT = 6
 const UPCOMING_DAYS = 30
 const SENDS_PER_SCHEDULE = 3
-
-export function apiErrorStatus(error: unknown): number | null {
-    return error instanceof ApiError && error.status ? error.status : null
-}
 
 export interface UpcomingSends {
     sends: CalendarSend[]
@@ -81,76 +77,12 @@ export interface overviewCardsLogicActions {
         errorObject?: any
     }
     loadPostClickSuccess: (
-        postClick:
-            | {
-                  hasMore?: undefined
-                  sessions?: undefined
-                  status: 'error'
-              }
-            | {
-                  hasMore?: undefined
-                  sessions?: undefined
-                  status: 'forbidden'
-              }
-            | {
-                  hasMore?: undefined
-                  sessions?: undefined
-                  status: 'hidden'
-              }
-            | {
-                  hasMore: boolean
-                  sessions: {
-                      firstPageviewAt: string
-                      hasRecording: boolean | null
-                      messageId: string
-                      sessionId: string
-                      workflowId: string
-                  }[]
-                  status: 'ready'
-              }
-            | {
-                  hasMore?: undefined
-                  sessions?: undefined
-                  status: 'tagging_off'
-              }
-            | null,
+        postClick: PostClickState | null,
         payload?: {
             value: true
         }
     ) => {
-        postClick:
-            | {
-                  hasMore?: undefined
-                  sessions?: undefined
-                  status: 'error'
-              }
-            | {
-                  hasMore?: undefined
-                  sessions?: undefined
-                  status: 'forbidden'
-              }
-            | {
-                  hasMore?: undefined
-                  sessions?: undefined
-                  status: 'hidden'
-              }
-            | {
-                  hasMore: boolean
-                  sessions: {
-                      firstPageviewAt: string
-                      hasRecording: boolean | null
-                      messageId: string
-                      sessionId: string
-                      workflowId: string
-                  }[]
-                  status: 'ready'
-              }
-            | {
-                  hasMore?: undefined
-                  sessions?: undefined
-                  status: 'tagging_off'
-              }
-            | null
+        postClick: PostClickState | null
         payload?: {
             value: true
         }
@@ -166,21 +98,18 @@ export interface overviewCardsLogicActions {
         errorObject?: any
     }
     loadUpcomingSuccess: (
-        upcoming: {
-            capped: false
-            sends: CalendarSend[]
-        } | null,
+        upcoming: UpcomingSends | null,
         payload?: {
             value: true
         }
     ) => {
-        upcoming: {
-            capped: false
-            sends: CalendarSend[]
-        } | null
+        upcoming: UpcomingSends | null
         payload?: {
             value: true
         }
+    }
+    teamChanged: () => {
+        value: true
     }
 }
 
@@ -196,12 +125,13 @@ export const overviewCardsLogic = kea<overviewCardsLogicType>([
     actions({
         loadUpcoming: true,
         loadPostClick: true,
+        teamChanged: true,
     }),
     loaders(({ values }) => ({
         upcoming: [
             null as UpcomingSends | null,
             {
-                loadUpcoming: async (_, breakpoint) => {
+                loadUpcoming: async (_, breakpoint): Promise<UpcomingSends | null> => {
                     if (!values.currentTeamId) {
                         return null
                     }
@@ -236,7 +166,7 @@ export const overviewCardsLogic = kea<overviewCardsLogicType>([
         postClick: [
             null as PostClickState | null,
             {
-                loadPostClick: async (_, breakpoint) => {
+                loadPostClick: async (_, breakpoint): Promise<PostClickState | null> => {
                     if (!values.currentTeamId) {
                         return null
                     }
@@ -285,6 +215,10 @@ export const overviewCardsLogic = kea<overviewCardsLogicType>([
             },
         ],
     })),
+    reducers({
+        upcoming: { teamChanged: () => null },
+        postClick: { teamChanged: () => null },
+    }),
     listeners(({ actions, values }) => {
         let loadedRange = values.hub.range
         let loadedTeamId = values.currentTeamId
@@ -300,6 +234,7 @@ export const overviewCardsLogic = kea<overviewCardsLogicType>([
             loadCurrentTeamSuccess: ({ currentTeam }) => {
                 if (currentTeam && currentTeam.id !== loadedTeamId) {
                     loadedTeamId = currentTeam.id
+                    actions.teamChanged()
                     actions.loadUpcoming()
                     actions.loadPostClick()
                 }

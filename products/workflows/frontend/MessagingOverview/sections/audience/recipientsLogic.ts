@@ -1,6 +1,7 @@
 import { MakeLogicType, actions, afterMount, connect, kea, listeners, path, reducers } from 'kea'
 import { loaders } from 'kea-loaders'
 
+import { dayjs } from 'lib/dayjs'
 import { teamLogic } from 'scenes/teamLogic'
 
 import type { TeamPublicType } from '~/types'
@@ -13,7 +14,8 @@ import {
 import type { TransactionalEmailLogEntryApi } from 'products/messaging/frontend/generated/api.schemas'
 import { personsList } from 'products/persons/frontend/generated/api'
 
-import { apiErrorStatus } from '../../overview/overviewCardsLogic'
+import { apiErrorStatus } from '../../messagingMetrics'
+import { ACTIVITY_DAYS } from '../activity/activityLogic'
 
 export const RECIPIENTS_PAGE_SIZE = 25
 export const SEND_LOOKUP_LIMIT = 10
@@ -21,8 +23,8 @@ const MAX_IDENTIFIERS = 50
 
 /** What the project knows about one address. Null when that lookup failed or wasn't allowed, so the row claims nothing. */
 export interface RecipientStatus {
+    /** The global opt-out from all marketing messages. Topic preferences live under Topics. */
     optedOutOfAll: boolean | null
-    optedOutTopics: number | null
     suppressed: boolean | null
 }
 
@@ -54,13 +56,12 @@ export function emailLocalPart(email: string): string {
     return email.split('@')[0] || email
 }
 
-export function optOutSummary(preferences: unknown): Pick<RecipientStatus, 'optedOutOfAll' | 'optedOutTopics'> {
-    const entries =
-        preferences && typeof preferences === 'object' ? Object.entries(preferences as Record<string, unknown>) : []
-    return {
-        optedOutOfAll: entries.some(([key, value]) => key === '$all' && value === 'OPTED_OUT'),
-        optedOutTopics: entries.filter(([key, value]) => key !== '$all' && value === 'OPTED_OUT').length,
-    }
+function optedOutOfAll(preferences: unknown): boolean {
+    return (
+        !!preferences &&
+        typeof preferences === 'object' &&
+        (preferences as Record<string, unknown>).$all === 'OPTED_OUT'
+    )
 }
 
 async function lookupOrNull<T>(lookup: () => Promise<T>): Promise<T | null> {
@@ -102,50 +103,12 @@ export interface recipientsLogicActions {
         errorObject?: any
     }
     loadRecipientsSuccess: (
-        recipients:
-            | {
-                  count?: undefined
-                  hasMore?: undefined
-                  recipients?: undefined
-                  status: 'error'
-              }
-            | {
-                  count?: undefined
-                  hasMore?: undefined
-                  recipients?: undefined
-                  status: 'forbidden'
-              }
-            | {
-                  count: number | null
-                  hasMore: boolean
-                  recipients: Recipient[]
-                  status: 'ready'
-              }
-            | null,
+        recipients: RecipientsState | null,
         payload?: {
             value: true
         }
     ) => {
-        recipients:
-            | {
-                  count?: undefined
-                  hasMore?: undefined
-                  recipients?: undefined
-                  status: 'error'
-              }
-            | {
-                  count?: undefined
-                  hasMore?: undefined
-                  recipients?: undefined
-                  status: 'forbidden'
-              }
-            | {
-                  count: number | null
-                  hasMore: boolean
-                  recipients: Recipient[]
-                  status: 'ready'
-              }
-            | null
+        recipients: RecipientsState | null
         payload?: {
             value: true
         }
@@ -161,38 +124,12 @@ export interface recipientsLogicActions {
         errorObject?: any
     }
     loadSendLookupSuccess: (
-        sendLookup:
-            | {
-                  sends?: undefined
-                  status: 'error'
-              }
-            | {
-                  sends?: undefined
-                  status: 'forbidden'
-              }
-            | {
-                  sends: TransactionalEmailLogEntryApi[]
-                  status: 'ready'
-              }
-            | null,
+        sendLookup: SendLookupState | null,
         payload?: {
             value: true
         }
     ) => {
-        sendLookup:
-            | {
-                  sends?: undefined
-                  status: 'error'
-              }
-            | {
-                  sends?: undefined
-                  status: 'forbidden'
-              }
-            | {
-                  sends: TransactionalEmailLogEntryApi[]
-                  status: 'ready'
-              }
-            | null
+        sendLookup: SendLookupState | null
         payload?: {
             value: true
         }
@@ -202,6 +139,9 @@ export interface recipientsLogicActions {
     }
     setSearch: (search: string) => {
         search: string
+    }
+    teamChanged: () => {
+        value: true
     }
 }
 
@@ -219,16 +159,17 @@ export const recipientsLogic = kea<recipientsLogicType>([
         loadSendLookup: true,
         setSearch: (search: string) => ({ search }),
         setOffset: (offset: number) => ({ offset }),
+        teamChanged: true,
     }),
     reducers({
-        search: ['', { setSearch: (_, { search }) => search }],
-        offset: [0, { setSearch: () => 0, setOffset: (_, { offset }) => Math.max(offset, 0) }],
+        search: ['', { setSearch: (_, { search }) => search, teamChanged: () => '' }],
+        offset: [0, { setSearch: () => 0, setOffset: (_, { offset }) => Math.max(offset, 0), teamChanged: () => 0 }],
     }),
     loaders(({ values }) => ({
         recipients: [
             null as RecipientsState | null,
             {
-                loadRecipients: async (_, breakpoint) => {
+                loadRecipients: async (_, breakpoint): Promise<RecipientsState | null> => {
                     await breakpoint(300)
                     if (!values.currentTeamId) {
                         return null
@@ -279,15 +220,13 @@ export const recipientsLogic = kea<recipientsLogicType>([
                     const recipients = rows.map((row): Recipient => {
                         const email = personEmail(row.properties)
                         const key = email?.toLowerCase()
-                        const optOut = key && optOuts ? optOutSummary(optOutByEmail.get(key)) : null
                         return {
                             personId: row.uuid,
                             name: row.name,
                             email,
                             lastSeenAt: row.last_seen_at,
                             status: {
-                                optedOutOfAll: optOut?.optedOutOfAll ?? null,
-                                optedOutTopics: optOut?.optedOutTopics ?? null,
+                                optedOutOfAll: key && optOuts ? optedOutOfAll(optOutByEmail.get(key)) : null,
                                 suppressed: key && suppressions ? suppressedEmails.has(key) : null,
                             },
                         }
@@ -299,7 +238,7 @@ export const recipientsLogic = kea<recipientsLogicType>([
         sendLookup: [
             null as SendLookupState | null,
             {
-                loadSendLookup: async (_, breakpoint) => {
+                loadSendLookup: async (_, breakpoint): Promise<SendLookupState | null> => {
                     await breakpoint(300)
                     const search = values.search.trim()
                     if (!values.currentTeamId || !search) {
@@ -309,6 +248,7 @@ export const recipientsLogic = kea<recipientsLogicType>([
                         const response = await transactionalEmailLogList(String(values.currentTeamId), {
                             search,
                             limit: SEND_LOOKUP_LIMIT,
+                            date_from: dayjs().subtract(ACTIVITY_DAYS, 'day').toISOString(),
                         })
                         breakpoint()
                         return { status: 'ready', sends: response.results }
@@ -320,6 +260,10 @@ export const recipientsLogic = kea<recipientsLogicType>([
             },
         ],
     })),
+    reducers({
+        recipients: { teamChanged: () => null },
+        sendLookup: { teamChanged: () => null },
+    }),
     listeners(({ actions, cache }) => ({
         setSearch: () => {
             actions.loadRecipients()
@@ -329,8 +273,8 @@ export const recipientsLogic = kea<recipientsLogicType>([
         loadCurrentTeamSuccess: ({ currentTeam }) => {
             if (currentTeam?.id !== cache.teamId) {
                 cache.teamId = currentTeam?.id
+                actions.teamChanged()
                 actions.loadRecipients()
-                actions.loadSendLookup()
             }
         },
     })),

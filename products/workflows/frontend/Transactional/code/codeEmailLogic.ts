@@ -418,15 +418,28 @@ export const codeEmailLogic = kea<codeEmailLogicType>([
             },
         }
     }),
-    urlToAction(({ actions, values, props }) => ({
-        '/transactional/code-emails/:id': ({ id }, searchParams) => {
+    urlToAction(({ actions, values, props }) => {
+        const showTabFromUrl = (searchParams: Record<string, any>): void => {
             const tab = opensRunLogs(searchParams)
                 ? 'runs'
                 : (CODE_EMAIL_TABS.find((known) => known === searchParams.tab) ?? 'metrics')
-            if (id === props.id && tab !== values.tab) {
+            if (tab !== values.tab) {
                 actions.setTab(tab)
             }
-        },
-    })),
+        }
+        return {
+            '/transactional/code-emails/:id': ({ id }, searchParams) => {
+                if (id === props.id) {
+                    showTabFromUrl(searchParams)
+                }
+            },
+            // The messaging drawer shows this scene under its own URL, with `peek` naming the code email.
+            [urls.messaging()]: (_, searchParams) => {
+                if (searchParams.peek === `code:${props.id}`) {
+                    showTabFromUrl(searchParams)
+                }
+            },
+        }
+    }),
     afterMount(({ actions }) => actions.loadCodeEmail()),
 ])

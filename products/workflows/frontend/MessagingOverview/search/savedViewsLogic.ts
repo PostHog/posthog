@@ -1,11 +1,14 @@
 import { MakeLogicType, actions, afterMount, connect, kea, key, listeners, path, props, reducers, selectors } from 'kea'
 import posthog from 'posthog-js'
 
+import { lemonToast } from '@posthog/lemon-ui'
+
 import { teamLogic } from 'scenes/teamLogic'
 import { userLogic } from 'scenes/userLogic'
 
 import type { TeamPublicType, UserType } from '~/types'
 
+import { persistableActivityQuery } from '../hubUrl'
 import { parseFacetQuery, serializeFacetQuery } from './facetQuery'
 import { FACETS_BY_TABLE, SavedViewTable } from './facets'
 
@@ -32,11 +35,10 @@ export function savedViewsStorageKey(userUuid: string, teamId: number, table: Sa
     return `posthog:messaging:saved-views:v${STORAGE_VERSION}:${userUuid}:${teamId}:${table}`
 }
 
-/** Activity searches match recipient addresses, and a saved view would keep the address in the browser. */
-export function savedViewBlockReason(table: SavedViewTable, query: string): string | null {
-    return table === 'activity' && parseFacetQuery(query, FACETS_BY_TABLE[table]).text.includes('@')
-        ? 'Saved views keep no email addresses. Remove the address from the search to save this view.'
-        : null
+export function savableQuery(table: SavedViewTable, query: string): string {
+    return table === 'activity'
+        ? persistableActivityQuery(query)
+        : serializeFacetQuery(parseFacetQuery(query, FACETS_BY_TABLE[table]))
 }
 
 function cleanView(value: unknown, table: SavedViewTable): SavedView | null {
@@ -48,11 +50,12 @@ function cleanView(value: unknown, table: SavedViewTable): SavedView | null {
         return null
     }
     const trimmedName = name.trim()
-    if (!trimmedName || trimmedName.length > SAVED_VIEW_NAME_MAX_LENGTH || savedViewBlockReason(table, query)) {
+    if (!trimmedName || trimmedName.length > SAVED_VIEW_NAME_MAX_LENGTH) {
         return null
     }
     // A stored query passes through the parser, so a key the bar no longer knows is dropped.
-    return { id, name: trimmedName, query: serializeFacetQuery(parseFacetQuery(query, FACETS_BY_TABLE[table])) }
+    const clean = savableQuery(table, query)
+    return table === 'activity' && !clean ? null : { id, name: trimmedName, query: clean }
 }
 
 /** Reads stored views and drops anything this version would not have written. */
@@ -222,11 +225,14 @@ export const savedViewsLogic = kea<savedViewsLogicType>([
             loadCurrentTeamSuccess: () => actions.loadViews(),
             saveView: ({ name, query }) => {
                 const trimmed = name.trim().slice(0, SAVED_VIEW_NAME_MAX_LENGTH)
-                if (!trimmed || !values.canAddView || savedViewBlockReason(props.table, query)) {
+                const clean = savableQuery(props.table, query)
+                if (!trimmed || !clean || !values.canAddView) {
                     return
                 }
-                const clean = serializeFacetQuery(parseFacetQuery(query, FACETS_BY_TABLE[props.table]))
                 persist([...values.views, { id: newViewId(), name: trimmed, query: clean }], 'saved')
+                if (clean !== serializeFacetQuery(parseFacetQuery(query, FACETS_BY_TABLE[props.table]))) {
+                    lemonToast.info("Saved the filters. Search words aren't saved, so this view doesn't keep them.")
+                }
             },
             renameView: ({ id, name }) => {
                 const trimmed = name.trim().slice(0, SAVED_VIEW_NAME_MAX_LENGTH)

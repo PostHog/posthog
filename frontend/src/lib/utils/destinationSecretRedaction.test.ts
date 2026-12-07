@@ -125,6 +125,21 @@ describe('destination secret redaction', () => {
             '/api/projects/2/messaging_suppressions/suppressions',
         ],
         [
+            'a person search by email and distinct id',
+            '/api/environments/2/persons/?search=person%40example.com&email=person%40example.com&distinct_id=abc&limit=25',
+            '/api/environments/2/persons/?search=redacted&email=redacted&distinct_id=redacted&limit=25',
+        ],
+        [
+            'a person read by id',
+            'https://app.example.com/api/projects/2/persons/0193a1b2-0000-7000-8000-000000000001/',
+            'https://app.example.com/api/projects/2/persons/0193a1b2-0000-7000-8000-000000000001/',
+        ],
+        [
+            'a malformed person lookup',
+            'http://[bad/api/environments/2/persons?email=person%40example.com',
+            'http://[bad/api/environments/2/persons',
+        ],
+        [
             'a malformed absolute URL',
             'http://[bad/api/projects/2/workflow_email_log/?search=person%40example.com',
             'http://[bad/api/projects/2/workflow_email_log/',
@@ -140,14 +155,17 @@ describe('destination secret redaction', () => {
 
         expect(redacted).toEqual({
             name: expectedName,
-            requestBody: '[SessionRecording] body redacted as it holds messaging recipient data',
-            responseBody: '[SessionRecording] body redacted as it holds messaging recipient data',
+            requestBody: '[SessionRecording] body redacted as it holds personal data',
+            responseBody: '[SessionRecording] body redacted as it holds personal data',
         })
     })
 
-    it('leaves requests to paths that only look like messaging paths unchanged', () => {
+    it.each([
+        '/api/projects/2/hog_flows/?search=transactional_email_log',
+        '/api/projects/2/persons_overview/?search=a%40example.com',
+    ])('leaves %s, which only looks like a personal data path, unchanged', (name) => {
         const lookalike = {
-            name: '/api/projects/2/hog_flows/?search=transactional_email_log',
+            name,
             requestBody: null,
             responseBody: '{"results":[]}',
         }

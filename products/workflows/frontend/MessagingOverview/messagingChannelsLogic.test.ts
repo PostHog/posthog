@@ -1,8 +1,11 @@
-import { MOCK_TEAM_ID } from 'lib/api.mock'
+import { MOCK_DEFAULT_TEAM, MOCK_TEAM_ID } from 'lib/api.mock'
 
 import { waitFor } from '@testing-library/react'
 import { getContext } from 'kea'
 import { expectLogic } from 'kea-test-utils'
+
+import { integrationsLogic } from 'lib/integrations/integrationsLogic'
+import { teamLogic } from 'scenes/teamLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -12,6 +15,7 @@ import type { EmailDomainStatusApi } from 'products/integrations/frontend/genera
 import { messagingChannelsLogic } from './messagingChannelsLogic'
 
 const DOMAINS = Array.from({ length: 9 }, (_, index) => `mail${index}.example.com`)
+const ADDED_DOMAIN = 'added.example.com'
 
 function domainStatus(verified: boolean): EmailDomainStatusApi {
     return {
@@ -23,16 +27,19 @@ function domainStatus(verified: boolean): EmailDomainStatusApi {
     }
 }
 
-function useIntegrationMocks(status: (id: number) => Promise<[number, unknown]>): void {
+function useIntegrationMocks(
+    status: (id: number, teamId: number) => Promise<[number, unknown]>,
+    domains: () => string[] = () => DOMAINS
+): void {
     useMocks({
         get: {
             '/api/projects/:team_id/integrations/': () => [
                 200,
                 {
-                    count: DOMAINS.length,
+                    count: domains().length,
                     next: null,
                     previous: null,
-                    results: DOMAINS.map((domain, index) => ({
+                    results: domains().map((domain, index) => ({
                         id: index + 1,
                         kind: 'email',
                         config: { domain, email: `hello@${domain}`, name: 'Example' },
@@ -43,7 +50,8 @@ function useIntegrationMocks(status: (id: number) => Promise<[number, unknown]>)
                     })),
                 },
             ],
-            '/api/projects/:team_id/integrations/:id/email/status/': ({ params }) => status(Number(params.id)),
+            '/api/projects/:team_id/integrations/:id/email/status/': ({ params }) =>
+                status(Number(params.id), Number(params.team_id)),
         },
     })
 }
@@ -111,7 +119,7 @@ describe('messagingChannelsLogic', () => {
         logic.actions.ensureDomainStatuses(MOCK_TEAM_ID)
         await waitFor(() => expect(checks).toBe(4))
 
-        logic.actions.loadDomainStatuses()
+        logic.actions.loadDomainStatuses(MOCK_TEAM_ID)
         await waitFor(() => expect(checks).toBe(8))
         const shown: [boolean, number][] = []
         const stopRecording = getContext().store.subscribe(() =>
@@ -124,6 +132,40 @@ describe('messagingChannelsLogic', () => {
 
         expect([shown.filter(([loading]) => !loading), checks]).toEqual([[[false, DOMAINS.length]], 4 + DOMAINS.length])
         expect(Object.values(logic.values.domainStatuses).every((status) => status?.verified)).toBe(true)
+        logic.unmount()
+    })
+
+    it('checks only a new domain when the integrations refresh, and every domain in another project', async () => {
+        const checkedTeams: number[] = []
+        let domains = DOMAINS
+        useIntegrationMocks(
+            async (id, teamId) => {
+                checkedTeams.push(teamId)
+                return id === 3 ? [500, { detail: 'Server error' }] : [200, domainStatus(true)]
+            },
+            () => domains
+        )
+        initKeaTests()
+        const logic = messagingChannelsLogic()
+        logic.mount()
+        logic.actions.ensureDomainStatuses(MOCK_TEAM_ID)
+        await expectLogic(logic).toDispatchActions(['loadDomainStatusesSuccess']).toFinishAllListeners()
+
+        domains = [...DOMAINS, ADDED_DOMAIN]
+        integrationsLogic.actions.loadIntegrations()
+        await expectLogic(logic).toDispatchActions(['loadIntegrationsSuccess', 'loadDomainStatusesSuccess'])
+        await expectLogic(logic).toFinishAllListeners()
+        const afterRefresh = checkedTeams.length
+        const otherTeamId = MOCK_TEAM_ID + 1
+        teamLogic.actions.loadCurrentTeamSuccess({ ...MOCK_DEFAULT_TEAM, id: otherTeamId })
+        logic.actions.ensureDomainStatuses(otherTeamId)
+        await expectLogic(logic).toDispatchActions(['loadDomainStatusesSuccess']).toFinishAllListeners()
+
+        expect([
+            afterRefresh,
+            [...new Set(checkedTeams.slice(afterRefresh))],
+            Object.keys(logic.values.domainStatuses).length,
+        ]).toEqual([DOMAINS.length + 1, [otherTeamId], DOMAINS.length + 1])
         logic.unmount()
     })
 

@@ -3,19 +3,19 @@ import { Sparkline } from '@posthog/quill-charts'
 import { useChartTheme } from 'lib/charts/hooks'
 
 /**
- * A value with its trend. A rate across several buckets draws as a line. A one-off send, such as a broadcast,
- * has one bucket with sends, so it draws the counts as bars, which reads as when it went out.
+ * A value with the counts behind it over the range. A one-off send, such as a broadcast, has one bucket with
+ * sends, so its counts draw as bars, which reads as when it went out.
  */
 export function MessageMetricCell({
     value,
-    rate,
     counts,
+    oneOff,
     extra,
     'data-attr': dataAttr,
 }: {
     value: string | null
-    rate: number[] | null
     counts: number[] | null
+    oneOff: boolean
     extra?: JSX.Element | null
     'data-attr': string
 }): JSX.Element {
@@ -23,9 +23,7 @@ export function MessageMetricCell({
     if (value === null) {
         return <span className="text-tertiary">-</span>
     }
-    const line = rate && rate.length > 1 ? rate : null
-    const bars = !line && counts?.some((count) => count > 0) ? counts : null
-    const data = line ?? bars
+    const data = counts && counts.length > (oneOff ? 0 : 1) && counts.some((count) => count > 0) ? counts : null
     return (
         <div className="flex flex-col gap-1" data-attr={dataAttr}>
             <span className="flex items-baseline gap-1.5">
@@ -36,7 +34,7 @@ export function MessageMetricCell({
                 <div className="w-24" aria-hidden>
                     <Sparkline
                         data={data}
-                        type={line ? 'line' : 'bar'}
+                        type={oneOff ? 'bar' : 'line'}
                         theme={theme}
                         color={theme.colors[0]}
                         height={20}

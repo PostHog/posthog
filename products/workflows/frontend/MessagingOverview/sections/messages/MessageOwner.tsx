@@ -16,7 +16,7 @@ export function MessageOwner({ owner }: { owner: MessagingOverviewCreatorApi | n
     }
     const name = ownerName(owner)
     return (
-        <Tooltip title={name}>
+        <Tooltip title={<span className="ph-no-capture">{name}</span>}>
             <span className="ph-no-capture flex items-center gap-1.5 whitespace-nowrap" data-attr="messaging-hub-owner">
                 {owner.hedgehog_config?.use_as_profile ? (
                     <ProfilePicture

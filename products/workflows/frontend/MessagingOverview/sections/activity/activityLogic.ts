@@ -1,7 +1,8 @@
-import { MakeLogicType, actions, afterMount, connect, kea, listeners, path, selectors } from 'kea'
+import { MakeLogicType, actions, afterMount, connect, kea, listeners, path, reducers, selectors } from 'kea'
 import { loaders } from 'kea-loaders'
 
 import { dayjs } from 'lib/dayjs'
+import { isUUIDLike } from 'lib/utils/guards'
 import { teamLogic } from 'scenes/teamLogic'
 
 import type { TeamPublicType } from '~/types'
@@ -13,8 +14,8 @@ import type {
 } from 'products/messaging/frontend/generated/api.schemas'
 
 import { ACTIVITY_PAGE_SIZE, HubUrlState } from '../../hubUrl'
+import { apiErrorStatus } from '../../messagingMetrics'
 import { messagingOverviewLogic } from '../../messagingOverviewLogic'
-import { apiErrorStatus } from '../../overview/overviewCardsLogic'
 import { FacetQuery, parseFacetQuery } from '../../search/facetQuery'
 import { ACTIVITY_FACETS } from '../../search/facets'
 
@@ -86,47 +87,18 @@ export interface activityLogicActions {
         errorObject?: any
     }
     loadActivitySuccess: (
-        activity:
-            | {
-                  hasMore?: undefined
-                  rows?: undefined
-                  status: 'error'
-              }
-            | {
-                  hasMore?: undefined
-                  rows?: undefined
-                  status: 'forbidden'
-              }
-            | {
-                  hasMore: boolean
-                  rows: TransactionalEmailLogEntryApi[]
-                  status: 'ready'
-              }
-            | null,
+        activity: ActivityState | null,
         payload?: {
             value: true
         }
     ) => {
-        activity:
-            | {
-                  hasMore?: undefined
-                  rows?: undefined
-                  status: 'error'
-              }
-            | {
-                  hasMore?: undefined
-                  rows?: undefined
-                  status: 'forbidden'
-              }
-            | {
-                  hasMore: boolean
-                  rows: TransactionalEmailLogEntryApi[]
-                  status: 'ready'
-              }
-            | null
+        activity: ActivityState | null
         payload?: {
             value: true
         }
+    }
+    teamChanged: () => {
+        value: true
     }
 }
 
@@ -164,15 +136,24 @@ export const activityLogic = kea<activityLogicType>([
     // Declared without a payload, so callers can trigger the loaders with no argument.
     actions({
         loadActivity: true,
+        teamChanged: true,
     }),
     loaders(({ values }) => ({
         activity: [
             null as ActivityState | null,
             {
-                loadActivity: async (_, breakpoint) => {
+                loadActivity: async (_, breakpoint): Promise<ActivityState | null> => {
                     await breakpoint(1)
                     if (!values.currentTeamId) {
                         return null
+                    }
+                    // The send log rejects a message id that isn't a UUID, so such a filter matches nothing.
+                    if (
+                        values.activityQuery.filters.some(
+                            (filter) => filter.key === 'message' && !isUUIDLike(filter.value)
+                        )
+                    ) {
+                        return { status: 'ready', rows: [], hasMore: false }
                     }
                     try {
                         const response = await transactionalEmailLogList(
@@ -189,8 +170,12 @@ export const activityLogic = kea<activityLogicType>([
             },
         ],
     })),
+    reducers({
+        activity: { teamChanged: () => null },
+    }),
     listeners(({ actions, values }) => {
         let lastKey: string | null = null
+        let loadedTeamId = values.currentTeamId
         const reloadIfChanged = (): void => {
             const key = JSON.stringify([values.currentTeamId, values.hub.activityQuery, values.hub.activityStart])
             if (key !== lastKey) {
@@ -203,7 +188,13 @@ export const activityLogic = kea<activityLogicType>([
             setActivityView: reloadIfChanged,
             setActivityStart: reloadIfChanged,
             setHubFromUrl: reloadIfChanged,
-            loadCurrentTeamSuccess: reloadIfChanged,
+            loadCurrentTeamSuccess: () => {
+                if (values.currentTeamId !== loadedTeamId) {
+                    loadedTeamId = values.currentTeamId
+                    actions.teamChanged()
+                }
+                reloadIfChanged()
+            },
             loadActivity: () => {
                 lastKey = JSON.stringify([values.currentTeamId, values.hub.activityQuery, values.hub.activityStart])
             },

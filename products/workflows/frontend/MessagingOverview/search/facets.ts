@@ -13,7 +13,6 @@ const MESSAGE_STATUS_VALUES: FacetValueOption[] = [
     { value: 'sent', label: 'Sent' },
     { value: 'partially_sent', label: 'Partly sent' },
     { value: 'failed', label: 'Failed' },
-    { value: 'archived', label: 'Archived' },
 ]
 
 /** The facets the messaging overview endpoint filters on. Tags and owners get their values from the loaded overview. */

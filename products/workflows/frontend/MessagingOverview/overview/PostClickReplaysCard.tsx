@@ -59,7 +59,7 @@ export function PostClickReplaysCard(): JSX.Element | null {
             data-attr="messaging-hub-post-click"
         >
             <div className="flex flex-col">
-                <h3 className="m-0 text-sm font-semibold">After the click</h3>
+                <h3 className="m-0 text-sm font-semibold">Post-click session replays</h3>
                 <span className="text-xs text-secondary">
                     Sessions started from tagged links in transactional emails
                 </span>
@@ -98,6 +98,10 @@ export function PostClickReplaysCard(): JSX.Element | null {
                         Open settings
                     </LemonButton>
                 </div>
+            ) : postClick.sessions.length === 0 && postClick.hasMore ? (
+                <span className="py-2 text-xs text-secondary">
+                    No sessions found in the newest clicked sends. Older clicked sends in this range weren't checked.
+                </span>
             ) : postClick.sessions.length === 0 ? (
                 <span className="py-2 text-xs text-secondary">No post-click sessions in this range.</span>
             ) : (

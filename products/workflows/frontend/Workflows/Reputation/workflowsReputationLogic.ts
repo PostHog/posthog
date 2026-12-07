@@ -8,8 +8,10 @@ import { humanFriendlyNumber, percentage } from 'lib/utils/numbers'
 import { canCreateSupportTicket } from 'scenes/max/ticketUtils'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { projectLogic } from 'scenes/projectLogic'
+import { teamLogic } from 'scenes/teamLogic'
 
 import type { BillingType } from '~/types'
+import type { TeamPublicType } from '~/types'
 
 import type { EmailDomainStatusApi } from 'products/integrations/frontend/generated/api.schemas'
 import { hogFlowsReputationRetrieve } from 'products/workflows/frontend/generated/api'
@@ -63,6 +65,7 @@ export interface workflowsReputationLogicValues {
     domainStatuses: Record<string, EmailDomainStatusApi | null> // messagingChannelsLogic
     isCurrentOrganizationNew: boolean // organizationLogic
     currentProjectId: number | null // projectLogic
+    currentTeamId: number | null // teamLogic
     awsReputation: AwsTenantReputationApi | null
     canRequestSendingTierIncrease: boolean
     infrastructureHealth: EmailInfrastructureHealthApi | null
@@ -89,6 +92,13 @@ export interface workflowsReputationLogicActions {
     ) => Partial<SupportFormFields> & {
         target?: 'modal' | 'sidePanel'
     } // supportLogic
+    loadCurrentTeamSuccess: (
+        currentTeam: TeamPublicType | null,
+        payload?: any
+    ) => {
+        currentTeam: TeamPublicType | null
+        payload?: any
+    } // teamLogic
     loadReputation: () => {
         value: true
     }
@@ -115,6 +125,9 @@ export interface workflowsReputationLogicActions {
     }
     setSearch: (search: string) => {
         search: string
+    }
+    teamChanged: () => {
+        value: true
     }
 }
 
@@ -162,13 +175,16 @@ export const workflowsReputationLogic = kea<workflowsReputationLogicType>([
             ['currentProjectId'],
             messagingChannelsLogic,
             ['domainStatuses'],
+            teamLogic,
+            ['currentTeamId'],
         ],
-        actions: [supportLogic, ['openSupportForm']],
+        actions: [supportLogic, ['openSupportForm'], teamLogic, ['loadCurrentTeamSuccess']],
     })),
     actions({
         // Declared here (as well as auto-created by the loader) so kea-typegen sees a payload-less
         // action; without this, TS types the first loader arg as required and callers fail typecheck.
         loadReputation: true,
+        teamChanged: true,
         setSearch: (search: string) => ({ search }),
         requestSendingTierIncrease: (allowance: EmailSendingAllowanceApi) => ({ allowance }),
     }),
@@ -177,6 +193,7 @@ export const workflowsReputationLogic = kea<workflowsReputationLogicType>([
             '',
             {
                 setSearch: (_, { search }) => search,
+                teamChanged: () => '',
             },
         ],
         reputationFailed: [
@@ -192,7 +209,7 @@ export const workflowsReputationLogic = kea<workflowsReputationLogicType>([
         reputationResponse: [
             null as TeamEmailReputationResponseApi | null,
             {
-                loadReputation: async (_, breakpoint) => {
+                loadReputation: async (_, breakpoint): Promise<TeamEmailReputationResponseApi | null> => {
                     if (!values.currentProjectId) {
                         return null
                     }
@@ -207,7 +224,17 @@ export const workflowsReputationLogic = kea<workflowsReputationLogicType>([
             },
         ],
     })),
-    listeners(({ actions, values }) => ({
+    reducers({
+        reputationResponse: { teamChanged: () => null },
+    }),
+    listeners(({ actions, values, cache }) => ({
+        loadCurrentTeamSuccess: ({ currentTeam }) => {
+            if (currentTeam?.id !== cache.teamId) {
+                cache.teamId = currentTeam?.id
+                actions.teamChanged()
+                actions.loadReputation()
+            }
+        },
         // Search filters server-side (the response is capped to the worst 50 workflows), so each
         // keystroke needs a reload — debounced via the loader's own breakpoint on rapid typing.
         setSearch: async (_, breakpoint) => {
@@ -297,7 +324,8 @@ export const workflowsReputationLogic = kea<workflowsReputationLogicType>([
             (context: ReputationContext): ReputationAction[] => reputationActions(context),
         ],
     }),
-    afterMount(({ actions }) => {
+    afterMount(({ actions, values, cache }) => {
+        cache.teamId = values.currentTeamId
         actions.loadReputation()
     }),
 ])

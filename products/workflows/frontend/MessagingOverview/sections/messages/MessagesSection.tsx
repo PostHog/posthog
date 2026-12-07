@@ -16,7 +16,7 @@ import { WorkflowTagsCell } from '../../../Workflows/WorkflowTagsCell'
 import { peekForMessage } from '../../drawer/messagingDrawerLogic'
 import { PeekLink } from '../../drawer/PeekLink'
 import { clickRowLink } from '../../drawer/rowLink'
-import { MESSAGES_PAGE_SIZE } from '../../hubUrl'
+import { MESSAGES_PAGE_SIZE, canPageForward } from '../../hubUrl'
 import { MessagingDelta } from '../../MessagingDelta'
 import { MessagingKindIcon } from '../../MessagingKindIcon'
 import {
@@ -28,7 +28,6 @@ import {
     messageTone,
     noDeviceRate,
     openRate,
-    perSendSeries,
     sentCount,
 } from '../../messagingMetrics'
 import { messagingOverviewLogic } from '../../messagingOverviewLogic'
@@ -47,6 +46,10 @@ const BUILT_IN_VIEWS: { id: string; name: string }[] = [
     { id: 'paused', name: 'Paused' },
     { id: 'drafts', name: 'Drafts' },
 ]
+
+function isOneOff(message: MessagingMessageApi): boolean {
+    return (message.sent_series ?? []).filter((count) => count > 0).length <= 1
+}
 
 function rateText(rate: number | null): string | null {
     return rate === null ? null : percentage(rate, 1)
@@ -119,12 +122,13 @@ export function MessagesSection({ overview }: { overview: MessagingOverviewApi }
         {
             title: 'Sent',
             key: 'sent',
-            tooltip: 'Emails and push notifications sent, against the range before.',
+            tooltip:
+                'Emails and push notifications sent, against the range before. The trend shows sends over the range.',
             render: (_, message) => (
                 <MessageMetricCell
                     value={humanFriendlyNumber(sentCount(message.counts))}
-                    rate={message.sent_series && message.sent_series.length > 1 ? message.sent_series : null}
                     counts={message.sent_series}
+                    oneOff={isOneOff(message)}
                     extra={<MessagingDelta deltaPct={message.sent_delta_pct} />}
                     data-attr="messaging-hub-cell-sent"
                 />
@@ -133,14 +137,15 @@ export function MessagesSection({ overview }: { overview: MessagingOverviewApi }
         {
             title: 'Bounce',
             key: 'bounce',
-            tooltip: 'Emails that bounced, per email sent. For push-only messages, sends with no eligible device.',
+            tooltip:
+                'Emails that bounced, per email sent. For push-only messages, sends with no eligible device. The trend shows bounces over the range.',
             render: (_, message) => {
                 const pushOnly = !message.channels.includes('email')
                 return (
                     <MessageMetricCell
                         value={rateText(pushOnly ? noDeviceRate(message.counts) : bounceRate(message.counts))}
-                        rate={pushOnly ? null : perSendSeries(message.bounce_series, message.sent_series)}
                         counts={pushOnly ? null : message.bounce_series}
+                        oneOff={isOneOff(message)}
                         extra={pushOnly ? <span className="text-xs text-tertiary">No eligible device</span> : null}
                         data-attr="messaging-hub-cell-bounce"
                     />
@@ -150,12 +155,13 @@ export function MessagesSection({ overview }: { overview: MessagingOverviewApi }
         {
             title: 'Open rate',
             key: 'open',
-            tooltip: 'Opens per email sent with tracking on, plus push opens per push sent.',
+            tooltip:
+                'Opens per email sent with tracking on, plus push opens per push sent. The trend shows opens over the range.',
             render: (_, message) => (
                 <MessageMetricCell
                     value={rateText(openRate(message.counts))}
-                    rate={perSendSeries(message.open_series, message.sent_series)}
                     counts={message.open_series}
+                    oneOff={isOneOff(message)}
                     data-attr="messaging-hub-cell-open"
                 />
             ),
@@ -163,12 +169,12 @@ export function MessagesSection({ overview }: { overview: MessagingOverviewApi }
         {
             title: 'Click rate',
             key: 'click',
-            tooltip: 'Link clicks per email sent with tracking on.',
+            tooltip: 'Link clicks per email sent with tracking on. The trend shows clicks over the range.',
             render: (_, message) => (
                 <MessageMetricCell
                     value={rateText(clickRate(message.counts))}
-                    rate={perSendSeries(message.click_series, message.sent_series)}
                     counts={message.click_series}
+                    oneOff={isOneOff(message)}
                     data-attr="messaging-hub-cell-click"
                 />
             ),
@@ -192,7 +198,7 @@ export function MessagesSection({ overview }: { overview: MessagingOverviewApi }
                 <div className="ph-no-capture click-outside-block min-w-28" data-attr="messaging-hub-tags">
                     <WorkflowTagsCell
                         tags={message.tags}
-                        canEdit={!editDisabled && message.status !== 'archived'}
+                        canEdit={!editDisabled}
                         onChange={(tags) => updateMessageTags(message.workflow_id, tags)}
                         onTagClick={addTagFilter}
                     />
@@ -223,8 +229,10 @@ export function MessagesSection({ overview }: { overview: MessagingOverviewApi }
                 builtIns={builtIns}
                 activeViewId={hub.messagesView ?? 'all'}
                 query={hub.messagesQuery}
-                onSelect={(viewId, saved) =>
-                    saved ? setMessagesView(saved.id, saved.query) : setMessagesView(viewId === 'all' ? null : viewId)
+                onSelect={(viewId, saved, query) =>
+                    saved
+                        ? setMessagesView(saved.id, saved.query)
+                        : setMessagesView(viewId === 'all' ? null : viewId, query)
                 }
             />
             <LemonTable<MessagingMessageApi>
@@ -252,7 +260,8 @@ export function MessagesSection({ overview }: { overview: MessagingOverviewApi }
                             ? () => setMessagesStart(hub.messagesStart - MESSAGES_PAGE_SIZE)
                             : undefined,
                     onForward:
-                        hub.messagesStart + MESSAGES_PAGE_SIZE < overview.count
+                        hub.messagesStart + MESSAGES_PAGE_SIZE < overview.count &&
+                        canPageForward(hub.messagesStart, MESSAGES_PAGE_SIZE)
                             ? () => setMessagesStart(hub.messagesStart + MESSAGES_PAGE_SIZE)
                             : undefined,
                 }}

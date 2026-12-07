@@ -68,12 +68,13 @@ function SectionContent({ section, overview }: { section: HubSection; overview: 
 }
 
 function OverviewGate({ section }: { section: HubSection }): JSX.Element {
-    const { overview, overviewLoading, overviewFailed, hasNoMessages } = useValues(messagingOverviewLogic)
+    const { overview, overviewLoading, overviewFailed, overviewStale, hasNoMessages } =
+        useValues(messagingOverviewLogic)
     const { refreshOverview } = useActions(messagingOverviewLogic)
 
-    if (!overview) {
-        if (overviewFailed && !overviewLoading) {
-            return (
+    if (overviewFailed && !overviewLoading && (!overview || overviewStale)) {
+        return (
+            <div data-attr="messaging-hub-load-error">
                 <LemonBanner
                     type="error"
                     action={{
@@ -81,12 +82,13 @@ function OverviewGate({ section }: { section: HubSection }): JSX.Element {
                         onClick: refreshOverview,
                         'data-attr': 'messaging-hub-load-retry',
                     }}
-                    data-attr="messaging-hub-load-error"
                 >
                     Couldn't load your messages.
                 </LemonBanner>
-            )
-        }
+            </div>
+        )
+    }
+    if (!overview) {
         return (
             <div className="flex flex-col gap-4" data-attr="messaging-hub-loading">
                 <LemonSkeleton className="h-64 w-full" />

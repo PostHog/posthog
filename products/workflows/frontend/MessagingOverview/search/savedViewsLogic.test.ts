@@ -45,17 +45,18 @@ describe('savedViewsLogic', () => {
         ])
     })
 
-    it('drops a stored activity view that holds an email address', () => {
+    it('reads only the filters of a stored activity view, and drops one that is only search words', () => {
         const key = savedViewsStorageKey(MOCK_DEFAULT_USER.uuid, MOCK_TEAM_ID, 'activity')
         store(key, {
             version: 1,
             views: [
                 { id: 'person', name: 'Person', query: 'status:failed someone@example.com' },
-                { id: 'failed', name: 'Failed', query: 'status:failed' },
+                { id: 'address', name: 'Address', query: 'someone@example.com' },
+                { id: 'lookalike', name: 'Lookalike', query: 'message:someone@example.com' },
             ],
         })
 
-        expect(readSavedViews(key, 'activity').map((view) => view.id)).toEqual(['failed'])
+        expect(readSavedViews(key, 'activity')).toEqual([{ id: 'person', name: 'Person', query: 'status:failed' }])
     })
 
     it('keeps at most the saved view limit', () => {
@@ -85,19 +86,22 @@ describe('savedViewsLogic', () => {
         remounted.unmount()
     })
 
-    it('refuses to save an activity view whose search holds an email address', async () => {
+    it.each<[string, string, string | null]>([
+        ['saves the filters without the search words', 'status:bounced someone@example.com', 'status:bounced'],
+        ['saves nothing when only search words remain', 'someone@example.com', null],
+    ])('for an activity view, %s', async (_, query, saved) => {
         initKeaTests()
         const logic = savedViewsLogic({ table: 'activity' })
         logic.mount()
 
-        await expectLogic(logic, () =>
-            logic.actions.saveView('Someone', 'status:bounced someone@example.com')
-        ).toFinishAllListeners()
+        await expectLogic(logic, () => logic.actions.saveView('Someone', query)).toFinishAllListeners()
+        const stored =
+            window.localStorage.getItem(savedViewsStorageKey(MOCK_DEFAULT_USER.uuid, MOCK_TEAM_ID, 'activity')) ?? ''
 
-        expect([
-            logic.values.views,
-            window.localStorage.getItem(savedViewsStorageKey(MOCK_DEFAULT_USER.uuid, MOCK_TEAM_ID, 'activity')),
-        ]).toEqual([[], null])
+        expect([logic.values.views.map((view) => view.query), stored.includes('example.com')]).toEqual([
+            saved === null ? [] : [saved],
+            false,
+        ])
         logic.unmount()
     })
 

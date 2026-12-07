@@ -7,6 +7,7 @@ import { LemonButton, LemonTag } from '@posthog/lemon-ui'
 import { humanFriendlyNumber, percentage } from 'lib/utils/numbers'
 
 import type {
+    MessagingAttentionReasonEnumApi,
     MessagingAttentionRowApi,
     MessagingHealthApi,
     MessagingOverviewApi,
@@ -50,9 +51,17 @@ function projectAlerts(
             onAction: () => goTo('health'),
         })
     }
-    const rates = [
+    const rates: {
+        key: string
+        reason: MessagingAttentionReasonEnumApi
+        label: string
+        rate: number | null
+        max: number
+        digits: number
+    }[] = [
         {
             key: 'bounce',
+            reason: 'bounce_rate_high',
             label: 'Hard bounce rate',
             rate: health.hard_bounce_rate,
             max: health.max_bounce_rate,
@@ -60,14 +69,15 @@ function projectAlerts(
         },
         {
             key: 'complaints',
+            reason: 'complaint_rate_high',
             label: 'Spam complaints',
             rate: health.complaint_rate,
             max: health.max_complaint_rate,
             digits: 2,
         },
     ]
-    for (const { key, label, rate, max, digits } of rates) {
-        if (rate !== null && rate >= max / 2) {
+    for (const { key, reason, label, rate, max, digits } of rates) {
+        if (rate !== null && health.status_reasons.includes(reason)) {
             alerts.push({
                 key,
                 tone: rate >= max ? 'danger' : 'warning',
@@ -125,19 +135,22 @@ function messageAlert(message: MessagingAttentionRowApi, onOpen: () => void): Al
 /** What needs someone now: project limits from the overview, domains whose checks already ran, and the flagged messages. */
 export function AlertsRail({ overview }: { overview: MessagingOverviewApi }): JSX.Element {
     const { domainStatuses } = useValues(messagingChannelsLogic)
-    const { setSection, setMessagesView } = useActions(messagingOverviewLogic)
+    const { setSection } = useActions(messagingOverviewLogic)
     const { openPeek } = useActions(messagingDrawerLogic)
 
     const unverified = Object.entries(domainStatuses)
         .filter(([, status]) => status && !status.verified)
         .map(([domain]) => domain)
+    const forProject = projectAlerts(overview.health, unverified, (section) => setSection(section))
     const alerts = [
-        ...projectAlerts(overview.health, unverified, (section) => setSection(section)),
+        ...forProject,
         ...overview.attention.map((message) =>
             messageAlert(message, () => openPeek(peekForMessage(message), message.name))
         ),
     ]
     const shown = alerts.slice(0, SHOWN)
+    // The overview lists only the first few flagged messages, so the count comes from the Needs attention tab.
+    const total = forProject.length + (overview.tab_counts.needs_attention ?? overview.attention.length)
 
     return (
         <section
@@ -146,9 +159,9 @@ export function AlertsRail({ overview }: { overview: MessagingOverviewApi }): JS
         >
             <div className="flex items-center gap-2">
                 <h3 className="m-0 text-sm font-semibold">Needs attention</h3>
-                {alerts.length > 0 && (
+                {total > 0 && (
                     <LemonTag type="warning" size="small">
-                        {alerts.length}
+                        {humanFriendlyNumber(total)}
                     </LemonTag>
                 )}
                 {overview.attention.length > 0 && (
@@ -157,10 +170,7 @@ export function AlertsRail({ overview }: { overview: MessagingOverviewApi }): JS
                         type="tertiary"
                         sideIcon={<IconArrowRight />}
                         className="ml-auto"
-                        onClick={() => {
-                            setSection('messages')
-                            setMessagesView('needs_attention')
-                        }}
+                        onClick={() => setSection('messages', null, 'needs_attention')}
                         data-attr="messaging-hub-alerts-see-all"
                     >
                         All in Messages
@@ -207,8 +217,8 @@ export function AlertsRail({ overview }: { overview: MessagingOverviewApi }): JS
                             </button>
                         </li>
                     ))}
-                    {alerts.length > SHOWN && (
-                        <li className="text-center text-xs text-tertiary">{`${alerts.length - SHOWN} more`}</li>
+                    {total > shown.length && (
+                        <li className="text-center text-xs text-tertiary">{`${humanFriendlyNumber(total - shown.length)} more`}</li>
                     )}
                 </ul>
             )}

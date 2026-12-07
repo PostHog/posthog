@@ -6,7 +6,7 @@ import { LemonButton, LemonDialog, LemonInput, LemonMenu, LemonTabs } from '@pos
 import { LemonField } from 'lib/lemon-ui/LemonField'
 
 import type { SavedViewTable } from './facets'
-import { SAVED_VIEW_NAME_MAX_LENGTH, SavedView, savedViewBlockReason, savedViewsLogic } from './savedViewsLogic'
+import { SAVED_VIEW_NAME_MAX_LENGTH, SavedView, savableQuery, savedViewsLogic } from './savedViewsLogic'
 
 export interface BuiltInView {
     id: string
@@ -48,7 +48,8 @@ export function SavedViewTabs({
     builtIns: BuiltInView[]
     activeViewId: string
     query: string
-    onSelect: (viewId: string, view: SavedView | null) => void
+    /** `query` is set when the selection should also replace the search, such as after deleting the active view. */
+    onSelect: (viewId: string, view: SavedView | null, query?: string) => void
 }): JSX.Element {
     const logic = savedViewsLogic({ table })
     const { views, canAddView } = useValues(logic)
@@ -58,8 +59,8 @@ export function SavedViewTabs({
     const overflow = views.slice(VISIBLE_SAVED_VIEWS)
     const activeOverflow = overflow.find((view) => view.id === activeViewId)
     const activeSaved = views.find((view) => view.id === activeViewId)
-    const matchesSaved = views.some((view) => view.query === query)
-    const blockReason = savedViewBlockReason(table, query)
+    const savable = savableQuery(table, query)
+    const matchesSaved = views.some((view) => view.query === savable)
     const select = (id: string): void => onSelect(id, views.find((view) => view.id === id) ?? null)
 
     return (
@@ -128,7 +129,7 @@ export function SavedViewTabs({
                                                 status: 'danger',
                                                 onClick: () => {
                                                     deleteView(activeSaved.id)
-                                                    onSelect(builtIns[0].id, null)
+                                                    onSelect(builtIns[0].id, null, '')
                                                 },
                                             },
                                             secondaryButton: { children: 'Cancel' },
@@ -144,14 +145,12 @@ export function SavedViewTabs({
                             />
                         </LemonMenu>
                     )}
-                    {query && !matchesSaved && (
+                    {savable && !matchesSaved && (
                         <LemonButton
                             size="xsmall"
                             type="secondary"
                             icon={<IconPlus />}
-                            disabledReason={
-                                blockReason ?? (canAddView ? undefined : 'Delete a saved view to save another')
-                            }
+                            disabledReason={canAddView ? undefined : 'Delete a saved view to save another'}
                             onClick={() => openNameDialog('Save view', '', (name) => saveView(name, query))}
                             data-attr={`messaging-hub-${table}-view-save`}
                         >

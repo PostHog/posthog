@@ -1,4 +1,5 @@
 import { dayjs } from 'lib/dayjs'
+import { isUUIDLike } from 'lib/utils/guards'
 
 import { parseFacetQuery, serializeFacetQuery } from './search/facetQuery'
 import { ACTIVITY_FACETS } from './search/facets'
@@ -29,7 +30,7 @@ type HubUrlKey = (typeof HUB_URL_KEYS)[number]
 export const DEFAULT_RANGE: HubRange = '7d'
 export const MESSAGES_PAGE_SIZE = 25
 export const ACTIVITY_PAGE_SIZE = 50
-const MAX_START = 10_000
+export const MAX_OFFSET = 10_000
 const MAX_QUERY_LENGTH = 500
 
 export interface HubUrlState {
@@ -64,12 +65,16 @@ function text(value: unknown): string {
     return typeof value === 'string' ? value.slice(0, MAX_QUERY_LENGTH) : ''
 }
 
-function start(value: unknown, pageSize: number): number {
+export function pageStart(value: unknown, pageSize: number): number {
     const number = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : 0
-    if (!Number.isSafeInteger(number) || number <= 0 || number > MAX_START) {
+    if (!Number.isSafeInteger(number) || number <= 0 || number > MAX_OFFSET) {
         return 0
     }
     return number - (number % pageSize)
+}
+
+export function canPageForward(start: number, pageSize: number): boolean {
+    return start + pageSize <= MAX_OFFSET
 }
 
 function viewId(value: unknown): string | null {
@@ -83,10 +88,10 @@ export function hubStateFromSearchParams(searchParams: Record<string, unknown>):
         sub: section === 'audience' ? oneOf(AUDIENCE_SUBS, searchParams.sub) : null,
         range: oneOf(HUB_RANGES, searchParams.range) ?? DEFAULT_RANGE,
         messagesQuery: text(searchParams.mq),
-        messagesStart: start(searchParams.ms, MESSAGES_PAGE_SIZE),
+        messagesStart: pageStart(searchParams.ms, MESSAGES_PAGE_SIZE),
         messagesView: viewId(searchParams.mview),
-        activityQuery: text(searchParams.aq),
-        activityStart: start(searchParams.as, ACTIVITY_PAGE_SIZE),
+        activityQuery: persistableActivityQuery(text(searchParams.aq)),
+        activityStart: pageStart(searchParams.as, ACTIVITY_PAGE_SIZE),
         activityView: viewId(searchParams.aview),
     }
 }
@@ -112,7 +117,7 @@ export function hubSearchParams(state: HubUrlState): Partial<Record<HubUrlKey, s
     if (state.messagesView) {
         params.mview = state.messagesView
     }
-    const activityQuery = urlSafeActivityQuery(state.activityQuery)
+    const activityQuery = persistableActivityQuery(state.activityQuery)
     if (activityQuery) {
         params.aq = activityQuery
     }
@@ -125,17 +130,24 @@ export function hubSearchParams(state: HubUrlState): Partial<Record<HubUrlKey, s
     return params
 }
 
-/** Activity searches by recipient address. The address stays in the page, never in the URL, which analytics and replays record. */
-export function urlSafeActivityQuery(query: string): string {
-    const parsed = parseFacetQuery(query, ACTIVITY_FACETS)
-    return parsed.text.includes('@') ? serializeFacetQuery({ filters: parsed.filters, text: '' }) : query
+/**
+ * The part of an Activity search that may leave the page: its status, clicked and message filters, with a message id
+ * that is a real id. Typed words search recipient addresses, so they stay in memory and never reach the URL or a
+ * saved view, which analytics and replays record.
+ */
+export function persistableActivityQuery(query: string): string {
+    const { filters } = parseFacetQuery(query, ACTIVITY_FACETS)
+    return serializeFacetQuery({
+        filters: filters.filter((filter) => filter.key !== 'message' || isUUIDLike(filter.value)),
+        text: '',
+    })
 }
 
-/** Reads the URL against the current state, keeping an address search the URL leaves out on purpose. */
+/** Reads the URL against the current state, keeping the search words the URL leaves out on purpose. */
 export function mergeHubStateFromUrl(fromUrl: HubUrlState, current: HubUrlState): HubUrlState {
     const hiddenActivity =
-        current.activityQuery !== urlSafeActivityQuery(current.activityQuery) &&
-        fromUrl.activityQuery === urlSafeActivityQuery(current.activityQuery)
+        current.activityQuery !== persistableActivityQuery(current.activityQuery) &&
+        fromUrl.activityQuery === persistableActivityQuery(current.activityQuery)
     return hiddenActivity ? { ...fromUrl, activityQuery: current.activityQuery } : fromUrl
 }
 

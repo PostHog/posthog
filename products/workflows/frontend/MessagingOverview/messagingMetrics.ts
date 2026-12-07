@@ -1,5 +1,4 @@
-import { isUUIDLike } from 'lib/utils/guards'
-import { urls } from 'scenes/urls'
+import { ApiError } from 'lib/api-error'
 
 import type {
     MessagingAttentionReasonEnumApi,
@@ -8,6 +7,10 @@ import type {
     MessagingMessageApi,
     MessagingOverviewKindEnumApi,
 } from 'products/workflows/frontend/generated/api.schemas'
+
+export function apiErrorStatus(error: unknown): number | null {
+    return error instanceof ApiError && error.status ? error.status : null
+}
 
 export const KIND_LABELS: Record<MessagingOverviewKindEnumApi, string> = {
     workflow: 'Workflow',
@@ -57,15 +60,6 @@ export function ratio(part: number, whole: number): number | null {
     return whole > 0 ? part / whole : null
 }
 
-/** Each bucket's count per send, so a rate column's sparkline follows the rate rather than the volume. A bucket with no sends has no rate, so it is left out. */
-export function perSendSeries(part: number[] | null, sent: number[] | null): number[] | null {
-    if (!part || !sent || part.length !== sent.length) {
-        return null
-    }
-    const series = part.flatMap((value, index) => (sent[index] > 0 ? [value / sent[index]] : []))
-    return series.length > 0 ? series : null
-}
-
 export function sentCount(counts: MessagingCountsApi): number {
     return counts.email_sent + counts.push_sent
 }
@@ -95,53 +89,6 @@ export function noDeviceRate(
     counts: Pick<MessagingCountsApi, 'push_sent' | 'push_skipped' | 'push_failed'>
 ): number | null {
     return ratio(counts.push_skipped, counts.push_sent + counts.push_skipped + counts.push_failed)
-}
-
-export function messageEditorHref(
-    message: Pick<MessagingMessageApi, 'kind' | 'is_code_send' | 'code_email_id' | 'template_id' | 'workflow_id'>
-): string {
-    if (message.kind === 'broadcast') {
-        return urls.broadcast(message.workflow_id)
-    }
-    if (message.is_code_send && message.code_email_id) {
-        return urls.transactionalCodeEmail(message.code_email_id)
-    }
-    // The template id comes from saved workflow JSON, so anything but a UUID could steer the link to another route.
-    if (message.kind === 'transactional' && message.template_id && isUUIDLike(message.template_id)) {
-        return urls.transactionalTemplate(message.template_id)
-    }
-    return urls.workflow(message.workflow_id, 'workflow')
-}
-
-const TRIGGER_LABELS: Record<string, string> = {
-    event: 'When an event happens',
-    webhook: 'When a webhook is called',
-    manual: 'When someone runs it by hand',
-    tracking_pixel: 'When a tracking pixel loads',
-    schedule: 'On a schedule',
-    api: 'When your code calls the API',
-    cohort: 'For people in a cohort',
-    batch: 'For a batch of people',
-    'data-warehouse-table': 'For rows in a data warehouse table',
-}
-
-export interface MessagingTrigger {
-    type: string
-    label: string
-    eventNames: string[]
-}
-
-export function workflowTrigger(trigger: unknown): MessagingTrigger | null {
-    if (!trigger || typeof trigger !== 'object' || !('type' in trigger) || typeof trigger.type !== 'string') {
-        return null
-    }
-    const filters = 'filters' in trigger ? (trigger.filters as { events?: unknown } | null) : null
-    const events = Array.isArray(filters?.events) ? (filters.events as { name?: string; id?: string }[]) : []
-    return {
-        type: trigger.type,
-        label: Object.hasOwn(TRIGGER_LABELS, trigger.type) ? TRIGGER_LABELS[trigger.type] : trigger.type,
-        eventNames: events.map((event) => event?.name ?? event?.id ?? '').filter(Boolean),
-    }
 }
 
 /** How loudly a message asks for attention: a failure or paused email is red, any other reason amber. */

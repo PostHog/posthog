@@ -1,6 +1,6 @@
 import { useActions, useValues } from 'kea'
+import { useEffect } from 'react'
 
-import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { messagingChannelsLogic } from './messagingChannelsLogic'
@@ -9,9 +9,9 @@ import { messagingChannelsLogic } from './messagingChannelsLogic'
 export function useDomainChecks(): void {
     const { currentTeamId } = useValues(teamLogic)
     const { ensureDomainStatuses } = useActions(messagingChannelsLogic)
-    useOnMountEffect(() => {
+    useEffect(() => {
         if (currentTeamId) {
             ensureDomainStatuses(currentTeamId)
         }
-    })
+    }, [currentTeamId, ensureDomainStatuses])
 }

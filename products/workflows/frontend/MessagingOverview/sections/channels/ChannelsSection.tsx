@@ -99,7 +99,7 @@ export function ChannelsSection(): JSX.Element {
                             value={totalSends === null ? '-' : humanFriendlyNumber(totalSends)}
                             detail={
                                 volume?.status === 'forbidden'
-                                    ? 'Needs access to people'
+                                    ? 'Needs access to workflows'
                                     : volume?.status === 'error'
                                       ? "Couldn't load"
                                       : `Last ${VOLUME_DAYS} days`

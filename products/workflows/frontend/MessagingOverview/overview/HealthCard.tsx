@@ -36,15 +36,17 @@ function RateTile({
     label,
     rate,
     limit,
+    flagged = false,
     help,
 }: {
     label: string
     rate: number | null
     limit: number | null
+    flagged?: boolean
     help: string
 }): JSX.Element {
-    const atRisk = rate !== null && limit !== null && rate >= limit
-    const nearRisk = rate !== null && limit !== null && !atRisk && rate >= limit / 2
+    const atRisk = flagged && rate !== null && limit !== null && rate >= limit
+    const nearRisk = flagged && !atRisk
     return (
         <Tooltip title={help}>
             <div className="flex min-w-0 flex-col gap-0.5 rounded-md bg-surface-secondary px-2.5 py-2">
@@ -158,12 +160,14 @@ function HealthFront({
                     label="Hard bounce rate"
                     rate={health.hard_bounce_rate}
                     limit={health.max_bounce_rate}
+                    flagged={health.status_reasons.includes('bounce_rate_high')}
                     help={`Emails the recipient's server refused for good. Sending is at risk from ${percentage(health.max_bounce_rate, 1)}.`}
                 />
                 <RateTile
                     label="Spam complaint rate"
                     rate={health.complaint_rate}
                     limit={health.max_complaint_rate}
+                    flagged={health.status_reasons.includes('complaint_rate_high')}
                     help={`Emails people marked as spam. Sending is at risk from ${percentage(health.max_complaint_rate, 2)}.`}
                 />
                 <RateTile

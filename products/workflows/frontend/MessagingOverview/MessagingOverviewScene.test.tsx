@@ -1,19 +1,22 @@
+import { MOCK_DEFAULT_TEAM, MOCK_TEAM_ID } from 'lib/api.mock'
+
 import '@testing-library/jest-dom'
 
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { Provider, useActions, useMountedLogic } from 'kea'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
-import posthog from 'posthog-js'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
+import { teamLogic } from 'scenes/teamLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
 import type {
+    MessagingAttentionReasonEnumApi,
     MessagingCountsApi,
     MessagingMessageApi,
     MessagingOverviewApi,
@@ -35,6 +38,7 @@ import { TRIGGER_PREFILL_PARAM } from '../Workflows/workflowTriggerPrefill'
 import { HUB_URL_KEYS } from './hubUrl'
 import { messagingOverviewLogic } from './messagingOverviewLogic'
 import { MessagingOverviewScene } from './MessagingOverviewScene'
+import { activityLogic } from './sections/activity/activityLogic'
 
 jest.mock('posthog-js')
 
@@ -129,7 +133,7 @@ const MESSAGES = [
     }),
 ]
 
-function overview(): MessagingOverviewApi {
+function overview(overrides: Partial<MessagingOverviewApi> = {}): MessagingOverviewApi {
     const labels = ['2026-11-29T00:00:00Z', '2026-11-30T00:00:00Z']
     return {
         date_from: labels[0],
@@ -171,6 +175,7 @@ function overview(): MessagingOverviewApi {
         })),
         available_tags: [],
         available_owners: [],
+        ...overrides,
     }
 }
 
@@ -178,6 +183,7 @@ type Reply = [number, unknown]
 
 describe('MessagingOverviewScene', () => {
     let overviewRequests: URLSearchParams[]
+    let overviewReply: () => Reply | Promise<Reply>
     let activityRequests: URLSearchParams[]
     let otherHubRequests: string[]
     let activityReply: Reply
@@ -206,21 +212,14 @@ describe('MessagingOverviewScene', () => {
         return removeProjectIdIfPresent(router.values.location.pathname)
     }
 
-    function arrivals(): unknown[] {
-        return jest
-            .mocked(posthog.capture)
-            .mock.calls.filter(([event]) => event === 'messaging surface viewed')
-            .map(([, properties]) => properties)
-    }
-
     beforeEach(() => {
         overviewRequests = []
+        overviewReply = () => [200, overview()]
         activityRequests = []
         otherHubRequests = []
         activityReply = [200, { results: [], has_more: false }]
         impactReply = [200, { sessions: [], has_more: false, link_tagging_enabled: true }]
         recordingsReply = [200, { results: {} }]
-        jest.mocked(posthog.capture).mockClear()
         const other = (name: string, reply: () => Reply) => (): Reply => {
             otherHubRequests.push(name)
             return reply()
@@ -229,7 +228,7 @@ describe('MessagingOverviewScene', () => {
             get: {
                 '/api/projects/:team_id/hog_flows/messaging_overview/': ({ request }) => {
                     overviewRequests.push(new URL(request.url).searchParams)
-                    return [200, overview()]
+                    return overviewReply()
                 },
                 '/api/projects/:team_id/transactional_email_log/': ({ request }) => {
                     activityRequests.push(new URL(request.url).searchParams)
@@ -287,7 +286,7 @@ describe('MessagingOverviewScene', () => {
         expect(screen.queryByText(/Jump to/)).not.toBeInTheDocument()
     })
 
-    it('counts one overview arrival while the person moves between sections', async () => {
+    it('loads the overview once while the person moves between sections', async () => {
         open('/messaging')
         await waitFor(() => element('messaging-hub-overview'))
 
@@ -296,7 +295,79 @@ describe('MessagingOverviewScene', () => {
         }
 
         await waitFor(() => expect(router.values.searchParams).toEqual({}))
-        expect(arrivals()).toEqual([{ surface: 'overview', via: 'home', flag_enabled: true }])
+        await expectLogic(messagingOverviewLogic).toFinishAllListeners()
+        expect(overviewRequests).toHaveLength(1)
+    })
+
+    it('shows an error, not the last overview, when a refresh for new filters fails', async () => {
+        open('/messaging')
+        await waitFor(() => element('messaging-hub-overview'))
+
+        overviewReply = () => [500, { detail: 'Server error' }]
+        messagingOverviewLogic.actions.setRange('30d')
+
+        await waitFor(() => element('messaging-hub-load-error'))
+        expect(document.querySelector('[data-attr="messaging-hub-overview"]')).toBeNull()
+    })
+
+    it("drops the last project's overview and asks again after a project switch", async () => {
+        open('/messaging')
+        await waitFor(() => element('messaging-hub-overview'))
+        let release = (): void => {}
+        overviewReply = () =>
+            new Promise((resolve) => {
+                release = () => resolve([200, overview()])
+            })
+
+        teamLogic.actions.loadCurrentTeamSuccess({ ...MOCK_DEFAULT_TEAM, id: MOCK_TEAM_ID + 1 })
+
+        await waitFor(() => element('messaging-hub-loading'))
+        expect([overviewRequests.length, document.querySelector('[data-attr="messaging-hub-overview"]')]).toEqual([
+            2,
+            null,
+        ])
+        release()
+        await waitFor(() => element('messaging-hub-overview'))
+    })
+
+    it.each<[string, MessagingAttentionReasonEnumApi[], string[]]>([
+        ['a rate the overview did not flag', [], []],
+        ['a rate the overview flagged', ['bounce_rate_high'], ['Hard bounce rate at 3%']],
+    ])('lists %s in the attention rail', async (_, reasons, titles) => {
+        const base = overview()
+        overviewReply = () => [
+            200,
+            overview({
+                health: { ...base.health, hard_bounce_rate: 0.03, status_reasons: reasons },
+                tab_counts: { ...base.tab_counts, needs_attention: 14 },
+            }),
+        ]
+        open('/messaging')
+
+        await waitFor(() => element('messaging-hub-alerts'))
+        expect([
+            [...element('messaging-hub-alerts').querySelectorAll('[data-attr="messaging-hub-alert"]')].map(
+                (alert) => alert.querySelector('.font-semibold')?.textContent
+            ),
+            element('messaging-hub-alerts').querySelector('.LemonTag')?.textContent,
+        ]).toEqual([titles, String(14 + titles.length)])
+    })
+
+    it('keeps Activity search words out of the URL and asks for nothing on a message filter that is not an id', async () => {
+        open('/messaging?section=activity')
+        await waitFor(() => expect(activityRequests).toHaveLength(1))
+
+        await expectLogic(activityLogic, () =>
+            messagingOverviewLogic.actions.setActivityQuery('message:someone@example.com')
+        ).toDispatchActions(['loadActivitySuccess'])
+        messagingOverviewLogic.actions.setActivityQuery('status:failed someone@example.com')
+
+        await waitFor(() => expect(activityRequests).toHaveLength(2))
+        expect([
+            activityRequests[1].get('search'),
+            activityRequests[1].get('status'),
+            router.values.searchParams.aq,
+        ]).toEqual(['someone@example.com', 'failed', 'status:failed'])
     })
 
     it('sends the search bar filters to the server, from the URL and from a typed chip', async () => {
@@ -360,6 +431,12 @@ describe('MessagingOverviewScene', () => {
             'No post-click sessions in this range.',
         ],
         [
+            'only the newest clicked sends were read',
+            [200, { sessions: [], has_more: true, link_tagging_enabled: true }],
+            [200, { results: {} }],
+            "Older clicked sends in this range weren't checked.",
+        ],
+        [
             'the person cannot query project data',
             [403, { detail: 'You do not have permission to perform this action.' }],
             [200, { results: {} }],
@@ -385,7 +462,7 @@ describe('MessagingOverviewScene', () => {
             [200, { results: { 'session-1': true } }],
             'Welcome series',
         ],
-    ])('shows the after-the-click card when %s', async (_, impact, recordings, text) => {
+    ])('shows the post-click replays card when %s', async (_, impact, recordings, text) => {
         impactReply = impact
         recordingsReply = recordings
         open('/messaging')
@@ -423,6 +500,13 @@ describe('MessagingOverviewScene', () => {
             ])
         }
     )
+
+    it('opens an email sent from code in the drawer on the tab its link names', async () => {
+        open(`/messaging?section=messages&peek=code:${CODE_EMAIL_ID}&tab=sends`)
+
+        await screen.findByText('Code email sends tab')
+        expect(codeEmailLogic({ id: CODE_EMAIL_ID }).values.tab).toBe('sends')
+    })
 
     it('owns no URL key that a scene in the drawer reads', () => {
         const embeddedSceneKeys = [
