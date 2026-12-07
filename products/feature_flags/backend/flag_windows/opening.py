@@ -4,6 +4,8 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
+from posthog.constants import GROUP_TYPES_LIMIT
+
 from products.feature_flags.backend.exposure_change import (
     ExposureChange,
     ExposureChangeKind,
@@ -50,6 +52,16 @@ def watched_edit(
         enables=ExposureChangeKind.ENABLED in change.kinds,
         conditions=() if change.kinds & _FLAG_WIDE_KINDS else _moved_conditions(before, after),
     )
+
+
+def has_group_column(config: FlagExposureConfig) -> bool:
+    """The flag API accepts any group type index, but events hold a `$group_N` column only for the indexes below
+    `GROUP_TYPES_LIMIT`. The scoring query of a window on another index fails, which stops the scoring of every window
+    of the team, so such an edit opens no window."""
+    # A config that is not a mapping is unreadable, and the classification of its edit already opens no window for it.
+    filters = config.filters if isinstance(config.filters, Mapping) else {}
+    index = group_type_index(filters.get("aggregation_group_type_index"))
+    return index is None or 0 <= index < GROUP_TYPES_LIMIT
 
 
 def _moved_conditions(before: FlagExposureConfig, after: FlagExposureConfig) -> tuple[WatchedCondition, ...]:

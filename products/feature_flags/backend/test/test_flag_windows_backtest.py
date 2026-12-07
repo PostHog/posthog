@@ -16,6 +16,7 @@ from django.test import SimpleTestCase
 
 from parameterized import param, parameterized
 
+from posthog.constants import GROUP_TYPES_LIMIT
 from posthog.exceptions import ClickHouseQueryTimeOut
 from posthog.models import Team
 from posthog.models.activity_logging.activity_log import ActivityLog
@@ -60,12 +61,14 @@ def _flag(
     active: bool = True,
     payloads: Mapping[str, Any] | None = None,
     variants: Sequence[Mapping[str, Any]] | None = None,
+    aggregation: int | None = None,
 ) -> FlagExposureConfig:
     filters: dict[str, Any] = {
+        "aggregation_group_type_index": aggregation,
         "groups": [
             {"properties": [{"key": f"plan_{index}", "value": "pro", "type": "person"}], "rollout_percentage": rollout}
             for index, rollout in enumerate(rollouts)
-        ]
+        ],
     }
     if payloads is not None:
         filters["payloads"] = payloads
@@ -157,6 +160,16 @@ class TestFindCandidates(SimpleTestCase):
         assert [window.edit.id for window in candidates.windows] == ["entry-1"]
         assert (candidates.windows[0].rollback is not None) == rollback
         assert candidates.misses == ()
+
+    def test_a_raise_on_a_group_type_without_a_column_opens_no_window(self) -> None:
+        history = _history(
+            (None, _flag(10, aggregation=GROUP_TYPES_LIMIT), None),
+            (timedelta(0), _flag(25, aggregation=GROUP_TYPES_LIMIT), None),
+        )
+
+        candidates = find_candidates([history], EDITED_AT, EDITED_AT + timedelta(days=1), DEFAULT_PARAMETERS)
+
+        assert candidates.windows == ()
 
     @parameterized.expand(
         [

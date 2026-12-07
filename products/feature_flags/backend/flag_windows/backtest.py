@@ -59,7 +59,7 @@ from products.feature_flags.backend.flag_windows.errors import ErrorBucket, Erro
 from products.feature_flags.backend.flag_windows.exposure import ExposureBucket, exposure_by_bucket
 from products.feature_flags.backend.flag_windows.history import FlagHistory, FlagVersion, config_before
 from products.feature_flags.backend.flag_windows.last_values import LastValueBucket, last_values_by_bucket
-from products.feature_flags.backend.flag_windows.opening import watched_edit
+from products.feature_flags.backend.flag_windows.opening import has_group_column, watched_edit
 from products.feature_flags.backend.flag_windows.query import ConditionMatch, QueryLimits, WatchedEdit, query_limits
 from products.feature_flags.backend.flag_windows.score import HourExcess, excess_by_hour
 from products.feature_flags.backend.flag_windows.window import (
@@ -196,10 +196,13 @@ def find_candidates(
             try:
                 change = classify_exposure_change(before=before, after=version.config)
                 directions[index] = change.direction
-                if change.direction == ExposureDirection.RAISES:
+                watchable = has_group_column(version.config)
+                if change.direction == ExposureDirection.RAISES and watchable:
                     flag_windows.append(_window(history, index, before, change, parameters))
-                elif change.direction == ExposureDirection.LOWERS and (
-                    successor := _successor(history, index, flag_windows, parameters)
+                elif (
+                    change.direction == ExposureDirection.LOWERS
+                    and watchable
+                    and (successor := _successor(history, index, flag_windows, parameters))
                 ):
                     flag_windows.append(successor)
             except ConfigFormatError:
