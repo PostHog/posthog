@@ -221,6 +221,10 @@ class DataWarehouseManagedViewSet(CreatedMetaFields, UpdatedMetaFields, UUIDTMod
                 saved_query.sync_frequency_interval = None
                 saved_query.incremental_config = incremental_config_by_view[view.name]
 
+                if saved_query.id in redefined_ids:
+                    # The materialized-view access gate reads this to tell a stored copy from a newer definition.
+                    saved_query.query_updated_at = timezone.now()
+
                 if created:
                     saved_query.save()
                 else:
