@@ -83,19 +83,10 @@ export async function getPersonPushNotifications(
 }
 
 // Same-origin URL — used as an `<iframe src>` so the browser carries session auth.
-export function getMessageAssetContentUrl(
-    hogFlowId: HogFlow['id'],
-    invocationId: string,
-    actionId: string,
-    loadImages = false
-): string {
+export function getMessageAssetContentUrl(hogFlowId: HogFlow['id'], invocationId: string, actionId: string): string {
     return new ApiRequest()
         .hogFlow(hogFlowId)
         .withAction('assets/content')
-        .withQueryString({
-            invocation_id: invocationId,
-            action_id: actionId,
-            ...(loadImages ? { load_images: true } : {}),
-        })
+        .withQueryString({ invocation_id: invocationId, action_id: actionId })
         .assembleFullUrl(true)
 }

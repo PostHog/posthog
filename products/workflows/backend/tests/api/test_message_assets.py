@@ -190,14 +190,6 @@ class TestMessageAssets(ClickhouseTestMixin, APIBaseTest):
         assert "sandbox" in res["Content-Security-Policy"]
         assert res["X-Content-Type-Options"] == "nosniff"
 
-    @parameterized.expand([("", "img-src data:;"), ("&load_images=true", "img-src https: data:;")])
-    def test_content_loads_remote_images_only_once_asked(self, query: str, img_src: str):
-        self._seed("inv-1", action_id="step-a")
-
-        res = self.client.get(f"{self._base()}/assets/content/?invocation_id=inv-1&action_id=step-a{query}")
-
-        assert img_src in res["Content-Security-Policy"]
-
     def test_content_returns_latest_version_html(self):
         self._seed("inv-1", action_id="step-a", html="<p>old</p>", version=1)
         self._seed("inv-1", action_id="step-a", html="<p>new</p>", version=2)

@@ -101,12 +101,6 @@ class MessageAssetContentRequestSerializer(serializers.Serializer):
         default="",
         help_text="The email step (action node) that sent the email. Defaults to empty for standalone email sends.",
     )
-    load_images = serializers.BooleanField(
-        required=False,
-        default=False,
-        help_text="Let the email load images from other sites. Off by default, so viewing the email doesn't contact "
-        "the sites its images are on.",
-    )
 
 
 class PersonMessageAssetsRequestSerializer(serializers.Serializer):

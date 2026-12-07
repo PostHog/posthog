@@ -32,6 +32,25 @@ describe('emailPreviewDocument', () => {
         expect(doc.head.querySelector('base')?.getAttribute('target')).toBe('_blank')
     })
 
+    it.each([
+        ['a refresh', '<meta http-equiv="Refresh" content="0;url=https://attacker.example/">'],
+        ['a preconnect hint', '<link rel="preconnect" href="https://attacker.example">'],
+        ['a dns prefetch hint', '<link rel="DNS-Prefetch" href="//attacker.example">'],
+        ['a prefetch', '<link rel="prefetch" href="https://attacker.example/p">'],
+        ['a hint in a template', '<template><link rel="preconnect" href="https://attacker.example"></template>'],
+        [
+            'a refresh in a declarative shadow root',
+            '<div><template shadowrootmode="open"><meta http-equiv="refresh" content="0;url=https://attacker.example/"></template></div>',
+        ],
+    ])('drops %s, which no policy directive covers', (_name, tag) => {
+        const output = emailPreviewDocument(`<html><head>${tag}</head><body><p>Hi</p>${tag}</body></html>`, {
+            loadRemote: true,
+        })
+
+        expect(output).not.toContain('attacker.example')
+        expect(preview(`<p>Hi</p>${tag}`).body.textContent).toBe('Hi')
+    })
+
     it('loads only images once a person asks', () => {
         const policy = policyOf(preview(PIXEL, true)) ?? ''
 

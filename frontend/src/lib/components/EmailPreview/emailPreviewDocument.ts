@@ -6,21 +6,48 @@ const BLOCKED_POLICY =
 const IMAGES_POLICY =
     "default-src 'none'; style-src 'unsafe-inline'; img-src data: https:; font-src data:; base-uri 'none'; form-action 'none'"
 
+// No policy directive covers these. A refresh navigates the frame, which a sandbox without allow-scripts already
+// refuses, and a connection hint can open a connection to its host. Removing them backs up the sandbox; the policy
+// above stays the boundary for everything else, so a tag that survives this removal still loads nothing.
+const OUTSIDE_THE_POLICY =
+    'meta[http-equiv="refresh" i], link[rel~="preconnect" i], link[rel~="dns-prefetch" i], link[rel~="prefetch" i], link[rel~="prerender" i]'
+
 // A doctype at the very start decides the rendering mode, so the policy goes right after it. Only the whitespace the
 // HTML tokenizer skips counts: anything else before the doctype starts the body, and a policy there would be ignored.
 const LEADING_DOCTYPE = /^[\t\n\f\r ]*<!doctype[^>]*>/i
 
+function doctypeOf(doc: Document): string {
+    const { doctype } = doc
+    if (!doctype) {
+        return ''
+    }
+    const publicId = doctype.publicId ? ` PUBLIC "${doctype.publicId}"` : ''
+    const systemId = doctype.systemId ? `${doctype.publicId ? '' : ' SYSTEM'} "${doctype.systemId}"` : ''
+    return `<!DOCTYPE ${doctype.name}${publicId}${systemId}>`
+}
+
+function removeOutsideThePolicy(root: ParentNode): void {
+    root.querySelectorAll(OUTSIDE_THE_POLICY).forEach((element) => element.remove())
+    // A template's content, a declarative shadow root included, is a separate fragment that the query above skips.
+    root.querySelectorAll('template').forEach((template) => removeOutsideThePolicy(template.content))
+}
+
 /**
  * Builds the document a sandboxed email preview frame renders, with remote resources blocked until `loadRemote`.
  *
- * The policy is written as the first tag of the document rather than placed by parsing the email. The frame's own
- * parser reads it before any of the email's markup, so it lands in the head however that markup is written. A later
- * policy in the email can only narrow it, because every policy in a document applies. The base target opens links in
- * a new tab, which a sandbox without allow-popups refuses, so a click can't navigate the preview.
+ * The policy is written as the first tag of the final document rather than placed inside the parsed email. The
+ * frame's own parser reads it before any of the email's markup, so it lands in the head however that markup is
+ * written or re-parsed. A later policy in the email can only narrow it, because every policy in a document applies.
+ * The base target opens links in a new tab, which a sandbox without allow-popups refuses, so a click can't navigate
+ * the preview.
  */
 export function emailPreviewDocument(html: string, { loadRemote }: { loadRemote: boolean }): string {
+    const doc = new DOMParser().parseFromString(html, 'text/html')
+    removeOutsideThePolicy(doc)
+    const email = doctypeOf(doc) + doc.documentElement.outerHTML
+
     const policy = loadRemote ? IMAGES_POLICY : BLOCKED_POLICY
     const head = `<meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="referrer" content="no-referrer"><base target="_blank">`
-    const doctype = LEADING_DOCTYPE.exec(html)?.[0] ?? ''
-    return doctype + head + html.slice(doctype.length)
+    const doctype = LEADING_DOCTYPE.exec(email)?.[0] ?? ''
+    return doctype + head + email.slice(doctype.length)
 }

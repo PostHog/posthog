@@ -16,6 +16,10 @@ describe('EmailViewerModal', () => {
         useMocks({
             get: {
                 '/api/projects/:team_id/workflow_email_log/:id/': [404, { detail: 'Not found.' }],
+                '/api/projects/:team_id/hog_flows/:id/assets/content/': [
+                    200,
+                    '<img src="https://images.example.com/logo.png?to=ada%40example.com">',
+                ],
             },
         })
         initKeaTests()
@@ -34,7 +38,7 @@ describe('EmailViewerModal', () => {
 
     afterEach(() => cleanup())
 
-    it('keeps the rendered email loaded when switching to activity and back', async () => {
+    it('frames the sent email with remote images blocked, and keeps it loaded across tabs', async () => {
         render(
             <Provider>
                 <EmailViewerModal
@@ -53,6 +57,8 @@ describe('EmailViewerModal', () => {
         fireEvent.click(emailTab)
 
         expect(screen.getByTitle('Rendered email')).toBe(email)
+        expect(email.getAttribute('src')).toBeNull()
+        expect(email.getAttribute('srcdoc')).toContain('img-src data:;')
     })
 
     it.each([
