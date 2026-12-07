@@ -152,7 +152,7 @@ export interface BuildOptionsParams {
   budgetGuard?: RunBudgetGuard;
   /** Per-session context wiki mount — prevents global process.env mutation. */
   contextWiki?: ContextWikiEnv;
-  unattended?: boolean;
+  background?: boolean;
 }
 
 export function buildSystemPrompt(
@@ -211,7 +211,7 @@ function buildEnvironment(
   contextWiki?: ContextWikiEnv,
   machineAuth?: MachineClaudeAuth,
   contextWindow?: ContextWindowChoice,
-  unattended?: boolean,
+  background?: boolean,
 ): Record<string, string> {
   // SDK 0.3.142 made MCP servers connect in the background by default. That
   // default is what we want: a slow or unreachable user MCP server (PostHog
@@ -236,7 +236,7 @@ function buildEnvironment(
     ...(mcpNonblocking !== undefined && {
       MCP_CONNECTION_NONBLOCKING: mcpNonblocking,
     }),
-    ...(unattended && {
+    ...(background && {
       CLAUDE_CODE_SILENT_TURN_REMINDER: "0",
       CLAUDE_CODE_TODO_REMINDER_MODE: "off",
     }),
@@ -833,7 +833,7 @@ export function buildSessionOptions(params: BuildOptionsParams): Options {
       params.contextWiki,
       params.machineAuth,
       params.contextWindow,
-      params.unattended,
+      params.background,
     ),
     hooks: buildHooks(
       params.userProvidedOptions?.hooks,

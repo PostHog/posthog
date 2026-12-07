@@ -3527,7 +3527,7 @@ export class ClaudeAcpAgent extends BaseAcpAgent {
       machineAuth: this.options?.machineAuth,
       bedrockGatewayVariant,
       contextWiki: this.options?.contextWiki,
-      unattended: meta?.mode === "background",
+      background: meta?.mode === "background",
       onTaskStateChange: async () => {
         await this.client.sessionUpdate({
           sessionId,
