@@ -1,3 +1,4 @@
+// oxlint-disable-next-line react-doctor/use-lazy-motion
 import { AnimatePresence, motion } from 'motion/react'
 
 import { LemonSwitch } from '@posthog/lemon-ui'
@@ -22,8 +23,11 @@ export function ScreenEditorCard({ title, enabled, onToggle, children }: ScreenE
             <AnimatePresence initial={false}>
                 {enabled && (
                     <motion.div
+                        // oxlint-disable-next-line react-doctor/no-layout-property-animation
                         initial={{ height: 0, opacity: 0 }}
+                        // oxlint-disable-next-line react-doctor/no-layout-property-animation
                         animate={{ height: 'auto', opacity: 1 }}
+                        // oxlint-disable-next-line react-doctor/no-layout-property-animation
                         exit={{ height: 0, opacity: 0 }}
                         transition={{ duration: 0.2, ease: [0.25, 1, 0.5, 1] }}
                     >

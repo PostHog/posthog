@@ -789,6 +789,7 @@ CREDENTIAL_AUTH_TYPES: Mapping[str, str] = {
     "mailosaur": "token",
     "mailtrap": "token",
     "mantle": "credentials",
+    "manus": "token",
     "manychat": "credentials",
     "marketo": "credentials",
     "marketstack": "token",

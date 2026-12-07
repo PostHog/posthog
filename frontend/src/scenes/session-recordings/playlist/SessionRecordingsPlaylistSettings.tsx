@@ -14,12 +14,7 @@ import { sessionRecordingCollectionsLogic } from 'scenes/session-recordings/coll
 
 import { AccessControlLevel, AccessControlResourceType, RecordingUniversalFilters } from '~/types'
 
-import {
-    useAutoplayMenuItems,
-    useHideRecordingsMenuItems,
-    useLayoutMenuItems,
-    useTimestampFormatMenuItems,
-} from './listViewMenuItems'
+import { useAutoplayMenuItems, useHideRecordingsMenuItems, useTimestampFormatMenuItems } from './listViewMenuItems'
 import {
     DELETE_CONFIRMATION_TEXT,
     MAX_SELECTED_RECORDINGS,
@@ -170,13 +165,11 @@ function ListViewMenu({
     const sortItems = useSortMenuItems(filters, setFilters)
     const hideItems = useHideRecordingsMenuItems()
     const timestampItems = useTimestampFormatMenuItems()
-    const layoutItems = useLayoutMenuItems()
 
     const items: LemonMenuItems = [
         { title: 'Sort by', items: sortItems },
         { title: 'Show', items: hideItems },
         { title: 'Timestamps', items: timestampItems },
-        ...(layoutItems.length ? [{ title: 'Layout', items: layoutItems }] : []),
     ]
 
     return (

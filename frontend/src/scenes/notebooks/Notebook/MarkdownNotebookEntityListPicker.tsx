@@ -108,6 +108,7 @@ export function MarkdownNotebookEntityListPicker({
             width: 32,
             render: function renderAction() {
                 return (
+                    // oxlint-disable-next-line react-doctor/no-transition-all
                     <IconPlus className="text-muted text-xl opacity-40 group-hover:opacity-100 group-hover:text-success transition-all" />
                 )
             },
