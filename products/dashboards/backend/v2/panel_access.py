@@ -128,7 +128,12 @@ def _panel_products(panel: dict[str, Any]) -> set[tuple[str, int | None]]:
 
 
 def _project(value: Any) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
+    # The renderer is JavaScript, so it reads 42.0 as project 42.
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not 0 < value <= 2**53 - 1 or (isinstance(value, float) and not value.is_integer()):
+        return None
+    return int(value)
 
 
 def check_panel_access(old_spec: Any, new_spec: Any, can_access: CanAccess) -> None:
