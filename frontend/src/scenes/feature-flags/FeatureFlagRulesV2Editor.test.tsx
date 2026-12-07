@@ -119,6 +119,9 @@ const NUMBER_FLAG = {
     },
 }
 
+const branchKeywords = (): (string | null)[] =>
+    Array.from(document.querySelectorAll('[data-attr="rules-v2-branch-keyword"]'), (keyword) => keyword.textContent)
+
 async function renderEditor(id: number): Promise<void> {
     const pageLogic = featureFlagLogic({ id })
     pageLogic.mount()
@@ -171,6 +174,18 @@ describe('FeatureFlagRulesV2Editor', () => {
             const secondRule = screen.getByLabelText('Rule 2')
             expect(secondRule).toHaveAttribute('role', 'group')
             expect(within(secondRule).getByLabelText('Rollout percentage')).toHaveValue('20')
+        })
+
+        it('reads the rules as one if, else if, else chain, in their current order', async () => {
+            expect(branchKeywords()).toEqual(['If', 'Else if', 'Else'])
+
+            openRuleMenu(0)
+            fireEvent.click(await screen.findByText('Move down'))
+
+            await waitFor(() => expect(rules().map((rule) => rule.id)).toEqual(['rule-rollout', 'rule-beta']))
+            expect(within(screen.getByLabelText('Rule 1')).getByText('If')).toBeInTheDocument()
+            expect(within(screen.getByLabelText('Rule 2')).getByText('Else if')).toBeInTheDocument()
+            expect(screen.getByLabelText('Rule 2 description')).toHaveValue('Beta users')
         })
 
         it('offers only true and false as the default value', () => {
@@ -399,6 +414,15 @@ describe('FeatureFlagRulesV2Editor', () => {
             featureFlagRulesV2EditorLogic({ id: 12 }).actions.setConfig({ default_value: null })
 
             await waitFor(() => expect(screen.getByLabelText('Default value')).toHaveValue(null))
+        })
+
+        it('drops the Else keyword once no rule is left', async () => {
+            expect(branchKeywords()).toEqual(['If', 'Else'])
+
+            fireEvent.click(screen.getByLabelText('Rule 1 actions'))
+            fireEvent.click(await screen.findByText('Delete rule'))
+
+            await waitFor(() => expect(branchKeywords()).toEqual([]))
         })
 
         it('moves focus to the first rule type after deleting the last rule', async () => {

@@ -27,6 +27,7 @@ import {
     RulesV2RuleNumber,
     RulesV2RuleRow,
     RulesV2ShadowedWarning,
+    rulesV2BranchKeyword,
     rulesV2ReachedPercentage,
     rulesV2RolloutMissText,
     rulesV2RuleTypeMenuLabel,
@@ -295,7 +296,11 @@ export const RulesV2RuleEditor = memo(function RulesV2RuleEditor({
                     </LemonBanner>
                 )}
                 <RulesV2ShadowedWarning shadowedBy={shadowedBy} subjects={subjects} />
-                <RulesV2RuleRow label="If" aside={<RulesV2MatchCountText count={count} subjects={subjects} />}>
+                <RulesV2RuleRow
+                    label={rulesV2BranchKeyword(index)}
+                    branch
+                    aside={<RulesV2MatchCountText count={count} subjects={subjects} />}
+                >
                     <div className="flex flex-wrap items-center gap-2">
                         {properties.length === 0 && <span className="leading-7">All {subjects.plural}</span>}
                         <PropertyFilters

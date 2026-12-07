@@ -107,21 +107,36 @@ export function RulesV2RuleNumber({ index, muted }: { index: number; muted?: boo
     )
 }
 
+export function rulesV2BranchKeyword(index: number): string {
+    return index === 0 ? 'If' : 'Else if'
+}
+
+const ROW_LABEL = 'text-xxs font-semibold uppercase tracking-wide text-muted leading-7'
+const BRANCH_LABEL = 'text-xs font-bold uppercase tracking-wide text-default'
+
 /** One labelled line of a rule card. The labels line up into a column, so a card reads as "if … serve …". */
 export function RulesV2RuleRow({
     label,
+    branch,
     children,
     aside,
     className,
 }: {
     label: string
+    /** The label is an if, else if or else keyword, set apart so the chain reads down the page. */
+    branch?: boolean
     children: React.ReactNode
     aside?: React.ReactNode
     className?: string
 }): JSX.Element {
     return (
         <div className={clsx('grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-3 items-start', className)}>
-            <span className="text-xxs font-semibold uppercase tracking-wide text-muted leading-7">{label}</span>
+            <span
+                className={branch ? clsx(BRANCH_LABEL, 'leading-7') : ROW_LABEL}
+                data-attr={branch ? 'rules-v2-branch-keyword' : undefined}
+            >
+                {label}
+            </span>
             <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 min-h-7">
                 <div className="flex flex-col gap-1 min-w-0 flex-1">{children}</div>
                 {aside && <div className="shrink-0 text-xs text-secondary leading-7">{aside}</div>}
@@ -306,10 +321,12 @@ export function RulesV2DefaultStep({
     children,
     subjects,
     rules,
+    branch,
 }: {
     children: React.ReactNode
     subjects: Noun
     rules: Parameters<typeof rulesV2CatchAllRule>[0]
+    branch?: boolean
 }): JSX.Element {
     const hasRules = rules.length > 0
     const catchAllRule = rulesV2CatchAllRule(rules)
@@ -318,9 +335,18 @@ export function RulesV2DefaultStep({
             className="rounded border border-dashed bg-surface-secondary px-3 py-2.5 flex flex-wrap items-center gap-x-3 gap-y-2"
             data-attr="rules-v2-default-step"
         >
-            <span className="inline-flex items-center justify-center shrink-0 size-6 rounded-full text-secondary">
-                <IconCornerDownRight className="text-base" />
-            </span>
+            {branch && hasRules ? (
+                <span
+                    className={clsx(BRANCH_LABEL, 'w-[4.5rem] shrink-0 self-start leading-5')}
+                    data-attr="rules-v2-branch-keyword"
+                >
+                    Else
+                </span>
+            ) : (
+                <span className="inline-flex items-center justify-center shrink-0 size-6 rounded-full text-secondary">
+                    <IconCornerDownRight className="text-base" />
+                </span>
+            )}
             <div className="flex flex-col min-w-0 flex-1">
                 <span className="font-semibold">
                     {hasRules ? `All other ${subjects.plural}` : `All ${subjects.plural}`}

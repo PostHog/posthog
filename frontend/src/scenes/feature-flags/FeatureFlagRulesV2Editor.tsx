@@ -398,7 +398,9 @@ export function FeatureFlagRulesV2Editor({ id }: FeatureFlagLogicProps): JSX.Ele
                         <div className="rounded border border-dashed p-3 flex flex-col gap-2 text-xs text-secondary">
                             <span className="font-semibold text-default text-sm">How rules work</span>
                             <ol className="m-0 pl-4 flex flex-col gap-1 list-decimal">
-                                <li>Rules are checked from the top. Drag a rule to change its place.</li>
+                                <li>
+                                    Rules read from the top, like if … else if … else. Drag a rule to change its place.
+                                </li>
                                 <li>
                                     A rule first checks its conditions. A {subjects.singular} who doesn't match moves on
                                     to the next rule.
@@ -451,7 +453,7 @@ export function FeatureFlagRulesV2Editor({ id }: FeatureFlagLogicProps): JSX.Ele
                             buttonRef={addRuleRef}
                         />
                         <RulesV2Connector />
-                        <RulesV2DefaultStep subjects={subjects} rules={rules}>
+                        <RulesV2DefaultStep subjects={subjects} rules={rules} branch>
                             <div className="flex flex-col gap-1">
                                 <RulesV2ValueInput
                                     aria-label="Default value"
