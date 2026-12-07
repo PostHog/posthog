@@ -45,7 +45,7 @@ Use a domain with mail servers. MailDev catches the email, so nothing reaches th
 Metrics arrive through Kafka and ClickHouse, a few seconds after the action.
 Wait for the chart or counter to load with a `wait_for`, and read the number in the contact sheet.
 A local stack that has not run ClickHouse migration 0404 can count a workflow run twice. Its ClickHouse has two Kafka tables, `kafka_app_metrics2` and `kafka_app_metrics2_ws`, that read the same topic into `app_metrics2`.
-Run `hogli migrations:clickhouse` to drop the second one: it sets `DEBUG=1`, and a run without it records the migration without dropping anything.
+Run `hogli migrations:clickhouse` to drop the second one: it sets `DEBUG=1`, which puts a stack without `CLOUD_DEPLOYMENT` in local mode. Outside local and E2E mode, such as with `DEBUG=0` and no `CLOUD_DEPLOYMENT`, a run records migration 0404 without dropping anything, and a later run skips it.
 When a number is off in a take, reset and record again rather than share it, or keep the counter out of the shot.
 
 ## The local stack lost its data
