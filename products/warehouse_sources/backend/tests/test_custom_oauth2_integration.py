@@ -77,6 +77,22 @@ class TestCustomOAuth2Integration(BaseTest):
         assert fresh.config["refreshed_at"] > 0
         assert fresh.errors == ""
 
+    @parameterized.expand([("observed_empty_token", None), ("observed_stale_token", "stale-token")])
+    @patch(f"{AUTH_MODULE}.make_tracked_session")
+    def test_refresh_reuses_the_token_another_caller_minted_first(self, _name, observed_token, mock_session):
+        mock_session.return_value.post.return_value = _token_response(
+            payload={"access_token": "minted-1", "expires_in": 3600, "refresh_token": "refresh-rotated"}
+        )
+        integration = self._make_integration(sensitive_config={"access_token": observed_token})
+        first, second = self._reload(integration), self._reload(integration)
+
+        first.refresh_and_persist(stale_access_token=observed_token)
+        token = second.refresh_and_persist(stale_access_token=observed_token)
+
+        assert token == "minted-1"
+        assert mock_session.return_value.post.call_count == 1
+        assert self._reload(integration).sensitive_config["refresh_token"] == "refresh-rotated"
+
     @patch(f"{AUTH_MODULE}.make_tracked_session")
     def test_refresh_and_persist_keeps_refresh_token_when_not_rotated(self, mock_session):
         # A non-rotating provider returns no refresh_token in the response; the stored one must survive

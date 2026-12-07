@@ -1,5 +1,6 @@
 import time
 from datetime import UTC, datetime, timedelta
+from enum import Enum
 from typing import TYPE_CHECKING, Optional
 
 from django.core.exceptions import ValidationError
@@ -34,6 +35,13 @@ custom_oauth2_refresh_counter = Counter(
 # redeclared here rather than imported so the model module doesn't pull the HTTP transport
 # stack onto the django.setup() model-load path.
 _TOKEN_EXPIRY_BUFFER = timedelta(seconds=60)
+
+
+class _NoStaleToken(Enum):
+    NO_STALE_TOKEN = "no_stale_token"
+
+
+NO_STALE_TOKEN = _NoStaleToken.NO_STALE_TOKEN
 
 
 def custom_oauth2_token_expired(
@@ -165,7 +173,7 @@ class CustomOAuth2Integration(TeamScopedRootMixin, CreatedMetaFields, UpdatedMet
             return token
         return self.refresh_and_persist()
 
-    def refresh_and_persist(self, *, stale_access_token: Optional[str] = None) -> str:
+    def refresh_and_persist(self, *, stale_access_token: Optional[str] | _NoStaleToken = NO_STALE_TOKEN) -> str:
         """Mint a fresh access token and persist it (plus any rotated refresh token) under a row lock.
 
         The config-driven twin of `OauthIntegration.refresh_access_token()`: it reads the credentials off
@@ -177,6 +185,8 @@ class CustomOAuth2Integration(TeamScopedRootMixin, CreatedMetaFields, UpdatedMet
 
         With `stale_access_token`, the mint runs only while the locked row still stores that token. A row
         that another caller refreshed in the meantime returns that caller's token without a second mint.
+        `None` is the observed empty token, so a row that another caller minted first is reused too.
+        Both paths copy the binding of the locked row to this instance, so a caller can check it again.
         """
         from products.warehouse_sources.backend.temporal.data_imports.sources.common.rest_source.auth import (  # noqa: PLC0415 — see build_auth
             OAuth2AuthRequestError,
@@ -191,10 +201,12 @@ class CustomOAuth2Integration(TeamScopedRootMixin, CreatedMetaFields, UpdatedMet
                 # rotating provider on a stale single-use token.
                 with transaction.atomic():
                     row = CustomOAuth2Integration.objects.select_for_update().get(pk=self.pk)
-                    if stale_access_token is not None and row.access_token and row.access_token != stale_access_token:
-                        self.sensitive_config = row.sensitive_config
-                        self.config = row.config
-                        self.errors = row.errors
+                    if (
+                        stale_access_token is not NO_STALE_TOKEN
+                        and row.access_token
+                        and row.access_token != stale_access_token
+                    ):
+                        self._copy_locked_row(row)
                         return row.access_token
                     auth = row.build_auth()
                     try:
@@ -230,14 +242,19 @@ class CustomOAuth2Integration(TeamScopedRootMixin, CreatedMetaFields, UpdatedMet
         custom_oauth2_refresh_counter.labels("success").inc()
 
         # Keep the in-memory instance the caller holds consistent with what we just persisted.
-        self.sensitive_config = row.sensitive_config
-        self.config = row.config
-        self.errors = row.errors
+        self._copy_locked_row(row)
 
         # `_obtain_token()` sets the token or raises above; guard so the `str` return type holds.
         if auth.token is None:
             raise OAuth2AuthRequestError("Token endpoint returned no access token")
         return auth.token
+
+    def _copy_locked_row(self, row: "CustomOAuth2Integration") -> None:
+        self.sensitive_config = row.sensitive_config
+        self.config = row.config
+        self.errors = row.errors
+        self.external_data_source_id = row.external_data_source_id
+        self.created_by_id = row.created_by_id
 
 
 def get_custom_oauth2_integration(integration_id: str, team_id: int) -> CustomOAuth2Integration:

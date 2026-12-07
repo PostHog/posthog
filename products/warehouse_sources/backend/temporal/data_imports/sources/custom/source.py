@@ -1255,6 +1255,14 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
                 _validate_paginator_configs(manifest)
         except ValueError:
             return None
+        client = manifest.get("client")
+        auth = client.get("auth") if isinstance(client, dict) else None
+        if not isinstance(auth, dict) or auth.get("type") != "oauth2":
+            return None
+        if not (
+            config.auth_oauth2_integration_id or config.auth_oauth2_client_secret or config.auth_oauth2_refresh_token
+        ):
+            return None
         ok, _ = validate_manifest_urls(manifest, team_id)
         if not ok:
             return None
@@ -1266,9 +1274,7 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
             )
         except CustomOAuth2Integration.DoesNotExist:
             return None
-        client = manifest.get("client")
-        auth = client.get("auth") if isinstance(client, dict) else None
-        if not config.auth_oauth2_integration_id or not isinstance(auth, dict) or auth.get("type") != "oauth2":
+        if not config.auth_oauth2_integration_id:
             return None
         try:
             integration = get_custom_oauth2_integration(config.auth_oauth2_integration_id, team_id)
@@ -1988,6 +1994,12 @@ def _redact_secrets(text: str, secrets: tuple[str, ...]) -> str:
     return text
 
 
+def redact_oauth2_row_secrets(text: str, integration: CustomOAuth2Integration) -> str:
+    """``text`` without the client secret and the refresh token of the row."""
+    sensitive = integration.sensitive_config
+    return _redact_secrets(text, tuple(str(sensitive.get(key) or "") for key in ("client_secret", "refresh_token")))
+
+
 def _read_capped_text(response: Response) -> str:
     """Read at most ``PROBE_ERROR_SNIPPET_BYTES`` of a streamed body for an error snippet.
 
@@ -2227,18 +2239,12 @@ def _adopt_static_oauth2_secrets(
     Raises ``CustomOAuth2Integration.DoesNotExist`` when the linked row is not usable by this
     source/owner, or when it is gone and no re-entered secrets are available to rebuild it from.
     """
-    if owner_user_id is None:
-        return
     client = manifest.get("client")
     if not isinstance(client, dict):
         return
     auth = client.get("auth")
     if not isinstance(auth, dict) or auth.get("type") != "oauth2":
         return
-    has_static_secrets = bool(config.auth_oauth2_client_secret or config.auth_oauth2_refresh_token)
-    if not config.auth_oauth2_integration_id and not has_static_secrets:
-        return
-
     row_config = _oauth2_row_config(auth)
     snapshots = installed_custom_oauth2_snapshots()
     if snapshots is not None:
@@ -2247,6 +2253,11 @@ def _adopt_static_oauth2_secrets(
         )
         auth.pop("client_secret", None)
         auth.pop("refresh_token", None)
+        return
+    if owner_user_id is None:
+        return
+    has_static_secrets = bool(config.auth_oauth2_client_secret or config.auth_oauth2_refresh_token)
+    if not config.auth_oauth2_integration_id and not has_static_secrets:
         return
     integration: Optional[CustomOAuth2Integration] = None
     if config.auth_oauth2_integration_id:
@@ -2285,12 +2296,13 @@ def _check_adopted_snapshot(
     team_id: int,
     *,
     source_id: Optional[str],
-    owner_user_id: int,
+    owner_user_id: Optional[int],
 ) -> None:
     """The read-only side of `_adopt_static_oauth2_secrets`, for a call that runs with no database.
 
     Django adopts the secrets before the call, so the config points at a row with the manifest's client
-    config and holds no static secret. Any other state needs a row write, so it fails closed.
+    config and holds no static secret. Any other state needs a row write or a mint in the call, so it
+    fails closed. Without an owner the call does not adopt, so the client config of the row stays.
     """
     if not config.auth_oauth2_integration_id:
         raise CustomOAuth2SnapshotMismatch("The OAuth2 secrets must be stored before the call")
@@ -2304,6 +2316,8 @@ def _check_adopted_snapshot(
     )
     if config.auth_oauth2_client_secret or config.auth_oauth2_refresh_token:
         raise CustomOAuth2SnapshotMismatch("The OAuth2 secrets must be stored before the call")
+    if owner_user_id is None:
+        return
     stored_config = {key: value for key, value in snapshot.config.items() if key != "refreshed_at"}
     if stored_config != row_config:
         raise CustomOAuth2SnapshotMismatch("The OAuth2 client config must be stored before the call")

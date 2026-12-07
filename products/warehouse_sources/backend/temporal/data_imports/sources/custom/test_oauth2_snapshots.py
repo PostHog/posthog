@@ -212,20 +212,30 @@ class TestCustomSourceReadsSnapshots(SimpleTestCase):
             (
                 "static_secrets_not_adopted",
                 _config(auth_oauth2_integration_id=None, auth_oauth2_client_secret="fake-client-secret"),
+                OWNER_ID,
             ),
-            ("re_entered_secret_not_adopted", _config(auth_oauth2_refresh_token="fake-new-refresh-token")),
+            ("re_entered_secret_not_adopted", _config(auth_oauth2_refresh_token="fake-new-refresh-token"), OWNER_ID),
             (
                 "client_config_not_stored",
                 _config(manifest_json=json.dumps(_manifest(token_url="https://other.example.com/token"))),
+                OWNER_ID,
+            ),
+            ("no_row_to_read_the_token_from", _config(auth_oauth2_integration_id=None), OWNER_ID),
+            (
+                "static_secrets_without_an_owner",
+                _config(auth_oauth2_integration_id=None, auth_oauth2_client_secret="fake-client-secret"),
+                None,
             ),
         ]
     )
-    def test_row_write_that_django_skipped_fails_closed(self, _name: str, config: CustomSourceConfig) -> None:
+    def test_row_write_that_django_skipped_fails_closed(
+        self, _name: str, config: CustomSourceConfig, owner_user_id: int | None
+    ) -> None:
         with (
             use_custom_oauth2_snapshots(team_id=TEAM_ID, snapshots=[_snapshot()]),
             scripted_network(_ROWS) as network,
             pytest.raises(CustomOAuth2SnapshotMismatch),
         ):
-            _validate(config)
+            _validate(config, owner_user_id=owner_user_id)
 
         assert network.requests_log == []

@@ -50,7 +50,13 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.reg
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.rest_source.auth import (
     OAuth2AuthRequestError,
 )
-from products.warehouse_sources.backend.temporal.data_imports.sources.custom.source import CustomSource
+from products.warehouse_sources.backend.temporal.data_imports.sources.custom.oauth2_snapshots import (
+    check_integration_binding,
+)
+from products.warehouse_sources.backend.temporal.data_imports.sources.custom.source import (
+    CustomSource,
+    redact_oauth2_row_secrets,
+)
 
 # Time for the request to reach the service and for the connector to start, added to the timeout of the action.
 REFRESH_MARGIN_SECONDS = 60
@@ -61,7 +67,8 @@ _CUSTOM_OAUTH2_PREVIEW_BY_ACTION: Mapping[ConnectorAction, bool] = {
     ConnectorAction.SOURCE_VALIDATE_CREDENTIALS: False,
     ConnectorAction.SOURCE_PREVIEW_RESOURCE: True,
 }
-_CUSTOM_OAUTH2_INPUT_KEYS = ("auth_oauth2_integration_id", "auth_oauth2_client_secret", "auth_oauth2_refresh_token")
+# Only Django may mint, so these inputs never go to the service. Django stores them in a row first.
+_CUSTOM_OAUTH2_SECRET_INPUT_KEYS = ("auth_oauth2_client_secret", "auth_oauth2_refresh_token")
 
 
 def build_team_context(team: Team, *, source_type: str | None = None) -> TeamContext:
@@ -93,7 +100,9 @@ def resolve_config(
     and the error of the row, as the row does after a failed refresh in Django.
 
     For the Custom source, `source_id` and `owner_user_id` are the arguments of the call. Django does
-    the OAuth2 row writes of the call here, so the returned job inputs can point at a new row.
+    the OAuth2 row writes of the call here, so the returned job inputs can point at a new row. They
+    never hold the OAuth2 client secret or refresh token. A validation needs `source_id` or the owner,
+    and a preview needs the owner, else no row is snapshotted and the call fails closed.
     """
     source = SourceRegistry.get_source(source_type)
     ids = _pointed_integration_ids(source.oauth_pointer_paths, job_inputs)
@@ -111,6 +120,9 @@ def resolve_config(
             owner_user_id=owner_user_id,
             expires_within_seconds=expires_within_seconds,
         )
+    if isinstance(source, CustomSource):
+        for key in _CUSTOM_OAUTH2_SECRET_INPUT_KEYS:
+            resolved_inputs.pop(key, None)
     return ResolvedConfig(
         source_type=str(source_type),
         job_inputs=resolved_inputs,
@@ -130,6 +142,7 @@ def resolve_source_config(source: ExternalDataSource, *, action: ConnectorAction
         SourceInputsStore.load(source),
         action=action,
         api_version=source.api_version,
+        source_id=str(source.pk),
     )
 
 
@@ -247,18 +260,21 @@ def _resolve_custom_oauth2(
     owner_user_id: int | None,
     expires_within_seconds: float,
 ) -> tuple[dict[str, Any], list[CustomOAuth2Snapshot]]:
+    # Preview has no source yet, so it never binds a row to one.
+    bound_source_id = None if preview else source_id
+    if bound_source_id is None and owner_user_id is None:
+        # Without an owner, an unbound row of any user in the team would pass the checks.
+        return job_inputs, []
     config = source.parse_config(job_inputs)
     integration = source.resolve_oauth2_integration(
         config, team_id, preview=preview, source_id=source_id, owner_user_id=owner_user_id
     )
-    # The call reads the config that the row adoption rewrote: a row pointer, and no static secret.
+    # The call reads the row pointer that the row adoption wrote.
     resolved_inputs = dict(job_inputs)
-    for key in _CUSTOM_OAUTH2_INPUT_KEYS:
-        value = getattr(config, key)
-        if value:
-            resolved_inputs[key] = value
-        else:
-            resolved_inputs.pop(key, None)
+    if config.auth_oauth2_integration_id:
+        resolved_inputs["auth_oauth2_integration_id"] = config.auth_oauth2_integration_id
+    else:
+        resolved_inputs.pop("auth_oauth2_integration_id", None)
     if integration is None:
         return resolved_inputs, []
     refresh_error: CustomOAuth2RefreshError | None = None
@@ -266,7 +282,31 @@ def _resolve_custom_oauth2(
         time_threshold=timedelta(seconds=expires_within_seconds)
     ):
         refresh_error = _refresh_custom_oauth2(integration, stale_access_token=integration.access_token)
+        if not _binding_allows(
+            integration,
+            source_id=bound_source_id,
+            forbid_bound=bound_source_id is None,
+            owner_user_id=owner_user_id,
+        ):
+            return resolved_inputs, []
     return resolved_inputs, [_custom_oauth2_snapshot(integration, refresh_error)]
+
+
+def _binding_allows(
+    integration: CustomOAuth2Integration, *, source_id: str | None, forbid_bound: bool, owner_user_id: int | None
+) -> bool:
+    """Whether the row, as the refresh read it under the lock, may still back the call."""
+    try:
+        must_claim = check_integration_binding(
+            created_by_id=integration.created_by_id,
+            bound_source_id=integration.external_data_source_id,
+            source_id=source_id,
+            forbid_bound=forbid_bound,
+            owner_user_id=owner_user_id,
+        )
+    except CustomOAuth2Integration.DoesNotExist:
+        return False
+    return not must_claim
 
 
 def _refreshed_custom_oauth2(team_id: int, snapshot: CustomOAuth2Snapshot) -> CustomOAuth2Snapshot | None:
@@ -275,11 +315,20 @@ def _refreshed_custom_oauth2(team_id: int, snapshot: CustomOAuth2Snapshot) -> Cu
     except CustomOAuth2Integration.DoesNotExist:
         # The row was deleted after the first call. The connector raises its usual error without it.
         return None
-    if _optional_str(integration.external_data_source_id) != snapshot.external_data_source_id:
+    if not _same_binding(integration, snapshot):
         # The row was bound to a source after Django authorized it, so authorize it again on a new call.
         return None
     refresh_error = _refresh_custom_oauth2(integration, stale_access_token=snapshot.access_token)
+    if not _same_binding(integration, snapshot):
+        return None
     return _custom_oauth2_snapshot(integration, refresh_error)
+
+
+def _same_binding(integration: CustomOAuth2Integration, snapshot: CustomOAuth2Snapshot) -> bool:
+    return (
+        _optional_str(integration.external_data_source_id) == snapshot.external_data_source_id
+        and integration.created_by_id == snapshot.created_by_id
+    )
 
 
 def _refresh_custom_oauth2(
@@ -290,8 +339,11 @@ def _refresh_custom_oauth2(
     try:
         integration.refresh_and_persist(stale_access_token=stale_access_token)
     except OAuth2AuthRequestError as error:
+        # A token endpoint can echo the secrets it got. They must not leave Django.
         return CustomOAuth2RefreshError(
-            message=str(error), error_code=error.error_code, is_permanent=error.is_permanent
+            message=redact_oauth2_row_secrets(str(error), integration),
+            error_code=redact_oauth2_row_secrets(error.error_code, integration) if error.error_code else None,
+            is_permanent=error.is_permanent,
         )
     return None
 

@@ -1,5 +1,6 @@
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -11,11 +12,23 @@ from parameterized import parameterized
 from posthog.models import User
 from posthog.models.integration import ERROR_TOKEN_REFRESH_FAILED
 
-from products.warehouse_sources.backend.connector_gateway.contract import ConnectorAction, ResolvedConfig
-from products.warehouse_sources.backend.connector_gateway.resolve import refresh_integrations, resolve_config
+from products.warehouse_sources.backend.connector_gateway.contract import (
+    ActionRequest,
+    ConnectorAction,
+    ResolvedConfig,
+    encode_request,
+)
+from products.warehouse_sources.backend.connector_gateway.resolve import (
+    build_team_context,
+    refresh_integrations,
+    resolve_config,
+    resolve_source_config,
+)
+from products.warehouse_sources.backend.logic.source_inputs import SourceInputsStore
 from products.warehouse_sources.backend.models import ExternalDataSource
 from products.warehouse_sources.backend.models.custom_oauth2_integration import CustomOAuth2Integration
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.testing import (
+    FakeNetwork,
     ScriptedResponse,
     always,
     scripted_network,
@@ -38,6 +51,12 @@ OTHER_WORKER_TOKEN = "fake-other-worker-token-77ad"
 CLIENT_CONFIG = {"client_id": "cid", "token_url": "https://auth.example.com/token", "grant_type": "refresh_token"}
 
 
+@dataclass(frozen=True)
+class _CallOutcome:
+    result: Any
+    network: FakeNetwork
+
+
 def _token_response(status_code: int = 200, payload: dict[str, Any] | None = None) -> MagicMock:
     response = MagicMock()
     response.status_code = status_code
@@ -45,7 +64,7 @@ def _token_response(status_code: int = 200, payload: dict[str, Any] | None = Non
     return response
 
 
-def _manifest(**auth_overrides: Any) -> str:
+def _manifest(*, endpoint: dict[str, Any] | None = None, **auth_overrides: Any) -> str:
     return json.dumps(
         {
             "client": {
@@ -53,10 +72,19 @@ def _manifest(**auth_overrides: Any) -> str:
                 "auth": {"type": "oauth2", **CLIENT_CONFIG, **auth_overrides},
             },
             "resources": [
-                {"name": "users", "primary_key": "id", "endpoint": {"path": "/users", "data_selector": "data"}}
+                {
+                    "name": "users",
+                    "primary_key": "id",
+                    "endpoint": endpoint or {"path": "/users", "data_selector": "data"},
+                }
             ],
         }
     )
+
+
+TYPED_SECRETS = {"auth_oauth2_client_secret": "fake-client-secret", "auth_oauth2_refresh_token": "fake-refresh-token"}
+# The call rejects this manifest before its row writes: the resolve param names no parent resource.
+REJECTED_MANIFEST = _manifest(endpoint={"path": "/users/{id}", "params": {"id": {"type": "resolve", "field": "id"}}})
 
 
 class TestResolveCustomOAuth2(BaseTest):
@@ -108,13 +136,18 @@ class TestResolveCustomOAuth2(BaseTest):
         *,
         action: ConnectorAction = VALIDATE,
         source_id: str | None = None,
-        owner_user_id: int | None = None,
+        with_owner: bool = True,
     ) -> ResolvedConfig:
         return resolve_config(
-            self.team, "Custom", job_inputs, action=action, source_id=source_id, owner_user_id=owner_user_id
+            self.team,
+            "Custom",
+            job_inputs,
+            action=action,
+            source_id=source_id,
+            owner_user_id=self.user.pk if with_owner else None,
         )
 
-    def _call(self, resolved: ResolvedConfig, call: Callable[[Any], Any]) -> tuple[Any, Any]:
+    def _call(self, resolved: ResolvedConfig, call: Callable[[Any], Any]) -> _CallOutcome:
         source = CustomSource()
         with (
             use_custom_oauth2_snapshots(team_id=self.team.pk, snapshots=resolved.custom_oauth2_integrations),
@@ -122,7 +155,7 @@ class TestResolveCustomOAuth2(BaseTest):
         ):
             result = call(source.parse_config(resolved.job_inputs))
         assert network.blocked_database_reads == 0
-        return result, network
+        return _CallOutcome(result=result, network=network)
 
     def _validate(self, source_id: str | None = None) -> Callable[[Any], Any]:
         return lambda config: CustomSource().validate_credentials(
@@ -142,7 +175,7 @@ class TestResolveCustomOAuth2(BaseTest):
             "auth_oauth2_refresh_token": "fake-refresh-token",
         }
 
-        resolved = self._resolve(job_inputs, action=action, owner_user_id=self.user.pk)
+        resolved = self._resolve(job_inputs, action=action)
 
         row = CustomOAuth2Integration.objects.for_team(self.team.pk).get()
         assert row.created_by_id == self.user.pk
@@ -153,13 +186,15 @@ class TestResolveCustomOAuth2(BaseTest):
         assert (snapshot.id, snapshot.access_token) == (str(row.pk), MINTED_TOKEN)
 
         call = self._validate() if action == VALIDATE else self._preview()
-        result, network = self._call(resolved, call)
+        outcome = self._call(resolved, call)
 
         if action == VALIDATE:
-            assert result == (True, None)
+            assert outcome.result == (True, None)
         else:
-            assert (result.error, result.rows) == (None, [{"id": 1}])
-        assert [request.headers["authorization"] for request in network.requests_log] == [f"Bearer {MINTED_TOKEN}"]
+            assert (outcome.result.error, outcome.result.rows) == (None, [{"id": 1}])
+        assert [request.headers["authorization"] for request in outcome.network.requests_log] == [
+            f"Bearer {MINTED_TOKEN}"
+        ]
         assert self.token_endpoint.call_count == 1
 
     @parameterized.expand(
@@ -183,19 +218,24 @@ class TestResolveCustomOAuth2(BaseTest):
         expected_token = MINTED_TOKEN if mints else STORED_TOKEN
         assert resolved.custom_oauth2_integrations[0].access_token == expected_token
         assert self._reload(row).access_token == expected_token
-        result, _ = self._call(resolved, self._validate())
+        result = self._call(resolved, self._validate()).result
         assert result == (True, None)
 
     def test_failed_refresh_in_django_gives_the_call_its_usual_error(self) -> None:
-        self.token_endpoint.return_value = _token_response(400, {"error": "invalid_grant"})
+        self.token_endpoint.return_value = _token_response(
+            400, {"error": "invalid_grant", "error_description": "rejected fake-client-secret and fake-refresh-token"}
+        )
         row = self._row(expires_in=-timedelta(minutes=1))
 
         resolved = self._resolve({"manifest_json": _manifest(), "auth_oauth2_integration_id": str(row.pk)})
 
         assert self._reload(row).errors == ERROR_TOKEN_REFRESH_FAILED
-        result, network = self._call(resolved, self._validate())
-        assert result == (False, _OAUTH2_TOKEN_ERROR_MESSAGES["invalid_grant"])
-        assert network.requests_log == []
+        refresh_error = resolved.custom_oauth2_integrations[0].refresh_error
+        assert refresh_error is not None
+        assert "rejected *** and ***" in refresh_error.message
+        outcome = self._call(resolved, self._validate())
+        assert outcome.result == (False, _OAUTH2_TOKEN_ERROR_MESSAGES["invalid_grant"])
+        assert outcome.network.requests_log == []
 
     @parameterized.expand(
         [
@@ -217,41 +257,115 @@ class TestResolveCustomOAuth2(BaseTest):
         job_inputs = {
             "manifest_json": _manifest(token_url="https://other.example.com/token"),
             "auth_oauth2_integration_id": str(row.pk),
+            "auth_oauth2_refresh_token": "fake-re-entered-refresh-token",
         }
 
-        resolved = self._resolve(job_inputs, source_id=source_id, owner_user_id=self.user.pk)
+        resolved = self._resolve(job_inputs, source_id=source_id)
 
+        assert resolved.job_inputs == {
+            "manifest_json": job_inputs["manifest_json"],
+            "auth_oauth2_integration_id": str(row.pk),
+        }
         assert resolved.custom_oauth2_integrations == []
         stored = self._reload(row)
         assert (stored.config, stored.external_data_source_id) == (row.config, row.external_data_source_id)
         self.token_endpoint.assert_not_called()
-        result, network = self._call(resolved, self._validate(source_id))
-        assert result == (False, OAUTH2_CREDENTIALS_GONE_MESSAGE)
-        assert network.requests_log == []
+        outcome = self._call(resolved, self._validate(source_id))
+        assert outcome.result == (False, OAUTH2_CREDENTIALS_GONE_MESSAGE)
+        assert outcome.network.requests_log == []
 
     def test_update_claims_the_unbound_row_before_the_call(self) -> None:
         row = self._row()
         source_id = str(self._source("a").pk)
 
         resolved = self._resolve(
-            {"manifest_json": _manifest(), "auth_oauth2_integration_id": str(row.pk)},
-            source_id=source_id,
-            owner_user_id=self.user.pk,
+            {"manifest_json": _manifest(), "auth_oauth2_integration_id": str(row.pk)}, source_id=source_id
         )
 
         assert str(self._reload(row).external_data_source_id) == source_id
         assert resolved.custom_oauth2_integrations[0].external_data_source_id == source_id
-        result, _ = self._call(resolved, self._validate(source_id))
+        result = self._call(resolved, self._validate(source_id)).result
         assert result == (True, None)
 
-    def test_schema_listing_resolves_no_row(self) -> None:
-        job_inputs = {"manifest_json": _manifest(), "auth_oauth2_client_secret": "fake-client-secret"}
+    @parameterized.expand(
+        [
+            ("schema_listing", ConnectorAction.SOURCE_GET_SCHEMAS, _manifest(), True),
+            ("manifest_the_call_rejects", VALIDATE, REJECTED_MANIFEST, True),
+            ("validate_without_an_owner_or_a_source", VALIDATE, _manifest(), False),
+            ("preview_without_an_owner", PREVIEW, _manifest(), False),
+        ]
+    )
+    def test_typed_secrets_that_django_did_not_store_are_not_sent(
+        self, _name: str, action: ConnectorAction, manifest_json: str, with_owner: bool
+    ) -> None:
+        resolved = self._resolve(
+            {"manifest_json": manifest_json, **TYPED_SECRETS}, action=action, with_owner=with_owner
+        )
 
-        resolved = self._resolve(job_inputs, action=ConnectorAction.SOURCE_GET_SCHEMAS, owner_user_id=self.user.pk)
-
-        assert resolved.job_inputs == job_inputs
+        request = ActionRequest(
+            request_id="req-1",
+            action=action,
+            team=build_team_context(self.team),
+            config=resolved,
+            args={},
+            deadline_seconds=1,
+        )
+        wire = encode_request(request).decode()
+        assert [secret for secret in TYPED_SECRETS.values() if secret in wire] == []
+        assert resolved.job_inputs == {"manifest_json": manifest_json}
         assert resolved.custom_oauth2_integrations == []
         assert not CustomOAuth2Integration.objects.for_team(self.team.pk).exists()
+        self.token_endpoint.assert_not_called()
+
+    @parameterized.expand([("validate_credentials", VALIDATE), ("preview_resource", PREVIEW)])
+    def test_call_without_an_owner_gets_no_unbound_row(self, _name: str, action: ConnectorAction) -> None:
+        teammate = User.objects.create_and_join(self.organization, "teammate@example.com", None)
+        row = self._row(created_by=teammate, expires_in=-timedelta(minutes=1))
+
+        resolved = self._resolve(
+            {"manifest_json": _manifest(), "auth_oauth2_integration_id": str(row.pk)}, action=action, with_owner=False
+        )
+
+        assert resolved.custom_oauth2_integrations == []
+        assert self._reload(row).access_token == STORED_TOKEN
+        self.token_endpoint.assert_not_called()
+
+    def test_stored_source_validation_reads_its_own_bound_row(self) -> None:
+        source = self._source("stored")
+        row = self._row(source=source)
+        SourceInputsStore.save(source, {"manifest_json": _manifest(), "auth_oauth2_integration_id": str(row.pk)})
+
+        resolved = resolve_source_config(source, action=VALIDATE)
+
+        assert [snapshot.id for snapshot in resolved.custom_oauth2_integrations] == [str(row.pk)]
+        result = self._call(resolved, self._validate(str(source.pk))).result
+        assert result == (True, None)
+
+    @parameterized.expand([("first_resolution", False), ("refresh_after_token_refresh_required", True)])
+    def test_row_bound_to_a_source_before_the_locked_refresh_is_not_sent(
+        self, _name: str, after_token_refresh_required: bool
+    ) -> None:
+        row = self._row(expires_in=timedelta(hours=1) if after_token_refresh_required else -timedelta(minutes=1))
+        job_inputs = {"manifest_json": _manifest(), "auth_oauth2_integration_id": str(row.pk)}
+        other_source = self._source("other")
+        refresh_and_persist = CustomOAuth2Integration.refresh_and_persist
+
+        def bound_by_another_request(integration: CustomOAuth2Integration, **kwargs: Any) -> str:
+            CustomOAuth2Integration.objects.for_team(self.team.pk).filter(pk=row.pk).update(
+                external_data_source=other_source
+            )
+            return refresh_and_persist(integration, **kwargs)
+
+        resolved = self._resolve(job_inputs, action=PREVIEW) if after_token_refresh_required else None
+        with patch.object(
+            CustomOAuth2Integration, "refresh_and_persist", autospec=True, side_effect=bound_by_another_request
+        ):
+            if resolved is None:
+                resolved = self._resolve(job_inputs, action=PREVIEW)
+            else:
+                resolved = refresh_integrations(self.team.pk, resolved)
+
+        assert resolved.custom_oauth2_integrations == []
 
     @parameterized.expand(
         [
@@ -284,5 +398,5 @@ class TestResolveCustomOAuth2(BaseTest):
         refreshed = refresh_integrations(self.team.pk, resolved)
 
         assert refreshed.custom_oauth2_integrations == []
-        result, _ = self._call(refreshed, self._validate())
+        result = self._call(refreshed, self._validate()).result
         assert result == (False, OAUTH2_CREDENTIALS_GONE_MESSAGE)
