@@ -22,6 +22,7 @@ from products.workflows.backend.facade.enums import (
 from products.workflows.backend.facade.messaging_overview import (
     DEFAULT_PAGE_SIZE,
     MAX_ATTENTION_ROWS,
+    MAX_FILTER_LENGTH,
     MAX_PAGE_SIZE,
     MessageFilterError,
     MessageRow,
@@ -33,7 +34,6 @@ from products.workflows.backend.facade.messaging_overview import (
 
 COUNT_HELP = "Event counts in the range, not unique recipients."
 MAX_FILTERS = 20
-MAX_FILTER_LENGTH = 255
 FILTER_HELP_TEXT = (
     "Filters for the `messages` list, repeated once per filter, such as `filter=type:broadcast&filter=-tag:test`. "
     "Each is `key:value`, or `-key:value` to exclude, and matches without regard to case. "
