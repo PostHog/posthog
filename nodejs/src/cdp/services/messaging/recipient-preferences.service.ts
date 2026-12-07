@@ -394,7 +394,9 @@ export class RecipientPreferencesService {
         } catch (error) {
             logger.error(`Failed to fetch recipient preferences for ${identifier}:`, error)
             // Only marketing sends reach this check. A send must not go out when the recipient may have opted out.
-            throw new Error('Could not read the recipient opt-out preferences, so the message was not sent.')
+            throw new Error('Could not read the recipient opt-out preferences, so the message was not sent.', {
+                cause: error,
+            })
         }
     }
 }
