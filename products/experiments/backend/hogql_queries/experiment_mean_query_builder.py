@@ -365,7 +365,11 @@ class MeanQueryBuilder:
                 self._b.metric.lower_bound_percentile, "entity_metrics.value", window=WINSORIZATION_BOUNDS_WINDOW
             )
         else:
-            lower_bound_expr = parse_expr(f"min(entity_metrics.value) OVER {WINSORIZATION_BOUNDS_WINDOW}")
+            lower_bound_expr = ast.WindowFunction(
+                name="min",
+                exprs=[ast.Field(chain=["entity_metrics", "value"])],
+                over_identifier=WINSORIZATION_BOUNDS_WINDOW,
+            )
 
         if self._b.metric.upper_bound_percentile is not None:
             upper_bound_expr = winsorization_bound_expr(
@@ -375,7 +379,11 @@ class MeanQueryBuilder:
                 window=WINSORIZATION_BOUNDS_WINDOW,
             )
         else:
-            upper_bound_expr = parse_expr(f"max(entity_metrics.value) OVER {WINSORIZATION_BOUNDS_WINDOW}")
+            upper_bound_expr = ast.WindowFunction(
+                name="max",
+                exprs=[ast.Field(chain=["entity_metrics", "value"])],
+                over_identifier=WINSORIZATION_BOUNDS_WINDOW,
+            )
 
         common_ctes = self.get_mean_query_common_ctes()
         placeholders = self.get_mean_query_common_placeholders()
