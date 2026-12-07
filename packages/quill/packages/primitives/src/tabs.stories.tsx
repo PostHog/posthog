@@ -2,7 +2,8 @@ import type { Meta, StoryObj } from '@storybook/react'
 import { Info } from 'lucide-react'
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './card'
-import { Tabs, TabsContent, TabsList, TabsScroller, TabsTrigger } from './tabs'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from './tabs'
+import { TabsScroller } from './tabs-scroller'
 
 const meta = {
     title: 'Primitives/Tabs',

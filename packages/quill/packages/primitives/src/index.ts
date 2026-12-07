@@ -384,7 +384,8 @@ export {
     TableCaption,
 } from './table'
 export { MIN_TABLE_COLUMN_WIDTH, TableColumnResizer } from './table-column-resizer'
-export { Tabs, TabsContent, TabsList, TabsScroller, TabsTrigger } from './tabs'
+export { Tabs, TabsContent, TabsList, TabsTrigger } from './tabs'
+export { TabsScroller } from './tabs-scroller'
 export { Text, textVariants } from './text'
 export { Textarea } from './textarea'
 export { Toggle, toggleVariants } from './toggle'
