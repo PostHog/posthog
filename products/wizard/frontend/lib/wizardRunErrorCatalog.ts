@@ -217,10 +217,12 @@ const WIZARD_RUN_ERROR_CATALOG: Record<string, WizardRunErrorDetails> = {
         title: 'The setup plan is invalid',
         description: 'The agent could not create a safe plan for the selected program.',
     },
+    // Wizards before PHW_GATEWAY_RUN_LIMIT also send this code for the weekly run limit.
     PHW_GATEWAY_MINT_REFUSED: {
         title: 'The setup agent was not allowed to run',
-        description: "PostHog refused the setup agent's AI access for this run.",
-        resolution: 'Start the run again. If it fails again, contact PostHog support.',
+        description:
+            "PostHog refused the setup agent's AI access. The account's weekly Wizard run limit is the usual cause.",
+        resolution: 'Try again later. If it keeps failing, contact PostHog support.',
     },
     PHW_GATEWAY_RUN_LIMIT: {
         title: 'This account has used its Wizard runs for the week',
