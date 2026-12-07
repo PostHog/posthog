@@ -83,13 +83,13 @@ def convert_text(source: str | None, *, is_html: bool, links_allowed: bool = Tru
         return ConvertedText(text=_as_text(_MARKED_LINK.sub("", source), is_html), malformed=True)
     except OutputTooLarge:
         return ConvertedText(text=_as_text(_MARKED_LINK.sub("", source), is_html), too_large=True)
-    text, swapped, removed_late = _finish_links(converted, is_html=is_html)
+    finished = _finish_links(converted, is_html=is_html)
     return ConvertedText(
-        text=text,
+        text=finished.text,
         unsupported=tuple(dict.fromkeys(converter.unsupported)),
         app_values=tuple(dict.fromkeys(_APP_VALUE.findall("".join(_LIQUID_TAG.findall(converted))))),
-        links=tuple(dict.fromkeys((*swapped, *_unknown_links(converted)))),
-        links_removed=removed_early or removed_late,
+        links=tuple(dict.fromkeys((*finished.swapped, *_unknown_links(converted)))),
+        links_removed=removed_early or finished.removed,
     )
 
 
@@ -106,9 +106,9 @@ def _place_links(source: str, *, is_html: bool, links_allowed: bool) -> tuple[st
     if links_allowed and is_html:
         parts: list[str] = []
         done = 0
-        for start, end, name in _HrefLinks.find(source, _UNSUBSCRIBE_PLACEHOLDER):
-            parts += [source[done:start], _LINK_MARK.format(name=name)]
-            done = end
+        for span in _HrefLinks.find(source, _UNSUBSCRIBE_PLACEHOLDER):
+            parts += [source[done : span.start], _LINK_MARK.format(name=span.name)]
+            done = span.end
         source = "".join([*parts, source[done:]])
     elif links_allowed:
         source = _TEXT_LINK.sub(lambda match: _LINK_MARK.format(name=match["name"]), source)
@@ -116,7 +116,22 @@ def _place_links(source: str, *, is_html: bool, links_allowed: bool) -> tuple[st
     return source, removed > 0
 
 
-def _finish_links(converted: str, *, is_html: bool) -> tuple[str, list[str], bool]:
+@frozen
+class _FinishedLinks:
+    text: str
+    # The names of the placeholders that became PostHog's link.
+    swapped: tuple[str, ...]
+    removed: bool
+
+
+@frozen
+class _LinkSpan:
+    start: int
+    end: int
+    name: str
+
+
+def _finish_links(converted: str, *, is_html: bool) -> _FinishedLinks:
     """The converted text with each marked link that is still a whole `<a href>` turned into PostHog's link and every
     other one removed, the names turned, and whether any was removed.
 
@@ -127,7 +142,7 @@ def _finish_links(converted: str, *, is_html: bool) -> tuple[str, list[str], boo
     if is_html:
         control = _CONTROL_TAG.search(converted)
         limit = control.start() if control else len(converted)
-        kept = {start for start, end, _name in _HrefLinks.find(converted, _MARKED_LINK.pattern) if end <= limit}
+        kept = {span.start for span in _HrefLinks.find(converted, _MARKED_LINK.pattern) if span.end <= limit}
     swapped: list[str] = []
     removed = False
 
@@ -139,7 +154,8 @@ def _finish_links(converted: str, *, is_html: bool) -> tuple[str, list[str], boo
         swapped.append(match["name"])
         return _PREFERENCES_LINK
 
-    return _MARKED_LINK.sub(finish, converted), swapped, removed
+    text = _MARKED_LINK.sub(finish, converted)
+    return _FinishedLinks(text=text, swapped=tuple(swapped), removed=removed)
 
 
 class _HrefLinks(HTMLParser):
@@ -150,10 +166,10 @@ class _HrefLinks(HTMLParser):
         super().__init__(convert_charrefs=False)
         self._line_starts = [0, *(match.end() for match in re.finditer("\n", source))]
         self._value = re.compile(value)
-        self.spans: list[tuple[int, int, str]] = []
+        self.spans: list[_LinkSpan] = []
 
     @classmethod
-    def find(cls, source: str, value: str) -> list[tuple[int, int, str]]:
+    def find(cls, source: str, value: str) -> list[_LinkSpan]:
         """Where each match sits in ``source``, and its ``name`` group."""
         parser = cls(source, value)
         parser.feed(source)
@@ -176,7 +192,7 @@ class _HrefLinks(HTMLParser):
             link = self._value.fullmatch(value[1:-1] if quoted else value)
             if link:
                 start = offset + attribute.start("value") + quoted
-                self.spans.append((start, start + len(link[0]), link["name"]))
+                self.spans.append(_LinkSpan(start=start, end=start + len(link[0]), name=link["name"]))
             # A browser reads only the first href of a tag.
             return
 
