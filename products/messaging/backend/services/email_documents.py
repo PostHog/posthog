@@ -2,7 +2,7 @@ from typing import Any
 
 from rest_framework import serializers
 
-from products.messaging.backend.email_document import document_of, render_email_document
+from products.messaging.backend.email_document import document_of, document_size_problem, render_email_document
 from products.messaging.backend.facade.contracts import InvalidEmailDocument, RenderedEmailDocument
 from products.messaging.backend.services.design_operations import EMAIL_DOCUMENT_DESIGN_KEY
 from products.messaging.backend.services.document_operations import DOCUMENT_OPERATION_TYPES, apply_document_operations
@@ -58,6 +58,10 @@ def render_document_email(email: dict[str, Any], previous_email: dict[str, Any] 
     Against the stored email: the same document sent back keeps the stored email, and the same document next to an
     edited old-editor design is an edit to that design, so it's left to the old editor's save path."""
     doc = document_of(email.get("design"))
+    # The editor's saves skip rendering, but a document too deep to copy would break every later edit of the email.
+    depth_problem = document_size_problem(doc, check_size=False) if doc is not None else None
+    if depth_problem:
+        raise serializers.ValidationError({error_key: depth_problem})
     if doc is None or "html" in email:
         return False
     previous_design = (previous_email or {}).get("design")
