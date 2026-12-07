@@ -2671,11 +2671,8 @@ class DashboardSerializer(DashboardMetadataSerializer):
                 for leaf in dashboard_filter_leaves(DashboardSerializer._validated_filters(filters))
             ]
         except serializers.ValidationError:
-            # A stored override can predate save-time validation. It only has to be readable
-            # here when the dashboard is delivered; the save path rejects a malformed request.
-            if DashboardSerializer._delivery_exposure(dashboard) is None:
-                return
-            raise
+            # A stored override can predate save-time validation, so it is read as stored rather than rejected.
+            properties = [leaf for filters in filter_sets for leaf in dashboard_filter_leaves(filters)]
         if not properties:
             return
         exposure = DashboardSerializer._delivery_exposure(dashboard)
@@ -3122,7 +3119,14 @@ class DashboardSerializer(DashboardMetadataSerializer):
             .values_list("query", flat=True)
             if isinstance(query, dict)
         ]
-        if denied_resources := denied_query_resources(user, instance.team, queries):
+        denied_resources = denied_query_resources(user, instance.team, queries)
+        overrides = DashboardTile.objects_including_soft_deleted.filter(
+            dashboard_id=instance.id, deleted=True
+        ).values_list("filters_overrides", flat=True)
+        leaves = [leaf for override in overrides for leaf in dashboard_filter_leaves(override)]
+        if table := table_blocking_property_filters(user, instance.team, leaves):
+            denied_resources = sorted({*denied_resources, table})
+        if denied_resources:
             denied_names = ", ".join(f"`{name}`" for name in denied_resources)
             raise serializers.ValidationError(
                 f"Can't restore this dashboard: you don't have access to {denied_names}, and this dashboard is {exposure}."

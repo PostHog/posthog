@@ -2223,6 +2223,22 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
 
         self.assertEqual(copied["tiles"][0]["filters_overrides"], legacy_override)
 
+    def test_copying_a_tile_with_a_legacy_or_group_override_to_a_shared_dashboard(self) -> None:
+        source_id, _ = self.dashboard_api.create_dashboard({"name": "source"})
+        destination_id, _ = self.dashboard_api.create_dashboard({"name": "destination"})
+        self.dashboard_api.create_insight({"dashboards": [source_id], "name": "insight"})
+        legacy_override = {"properties": {"type": "OR", "values": [{"key": "plan", "value": "free", "type": "event"}]}}
+        DashboardTile.objects.filter(dashboard_id=source_id).update(filters_overrides=legacy_override)
+        SharingConfiguration.objects.create(team=self.team, dashboard_id=destination_id, enabled=True)
+        tile_id = DashboardTile.objects.get(dashboard_id=source_id).id
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/dashboards/{destination_id}/copy_tile",
+            {"fromDashboardId": source_id, "tileId": tile_id},
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+
     @parameterized.expand(
         [
             ("unknown_badge", {"badge": "Winner"}, "badge"),

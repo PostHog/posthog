@@ -788,7 +788,7 @@ def restore_tiles_for_insights(
     candidate_tiles = list(
         DashboardTile.objects_including_soft_deleted.filter(
             insight_id__in=insight_ids, deleted=True, dashboard__deleted=False
-        ).select_related("dashboard", "insight")
+        ).select_related("dashboard__team__organization", "insight")
     )
     access_by_team = _dashboard_edit_access_by_team([tile.dashboard for tile in candidate_tiles], user_access_control)
     restorable_tiles = [
@@ -802,7 +802,7 @@ def restore_tiles_for_insights(
     for tile in restorable_tiles:
         check_can_add_insight_to_dashboard(
             user,
-            _to_summary(tile.dashboard),
+            tile.dashboard,
             tile.insight.query if tile.insight is not None else None,
             user_access_control,
             tile_overrides=tile.filters_overrides,
