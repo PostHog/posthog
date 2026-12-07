@@ -562,9 +562,17 @@ def _response_reading_until(deadline: float) -> Any:
     return _ResponseReadingUntilDeadline
 
 
+# A lookup that outlives its request keeps its thread, so a stalled resolver can hold at most this many per process.
+TRANSACTIONAL_PUSH_MAX_DNS_LOOKUPS = 8
+_push_dns_lookups = threading.BoundedSemaphore(TRANSACTIONAL_PUSH_MAX_DNS_LOOKUPS)
+
+
 def _resolve_within(host: str, port: int, deadline: float) -> tuple[Any, ...]:
     """The address of `host`, or DeadlineExceeded at `deadline`. A DNS lookup ignores socket timeouts, so it runs on a
     thread of its own that a stalled resolver can keep instead of the request."""
+    slots = _push_dns_lookups
+    if not slots.acquire(blocking=False):
+        raise requests.ConnectionError("Earlier lookups of the push service's address are still running")
     found: list[Any] = []
 
     def resolve() -> None:
@@ -572,6 +580,8 @@ def _resolve_within(host: str, port: int, deadline: float) -> tuple[Any, ...]:
             found.append(socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)[0])
         except OSError as e:
             found.append(e)
+        finally:
+            slots.release()
 
     lookup = threading.Thread(target=resolve, daemon=True)
     lookup.start()

@@ -8,6 +8,7 @@ from products.workflows.backend.facade.contracts import (
 )
 from products.workflows.backend.services.transactional_push_workflows import (
     create_transactional_push_workflow,
+    transactional_push_workflow_matches,
     update_transactional_push_workflow,
 )
 
@@ -17,5 +18,6 @@ __all__ = [
     "TransactionalPushContentInvalid",
     "WorkflowNotFound",
     "create_transactional_push_workflow",
+    "transactional_push_workflow_matches",
     "update_transactional_push_workflow",
 ]

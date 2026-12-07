@@ -501,7 +501,7 @@ def _content(template: MessageTemplate) -> TransactionalEmailContent:
     )
 
 
-def _push_content(template: MessageTemplate) -> TransactionalPushContent:
+def push_content(template: "TransactionalPushTemplate") -> TransactionalPushContent:
     push = template.content["push"]
     return TransactionalPushContent(
         message_template_id=template.id,
@@ -577,7 +577,7 @@ def make_transactional(
 
 def _create_push_workflow(team_id: int, template: MessageTemplate, *, user_id: int | None) -> UUID:
     try:
-        return create_transactional_push_workflow(team_id=team_id, user_id=user_id, content=_push_content(template))
+        return create_transactional_push_workflow(team_id=team_id, user_id=user_id, content=push_content(template))
     except TransactionalPushChannelUnavailable as e:
         raise TemplateNotSendable("A push channel of this template no longer exists. Choose another one.") from e
     except TransactionalPushContentInvalid as e:
@@ -635,7 +635,7 @@ def sync_transactional_workflow(team_id: int, template_id: UUID, *, user_id: int
     try:
         if template.type == "push":
             update_transactional_push_workflow(
-                team_id=team_id, user_id=user_id, hog_flow_id=hog_flow_id, content=_push_content(template)
+                team_id=team_id, user_id=user_id, hog_flow_id=hog_flow_id, content=push_content(template)
             )
         else:
             update_transactional_email_workflow(
@@ -674,6 +674,16 @@ class TransactionalTemplate(Protocol):
 
     @property
     def transactional_hog_flow_id(self) -> UUID | None: ...
+
+
+class TransactionalPushTemplate(TransactionalTemplate, Protocol):
+    """The template fields a push send reads, which include those its workflow's push step is built from."""
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def sensitive(self) -> bool: ...
 
 
 def _transactional_workflow_id(team_id: int, template: TransactionalTemplate) -> UUID:

@@ -605,6 +605,7 @@ class TestTransactionalPushSend(APIBaseTest):
         [
             ("not_transactional", "template_not_transactional"),
             ("workflow_turned_off", "transactional_push_paused"),
+            ("push_step_edited_in_the_workflow", "transactional_push_paused"),
         ]
     )
     def test_refuses_a_template_it_cannot_send(self, mock_post, _flag, _capture, case, code):
@@ -613,8 +614,12 @@ class TestTransactionalPushSend(APIBaseTest):
             template_id = MessageTemplate.objects.create(
                 team=self.team, name="Draft", type="push", content=self.template.content
             ).id
-        else:
+        elif case == "workflow_turned_off":
             HogFlow.objects.filter(id=self.hog_flow_id).update(status="draft")
+        else:
+            flow = HogFlow.objects.get(id=self.hog_flow_id)
+            flow.actions[1]["config"]["inputs"]["body"]["value"] = "Not what the template says"
+            HogFlow.objects.filter(id=self.hog_flow_id).update(actions=flow.actions)
 
         response = self.client.post(self.url, {**self.body, "template_id": str(template_id)}, format="json")
 
@@ -837,6 +842,34 @@ class TestTransactionalPushDeadline(SimpleTestCase):
                 send_transactional_push(1, str(uuid4()), {"distinct_id": "user-1", "variables": {}}, deadline=deadline)
 
         assert monotonic() - deadline < 0.2
+
+    def test_refuses_a_send_while_earlier_dns_lookups_still_hold_every_slot(self) -> None:
+        release = threading.Event()
+        self.addCleanup(release.set)
+        lookups: list[str] = []
+
+        def stalled_lookup(host: str, *args: Any, **kwargs: Any) -> Any:
+            lookups.append(host)
+            release.wait(5)
+            raise OSError("stalled")
+
+        def send() -> None:
+            send_transactional_push(
+                1, str(uuid4()), {"distinct_id": "user-1", "variables": {}}, deadline=monotonic() + 0.05
+            )
+
+        with (
+            override_settings(CDP_TRANSACTIONAL_PUSH_API_URL="http://cdp-push.example.com"),
+            patch("posthog.plugins.plugin_server_api.socket.getaddrinfo", side_effect=stalled_lookup),
+            patch("posthog.plugins.plugin_server_api._push_dns_lookups", threading.BoundedSemaphore(2)),
+        ):
+            for _ in range(2):
+                with self.assertRaises(TransactionalPushDeadlineExceeded):
+                    send()
+            with self.assertRaises(requests.ConnectionError):
+                send()
+
+        assert len(lookups) == 2
 
     def test_gives_up_on_a_dns_lookup_still_running_at_the_deadline(self) -> None:
         def stalled_lookup(*args: Any, **kwargs: Any) -> Any:

@@ -41,15 +41,17 @@ from products.messaging.backend.facade.contracts import (
 from products.messaging.backend.services.transactional_email import (
     BATCH_SHARED_MAX_BYTES,
     IDEMPOTENCY_KEY_PATTERN,
-    TransactionalTemplate,
+    TransactionalPushTemplate,
     check_sendable,
     encoded_size,
+    push_content,
     queued_send,
     raise_refusal,
     refusal_code_of,
 )
 from products.messaging.backend.services.transactional_email_status import _KEYED_RUN_ID_NAMESPACE
 from products.workflows.backend.facade.api import WorkflowNotFound, get_workflow_summary
+from products.workflows.backend.facade.transactional_push import transactional_push_workflow_matches
 
 logger = structlog.get_logger(__name__)
 
@@ -144,7 +146,7 @@ PUSH_REFUSALS: dict[str, tuple[type[TransactionalEmailError], str]] = {
 
 def send_transactional_push(
     team: Team,
-    template: TransactionalTemplate,
+    template: TransactionalPushTemplate,
     *,
     distinct_id: str,
     message_data: dict[str, Any],
@@ -201,7 +203,7 @@ def _pipeline_size(value: dict[str, Any]) -> int:
 
 def send_transactional_push_batch(
     team: Team,
-    template: TransactionalTemplate,
+    template: TransactionalPushTemplate,
     recipients: Sequence[PushBatchRecipient],
     *,
     shared_message_data: dict[str, Any] | None = None,
@@ -305,12 +307,12 @@ def _queue_push(
         raise DeliveryUnavailable() from e
 
 
-def _push_channels(template: TransactionalTemplate) -> list[Any]:
+def _push_channels(template: TransactionalPushTemplate) -> list[Any]:
     push = (template.content or {}).get("push")
     return list(push.get("channels") or []) if isinstance(push, dict) else []
 
 
-def _transactional_push_workflow_id(team_id: int, template: TransactionalTemplate, *, keyed: bool) -> UUID:
+def _transactional_push_workflow_id(team_id: int, template: TransactionalPushTemplate, *, keyed: bool) -> UUID:
     if template.type != "push":
         raise TemplateNotSendable("The template isn't a push template. Send it with the email API instead.")
     if not template.transactional_hog_flow_id:
@@ -330,4 +332,13 @@ def _transactional_push_workflow_id(team_id: int, template: TransactionalTemplat
     # that first result, and refuses a new send to a workflow that isn't active.
     if workflow.status != "active" and not keyed:
         raise TransactionalPushPaused("This push notification's workflow isn't active. Turn it back on to send.")
+    # The template's review covers only what the template writes into its workflow, so a push step edited in the
+    # workflow itself could send content nobody reviewed.
+    if not transactional_push_workflow_matches(
+        team_id=team_id, hog_flow_id=template.transactional_hog_flow_id, content=push_content(template)
+    ):
+        raise TransactionalPushPaused(
+            "This push notification's workflow was changed outside its template, so it wasn't sent. Save the "
+            "template again to restore it."
+        )
     return template.transactional_hog_flow_id
