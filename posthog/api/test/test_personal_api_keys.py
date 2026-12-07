@@ -15,6 +15,7 @@ from rest_framework import status
 
 from posthog.schema import EventsQuery
 
+from posthog.api.personal_api_key import PersonalAPIKeyViewSet
 from posthog.auth import PersonalAPIKeyAuthentication
 from posthog.constants import AvailableFeature
 from posthog.helpers.dev_api_key import get_local_dev_api_key_value
@@ -240,6 +241,25 @@ class TestPersonalAPIKeysAPI(APIBaseTest):
         key.refresh_from_db()
         assert key.scoped_teams == [self.team.id]
         assert key.provisioned_by_id == partner.id
+
+    def test_an_edit_does_not_undo_a_roll_that_commits_while_it_runs(self):
+        key = PersonalAPIKey.objects.create(
+            label="Test", user=self.user, secure_value=hash_key_value(generate_random_token_personal())
+        )
+        rolled_secure_value = hash_key_value(generate_random_token_personal())
+        get_object = PersonalAPIKeyViewSet.get_object
+
+        def get_object_then_roll(viewset: PersonalAPIKeyViewSet) -> PersonalAPIKey:
+            stale_key = get_object(viewset)
+            PersonalAPIKey.objects.filter(id=stale_key.id).update(secure_value=rolled_secure_value)
+            return stale_key
+
+        with patch.object(PersonalAPIKeyViewSet, "get_object", get_object_then_roll):
+            response = self.client.patch(f"/api/personal_api_keys/{key.id}", {"label": "Renamed"})
+
+        assert response.status_code == 200
+        key.refresh_from_db()
+        assert (key.label, key.secure_value) == ("Renamed", rolled_secure_value)
 
     @parameterized.expand(
         [
