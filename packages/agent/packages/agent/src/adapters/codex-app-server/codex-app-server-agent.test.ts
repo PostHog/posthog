@@ -2825,6 +2825,14 @@ describe("CodexAppServerAgent", () => {
       turnCompletes: ["refusal"],
     },
     {
+      scenario: "fails the turn when compacted metadata is misaligned",
+      fork: "misaligned",
+      continuationRejected: false,
+      outcome: "rejects",
+      turnStarts: 1,
+      turnCompletes: ["refusal"],
+    },
+    {
       scenario: "fails the turn when the fork never answers",
       fork: "times out",
       continuationRejected: false,
@@ -2896,6 +2904,10 @@ describe("CodexAppServerAgent", () => {
                 encrypted_content: "opaque",
               },
             ],
+            replacement_history_metadata:
+              fork === "misaligned"
+                ? [{ source: "question" }]
+                : [{ source: "question" }, { source: "thinking" }],
           }),
           entry("response_item", {
             type: "message",
@@ -3004,7 +3016,9 @@ describe("CodexAppServerAgent", () => {
         await expect(done).resolves.toMatchObject({ stopReason: outcome });
       }
       expect(turns).toBe(turnStarts);
-      expect(forkRequests).toBe(fork === "foreign" ? 0 : 1);
+      expect(forkRequests).toBe(
+        fork === "foreign" || fork === "misaligned" ? 0 : 1,
+      );
       if (fork === "cancelled at start" || fork === "cancelled after start") {
         expect(
           stub.requests.filter((r) => r.method === "turn/interrupt").at(-1)
@@ -3039,6 +3053,9 @@ describe("CodexAppServerAgent", () => {
         expect(forkedRollout).toContain(otherId);
         expect(forkedRollout).toContain("call_1");
         expect(forkedRollout).not.toMatch(/rs_example|rs_compacted/);
+        expect(forkedRollout).toContain(
+          '"replacement_history_metadata":[{"source":"question"}]',
+        );
         expect(
           stub.requests.filter((r) => r.method === "turn/start").at(-1)?.params,
         ).toMatchObject({ threadId: forkId });

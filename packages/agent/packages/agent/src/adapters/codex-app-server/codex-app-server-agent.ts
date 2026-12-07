@@ -216,9 +216,20 @@ function rolloutLineWithoutReasoning(
     payload &&
     Array.isArray(payload.replacement_history)
   ) {
-    payload.replacement_history = payload.replacement_history.filter(
-      (item) => item?.type !== "reasoning",
+    const history: unknown[] = payload.replacement_history;
+    const metadata = payload.replacement_history_metadata;
+    if (Array.isArray(metadata) && metadata.length !== history.length) {
+      throw new Error("Compacted history metadata does not match its items");
+    }
+    const kept = history.flatMap((item, index) =>
+      (item as { type?: unknown } | null)?.type === "reasoning" ? [] : [index],
     );
+    payload.replacement_history = kept.map((index) => history[index]);
+    if (Array.isArray(metadata)) {
+      payload.replacement_history_metadata = kept.map(
+        (index) => metadata[index],
+      );
+    }
     return JSON.stringify(entry);
   }
   if (entry.type !== "session_meta" || !entry.payload) return line;
