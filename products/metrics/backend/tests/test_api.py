@@ -526,6 +526,13 @@ class TestMetricQueryBodyValidation(SimpleTestCase):
         span = serializer.validated_data["dateTo"] - serializer.validated_data["dateFrom"]
         assert span == timedelta(minutes=30)
 
+    @parameterized.expand([("lowercase", "-2h"), ("uppercase", "-2H")])
+    def test_hour_offset_is_hours(self, _name: str, date_from: str) -> None:
+        serializer = _MetricQueryBodySerializer(data={"metricName": "up", "dateFrom": date_from})
+        assert serializer.is_valid(), serializer.errors
+        span = serializer.validated_data["dateTo"] - serializer.validated_data["dateFrom"]
+        assert span == timedelta(hours=2)
+
     def test_time_now_makes_an_instant_query(self) -> None:
         serializer = _MetricQueryBodySerializer(data={"metricName": "up", "time": "now"})
         assert serializer.is_valid(), serializer.errors

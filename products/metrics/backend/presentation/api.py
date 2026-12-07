@@ -277,8 +277,11 @@ class _RelativeOrIsoDateTimeField(serializers.DateTimeField):
     # Relative offsets and "now" stay strings so the body serializer resolves every bound against one clock read;
     # two separate clock reads would push a maximum-span lookback past the runner's limit.
     def to_internal_value(self, value: dt.datetime | str) -> dt.datetime | str:  # type: ignore[override]
-        if isinstance(value, str) and _RELATIVE_DATE_RE.match(value.strip()):
-            return value.strip()
+        if isinstance(value, str):
+            # relative_date_parse reads an uppercase H offset as no offset at all, so "-2H" would resolve to now.
+            relative = re.sub(r"H$", "h", value.strip())
+            if _RELATIVE_DATE_RE.match(relative):
+                return relative
         return super().to_internal_value(value)
 
 
