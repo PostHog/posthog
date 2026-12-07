@@ -68,7 +68,7 @@ def _build_logs_query(team: Team, config: ValidatedLogsListWidgetConfig, limit: 
     )
 
 
-def _run_logs_query(team: Team, query: LogsQuery, user: User | None, *, use_cache: bool) -> dict[str, Any]:
+def _run_logs_query(team: Team, query: LogsQuery, user: User, *, use_cache: bool) -> dict[str, Any]:
     with tags_context(product=Product.LOGS, feature=Feature.QUERY, team_id=team.pk):
         if not use_cache:
             return LogsQueryRunner(team=team, query=query, user=user).calculate().model_dump(mode="json")
@@ -93,7 +93,7 @@ def _transform_row(row: dict[str, Any]) -> dict[str, Any]:
 def run_logs_list_widget(
     team: Team,
     config: dict[str, Any],
-    user: User | None = None,
+    user: User,
     *,
     include_total_count: bool = True,
 ) -> dict[str, Any]:

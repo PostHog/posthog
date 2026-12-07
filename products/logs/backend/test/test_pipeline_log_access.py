@@ -113,6 +113,13 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
 
         assert response.json() == {"hasLogs": expected}
 
+        # Replay's session query skips the scan when the team has no logs, so it must not count hidden ones.
+        session_query = {"query": {"dateRange": {"date_from": "-1h"}, "sessionId": "some-session"}}
+        with patch("products.logs.backend.presentation.views.api.LogsQueryRunner") as logs_runner:
+            self.client.post(f"/api/projects/{pipeline_only.id}/logs/query/", session_query, format="json")
+
+        assert logs_runner.called is expected
+
     @time_machine.travel(_NOW, tick=False)
     def test_scheduled_alert_check_counts_pipeline_logs_under_a_team_rule(self) -> None:
         set_member_property_access(team=self.team, membership=self.organization_membership, access="restricted")
