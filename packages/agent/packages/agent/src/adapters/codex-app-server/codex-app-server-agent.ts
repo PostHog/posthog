@@ -226,9 +226,7 @@ function rolloutLineWithoutReasoning(
     return JSON.stringify(entry);
   }
   if (entry.type !== "session_meta" || !entry.payload) return line;
-  if (entry.payload.id !== sourceThreadId) {
-    throw new Error("Rollout does not belong to the thread");
-  }
+  if (entry.payload.id !== sourceThreadId) return line;
   entry.payload.id = threadId;
   entry.payload.session_id = threadId;
   return JSON.stringify(entry);
@@ -1237,10 +1235,12 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     });
     const attempt = { cancel: () => abort.abort(), signal: abort.signal };
     this.reasoningFork = attempt;
-    const deadline = setTimeout(
-      () => abort.abort(),
-      REJECTED_REASONING_FORK_DEADLINE_MS,
-    );
+    const deadline = setTimeout(() => {
+      this.logger.warn("Forking the thread without reasoning items timed out", {
+        threadId: this.threadId,
+      });
+      abort.abort();
+    }, REJECTED_REASONING_FORK_DEADLINE_MS);
     const forked =
       !this.session.cancelled &&
       (await Promise.race([this.forkWithoutReasoning(attempt), cancelled]));
@@ -1590,7 +1590,10 @@ export class CodexAppServerAgent extends BaseAcpAgent {
         params,
       );
       const startedId = started?.turn?.id;
-      if (startedId && this.session.cancelled && !this.turns.isPending) {
+      if (
+        startedId &&
+        (turn !== this.turns.currentGeneration || !this.turns.isPending)
+      ) {
         this.turns.markInterrupted(startedId);
         await this.interruptTurn(startedId, "late turn/interrupt failed");
       }
