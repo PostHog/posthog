@@ -3,6 +3,7 @@ from unittest.mock import MagicMock, patch
 
 from django.core.cache import cache
 
+from parameterized import parameterized
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
@@ -115,6 +116,11 @@ def _arm_success(mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refre
 _SANDBOX_UNREACHABLE = CommandResult(
     success=False, status_code=502, error="Connection to sandbox failed", retryable=True
 )
+_DNS_TEMPORARILY_DOWN = CommandResult(
+    success=False,
+    status_code=0,
+    error="Sandbox URL validation failed: Temporary failure resolving hostname 'sandbox.example.com'",
+)
 
 
 @patch("products.tasks.backend.temporal.process_task.activities.send_followup_to_sandbox.time.sleep")
@@ -205,14 +211,17 @@ class TestRefreshSandboxMcp:
             "headers": [{"name": "Authorization", "value": "Bearer x"}],
         }
 
+    @parameterized.expand(
+        [("sandbox_unreachable", _SANDBOX_UNREACHABLE), ("dns_temporarily_down", _DNS_TEMPORARILY_DOWN)]
+    )
     def test_rebinds_once_a_minute_long_outage_clears(
-        self, mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh, mock_sleep
+        self, mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh, mock_sleep, _name, outage
     ):
         _arm_success(mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh)
         clock = [0.0]
         mock_sleep.side_effect = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
         mock_send_refresh.side_effect = lambda *args, **kwargs: (
-            _SANDBOX_UNREACHABLE if clock[0] < 60 else CommandResult(success=True, status_code=200)
+            outage if clock[0] < 60 else CommandResult(success=True, status_code=200)
         )
 
         actor = MagicMock(id=42)

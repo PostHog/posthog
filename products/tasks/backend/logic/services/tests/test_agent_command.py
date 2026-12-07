@@ -1,3 +1,5 @@
+import socket
+
 import pytest
 from unittest.mock import MagicMock, patch
 
@@ -22,6 +24,16 @@ from products.tasks.backend.logic.services.agent_command import (
 
 
 class TestValidateSandboxUrl:
+    @pytest.mark.parametrize("errno, temporary", [(socket.EAI_AGAIN, True), (socket.EAI_NONAME, False)])
+    @patch("products.tasks.backend.logic.services.agent_command.socket.getaddrinfo")
+    def test_unresolved_host_names_a_temporary_resolver_failure(self, mock_getaddrinfo, errno, temporary):
+        mock_getaddrinfo.side_effect = socket.gaierror(errno, "resolver error")
+
+        error = validate_sandbox_url("https://sandbox.modal.run/rpc")
+
+        assert error is not None
+        assert error.startswith("Temporary failure resolving hostname") is temporary
+
     @pytest.mark.parametrize("cloud", [True, False])
     @patch("products.tasks.backend.logic.services.agent_command.socket.getaddrinfo")
     def test_a_listed_out_of_band_host_is_refused_on_cloud_only(self, mock_getaddrinfo, cloud):
