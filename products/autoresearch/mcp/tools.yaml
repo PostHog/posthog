@@ -95,6 +95,29 @@ tools:
             next can start, the most experiments per run, live pipelines against the live pipeline limit, and this UTC
             calendar month's training spend in US dollars against the monthly budget, with when it resets.
         feature_flag: autoresearch
+    autoresearch-limits-partial-update:
+        operation: autoresearch_limits_partial_update
+        enabled: true
+        scopes:
+            - autoresearch:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        title: Change the project training budget
+        description: >
+            Set or clear the project's monthly training budget in whole US dollars, with
+            max_training_spend_usd_per_month. The budget covers sandbox training runs only, the token and compute cost
+            of every pipeline's runs in the project. When this month's training spend reaches the budget, a new
+            training run is refused, a run in progress finishes, and scoring and validation continue, so live models
+            keep writing predictions. The month is the UTC calendar month: spend resets to 0 at the start of the next
+            month, at training_spend_resets_at. The budget cannot be above training_spend_ceiling_usd_per_month, which
+            only staff can change; a higher value is refused with a 400 that names the ceiling. 0 turns training off.
+            Null clears the project's budget, so the ceiling applies. Only this limit can be changed: a body that names
+            another limit is refused. A request from inside a sandbox, the training agent included, is refused with a
+            403. Returns every limit with current usage, including training_spend_usd and the effective
+            max_training_spend_usd_per_month. The change is recorded in the activity log.
+        feature_flag: autoresearch
     autoresearch-list:
         operation: autoresearch_list
         enabled: true

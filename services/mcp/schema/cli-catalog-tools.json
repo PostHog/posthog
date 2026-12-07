@@ -6253,6 +6253,43 @@
             "validators": []
         }
     },
+    "autoresearch-limits-partial-update": {
+        "name": "autoresearch-limits-partial-update",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "PATCH",
+            "path": "/api/projects/{project_id}/autoresearch/limits/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "max_training_spend_usd_per_month",
+                    "key": "max_training_spend_usd_per_month"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "autoresearch-list": {
         "name": "autoresearch-list",
         "kind": "http",
