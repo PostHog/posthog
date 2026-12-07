@@ -21,22 +21,33 @@ ACTIVITY_MODULE = "products.data_modeling.backend.temporal.activities.notify_sch
 ACCESS_MODULE = "products.data_modeling.backend.temporal.activities.notify_materialization_failure"
 
 
-async def _view_node(ateam: Team, adag: DAG, auser: User, name: str) -> Node:
+async def _view_node(
+    ateam: Team, adag: DAG, auser: User, name: str, target: timedelta | None = timedelta(minutes=15)
+) -> Node:
     saved_query = await database_sync_to_async(DataWarehouseSavedQuery.objects.create)(
         team=ateam, name=name, query={"query": "SELECT 1", "kind": "HogQLQuery"}, created_by=auser
     )
-    return await database_sync_to_async(Node.objects.create)(
+    node = await database_sync_to_async(Node.objects.create)(
         team=ateam, saved_query=saved_query, dag=adag, name=name, type=NodeType.MAT_VIEW
     )
+    await database_sync_to_async(set_declared_target)(node, target)
+    return node
 
 
 def _inputs(
-    ateam: Team, adag: DAG, nodes: list[Node], slowest: Node | None, *, run_started_at: str
+    ateam: Team,
+    adag: DAG,
+    nodes: list[Node],
+    slowest: Node | None,
+    *,
+    run_started_at: str,
+    tier_schedule: str = "900",
 ) -> RecordScheduleOverrunInputs:
     return RecordScheduleOverrunInputs(
         team_id=ateam.pk,
         dag_id=str(adag.id),
         interval_seconds=900,
+        tier_schedule=tier_schedule,
         duration_seconds=41 * 60,
         run_started_at=run_started_at,
         node_ids=[str(node.id) for node in nodes],
@@ -93,18 +104,21 @@ class TestRecordScheduleOverrun:
         node = await _view_node(ateam, adag, auser, "orders")
 
         with unittest.mock.patch(f"{ACTIVITY_MODULE}.create_notification") as mock_create:
-            for run_started_at in (
-                "2026-08-12T10:00:00+00:00",
-                "2026-08-12T10:45:00+00:00",
-                "2026-08-13T10:00:00+00:00",
+            for run_started_at, tier_schedule in (
+                ("2026-08-12T10:00:00+00:00", "900"),
+                ("2026-08-12T10:45:00+00:00", "900"),
+                ("2026-08-13T10:00:00+00:00", "900"),
+                ("2026-08-12T10:05:00+00:00", "900:5"),
             ):
                 await activity_environment.run(
-                    record_schedule_overrun_activity, _inputs(ateam, adag, [node], node, run_started_at=run_started_at)
+                    record_schedule_overrun_activity,
+                    _inputs(ateam, adag, [node], node, run_started_at=run_started_at, tier_schedule=tier_schedule),
                 )
 
-        first, same_day, next_day = (call.args[0].idempotency_key for call in mock_create.call_args_list)
+        first, same_day, next_day, other_anchor = (call.args[0].idempotency_key for call in mock_create.call_args_list)
         assert first == same_day
         assert first != next_day
+        assert first != other_anchor
 
     async def test_a_member_who_cannot_open_the_slowest_view_is_not_told(
         self,
@@ -149,22 +163,26 @@ class TestRecordScheduleOverrun:
 
         assert mock_create.call_args.args[0].resource_type == "warehouse_objects"
 
-    @pytest.mark.parametrize("with_a_model_still_on_the_schedule", [True, False])
-    async def test_a_model_moved_to_another_cadence_during_the_run_is_left_out(
+    @pytest.mark.parametrize(
+        "moved_target,with_a_model_still_on_the_schedule",
+        [
+            pytest.param(timedelta(hours=1), True, id="moved_to_hourly"),
+            pytest.param(None, False, id="turned_off"),
+        ],
+    )
+    async def test_a_model_moved_off_the_schedule_during_the_run_is_left_out(
         self,
         activity_environment: ActivityEnvironment,
         ateam: Team,
         adag: DAG,
         auser: User,
+        moved_target: timedelta | None,
         with_a_model_still_on_the_schedule: bool,
     ) -> None:
-        moved = await _view_node(ateam, adag, auser, "moved_orders")
-        await database_sync_to_async(set_declared_target)(moved, timedelta(hours=1))
+        moved = await _view_node(ateam, adag, auser, "moved_orders", target=moved_target)
         nodes = [moved]
         if with_a_model_still_on_the_schedule:
-            stayed = await _view_node(ateam, adag, auser, "stayed_orders")
-            await database_sync_to_async(set_declared_target)(stayed, timedelta(minutes=15))
-            nodes.append(stayed)
+            nodes.append(await _view_node(ateam, adag, auser, "stayed_orders"))
 
         with unittest.mock.patch(f"{ACTIVITY_MODULE}.create_notification") as mock_create:
             await activity_environment.run(

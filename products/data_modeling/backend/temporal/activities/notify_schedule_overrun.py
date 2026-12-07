@@ -29,9 +29,7 @@ from .utils import strip_hostname_from_error
 
 LOGGER = get_logger(__name__)
 
-SKIPPED_REFRESH_EXPLANATION = (
-    "A run that takes longer than its schedule skips the next refresh, so these models update less often than set."
-)
+SKIPPED_REFRESH_EXPLANATION = "A run that takes longer than its schedule can skip the next refresh, so these models may update less often than set."
 
 
 @frozen
@@ -39,6 +37,7 @@ class RecordScheduleOverrunInputs:
     team_id: int
     dag_id: str
     interval_seconds: int
+    tier_schedule: str
     duration_seconds: float
     run_started_at: str
     node_ids: list[str]
@@ -46,7 +45,7 @@ class RecordScheduleOverrunInputs:
 
 
 def _still_on_the_schedule(cadence: timedelta | None, interval: timedelta) -> bool:
-    return cadence is None or cadence == interval
+    return cadence == interval
 
 
 def _record_on_nodes(inputs: RecordScheduleOverrunInputs, overrun: ScheduleOverrun) -> set[str]:
@@ -94,7 +93,7 @@ def _overrun_notification(
         source_url=f"/project/{inputs.team_id}/models",
         source_id=inputs.dag_id,
         resource_type="warehouse_objects",
-        idempotency_key=f"schedule-overrun-{inputs.dag_id}-{inputs.interval_seconds}-{inputs.run_started_at[:10]}",
+        idempotency_key=f"schedule-overrun-{inputs.dag_id}-{inputs.tier_schedule}-{inputs.run_started_at[:10]}",
     )
     if slowest is None or slowest.saved_query is None:
         return unnamed

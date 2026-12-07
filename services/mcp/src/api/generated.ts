@@ -40736,7 +40736,7 @@ export namespace Schemas {
       readonly sync_frequency_bounds: SyncFrequencyBounds;
       /** Set when a scheduled run slowed this view's refresh interval to the fastest one the organization's plan allows. Saving a different interval clears it. Null when no such rewrite stands. */
       readonly plan_clamp: SavedQueryPlanClamp | null;
-      /** Set when a scheduled run that refreshed this view took longer than its refresh interval, so the schedule skipped the next refresh. Changing the interval clears it. Null when no such run happened in the last day. */
+      /** Set when a scheduled run that refreshed this view took longer than its refresh interval, so the schedule may have skipped the next refresh. Changing the interval clears it. Null when no such run happened in the last day. */
       readonly schedule_overrun: SavedQueryScheduleOverrun | null;
       readonly columns: readonly DataWarehouseSavedQueryColumnsItem[];
       readonly status: DataWarehouseSavedQueryStatusEnum | null;
@@ -97230,7 +97230,7 @@ export namespace Schemas {
       readonly sync_frequency_bounds?: SyncFrequencyBounds;
       /** Set when a scheduled run slowed this view's refresh interval to the fastest one the organization's plan allows. Saving a different interval clears it. Null when no such rewrite stands. */
       readonly plan_clamp?: SavedQueryPlanClamp | null;
-      /** Set when a scheduled run that refreshed this view took longer than its refresh interval, so the schedule skipped the next refresh. Changing the interval clears it. Null when no such run happened in the last day. */
+      /** Set when a scheduled run that refreshed this view took longer than its refresh interval, so the schedule may have skipped the next refresh. Changing the interval clears it. Null when no such run happened in the last day. */
       readonly schedule_overrun?: SavedQueryScheduleOverrun | null;
       readonly columns?: readonly PatchedDataWarehouseSavedQueryColumnsItem[];
       readonly status?: DataWarehouseSavedQueryStatusEnum | null;

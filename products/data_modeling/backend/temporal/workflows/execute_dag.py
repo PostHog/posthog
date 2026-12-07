@@ -84,12 +84,17 @@ def trino_shadow_workflow_id(workflow_id: str, dag_id: str) -> str:
     its own shadow id. Any other run shares one id per DAG. A fixed id lets Temporal refuse a
     second shadow while the previous one is still running.
     """
-    tier_prefix = f"execute-dag-{dag_id}:"
-    if workflow_id.startswith(tier_prefix):
-        tier = workflow_id[len(tier_prefix) :].split("-", 1)[0]
-        if tier:
-            return f"execute-dag-trino-{dag_id}:{tier}"
+    tier = tier_schedule(workflow_id, dag_id)
+    if tier:
+        return f"execute-dag-trino-{dag_id}:{tier}"
     return f"execute-dag-trino-{dag_id}"
+
+
+def tier_schedule(workflow_id: str, dag_id: str) -> str:
+    tier_prefix = f"execute-dag-{dag_id}:"
+    if not workflow_id.startswith(tier_prefix):
+        return ""
+    return workflow_id[len(tier_prefix) :].split("-", 1)[0]
 
 
 def trino_build_workflow_id(dag_id: str, node_id: str) -> str:
@@ -303,6 +308,7 @@ def _schedule_overrun_inputs(
         team_id=inputs.team_id,
         dag_id=inputs.dag_id,
         interval_seconds=int(tier),
+        tier_schedule=tier_schedule(temporalio.workflow.info().workflow_id, inputs.dag_id),
         duration_seconds=duration_seconds,
         run_started_at=start_time.isoformat(),
         node_ids=[result.node_id for result in node_results],
@@ -841,12 +847,20 @@ class ExecuteDAGWorkflow(PostHogWorkflow):
             return
         if not overran_tier(tier, duration_seconds):
             return
-        await temporalio.workflow.execute_activity(
-            record_schedule_overrun_activity,
-            _schedule_overrun_inputs(inputs, tier, duration_seconds, start_time, node_results),
-            start_to_close_timeout=dt.timedelta(minutes=5),
-            retry_policy=temporalio.common.RetryPolicy(maximum_attempts=3),
-        )
+        try:
+            await temporalio.workflow.execute_activity(
+                record_schedule_overrun_activity,
+                _schedule_overrun_inputs(inputs, tier, duration_seconds, start_time, node_results),
+                start_to_close_timeout=dt.timedelta(minutes=1),
+                schedule_to_close_timeout=dt.timedelta(minutes=3),
+                retry_policy=temporalio.common.RetryPolicy(maximum_attempts=3),
+            )
+        except temporalio.exceptions.ActivityError as e:
+            if _is_cancellation(e):
+                raise
+            temporalio.workflow.logger.warning(
+                "Could not record the schedule overrun", extra={"error": str(e), **inputs.properties_to_log}
+            )
 
     async def _maybe_start_trino_shadow(self, inputs: ExecuteDAGInputs) -> None:
         """Start a managed_warehouse_only run of the same nodes when the org shadows into Trino.

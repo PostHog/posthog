@@ -60,7 +60,7 @@ class SavedQueryScheduleOverrunSerializer(serializers.Serializer):
 
 SCHEDULE_OVERRUN_HELP_TEXT = (
     "Set when a scheduled run that refreshed this view took longer than its refresh interval, so the "
-    "schedule skipped the next refresh. Changing the interval clears it. Null when no such run happened "
+    "schedule may have skipped the next refresh. Changing the interval clears it. Null when no such run happened "
     "in the last day."
 )
 
