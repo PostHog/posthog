@@ -253,7 +253,7 @@ def _process_events_data(
     if not isinstance(response, CachedTeamTaxonomyQueryResponse):
         raise ValueError("Failed to generate events prompt.")
 
-    # The runner pads a complete response with well-known event names at count 0, so a zero count
+    # The runner pads the last page with defined and well-known event names at count 0, so a zero count
     # means the project has no such event in the query window, not that the event is merely rare.
     not_seen_recently = {item.event for item in response.results if item.count == 0}
 

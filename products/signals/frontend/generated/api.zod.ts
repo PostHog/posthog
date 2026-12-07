@@ -242,6 +242,9 @@ export const SignalsMonitorPrCreateBody = /* @__PURE__ */ zod.object({
 
 export const signalsOnboardingCreateBodyScannerIdsMax = 100
 
+export const signalsOnboardingCreateBodySuggestionsItemGoalDefault = ``
+export const signalsOnboardingCreateBodySuggestionsItemGoalMax = 200
+
 export const signalsOnboardingCreateBodyActivationScoutsItemMax = 200
 
 export const signalsOnboardingCreateBodyActivationScoutsMax = 50
@@ -498,6 +501,13 @@ export const SignalsOnboardingCreateBody = /* @__PURE__ */ zod.object({
                     ),
                 title: zod.string().describe('Short sentence-case title: what the scout watches.'),
                 why_here: zod.string().describe('Project-specific evidence for this suggestion, in prose.'),
+                goal: zod
+                    .string()
+                    .max(signalsOnboardingCreateBodySuggestionsItemGoalMax)
+                    .default(signalsOnboardingCreateBodySuggestionsItemGoalDefault)
+                    .describe(
+                        'One plain sentence saying what the scout would do. Blank on batches stored before the field existed, so a client falls back to `description`, then to the first sentence of `why_here`.'
+                    ),
                 description: zod
                     .string()
                     .describe('Custom only: the one-line description the scout would be created with.'),
@@ -546,6 +556,9 @@ export const SignalsOnboardingCreateBody = /* @__PURE__ */ zod.object({
 })
 
 export const signalsOnboardingCompleteCreateBodyScannerIdsMax = 100
+
+export const signalsOnboardingCompleteCreateBodySuggestionsItemGoalDefault = ``
+export const signalsOnboardingCompleteCreateBodySuggestionsItemGoalMax = 200
 
 export const signalsOnboardingCompleteCreateBodyActivationScoutsItemMax = 200
 
@@ -803,6 +816,13 @@ export const SignalsOnboardingCompleteCreateBody = /* @__PURE__ */ zod.object({
                     ),
                 title: zod.string().describe('Short sentence-case title: what the scout watches.'),
                 why_here: zod.string().describe('Project-specific evidence for this suggestion, in prose.'),
+                goal: zod
+                    .string()
+                    .max(signalsOnboardingCompleteCreateBodySuggestionsItemGoalMax)
+                    .default(signalsOnboardingCompleteCreateBodySuggestionsItemGoalDefault)
+                    .describe(
+                        'One plain sentence saying what the scout would do. Blank on batches stored before the field existed, so a client falls back to `description`, then to the first sentence of `why_here`.'
+                    ),
                 description: zod
                     .string()
                     .describe('Custom only: the one-line description the scout would be created with.'),
@@ -2454,6 +2474,12 @@ export const SignalsScoutCreateBody = /* @__PURE__ */ zod
                     .describe(
                         'Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.'
                     ),
+                combine_messages: zod
+                    .boolean()
+                    .nullish()
+                    .describe(
+                        "Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`."
+                    ),
                 lifecycle_locked: zod
                     .boolean()
                     .optional()
@@ -2815,6 +2841,12 @@ export const SignalsScoutConfigCreateBody = /* @__PURE__ */ zod
             .nullish()
             .describe(
                 'Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.'
+            ),
+        combine_messages: zod
+            .boolean()
+            .nullish()
+            .describe(
+                "Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`."
             ),
         lifecycle_locked: zod
             .boolean()
@@ -3306,13 +3338,19 @@ export const SignalsScoutConfigUpdateBody = /* @__PURE__ */ zod
             .describe(
                 'Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.'
             ),
+        combine_messages: zod
+            .boolean()
+            .nullish()
+            .describe(
+                "Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`."
+            ),
         spend_limit_usd: zod
             .number()
             .min(signalsScoutConfigUpdateBodySpendLimitUsdMin)
             .lt(signalsScoutConfigUpdateBodySpendLimitUsdExclusiveMax)
             .nullish()
             .describe(
-                'The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.'
+                'The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts and never during a run, so the scout can go over it by the cost of one run. Set it together with `spend_limit_window`, or set both to null.'
             ),
         spend_limit_window: zod
             .union([

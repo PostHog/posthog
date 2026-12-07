@@ -140,6 +140,7 @@ class TestSendFollowupToSandbox(BaseTest):
         task_run.id = uuid4()
         task_run.team_id = self.team.id
         task_run.state = {"sandbox_id": "sandbox-123"}
+        task_run.github_api_read_access = None
         task_run.task.created_by_id = 42
         task_run.task.created_by = MagicMock(id=42)
         task_run.task.stored_profile = None

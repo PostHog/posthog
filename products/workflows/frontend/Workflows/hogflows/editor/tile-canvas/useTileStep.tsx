@@ -8,6 +8,7 @@ import { IconSlack } from 'lib/lemon-ui/icons'
 import { themeLogic } from '~/layout/navigation-3000/themeLogic'
 
 import { workflowLogic } from '../../../workflowLogic'
+import { useABTestSplit } from '../../steps/abTestSplitsLogic'
 import { useHogFlowStep } from '../../steps/HogFlowSteps'
 import { isFunctionAction } from '../../steps/types'
 import type { HogFlow, HogFlowAction } from '../../types'
@@ -68,6 +69,7 @@ export function useTileStep(action: HogFlowAction, workflow: HogFlow): TileStep 
     const { hogFunctionTemplatesById, actionValidationErrorsById } = useValues(workflowLogic)
     const { isDarkModeOn } = useValues(themeLogic)
     const previewPerson = useContext(CanvasPreviewPersonContext)
+    const split = useABTestSplit(action)
 
     return useMemo(() => {
         const templateId = isFunctionAction(action) ? action.config.template_id : undefined
@@ -75,7 +77,7 @@ export function useTileStep(action: HogFlowAction, workflow: HogFlow): TileStep 
             action.type === 'trigger' && 'template_id' in action.config ? action.config.template_id : undefined
         const templateName = hogFunctionTemplatesById[templateId ?? triggerTemplateId ?? '']?.name
         const look = templateId ? TEMPLATE_LOOKS[templateId] : undefined
-        const view = stepView(workflow, action, templateName, previewPerson)
+        const view = stepView(workflow, action, templateName, previewPerson, split)
         return {
             label: ENDPOINT_LABELS[action.type] ?? stepKindName(action) ?? templateName ?? 'Step',
             customName: customStepName(action, [templateName, view.facts.headline]),
@@ -87,5 +89,14 @@ export function useTileStep(action: HogFlowAction, workflow: HogFlow): TileStep 
             invalid: actionValidationErrorsById[action.id]?.valid === false,
             shape: action.type === 'trigger' ? 'start' : action.type === 'exit' ? 'end' : 'step',
         }
-    }, [action, workflow, step, hogFunctionTemplatesById, actionValidationErrorsById, isDarkModeOn, previewPerson])
+    }, [
+        action,
+        workflow,
+        step,
+        hogFunctionTemplatesById,
+        actionValidationErrorsById,
+        isDarkModeOn,
+        previewPerson,
+        split,
+    ])
 }

@@ -117,10 +117,15 @@ describe('searchListsLogic', () => {
         expect(new Set(hrefs).size).toBe(hrefs.length)
     })
 
-    it.each([false, true])('shows the Data catalog usage section when its feature flag is enabled=%s', (enabled) => {
-        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.DATA_MODELING_USAGE]: enabled })
+    it.each([
+        ['Data catalog usage', false, FEATURE_FLAGS.DATA_MODELING_USAGE, urls.dataCatalog('usage')],
+        ['Data catalog usage', true, FEATURE_FLAGS.DATA_MODELING_USAGE, urls.dataCatalog('usage')],
+        ['Analytics collections', false, FEATURE_FLAGS.TODAY_RAIL_NAV, urls.analyticsSpaces()],
+        ['Analytics collections', true, FEATURE_FLAGS.TODAY_RAIL_NAV, urls.analyticsSpaces()],
+    ])('shows the %s section when its feature flag is enabled=%s', (_name, enabled, flag, href) => {
+        featureFlagLogic.actions.setFeatureFlags([], { [flag]: enabled })
 
-        expect(logic.values.productsItems.some((item) => item.href === urls.dataCatalog('usage'))).toBe(enabled)
+        expect(logic.values.productsItems.some((item) => item.href === href)).toBe(enabled)
     })
 
     it.each(['support', 'tickets', 'contact support', 'help'])('finds Your tickets when searching "%s"', (query) => {

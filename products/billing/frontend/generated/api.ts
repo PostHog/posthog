@@ -75,6 +75,7 @@ import type {
     PatchedBillingAlertConfigurationApi,
     PatchedBillingLimitsUpdateRequestApi,
     PatchedLicenseKeyApi,
+    ProjectBillingUsageStatusApi,
     ProjectUsageSummaryApi,
 } from './api.schemas'
 
@@ -1590,9 +1591,11 @@ export const getBillingUsageStatusRetrieveUrl = (organizationId: string) => {
 }
 
 /**
- * What any member may know about usage: per product and add-on, the limit in effect,
- * whether usage is over or approaching it, and whether the resource is being limited right
- * now. The counts themselves are on `usage` and need usage read access.
+ * Read billing state for an organization: subscription, products, features and usage.
+ *
+ * The schema attributes every operation here to the billing product. Without that the route
+ * puts them under organizations, and the MCP tool scaffold, which matches by product, drops
+ * the billing tools that name them.
  * @summary Get usage against limits, without the counts
  */
 export const billingUsageStatusRetrieve = async (
@@ -1646,6 +1649,29 @@ export const billingUsageTimeseriesRetrieve = async (
     )
 }
 
+export const getBillingProjectFeaturesRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/billing/features/`
+}
+
+/**
+ * Read one project's usage and its share of the organization's spend, and its organization's
+ * features, products and usage status.
+ *
+ * A credential reaches a project when it covers the project. An organization-wide session, personal
+ * key or OAuth token covers every project. A project-scoped key covers its projects, and a project
+ * secret key with `billing:read` covers its own project.
+ * @summary Get the features the project's organization has
+ */
+export const billingProjectFeaturesRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<BillingFeaturesApi> => {
+    return apiMutator<BillingFeaturesApi>(getBillingProjectFeaturesRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
 export const getBillingProjectPeriodRetrieveUrl = (projectId: string) => {
     return `/api/projects/${projectId}/billing/period/`
 }
@@ -1660,6 +1686,29 @@ export const billingProjectPeriodRetrieve = async (
     options?: RequestInit
 ): Promise<BillingPeriodResponseApi> => {
     return apiMutator<BillingPeriodResponseApi>(getBillingProjectPeriodRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getBillingProjectProductsSummaryRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/billing/products/summary/`
+}
+
+/**
+ * Read one project's usage and its share of the organization's spend, and its organization's
+ * features, products and usage status.
+ *
+ * A credential reaches a project when it covers the project. An organization-wide session, personal
+ * key or OAuth token covers every project. A project-scoped key covers its projects, and a project
+ * secret key with `billing:read` covers its own project.
+ * @summary Get every product in summary for the project's organization
+ */
+export const billingProjectProductsSummaryRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<BillingProductsSummaryApi> => {
+    return apiMutator<BillingProductsSummaryApi>(getBillingProjectProductsSummaryRetrieveUrl(projectId), {
         ...options,
         method: 'GET',
     })
@@ -1685,7 +1734,8 @@ export const getBillingProjectSpendExportDownloadUrl = (
 }
 
 /**
- * Read one project's usage and its share of the organization's spend.
+ * Read one project's usage and its share of the organization's spend, and its organization's
+ * features, products and usage status.
  *
  * A credential reaches a project when it covers the project. An organization-wide session, personal
  * key or OAuth token covers every project. A project-scoped key covers its projects, and a project
@@ -1723,7 +1773,8 @@ export const getBillingProjectSpendTimeseriesRetrieveUrl = (
 }
 
 /**
- * Read one project's usage and its share of the organization's spend.
+ * Read one project's usage and its share of the organization's spend, and its organization's
+ * features, products and usage status.
  *
  * A credential reaches a project when it covers the project. An organization-wide session, personal
  * key or OAuth token covers every project. A project-scoped key covers its projects, and a project
@@ -1749,7 +1800,8 @@ export const getBillingProjectUsageRetrieveUrl = (projectId: string) => {
 }
 
 /**
- * Read one project's usage and its share of the organization's spend.
+ * Read one project's usage and its share of the organization's spend, and its organization's
+ * features, products and usage status.
  *
  * A credential reaches a project when it covers the project. An organization-wide session, personal
  * key or OAuth token covers every project. A project-scoped key covers its projects, and a project
@@ -1786,7 +1838,8 @@ export const getBillingProjectUsageExportDownloadUrl = (
 }
 
 /**
- * Read one project's usage and its share of the organization's spend.
+ * Read one project's usage and its share of the organization's spend, and its organization's
+ * features, products and usage status.
  *
  * A credential reaches a project when it covers the project. An organization-wide session, personal
  * key or OAuth token covers every project. A project-scoped key covers its projects, and a project
@@ -1799,6 +1852,29 @@ export const billingProjectUsageExportDownload = async (
     options?: RequestInit
 ): Promise<Blob> => {
     return apiMutator<Blob>(getBillingProjectUsageExportDownloadUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getBillingProjectUsageStatusRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/billing/usage/status/`
+}
+
+/**
+ * Read one project's usage and its share of the organization's spend, and its organization's
+ * features, products and usage status.
+ *
+ * A credential reaches a project when it covers the project. An organization-wide session, personal
+ * key or OAuth token covers every project. A project-scoped key covers its projects, and a project
+ * secret key with `billing:read` covers its own project.
+ * @summary Get whether the project's organization is over or near its limits, without the counts or limits
+ */
+export const billingProjectUsageStatusRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<ProjectBillingUsageStatusApi> => {
+    return apiMutator<ProjectBillingUsageStatusApi>(getBillingProjectUsageStatusRetrieveUrl(projectId), {
         ...options,
         method: 'GET',
     })
@@ -1824,7 +1900,8 @@ export const getBillingProjectUsageTimeseriesRetrieveUrl = (
 }
 
 /**
- * Read one project's usage and its share of the organization's spend.
+ * Read one project's usage and its share of the organization's spend, and its organization's
+ * features, products and usage status.
  *
  * A credential reaches a project when it covers the project. An organization-wide session, personal
  * key or OAuth token covers every project. A project-scoped key covers its projects, and a project

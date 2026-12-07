@@ -37,7 +37,7 @@ def kajabi_auth(config: KajabiSourceConfig) -> OAuth2Auth:
 
 
 def list_params(config: KajabiSourceConfig, endpoint: KajabiEndpoint) -> dict[str, Any]:
-    params: dict[str, Any] = {"filter[site_id]": config.site_id}
+    params: dict[str, Any] = {"filter[site_id]": config.site_id} if endpoint.site_filter else {}
     if endpoint.page_size_param is not None:
         params[endpoint.page_size_param] = endpoint.page_size
     if endpoint.sort_field is not None:
