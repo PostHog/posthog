@@ -5,6 +5,15 @@
             "description": "Message category key to list opt-outs for. If omitted, lists recipients opted out of all marketing messages.",
             "type": "string"
         },
+        "identifiers": {
+            "description": "Only these recipients, at most 50, repeated once per identifier, such as `identifiers=a@example.com&identifiers=b@example.com`. Matched exactly, without regard to case.",
+            "items": {
+                "maxLength": 512,
+                "type": "string"
+            },
+            "maxItems": 50,
+            "type": "array"
+        },
         "page": {
             "type": "number"
         },

@@ -1,6 +1,17 @@
 {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
+        "clicked": {
+            "anyOf": [
+                {
+                    "type": "boolean"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "When true, only sends with at least one link click; when false, only sends without clicks."
+        },
         "date_from": {
             "description": "Only sends queued at or after this time. Defaults to 7 days ago. The log keeps sends for 30 days.",
             "format": "date-time",

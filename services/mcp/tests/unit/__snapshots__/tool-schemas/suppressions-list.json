@@ -1,6 +1,15 @@
 {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
+        "identifiers": {
+            "description": "Only these email addresses, at most 50, repeated once per address, such as `identifiers=a@example.com&identifiers=b@example.com`. Matched exactly, without regard to case.",
+            "items": {
+                "maxLength": 512,
+                "type": "string"
+            },
+            "maxItems": 50,
+            "type": "array"
+        },
         "page": {
             "type": "number"
         },
