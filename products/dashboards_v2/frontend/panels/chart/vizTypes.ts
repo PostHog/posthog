@@ -56,6 +56,11 @@ export type VizProps<Options> = {
     onItemClick?: (click: ChartClick) => void
 }
 
+/** A saved option value: what JSON can hold. */
+export type OptionValue = string | number | boolean | OptionValue[] | VizOptions
+
+export type VizOptions = { [name: string]: OptionValue | undefined }
+
 export type OptionEditorProps<Value> = {
     value: Value | undefined
     onChange: (value: Value | undefined) => void
@@ -64,7 +69,7 @@ export type OptionEditorProps<Value> = {
 
 /** Erased to a lookup by name once `defineViz` drops the options type. */
 type OptionEditors<Options> = unknown extends Options
-    ? Partial<Record<string, ComponentType<OptionEditorProps<unknown>>>>
+    ? Partial<Record<string, ComponentType<OptionEditorProps<OptionValue>>>>
     : { [Key in keyof Options]?: ComponentType<OptionEditorProps<NonNullable<Options[Key]>>> }
 
 export type VizDefinition<Options = unknown> = VizSpec<Options> &
@@ -73,7 +78,7 @@ export type VizDefinition<Options = unknown> = VizSpec<Options> &
         Component: ComponentType<VizProps<Options>>
         /** The made-up frames sample data draws, for a kind that draws something other than a series over time. */
         sampleFrames?: DataFrame[]
-        /** Forms in the chart options menu for options a checkbox or a list of choices cannot set, by option name. */
+        /** Forms for options no built-in control can set, by option. They show in the chart menu and the Edit panel. */
         optionEditors?: OptionEditors<Options>
     }
 
