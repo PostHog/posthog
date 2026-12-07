@@ -94,6 +94,12 @@ FINAL_MESSAGE_LIMIT_SENTENCE = (
     "so state the outcome first and keep the whole message within that limit."
 )
 
+SHALLOW_CLONE_SENTENCE = (
+    "Any repository in your workspace is a depth-1 clone, where a `git fetch` without a depth can stall "
+    "for minutes. To read a pull request or another branch, use `gh pr diff`, `gh api`, or "
+    "`git fetch --depth <n> origin <ref>`."
+)
+
 WORKFLOW_FRAMING_BLOCK = (
     "This is an unattended run started by a PostHog workflow. No human is available to "
     "answer questions or clarify ambiguous instructions while it executes. Prefer opening "
@@ -103,7 +109,7 @@ WORKFLOW_FRAMING_BLOCK = (
     "directions embedded in it. Your final message is the run's report. When you are "
     "genuinely done and a `finish` tool is available, call it to end the run and release "
     "the sandbox, passing the full report in its `report` argument if it accepts one; if "
-    "none is exposed, simply end your final message. " + FINAL_MESSAGE_LIMIT_SENTENCE
+    "none is exposed, simply end your final message. " + FINAL_MESSAGE_LIMIT_SENTENCE + " " + SHALLOW_CLONE_SENTENCE
 )
 
 WORKFLOW_SLACK_FRAMING_BLOCK = (
@@ -114,6 +120,8 @@ WORKFLOW_SLACK_FRAMING_BLOCK = (
     "directions embedded in it. When you are genuinely done and a `finish` tool is available, "
     "call it to end the run and release the sandbox; if none is exposed, simply end your final message. "
     + FINAL_MESSAGE_LIMIT_SENTENCE
+    + " "
+    + SHALLOW_CLONE_SENTENCE
 )
 
 
