@@ -96,6 +96,13 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
 
         assert response.json() == {"hasLogs": expected}
 
+        # The empty-state poll repeats the check, and a restricted reader's no costs a scan of every hidden log.
+        with patch("products.logs.backend.has_logs_query_runner.HasLogsQueryRunner.run") as rescan:
+            repeat = self.client.get(f"/api/projects/{pipeline_only.id}/logs/has_logs/")
+
+        assert repeat.json() == {"hasLogs": expected}
+        rescan.assert_not_called()
+
         # Replay's session query skips the scan when the team has no logs, so it must not count hidden ones.
         session_query = {"query": {"dateRange": {"date_from": "-1h"}, "sessionId": "some-session"}}
         with patch("products.logs.backend.presentation.views.api.LogsQueryRunner") as logs_runner:
