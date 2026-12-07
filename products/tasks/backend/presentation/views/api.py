@@ -2354,8 +2354,7 @@ def _pi_command_type(method: str, params: object) -> str | None:
     if method != "pi/rpc" or not isinstance(params, dict):
         return None
     command = params.get("command")
-    command_type = command.get("type") if isinstance(command, dict) else None
-    return command_type if isinstance(command_type, str) else None
+    return command.get("type") if isinstance(command, dict) else None
 
 
 def _command_starts_a_turn(method: str, params: object) -> bool:
@@ -4320,20 +4319,9 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             return Response(TaskRunCommandResponseSerializer(response_payload).data)
 
         if method == "pi/rpc":
-            inner_command = params.get("command") if isinstance(params, dict) else None
-            inner_type = inner_command.get("type") if isinstance(inner_command, dict) else None
+            inner_type = _pi_command_type(method, params)
             if (
-                inner_type
-                not in {
-                    "abort",
-                    "abort_bash",
-                    "get_available_models",
-                    "get_available_thinking_levels",
-                    "get_commands",
-                    "get_entries",
-                    "get_session_stats",
-                    "get_state",
-                }
+                inner_type not in _PI_READ_ONLY_COMMAND_TYPES | {"abort", "abort_bash"}
                 and not tasks_facade.task_exempt_from_code_access(task_id, self.team_id)
                 and (
                     access_response := code_access_required_response(

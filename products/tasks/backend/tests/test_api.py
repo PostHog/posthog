@@ -16528,14 +16528,17 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
 
     @parameterized.expand(
         [
-            ("pi_get_state", Task.Runtime.PI, "pi/rpc", {"command": {"id": "c1", "type": "get_state"}}, False),
-            (
-                "pi_get_session_stats",
-                Task.Runtime.PI,
-                "pi/rpc",
-                {"command": {"id": "c1", "type": "get_session_stats"}},
-                False,
-            ),
+            *[
+                (f"pi_{read_type}", Task.Runtime.PI, "pi/rpc", {"command": {"id": "c1", "type": read_type}}, False)
+                for read_type in (
+                    "get_state",
+                    "get_session_stats",
+                    "get_entries",
+                    "get_commands",
+                    "get_available_models",
+                    "get_available_thinking_levels",
+                )
+            ],
             ("pi_queue_get", Task.Runtime.PI, "queue_get", {}, False),
             (
                 "pi_prompt",
