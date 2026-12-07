@@ -7,6 +7,7 @@ import type {
   InitializeRequest,
   NewSessionRequest,
   PromptRequest,
+  ResumeSessionRequest,
 } from "@agentclientprotocol/sdk";
 import { RequestError } from "@agentclientprotocol/sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -2853,6 +2854,9 @@ describe("CodexAppServerAgent", () => {
       let agent: CodexAppServerAgent | undefined;
       const stub = makeStubRpc({
         "thread/start": { thread: { id: threadId, path: rolloutPath } },
+        "thread/resume": (params: { threadId: string }) => ({
+          thread: { id: params.threadId },
+        }),
         "turn/start": () => ({ turn: { id: `turn_${++turns}` } }),
         "thread/fork": async (params: { path: string }) => {
           if (fork === "fails") throw new Error("fork failed");
@@ -2916,6 +2920,23 @@ describe("CodexAppServerAgent", () => {
         expect(forkedRollout).not.toMatch(/rs_example|rs_compacted/);
         expect(
           stub.requests.filter((r) => r.method === "turn/start").at(-1)?.params,
+        ).toMatchObject({ threadId: forkId });
+
+        for (const name of fs.readdirSync(dir)) {
+          if (name !== "sessions")
+            fs.rmSync(path.join(dir, name), { recursive: true });
+        }
+        const resumed = new CodexAppServerAgent(makeFakeClient().client, {
+          processOptions: { binaryPath: "/x/codex" },
+          rpcFactory: stub.factory,
+        });
+        await resumed.resumeSession({
+          sessionId: threadId,
+          cwd: "/r",
+        } as unknown as ResumeSessionRequest);
+        expect(
+          stub.requests.filter((r) => r.method === "thread/resume").at(-1)
+            ?.params,
         ).toMatchObject({ threadId: forkId });
       }
     },
