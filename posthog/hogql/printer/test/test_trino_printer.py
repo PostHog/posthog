@@ -30,7 +30,7 @@ from posthog.hogql.database.models import (
     UUIDDatabaseField,
 )
 from posthog.hogql.database.s3_table import DataWarehouseTable
-from posthog.hogql.database.trino_locator import trino_model_locator_key
+from posthog.hogql.database.trino_locator import TrinoModelLocatorKey
 from posthog.hogql.errors import QueryError
 from posthog.hogql.escape_sql import escape_trino_identifier, escape_trino_string
 from posthog.hogql.functions.mapping import (
@@ -358,7 +358,7 @@ def test_renamed_model_reads_its_own_table_when_another_model_now_owns_its_backi
         restricted_properties=set(),
         trino_table_locators={
             "foo": ("ducklake", "models", "model_now_named_foo"),
-            trino_model_locator_key("renamed-model"): ("ducklake", "models", "model_renamed_to_bar"),
+            TrinoModelLocatorKey(saved_query_id="renamed-model"): ("ducklake", "models", "model_renamed_to_bar"),
         },
     )
 

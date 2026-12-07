@@ -11,7 +11,7 @@ from structlog.testing import capture_logs
 from posthog.schema import HogQLQuery
 
 from posthog.hogql.constants import LimitContext
-from posthog.hogql.database.trino_locator import trino_model_locator_key
+from posthog.hogql.database.trino_locator import TrinoModelLocatorKey
 from posthog.hogql.errors import QueryError
 from posthog.hogql.transforms.trino.manifest import (
     TrinoCatalogManifest,
@@ -689,7 +689,7 @@ def test_build_trino_table_locators_uses_provisioned_names_and_canonical_source_
         "persons": ("org_catalog", "posthog", "persons_production"),
         "groups": ("org_catalog", "posthog", "groups_production"),
         "raw_groups": ("org_catalog", "posthog", "groups_production"),
-        trino_model_locator_key(str(saved_query_id)): (
+        TrinoModelLocatorKey(saved_query_id=str(saved_query_id)): (
             "org_catalog",
             f"posthog_data_modeling_team_{team.pk}",
             f"model_{saved_query_id.hex}",

@@ -10,7 +10,7 @@ from parameterized import parameterized
 
 from posthog.schema import HogQLQuery
 
-from posthog.hogql.database.trino_locator import trino_model_locator_key
+from posthog.hogql.database.trino_locator import TrinoModelLocatorKey
 from posthog.hogql.parser import parse_select
 
 from posthog.models import Team
@@ -404,7 +404,7 @@ class TestTrinoShadowMaterialization(BaseTest):
                     events_table="events", persons_table="persons", data_imports_schema="imports"
                 ),
             )
-        assert locators[trino_model_locator_key(str(self.saved_query_id))] == (
+        assert locators[TrinoModelLocatorKey(saved_query_id=str(self.saved_query_id))] == (
             self.connection.catalog,
             written.schema_name,
             written.table_name,
