@@ -32,13 +32,13 @@ const templates = [
         name: 'Issues',
         icon: IconWarning,
         description: 'Where did things go wrong?',
-        focus: 'Where the AI went wrong, what happened, and whether it recovered.',
+        focus: 'Any problems the AI ran into, how they affected the task, and whether it recovered.',
     },
     {
         name: 'Capability gaps',
         icon: IconPuzzle,
         description: 'What couldn’t the AI do for users?',
-        focus: 'The capability the user needed but the AI lacked, such as access to a file or the ability to take an action in another app.',
+        focus: 'Any missing capability that kept the AI from doing what the user asked, such as reading a file or taking an action in another app.',
     },
 ]
 
@@ -157,7 +157,7 @@ export function PatternConfigurationEditor({
             </div>
             <div>
                 <label htmlFor="pattern-configuration-focus" className="font-semibold text-sm mb-1 block">
-                    What would you like to group {items} by?
+                    What should {items} in the same pattern have in common?
                 </label>
                 <LemonTextArea
                     id="pattern-configuration-focus"
