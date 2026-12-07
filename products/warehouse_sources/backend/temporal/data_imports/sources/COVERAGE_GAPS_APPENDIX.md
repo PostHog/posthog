@@ -15891,10 +15891,10 @@ Diffed against: <https://docs.virtuoussoftware.com/api/collections/19331481/UVeA
 - [x] `Volunteers (GET /api/Volunteer/Search)` — volunteer sign-ups per opportunity and contact. The search route documents `skip` and `take`; `POST /api/Volunteer/Query` does not. (high)
 - [x] `Volunteer opportunities (POST /api/VolunteerOpportunity/Query)` — opportunities that volunteers sign up for, with dates and volunteer needs. (high)
 - [x] `Communications (GET /api/Communication/ByCampaign/:campaignId)` — campaign communications. This route returns `communicationId` for joins to segments. The documented query response omits it. (high)
-- [ ] `Recurring gift payments (GET /api/RecurringGiftPayment/:recurringGiftId)` — payment history per recurring gift. The reference lists `skip` and `take` but shows one payment object, not a page. Confirm the response format before adding a table. (medium)
-- [ ] `Project expenses (GET /api/ProjectExpense)` — costs booked against projects, to compare against gifts for project ROI (medium)
-- [ ] `Volunteer attendance (GET /api/VolunteerOpportunity/:volunteerOpportunityId/Volunteers/:volunteerId/Attendance)` — hours and attendance per volunteer (low)
-- [ ] `Project notes (GET /api/ProjectNote/ByProject/:projectId)` — notes on synced projects (low)
+- [ ] `Recurring gift payments (GET /api/RecurringGiftPayment/:recurringGiftId)` — payment history per recurring gift. The reference lists `skip` and `take` but shows one payment object, not a page. Confirm the response format before adding a table. (medium) Skipped: the reference shows one payment object, not a page, so the response format cannot be confirmed.
+- [ ] `Project expenses (GET /api/ProjectExpense)` — costs booked against projects, to compare against gifts for project ROI (medium) Skipped: the route documents `take` and `count` but no `skip`, so pages after the first cannot be read reliably.
+- [x] `Volunteer attendance (GET /api/VolunteerOpportunity/:volunteerOpportunityId/Volunteers/:volunteerId/Attendance)` — hours and attendance per volunteer (low)
+- [x] `Project notes (GET /api/ProjectNote/ByProject/:projectId)` — notes on synced projects (low)
 - [ ] `Event contacts (GET /api/Event/:eventId/Contacts)` — contacts linked to synced events, such as hosts and sponsors (low)
 
 Note: The Postman collection lists about 230 requests. Most query endpoints use `skip` and `take`, with a maximum `take` of 1,000. Recurring gift payments, volunteer attendance, project notes, and event contacts need a request per parent record. Excluded: email send and search, deprecated reminders, configuration lookups, webhooks, and imports.
