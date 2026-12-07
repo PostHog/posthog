@@ -308,3 +308,13 @@ class MessagingHealthStatus(LabeledStrEnum):
     WARNING = "warning", "Warning"
     CRITICAL = "critical", "Critical"
     NO_DATA = "no_data", "No data"
+
+
+class MessagingFailureKind(StrEnum):
+    WORKFLOW_FAILING = "workflow_failing"
+
+
+class NoticeSkipReason(StrEnum):
+    FLAG_OFF = "flag_off"
+    DEDUPED = "deduped"
+    NO_RECIPIENTS = "no_recipients"

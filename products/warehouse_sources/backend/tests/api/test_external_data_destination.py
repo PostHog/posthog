@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 import time_machine
 from posthog.test.base import APIBaseTest
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 
 from django.core.cache import cache
 from django.db import connection
@@ -66,6 +66,7 @@ from products.warehouse_sources.backend.presentation.views.external_data_destina
     DestinationConnectLinkQuerySerializer,
     ExternalDataDestinationViewSet,
 )
+from products.warehouse_sources.backend.temporal.data_imports.schema_flags import WAREHOUSE_SOURCES_PAUSED_FLAG
 from products.warehouse_sources.backend.types import ExternalDataSourceType
 
 DESTINATION_VIEWS = "products.warehouse_sources.backend.presentation.views.external_data_destination"
@@ -110,9 +111,11 @@ class DestinationAPITestBase(APIBaseTest):
         )
         self.check_motherduck = motherduck_check_patcher.start()
         self.addCleanup(motherduck_check_patcher.stop)
+        # The patch replaces the module-wide function, so it must leave the source-type pause off.
         flag_patcher = patch(
             "products.warehouse_sources.backend.temporal.data_imports.destinations.enablement.posthoganalytics.feature_enabled",
             return_value=True,
+            side_effect=lambda flag, *_, **__: False if flag == WAREHOUSE_SOURCES_PAUSED_FLAG else DEFAULT,
         )
         self.type_flag = flag_patcher.start()
         self.addCleanup(flag_patcher.stop)

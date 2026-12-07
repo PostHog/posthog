@@ -44,7 +44,6 @@ AI_VISIBILITY_AI_PRODUCT = "ai_visibility"
 # Engine ids are stored on every check, so renaming one splits its history in two.
 CLAUDE_WEB_SEARCH = "claude-web-search"
 OPENAI_WEB_SEARCH = "openai-web-search"
-CLAUDE_NO_SEARCH = "claude-no-search"
 OPENAI_NO_SEARCH = "openai-no-search"
 
 # Anthropic's server-side web search tool. The gateway passes server tool
@@ -490,15 +489,12 @@ def _request_error(e: requests.RequestException) -> str:
 
 
 class ClaudeWebSearchEngine:
-    """Claude with Anthropic's native web_search server tool, via the AI gateway.
+    """Claude with Anthropic's native web_search server tool, via the AI gateway."""
 
-    With `search=False` the request carries no tool, so the answer comes from training data alone. That
-    variant is its own engine, `claude-no-search`, so its answers get their own column next to the others."""
-
-    def __init__(self, model: str | None = None, *, search: bool = True) -> None:
+    def __init__(self, model: str | None = None) -> None:
         self.model = model or settings.AEO_ANTHROPIC_MODEL
-        self.mode = CheckMode.WEB_SEARCH if search else CheckMode.NO_SEARCH
-        self.name = CLAUDE_WEB_SEARCH if search else CLAUDE_NO_SEARCH
+        self.mode = CheckMode.WEB_SEARCH
+        self.name = CLAUDE_WEB_SEARCH
         gateway = resolve_ai_gateway_config()
         if gateway is None:
             raise ValueError("AI gateway is not configured (AI_GATEWAY_URL / AI_GATEWAY_API_KEY)")
@@ -510,9 +506,7 @@ class ClaudeWebSearchEngine:
             "model": self.model,
             "max_tokens": CLAUDE_MAX_OUTPUT_TOKENS,
             "messages": [{"role": "user", "content": prompt}],
-        }
-        if self.mode == CheckMode.WEB_SEARCH:
-            payload["tools"] = [
+            "tools": [
                 {
                     "type": ANTHROPIC_WEB_SEARCH_TOOL_TYPE,
                     "name": "web_search",
@@ -523,7 +517,8 @@ class ClaudeWebSearchEngine:
                     # eligible for zero data retention.
                     "allowed_callers": ["direct"],
                 }
-            ]
+            ],
+        }
         headers = gateway_request_headers(
             self._gateway, trace_id=trace_id, properties=custom_properties, anthropic=True
         )
@@ -557,7 +552,8 @@ def _post_gateway_responses(
 class OpenAIWebSearchEngine:
     """An OpenAI model with its web search tool, via the AI gateway's /responses path.
 
-    With `search=False` the request carries no tool, the same as ClaudeWebSearchEngine, and runs as `openai-no-search`."""
+    With `search=False` the request carries no tool, so the answer comes from training data alone. That variant
+    is its own engine, `openai-no-search`, so its answers get their own column next to the others."""
 
     def __init__(self, model: str | None = None, *, search: bool = True) -> None:
         self.model = model or settings.AEO_OPENAI_MODEL
@@ -649,7 +645,8 @@ def _gateway_configured() -> bool:
     return resolve_ai_gateway_config() is not None
 
 
-# Display order. The no-search variants cost a gateway call each, so they start off.
+# Display order. OpenAI no-search starts off, and settings no longer offers it: a project runs it only while
+# its saved setting turns it on.
 ENGINE_SPECS: tuple[EngineSpec, ...] = (
     EngineSpec(
         engine=CLAUDE_WEB_SEARCH,
@@ -663,13 +660,6 @@ ENGINE_SPECS: tuple[EngineSpec, ...] = (
         mode=CheckMode.WEB_SEARCH,
         default_enabled=True,
         build=OpenAIWebSearchEngine,
-        is_configured=_gateway_configured,
-    ),
-    EngineSpec(
-        engine=CLAUDE_NO_SEARCH,
-        mode=CheckMode.NO_SEARCH,
-        default_enabled=False,
-        build=lambda: ClaudeWebSearchEngine(search=False),
         is_configured=_gateway_configured,
     ),
     EngineSpec(
