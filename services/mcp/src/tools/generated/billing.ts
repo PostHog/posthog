@@ -402,6 +402,9 @@ const billingSelfBuildCostGet = (): ToolBase<
         if (params.person_processing_extra_build_months !== undefined) {
             body['person_processing_extra_build_months'] = params.person_processing_extra_build_months
         }
+        if (params.person_processing_compute_factor !== undefined) {
+            body['person_processing_compute_factor'] = params.person_processing_compute_factor
+        }
         const result = await context.api.request<Schemas.SelfBuildCost>({
             method: 'POST',
             path: `/api/organizations/${encodeURIComponent(String(orgId))}/billing/self_build_cost/`,

@@ -252,6 +252,7 @@ class EstimateRequest:
     person_processing: Optional[bool] = None
     person_processing_extra_fte: Optional[float] = None
     person_processing_extra_build_months: Optional[float] = None
+    person_processing_compute_factor: Optional[float] = None
 
 
 InputValue = float | str | list[str] | dict[str, float] | None
@@ -858,10 +859,20 @@ def _resolve_infra(
         return float(log.resolve("infra_monthly_usd", request.infra_monthly_usd, None, "agent"))
     analytics = per_product.get("product_analytics")
     if analytics is not None and analytics.infra_monthly_usd is not None:
-        factor = 1 + (PERSON_PROCESSING_COMPUTE_FACTOR - 1) * identified_share
         note = "Doc default for a production ClickHouse Cloud build, anonymous events, interpolated by volume."
+        compute_factor = 1.0
         if identified_share:
-            note += f" Doubled for the {identified_share:.0%} of events with person processing."
+            compute_factor = float(
+                log.resolve(
+                    "person_processing_compute_factor",
+                    request.person_processing_compute_factor,
+                    PERSON_PROCESSING_COMPUTE_FACTOR,
+                    "default",
+                    "Planning figure: an event with person processing needs twice the compute.",
+                )
+            )
+            note += f" Scaled {compute_factor:g}x for the {identified_share:.0%} of events with person processing."
+        factor = 1 + (compute_factor - 1) * identified_share
         return float(
             log.resolve("infra_monthly_usd", None, _round(analytics.infra_monthly_usd * factor), "default", note)
         )

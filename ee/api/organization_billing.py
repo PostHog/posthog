@@ -659,7 +659,7 @@ class SelfBuildCostRequestSerializer(serializers.Serializer):
         required=False,
         help_text="Whether the build needs person processing: identified users, person properties, and joining "
         "anonymous activity to logged-in users. Ask the user. Omit to use the share of identified events on the bill. "
-        "True prices identified events at twice the compute and keeps them on the PostHog side. False leaves persons "
+        "True prices identified events at twice the compute by default and keeps them on the PostHog side. False leaves persons "
         "out of both sides.",
     )
     person_processing_extra_fte = serializers.FloatField(
@@ -675,6 +675,13 @@ class SelfBuildCostRequestSerializer(serializers.Serializer):
         required=False,
         help_text="The team's estimate of extra engineer-months to build person processing. Has no default. Ask "
         "the team.",
+    )
+    person_processing_compute_factor = serializers.FloatField(
+        min_value=1,
+        max_value=10,
+        required=False,
+        help_text="How many times the compute of an anonymous event an event with person processing needs. "
+        "Defaults to 2, a planning figure. Pass the team's own figure when they have one.",
     )
 
     def validate_products_replaced(self, value: list[str]) -> list[str]:
@@ -1562,6 +1569,7 @@ class OrganizationBillingViewSet(BillingReadViewSet):
                 person_processing=data.get("person_processing"),
                 person_processing_extra_fte=data.get("person_processing_extra_fte"),
                 person_processing_extra_build_months=data.get("person_processing_extra_build_months"),
+                person_processing_compute_factor=data.get("person_processing_compute_factor"),
             ),
             billing,
         )

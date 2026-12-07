@@ -6,10 +6,12 @@
 > It returns the build or self-host cost per line item, the current PostHog cost, the saving from each cost reduction, the break-even headcount, and whether each input came from the user, the organization, or a default.
 > It holds build time and headcount at the middle of their ranges, and gives each cost and headcount at both ends of the engineer cost range, as `min_location_salary` and `max_location_salary`.
 > Pass what the user tells you and leave the rest out.
+> PostHog records the inputs and results of each estimate to improve the model.
 > To build one product and keep the others on PostHog, pass `products_replaced`.
 > To move only part of the events, pass `events_share_replaced`.
 > Ask whether the build needs person processing, and pass `person_processing`.
 > Left out, it follows the bill: identified events cost twice the compute of anonymous ones, and the PostHog side keeps the identified events line.
+> Twice is a planning figure. When the team has its own, pass it as `person_processing_compute_factor`.
 > With `person_processing: false`, both sides leave persons out.
 > The tool does not price the engineering to build person processing.
 > Ask the team for their figures and pass `person_processing_extra_fte` and `person_processing_extra_build_months`, or tell the user the build cost is too low.

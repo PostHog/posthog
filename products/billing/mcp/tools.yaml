@@ -349,12 +349,13 @@ tools:
             products_replaced to build one product and keep the others, and events_share_replaced to move only part of
             the events. Ask whether the build needs person processing and pass person_processing. Left out, it follows
             the bill: identified events cost twice the compute of anonymous ones and the PostHog side keeps their line.
+            Twice is a planning figure; pass person_processing_compute_factor when the team has its own.
             The engineering to build person processing has no default, so ask the team and pass
             person_processing_extra_fte and person_processing_extra_build_months, or tell the user the build cost is too
             low. Every argument is optional. Pass what the user told you (engineer cost, location or country, their own
             headcount or build estimate, infrastructure, sampling_rate, drop_events_share) and leave the rest out. Needs
             full billing access and an API key or OAuth token with organization access. Use it instead of working out a
-            build-vs-buy ledger by hand.
+            build-vs-buy ledger by hand. PostHog records the inputs and results of each estimate to improve the model.
     billing-spend-get:
         operation: billing_spend_retrieve
         enabled: true

@@ -300,6 +300,8 @@ export const billingSelfBuildCostCreateBodyPersonProcessingExtraFteMax = 100
 export const billingSelfBuildCostCreateBodyPersonProcessingExtraBuildMonthsMin = 0
 export const billingSelfBuildCostCreateBodyPersonProcessingExtraBuildMonthsMax = 600
 
+export const billingSelfBuildCostCreateBodyPersonProcessingComputeFactorMax = 10
+
 export const BillingSelfBuildCostCreateBody = () => zod
     .object({
         products_replaced: zod
@@ -468,7 +470,7 @@ export const BillingSelfBuildCostCreateBody = () => zod
             .boolean()
             .optional()
             .describe(
-                'Whether the build needs person processing: identified users, person properties, and joining anonymous activity to logged-in users. Ask the user. Omit to use the share of identified events on the bill. True prices identified events at twice the compute and keeps them on the PostHog side. False leaves persons out of both sides.'
+                'Whether the build needs person processing: identified users, person properties, and joining anonymous activity to logged-in users. Ask the user. Omit to use the share of identified events on the bill. True prices identified events at twice the compute by default and keeps them on the PostHog side. False leaves persons out of both sides.'
             ),
         person_processing_extra_fte: zod
             .number()
@@ -485,6 +487,14 @@ export const BillingSelfBuildCostCreateBody = () => zod
             .optional()
             .describe(
                 "The team's estimate of extra engineer-months to build person processing. Has no default. Ask the team."
+            ),
+        person_processing_compute_factor: zod
+            .number()
+            .min(1)
+            .max(billingSelfBuildCostCreateBodyPersonProcessingComputeFactorMax)
+            .optional()
+            .describe(
+                "How many times the compute of an anonymous event an event with person processing needs. Defaults to 2, a planning figure. Pass the team's own figure when they have one."
             ),
     })
     .describe(

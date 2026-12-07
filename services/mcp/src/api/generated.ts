@@ -125832,7 +125832,7 @@ export namespace Schemas {
          * @maximum 1
          */
       events_share_replaced?: number;
-      /** Whether the build needs person processing: identified users, person properties, and joining anonymous activity to logged-in users. Ask the user. Omit to use the share of identified events on the bill. True prices identified events at twice the compute and keeps them on the PostHog side. False leaves persons out of both sides. */
+      /** Whether the build needs person processing: identified users, person properties, and joining anonymous activity to logged-in users. Ask the user. Omit to use the share of identified events on the bill. True prices identified events at twice the compute by default and keeps them on the PostHog side. False leaves persons out of both sides. */
       person_processing?: boolean;
       /**
          * The team's estimate of extra ongoing headcount for person processing. Has no default, so the estimate leaves it out when omitted. Ask the team.
@@ -125846,6 +125846,12 @@ export namespace Schemas {
          * @maximum 600
          */
       person_processing_extra_build_months?: number;
+      /**
+         * How many times the compute of an anonymous event an event with person processing needs. Defaults to 2, a planning figure. Pass the team's own figure when they have one.
+         * @minimum 1
+         * @maximum 10
+         */
+      person_processing_compute_factor?: number;
     }
 
     /**

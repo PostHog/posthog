@@ -226,6 +226,14 @@ def test_no_usage_on_the_bill_falls_back_to_the_floor_and_says_so() -> None:
             PERSON_PROCESSING_OFF_CAVEAT,
             (1, 9),
         ),
+        (
+            {"identified_amount": "2000"},
+            {"person_processing_compute_factor": 1.5},
+            1_680,
+            12_000,
+            PERSON_PROCESSING_UNPRICED_CAVEAT,
+            (1, 9),
+        ),
         # The user needs it but the bill shows none: every event is priced as identified.
         ({}, {"person_processing": True}, 2_800, 10_000, PERSON_PROCESSING_UNPRICED_CAVEAT, (1, 9)),
         (

@@ -7913,6 +7913,10 @@
                 {
                     "param": "person_processing_extra_build_months",
                     "key": "person_processing_extra_build_months"
+                },
+                {
+                    "param": "person_processing_compute_factor",
+                    "key": "person_processing_compute_factor"
                 }
             ],
             "injectBody": {},

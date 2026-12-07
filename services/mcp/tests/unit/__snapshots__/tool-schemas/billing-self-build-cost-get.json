@@ -88,8 +88,14 @@
             "type": "string"
         },
         "person_processing": {
-            "description": "Whether the build needs person processing: identified users, person properties, and joining anonymous activity to logged-in users. Ask the user. Omit to use the share of identified events on the bill. True prices identified events at twice the compute and keeps them on the PostHog side. False leaves persons out of both sides.",
+            "description": "Whether the build needs person processing: identified users, person properties, and joining anonymous activity to logged-in users. Ask the user. Omit to use the share of identified events on the bill. True prices identified events at twice the compute by default and keeps them on the PostHog side. False leaves persons out of both sides.",
             "type": "boolean"
+        },
+        "person_processing_compute_factor": {
+            "description": "How many times the compute of an anonymous event an event with person processing needs. Defaults to 2, a planning figure. Pass the team's own figure when they have one.",
+            "maximum": 10,
+            "minimum": 1,
+            "type": "number"
         },
         "person_processing_extra_build_months": {
             "description": "The team's estimate of extra engineer-months to build person processing. Has no default. Ask the team.",
