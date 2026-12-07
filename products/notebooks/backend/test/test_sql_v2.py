@@ -2343,7 +2343,7 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
     def setUp(self):
         super().setUp()
         self.notebook = Notebook.objects.create(team=self.team, short_id="nbdp001")
-        self.run = self._create_run()
+        self.node_run = self._create_run()
         # Object delivery needs the deployment setting and a per-user rollout flag. These
         # cases exercise the transport, so put the user in the rollout; the fallback case
         # below overrides this to cover the other side.
@@ -2369,7 +2369,7 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
 
     def _token(self, short_id: str | None = None, run: NotebookNodeRun | None = None) -> str:
         return mint_data_plane_token(
-            short_id or self.notebook.short_id, self.team.id, self.user.id, str((run or self.run).id)
+            short_id or self.notebook.short_id, self.team.id, self.user.id, str((run or self.node_run).id)
         )
 
     def _get_status(self, query_id: str, token: str | None = None):
@@ -2727,7 +2727,7 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
         mock_status.return_value = SimpleNamespace(
             complete=True, error=False, error_message=None, labels=labels, results={"object_key": "k"}
         )
-        bind_query_to_run(self.team.id, "q1", str(self.run.id))
+        bind_query_to_run(self.team.id, "q1", str(self.node_run.id))
         self.assertEqual(self._get_status("q1").status_code, expected)
 
     @parameterized.expand(
@@ -2746,7 +2746,9 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
         other_notebook = Notebook.objects.create(team=self.team, short_id="nbdp002")
         tokens = {
             "self": self._token(),
-            "other_team": mint_data_plane_token(self.notebook.short_id, self.team.id + 999, None, str(self.run.id)),
+            "other_team": mint_data_plane_token(
+                self.notebook.short_id, self.team.id + 999, None, str(self.node_run.id)
+            ),
             "other_run": self._token(short_id=other_notebook.short_id, run=self._create_run()),
             "no_run": mint_data_plane_token(self.notebook.short_id, self.team.id, self.user.id),
         }
