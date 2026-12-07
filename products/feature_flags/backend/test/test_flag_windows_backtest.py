@@ -486,6 +486,13 @@ class TestWatchedEdit(SimpleTestCase):
             ),
             param("enabling", before=_flag(100, 10, active=False), after=_flag(100, 10), enables=True, positions=[]),
             param(
+                "more_conditions_than_the_limit",
+                before=_flag(*[100] * 100, 10),
+                after=_flag(*[100] * 100, 50),
+                enables=False,
+                positions=[],
+            ),
+            param(
                 "new_split",
                 before=_flag(100, 10, variants=[{"key": "a", "rollout_percentage": 100}]),
                 after=_flag(

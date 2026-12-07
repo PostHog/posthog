@@ -34,6 +34,9 @@ _FLAG_WIDE_KINDS = frozenset(
         ExposureChangeKind.EARLY_EXIT_TURNED_OFF,
     }
 )
+# Each watched condition holds the earlier conditions at a 100% rollout, so the work and the scoring query grow with the
+# square of the conditions. A flag with more conditions than this watches the whole flag instead.
+_MAX_CONDITIONS = 100
 
 
 def watched_edit(
@@ -76,6 +79,8 @@ def _moved_conditions(before: FlagExposureConfig, after: FlagExposureConfig) -> 
         return ()
     old = _conditions(old_filters, old_split)
     new = _conditions(new_filters, new_split)
+    if len(new) > _MAX_CONDITIONS:
+        return ()
     pairs = pair_conditions(old, new)
     groups: Sequence[Mapping[str, Any]] = new_filters.get("groups") or []
     watched = []
