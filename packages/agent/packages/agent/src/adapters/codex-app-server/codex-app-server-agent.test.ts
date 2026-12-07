@@ -2968,12 +2968,16 @@ describe("CodexAppServerAgent", () => {
       "Stream error: this example prompt was flagged for potentially high-risk cyber activity.",
       "upstream_request_rejected",
     ],
+    [
+      "Stream error: private prompt text saying rate limit exceeded was flagged for potentially high-risk cyber activity.",
+      "upstream_request_rejected",
+    ],
   ])(
     "settles a failed completion with cause %j as a %s refusal when Codex omits turn/started",
     async (cause, errorCategory) => {
       vi.useFakeTimers();
       const stub = makeStubRpc({ "thread/start": { thread: { id: "t" } } });
-      const { client } = makeFakeClient();
+      const { client, sessionUpdates } = makeFakeClient();
       const agent = new CodexAppServerAgent(client, {
         processOptions: { binaryPath: "/x/codex" },
         rpcFactory: stub.factory,
@@ -2997,6 +3001,9 @@ describe("CodexAppServerAgent", () => {
         stopReason: "refusal",
         _meta: { errorCategory },
       });
+      expect(JSON.stringify(sessionUpdates)).not.toContain(
+        "private prompt text",
+      );
       vi.useRealTimers();
     },
   );
