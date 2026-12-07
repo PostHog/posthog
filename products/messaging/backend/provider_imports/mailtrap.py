@@ -82,6 +82,10 @@ LOST_ACCESS_MESSAGE = (
 RATE_LIMITED_MESSAGE = "Mailtrap kept asking PostHog to slow down. Import again later."
 IMPORT_TAG = "imported-from-mailtrap"
 TEMPLATE_KEY_MAX_LENGTH = 256
+# Each batch of templates is converted and saved before the next is converted, so the converted copies of a large
+# library never sit in memory at once.
+TEMPLATE_BATCH_SIZE = 20
+TEMPLATE_BATCH_CHARS = 2_000_000
 # Each list becomes its own cohort, and the contacts step saves them all in one transaction.
 MAX_CONTACT_LISTS = 500
 TOO_MANY_LISTS_MESSAGE = (
@@ -284,7 +288,7 @@ class MailtrapImportProvider(ImportProvider):
                 case "new_people":
                     yield ImportPage(processed=0, save=new_people_page)
                 case "templates":
-                    yield from _fetch_templates(client, context)
+                    yield from _fetch_templates(client, context, checkpoint)
                 case "domains":
                     yield from _fetch_domains(client)
                 case _:
@@ -538,10 +542,47 @@ def _fetch_contacts(client: MailtrapClient, context: ImportContext) -> Iterator[
     )
 
 
-def _fetch_templates(client: MailtrapClient, context: ImportContext) -> Iterator[ImportPage]:
-    # Mailtrap answers with every template, content included, in one response.
-    templates = client.rows("/api/email_templates")
-    yield ImportPage(processed=len(templates), save=partial(_save_templates, context, templates))
+def _fetch_templates(
+    client: MailtrapClient, context: ImportContext, checkpoint: StepCheckpoint | None
+) -> Iterator[ImportPage]:
+    after = int(checkpoint["after_id"]) if checkpoint and "after_id" in checkpoint else None
+    # Mailtrap answers with every template, content included, in one response. Sorted by ID, so a retry continues
+    # after the last saved batch whatever order Mailtrap sends them in.
+    templates = sorted(
+        (
+            template
+            for template in client.rows("/api/email_templates")
+            if after is None or _template_id(template) > after
+        ),
+        key=_template_id,
+    )
+    batches = list(_template_batches(templates))
+    for index, batch in enumerate(batches):
+        last = index == len(batches) - 1
+        yield ImportPage(
+            processed=len(batch),
+            save=partial(_save_templates, context, batch),
+            checkpoint=None if last else {"after_id": _template_id(batch[-1])},
+        )
+
+
+def _template_id(template: Mapping[str, Any]) -> int:
+    value = template.get("id")
+    return value if isinstance(value, int) else -1
+
+
+def _template_batches(templates: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]]]:
+    batch: list[dict[str, Any]] = []
+    chars = 0
+    for template in templates:
+        size = sum(len(value) for value in template.values() if isinstance(value, str))
+        if batch and (len(batch) >= TEMPLATE_BATCH_SIZE or chars + size > TEMPLATE_BATCH_CHARS):
+            yield batch
+            batch, chars = [], 0
+        batch.append(template)
+        chars += size
+    # The last batch, or an empty one for an account with no templates, so the step still saves its counts.
+    yield batch
 
 
 def _template_key(template: Mapping[str, Any]) -> str:

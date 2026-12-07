@@ -209,6 +209,22 @@ class TestMailtrapImport(_MailtrapTestCase):
         assert MessageTemplate.objects.get(key="9b0e7c1d-3a4f-4e5d-8c6b-7a8f9e0d1c2b").name == "Mine"
         assert run.progress["templates"]["counts"] == {"needs_review": 1, "already_present": 1, "no_content": 1}
 
+    def test_templates_are_saved_batch_by_batch(self) -> None:
+        convert = mailtrap.convert_template
+        saved_before_each_conversion: list[int] = []
+
+        def counting(template: dict[str, Any]) -> Any:
+            saved_before_each_conversion.append(MessageTemplate.objects.filter(team_id=self.team.id).count())
+            return convert(template)
+
+        with patch.object(mailtrap, "convert_template", counting), patch.object(mailtrap, "TEMPLATE_BATCH_SIZE", 1):
+            run = self._run(["templates"])
+
+        # The second template converts only after the first is saved, so converted copies never pile up in memory.
+        assert saved_before_each_conversion == [0, 1, 2]
+        assert run.progress["templates"]["counts"] == {"needs_review": 2, "no_content": 1}
+        assert run.status == "completed"
+
     def test_a_key_a_code_email_starts_sending_under_during_the_import_is_left_to_it(self) -> None:
         convert = mailtrap.convert_template
         key = "2f45b0aa-bbed-432f-95e4-e145e1965ba2"
@@ -363,6 +379,27 @@ class TestMailtrapTemplates(SimpleTestCase):
         converted = convert_template({"subject": "s", "body_html": html})
         assert "{%" not in converted.html.replace('{{ "{{" }}', "")
         assert any(note in text for text in converted.notes)
+
+    @parameterized.expand(
+        [
+            ("image", "body_html", '<img src="https://tracker.example/__unsubscribe_url__">'),
+            ("srcset", "body_html", '<img srcset="__manage_subscriptions_url__ 2x">'),
+            ("css", "body_html", '<div style="background:url(__unsubscribe_url__)">x</div>'),
+            ("inside_another_url", "body_html", '<a href="https://tracker.example/?u=__unsubscribe_url__">x</a>'),
+            ("link_text", "body_html", "<p>Go to __unsubscribe_url__</p>"),
+            ("subject", "subject", "Leave at __unsubscribe_url__"),
+            ("inside_a_text_url", "body_text", "https://tracker.example/__unsubscribe_url__"),
+        ]
+    )
+    def test_an_unsubscribe_link_that_isnt_a_whole_link_is_removed(self, _name: str, field: str, source: str) -> None:
+        template = {"subject": "s", "body_html": "<p>x</p>", "body_text": "x", field: source}
+
+        converted = convert_template(template)
+
+        # Anywhere else, the person's preferences link would reach another site.
+        for text in (converted.subject, converted.html, converted.text):
+            assert "unsubscribe_url" not in text and "manage_subscriptions_url" not in text
+        assert any("removed Mailtrap's unsubscribe link" in note for note in converted.notes)
 
     @parameterized.expand(
         [
