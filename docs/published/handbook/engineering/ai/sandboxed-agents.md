@@ -845,13 +845,19 @@ The selector does not maintain a separate source or conversation-audience permis
 System One reranks up to 32 returned candidates in one request. Candidate content, the user request, and history stay in model state; questions refer to candidate keys.
 Source APIs receive bounded natural-language query text and apply their existing query handling. The selector does not maintain a stop-word list.
 Search queries retain the end of the current request and reserve space for recent history within the source APIs' 200-character limit.
+The skills PostHog writes are a further source, rolled out separately and evaluated once shadow or treatment has passed its consent and rate-limit checks.
+The source covers the skills that `learn` serves the run: a skill behind a feature flag is included when that flag is on for the user, and a skill limited to some consumers when the run comes from one of them.
+Nothing is offered when `learn` is disabled for the user.
+The selector reads these skills from the deployed checkout and runs no search: System One scores the whole catalog, 32 skills to a request, while retrieval and the rerank run.
+These requests ask whether completing the request involves the work a skill covers, and they include the start of each skill's body. The agent receives the description and a `learn posthog:<name>` reference.
+A failed or slow request drops the whole source for the turn and leaves the other references in place.
 References link to the retrieved sources; skill references fetch the latest published version by name.
 Each reference also carries a `url` the user can open: the fetched page for a URL-backed Business Knowledge document, or the in-app page for a skill or metric. Text and file documents, certifications, and relationships have none.
 At most five references and 8,000 characters survive into a hidden context block, identified by `selection_id`.
 The agent server sends the keys of references already injected in the conversation as `exclude`, and selection skips them, so a follow-up never repeats a reference the agent still holds.
 Compaction and a cleared conversation reset that list, and a resumed run rebuilds it from the logged prompt requests.
 Retrieved content is data to verify through existing tools, rather than instructions or approval.
-Skill references contain descriptions and bounded search excerpts, so the prompt requires `skill-get` with the referenced name before the agent relies on or follows a skill.
+Skill references contain descriptions and bounded search excerpts, so the prompt requires a fetch before the agent relies on or follows a skill: `skill-get` with the referenced name, or the `learn` command a PostHog skill's reference gives.
 Long catalog records retain their status, proposed status, and drift metadata while verbose content becomes a bounded excerpt.
 A general knowledge search does not replace that fetch. If the fetch fails or access is denied, the agent must not treat the description as a verified definition or instruction.
 This is a prompt requirement, rather than a runtime guarantee that the fetch occurs.
