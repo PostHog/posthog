@@ -28,6 +28,7 @@ from pydantic.dataclasses import dataclass
 from posthog.dataclasses import frozen
 from posthog.integrations import IntegrationUsage
 
+from products.warehouse_sources.backend.connector_gateway.contract import GatewayError
 from products.warehouse_sources.backend.facade.types import WarehouseColumnAnnotationDescriptionSource
 
 # The request flag that confirms an edit of credentials that other sources or products also use.
@@ -138,6 +139,36 @@ class SourceCredentialsMissingError(UnreadableSourceInputsError):
             f"{SOURCE_CREDENTIALS_MISSING_ERROR}. Enter the credentials of the source again, or reconnect its "
             "account, then enable the sync again."
         )
+
+
+# `RemoteExecutor` (`connector_gateway/remote_executor.py`) raises these when a connector gateway call fails. It
+# raises the source's own exception again when it can, so the views see the same type and text as in process.
+CONNECTOR_GATEWAY_UNAVAILABLE_MESSAGE = (
+    "PostHog couldn't run this check on your source right now. "
+    "Try again in a few minutes, and if it keeps happening contact support."
+)
+CONNECTOR_GATEWAY_TIMEOUT_MESSAGE = (
+    "The request to your source timed out. "
+    "Try again in a few minutes, and if it keeps happening check that the source responds."
+)
+
+
+class ConnectorGatewayError(Exception):
+    """A source call failed in the connector gateway, and its exception type does not exist in this process."""
+
+    def __init__(self, message: str, *, gateway_error: GatewayError | None = None, request_id: str | None = None):
+        super().__init__(message)
+        self.message = message
+        self.gateway_error = gateway_error
+        self.request_id = request_id
+
+
+class ConnectorGatewayUnavailableError(ConnectorGatewayError):
+    """The gateway did not run the call to the end: it was down, busy, draining, over a limit or out of time.
+
+    The message is for the user. The call never falls back to this process, because the flag sent it to
+    the gateway on purpose.
+    """
 
 
 class UndecryptedConfigError(ValueError):

@@ -11,38 +11,67 @@ import psycopg
 from psycopg import sql
 
 from products.warehouse_sources.backend.logic.source_inputs import SourceInputsStore
+from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.config import PostgresCDCTarget
 from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.client_deadline import (
     client_side_deadline,
 )
 
 if TYPE_CHECKING:
     from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
+    from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.postgres import (
+        PostgresSourceConfig,
+    )
 
 logger = logging.getLogger(__name__)
 
 
-@contextmanager
-def cdc_pg_connection(source: ExternalDataSource, connect_timeout: int = 15) -> Iterator[psycopg.Connection]:
-    """Open a connection to the source database for CDC management operations.
-
-    Handles SSH tunnel and delegates the actual connection
-    to _connect_to_postgres which owns SSL cert overrides.
-    """
-    from products.warehouse_sources.backend.temporal.data_imports.sources.common.tls import tls_options
-    from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres import (
-        _connect_to_postgres,
-        source_requires_ssl,
-    )
+def _connection_config(source: ExternalDataSource) -> tuple[PostgresSourceConfig, bool]:
+    from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres import source_requires_ssl
     from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source import PostgresSource
 
-    source_impl = PostgresSource()
-    config = source_impl.parse_config(SourceInputsStore.load(source))
+    config = PostgresSource().parse_config(SourceInputsStore.load(source))
     # Pass `config` so the SSH-tunnel `require_tls` opt-out is honored, matching the main
     # pipeline path. Without it SSL is forced on, and a database reached over an SSH tunnel
     # that doesn't speak SSL fails with "server does not support SSL, but SSL was required".
-    require_ssl = source_requires_ssl(source, config)
+    return config, source_requires_ssl(source, config)
 
-    with source_impl.with_ssh_tunnel(config, source.team_id) as (host, port):
+
+def resolve_cdc_target(source: ExternalDataSource) -> PostgresCDCTarget:
+    """Read what a CDC management call needs from the source, including its stored credentials."""
+    config, require_ssl = _connection_config(source)
+    settings = SourceInputsStore.load_settings(source)
+    raw_schema = settings.get("schema")
+    return PostgresCDCTarget(
+        source_id=str(source.id),
+        team_id=source.team_id,
+        config=config,
+        require_ssl=require_ssl,
+        cdc_settings={key: value for key, value in settings.items() if key.startswith("cdc_")},
+        default_schema=raw_schema.strip() if isinstance(raw_schema, str) and raw_schema.strip() else "public",
+    )
+
+
+@contextmanager
+def cdc_pg_connection(
+    source: ExternalDataSource | PostgresCDCTarget, connect_timeout: int = 15
+) -> Iterator[psycopg.Connection]:
+    """Open a connection to the source database for CDC management operations.
+
+    A source model's connection config is read here. A `PostgresCDCTarget` already holds it, so
+    that call needs no database access. Handles SSH tunnel and delegates the actual connection
+    to _connect_to_postgres which owns SSL cert overrides.
+    """
+    from products.warehouse_sources.backend.temporal.data_imports.sources.common.tls import tls_options
+    from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres import _connect_to_postgres
+    from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source import PostgresSource
+
+    if isinstance(source, PostgresCDCTarget):
+        config, require_ssl = source.config, source.require_ssl
+    else:
+        config, require_ssl = _connection_config(source)
+    team_id = source.team_id
+
+    with PostgresSource().with_ssh_tunnel(config, team_id) as (host, port):
         conn = _connect_to_postgres(
             host=host,
             port=port,
@@ -52,7 +81,7 @@ def cdc_pg_connection(source: ExternalDataSource, connect_timeout: int = 15) -> 
             require_ssl=require_ssl,
             connect_timeout=connect_timeout,
             tls=tls_options(config),
-            team_id=source.team_id,
+            team_id=team_id,
         )
         try:
             yield conn

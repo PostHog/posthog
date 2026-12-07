@@ -14,18 +14,18 @@ from psycopg import errors as pg_errors
 
 from posthog.models.integration import Integration
 
+from products.warehouse_sources.backend.connector_gateway.destination_checks import _query_deadline
 from products.warehouse_sources.backend.presentation.destination_connection_check import (
     FAILURE_MESSAGES,
     MOTHERDUCK_FAILURE_MESSAGES,
     CheckFailure,
     DestinationConnectionCheckError,
-    _query_deadline,
     check_motherduck_destination,
     check_postgres_destination,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.mixins import HostNotAllowedError
 
-MODULE = "products.warehouse_sources.backend.presentation.destination_connection_check"
+MODULE = "products.warehouse_sources.backend.connector_gateway.destination_checks"
 
 
 def _integration(**config_overrides: Any) -> Integration:

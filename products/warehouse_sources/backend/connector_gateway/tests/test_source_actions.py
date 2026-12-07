@@ -357,6 +357,20 @@ def test_a_source_without_the_method_raises_not_implemented_for_the_web_process_
     assert (error.kind, error.exception_type) == (GatewayErrorKind.SOURCE_ERROR, "builtins.NotImplementedError")
 
 
+class _ConfigWithRequiredFields(FakeSource):
+    def parse_config(self, job_inputs: dict[str, Any]) -> SimpleNamespace:
+        raise TypeError("Cannot build the config: missing required field(s) ['account_id']")
+
+
+def test_listing_oauth_accounts_needs_no_source_config(registered_source: Callable[[Any], None]) -> None:
+    registered_source(_ConfigWithRequiredFields())
+
+    response = _call(ConnectorAction.SOURCE_LIST_OAUTH_ACCOUNTS, {"integration_id": 4, "search": "acme"})
+
+    assert response.failure is None
+    assert decode_accounts(response.result) == [IntegrationAccount(value="4", display_name="acme", badges=("Active",))]
+
+
 def test_a_source_without_connection_metadata_returns_none(registered_source: Callable[[Any], None]) -> None:
     registered_source(BareSource())
 

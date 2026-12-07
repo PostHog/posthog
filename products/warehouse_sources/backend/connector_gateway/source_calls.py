@@ -44,7 +44,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.reg
 from products.warehouse_sources.backend.types import ExternalDataSourceType
 
 # The Custom source adopts and rotates OAuth2 secrets in a database row, which the worker cannot reach.
-_CUSTOM_OAUTH2_FIELDS = ("auth_oauth2_integration_id", "auth_oauth2_client_secret", "auth_oauth2_refresh_token")
+CUSTOM_OAUTH2_FIELDS = ("auth_oauth2_integration_id", "auth_oauth2_client_secret", "auth_oauth2_refresh_token")
 CUSTOM_OAUTH2_UNSUPPORTED_MESSAGE = (
     "A Custom source with OAuth2 credentials needs the database, so the connector gateway cannot run this call yet"
 )
@@ -87,10 +87,11 @@ def exception_type_of(error: BaseException) -> str:
 
 
 @contextlib.contextmanager
-def source_call(request: ActionRequest) -> Iterator[SourceCall]:
+def source_call(request: ActionRequest, *, parse_config: bool = True) -> Iterator[SourceCall]:
+    """`parse_config=False` is for a method that takes no config, so `SourceCall.config` is None."""
     try:
         source = SourceRegistry.get_source(known_source_key(request.config.source_type))
-        config = source.parse_config(request.config.job_inputs)
+        config = source.parse_config(request.config.job_inputs) if parse_config else None
     except Exception as error:
         raise SourceCallFailed(
             str(error) or type(error).__name__,
@@ -100,7 +101,7 @@ def source_call(request: ActionRequest) -> Iterator[SourceCall]:
         ) from error
 
     if source.source_type == ExternalDataSourceType.CUSTOM and any(
-        request.config.job_inputs.get(name) for name in _CUSTOM_OAUTH2_FIELDS
+        request.config.job_inputs.get(name) for name in CUSTOM_OAUTH2_FIELDS
     ):
         raise SourceCallFailed(
             CUSTOM_OAUTH2_UNSUPPORTED_MESSAGE,

@@ -24,17 +24,19 @@ The worker imports it only through `products/warehouse_sources/backend/facade/co
 
 The worker checks each call in this order:
 
-1. The body size.
+1. The body size. pyarrow does not expose gRPC's receive size limit, and Arrow sets it to unlimited, so gRPC has already buffered the message at this point. The router enforces `MAX_REQUEST_BYTES` before it forwards a call, and the deployment must let only the router reach the Flight port.
 2. The worker is not draining.
 3. The `authorization: Bearer <token>` header holds a valid scoped service token, and the token's body hash matches the body.
 4. The body decodes with the contract.
 5. The token's team, action and request id match the body.
 6. The action type, the `x-connector-action` header and the body name the same action. When the `x-request-id` header is present, it matches the body.
 7. A handler exists for the action.
-8. A call slot is free.
+8. A call slot is free, and the worker did not start draining. The slot is held until the response is encoded.
+9. The deadline has not passed when the handler would start.
 
 A failure before the handler runs returns an error with `retry_safe: true`.
 A failure in the handler returns `source_error` (the handler raised `ActionFailed`) or `internal` (any other exception), with `retry_safe: false`.
+An `internal` error carries the exception type and a fixed message, because the exception text can hold config values.
 The worker never logs a request body, a response body or a config value.
 
 ### Deadline
@@ -49,6 +51,20 @@ Django mints the token with `ScopedServiceJwtPurpose` (`connector_gateway/mintin
 The audience is `posthog:connector_gateway`, the time to live is 60 seconds, and the claims are `team_id`, `action`, `request_id` and `body_sha256`.
 The Flight process does not run `django.setup()`, so it verifies with PyJWT in `connector_gateway/token.py`, with the same algorithm and audience.
 It reads the keys from the `CONNECTOR_GATEWAY_JWT_SECRETS` environment variable, which comes from a Kubernetes secret.
+Django reads the same variable into the `CONNECTOR_GATEWAY_JWT_SECRETS` setting. When it is empty, minting a token raises `ConnectorGatewayNotConfigured`.
+
+### Transport
+
+Calls carry resolved credentials, so the Flight listener serves TLS only.
+Set `CONNECTOR_GATEWAY_TLS_CERT_FILE` and `CONNECTOR_GATEWAY_TLS_KEY_FILE` (cert-manager provides them in the deployment).
+Set `CONNECTOR_GATEWAY_TLS_CLIENT_CA_FILE` as well to require a client certificate signed by that CA (mutual TLS).
+Without TLS files, the worker does not start, unless `CONNECTOR_GATEWAY_INSECURE_DEV=1` and `DEBUG=1` are both set for a local run.
+
+### Django settings
+
+`posthog/settings/connector_gateway.py` gives handlers Django without store access.
+Before the base settings load, it removes every environment variable that names a store (Redis, Kafka, ClickHouse, Postgres, Temporal, personhog), and it points the main ones at hosts that cannot resolve.
+So a pod that inherits a shared environment still cannot reach those stores through settings.
 
 ## Layout
 
@@ -66,6 +82,7 @@ It reads the keys from the `CONNECTOR_GATEWAY_JWT_SECRETS` environment variable,
 
 The Flight process stays light: it does not set up Django or import sources.
 `InlineDispatcher` runs handlers in the Flight process, for tests and local runs.
+`main()` uses it with the empty registry until the forkserver dispatcher replaces it.
 
 ## Source actions
 
@@ -94,12 +111,69 @@ A failure keeps the class path of the exception in `exception_type` and its text
 `TokenRefreshRequired` (also when it wraps another exception) is `token_refresh_required`, a host guard rejection is `host_not_allowed`, and a call that reads the database is `internal`.
 Other exceptions are `source_error`, and `expected` is true when the text matches `get_non_retryable_errors()`.
 
+`source.list_oauth_accounts` reads only the integration, so the request carries no source config (`job_inputs` is `{}`) and one snapshot of the integration that `integration_id` names. The handler does not parse a config for it.
+
+## Calls from Django
+
+`get_executor(team_id)` in `connector_gateway/executor.py` picks the executor once for each HTTP request:
+
+- `RemoteExecutor` (`connector_gateway/remote_executor.py`) when the Django settings `CONNECTOR_GATEWAY_URL` and `CONNECTOR_GATEWAY_JWT_SECRETS` are both set and the `connector-gateway-web` flag is on for the team (organization and project groups, local evaluation only).
+- `LocalExecutor` in every other case: a self-hosted deployment, one setting without the other (a warning names the missing one), a plain `grpc://` URL with DEBUG off, the flag off, or a flag check that raised.
+
+With `RemoteExecutor`, a call whose action is not idempotent runs in process unless `connector-gateway-web-mutations` is also on.
+Two other kinds of call always run in process, because the worker cannot serve them: a config whose `aws_auth` uses an IAM role (the source calls AWS STS, and the worker has no AWS role), and a Custom source with OAuth2 credentials.
+A gateway that is down, busy, draining, over a limit or out of time is an error for the user. The call never falls back to the web process.
+
+`connector_gateway/client.py` keeps one Flight client for each process id, because Granian forks its workers after it loads the app.
+A `grpc+tls://` URL verifies the router's certificate with the system roots. There is no certificate pinning. A plain `grpc://` URL is for a local run with DEBUG on, as the worker's `CONNECTOR_GATEWAY_INSECURE_DEV` is.
+Each call gets a new token and the headers `x-connector-action`, `x-connector-idempotent` (from `ACTIONS`), `x-request-id` and `x-connector-deadline-ms`, with a gRPC timeout of the action's timeout plus 5 seconds.
+Django sends a call again only after `token_refresh_required`: it refreshes the integration that the message names (`refresh_integrations`) and sends the call one more time. The router owns every other retry.
+
+### Args of the other actions
+
+The `webhook.*`, `cdc.*` and `destination.*` handlers must read these `args` and encode their results with `connector_gateway/webhook_cdc_destination_codecs.py`.
+For `webhook.*` and `cdc.*`, the source config is in `request.config.job_inputs` as for the `source.*` actions.
+For `destination.*`, `request.config.source_type` is `destination:<type>` and `job_inputs` holds the destination config.
+
+| Action                          | Args                                                                                                                  | Result                              |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| `webhook.get_info`              | `webhook_url`, `api_version`                                                                                          | `ExternalWebhookInfo` or `null`     |
+| `webhook.create`                | `webhook_url`, `api_version`                                                                                          | `{success, error, extra_inputs, pending_inputs}` |
+| `webhook.sync_events`           | `webhook_url`, `eligible_schema_names`, `api_version`                                                                 | `{success, error}`                  |
+| `webhook.delete`                | `webhook_url`, `api_version`                                                                                          | `{success, error}`                  |
+| `webhook.inputs_updated`        | `webhook_url`, `inputs`, `api_version`                                                                                | `{valid, message}`                  |
+| `cdc.check_prerequisites`       | `management_mode`, `tables`, `setup`, `require_ssl`, `source_id`, `schema`                                            | list of messages                    |
+| `cdc.get_status`                | `source_id`, `cdc_settings`, `require_ssl`                                                                            | an object                           |
+| `cdc.setup_resources`           | `source_id`, `setup`, `require_ssl`                                                                                   | `{fields, error}`                   |
+| `cdc.cleanup_resources`         | `source_id`, `cdc_settings`, `require_ssl`                                                                            | `null`                              |
+| `cdc.recreate_stream`           | `source_id`, `cdc_settings`, `default_schema`, `tables`, `require_ssl`                                                | an object                           |
+| `cdc.alter_tables`              | `source_id`, `cdc_settings`, `default_schema`, `require_ssl`, `schema`, `table`, `add`, `active_cdc_tables`           | `null`                              |
+| `destination.check_postgres`    | none                                                                                                                  | a `CheckFailure` value, or `null`   |
+| `destination.check_motherduck`  | none                                                                                                                  | a `CheckFailure` value, or `null`   |
+| `destination.run_test_step`     | `destination_type`, `integration_id`, `step` (the integration is also in `request.config.integrations`)               | `{name, description, result}`       |
+
+### Errors
+
+`exception_for` in `remote_executor.py` turns a `GatewayError` into the exception that the view handles:
+
+| Error                                                                  | Raised in Django                                                                                                         |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `source_error`, `host_not_allowed`, `bad_request` with `exception_type` | The same class with the same message, when this process already imported it and the class takes the message as its text |
+| The same, when the class cannot be rebuilt                             | A `ConnectorGatewayError` subclass with the same class name, so the text classifiers read the same `Name: message`      |
+| `token_refresh_required`                                               | One refresh and one more call. A second refusal raises as above                                                          |
+| `timeout`                                                              | `ConnectorGatewayUnavailableError` with a timeout message                                                                |
+| `child_crashed`, `resource_limit`, `busy`, `draining`, `unauthenticated`, or no answer | `ConnectorGatewayUnavailableError` with an unavailable message                                           |
+| `internal`, or `bad_request` without `exception_type`                  | `ConnectorGatewayError` with the worker's message                                                                        |
+
+The view helpers show the message of a `ConnectorGatewayUnavailableError` to the user and report the error.
+
 ## Run it locally
 
 From the repo root:
 
 ```bash
 CONNECTOR_GATEWAY_JWT_SECRETS=local-dev-connector-gateway-jwt \
+CONNECTOR_GATEWAY_INSECURE_DEV=1 DEBUG=1 \
 PYTHONPATH=.:services/connector-gateway \
 python -m worker.server
 ```
@@ -108,27 +182,31 @@ Check it:
 
 ```bash
 curl localhost:8001/_readiness
-python -c "from pyarrow import flight; print(list(flight.FlightClient('grpc://127.0.0.1:8815').do_action('health'))[0].body.to_pybytes())"
+python -c "from pyarrow import flight; print(list(flight.FlightClient('grpc://127.0.0.1:8815').do_action(flight.Action('health', b'')))[0].body.to_pybytes())"
 ```
 
 ## Environment variables
 
-| Variable                          | Default   | What it sets                                                        |
-| --------------------------------- | --------- | ------------------------------------------------------------------- |
-| `CONNECTOR_GATEWAY_JWT_SECRETS`   | none      | Token verification keys, comma-separated, newest first. Required.   |
-| `CONNECTOR_GATEWAY_FLIGHT_HOST`   | `0.0.0.0` | The Flight server's bind address                                    |
-| `CONNECTOR_GATEWAY_FLIGHT_PORT`   | `8815`    | The Flight server's port                                            |
-| `CONNECTOR_GATEWAY_HTTP_HOST`     | `0.0.0.0` | The probe server's bind address                                     |
-| `CONNECTOR_GATEWAY_HTTP_PORT`     | `8001`    | The probe server's port                                             |
-| `CONNECTOR_GATEWAY_CAPACITY`      | `4`       | Calls that run at the same time. A call over the limit gets `busy`. |
-| `CONNECTOR_GATEWAY_DRAIN_SECONDS` | `30`      | How long the worker waits for calls in flight after SIGTERM         |
+| Variable                               | Default   | What it sets                                                                  |
+| -------------------------------------- | --------- | ----------------------------------------------------------------------------- |
+| `CONNECTOR_GATEWAY_JWT_SECRETS`        | none      | Token verification keys, comma-separated, newest first. Required.             |
+| `CONNECTOR_GATEWAY_FLIGHT_HOST`        | `0.0.0.0` | The Flight server's bind address                                              |
+| `CONNECTOR_GATEWAY_FLIGHT_PORT`        | `8815`    | The Flight server's port                                                      |
+| `CONNECTOR_GATEWAY_HTTP_HOST`          | `0.0.0.0` | The probe server's bind address                                               |
+| `CONNECTOR_GATEWAY_HTTP_PORT`          | `8001`    | The probe server's port                                                       |
+| `CONNECTOR_GATEWAY_CAPACITY`           | `4`       | Calls that run at the same time. A call over the limit gets `busy`.           |
+| `CONNECTOR_GATEWAY_DRAIN_SECONDS`      | `30`      | How long the worker waits for calls in flight after SIGTERM. A finite number. |
+| `CONNECTOR_GATEWAY_TLS_CERT_FILE`      | none      | The listener's PEM certificate chain. Required unless the dev flag is set.    |
+| `CONNECTOR_GATEWAY_TLS_KEY_FILE`       | none      | The listener's PEM private key. Required with the certificate.                |
+| `CONNECTOR_GATEWAY_TLS_CLIENT_CA_FILE` | none      | When set, require a client certificate signed by this CA.                     |
+| `CONNECTOR_GATEWAY_INSECURE_DEV`       | off       | Serve plaintext for a local run. Refused unless `DEBUG` is on.                |
 
 ## Ports
 
-| Port   | Protocol     | Serves                                                                      |
-| ------ | ------------ | --------------------------------------------------------------------------- |
-| `8815` | Arrow Flight | Connector calls and the `health` action                                     |
-| `8001` | HTTP         | `/_liveness`, `/_readiness` (503 at startup and while draining), `/metrics` |
+| Port   | Protocol              | Serves                                                                      |
+| ------ | --------------------- | --------------------------------------------------------------------------- |
+| `8815` | Arrow Flight over TLS | Connector calls and the `health` action                                     |
+| `8001` | HTTP                  | `/_liveness`, `/_readiness` (503 at startup and while draining), `/metrics` |
 
 ## Metrics
 

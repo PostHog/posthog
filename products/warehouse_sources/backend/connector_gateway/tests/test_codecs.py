@@ -7,6 +7,8 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
+from products.batch_exports.backend.facade.contracts import DestinationTestStep, DestinationTestStepResult
+from products.warehouse_sources.backend.connector_gateway import webhook_cdc_destination_codecs as wcd
 from products.warehouse_sources.backend.connector_gateway.codecs import (
     HostChecks,
     decode_accounts,
@@ -33,6 +35,12 @@ from products.warehouse_sources.backend.connector_gateway.contract import (
     MalformedPayload,
     decode_response,
     encode_response,
+)
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import (
+    ExternalWebhookInfo,
+    WebhookCreationResult,
+    WebhookDeletionResult,
+    WebhookSyncResult,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.integration_accounts import (
     IntegrationAccount,
@@ -193,6 +201,80 @@ class TestResultCodecs(SimpleTestCase):
                 HostChecks(ssh_tunnel=(False, "SSH tunnel host is required"), host=None),
             ),
             ("no_ssh_check", encode_host_checks, decode_host_checks, HostChecks(ssh_tunnel=None, host=(True, None))),
+            ("no_webhook", wcd.encode_webhook_info, wcd.decode_webhook_info, None),
+            (
+                "webhook_info",
+                wcd.encode_webhook_info,
+                wcd.decode_webhook_info,
+                ExternalWebhookInfo(
+                    exists=True,
+                    url="https://hooks.example.com/1",
+                    enabled_events=["charge.succeeded"],
+                    status="enabled",
+                    description="PostHog",
+                    created_at="2026-01-02T00:00:00Z",
+                    api_version="2024-06-20",
+                    error=None,
+                ),
+            ),
+            (
+                "webhook_created_with_pending_inputs",
+                wcd.encode_webhook_creation,
+                wcd.decode_webhook_creation,
+                WebhookCreationResult(
+                    success=True, extra_inputs={"signing_secret": "whsec_fake"}, pending_inputs=["api_key"]
+                ),
+            ),
+            (
+                "webhook_sync_failed",
+                wcd.encode_webhook_sync,
+                wcd.decode_webhook_sync,
+                WebhookSyncResult(success=False, error="Missing scope"),
+            ),
+            (
+                "webhook_deleted",
+                wcd.encode_webhook_deletion,
+                wcd.decode_webhook_deletion,
+                WebhookDeletionResult(success=True),
+            ),
+            (
+                "webhook_inputs_updated",
+                wcd.encode_webhook_inputs_updated,
+                wcd.decode_webhook_inputs_updated,
+                (False, "Bad"),
+            ),
+            (
+                "cdc_prerequisites",
+                wcd.encode_cdc_prerequisites,
+                wcd.decode_cdc_prerequisites,
+                ["wal_level is not logical"],
+            ),
+            ("cdc_status", wcd.encode_cdc_fields, wcd.decode_cdc_fields, {"slot_exists": True, "lag_bytes": 12}),
+            (
+                "cdc_setup_failed",
+                wcd.encode_cdc_setup,
+                wcd.decode_cdc_setup,
+                ({"cdc_slot_name": "posthog_slot"}, "Permission denied"),
+            ),
+            ("cdc_cleanup", wcd.encode_nothing, wcd.decode_nothing, None),
+            ("destination_usable", wcd.encode_destination_check, wcd.decode_destination_check, None),
+            ("destination_failed", wcd.encode_destination_check, wcd.decode_destination_check, "auth_failed"),
+            (
+                "destination_step_ran",
+                wcd.encode_destination_test_step,
+                wcd.decode_destination_test_step,
+                DestinationTestStep(
+                    name="Connect",
+                    description="Connect to the database",
+                    result=DestinationTestStepResult(status="Failed", message="Timed out"),
+                ),
+            ),
+            (
+                "destination_step_not_run",
+                wcd.encode_destination_test_step,
+                wcd.decode_destination_test_step,
+                DestinationTestStep(name="Connect", description="Connect to the database", result=None),
+            ),
         ]
     )
     def test_a_result_survives_the_wire(
@@ -218,6 +300,11 @@ class TestResultCodecs(SimpleTestCase):
             ("preview_row_not_object", decode_preview_result, {"rows": [1], "row_count": 1, "columns": []}),
             ("preview_count_is_bool", decode_preview_result, {"rows": [], "row_count": True, "columns": []}),
             ("host_checks_not_object", decode_host_checks, None),
+            ("webhook_info_exists_not_bool", wcd.decode_webhook_info, {"exists": "yes"}),
+            ("webhook_pending_inputs_not_text", wcd.decode_webhook_creation, {"success": True, "pending_inputs": [1]}),
+            ("cdc_setup_fields_not_object", wcd.decode_cdc_setup, {"fields": None, "error": None}),
+            ("cdc_cleanup_returns_a_value", wcd.decode_nothing, {"dropped": True}),
+            ("destination_step_without_name", wcd.decode_destination_test_step, {"description": "Connect"}),
         ]
     )
     def test_a_malformed_result_is_refused(self, _name: str, decode: Callable[[Any], Any], payload: Any) -> None:

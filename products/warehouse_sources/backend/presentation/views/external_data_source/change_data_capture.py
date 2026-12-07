@@ -20,6 +20,13 @@ from products.data_warehouse.backend.facade.api import (
     pause_external_data_schedule,
     unpause_external_data_schedule,
 )
+from products.warehouse_sources.backend.facade.connector_cdc import (
+    check_cdc_prerequisites_for_source,
+    cleanup_cdc_resources,
+    get_cdc_status,
+    setup_cdc_resources,
+)
+from products.warehouse_sources.backend.facade.connector_executor import get_executor
 from products.warehouse_sources.backend.facade.models import (
     DataWarehouseTable,
     ExternalDataJob,
@@ -284,7 +291,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
             management_mode=management_mode,
         )
 
-        resource_fields, error = adapter.setup_resources(source_model, payload)
+        resource_fields, error = setup_cdc_resources(source_model, payload)
         if error is not None:
             base.logger.warning(
                 "CDC resource setup failed",
@@ -414,12 +421,13 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
         tables = config_data.get("tables") or []
 
         try:
-            prereq_errors = source_impl.check_cdc_prerequisites(
+            prereq_errors = get_executor(self.team_id).cdc_check_prerequisites(
+                source_impl.source_type,
                 config,
+                self.team_id,
                 management_mode=management_mode,
                 tables=tables,
                 setup=config_data,
-                team_id=self.team_id,
             )
         except base._EXPECTED_CONNECTION_ERRORS as e:
             # Probing a user-supplied database to validate it is expected to fail when the host,
@@ -480,7 +488,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
 
         schema_hint = SourceInputsStore.load_settings(instance).get("schema") or "public"
         try:
-            prereq_errors = adapter.validate_prerequisites(
+            prereq_errors = check_cdc_prerequisites_for_source(
                 instance,
                 management_mode=management_mode,
                 tables=[],
@@ -571,7 +579,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
         # Validate prerequisites server-side — never trust a client-only check.
         schema_hint = SourceInputsStore.load_settings(instance).get("schema") or "public"
         try:
-            prereq_errors = adapter.validate_prerequisites(
+            prereq_errors = check_cdc_prerequisites_for_source(
                 instance,
                 management_mode=management_mode,
                 tables=[],
@@ -724,7 +732,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
 
         # Engine-side teardown: best-effort, never blocks the disable.
         try:
-            adapter.cleanup_resources(instance)
+            cleanup_cdc_resources(instance)
         except Exception as e:
             base.logger.exception("Failed engine-side CDC cleanup during disable_cdc", exc_info=e)
             base.capture_exception(e, {"source_id": str(instance.id)})
@@ -916,7 +924,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
         # raises here) and confirms the slot/publication survive, so we never unpause straight
         # back into the same deterministic failure.
         try:
-            live_status = adapter.get_status(instance)
+            live_status = get_cdc_status(instance)
         except base._EXPECTED_CONNECTION_ERRORS as e:
             return Response(
                 status=status.HTTP_400_BAD_REQUEST,
@@ -1043,7 +1051,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
             return Response(status=status.HTTP_200_OK, data=CdcStatusSerializer({"enabled": False}).data)
 
         try:
-            live_status = adapter.get_status(instance)
+            live_status = get_cdc_status(instance)
         except Exception as e:
             # An unreachable source DB is the degraded state this endpoint exists to report, so
             # don't capture expected connection failures as error-tracking noise. Capture only

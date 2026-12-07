@@ -66,7 +66,7 @@ def decode_host_checks(value: JsonValue) -> HostChecks:
 def encode_schema(schema: SourceSchema) -> JsonValue:
     payload: dict[str, JsonValue] = {}
     for schema_field in dataclasses.fields(SourceSchema):
-        payload[schema_field.name] = _json(getattr(schema, schema_field.name))
+        payload[schema_field.name] = to_json(getattr(schema, schema_field.name))
     return payload
 
 
@@ -125,7 +125,7 @@ def decode_endpoint_permissions(value: JsonValue) -> dict[str, str | None]:
 
 
 def encode_connection_metadata(metadata: Mapping[str, Any] | None) -> JsonValue:
-    return None if metadata is None else {str(key): _json(item) for key, item in metadata.items()}
+    return None if metadata is None else {str(key): to_json(item) for key, item in metadata.items()}
 
 
 def decode_connection_metadata(value: JsonValue) -> dict[str, Any] | None:
@@ -133,7 +133,7 @@ def decode_connection_metadata(value: JsonValue) -> dict[str, Any] | None:
 
 
 def encode_accounts(accounts: Sequence[IntegrationAccount]) -> JsonValue:
-    return [_json(dataclasses.asdict(account)) for account in accounts]
+    return [to_json(dataclasses.asdict(account)) for account in accounts]
 
 
 def decode_accounts(value: JsonValue) -> list[IntegrationAccount]:
@@ -155,9 +155,9 @@ def decode_accounts(value: JsonValue) -> list[IntegrationAccount]:
 
 def encode_preview_result(result: PreviewResult) -> JsonValue:
     return {
-        "rows": _json(result.rows),
+        "rows": to_json(result.rows),
         "row_count": result.row_count,
-        "columns": _json(result.columns),
+        "columns": to_json(result.columns),
         "error": result.error,
     }
 
@@ -176,18 +176,18 @@ def decode_preview_result(value: JsonValue) -> PreviewResult:
     return PreviewResult(rows=rows, row_count=row_count, columns=columns, error=_optional_str(payload, "error"))
 
 
-def _json(value: Any) -> JsonValue:
+def to_json(value: Any) -> JsonValue:
     """Turn a result value into plain JSON. A value of an unknown type becomes its text, as the API would show it."""
     if value is None or isinstance(value, bool | int | float):
         return value
     if isinstance(value, Enum):
-        return _json(value.value)
+        return to_json(value.value)
     if isinstance(value, str):
         return str(value)
     if isinstance(value, Mapping):
-        return {str(key): _json(item) for key, item in value.items()}
+        return {str(key): to_json(item) for key, item in value.items()}
     if isinstance(value, list | tuple | set | frozenset):
-        return [_json(item) for item in value]
+        return [to_json(item) for item in value]
     return str(value)
 
 

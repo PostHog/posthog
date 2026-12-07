@@ -96,6 +96,19 @@ def resolve_source_config(source: ExternalDataSource, *, action: ConnectorAction
     )
 
 
+def snapshot_integrations(
+    team_id: int, integration_ids: Collection[int], *, action: ConnectorAction
+) -> list[IntegrationSnapshot]:
+    """Snapshots of the integration rows a call names directly, such as the integration of a destination test.
+
+    A row that does not exist gets no snapshot, as in `resolve_config`.
+    """
+    ids = list(dict.fromkeys(integration_ids))
+    records = IntegrationManager.any.get_many(team_id, ids)
+    expires_within_seconds = ACTIONS[action].timeout_seconds + REFRESH_MARGIN_SECONDS
+    return [_snapshot(_refreshed_if_expiring(records[id], expires_within_seconds)) for id in ids if id in records]
+
+
 def refresh_integrations(
     team_id: int, config: ResolvedConfig, *, integration_ids: Collection[int] | None = None
 ) -> ResolvedConfig:

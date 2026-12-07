@@ -199,7 +199,8 @@ def _host_checks(request: ActionRequest) -> JsonValue:
 
 def _list_oauth_accounts(request: ActionRequest) -> JsonValue:
     args = _args(request, ListOAuthAccountsArgs.from_args)
-    with source_call(request) as prepared:
+    # The method takes only the integration, and the request carries no source config to parse.
+    with source_call(request, parse_config=False) as prepared:
         accounts = _method(prepared, "get_oauth_accounts")(args.integration_id, prepared.team_id, search=args.search)
     return encode_accounts(accounts)
 
