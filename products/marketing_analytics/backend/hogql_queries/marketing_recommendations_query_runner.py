@@ -1599,7 +1599,8 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             if not table or not self._readable(table) or not self._has_field(table, "customer_currency_code"):
                 continue
             rows = self._select(
-                "SELECT anyIf(upper(customer_currency_code), length(coalesce(customer_currency_code, '')) > 0) FROM {table}",
+                "SELECT upper(customer_currency_code) FROM {table} "
+                "WHERE length(coalesce(customer_currency_code, '')) > 0 LIMIT 1",
                 table,
             )
             if rows and rows[0][0]:
