@@ -132,7 +132,7 @@ from products.authorization.backend.facade.contracts import CheckRequest
 from products.authorization.backend.facade.enums import Action
 from products.authorization.backend.presentation.resources import resource_for_object
 from products.cohorts.backend.models.cohort import Cohort, CohortType
-from products.cohorts.backend.models.util import get_all_cohort_dependencies
+from products.cohorts.backend.models.util import cohorts_evaluated_for_flags
 from products.dashboards.backend.facade import api as dashboards_api
 from products.experiments.backend.facade.contracts import LinkedExperiment
 from products.feature_flags.backend.api.code_analysis import FeatureFlagCodeAnalysisMixin
@@ -3317,25 +3317,9 @@ class FeatureFlagSerializer(
                 cohort_conditions.append(located)
 
         for initial_cohort in self._validate_condition_cohorts(cohort_conditions, merged, stored_filters):
-            # Static cohorts (including one-time snapshots) hold a
-            # materialised person list.  The populating criteria may
-            # still be stored on the record, but they are inert – the
-            # cohort no longer re-evaluates them, and the Rust engine's
-            # extract_dependencies returns an empty set for them.  Skip
-            # both the behavioural property check and the dependency walk
-            # so snapshot cohorts can be used in flags without an extra
-            # export step, even when their inert criteria reference
-            # another cohort.  See #65270.
-            dependency_cohorts = (
-                []
-                if initial_cohort.is_static
-                else get_all_cohort_dependencies(initial_cohort, stop_traversal_at_static=True)
-            )
-            for cohort in [initial_cohort, *dependency_cohorts]:
-                # Static cohorts have materialized membership, any preserved behavioral
-                # filters are display-only and never evaluated, so skip them.
-                if cohort.is_static:
-                    continue
+            # Skipping static cohorts lets a snapshot cohort be used in a flag without an extra export step, even
+            # when its inert criteria reference another cohort. See #65270.
+            for cohort in cohorts_evaluated_for_flags(initial_cohort):
                 behavioral_props = [
                     cohort_prop for cohort_prop in cohort.properties.flat if cohort_prop.type == "behavioral"
                 ]
