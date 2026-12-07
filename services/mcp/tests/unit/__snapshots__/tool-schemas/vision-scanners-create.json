@@ -238,7 +238,162 @@
             "type": "number"
         },
         "scanner_config": {
-            "description": "Type-specific configuration. All scanner types require `prompt`; monitors add optional `allow_inconclusive`, classifiers add `tags`, scorers add `scale`, summarizers add optional `length`."
+            "anyOf": [
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "balance_variants": {
+                            "description": "Sample each watched variant about evenly instead of in proportion to its rollout.",
+                            "type": "boolean"
+                        },
+                        "experiment_id": {
+                            "description": "The experiment the scanner watches.",
+                            "maximum": 9007199254740991,
+                            "minimum": 1,
+                            "type": "integer"
+                        },
+                        "length": {
+                            "description": "How long the summary runs.",
+                            "enum": ["short", "medium", "long"],
+                            "type": "string"
+                        },
+                        "prompt": {
+                            "description": "What the scanner looks for, in plain language.",
+                            "maxLength": 20000,
+                            "minLength": 1,
+                            "type": "string"
+                        },
+                        "start_on_launch": {
+                            "description": "Save disabled on a draft experiment and turn on when it launches.",
+                            "type": "boolean"
+                        },
+                        "variants": {
+                            "anyOf": [
+                                {
+                                    "items": {
+                                        "type": "string"
+                                    },
+                                    "minItems": 1,
+                                    "type": "array"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "Variant keys to watch; null watches every variant."
+                        }
+                    },
+                    "required": ["prompt", "experiment_id"],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "prompt": {
+                            "description": "What the scanner looks for, in plain language.",
+                            "maxLength": 20000,
+                            "minLength": 1,
+                            "type": "string"
+                        },
+                        "scale": {
+                            "additionalProperties": false,
+                            "description": "The range scores fall in.",
+                            "properties": {
+                                "label": {
+                                    "anyOf": [
+                                        {
+                                            "type": "string"
+                                        },
+                                        {
+                                            "type": "null"
+                                        }
+                                    ],
+                                    "description": "What the score measures, e.g. `buying intent`."
+                                },
+                                "max": {
+                                    "description": "Highest score.",
+                                    "type": "number"
+                                },
+                                "min": {
+                                    "description": "Lowest score; must be below `max`.",
+                                    "type": "number"
+                                }
+                            },
+                            "required": ["min", "max"],
+                            "type": "object"
+                        }
+                    },
+                    "required": ["prompt", "scale"],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "allow_freeform_tags": {
+                            "description": "Let the model add its own tags alongside the fixed categories.",
+                            "type": "boolean"
+                        },
+                        "multi_label": {
+                            "description": "Allow more than one category per session. Defaults to true.",
+                            "type": "boolean"
+                        },
+                        "prompt": {
+                            "description": "What the scanner looks for, in plain language.",
+                            "maxLength": 20000,
+                            "minLength": 1,
+                            "type": "string"
+                        },
+                        "tags": {
+                            "description": "The categories to pick from, unique after slugifying.",
+                            "items": {
+                                "maxLength": 100,
+                                "type": "string"
+                            },
+                            "maxItems": 100,
+                            "minItems": 1,
+                            "type": "array"
+                        }
+                    },
+                    "required": ["prompt", "tags"],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "length": {
+                            "description": "How long the summary runs.",
+                            "enum": ["short", "medium", "long"],
+                            "type": "string"
+                        },
+                        "prompt": {
+                            "description": "What the scanner looks for, in plain language.",
+                            "maxLength": 20000,
+                            "minLength": 1,
+                            "type": "string"
+                        }
+                    },
+                    "required": ["prompt"],
+                    "type": "object"
+                },
+                {
+                    "additionalProperties": false,
+                    "properties": {
+                        "allow_inconclusive": {
+                            "description": "Let the model answer `inconclusive` when the session can't settle the question.",
+                            "type": "boolean"
+                        },
+                        "prompt": {
+                            "description": "What the scanner looks for, in plain language.",
+                            "maxLength": 20000,
+                            "minLength": 1,
+                            "type": "string"
+                        }
+                    },
+                    "required": ["prompt"],
+                    "type": "object"
+                }
+            ],
+            "description": "Type-specific configuration, shaped by `scanner_type`: monitors take `prompt` and optional `allow_inconclusive`, classifiers add `tags`, scorers add `scale`, summarizers add optional `length`, and experiment scanners add `experiment_id`. Unknown keys are rejected."
         },
         "scanner_type": {
             "description": "What the scanner does: monitor, classifier, scorer, or summarizer.\n\n* `monitor` - Monitor\n* `classifier` - Classifier\n* `scorer` - Scorer\n* `summarizer` - Summarizer\n* `experiment` - Experiment",

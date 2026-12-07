@@ -25,7 +25,12 @@ from products.ml_inference.backend.facade.contracts import DecisionQuestion, Dec
 from products.ml_inference.backend.facade.enums import DecisionQuestionType
 from products.replay_vision.backend.distinct_ids import replay_vision_distinct_id
 from products.replay_vision.backend.error_kinds import FailureKind
-from products.replay_vision.backend.gemini_client import AI_PRODUCT, REASONING_TEXT_MODEL, replay_gemini_client
+from products.replay_vision.backend.gemini_client import (
+    AI_PRODUCT,
+    DECISION_MODEL,
+    REASONING_TEXT_MODEL,
+    replay_gemini_client,
+)
 from products.replay_vision.backend.temporal.errors import ScannerFailureError
 from products.replay_vision.backend.temporal.gemini import is_gateway_refusal
 
@@ -33,7 +38,7 @@ logger = structlog.get_logger(__name__)
 
 _OutputT = TypeVar("_OutputT", bound=BaseModel)
 
-PII_CHECK_MODEL = "posthog/hogference/jeeves-0.1"
+PII_CHECK_MODEL = DECISION_MODEL
 # Calibrated offline in October 2026 on a blind-labelled sample of production answers. Jeeves scores most real names
 # between 0.4 and 0.8, so a higher bar misses most of them. Answers without personal data score near 0.1,
 # which leaves 0.4 well clear of them. Questions that ask for identity separate cleanly at 0.5.
