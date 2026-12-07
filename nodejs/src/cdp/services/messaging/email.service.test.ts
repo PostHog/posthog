@@ -2004,19 +2004,32 @@ describe('EmailService', () => {
                     expect(await testSendTokens('charged')).toBe(before)
                 })
 
-                it('refuses a send to more recipients than the bucket holds', async () => {
-                    invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc: copies(10) })
+                it.each([
+                    { name: 'sends a test send that exactly empties the bucket', copyCount: 9, sent: 1, left: 0 },
+                    {
+                        name: 'refuses a send to more recipients than the bucket holds',
+                        copyCount: 10,
+                        sent: 0,
+                        left: 10,
+                    },
+                ])('$name', async ({ copyCount, sent, left }) => {
+                    invocation.queueParameters = createEmailParams({
+                        from: { integrationId: 1 },
+                        cc: copies(copyCount),
+                    })
 
                     const result = await createService({}, { sesTestSendBucket: bucket }).executeSendEmail(
                         invocation,
                         true
                     )
 
-                    expect(ses.sent).toHaveLength(0)
+                    expect(ses.sent).toHaveLength(sent)
                     expect(result.error).toBe(
-                        'The test email was not sent because it has more than 10 recipients. Remove some recipients and try again.'
+                        sent
+                            ? undefined
+                            : 'The test email was not sent because it has more than 10 recipients. Remove some recipients and try again.'
                     )
-                    expect(await tokensLeft()).toBe(10)
+                    expect(await tokensLeft()).toBe(left)
                 })
 
                 it('takes nothing for more recipients than SES takes in one send', async () => {
