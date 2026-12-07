@@ -46,6 +46,9 @@ class GatedDashboard(Protocol):
     @property
     def team_id(self) -> int: ...
 
+    @property
+    def filters(self) -> dict[str, Any]: ...
+
 
 def dashboard_shared_or_subscribed(dashboard: GatedDashboard) -> str | None:
     """How the dashboard's tiles reach readers who never pass a table-access check: through its
@@ -137,6 +140,14 @@ def check_can_add_insight_to_dashboard(
     denied_resources = denied_query_resources(user, team, [query]) if isinstance(query, dict) else []
     if table := table_blocking_property_filters(user, team, dashboard_filter_leaves(tile_overrides)):
         denied_resources = sorted({*denied_resources, table})
+    elif tile_overrides and isinstance(query, dict):
+        restored = TileFilterChange(
+            query=query,
+            before=TileFilters(dashboard=dashboard.filters),
+            after=TileFilters(dashboard=dashboard.filters, overrides=tile_overrides),
+        )
+        if table := table_reached_through_dashboard_filters(user, team, [restored]):
+            denied_resources = sorted({*denied_resources, table})
     if denied_resources:
         denied_names = ", ".join(f"`{name}`" for name in denied_resources)
         raise serializers.ValidationError(

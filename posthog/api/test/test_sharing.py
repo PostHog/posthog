@@ -2970,9 +2970,16 @@ class TestSaveTimeAccessBlock(APIBaseTest):
         assert DashboardTile.objects_including_soft_deleted.get(pk=tile.pk).deleted
         assert Insight.objects_including_soft_deleted.get(pk=self.insight.pk).deleted
 
+    @parameterized.expand([("bare_filter", False), ("filter_on_an_insight_alias", True)])
     @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
-    def test_readding_insight_to_shared_dashboard_checks_the_hidden_tile_overrides(self, _flag: Mock) -> None:
+    def test_readding_insight_to_shared_dashboard_checks_the_hidden_tile_overrides(
+        self, _name: str, insight_scoped: bool, _flag: Mock
+    ) -> None:
         denied_filter = deny_warehouse_table_to_member(self.organization, self.team, self.user)
+        if insight_scoped:
+            denied_filter = INSIGHT_SCOPED_DENIED_FILTER
+            self.insight.query = insight_with_alias_query(reads_denied_table=False)
+            self.insight.save()
         dashboard = Dashboard.objects.create(team=self.team, created_by=self.user)
         DashboardTile.objects.create(
             dashboard=dashboard, insight=self.insight, deleted=True, filters_overrides={"properties": [denied_filter]}
