@@ -8,6 +8,7 @@ The validator and the agent work from the spec, not from the raw JSON.
 from __future__ import annotations
 
 import re
+from itertools import groupby
 from typing import Any
 
 from posthog.dataclasses import frozen
@@ -25,9 +26,11 @@ from products.metrics.backend.dashboard_import.layout import (
     MIN_INSIGHT_HEIGHT,
     MIN_INSIGHT_WIDTH,
     GridPacker,
+    RequestedBox,
     grafana_columns_to_grid,
     grafana_height_to_rows,
     pixels_to_rows,
+    place_grafana_row,
 )
 from products.metrics.backend.dashboard_import.promql_text import (
     drop_match_all_matchers,
@@ -148,6 +151,24 @@ def _text(value: Any, limit: int) -> str:
     if not isinstance(value, str):
         return ""
     return " ".join(value.split())[:limit]
+
+
+def _grid_order(panel: dict[str, Any]) -> tuple[int, int]:
+    return _grid_coordinate(panel, "y"), _grid_coordinate(panel, "x")
+
+
+def _requested_box(key: str, panel: dict[str, Any]) -> RequestedBox:
+    grid = _dict(panel.get("gridPos"))
+    min_width, min_height = (1, 1) if panel.get("type") == "text" else (MIN_INSIGHT_WIDTH, MIN_INSIGHT_HEIGHT)
+    # Round both edges, not the width: rounding x and w apart makes neighbours overlap or leaves a gap.
+    left = grafana_columns_to_grid(_int(grid.get("x"), 0))
+    right = grafana_columns_to_grid(_int(grid.get("x"), 0) + _int(grid.get("w"), 12))
+    return RequestedBox(
+        key=key,
+        layout=GridLayout(x=left, y=0, w=max(right - left, 1), h=grafana_height_to_rows(_int(grid.get("h"), 8))),
+        min_w=min_width,
+        min_h=min_height,
+    )
 
 
 def _grid_coordinate(panel: dict[str, Any], axis: str) -> int:
@@ -271,22 +292,21 @@ class GrafanaDashboardParser:
             return self._legacy_rows(packer)
         items: list[tuple[dict[str, Any], GridLayout]] = []
         top_level = [panel for panel in _list(self._dashboard.get("panels")) if isinstance(panel, dict)]
-        for panel in sorted(top_level, key=lambda panel: (_grid_coordinate(panel, "y"), _grid_coordinate(panel, "x"))):
-            if panel.get("type") == "row":
-                if _text(panel.get("title"), MAX_TITLE_LENGTH):
-                    items.append((panel, packer.place_full_width(h=1)))
-                else:
-                    packer.start_band()
-                if panel.get("collapsed"):
-                    children = [child for child in _list(panel.get("panels")) if isinstance(child, dict)]
-                    items.extend(
-                        (child, self._place(packer, child))
-                        for child in sorted(
-                            children, key=lambda panel: (_grid_coordinate(panel, "y"), _grid_coordinate(panel, "x"))
-                        )
-                    )
+        pending: list[dict[str, Any]] = []
+        for panel in sorted(top_level, key=_grid_order):
+            if panel.get("type") != "row":
+                pending.append(panel)
                 continue
-            items.append((panel, self._place(packer, panel)))
+            items.extend(self._place_all(packer, pending))
+            pending = []
+            if _text(panel.get("title"), MAX_TITLE_LENGTH):
+                items.append((panel, packer.place_full_width(h=1)))
+            else:
+                packer.start_band()
+            if panel.get("collapsed"):
+                children = [child for child in _list(panel.get("panels")) if isinstance(child, dict)]
+                items.extend(self._place_all(packer, sorted(children, key=_grid_order)))
+        items.extend(self._place_all(packer, pending))
         return items
 
     def _legacy_rows(self, packer: GridPacker) -> list[tuple[dict[str, Any], GridLayout]]:
@@ -315,17 +335,14 @@ class GrafanaDashboardParser:
         return items
 
     @staticmethod
-    def _place(packer: GridPacker, panel: dict[str, Any]) -> GridLayout:
-        grid = _dict(panel.get("gridPos"))
-        min_width, min_height = (1, 1) if panel.get("type") == "text" else (MIN_INSIGHT_WIDTH, MIN_INSIGHT_HEIGHT)
-        # Round both edges, not the width: rounding x and w apart makes neighbours overlap or leaves a gap.
-        left = grafana_columns_to_grid(_int(grid.get("x"), 0))
-        right = grafana_columns_to_grid(_int(grid.get("x"), 0) + _int(grid.get("w"), 12))
-        return packer.place(
-            x=left,
-            w=max(right - left, min_width),
-            h=max(grafana_height_to_rows(_int(grid.get("h"), 8)), min_height),
-        )
+    def _place_all(packer: GridPacker, panels: list[dict[str, Any]]) -> list[tuple[dict[str, Any], GridLayout]]:
+        """Place panels that are in reading order. Panels with the same Grafana top edge are one row."""
+        items: list[tuple[dict[str, Any], GridLayout]] = []
+        for _, group in groupby(panels, key=lambda panel: _grid_coordinate(panel, "y")):
+            row = list(group)
+            placed = place_grafana_row(packer, [_requested_box(str(index), panel) for index, panel in enumerate(row)])
+            items.extend((panel, placed[str(index)]) for index, panel in enumerate(row))
+        return items
 
     def _key(self, panel: dict[str, Any]) -> str:
         panel_id = panel.get("id")

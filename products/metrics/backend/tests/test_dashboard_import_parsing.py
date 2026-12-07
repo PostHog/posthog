@@ -165,23 +165,42 @@ def test_parses_panels_into_queries_displays_and_a_grid_without_overlaps() -> No
     assert not any(_overlaps(a, b) for index, a in enumerate(layouts) for b in layouts[index + 1 :])
 
 
-def test_panels_with_odd_grafana_widths_stay_side_by_side() -> None:
-    dashboard = {
-        "title": "Odd widths",
-        "panels": [
-            {
-                "id": index,
-                "type": "text",
-                "title": f"Panel {index}",
-                "gridPos": {"x": 5 * index, "y": 0, "w": 5, "h": 8},
-            }
-            for index in range(3)
-        ],
-    }
+def _grid_panel(panel_type: str, x: int, y: int, w: int, h: int) -> dict[str, Any]:
+    return {"type": panel_type, "gridPos": {"x": x, "y": y, "w": w, "h": h}}
+
+
+@pytest.mark.parametrize(
+    "panels, expected",
+    [
+        pytest.param(
+            [_grid_panel("text", 5 * index, 0, 5, 8) for index in range(3)],
+            [(0, 0, 3), (3, 0, 2), (5, 0, 3)],
+            id="odd_grafana_widths_stay_side_by_side",
+        ),
+        pytest.param(
+            [_grid_panel("stat", 2 * index, 0, 2, 3) for index in range(6)],
+            [(0, 0, 2), (2, 0, 2), (4, 0, 2), (6, 0, 2), (8, 0, 2), (10, 0, 2)],
+            id="panels_below_the_minimum_width_move_apart_into_free_columns",
+        ),
+        pytest.param(
+            [
+                _grid_panel("gauge", 0, 0, 12, 5),
+                _grid_panel("timeseries", 12, 0, 12, 8),
+                *[_grid_panel("stat", 2 * index, 5, 2, 3) for index in range(6)],
+            ],
+            [(0, 0, 6), (6, 0, 6), (0, 2, 2), (2, 2, 2), (4, 2, 2), (0, 4, 2), (2, 4, 2), (4, 4, 2)],
+            id="panels_below_the_minimum_width_wrap_beside_a_taller_panel",
+        ),
+    ],
+)
+def test_grafana_panels_in_one_row_stay_side_by_side(
+    panels: list[dict[str, Any]], expected: list[tuple[int, int, int]]
+) -> None:
+    dashboard = {"title": "Rows", "panels": [{"id": index, **panel} for index, panel in enumerate(panels)]}
 
     layouts = [panel.layout for panel in GrafanaDashboardParser(dashboard).parse().panels]
 
-    assert [(layout.x, layout.y, layout.w) for layout in layouts] == [(0, 0, 3), (3, 0, 2), (5, 0, 3)]
+    assert [(layout.x, layout.y, layout.w) for layout in layouts] == expected
 
 
 def test_legacy_rows_place_spans_side_by_side_under_a_title() -> None:
