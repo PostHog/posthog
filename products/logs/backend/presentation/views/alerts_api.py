@@ -1114,7 +1114,8 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
             return False
         snoozed_until = stored.get("snooze_until")
         if snoozed_until is None or snoozed_until <= timezone.now():
-            return False
+            # Clearing sets the alert to not firing even with no snooze to end, which restarts a broken alert.
+            return attrs["snooze_until"] is None and stored.get("state") == LogsAlertConfiguration.State.BROKEN
         return attrs["snooze_until"] is None or attrs["snooze_until"] < snoozed_until
 
     def _require_access_to_locked(self, attrs: dict, locked: Mapping[str, Any]) -> None:
@@ -1139,7 +1140,7 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
         stored = (
             None
             if self.instance is None
-            else {name: getattr(self.instance, name, None) for name in {*attrs, "enabled", "filters"}}
+            else {name: getattr(self.instance, name, None) for name in {*attrs, "enabled", "filters", "state"}}
         )
         if self._starts_reading(attrs, stored):
             self._require_pipeline_log_access(filters)
