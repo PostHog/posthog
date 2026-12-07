@@ -74,6 +74,15 @@ class NoDeliverySlot extends Error {
 
 export const MAX_ATTEMPT_WINDOW_MS = 15_000
 
+const MIN_STATEMENT_TIMEOUT_MS = 100
+
+const whole = (name: string, value: number): number => {
+    if (!Number.isSafeInteger(value) || value < 1 || value > 2_147_483_647) {
+        throw new Error(`The email delivery option ${name} must be a positive whole number`)
+    }
+    return value
+}
+
 const noCarry = (): DeliveryCarry => ({ uncalledTokens: [], unsentTokens: [] })
 const CLAIM_ROUNDS = 3
 const WRITE_TRIES = 2
@@ -226,25 +235,26 @@ export class MessageDelivery {
 
     constructor(options: MessageDeliveryOptions) {
         this.pool = options.pool
-        this.attemptTimeoutMs = Math.floor(options.attemptTimeoutMs ?? 10_000)
-        this.observerMarginMs = options.observerMarginMs ?? 5_000
-        this.statementTimeoutMs = Math.floor(options.statementTimeoutMs ?? 2_000)
-        this.maxProviderAttempts = options.maxProviderAttempts ?? 5
-        this.maxCarriedTokens = options.maxCarriedTokens ?? 5
-        const statementSlots = options.statementSlots ?? 4
-        const settleSlots = options.settleSlots ?? 2
+        this.attemptTimeoutMs = whole('attemptTimeoutMs', options.attemptTimeoutMs ?? 10_000)
+        this.observerMarginMs = whole('observerMarginMs', options.observerMarginMs ?? 5_000)
+        this.statementTimeoutMs = whole('statementTimeoutMs', options.statementTimeoutMs ?? 2_000)
+        this.maxProviderAttempts = whole('maxProviderAttempts', options.maxProviderAttempts ?? 5)
+        this.maxCarriedTokens = whole('maxCarriedTokens', options.maxCarriedTokens ?? 5)
+        const statementSlots = whole('statementSlots', options.statementSlots ?? 4)
+        const settleSlots = whole('settleSlots', options.settleSlots ?? 2)
         this.statementSlots = new Semaphore(statementSlots)
         this.settleSlots = new Semaphore(settleSlots)
-        if (this.attemptTimeoutMs <= 0 || this.attemptTimeoutMs + this.observerMarginMs > MAX_ATTEMPT_WINDOW_MS) {
+        if (this.attemptTimeoutMs + this.observerMarginMs > MAX_ATTEMPT_WINDOW_MS) {
             throw new Error(`An email delivery attempt and its observer margin must fit in ${MAX_ATTEMPT_WINDOW_MS} ms`)
-        }
-        if (this.maxProviderAttempts < 1) {
-            throw new Error('An email delivery needs at least one provider attempt')
         }
         const pool = (this.pool as Pool & { options: PoolConfig }).options
         this.connectTimeoutMs = pool.connectionTimeoutMillis ?? 0
-        if (this.connectTimeoutMs <= 0 || this.connectTimeoutMs * 2 > this.statementTimeoutMs) {
-            throw new Error('The email delivery pool needs a connection timeout of at most half the statement timeout')
+        if (
+            this.statementTimeoutMs < MIN_STATEMENT_TIMEOUT_MS ||
+            this.connectTimeoutMs <= 0 ||
+            this.connectTimeoutMs * 2 > this.statementTimeoutMs
+        ) {
+            throw new Error(`A statement timeout needs ${MIN_STATEMENT_TIMEOUT_MS} ms and twice the connection timeout`)
         }
         if (statementSlots + settleSlots > (pool.max ?? 10)) {
             throw new Error('The email delivery slots must fit in the pool, so a settle always finds a connection')

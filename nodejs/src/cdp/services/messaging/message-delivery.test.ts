@@ -299,17 +299,6 @@ describe('MessageDelivery', () => {
         expect(await rowOf(messageId)).toBeUndefined()
     })
 
-    it('sends with fractional timeouts', async () => {
-        const ses = provider(ACCEPTED)
-
-        const result = await delivery({ attemptTimeoutMs: 9_999.5, statementTimeoutMs: 2_000.5 }).deliverOnce(
-            attemptOf(uuidv4(), await runningJob()),
-            ses.call
-        )
-
-        expect(result).toEqual({ kind: 'attempted', outcome: ACCEPTED })
-    })
-
     it('sends without a job and keeps job_id empty', async () => {
         const messageId = uuidv4()
         const ses = provider(ACCEPTED)
@@ -609,9 +598,9 @@ describe('MessageDelivery', () => {
             const ses = provider(ACCEPTED)
             const { pool, holding, release } = holdFirstStatementOf(holdingMessageId, {
                 connectionTimeoutMillis: 10,
-                statement_timeout: 50,
+                statement_timeout: 100,
             })
-            const oneSlot = delivery({ pool, statementSlots: 1, statementTimeoutMs: 50 })
+            const oneSlot = delivery({ pool, statementSlots: 1, statementTimeoutMs: 100 })
 
             const holder = oneSlot.deliverOnce(attemptOf(holdingMessageId, holdingJob), provider(ACCEPTED).call)
             await holding
@@ -947,6 +936,28 @@ describe('MessageDelivery', () => {
         expect((await rowOf(messageId))?.expires_at).toEqual(claimedExpiry)
     })
 
+    it('gives up a sweep that waits on a locked table', async () => {
+        const pool = new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: 500 })
+        tappedPools.push(pool)
+        const tight = delivery({ pool, statementTimeoutMs: 1_000, observerMarginMs: 2_000 })
+        const locker = await db.connect()
+        try {
+            const lockerPid = await pidOf(locker)
+            await locker.query('BEGIN')
+            await locker.query('LOCK TABLE cyclotron_email_deliveries IN ACCESS EXCLUSIVE MODE')
+            jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
+            const sweeping = expect(tight.sweepExpired(10)).rejects.toThrow('Query read timeout')
+            expect(await someoneWaitsOn(lockerPid)).toBe(true)
+            await jest.advanceTimersByTimeAsync(600)
+            jest.useRealTimers()
+            await sweeping
+        } finally {
+            jest.useRealTimers()
+            await locker.query('ROLLBACK')
+            locker.release()
+        }
+    })
+
     describe('sweep', () => {
         const insertRow = async (
             state: string,
@@ -1063,8 +1074,20 @@ describe('MessageDelivery', () => {
             () => ({ attemptTimeoutMs: 15_000, observerMarginMs: 5_000 }),
             /must fit in/,
         ],
-        ['an attempt window that is not positive', () => ({ attemptTimeoutMs: -1 }), /must fit in/],
-        ['no provider attempt', () => ({ maxProviderAttempts: 0 }), /at least one provider attempt/],
+        ['an attempt window that is not positive', () => ({ attemptTimeoutMs: -1 }), /attemptTimeoutMs/],
+        ['an attempt window that is not a number', () => ({ attemptTimeoutMs: NaN }), /attemptTimeoutMs/],
+        ['a fractional statement timeout', () => ({ statementTimeoutMs: 1_999.5 }), /statementTimeoutMs/],
+        ['no provider attempt', () => ({ maxProviderAttempts: 0 }), /maxProviderAttempts/],
+        ['a fractional attempt cap', () => ({ maxProviderAttempts: 1.5 }), /maxProviderAttempts/],
+        [
+            'a statement timeout too short for a round trip',
+            () => ({
+                statementTimeoutMs: 2,
+                observerMarginMs: 5_000,
+                pool: new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: 1 }),
+            }),
+            /connection timeout/,
+        ],
         [
             'a pool that can wait forever for a connection',
             () => ({ pool: new Pool({ connectionString: SCHEMA_URL, statement_timeout: 1_000 }) }),
