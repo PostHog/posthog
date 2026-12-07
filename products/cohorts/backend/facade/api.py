@@ -161,6 +161,8 @@ class CohortActionReference:
     """A live cohort whose filters reference an action, in a behavioral or a sequence condition."""
 
     id: int
+    # The cohort's own team. The lookup covers every environment of the project, so callers need it to check access.
+    team_id: int
     name: str | None
     created_at: datetime | None
     created_by_id: int | None
@@ -186,7 +188,7 @@ def cohorts_referencing_action(*, project_id: int, action_id: int, limit: int) -
             ],
             params=[vars_json] * 2,
         )
-        .values("id", "name", "created_at", "created_by_id")
+        .values("id", "team_id", "name", "created_at", "created_by_id")
     )
     return [CohortActionReference(**row) for row in rows[:limit]]
 
