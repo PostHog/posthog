@@ -46,7 +46,7 @@ from products.data_warehouse.backend.facade.api import (
 )
 from products.data_warehouse.backend.facade.models import ExternalDataSourceRevenueAnalyticsConfig
 from products.revenue_analytics.backend.joins import get_customer_revenue_view_name
-from products.warehouse_sources.backend.connector_gateway.executor import ConnectorExecutor
+from products.warehouse_sources.backend.facade.connector_executor import ConnectorExecutor
 from products.warehouse_sources.backend.facade.contracts import (
     CONNECTION_FIELDS_STRIPPED_KEY,
     CREDENTIALS_REFERENCE_INPUT_KEY,

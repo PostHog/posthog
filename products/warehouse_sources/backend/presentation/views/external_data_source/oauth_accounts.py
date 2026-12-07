@@ -16,7 +16,7 @@ from posthog.api.utils import action
 from posthog.integrations import IntegrationManager
 from posthog.permissions import TeamMemberAdminManagementPermission
 
-from products.warehouse_sources.backend.connector_gateway.executor import get_executor
+from products.warehouse_sources.backend.facade.connector_executor import get_executor
 from products.warehouse_sources.backend.facade.source_management import (
     CredentialAccountsMixin,
     IntegrationAccountListingError,

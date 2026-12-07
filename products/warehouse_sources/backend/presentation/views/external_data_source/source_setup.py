@@ -38,7 +38,6 @@ from products.data_warehouse.backend.facade.api import (
     is_any_external_data_schema_paused,
     is_custom_source_ai_builder_enabled_for_team,
 )
-from products.warehouse_sources.backend.connector_gateway.executor import get_executor
 from products.warehouse_sources.backend.facade.api import (
     effective_source_status,
     latest_source_error,
@@ -47,6 +46,7 @@ from products.warehouse_sources.backend.facade.api import (
     validate_source_prefix,
     webhook_issues,
 )
+from products.warehouse_sources.backend.facade.connector_executor import get_executor
 from products.warehouse_sources.backend.facade.contracts import (
     CREDENTIALS_REFERENCE_INPUT_KEY,
     SharedCredentialsEdit,
