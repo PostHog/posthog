@@ -168,6 +168,16 @@ impl Client for LazyQuotaRedisClient {
     ) -> Result<Vec<String>, CustomRedisError> {
         Err(unsupported("zrangebyscore_limit"))
     }
+    async fn zrangebyscore_withscores_limit(
+        &self,
+        _k: String,
+        _min: String,
+        _max: String,
+        _o: isize,
+        _c: isize,
+    ) -> Result<Vec<(String, f64)>, CustomRedisError> {
+        Err(unsupported("zrangebyscore_withscores_limit"))
+    }
     async fn zadd(&self, _k: String, _m: String, _s: i64) -> Result<(), CustomRedisError> {
         Err(unsupported("zadd"))
     }
@@ -476,6 +486,12 @@ mod tests {
         assert_unsupported(
             client.zrangebyscore_limit(key(), key(), key(), 0, 1).await,
             "zrangebyscore_limit",
+        );
+        assert_unsupported(
+            client
+                .zrangebyscore_withscores_limit(key(), key(), key(), 0, 1)
+                .await,
+            "zrangebyscore_withscores_limit",
         );
         assert_unsupported(client.zadd(key(), key(), 1).await, "zadd");
         assert_unsupported(client.zadd_nx(key(), key(), 1).await, "zadd_nx");
