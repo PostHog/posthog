@@ -78,6 +78,8 @@ from products.dashboards.backend.v2.telemetry import (
     promql_interval,
     run_logql,
 )
+from products.product_analytics.backend.facade.api import insight_variables_by_ids
+from products.product_analytics.backend.facade.enums import InsightVariableType
 
 logger = structlog.get_logger(__name__)
 
@@ -500,6 +502,53 @@ def sql_variable_overrides(query: dict[str, Any], variables: Optional[dict[str, 
                 continue
             overrides[variable_id] = {"variableId": variable_id, "code_name": code_name, "value": value}
     return overrides or None
+
+
+# A decimal, with the exponent JavaScript prints for a very small or large number. `int` and `float` also parse `007`,
+# `1_000`, ` 10`, `nan` and digits from other scripts, which must stay text.
+_PLAIN_NUMBER = re.compile(r"-?(0|[1-9][0-9]{0,17})(\.[0-9]{1,18})?(e[+-]?[0-9]{1,2})?", re.ASCII)
+
+
+def _typed_pick(text: str, variable_type: Optional[str]) -> Any:
+    if variable_type == InsightVariableType.NUMBER and _PLAIN_NUMBER.fullmatch(text):
+        return float(text) if "." in text or "e" in text else int(text)
+    if variable_type == InsightVariableType.BOOLEAN and text.lower() in ("true", "false"):
+        return text.lower() == "true"
+    return text
+
+
+def _is_uuid(text: str) -> bool:
+    try:
+        UUID(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _text_picks(resolved: ResolvedQuery) -> dict[str, dict[str, Any]]:
+    return {
+        variable_id: override
+        for variable_id, override in (resolved.variables or {}).items()
+        if isinstance(override, dict) and isinstance(override.get("value"), str) and _is_uuid(variable_id)
+    }
+
+
+def with_typed_picks(team_id: int, resolved: dict[int, ResolvedQuery]) -> dict[int, ResolvedQuery]:
+    """A variable filter sends text, which a comparison would bind as a string, so a pick for a Number or Boolean SQL
+    variable becomes that type. It happens here and not in HogQL, where other callers rely on text staying text."""
+    ids = {variable_id for query in resolved.values() for variable_id in _text_picks(query)}
+    if not ids:
+        return resolved
+    types = {str(variable.id): variable.type for variable in insight_variables_by_ids(team_id, ids)}
+
+    def typed(query: ResolvedQuery) -> ResolvedQuery:
+        picks = {
+            variable_id: {**override, "value": _typed_pick(override["value"], types.get(variable_id))}
+            for variable_id, override in _text_picks(query).items()
+        }
+        return replace(query, variables={**(query.variables or {}), **picks}) if picks else query
+
+    return {index: typed(query) for index, query in resolved.items()}
 
 
 def _with_interval(query: dict[str, Any], interval: str) -> dict[str, Any]:
@@ -940,6 +989,7 @@ class QueryBatch:
                 self._add_ready({"i": index, "error": str(e)})
                 continue
             self._shapes[index] = _line_shape(item, resolved[index], self._result_format, self._team.timezone)
+        resolved = with_typed_picks(self._team.pk, resolved)
         user_access_control = UserAccessControl(user=self._user, team=self._team)
         if logql:
             try:

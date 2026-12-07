@@ -50,7 +50,7 @@ A variable is a kind of filter (`filters/variable/`) whose value goes into a que
 - All over a fixed list sends every option, because SQL can't match everything.
 - `config.default` is the value until a viewer picks one, through the spec's `defaultValue`. Any kind can set a default the same way.
 - The Grafana importer turns custom, interval, text box and query variables into variable filters with their saved value as the default, and leaves `$name` in PromQL. LogQL and constants still get the saved value written in.
-- The PostHog importer turns each SQL variable the v1 dashboard sets, or a tile's query names, into a variable filter: a List keeps its options or options query, a Boolean becomes a `true`/`false` list, and the rest are text boxes. The default is the dashboard's value, or else the value its tiles were saved with. HogQL binds a text pick as the variable's own type.
+- The PostHog importer turns each SQL variable the v1 dashboard sets, or a tile's query names, into a variable filter: a List keeps its options or options query, a Boolean becomes a `true`/`false` list, and the rest are text boxes. The default is the dashboard's value, or else the value its tiles were saved with. The batch endpoint binds a pick for a Number or Boolean SQL variable as that type.
 
 ## Presets
 
