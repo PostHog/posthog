@@ -1,9 +1,13 @@
 import { createMockJobQueue } from '~/tests/helpers/mocks/job-queue.mock'
+import { mockProducerObserver } from '~/tests/helpers/mocks/producer.mock'
 import { mockFetch } from '~/tests/helpers/mocks/request.mock'
 
 import { DateTime } from 'luxon'
+import { register } from 'prom-client'
 
+import { KAFKA_HOG_INVOCATION_RESULTS } from '~/common/config/kafka-topics'
 import { closeHub, createHub } from '~/common/utils/db/hub'
+import { PostgresUse } from '~/common/utils/db/postgres'
 import { configureEventLoopYield, getEventLoopYieldThresholdMs } from '~/common/utils/event-loop-yield'
 import { UUIDT } from '~/common/utils/utils'
 import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
@@ -17,6 +21,7 @@ import {
     createHogFunction,
     insertHogFunction,
 } from '../_tests/fixtures'
+import { createOrganizationAdmission } from '../services/organization-admission'
 import { compileHog } from '../templates/compiler'
 import { CyclotronJobInvocationHogFunction, HogFunctionInvocationGlobalsWithInputs, HogFunctionType } from '../types'
 import { destinationE2eLagMsSummary } from '../utils'
@@ -618,6 +623,199 @@ describe('CdpCyclotronWorker', () => {
 
                 expect(longestDelay).toBeLessThan(300) // Rough upper bound of the hog exec limiter
             })
+        })
+    })
+
+    describe('an invocation of a deactivated organization', () => {
+        let jobQueue: ReturnType<typeof createMockJobQueue>
+
+        const setOrganizationActive = async (isActive: boolean | null): Promise<void> => {
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = $1 WHERE id = $2',
+                [isActive, team.organization_id],
+                'setOrganizationActive'
+            )
+        }
+
+        const workerIn = (mode: string): CdpCyclotronWorker =>
+            new CdpCyclotronWorker(
+                { ...hub, HOG_INVOCATION_RESULTS_ENABLED: true, CDP_DEACTIVATED_ORGANIZATIONS_MODE: mode },
+                createCdpConsumerDeps(hub),
+                jobQueue
+            )
+
+        const deactivatedWorkCount = async (): Promise<number> => {
+            const values = (await register.getSingleMetric('cdp_deactivated_organization_work_total')?.get())?.values
+            return values?.find((v) => v.labels.stage === 'hog_function_dispatch')?.value ?? 0
+        }
+
+        beforeEach(() => {
+            jobQueue = createMockJobQueue()
+            mockFetch.mockResolvedValue({
+                status: 200,
+                json: () => Promise.resolve({}),
+                text: () => Promise.resolve(JSON.stringify({})),
+                headers: {},
+            } as any)
+        })
+
+        it.each<[string, boolean | null, number]>([
+            ['off', false, 0],
+            ['shadow', false, 1],
+            ['shadow', true, 0],
+            ['shadow', null, 0],
+        ])('runs it in %s mode when the organization has is_active %s', async (mode, isActive, counted) => {
+            await setOrganizationActive(isActive)
+            const countBefore = await deactivatedWorkCount()
+            const { hogFunction: _unloaded, ...rest } = createExampleInvocation(fn, globals)
+
+            const worker = workerIn(mode)
+
+            const results = await worker.processInvocations([
+                { ...rest, queueSource: 'postgres' } as CyclotronJobInvocationHogFunction,
+            ])
+            await worker.organizationAdmission.settled()
+
+            expect(results).toMatchObject([{ finished: true }])
+            expect(results[0].error).toBeUndefined()
+            expect(mockFetch).toHaveBeenCalledWith('https://posthog.com', expect.anything())
+            expect((await deactivatedWorkCount()) - countBefore).toEqual(counted)
+        })
+
+        it('counts each invocation of a deactivated organization in a batch that mixes organizations', async () => {
+            await setOrganizationActive(false)
+            const activeTeam = (await createTestTeamFixture(hub.postgres)).team
+            const activeFn = await insertHogFunction(
+                hub.postgres,
+                activeTeam.id,
+                createHogFunction({
+                    ...HOG_EXAMPLES.simple_fetch,
+                    ...HOG_INPUTS_EXAMPLES.simple_fetch,
+                    ...HOG_FILTERS_EXAMPLES.pageview_or_autocapture_filter,
+                })
+            )
+            const countBefore = await deactivatedWorkCount()
+            const worker = workerIn('shadow')
+            const queuedFor = (hogFunction: HogFunctionType): CyclotronJobInvocationHogFunction => {
+                const { hogFunction: _unloaded, ...rest } = createExampleInvocation(hogFunction, globals)
+                return { ...rest, queueSource: 'postgres' } as CyclotronJobInvocationHogFunction
+            }
+
+            const invocations = [queuedFor(fn), queuedFor(fn), queuedFor(activeFn)]
+            const results = await worker.processInvocations(invocations)
+            await worker.organizationAdmission.settled()
+
+            const outcomeById = (id: string): unknown[] | undefined =>
+                results
+                    .filter((x) => x.invocation.id === id)
+                    .map((x) => [x.invocation.functionId, x.finished, x.error])[0]
+            expect(results).toHaveLength(3)
+            invocations.forEach((invocation) =>
+                expect(outcomeById(invocation.id)).toEqual([invocation.functionId, true, undefined])
+            )
+            expect((await deactivatedWorkCount()) - countBefore).toEqual(2)
+        })
+
+        it('counts the valid team ids of a batch that also holds an out-of-range one, right after a batch of only out-of-range ones', async () => {
+            await setOrganizationActive(false)
+            const admission = createOrganizationAdmission('shadow', hub.postgres)
+            const countBefore = await deactivatedWorkCount()
+
+            admission.count([2_147_483_648], (teamId) => teamId, 'hog_function_dispatch')
+            admission.count([2_147_483_648, team.id], (teamId) => teamId, 'hog_function_dispatch')
+            await admission.settled()
+
+            expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
+        })
+
+        it.each<[string, { id?: string; enabled?: boolean }, string]>([
+            ['missing', { id: new UUIDT().toString() }, 'function_not_found'],
+            ['disabled', { enabled: false }, 'function_disabled'],
+        ])(
+            'skips it in shadow mode as before when its function is %s, and does not count it',
+            async (_name, change, errorKind) => {
+                await setOrganizationActive(false)
+                const countBefore = await deactivatedWorkCount()
+                const changed = await insertHogFunction(
+                    hub.postgres,
+                    team.id,
+                    createHogFunction({
+                        ...HOG_EXAMPLES.simple_fetch,
+                        ...HOG_INPUTS_EXAMPLES.simple_fetch,
+                        ...HOG_FILTERS_EXAMPLES.pageview_or_autocapture_filter,
+                        enabled: change.enabled ?? true,
+                    })
+                )
+                const { hogFunction: _unloaded, ...rest } = createExampleInvocation(changed, globals)
+                const invocation = { ...rest, functionId: change.id ?? changed.id } as CyclotronJobInvocationHogFunction
+
+                const worker = workerIn('shadow')
+                const results = await worker.processInvocations([invocation])
+                await worker.organizationAdmission.settled()
+
+                expect(results).toEqual([])
+                expect(
+                    mockProducerObserver
+                        .getProducedKafkaMessagesForTopic(KAFKA_HOG_INVOCATION_RESULTS)
+                        .map((x) => x.value)
+                        .filter((row) => row.invocation_id === invocation.id)
+                        .map((row) => row.error_kind)
+                ).toEqual([errorKind])
+                expect((await deactivatedWorkCount()) - countBefore).toEqual(0)
+            }
+        )
+
+        it('counts an invocation once in shadow mode when its batch fails to clean up a skipped job and is retried', async () => {
+            await setOrganizationActive(false)
+            const disabled = await insertHogFunction(
+                hub.postgres,
+                team.id,
+                createHogFunction({
+                    ...HOG_EXAMPLES.simple_fetch,
+                    ...HOG_INPUTS_EXAMPLES.simple_fetch,
+                    ...HOG_FILTERS_EXAMPLES.pageview_or_autocapture_filter,
+                    enabled: false,
+                })
+            )
+            const batch = [fn, disabled].map((hogFunction) => {
+                const { hogFunction: _unloaded, ...rest } = createExampleInvocation(hogFunction, globals)
+                return { ...rest, queueSource: 'postgres' } as CyclotronJobInvocationHogFunction
+            })
+            const countBefore = await deactivatedWorkCount()
+            const worker = workerIn('shadow')
+            jest.mocked(jobQueue.dequeueInvocations).mockRejectedValueOnce(new Error('dequeue failed'))
+
+            await expect(worker.processInvocations(batch)).rejects.toThrow('dequeue failed')
+            await worker.organizationAdmission.settled()
+            const countedAfterFailure = (await deactivatedWorkCount()) - countBefore
+            const results = await worker.processInvocations(batch)
+            await worker.organizationAdmission.settled()
+
+            expect(countedAfterFailure).toEqual(0)
+            expect(results.map((x) => [x.invocation.functionId, x.finished, x.error])).toEqual([
+                [fn.id, true, undefined],
+            ])
+            expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
+        })
+
+        it.each(['enforce', 'on', ''])('refuses to start in mode "%s"', (mode) => {
+            expect(() => workerIn(mode)).toThrow('CDP_DEACTIVATED_ORGANIZATIONS_MODE must be off or shadow')
+        })
+
+        it.each(['200ms', 'garbage', '5_000', '50'])('refuses to start with the lookup timeout "%s"', (value) => {
+            expect(
+                () =>
+                    new CdpCyclotronWorker(
+                        {
+                            ...hub,
+                            CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'shadow',
+                            CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS: value,
+                        },
+                        createCdpConsumerDeps(hub),
+                        jobQueue
+                    )
+            ).toThrow('CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS must be a whole number from 100 to 60000')
         })
     })
 })

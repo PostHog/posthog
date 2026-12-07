@@ -2454,6 +2454,12 @@ export const SignalsScoutCreateBody = /* @__PURE__ */ zod
                     .describe(
                         'Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.'
                     ),
+                combine_messages: zod
+                    .boolean()
+                    .nullish()
+                    .describe(
+                        "Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`."
+                    ),
                 lifecycle_locked: zod
                     .boolean()
                     .optional()
@@ -2815,6 +2821,12 @@ export const SignalsScoutConfigCreateBody = /* @__PURE__ */ zod
             .nullish()
             .describe(
                 'Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.'
+            ),
+        combine_messages: zod
+            .boolean()
+            .nullish()
+            .describe(
+                "Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`."
             ),
         lifecycle_locked: zod
             .boolean()
@@ -3306,13 +3318,19 @@ export const SignalsScoutConfigUpdateBody = /* @__PURE__ */ zod
             .describe(
                 'Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.'
             ),
+        combine_messages: zod
+            .boolean()
+            .nullish()
+            .describe(
+                "Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`."
+            ),
         spend_limit_usd: zod
             .number()
             .min(signalsScoutConfigUpdateBodySpendLimitUsdMin)
             .lt(signalsScoutConfigUpdateBodySpendLimitUsdExclusiveMax)
             .nullish()
             .describe(
-                'The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.'
+                'The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts and never during a run, so the scout can go over it by the cost of one run. Set it together with `spend_limit_window`, or set both to null.'
             ),
         spend_limit_window: zod
             .union([
