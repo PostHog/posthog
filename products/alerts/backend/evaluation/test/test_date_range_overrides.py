@@ -141,6 +141,12 @@ def _relative_alert(condition_type: AlertConditionType) -> MagicMock:
     return _trends_alert(condition_type, threshold_configuration={"type": "absolute", "bounds": {"upper": 15}})
 
 
+def _alert_with_config(config: object) -> MagicMock:
+    alert = _trends_alert(AlertConditionType.ABSOLUTE_VALUE)
+    alert.config = config
+    return alert
+
+
 def _decision(decide: Callable[[], bool]) -> bool | str:
     try:
         return decide()
@@ -262,6 +268,13 @@ class TestTrendsExtractorIncompletePeriods(TestCase):
             (
                 "funnel settings on an insight changed to trends",
                 _trends_alert(AlertConditionType.ABSOLUTE_VALUE, config_type="FunnelsAlertConfig"),
+                _ongoing_trends_query(),
+                INSIGHT_TYPE_CHANGED_MESSAGE,
+                False,
+            ),
+            (
+                "settings that are not an object",
+                _alert_with_config(["TrendsAlertConfig"]),
                 _ongoing_trends_query(),
                 INSIGHT_TYPE_CHANGED_MESSAGE,
                 False,
