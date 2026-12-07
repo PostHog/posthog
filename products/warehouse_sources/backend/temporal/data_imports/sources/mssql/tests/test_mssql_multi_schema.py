@@ -266,6 +266,12 @@ class TestColumnsReadAsStored:
             assert _columns_read_as_stored(cursor, "dbo", "users", MagicMock()) == frozenset()
 
 
+def _lock_timeout_error() -> pytds.OperationalError:
+    error = pytds.OperationalError("Lock request time out period exceeded.")
+    error.number = 1222
+    return error
+
+
 @pytest.mark.parametrize(
     "lookup",
     [
@@ -281,8 +287,9 @@ class TestColumnsReadAsStored:
         pytds.OperationalError(f"{MSSQL_RESPONSE_TOO_LARGE_ERROR} (10 values)"),
         pytds.ClosedConnectionError(),
         TimeoutError("timed out"),
+        _lock_timeout_error(),
     ],
-    ids=["size_limit", "dropped", "timed_out"],
+    ids=["size_limit", "dropped", "timed_out", "lock_timeout"],
 )
 def test_catalog_lookup_fails_on_a_connection_failure_instead_of_guessing(impl, lookup, error):
     conn, cursor = _conn_with_rows([])

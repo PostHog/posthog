@@ -296,14 +296,18 @@ _NAMED_INSTANCE_ERROR = "SQL Server named instances are not supported"
 _TABLE_NOT_FOUND_ERROR = "Table not found when reading column metadata"
 
 
+_LOCK_TIMEOUT_ERROR_NUMBER = 1222
+
+
 def _is_connection_failure(error: BaseException) -> bool:
-    """True when the connection dropped, timed out, or went over its size limits.
+    """True when the connection dropped, timed out, waited too long for a lock, or went over its size limits.
 
     A catalog read that may fall back to a guess must not do so on one of these, because the catalog
     did not answer. The guess would be saved as if it were the answer.
     """
     too_large = isinstance(error, pytds.OperationalError) and MSSQL_RESPONSE_TOO_LARGE_ERROR in str(error)
-    return too_large or isinstance(error, TimeoutError) or _is_transient_connection_error(error)
+    lock_timeout = isinstance(error, pytds.DatabaseError) and error.number == _LOCK_TIMEOUT_ERROR_NUMBER
+    return too_large or lock_timeout or isinstance(error, TimeoutError) or _is_transient_connection_error(error)
 
 
 def _is_transient_connection_error(error: BaseException) -> bool:
