@@ -1013,13 +1013,15 @@ def applies_reopened_approval(run: Run) -> bool:
     """
     if not _is_evidence_candidate(run):
         return False
-    record = baseline_record.record_for_run(run)
-    if record is None or not record.candidate_approval_ids:
-        return False
     # Under the ledger lock, so a reopen either commits first and is seen here, or waits and then
-    # refuses because this run's record already lists its approvals.
+    # refuses because this run's record already lists its approvals. The record is read from the
+    # writer inside the lock, because the caller's copy of the run may come from a replica.
     with transaction.atomic(using=WRITER_DB):
         ledger.lock_ledger(run.repo_id)
+        run.refresh_from_db(using=WRITER_DB, fields=["metadata"])
+        record = baseline_record.record_for_run(run)
+        if record is None or not record.candidate_approval_ids:
+            return False
         return (
             BaselineApproval.objects.using(WRITER_DB)
             .filter(
