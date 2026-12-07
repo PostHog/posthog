@@ -7,7 +7,12 @@ const LOCAL_HTTP_ORIGIN = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/
 
 // Code that sends the secret key to a remote http origin sends it in the clear, so the steps name only https.
 export function keySafeUrl(url: string): string {
-    return url.startsWith('http:') && !LOCAL_HTTP_ORIGIN.test(new URL(url).origin) ? `https:${url.slice(5)}` : url
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'http:' || LOCAL_HTTP_ORIGIN.test(parsed.origin)) {
+        return url
+    }
+    parsed.protocol = 'https:'
+    return url.endsWith('/') ? parsed.href : parsed.href.replace(/\/$/, '')
 }
 
 export function hostFacts(host: string, appHost: string | null): string[] {

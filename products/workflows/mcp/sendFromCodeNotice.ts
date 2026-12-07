@@ -91,7 +91,7 @@ export function queuedSend(
 // The send checks the address, not the display name, so a name could carry text the agent reads as instructions.
 function bareAddress(from: string | undefined): string | undefined {
     const address = from?.match(/<([^<>]*)>\s*$/)?.[1] ?? from
-    return address?.match(/^[^\s<>"]+@[^\s<>"]+$/)?.[0]
+    return address?.match(/^[^\s<>"()]+@[^\s<>"()]+$/)?.[0]
 }
 
 function sentValues(send: QueuedSend): string[] {
