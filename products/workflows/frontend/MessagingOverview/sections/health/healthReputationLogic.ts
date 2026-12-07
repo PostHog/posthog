@@ -1,7 +1,10 @@
 import { MakeLogicType, connect, kea, path, selectors } from 'kea'
 
 import type { EmailDomainStatusApi } from 'products/integrations/frontend/generated/api.schemas'
-import type { TeamEmailReputationResponseApi } from 'products/workflows/frontend/generated/api.schemas'
+import type {
+    TeamEmailReputationResponseApi,
+    WorkflowEmailSendingRatesApi,
+} from 'products/workflows/frontend/generated/api.schemas'
 
 import {
     ReputationAction,
@@ -16,6 +19,7 @@ import { messagingChannelsLogic } from '../../messagingChannelsLogic'
 export interface healthReputationLogicValues {
     domainStatuses: Record<string, EmailDomainStatusApi | null> // messagingChannelsLogic
     canRequestSendingTierIncrease: boolean // workflowsReputationLogic
+    projectWorkflows: readonly WorkflowEmailSendingRatesApi[] | null // workflowsReputationLogic
     reputationResponse: TeamEmailReputationResponseApi | null // workflowsReputationLogic
     reputationActions: ReputationAction[]
     reputationContext: ReputationContext
@@ -25,11 +29,12 @@ export interface healthReputationLogicValues {
 export interface healthReputationLogicMeta {
     __keaTypeGenInternalSelectorTypes: {
         reputationContext: (
-            reputationResponse: any,
-            domainStatuses: any,
-            canRequestSendingTierIncrease: any
+            reputationResponse: TeamEmailReputationResponseApi | null,
+            projectWorkflows: readonly WorkflowEmailSendingRatesApi[] | null,
+            domainStatuses: Record<string, EmailDomainStatusApi | null>,
+            canRequestSendingTierIncrease: boolean
         ) => ReputationContext
-        reputationActions: (reputationContext: any) => ReputationAction[]
+        reputationActions: (reputationContext: ReputationContext) => ReputationAction[]
     }
 }
 
@@ -45,16 +50,17 @@ export const healthReputationLogic = kea<healthReputationLogicType>([
     connect(() => ({
         values: [
             workflowsReputationLogic,
-            ['reputationResponse', 'canRequestSendingTierIncrease'],
+            ['reputationResponse', 'projectWorkflows', 'canRequestSendingTierIncrease'],
             messagingChannelsLogic,
             ['domainStatuses'],
         ],
     })),
     selectors({
         reputationContext: [
-            (s) => [s.reputationResponse, s.domainStatuses, s.canRequestSendingTierIncrease],
+            (s) => [s.reputationResponse, s.projectWorkflows, s.domainStatuses, s.canRequestSendingTierIncrease],
             (
                 response: TeamEmailReputationResponseApi | null,
+                projectWorkflows: readonly WorkflowEmailSendingRatesApi[] | null,
                 domainStatuses: Record<string, EmailDomainStatusApi | null>,
                 canRequestSendingTierIncrease: boolean
             ): ReputationContext =>
@@ -63,7 +69,7 @@ export const healthReputationLogic = kea<healthReputationLogicType>([
                     sendingSuspended: response?.email_sending_suspended,
                     reputation: response?.reputation,
                     allowance: response?.sending_allowance,
-                    workflows: response?.workflows,
+                    workflows: projectWorkflows ?? response?.workflows,
                     isps: response?.isps,
                     domainStatuses,
                     canRequestTierIncrease: canRequestSendingTierIncrease,

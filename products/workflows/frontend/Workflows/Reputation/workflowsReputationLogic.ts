@@ -67,6 +67,7 @@ export interface workflowsReputationLogicValues {
     ispSendingHealth: readonly IspSendingHealthApi[]
     ispSharedDomains: readonly string[]
     ispWithheldDomains: readonly string[]
+    projectWorkflows: readonly WorkflowEmailSendingRatesApi[] | null
     reputationFailed: boolean
     reputationResponse: TeamEmailReputationResponseApi | null
     reputationResponseLoading: boolean
@@ -115,6 +116,9 @@ export interface workflowsReputationLogicActions {
     }
     requestSendingTierIncrease: (allowance: EmailSendingAllowanceApi) => {
         allowance: EmailSendingAllowanceApi
+    }
+    setProjectWorkflows: (workflows: readonly WorkflowEmailSendingRatesApi[]) => {
+        workflows: readonly WorkflowEmailSendingRatesApi[]
     }
     setSearch: (search: string) => {
         search: string
@@ -171,6 +175,7 @@ export const workflowsReputationLogic = kea<workflowsReputationLogicType>([
         loadReputation: true,
         teamChanged: true,
         setSearch: (search: string) => ({ search }),
+        setProjectWorkflows: (workflows: readonly WorkflowEmailSendingRatesApi[]) => ({ workflows }),
         requestSendingTierIncrease: (allowance: EmailSendingAllowanceApi) => ({ allowance }),
     }),
     reducers({
@@ -179,6 +184,14 @@ export const workflowsReputationLogic = kea<workflowsReputationLogicType>([
             {
                 setSearch: (_, { search }) => search,
                 teamChanged: () => '',
+            },
+        ],
+        // The worst workflows of the whole project, kept while a search narrows the table.
+        projectWorkflows: [
+            null as readonly WorkflowEmailSendingRatesApi[] | null,
+            {
+                setProjectWorkflows: (_, { workflows }) => workflows,
+                teamChanged: () => null,
             },
         ],
         reputationFailed: [
@@ -190,7 +203,7 @@ export const workflowsReputationLogic = kea<workflowsReputationLogicType>([
             },
         ],
     }),
-    loaders(({ values }) => ({
+    loaders(({ actions, values }) => ({
         reputationResponse: [
             null as TeamEmailReputationResponseApi | null,
             {
@@ -204,6 +217,9 @@ export const workflowsReputationLogic = kea<workflowsReputationLogicType>([
                         search ? { search } : undefined
                     )
                     breakpoint() // a newer load superseded this one; discard the stale response
+                    if (!search) {
+                        actions.setProjectWorkflows(response.workflows)
+                    }
                     return response
                 },
             },
