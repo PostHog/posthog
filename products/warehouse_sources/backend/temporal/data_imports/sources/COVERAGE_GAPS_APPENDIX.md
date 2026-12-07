@@ -14464,7 +14464,7 @@ Note (2026-11-19): Diffed the public v1 spec3.json collection GETs (and one leve
 
 ## Stytch — gaps
 
-Today (8): `member_connected_apps`, `members`, `organization_connected_apps`, `organizations`, `rbac_policy`, `sessions`, `sso_connections`, `users`
+Today (13): `connected_apps`, `m2m_clients`, `member_connected_apps`, `members`, `organization_connected_apps`, `organizations`, `rbac_policy`, `scim_connections`, `scim_groups`, `sessions`, `sso_connections`, `user_connected_apps`, `users`
 
 Diffed against: <https://stytch.com/docs/sitemap.xml>
 
@@ -14472,10 +14472,10 @@ Diffed against: <https://stytch.com/docs/sitemap.xml>
 - [x] `b2b/api/sso/shared/get-sso-connections` — per-organization SAML/OIDC/external connections; lookup resolving the connection IDs in member.sso_registrations (medium)
 - [x] `b2b/api/connected-apps/consent-management/get-connected-apps-member` — which apps each member has authorized - a membership/consent table over users we already sync (medium)
 - [x] `b2b/api/connected-apps/consent-management/get-connected-apps-organization` — org-level view of authorized connected apps (medium)
-- [ ] `consumer/api/connected-apps/consent-management/get-connected-apps-user` — same consent mapping on the consumer side (medium)
-- [ ] `b2b/api/scim/connection-management/get-scim-connection + scim/scim-groups/get-scim-connection-groups` — SCIM groups and their implicit role assignments, which explain how members got their roles (medium)
-- [ ] `b2b/api/connected-apps/application-management/search-connected-apps` — registry of connected apps, the lookup the consent tables point at (medium)
-- [ ] `b2b/api/m2m/m2m-client/search-m2m-clients (and consumer equivalent)` — machine-to-machine client inventory with scopes; a distinct principal type from users and members (medium)
+- [x] `consumer/api/connected-apps/consent-management/get-connected-apps-user` — same consent mapping on the consumer side (medium) → `user_connected_apps`
+- [x] `b2b/api/scim/connection-management/get-scim-connection + scim/scim-groups/get-scim-connection-groups` — SCIM groups and their implicit role assignments, which explain how members got their roles (medium) → `scim_connections`, `scim_groups`
+- [x] `b2b/api/connected-apps/application-management/search-connected-apps` — registry of connected apps, the lookup the consent tables point at (medium) → `connected_apps`
+- [x] `b2b/api/m2m/m2m-client/search-m2m-clients (and consumer equivalent)` — machine-to-machine client inventory with scopes; a distinct principal type from users and members (medium) → `m2m_clients`
 - [ ] `consumer/api/passkeys-webauthn/list-webauthn-credentials` — registered passkeys per user, for auth-method adoption analysis (low)
 
 Note: Stytch publishes no OpenAPI spec and its Mintlify llms.txt omits the API reference, so the resource list was enumerated from the 1,637 /docs/api-reference/\* URLs in the docs sitemap and spot-checked against individual .md pages. Only search/list-shaped endpoints were considered - most of the API is action-oriented (authenticate, exchange, revoke) and not warehouse material. The Workspace Management API (pwa/api/v3: projects, environments, metrics) needs workspace-level credentials rather than a project key, and its metrics object is only a user/M2M-client count, so it was left out.
