@@ -10,7 +10,7 @@ from collections.abc import Mapping
 import requests
 
 from posthog.egress.limiter.policies import Priority
-from posthog.egress.mailtrap.limiter import consume_mailtrap_sync
+from posthog.egress.mailtrap.limiter import consume_mailtrap_sync, mailtrap_api_path
 from posthog.egress.mailtrap.observability import mailtrap_egress
 from posthog.egress.observability.observability import scope_fingerprint
 from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClient
@@ -24,15 +24,19 @@ class MailtrapEgressBudgetExhausted(EgressBudgetExhausted):
 class MailtrapClient(EgressClient):
     observability = mailtrap_egress
     egress_domain = "mailtrap"
-    # The token check reads a token PostHog hasn't stored, before it knows the account, so it passes no scope and
-    # records without drawing on a budget.
-    unscoped_calls_skip_gate = True
 
     def _consume(self, scope: str, priority: Priority, source: str, url: str) -> bool:
         return consume_mailtrap_sync(scope, url, priority=priority, source=source)
 
     def _budget_exhausted_error(self, scope: str) -> MailtrapEgressBudgetExhausted:
         return MailtrapEgressBudgetExhausted("Mailtrap egress budget exhausted for this account", scope=scope)
+
+
+class _NoRedirectSession(requests.Session):
+    # With redirects off, requests still prepares the next request of a 3xx, and reads the whole redirect body to do
+    # it. That read happens before the caller can check the status or cap the download.
+    def get_redirect_target(self, resp: requests.Response) -> None:
+        return None
 
 
 _mailtrap_client = MailtrapClient()
@@ -42,7 +46,7 @@ _API_URL = "https://mailtrap.io"
 
 
 def mailtrap_token_scope(api_token: str) -> str:
-    """The scope for a token that reads more than one account, hashed so the token never reaches a label."""
+    """The scope for a token whose account isn't known yet, hashed so the token never reaches a label."""
     return scope_fingerprint(api_token)
 
 
@@ -52,7 +56,7 @@ def mailtrap_request(
     *,
     api_token: str,
     source: str,
-    scope: str | None,
+    scope: str,
     timeout: float | tuple[float, float],
     priority: Priority = Priority.BATCH,
     headers: dict[str, str] | None = None,
@@ -60,22 +64,24 @@ def mailtrap_request(
     stream: bool = False,
 ) -> requests.Response:
     """Send one request with the customer's token to ``path`` on Mailtrap's account API, such as ``/api/contacts``.
-    ``scope`` is the Mailtrap account, or None for a token check.
+    ``scope`` is the Mailtrap account, or the token's ``mailtrap_token_scope`` while the account isn't known.
 
     Raises ``MailtrapEgressBudgetExhausted`` when the account's budget sheds the call. Response handling, including a
-    429, stays with the caller. The request never follows a redirect, because the token would go to the redirect target.
+    429, stays with the caller. The request never follows a redirect, because the token would go to the redirect target,
+    and a redirect's body stays unread until the caller reads it.
     """
-    if not path.startswith("/api/"):
-        raise ValueError(f"Mailtrap API path must start with /api/, got {path!r}")
-    return _mailtrap_client.request(
-        method,
-        f"{_API_URL}{path}",
-        source=source,
-        headers={**(headers or {}), "Api-Token": api_token},
-        scope=scope,
-        priority=priority,
-        params=params,
-        timeout=timeout,
-        stream=stream,
-        allow_redirects=False,
-    )
+    url = f"{_API_URL}{mailtrap_api_path(path)}"
+    with _NoRedirectSession() as session:
+        return _mailtrap_client.request(
+            method,
+            url,
+            source=source,
+            headers={**(headers or {}), "Api-Token": api_token},
+            scope=scope,
+            priority=priority,
+            params=params,
+            timeout=timeout,
+            stream=stream,
+            allow_redirects=False,
+            session=session,
+        )

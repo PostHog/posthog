@@ -1,3 +1,4 @@
+import io
 import uuid
 
 from django.test import SimpleTestCase, override_settings
@@ -38,10 +39,26 @@ def _request_count(scope: str, status_code: str) -> float:
     return REGISTRY.get_sample_value("egress_api_requests_total", labels) or 0
 
 
-def _get(path: str, scope: str | None) -> requests.Response:
+def _get(path: str, scope: str, stream: bool = False) -> requests.Response:
     return mailtrap_request(
-        "GET", path, api_token=_TOKEN, source="test", scope=scope, timeout=5, priority=Priority.BATCH
+        "GET", path, api_token=_TOKEN, source="test", scope=scope, timeout=5, priority=Priority.BATCH, stream=stream
     )
+
+
+class _CountingBody(io.RawIOBase):
+    def __init__(self, size: int) -> None:
+        self.remaining = size
+        self.bytes_read = 0
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: memoryview) -> int:  # type: ignore[override]
+        count = min(len(buffer), self.remaining)
+        buffer[:count] = b"x" * count
+        self.remaining -= count
+        self.bytes_read += count
+        return count
 
 
 class TestMailtrapTransport(SimpleTestCase):
@@ -69,13 +86,39 @@ class TestMailtrapTransport(SimpleTestCase):
         assert not any(_TOKEN in value for value in _mailtrap_label_values())
 
     @parameterized.expand(
-        [("relative", "api/contacts"), ("other_host", "@example.com/api/contacts"), ("no_api", "/contacts")]
+        [
+            ("relative", "api/contacts"),
+            ("other_host", "@example.com/api/contacts"),
+            ("no_api", "/contacts"),
+            ("dot_segment", "/api/../login"),
+            ("dot_segment_into_another_budget", "/api/domains/../suppressions"),
+            ("encoded_dot_segment", "/api/domains/%2e%2e/suppressions"),
+            ("current_segment", "/api/./contacts"),
+            ("empty_segment", "/api//contacts"),
+            ("query", "/api/contacts?status=subscribed"),
+        ]
     )
     def test_a_path_outside_the_account_api_is_refused_before_sending(self, _name: str, path: str) -> None:
         with responses.RequestsMock() as mailtrap, self.assertRaises(ValueError):
-            _get(path, None)
+            _get(path, "1")
 
         assert len(mailtrap.calls) == 0
+
+    def test_a_redirect_comes_back_with_its_body_unread(self) -> None:
+        body = _CountingBody(10 * 1024 * 1024)
+        with responses.RequestsMock() as mailtrap:
+            mailtrap.add(
+                responses.GET,
+                f"{_HOST}/api/suppressions",
+                status=302,
+                headers={"Location": f"{_HOST}/api/contacts"},
+                body=io.BufferedReader(body),
+            )
+
+            response = _get("/api/suppressions", str(uuid.uuid4().int % 10**9), stream=True)
+
+            assert len(mailtrap.calls) == 1
+        assert (response.status_code, body.bytes_read) == (302, 0)
 
     @override_settings(MAILTRAP_EGRESS_SUPPRESSIONS_PER_MINUTE_BUDGET=1)
     def test_a_spent_suppressions_budget_sheds_only_that_api_in_that_account(self) -> None:
@@ -91,6 +134,19 @@ class TestMailtrapTransport(SimpleTestCase):
             _get("/api/suppressions", other_account)
 
             assert len(mailtrap.calls) == 3
+
+    @override_settings(MAILTRAP_EGRESS_PER_10_SECONDS_BUDGET=2, MAILTRAP_EGRESS_CONTACTS_PER_MINUTE_BUDGET=100)
+    def test_a_contacts_read_also_spends_the_accounts_general_budget(self) -> None:
+        account = str(uuid.uuid4().int % 10**9)
+        with responses.RequestsMock() as mailtrap:
+            mailtrap.add(responses.GET, f"{_HOST}/api/contacts", json={"data": []})
+
+            _get("/api/contacts", account)
+            _get("/api/contacts", account)
+            with self.assertRaises(MailtrapEgressBudgetExhausted):
+                _get("/api/domains", account)
+
+            assert len(mailtrap.calls) == 2
 
     @override_settings(
         MAILTRAP_EGRESS_SUPPRESSIONS_PER_MINUTE_BUDGET=3,
