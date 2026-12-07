@@ -57,19 +57,13 @@ from posthog.hogql.property_planner import (
 )
 from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.resolver import resolve_types
-from posthog.hogql.test.utils import (
-    QUERY_API_ROUTE,
-    as_app_query,
-    json_dynamic_read_sql,
-    native_stored_document,
-    pretty_print_in_tests,
-)
+from posthog.hogql.test.utils import json_dynamic_read_sql, native_stored_document, pretty_print_in_tests
 from posthog.hogql.transforms.property_types import PropertySwapper, build_property_swapper
 from posthog.hogql.type_system import ComparisonCompatibility
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.events_json import EVENTS_JSON_DATA_TABLE, TEMPORARY_PROPERTIES_JSON_TYPE
-from posthog.clickhouse.query_tagging import AccessMethod, Feature, Product, tags_context
+from posthog.clickhouse.query_tagging import AccessMethod, Product, tags_context
 from posthog.errors import ExposedCHQueryError
 from posthog.models import Team
 from posthog.models.event.sql import EVENTS_DATA_TABLE, EVENTS_PROPERTIES_JSON_TYPE, PERSON_PROPERTIES_JSON_TYPE
@@ -97,6 +91,9 @@ class FakeMaterializedColumn:
 
 def _normalize_snapshot_sql(sql: str) -> str:
     return "\n".join(line.rstrip() for line in sql.splitlines())
+
+
+QUERY_API_ROUTE = "api/environments/<team_id>/query/"
 
 
 class _NewEventsSchemaArraySubcolumnsHelpers:
@@ -521,7 +518,6 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
             ),
         ]
     )
-    @as_app_query()
     def test_feature_flag_property_compatibility_uses_the_schema_backed_map(
         self,
         _name: str,
@@ -629,7 +625,6 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
             ("person_blob", "poe.properties", PropertyDefinition.Type.PERSON, True),
         ]
     )
-    @as_app_query()
     def test_quarantine_cannot_bypass_property_restrictions(
         self, _name: str, expression: str, property_type: int, blob: bool
     ) -> None:
@@ -707,6 +702,7 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
             ),
         ]
     )
+    @tags_context(access_method=AccessMethod.PERSONAL_API_KEY)
     def test_native_events_table_rejects_whole_document_calculations(self, _name: str, select: str) -> None:
         with pytest.raises(QueryError, match="Can't filter, sort or calculate on the whole properties column"):
             self._print_select(select, use_new_events_schema=True)
@@ -714,6 +710,7 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
         legacy = self._print_select(select, use_new_events_schema=False)
         assert "properties" in legacy, legacy
 
+    @tags_context(access_method=AccessMethod.PERSONAL_API_KEY)
     def test_native_events_table_rejects_a_whole_document_calculation_on_events_read_with_flag_calls(self) -> None:
         context = self._context(use_new_events_schema=True)
         database = context.database
@@ -737,14 +734,10 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
 
     @parameterized.expand(
         [
+            ("job_with_no_origin", {}, True),
+            ("batch_export_run", {"product": Product.BATCH_EXPORT, "query_type": "batch_export"}, True),
             ("person_in_the_app", {"route_id": QUERY_API_ROUTE}, True),
             ("shared_link", {"route_id": QUERY_API_ROUTE, "access_method": AccessMethod.SHARING_TOKEN}, True),
-            ("alert_check", {"feature": Feature.ALERTING}, True),
-            ("dashboard_cache_refresh", {"feature": Feature.CACHE_WARMUP}, True),
-            ("view_build", {"feature": Feature.DATA_MODELING}, True),
-            ("subscription_insight", {"feature": Feature.SUBSCRIPTION}, True),
-            ("subscription_image", {"export_format": "image/png"}, True),
-            ("data_export", {"export_format": "text/csv"}, False),
             ("personal_api_key", {"route_id": QUERY_API_ROUTE, "access_method": AccessMethod.PERSONAL_API_KEY}, False),
             (
                 "endpoint_call",
@@ -755,12 +748,12 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
             ("posthog_ai_in_the_app", {"route_id": QUERY_API_ROUTE, "product": Product.MAX_AI}, False),
         ]
     )
-    def test_native_events_table_exempts_whole_document_calculations_by_origin(
-        self, _name: str, tags: dict[str, Any], exempt: bool
+    def test_native_events_table_rejects_whole_document_calculations_by_sender(
+        self, _name: str, tags: dict[str, Any], allowed: bool
     ) -> None:
         select = "SELECT toString(properties) FROM events"
         with tags_context(**tags):
-            if exempt:
+            if allowed:
                 assert "events.properties" in self._print_select(select, use_new_events_schema=True)
             else:
                 with pytest.raises(QueryError, match="Can't filter, sort or calculate on the whole properties column"):
@@ -1316,7 +1309,6 @@ class TestNewEventsSchemaArraySubcolumnsClickhouse(_NewEventsSchemaArraySubcolum
             ("person", "poe.properties", PropertyDefinition.Type.PERSON),
         ]
     )
-    @as_app_query()
     def test_nested_restrictions_mask_parent_and_computed_key_reads(
         self, _name: str, field: str, property_type: int
     ) -> None:
@@ -2534,7 +2526,6 @@ _RUNTIME_JSON_KEY_SELECT = (
     reason="requires both event tables created by the new-schema CI variant (#63448)",
 )
 class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
-    @as_app_query()
     def test_feature_flag_interfaces_work_across_event_schemas(self) -> None:
         native_uuid = _create_event(
             team=self.team,
@@ -2712,7 +2703,6 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
         )
         assert inactive.results == [("[]", 1, 1)]
 
-    @as_app_query()
     def test_sdk_flag_properties_read_the_same_on_both_schemas(self) -> None:
         sdk_uuid = _create_event(
             team=self.team,
@@ -2889,7 +2879,6 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
         # A comparison of `$feature/a.b` sees the flag exactly when its read does.
         assert native_restricted[4] == (native_restricted[3] == "dotted")
 
-    @as_app_query()
     def test_moved_mutation_properties_read_the_same_on_both_schemas(self) -> None:
         event_uuid = _create_event(
             team=self.team,
@@ -3052,7 +3041,6 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
             )
             assert restricted.results == [expected], restricted_name
 
-    @as_app_query()
     def test_computed_feature_flag_key_fails_on_the_native_table(self) -> None:
         _create_event(
             team=self.team,
@@ -3168,7 +3156,6 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
             ),
         ]
     )
-    @as_app_query()
     def test_query_shapes_read_the_same_on_both_schemas(
         self,
         _name: str,

@@ -9,7 +9,7 @@ from posthog.hogql.functions.clickhouse.json import JSON_KEY_PATH_FUNCTIONS, JSO
 from posthog.hogql.transforms.grouped_clauses import reads_events_json_document
 from posthog.hogql.visitor import TraversingVisitor
 
-from posthog.clickhouse.query_tagging import AccessMethod, Feature, Product, get_query_tags
+from posthog.clickhouse.query_tagging import AccessMethod, Product, get_query_tags
 
 if TYPE_CHECKING:
     from posthog.hogql.context import HogQLContext
@@ -19,30 +19,20 @@ WHOLE_DOCUMENT_USE_ERROR = (
     "Select it as a column, or use the properties you need, like properties.$current_url."
 )
 
-_UNATTENDED_FEATURES = frozenset({Feature.ALERTING, Feature.CACHE_WARMUP, Feature.DATA_MODELING, Feature.SUBSCRIPTION})
-# A subscription delivers a rendered export. A data export stays rejected, because a script can request one.
-_RENDERED_EXPORT_FORMATS = frozenset({"image/png", "application/pdf"})
-
 
 def may_calculate_on_whole_document() -> bool:
     """Says whether the query being compiled may calculate on a whole JSON document of the events table.
 
-    The rejection is the default, so a new way to send a query is rejected until it is listed here. A query is
-    exempt when a person runs it in the app or through a shared link, or when it belongs to a saved item that runs
-    unattended. A person runs a query a few times and sees its result, and an unattended saved item would stop
-    working with nobody there to read the error. A query signed in with an API key or an OAuth token, or sent by
-    PostHog AI, gets the error back and can be rewritten, so it stays rejected.
+    A query signed in with an API key or an OAuth token, or sent by PostHog AI, is rejected, because its sender gets
+    the error back and can rewrite the query. Every other query is allowed. A person in the app or on a shared link
+    runs a query a few times and sees its result. A job that runs unattended, such as a batch export, an alert check
+    or a view build, would stop working with nobody there to read the error. The function names the rejected senders
+    and not the allowed ones, so that a job nobody listed here keeps working.
     """
     tags = get_query_tags()
-    if tags.access_method not in (None, AccessMethod.SHARING_TOKEN) or tags.product == Product.MAX_AI:
-        return False
-    # The request middleware sets route_id, and the task that runs a request's query on a worker inherits the
-    # request's tags, so a query of a web request carries it in both places.
-    return (
-        tags.route_id is not None
-        or tags.feature in _UNATTENDED_FEATURES
-        or tags.export_format in _RENDERED_EXPORT_FORMATS
-    )
+    # The task that runs a request's query on a worker inherits the request's tags, so the query of an API-key
+    # request is rejected there as well.
+    return tags.access_method in (None, AccessMethod.SHARING_TOKEN) and tags.product != Product.MAX_AI
 
 
 # The nodes that hand the value of a child on unchanged, so a document below one is still only being returned.

@@ -363,12 +363,12 @@ On the native table HogQL therefore rejects a calculation on the whole document:
 A query can still return the document: as a column, under an alias or inside a tuple, and through a subquery, a CTE, a view or `UNION ALL`.
 The check follows the document through aliases, tuples and subqueries.
 A calculation in the select around a subquery that returns the document is rejected as well, and so is a column number in ORDER BY or LIMIT BY that points at the document.
-The rejection is the default, and `may_calculate_on_whole_document` lists the queries that are exempt.
-A query that a person runs in the app or through a shared link is exempt, because a person runs it a few times and sees the result.
-A saved item that runs unattended is exempt, because it would stop working with nobody there to read the error: an alert check, a dashboard cache refresh, a view build, a subscription delivery, and an export rendered as an image or a PDF.
-A query signed in with an API key or an OAuth token is rejected, and that includes a call to an endpoint.
-A PostHog AI query is rejected too, and so is a query that a test compiles directly, which keeps PostHog's own queries checked in CI.
-A test of how an exempt calculation prints or reads marks itself with the `as_app_query` decorator.
+`may_calculate_on_whole_document` names the queries that are rejected: a query signed in with an API key or an OAuth token, which includes a call to an endpoint, and a PostHog AI query.
+The sender of such a query gets the error back and can rewrite the query.
+Every other query is allowed.
+A person in the app or on a shared link runs a query a few times and sees the result.
+A job that runs unattended, such as a batch export, an alert check, a view build or a subscription delivery, would stop working with nobody there to read the error, so a query with no sender is allowed as well.
+A query that a test compiles directly has no sender, so a test of the rejection tags its query as an API-key query with `tags_context`.
 Grouping keys and expressions evaluated after grouping use the general property reader so conversions reference the same expression as GROUP BY.
 This includes window inputs, HAVING, ORDER BY and LIMIT BY; ordinary aggregate inputs and row-level predicates retain direct-path optimizations.
 A JSON function with a constant first key reads the stored value after grouping, as it does before grouping, when its result depends on the stored type or on the content of an object or array.
