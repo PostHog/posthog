@@ -104,7 +104,12 @@ describe("resolveCodexSessionThread", () => {
     await rm(codexHome, { recursive: true, force: true });
   });
 
-  it.each([
+  it.each<{
+    scenario: string;
+    links: [string, string][];
+    archived?: string[];
+    expected: string;
+  }>([
     { scenario: "no recovery", links: [], expected: "a" },
     { scenario: "one recovery", links: [["a", "b"]], expected: "b" },
     {
@@ -123,9 +128,41 @@ describe("resolveCodexSessionThread", () => {
       ],
       expected: "a",
     },
-  ])("resolves $scenario", async ({ links, expected }) => {
+    {
+      scenario: "an archived original",
+      links: [["a", "b"]],
+      archived: ["a"],
+      expected: "a",
+    },
+    {
+      scenario: "an archived recovery fork",
+      links: [
+        ["a", "b"],
+        ["b", "c"],
+      ],
+      archived: ["b"],
+      expected: "b",
+    },
+    {
+      scenario: "an archived successor",
+      links: [["a", "b"]],
+      archived: ["b"],
+      expected: "b",
+    },
+  ])("resolves $scenario", async ({ links, archived = [], expected }) => {
     for (const [session, thread] of links) {
       await recordCodexSessionThread(codexHome, session, thread);
+    }
+    await mkdir(join(codexHome, "archived_sessions"), { recursive: true });
+    for (const thread of archived) {
+      await writeFile(
+        join(
+          codexHome,
+          "archived_sessions",
+          `rollout-2026-07-07T10-00-00-${thread}.jsonl`,
+        ),
+        "",
+      );
     }
     await expect(resolveCodexSessionThread(codexHome, "a")).resolves.toBe(
       expected,
