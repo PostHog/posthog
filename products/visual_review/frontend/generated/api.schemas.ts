@@ -49,6 +49,13 @@ export interface CreateRepoInputApi {
     repo_external_id?: number | null
 }
 
+export interface ErrorDetailApi {
+    /** What went wrong and what to do next. */
+    detail: string
+    /** A stable code for the error, such as `lift_commit_unknown` or `rate_limited`. */
+    code?: string
+}
+
 /**
  * @nullable
  */
@@ -323,13 +330,6 @@ export interface UnquarantineQueryApi {
      * @maxLength 512
      */
     identifier: string
-}
-
-export interface ErrorDetailApi {
-    /** What went wrong and what to do next. */
-    detail: string
-    /** A stable code for the error, such as `lift_commit_unknown` or `rate_limited`. */
-    code?: string
 }
 
 export interface TolerationPileupEntryApi {
