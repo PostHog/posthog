@@ -74,7 +74,7 @@ describe('createQueryBatchRunner', () => {
 
     it('sends the queries asked in one tick as one stream and settles each as its line arrives', async () => {
         const runQuery = createQueryBatchRunner(7)
-        const first = runQuery(SQL)
+        const first = runQuery({ ...SQL, format: 'table' })
         const second = runQuery({ ...TRENDS, time: undefined })
         void runQuery(LATENCY).catch(() => {})
         await flush()
@@ -85,7 +85,10 @@ describe('createQueryBatchRunner', () => {
         expect(streams[0].body).toEqual({
             format: 'frames',
             queries: [
-                { target: { refId: '0', language: 'hogql', query: 'select 1 as total' }, time: TIME },
+                {
+                    target: { refId: '0', language: 'hogql', query: 'select 1 as total', format: 'table' },
+                    time: TIME,
+                },
                 // Without a time the query keeps its own saved range, so none is sent.
                 { target: { refId: '1', language: 'query', query: '{"kind":"TrendsQuery","series":[]}' } },
                 {

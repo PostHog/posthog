@@ -1,5 +1,6 @@
-import { chartSpec } from './chartSpec'
+import { type ChartConfig, chartRequests, chartSpec } from './chartSpec'
 import { lineSpec } from './viz/line/lineSpec'
+import { tableSpec } from './viz/table/tableSpec'
 
 const range = { from: 'now-24h', to: 'now' }
 const query = { language: 'hogql', query: 'SELECT 1' }
@@ -24,5 +25,19 @@ describe('chartSpec', () => {
         })
 
         expect(result.success).toBe(false)
+    })
+
+    it.each([
+        ['SQL text', { language: 'hogql', query: 'select 1' }, 'table'],
+        [
+            'a SQL insight',
+            { language: 'query', query: { kind: 'DataVisualizationNode', source: { kind: 'HogQLQuery' } } },
+            'table',
+        ],
+        ['a span aggregation', { language: 'query', query: { kind: 'TraceSpansAggregationQuery' } }, undefined],
+        ['a retention query', { language: 'query', query: { kind: 'RetentionQuery' } }, undefined],
+    ])('asks a table chart over %s for its format', (_, query, format) => {
+        const config = { query, viz: { type: 'table' } } as ChartConfig
+        expect(chartRequests(config, tableSpec, undefined, [])[0].format).toBe(format)
     })
 })
