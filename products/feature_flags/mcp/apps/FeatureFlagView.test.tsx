@@ -3,7 +3,30 @@ import { type ReactElement, type ReactNode } from 'react'
 
 import { type FeatureFlagData, FeatureFlagView, type ReleaseCondition } from './FeatureFlagView'
 
-jest.mock('@posthog/mcp-ui', () => ({ formatDate: (value: string): string => value }), { virtual: true })
+jest.mock(
+    '@posthog/mcp-ui',
+    () => ({
+        formatDate: (value: string): string => value,
+        DataTable: ({
+            columns,
+            data,
+        }: {
+            columns: Array<{ key: string; render: (row: unknown) => ReactNode }>
+            data: unknown[]
+        }): ReactElement => (
+            <div>
+                {data.map((row, i) => (
+                    <div key={i}>
+                        {columns.map((column) => (
+                            <span key={column.key}>{column.render(row)}</span>
+                        ))}
+                    </div>
+                ))}
+            </div>
+        ),
+    }),
+    { virtual: true }
+)
 
 jest.mock(
     '@posthog/quill',
@@ -106,6 +129,143 @@ describe('FeatureFlagView', () => {
         expect(screen.getByText('Targets groups, not people')).toBeTruthy()
         expect(screen.getByText('Evaluates on the server only')).toBeTruthy()
         expect(screen.getByText('50% of matching groups will see this flag')).toBeTruthy()
+    })
+
+    it('dims the conditions of a flag that is off and says nobody gets it', () => {
+        render(<FeatureFlagView flag={{ ...flagWith([emailCondition]), active: false }} />)
+
+        expect(screen.getByText("The flag is off, so nobody gets it until it's turned on.")).toBeTruthy()
+    })
+
+    it('says nothing about being off for a flag that is on', () => {
+        render(<FeatureFlagView flag={flagWith([emailCondition])} />)
+
+        expect(screen.queryByText("The flag is off, so nobody gets it until it's turned on.")).toBeNull()
+    })
+
+    it('says a flag with no release conditions matches nobody', () => {
+        render(<FeatureFlagView flag={flagWith([])} />)
+
+        expect(screen.getByText('This flag has no release conditions, so it matches nobody.')).toBeTruthy()
+    })
+
+    it('shows no conditions section when the response has no filters', () => {
+        render(<FeatureFlagView flag={{ ...flagWith([]), filters: undefined }} />)
+
+        expect(screen.queryByText('Release conditions')).toBeNull()
+    })
+
+    it.each<{ label: string; last_called_at?: string | null; shown: string | null }>([
+        { label: 'a flag no code has called', last_called_at: null, shown: 'Not called yet' },
+        { label: 'a called flag', last_called_at: '2026-12-01T05:00:00Z', shown: 'Last called 2026-12-01T05:00:00Z' },
+        { label: 'a response without the field', shown: null },
+    ])('shows when $label was last called', ({ last_called_at, shown }) => {
+        const flag = flagWith([emailCondition])
+        render(<FeatureFlagView flag={last_called_at === undefined ? flag : { ...flag, last_called_at }} />)
+
+        if (shown) {
+            expect(screen.getByText(shown)).toBeTruthy()
+        } else {
+            expect(screen.queryByText(/called/)).toBeNull()
+        }
+    })
+
+    it.each<{ label: string; flag: Partial<FeatureFlagData>; shown: string }>([
+        {
+            label: 'its name',
+            flag: { experiment_set: [3], experiment_set_metadata: [{ id: 3, name: 'Checkout test' }] },
+            shown: 'This flag belongs to the experiment "Checkout test". Changing the flag changes the experiment.',
+        },
+        {
+            label: 'only its ID',
+            flag: { experiment_set: [3] },
+            shown: 'This flag belongs to an experiment. Changing the flag changes the experiment.',
+        },
+    ])('names the experiment a flag belongs to from $label', ({ flag, shown }) => {
+        render(<FeatureFlagView flag={{ ...flagWith([emailCondition]), ...flag }} />)
+
+        expect(screen.getByText(shown)).toBeTruthy()
+    })
+
+    it.each<{ label: string; flag: Partial<FeatureFlagData>; shown: string }>([
+        { label: 'its value', flag: {}, shown: '"theme": "dark"' },
+        {
+            label: 'that it is encrypted',
+            flag: { has_encrypted_payloads: true },
+            shown: "The payload is encrypted, so this card can't show it.",
+        },
+    ])('shows the payload of a boolean flag with $label', ({ flag, shown }) => {
+        const base = flagWith([emailCondition])
+        render(
+            <FeatureFlagView
+                flag={{ ...base, ...flag, filters: { ...base.filters, payloads: { true: '{"theme": "dark"}' } } }}
+            />
+        )
+
+        expect(screen.getByText(shown, { exact: false })).toBeTruthy()
+    })
+
+    it('shows each variant payload in the variants table', () => {
+        const base = flagWith([emailCondition])
+        render(
+            <FeatureFlagView
+                flag={{
+                    ...base,
+                    filters: {
+                        ...base.filters,
+                        multivariate: {
+                            variants: [
+                                { key: 'control', rollout_percentage: 50 },
+                                { key: 'test', rollout_percentage: 50 },
+                            ],
+                        },
+                        payloads: { test: '{"color": "blue"}' },
+                    },
+                }}
+            />
+        )
+
+        expect(screen.getByText('Payloads')).toBeTruthy()
+        expect(screen.getByText('"color": "blue"', { exact: false })).toBeTruthy()
+        expect(screen.queryByText('Payload')).toBeNull()
+    })
+
+    it('says a remote config has no value yet instead of showing null', () => {
+        render(<FeatureFlagView flag={{ ...flagWith([]), is_remote_configuration: true, filters: { payloads: {} } }} />)
+
+        expect(screen.getByText('No value is set yet, so apps read null.')).toBeTruthy()
+        expect(screen.queryByText('null')).toBeNull()
+    })
+
+    it.each<{ label: string; condition: Record<string, unknown>; shown: string }>([
+        {
+            label: 'its name',
+            condition: { key: 'id', type: 'cohort', value: 5, operator: 'in', cohort_name: 'Power users' },
+            shown: 'Power users',
+        },
+        {
+            label: 'its ID when the name is missing',
+            condition: { key: 'id', type: 'cohort', value: 5 },
+            shown: 'Cohort 5',
+        },
+        {
+            label: 'a deleted marker',
+            condition: { key: 'id', type: 'cohort', value: 5, cohort_name: 'Power users', cohort_deleted: true },
+            shown: 'Power users (deleted)',
+        },
+    ])('shows a cohort condition with $label', ({ condition, shown }) => {
+        render(<FeatureFlagView flag={flagWith([{ properties: [condition as never], rollout_percentage: 100 }])} />)
+
+        expect(screen.getByText(shown)).toBeTruthy()
+        expect(screen.getByText('in')).toBeTruthy()
+        expect(screen.queryByText('id')).toBeNull()
+    })
+
+    it('says no flag has the key when the lookup by key finds none', () => {
+        render(<FeatureFlagView flag={{ found: false, key: 'new-checkout' } as FeatureFlagData} />)
+
+        expect(screen.getByText('No feature flag has this key in this project.')).toBeTruthy()
+        expect(screen.queryByText('Inactive')).toBeNull()
     })
 
     it('shows no rules line for a flag in the classic format', () => {

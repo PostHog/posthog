@@ -2,6 +2,7 @@ import { z } from 'zod'
 
 import type { Schemas } from '@/api/generated'
 import { ToolInputValidationError } from '@/lib/errors'
+import { withUiApp } from '@/resources/ui-apps'
 import { normalizeParamAliases } from '@/tools/cast-helpers'
 import { withConditionIds } from '@/tools/featureFlags/conditionIds'
 import { resolveFlagsByKey } from '@/tools/featureFlags/resolveFlagsByKey'
@@ -52,43 +53,44 @@ interface FeatureFlagLookupMiss {
 /** Discriminate on `found` in both branches, so callers don't have to test for its absence on a match. */
 type Result = (WithPostHogUrl<Schemas.FeatureFlag> & { found: true }) | FeatureFlagLookupMiss
 
-const featureFlagGetDefinitionByKey = (): ToolBase<typeof schema, Result> => ({
-    name: 'feature-flag-get-definition-by-key',
-    schema,
-    handler: async (context: Context, params: Params) => {
-        const key = params.key.trim()
-        if (key === '') {
-            throw new ToolInputValidationError('Provide the feature flag key to fetch.')
-        }
-
-        const projectId = await context.stateManager.getProjectId()
-
-        const matches = await resolveFlagsByKey(context, projectId, key)
-
-        if (matches.length === 0) {
-            return {
-                found: false,
-                key,
-                message:
-                    `No feature flag with key "${key}" exists in this project. ` +
-                    'Create it with `create-feature-flag`, or call `feature-flag-get-all` to list existing flags.',
+const featureFlagGetDefinitionByKey = (): ToolBase<typeof schema, Result> =>
+    withUiApp('feature-flag', {
+        name: 'feature-flag-get-definition-by-key',
+        schema,
+        handler: async (context: Context, params: Params) => {
+            const key = params.key.trim()
+            if (key === '') {
+                throw new ToolInputValidationError('Provide the feature flag key to fetch.')
             }
-        }
-        if (matches.length > 1) {
-            // Unlike a miss, this is still an error: the key is ambiguous and the agent can't
-            // proceed on its own — it needs the numeric id from a different tool call.
-            const ids = matches.map((flag) => flag.id).join(', ')
-            throw new ToolInputValidationError(
-                `Multiple feature flags matched key "${key}" (IDs: ${ids}). Pass the numeric \`id\` to ` +
-                    'feature-flag-get-definition instead.'
-            )
-        }
-        const flag = matches[0]!
-        // The list row is already the full flag, so it's wrapped directly instead of
-        // triggering a redundant fetch-by-id round trip.
-        const flagWithUrl = await withPostHogUrl(context, flag, `/feature-flags/${flag.id}`)
-        return { ...withConditionIds(flagWithUrl), found: true }
-    },
-})
+
+            const projectId = await context.stateManager.getProjectId()
+
+            const matches = await resolveFlagsByKey(context, projectId, key)
+
+            if (matches.length === 0) {
+                return {
+                    found: false,
+                    key,
+                    message:
+                        `No feature flag with key "${key}" exists in this project. ` +
+                        'Create it with `create-feature-flag`, or call `feature-flag-get-all` to list existing flags.',
+                }
+            }
+            if (matches.length > 1) {
+                // Unlike a miss, this is still an error: the key is ambiguous and the agent can't
+                // proceed on its own — it needs the numeric id from a different tool call.
+                const ids = matches.map((flag) => flag.id).join(', ')
+                throw new ToolInputValidationError(
+                    `Multiple feature flags matched key "${key}" (IDs: ${ids}). Pass the numeric \`id\` to ` +
+                        'feature-flag-get-definition instead.'
+                )
+            }
+            const flag = matches[0]!
+            // The list row is already the full flag, so it's wrapped directly instead of
+            // triggering a redundant fetch-by-id round trip.
+            const flagWithUrl = await withPostHogUrl(context, flag, `/feature-flags/${flag.id}`)
+            return { ...withConditionIds(flagWithUrl), found: true }
+        },
+    })
 
 export default featureFlagGetDefinitionByKey

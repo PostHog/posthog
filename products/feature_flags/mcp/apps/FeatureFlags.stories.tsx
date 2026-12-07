@@ -45,6 +45,7 @@ const sampleBooleanFlag: FeatureFlagData = {
     },
     tags: ['frontend', 'experiment'],
     updated_at: '2025-12-15T14:30:00Z',
+    last_called_at: '2025-12-16T08:00:00Z',
     _posthogUrl: 'https://us.posthog.com/project/1/feature_flags/1',
 }
 
@@ -116,6 +117,7 @@ const sampleNewFlag: FeatureFlagData = {
     name: 'New checkout flow',
     active: false,
     evaluation_runtime: 'all',
+    last_called_at: null,
     filters: {
         groups: [
             {
@@ -259,6 +261,107 @@ export const GroupFlag: Story = {
     name: 'Flag that targets groups',
 }
 
+const sampleNoConditionsFlag: FeatureFlagData = {
+    id: 12,
+    key: 'dark-mode',
+    name: 'Dark mode',
+    active: true,
+    filters: { groups: [] },
+    updated_at: '2026-12-01T05:00:00Z',
+}
+
+const sampleBooleanPayloadFlag: FeatureFlagData = {
+    id: 13,
+    key: 'promo-banner',
+    name: 'Promo banner',
+    active: true,
+    evaluation_runtime: 'client',
+    filters: {
+        groups: [{ properties: [], rollout_percentage: 25 }],
+        payloads: { true: '{"text": "20% off this week", "link": "/pricing"}' },
+    },
+    updated_at: '2026-12-01T05:00:00Z',
+    last_called_at: '2026-12-02T10:00:00Z',
+}
+
+const sampleExperimentFlag: FeatureFlagData = {
+    id: 14,
+    key: 'upload-button-test',
+    name: 'Upload button test',
+    active: true,
+    filters: {
+        groups: [{ properties: [], rollout_percentage: 100 }],
+        multivariate: {
+            variants: [
+                { key: 'control', name: 'Current button', rollout_percentage: 50 },
+                { key: 'test', name: 'New button', rollout_percentage: 50 },
+            ],
+        },
+        payloads: { test: '{"label": "Upload files"}' },
+    },
+    experiment_set: [21],
+    experiment_set_metadata: [{ id: 21, name: 'New upload button', is_running: true }],
+    updated_at: '2026-12-01T05:00:00Z',
+    last_called_at: '2026-12-02T10:00:00Z',
+}
+
+const sampleCohortFlag: FeatureFlagData = {
+    id: 15,
+    key: 'beta-sharing',
+    name: 'Beta sharing',
+    active: true,
+    filters: {
+        groups: [
+            {
+                properties: [
+                    { key: 'id', type: 'cohort', value: 5, operator: 'in', cohort_name: 'Beta testers' },
+                    { key: 'email', type: 'person', value: '@hedgebox.net', operator: 'ends_with' },
+                ],
+                rollout_percentage: 100,
+            },
+        ],
+    },
+    updated_at: '2026-12-01T05:00:00Z',
+}
+
+const sampleRemoteConfigNoValueFlag: FeatureFlagData = {
+    ...sampleRemoteConfigFlag,
+    id: 16,
+    key: 'support-hours',
+    name: 'Support hours text',
+    filters: { groups: [{ properties: [], rollout_percentage: 100 }], payloads: {} },
+}
+
+export const NoConditions: Story = {
+    render: () => <FeatureFlagView flag={sampleNoConditionsFlag} />,
+    name: 'Flag with no release conditions',
+}
+
+export const BooleanPayload: Story = {
+    render: () => <FeatureFlagView flag={sampleBooleanPayloadFlag} />,
+    name: 'Boolean flag with a payload',
+}
+
+export const ExperimentFlag: Story = {
+    render: () => <FeatureFlagView flag={sampleExperimentFlag} />,
+    name: 'Flag that belongs to an experiment, with variant payloads',
+}
+
+export const CohortCondition: Story = {
+    render: () => <FeatureFlagView flag={sampleCohortFlag} />,
+    name: 'Condition on a cohort',
+}
+
+export const RemoteConfigNoValue: Story = {
+    render: () => <FeatureFlagView flag={sampleRemoteConfigNoValueFlag} />,
+    name: 'Remote config with no value',
+}
+
+export const KeyNotFound: Story = {
+    render: () => <FeatureFlagView flag={{ found: false, key: 'new-checkout' } as FeatureFlagData} />,
+    name: 'Lookup by key that finds no flag',
+}
+
 const sampleListData: FeatureFlagListData = {
     count: 5,
     next: null,
@@ -343,4 +446,19 @@ export const TestingMatched: Story = {
 export const TestingNoMatch: Story = {
     render: () => <FeatureFlagTestingView flag={sampleTestingNoMatchData} />,
     name: 'Testing view — no match',
+}
+
+const sampleTestingNotFoundData: FeatureFlagTestingData = {
+    flag_key: 'new-checkout',
+    result: false,
+    reason: 'flag_not_found',
+    condition_index: null,
+    payload: null,
+    person_properties: {},
+    conditions: [],
+}
+
+export const TestingNotFound: Story = {
+    render: () => <FeatureFlagTestingView flag={sampleTestingNotFoundData} />,
+    name: 'Testing view, flag that is off or client only',
 }

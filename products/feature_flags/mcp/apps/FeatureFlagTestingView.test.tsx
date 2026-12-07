@@ -132,4 +132,36 @@ describe('FeatureFlagTestingView', () => {
 
         expect(screen.queryByText('Matched condition:')).toBeNull()
     })
+
+    it.each<{ reason: string; shown: string }>([
+        {
+            reason: 'flag_not_found',
+            shown: "Test evaluation can't see this flag. It's off, it evaluates on the client only, or it was deleted.",
+        },
+        {
+            reason: 'out_of_rollout_bound',
+            shown: 'Matched a release condition, but fell outside its rollout percentage',
+        },
+        { reason: 'a_new_reason', shown: 'a_new_reason' },
+    ])('explains the $reason reason in plain words', ({ reason, shown }) => {
+        render(<FeatureFlagTestingView flag={{ ...baseFlag, result: false, reason, condition_index: null }} />)
+
+        expect(screen.getByText(shown)).toBeTruthy()
+    })
+
+    it('shows the reason description the evaluation returns', () => {
+        render(
+            <FeatureFlagTestingView
+                flag={{
+                    ...baseFlag,
+                    result: false,
+                    reason: 'no_condition_match_cohort_not_evaluated',
+                    reason_description: 'A behavioral cohort decided this result.',
+                    condition_index: null,
+                }}
+            />
+        )
+
+        expect(screen.getByText('A behavioral cohort decided this result.')).toBeTruthy()
+    })
 })

@@ -30,6 +30,7 @@ export interface FeatureFlagTestEvaluationResult {
     flag_key: string
     result: boolean | string
     reason: string
+    reason_description?: string | null
     condition_index: number | null
     payload: unknown | null
     person_properties: Record<string, unknown>
@@ -41,6 +42,28 @@ export type FeatureFlagTestingData = FeatureFlagTestEvaluationResult
 
 export interface FeatureFlagTestingViewProps {
     flag: FeatureFlagTestingData
+}
+
+const REASON_LABELS: Record<string, string> = {
+    condition_match: 'Matched a release condition',
+    no_condition_match: 'Matched no release condition',
+    no_condition_match_groups_not_evaluated:
+        'Matched no person condition. Group conditions were skipped because no group was given.',
+    no_condition_match_cohort_not_evaluated:
+        "Matched no release condition, but a cohort in it can't be fully checked here",
+    out_of_rollout_bound: 'Matched a release condition, but fell outside its rollout percentage',
+    no_group_type: 'The flag targets groups, and no group was given',
+    holdout_condition_value: 'In the holdout group',
+    super_condition_value: 'Enrolled through early access',
+    flag_disabled: 'The flag is off',
+    disabled: 'The flag is off',
+    missing_dependency: 'A flag this one depends on is missing',
+    flag_not_found:
+        "Test evaluation can't see this flag. It's off, it evaluates on the client only, or it was deleted.",
+}
+
+export function reasonLabel(reason: string): string {
+    return REASON_LABELS[reason] ?? reason
 }
 
 function LabeledValue({ label, children }: { label: string; children: ReactNode }): ReactElement {
@@ -155,8 +178,13 @@ export function FeatureFlagTestingView({ flag }: FeatureFlagTestingViewProps): R
                             <Badge variant={getResultBadgeVariant()}>{formatResult()}</Badge>
                         </div>
                         <LabeledValue label="Reason">
-                            <MutedValue>{flag.reason}</MutedValue>
+                            <MutedValue>{reasonLabel(flag.reason)}</MutedValue>
                         </LabeledValue>
+                        {flag.reason_description && (
+                            <Text size="sm" variant="muted" className="m-0">
+                                {flag.reason_description}
+                            </Text>
+                        )}
                         {(flag.condition_index !== null || flag.reason === 'holdout_condition_value') && (
                             <LabeledValue label="Matched condition">
                                 <MutedValue>{matchedConditionLabel()}</MutedValue>

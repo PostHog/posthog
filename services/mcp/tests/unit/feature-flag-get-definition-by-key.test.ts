@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { ToolInputValidationError } from '@/lib/errors'
+import { URI_MAP } from '@/resources/ui-apps.generated'
 import featureFlagGetDefinitionByKey from '@/tools/featureFlags/getDefinitionByKey'
 import type { Context } from '@/tools/types'
 
@@ -23,6 +24,10 @@ const flag = (id: number, key: string): { id: number; key: string; name: string 
 
 describe('feature-flag-get-definition-by-key', () => {
     const tool = featureFlagGetDefinitionByKey()
+
+    it('shows the flag card', () => {
+        expect(tool._meta?.ui?.resourceUri).toBe(URI_MAP['feature-flag'])
+    })
 
     it('resolves a key from the search result, without a second fetch', async () => {
         const request = vi.fn().mockResolvedValue({ results: [flag(7, 'new-checkout')] })
