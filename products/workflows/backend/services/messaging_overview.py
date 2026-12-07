@@ -432,8 +432,15 @@ def build_messaging_overview(
     )
 
 
-def _list_order(row: MessageRow) -> tuple[int, str, str]:
-    return (-row.counts.sent, row.name.lower(), row.workflow_id)
+@frozen(order=True)
+class _ListOrder:
+    neg_sent: int
+    lower_name: str
+    workflow_id: str
+
+
+def _list_order(row: MessageRow) -> _ListOrder:
+    return _ListOrder(neg_sent=-row.counts.sent, lower_name=row.name.lower(), workflow_id=row.workflow_id)
 
 
 def _owners(flows: Iterable["_Flow"]) -> tuple[MessagingOverviewCreator, ...]:

@@ -28,9 +28,11 @@ const SESSIONS: TransactionalEmailImpactSessionsApi = {
     sessions: Array.from({ length: 12 }, (_, index) => ({
         session_id: `session-${index}`,
         message_id: `message-${index}`,
+        workflow_id: WORKFLOW_ID,
         first_pageview_at: '2026-11-26T10:00:00Z',
     })),
     has_more: false,
+    link_tagging_enabled: true,
 }
 
 function scanRequest(
@@ -182,7 +184,7 @@ export const Answers: StoryObj<AfterClickingStoryArgs> = {
 
 export const NoSessionsYet: StoryObj<AfterClickingStoryArgs> = {
     render: Template,
-    args: { sessions: { sessions: [], has_more: false } },
+    args: { sessions: { sessions: [], has_more: false, link_tagging_enabled: true } },
     parameters: { testOptions: { waitForSelector: 'text=No sessions to scan yet' } },
 }
 

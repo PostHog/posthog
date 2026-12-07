@@ -47,7 +47,7 @@ from posthog.auth import ProjectSecretAPIKeyAuthentication, ProjectSecretAPIKeyU
 from posthog.event_usage import get_event_source, get_mcp_properties, groups, report_user_action, sanitize_header_value
 from posthog.exceptions_capture import capture_exception
 from posthog.integrations import IntegrationManager, IntegrationNotFound
-from posthog.models import ProjectSecretAPIKey, User
+from posthog.models import Organization, ProjectSecretAPIKey, User
 from posthog.models.tag import tagify
 from posthog.permissions import (
     is_authenticated_via_project_secret_api_key,
@@ -1218,7 +1218,9 @@ def require_email_impact(team: Any) -> None:
     _require_flag(team, EMAIL_IMPACT_FLAG)
 
 
-def require_email_impact_or_messaging_home(team: Any, user: Any = None, organization: Any = None) -> None:
+def require_email_impact_or_messaging_home(
+    team: Any, user: object = None, organization: Organization | None = None
+) -> None:
     if _flag_enabled(team, EMAIL_IMPACT_FLAG) or _flag_enabled(team, MESSAGING_HOME_FLAG):
         return
     # The hub flag rolls out per user on the frontend, so session requests also check user identity.
