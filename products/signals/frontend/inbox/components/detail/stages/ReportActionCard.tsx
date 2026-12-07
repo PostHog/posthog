@@ -100,7 +100,7 @@ export function ReportActionCard({
 }): JSX.Element {
     const [detailsOpen, setDetailsOpen] = useState(false)
     const pullRequest = reportPullRequests(report).length > 0 ? selectedPullRequest : null
-    const pullRequestParts = pullRequest ? parsePrUrlParts(pullRequest.url) : null
+    const pullRequestParts = pullRequest ? parsePrUrlParts(pullRequest.url.replace(/^http:\/\//i, 'https://')) : null
     const pullRequestUrl = pullRequestParts
         ? `https://github.com/${pullRequestParts.repoSlug}/pull/${pullRequestParts.number}`
         : null
@@ -151,7 +151,7 @@ export function ReportActionCard({
                     )}
                 </ItemTitle>
                 {solution && (
-                    <div className={cn({ '[&_a]:relative [&_a]:z-10': pullRequestUrl })}>
+                    <div className={cn({ '[&_:is(a,button)]:relative [&_:is(a,button)]:z-10': pullRequestUrl })}>
                         <ReportStageProse markdown={solution} tone="muted" size="xs" />
                     </div>
                 )}

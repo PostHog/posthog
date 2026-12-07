@@ -20,7 +20,7 @@ describe('ReportActionCard', () => {
     })
 
     it('opens the attached pull request from the title and tracks each link separately', () => {
-        const report = makeReport({ title, implementation_pr_url: `${pullRequestUrl}/files` })
+        const report = makeReport({ title, implementation_pr_url: 'http://www.github.com/example/shop/pull/42/files' })
         const capture = jest.spyOn(posthog, 'capture')
         render(
             <ReportActionCard report={report} selectedPullRequest={primaryReportPullRequest(report)} artefacts={[]} />
@@ -77,6 +77,7 @@ describe('ReportActionCard', () => {
     it.each([
         ['no pull request is attached', null],
         ['the stored URL is not a pull request', 'https://github.com/example/shop/issues/42'],
+        ['the stored URL is on another host', 'https://example.com/shop/checkout/pull/42'],
     ])('shows a plain title when %s', (_condition, url) => {
         const report = makeReport({ title, implementation_pr_url: url })
         render(

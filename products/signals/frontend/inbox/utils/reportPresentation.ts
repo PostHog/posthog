@@ -101,13 +101,13 @@ export interface ParsedPrUrlParts {
 
 /**
  * Parse a canonical GitHub PR URL (`https://github.com/<owner>/<repo>/pull/<number>`) into its parts.
- * Any other host returns null: `implementation_pr_url` comes from task-run output, so a PR-shaped path
+ * Only GitHub's hosts are accepted: `implementation_pr_url` comes from task-run output, so a PR-shaped path
  * on an arbitrary host would otherwise let a task label an attacker's site "Open in GitHub".
  */
 export function parsePrUrlParts(prUrl: string): ParsedPrUrlParts | null {
     try {
         const url = new URL(prUrl)
-        if (url.protocol !== 'https:' || url.hostname !== 'github.com') {
+        if (url.protocol !== 'https:' || (url.hostname !== 'github.com' && url.hostname !== 'www.github.com')) {
             return null
         }
         const match = url.pathname.match(PR_URL_PATH)
