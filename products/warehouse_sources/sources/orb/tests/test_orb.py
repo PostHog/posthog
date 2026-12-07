@@ -15,12 +15,19 @@ from products.warehouse_sources.sources.orb.orb import (
     get_resource,
     validate_credentials,
 )
-from products.warehouse_sources.sources.orb.settings import ENDPOINTS, ORB_ENDPOINTS
+from products.warehouse_sources.sources.orb.settings import ENDPOINTS, ORB_ENDPOINTS, ORB_REQUEST_VALIDATION_ERROR_TYPE
 from products.warehouse_sources.sources.orb.source import OrbSource
 from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always, scripted_network
 
 TOP_LEVEL_ENDPOINTS = [e for e in ENDPOINTS if ORB_ENDPOINTS[e].fanout is None]
 FANOUT_ENDPOINTS = [e for e in ENDPOINTS if ORB_ENDPOINTS[e].fanout is not None]
+
+
+def _orb_400(error_type: str) -> ScriptedResponse:
+    return ScriptedResponse(
+        status=400,
+        json={"status": 400, "title": "Request validation error", "type": error_type, "validation_errors": []},
+    )
 
 
 def _response(body: dict[str, Any]) -> MagicMock:
@@ -218,16 +225,23 @@ class TestOrbSource:
         result = self._driver().run(
             endpoint,
             [
-                self._page([{"id": "p_1"}, {"id": "p_2"}]),
+                self._page([{"id": "p_1"}, {"id": "p_refused"}, {"id": "p_2"}]),
                 ScriptedResponse(json={"data": [{**cost, "timeframe_end": "2026-10-02T00:00:00Z"}]}),
+                # Orb refuses the costs request for some parents; that must not fail the fan-out.
+                _orb_400(ORB_REQUEST_VALIDATION_ERROR_TYPE),
                 ScriptedResponse(json={"data": [{**cost, "timeframe_end": "2026-10-03T00:00:00Z"}]}),
             ],
         )
 
         assert result.raised is None
-        assert result.paths == [f"/v1/{parent}", f"/v1/{parent}/p_1/costs", f"/v1/{parent}/p_2/costs"]
+        assert result.paths == [
+            f"/v1/{parent}",
+            f"/v1/{parent}/p_1/costs",
+            f"/v1/{parent}/p_refused/costs",
+            f"/v1/{parent}/p_2/costs",
+        ]
         # The parent listing still pages at the maximum size; the costs endpoint takes no page size.
-        assert result.params("limit") == ["100", None, None]
+        assert result.params("limit") == ["100", None, None, None]
         assert [(row[parent_key], row["timeframe_end"]) for row in result.rows] == [
             ("p_1", "2026-10-02T00:00:00Z"),
             ("p_2", "2026-10-03T00:00:00Z"),
@@ -239,7 +253,7 @@ class TestOrbSource:
         result = self._driver().run(
             "SubscriptionUsage",
             [
-                self._page([{"id": "sub_1"}, {"id": "sub_gone"}, {"id": "sub_2"}]),
+                self._page([{"id": "sub_1"}, {"id": "sub_gone"}, {"id": "sub_refused"}, {"id": "sub_2"}]),
                 ScriptedResponse(
                     json={
                         "data": [
@@ -257,6 +271,7 @@ class TestOrbSource:
                     }
                 ),
                 ScriptedResponse(status=404, json={"title": "Not found"}),
+                _orb_400(ORB_REQUEST_VALIDATION_ERROR_TYPE),
                 ScriptedResponse(
                     json={"data": [{"billable_metric": {"id": "bm_api"}, "view_mode": "periodic", "usage": [window_1]}]}
                 ),
@@ -268,9 +283,10 @@ class TestOrbSource:
             "/v1/subscriptions",
             "/v1/subscriptions/sub_1/usage",
             "/v1/subscriptions/sub_gone/usage",
+            "/v1/subscriptions/sub_refused/usage",
             "/v1/subscriptions/sub_2/usage",
         ]
-        assert result.params("limit") == ["100", None, None, None]
+        assert result.params("limit") == ["100", None, None, None, None]
         api_calls = {"billable_metric_id": "bm_api", "billable_metric_name": "API calls", "view_mode": "cumulative"}
         assert result.rows == [
             {**window_1, **api_calls, "subscription_id": "sub_1"},
@@ -283,6 +299,23 @@ class TestOrbSource:
                 "subscription_id": "sub_2",
             },
         ]
+
+    @parameterized.expand(
+        [
+            # Only the costs and usage fan-outs skip a refused parent.
+            ("validation_error_outside_costs", "CreditLedgerEntries", ORB_REQUEST_VALIDATION_ERROR_TYPE),
+            (
+                "other_400_on_costs",
+                "CustomerCosts",
+                "https://docs.withorb.com/reference/error-responses#400-duplicate-resource-creation",
+            ),
+        ]
+    )
+    def test_fanout_fails_on_a_400_it_does_not_skip(self, _label: str, endpoint: str, error_type: str) -> None:
+        result = self._driver().run(endpoint, [self._page([{"id": "p_1"}]), _orb_400(error_type)])
+
+        assert isinstance(result.raised, HTTPError)
+        assert result.rows == []
 
     def test_fanout_resume_skips_completed_customers(self) -> None:
         result = self._driver().run(
