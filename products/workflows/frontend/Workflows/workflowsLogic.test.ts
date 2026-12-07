@@ -305,11 +305,16 @@ describe('workflowsLogic', () => {
 
         const REFUSAL = "Can't enable this workflow. Step 'Trigger': Cohorts can't be used in real-time filters."
         it.each([
-            { status: 400, detail: REFUSAL, toast: REFUSAL, reported: false },
+            {
+                status: 400,
+                detail: REFUSAL,
+                toast: [REFUSAL, { capturedMessage: 'Workflow status change rejected' }],
+                reported: false,
+            },
             {
                 status: 500,
                 detail: 'Server error',
-                toast: 'Toggle workflow status failed: Server error',
+                toast: ['Toggle workflow status failed: Server error'],
                 reported: true,
             },
         ])('shows why a $status enable failed, reported: $reported', async ({ status, detail, toast, reported }) => {
@@ -321,7 +326,7 @@ describe('workflowsLogic', () => {
                 .toDispatchActions(['toggleWorkflowStatusFailure'])
                 .toFinishAllListeners()
 
-            expect(errorToast.mock.calls).toEqual([[toast]])
+            expect(errorToast.mock.calls).toEqual([toast])
             expect(captureException).toHaveBeenCalledTimes(reported ? 1 : 0)
         })
 

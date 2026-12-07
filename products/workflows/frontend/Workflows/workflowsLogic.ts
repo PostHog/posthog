@@ -641,7 +641,7 @@ export const workflowsLogic = kea<workflowsLogicType>([
         toggleWorkflowStatusFailure: ({ error, errorObject }) => {
             // initKea leaves a 400 on this action to this listener, so it is not reported as an exception.
             if (errorObject?.status === 400) {
-                lemonToast.error(errorObject.detail || error)
+                lemonToast.error(errorObject.detail || error, { capturedMessage: 'Workflow status change rejected' })
             }
         },
         deleteSelectedWorkflows: () => {
