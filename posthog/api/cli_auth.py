@@ -21,6 +21,7 @@ Flow:
 import string
 import secrets
 from datetime import datetime
+from typing import cast
 
 from django.core.cache import cache
 from django.utils import timezone
@@ -29,6 +30,7 @@ from drf_spectacular.utils import extend_schema
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.accessible_teams import AccessibleTeams, CredentialScopeDenied
@@ -216,7 +218,7 @@ class CLIAuthViewSet(viewsets.ViewSet):
 
     @extend_schema(request=DeviceAuthorizationSerializer)
     @action(methods=["POST"], detail=False, url_path="authorize")
-    def authorize(self, request):
+    def authorize(self, request: Request) -> Response:
         """
         Step 2: User authorizes in browser
 
@@ -236,7 +238,7 @@ class CLIAuthViewSet(viewsets.ViewSet):
         user_code = serializer.validated_data["user_code"]
         project_id = serializer.validated_data["project_id"]
         scopes = translate_renamed_scopes(serializer.validated_data.get("scopes", CLI_SCOPES))
-        user: User = request.user
+        user = cast(User, request.user)
 
         # Validate that at least one scope is provided
         if not scopes:
