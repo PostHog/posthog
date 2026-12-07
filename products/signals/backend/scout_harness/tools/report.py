@@ -3169,7 +3169,9 @@ def _do_edit_report(
             report_status = None
         # Metrics, suggested questions, tags and the repository live in the inbox, nowhere in the Slack
         # message, so an edit that touched only them has nothing to say in the channel — delivering
-        # it would post the report a second time byte for byte.
+        # it would post the report a second time byte for byte. The work decision is not in that
+        # list, because the message leads with the status it sets, and the redelivery updates the
+        # message in place.
         inbox_only = (
             metrics_set is not None
             or prompts_set is not None
@@ -3178,14 +3180,25 @@ def _do_edit_report(
             or links_appended
             or source_issues_appended
             or pull_requests_linked
+        ) and not (
+            updated_fields
+            or note_appended
+            or reviewers_set
+            or evidence_appended
+            or charts_set is not None
             or decision_fields_set
-        ) and not (updated_fields or note_appended or reviewers_set or evidence_appended or charts_set is not None)
+        )
         if report_status is not None and _surfaced(report_status) and not inbox_only:
             # An edit that only added a note or evidence leaves the title, summary and charts the
             # Slack report message shows unchanged, so re-posting it would duplicate the message
             # already in the channel. Deliver the addition itself instead; any edit that rewrote the
             # content re-posts the report as before.
-            note_only = (note_appended or evidence_appended) and not updated_fields and not charts_changed
+            note_only = (
+                (note_appended or evidence_appended)
+                and not updated_fields
+                and not charts_changed
+                and not decision_fields_set
+            )
             queue_configured_scout_slack_delivery(
                 run_id=run.id,
                 output_type="report",

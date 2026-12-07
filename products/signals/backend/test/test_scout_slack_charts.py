@@ -13,7 +13,16 @@ from parameterized import parameterized
 from posthog.redis import get_client
 
 from products.exports.backend.facade.api import RENDER_TIMEOUT
-from products.signals.backend.models import SignalReport, SignalScoutConfig, SignalScoutMessage, SignalScoutRun
+from products.signals.backend.artefact_attribution import ArtefactAttribution
+from products.signals.backend.artefact_schemas import ActionabilityAssessment, ActionabilityChoice, PriorityAssessment
+from products.signals.backend.enums import ReportPriority
+from products.signals.backend.models import (
+    SignalReport,
+    SignalReportArtefact,
+    SignalScoutConfig,
+    SignalScoutMessage,
+    SignalScoutRun,
+)
 from products.signals.backend.scout_harness.slack_charts import (
     CHART_BLOCK_ID_PREFIX,
     MAX_SLACK_REPORT_CHARTS,
@@ -380,10 +389,10 @@ class TestScoutSlackReportCharts(BaseTest):
 
     @parameterized.expand(
         [
-            ("report", "Checkout watch", "*New report* · Scout · Checkout watch"),
-            ("report no display name keeps acronyms", "", "*New report* · Scout · APM"),
-            ("thread lead", "Checkout watch", "*New report* · Scout · Checkout watch"),
-            ("note", "Checkout watch", "*Update to a report* · Scout · Checkout watch"),
+            ("report", "Checkout watch", "⚪ *FYI* · New report · Scout · Checkout watch"),
+            ("report no display name keeps acronyms", "", "⚪ *FYI* · New report · Scout · APM"),
+            ("thread lead", "Checkout watch", "⚪ *FYI* · New report · Scout · Checkout watch"),
+            ("note", "Checkout watch", "⚪ *FYI* · Update to a report · Scout · Checkout watch"),
             ("message", "Checkout watch", "*Message* · Scout · Checkout watch · big-change"),
         ]
     )
@@ -414,6 +423,55 @@ class TestScoutSlackReportCharts(BaseTest):
             blocks, _ = build_scout_message_slack_message(message)
 
         assert blocks[0]["elements"][0]["text"] == expected
+
+    @parameterized.expand(
+        [
+            ("needs_you_p1", "requires_human_input", False, "P1", "🟠 *Needs you* · P1", "🟠 Needs you · P1"),
+            ("ready_p3", "immediately_actionable", False, "P3", "🔵 *Ready*", "🔵 Ready"),
+            ("ready_p0", "immediately_actionable", False, "P0", "🔵 *Ready* · P0", "🔵 Ready · P0"),
+            ("already_addressed", "immediately_actionable", True, "P1", "⚪ *FYI* · P1", "⚪ FYI · P1"),
+            ("not_actionable_p2", "not_actionable", False, "P2", "⚪ *FYI*", "⚪ FYI"),
+            ("unjudged", None, False, None, "⚪ *FYI*", "⚪ FYI"),
+        ]
+    )
+    def test_report_posts_lead_with_the_report_status(
+        self,
+        _name: str,
+        actionability: str | None,
+        already_addressed: bool,
+        priority: str | None,
+        expected_line: str,
+        expected_fallback: str,
+    ) -> None:
+        run = self._make_run()
+        report = self._make_report([])
+        if actionability is not None:
+            SignalReportArtefact.append_status(
+                team_id=self.team.id,
+                report_id=str(report.id),
+                content=ActionabilityAssessment(
+                    explanation="e",
+                    actionability=ActionabilityChoice(actionability),
+                    already_addressed=already_addressed,
+                ),
+                attribution=ArtefactAttribution.system(),
+            )
+        if priority is not None:
+            SignalReportArtefact.append_status(
+                team_id=self.team.id,
+                report_id=str(report.id),
+                content=PriorityAssessment(explanation="e", priority=ReportPriority(priority)),
+                attribution=ArtefactAttribution.system(),
+            )
+        report.refresh_from_db()
+
+        blocks, fallback = build_scout_report_slack_message(report, run)
+        note_blocks, note_fallback = build_scout_report_note_slack_message(report, run, "Back to baseline.")
+
+        assert blocks[0]["elements"][0]["text"].startswith(f"{expected_line} · New report · Scout · ")
+        assert fallback.startswith(f"{expected_fallback} · Scout · ")
+        assert note_blocks[0]["elements"][0]["text"].startswith(f"{expected_line} · Update to a report · Scout · ")
+        assert note_fallback.startswith(f"{expected_fallback} · Scout · ")
 
     def test_report_message_places_charts_between_prose_and_link(self) -> None:
         run = self._make_run(created_by=self.user)

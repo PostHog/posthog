@@ -61,6 +61,7 @@ from products.signals.backend.report_generation.resolve_reviewers import (
     resolve_org_github_login_to_users,
     resolve_org_users_by_uuid,
 )
+from products.signals.backend.report_priority import latest_report_priority
 from products.signals.backend.report_urls import ReportLinkSource, build_report_url
 from products.signals.backend.scout_authorship import report_is_hidden_from_inbox
 from products.signals.backend.slack_formatting import (
@@ -150,24 +151,6 @@ def _meets_min_priority(report_priority: str | None, min_priority: str | None) -
         return True
     # Lower index = higher priority (P0 < P4).
     return report_rank <= min_rank
-
-
-def _latest_priority(report: SignalReport) -> str | None:
-    art = (
-        report.artefacts.filter(type=SignalReportArtefact.ArtefactType.PRIORITY_JUDGMENT)
-        .order_by("-created_at")
-        .first()
-    )
-    if art is None:
-        return None
-    try:
-        data = json.loads(art.content)
-    except (json.JSONDecodeError, TypeError, ValueError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    value = data.get("priority")
-    return value if isinstance(value, str) else None
 
 
 def _latest_actionability_judgment(report: SignalReport) -> dict:
@@ -845,7 +828,7 @@ def dispatch_inbox_item_notifications(report_id: str, team_id: int) -> int:
         )
         return 0
 
-    priority = _latest_priority(report)
+    priority = latest_report_priority(report.team_id, report.id)
     team_target = _team_notification_target(team_id, priority=priority)
     team_integration, team_channel = team_target if team_target is not None else (None, None)
 
@@ -983,7 +966,7 @@ def dispatch_reviewer_added_notifications(
     if not user_ids:
         return 0
 
-    priority = _latest_priority(report)
+    priority = latest_report_priority(report.team_id, report.id)
     routes = _build_added_reviewer_routes(team_id, user_ids, priority)
     if not routes:
         return 0

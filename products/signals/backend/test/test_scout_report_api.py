@@ -372,6 +372,17 @@ class TestScoutReportAPI(APIBaseTest):
                 data={"report_id": report_id, "repository": "acme/gadgets"},
                 format="json",
             )
+            decided = self.client.post(
+                self._edit_url(str(run.id)),
+                data={
+                    "report_id": report_id,
+                    "actionability": "requires_human_input",
+                    "actionability_explanation": "A person must choose the rollout date.",
+                    "already_addressed": False,
+                    "append_note": "Needs a decision",
+                },
+                format="json",
+            )
 
         assert emitted.status_code == status.HTTP_200_OK, emitted.json()
         assert edited.status_code == status.HTTP_200_OK, edited.json()
@@ -380,9 +391,11 @@ class TestScoutReportAPI(APIBaseTest):
         assert prompted.status_code == status.HTTP_200_OK, prompted.json()
         assert measured.status_code == status.HTTP_200_OK, measured.json()
         assert rerouted.status_code == status.HTTP_200_OK, rerouted.json()
+        assert decided.status_code == status.HTTP_200_OK, decided.json()
         # Prompt-only, metric-only and repository-only edits deliver nothing because that content
-        # renders only in Inbox.
-        assert enqueue.call_count == 4
+        # renders only in Inbox. A decision change re-posts the full report even with a note, because
+        # the report message leads with the status the decision sets.
+        assert enqueue.call_count == 5
         for call in enqueue.call_args_list:
             assert call.kwargs["team_id"] == self.team.id
             assert call.kwargs["output_type"] == "report"
@@ -400,6 +413,7 @@ class TestScoutReportAPI(APIBaseTest):
         assert enqueue.call_args_list[1].kwargs["edit_note"] == "Re-validated on the next run"
         assert enqueue.call_args_list[2].kwargs["edit_note"] is None
         assert enqueue.call_args_list[3].kwargs["edit_note"] is None
+        assert enqueue.call_args_list[4].kwargs["edit_note"] is None
 
     @parameterized.expand(UNSAFE_JUDGES)
     def test_emit_report_unsafe_suppresses_but_returns_id(self, _name, judge, explanation, refused) -> None:

@@ -71,6 +71,10 @@ def latest_report_priorities(team_id: int, report_ids: Sequence[str]) -> dict[st
     return latest
 
 
+def latest_report_priority(team_id: int, report_id: UUID | str) -> str | None:
+    return latest_report_priorities(team_id, [str(report_id)]).get(str(report_id))
+
+
 def refresh_report_priority_rank(*, team_id: int, report_id: UUID | str) -> bool:
     with transaction.atomic():
         report = (

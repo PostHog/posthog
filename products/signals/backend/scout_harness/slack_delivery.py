@@ -25,7 +25,9 @@ from posthog.slack.channels import is_shared_channel
 from posthog.slack.formatting import channel_id_from_target, escape_slack_mrkdwn
 from posthog.slack.markdown import SLACK_MARKDOWN_TEXT_MAX_LEN, slack_markdown_block
 
+from products.signals.backend.artefact_schemas import ActionabilityChoice
 from products.signals.backend.assignment_flags import assignment_side_effects_allowed
+from products.signals.backend.enums import ReportPriority
 from products.signals.backend.models import (
     SignalReport,
     SignalReportSlackThread,
@@ -34,6 +36,7 @@ from products.signals.backend.models import (
     SignalScoutMessageDelivery,
     SignalScoutRun,
 )
+from products.signals.backend.report_priority import latest_report_priority
 from products.signals.backend.report_urls import ReportLinkSource, build_report_url
 from products.signals.backend.scout_harness.message_routes import (
     UNSENDABLE_REPORT_STATUSES,
@@ -380,10 +383,57 @@ def _send_shortening_markdown(
         return send(shortened)
 
 
-def _scout_post_context_block(kind: str, scout_name: str, *details: str) -> dict:
-    """The first line of a scout post: what kind of post it is, in bold, then the scout that sent it."""
-    parts = [f"*{kind}*", f"Scout · {escape_slack_mrkdwn(scout_name)}", *(escape_slack_mrkdwn(d) for d in details)]
+@frozen
+class _ScoutReportStatus:
+    """Whether a report needs its reader, shown first on its Slack posts so a channel can be triaged unopened."""
+
+    emoji: str
+    label: str
+    priority: str | None
+
+    def mrkdwn_parts(self) -> list[str]:
+        return [f"{self.emoji} *{self.label}*", *([self.priority] if self.priority else [])]
+
+    def plain_text(self) -> str:
+        return " · ".join([f"{self.emoji} {self.label}", *([self.priority] if self.priority else [])])
+
+
+# Only the top priorities are shown, so the line stays short and a P0 or P1 stands out.
+_HEADLINE_PRIORITIES = frozenset({ReportPriority.P0.value, ReportPriority.P1.value})
+
+
+def _scout_report_status(report: SignalReport) -> _ScoutReportStatus:
+    """Read from the report each time a post is built, so a rebuild or an update shows the current judgment.
+
+    A report with no judgment yet, a `not_actionable` one, or an already addressed one reads as FYI. An already
+    addressed report is not Ready, because the inbox offers no implementation for it either."""
+    if report.latest_actionability == ActionabilityChoice.REQUIRES_HUMAN_INPUT.value:
+        emoji, label = "🟠", "Needs you"
+    elif (
+        report.latest_actionability == ActionabilityChoice.IMMEDIATELY_ACTIONABLE.value
+        and report.latest_already_addressed is not True
+    ):
+        emoji, label = "🔵", "Ready"
+    else:
+        emoji, label = "⚪", "FYI"
+    priority = latest_report_priority(report.team_id, report.id)
+    return _ScoutReportStatus(emoji=emoji, label=label, priority=priority if priority in _HEADLINE_PRIORITIES else None)
+
+
+def _scout_post_context_block(
+    kind: str, scout_name: str, *details: str, status: _ScoutReportStatus | None = None
+) -> dict:
+    """The first line of a scout post: the report status when there is one, then what kind of post it is
+    and the scout that sent it. Only the first item is bold, so the reader's eye lands on it."""
+    lead = [*status.mrkdwn_parts(), kind] if status is not None else [f"*{kind}*"]
+    parts = [*lead, f"Scout · {escape_slack_mrkdwn(scout_name)}", *(escape_slack_mrkdwn(d) for d in details)]
     return {"type": "context", "elements": [{"type": "mrkdwn", "text": " · ".join(parts)}]}
+
+
+def _scout_report_fallback(status: _ScoutReportStatus, scout_name: str, header: str, *, verb: str = "") -> str:
+    """The notification text, which carries the status too so a push notification shows it."""
+    sender = f"Scout · {escape_slack_mrkdwn(scout_name)}"
+    return f"{status.plain_text()} · {sender}{verb}: {escape_slack_mrkdwn(header[:200])}"
 
 
 def _report_header(report: SignalReport) -> str:
@@ -414,8 +464,9 @@ def build_scout_report_slack_message(
 ) -> tuple[list[dict], str]:
     scout_name = _scout_name(run)
     header = _report_header(report)
+    status = _scout_report_status(report)
     blocks: list[dict] = [
-        _scout_post_context_block("New report", scout_name),
+        _scout_post_context_block("New report", scout_name, status=status),
         {"type": "header", "text": {"type": "plain_text", "text": header}},
     ]
 
@@ -429,8 +480,7 @@ def build_scout_report_slack_message(
     # `render_budget` shares one render allowance across a delivery's initial build and any rebuild.
     blocks.extend(build_scout_report_chart_blocks(report, run, delivery_id=delivery_id, budget=render_budget))
     blocks.append(_report_link_block(report))
-    fallback = f"Scout · {escape_slack_mrkdwn(scout_name)}: {escape_slack_mrkdwn(header[:200])}"
-    return blocks, fallback
+    return blocks, _scout_report_fallback(status, scout_name, header)
 
 
 def _report_summary_chunks(report: SignalReport) -> list[str]:
@@ -543,8 +593,9 @@ def build_scout_report_thread_slack_messages(
     shows a title-only stub."""
     scout_name = _scout_name(run)
     header = _report_header(report)
+    status = _scout_report_status(report)
     lead_blocks: list[dict] = [
-        _scout_post_context_block("New report", scout_name),
+        _scout_post_context_block("New report", scout_name, status=status),
         {"type": "header", "text": {"type": "plain_text", "text": header}},
     ]
 
@@ -557,8 +608,9 @@ def build_scout_report_thread_slack_messages(
     lead_blocks.append(_report_link_block(report))
 
     reply_blocks = [[slack_markdown_block(chunk)] for chunk in chunks[1:]]
-    fallback = f"Scout · {escape_slack_mrkdwn(scout_name)}: {escape_slack_mrkdwn(header[:200])}"
-    return ScoutReportThreadMessages(lead_blocks=lead_blocks, fallback=fallback, reply_blocks=reply_blocks)
+    return ScoutReportThreadMessages(
+        lead_blocks=lead_blocks, fallback=_scout_report_fallback(status, scout_name, header), reply_blocks=reply_blocks
+    )
 
 
 def build_scout_report_note_slack_message(
@@ -571,8 +623,9 @@ def build_scout_report_note_slack_message(
     channel. The addition is what's new, so that's what gets delivered."""
     scout_name = _scout_name(run)
     header = _report_header(report)
+    status = _scout_report_status(report)
     blocks: list[dict] = [
-        _scout_post_context_block("Update to a report", scout_name),
+        _scout_post_context_block("Update to a report", scout_name, status=status),
         {"type": "header", "text": {"type": "plain_text", "text": header}},
     ]
 
@@ -582,8 +635,7 @@ def build_scout_report_note_slack_message(
         blocks.append(slack_markdown_block(rendered_note))
 
     blocks.append(_report_link_block(report))
-    fallback = f"Scout · {escape_slack_mrkdwn(scout_name)} posted an update on: {escape_slack_mrkdwn(header[:200])}"
-    return blocks, fallback
+    return blocks, _scout_report_fallback(status, scout_name, header, verb=" posted an update on")
 
 
 def _post_scout_report_thread_replies(

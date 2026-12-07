@@ -17,6 +17,8 @@ from posthog.models.integration import Integration
 from posthog.redis import get_client
 from posthog.slack.markdown import SLACK_MARKDOWN_TEXT_MAX_LEN
 
+from products.signals.backend.artefact_attribution import ArtefactAttribution
+from products.signals.backend.artefact_schemas import ActionabilityAssessment, ActionabilityChoice
 from products.signals.backend.models import (
     SignalReport,
     SignalReportArtefact,
@@ -404,6 +406,16 @@ class TestScoutSlackDelivery(BaseTest):
                 deliver("01864f4c-6957-7d3f-8d85-1d775e527265")
             report.summary = "Edited draft with a new date."
             report.save()
+            SignalReportArtefact.append_status(
+                team_id=self.team.id,
+                report_id=str(report.id),
+                content=ActionabilityAssessment(
+                    explanation="A person must pick the rollout date.",
+                    actionability=ActionabilityChoice.REQUIRES_HUMAN_INPUT,
+                    already_addressed=False,
+                ),
+                attribution=ArtefactAttribution.system(),
+            )
             deliver("01864f4c-6957-7d3f-8d85-1d775e527266")
 
         posts = fake_client.chat_postMessage.call_args_list
@@ -413,10 +425,13 @@ class TestScoutSlackDelivery(BaseTest):
                 fake_client.chat_update.assert_not_called()
             return
         assert len(posts) == 1
+        assert posts[0].kwargs["blocks"][0]["elements"][0]["text"].startswith("⚪ *FYI* · ")
         update = fake_client.chat_update.call_args.kwargs
         assert update["channel"] == posted_channel
         assert update["ts"] == "1785418710.000100"
         assert "Edited draft with a new date." in update["blocks"][2]["text"]
+        assert update["blocks"][0]["elements"][0]["text"].startswith("🟠 *Needs you* · New report · ")
+        assert update["text"].startswith("🟠 Needs you · Scout · ")
 
     def test_note_only_edit_delivers_the_note_instead_of_the_report(self) -> None:
         # Without the edit_note branch a note-only edit re-posts the full report message, which is
@@ -449,7 +464,7 @@ class TestScoutSlackDelivery(BaseTest):
         call = fake_client.chat_postMessage.call_args_list[0].kwargs
         assert call["client_msg_id"] == delivery_id
         context = call["blocks"][0]["elements"][0]["text"]
-        assert context.startswith("*Update to a report* · Scout · ")
+        assert context.startswith("⚪ *FYI* · Update to a report · Scout · ")
         assert call["blocks"][1]["text"]["text"] == "Checkout failures"
         markdown = call["blocks"][2]["text"]
         assert "**error rate**" in markdown
