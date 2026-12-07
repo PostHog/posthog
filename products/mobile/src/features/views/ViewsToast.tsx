@@ -13,7 +13,7 @@ import { type ColorScheme, createStyles, useColors, useTheme } from '@/ui/theme'
 import { radii } from '@/ui/tokens'
 import { useAppLayout } from '@/ui/useAppLayout'
 import { useOverlayPane } from '@/ui/useOverlayPane'
-import { bottomOffset, useScreenInsets } from '@/ui/useScreenInsets'
+import { bottomOffset, glassTabBarLift, useScreenInsets } from '@/ui/useScreenInsets'
 
 const SHOW_MS = 2600
 /** Long enough to reach Undo after reading the message. */
@@ -134,7 +134,7 @@ function useToastBottom(glass: boolean, bottom: number | undefined): number {
     const { rail } = useAppLayout()
     const tabToasts = useContext(NavToastsContext)
     if (glass && tabToasts !== null && !rail && bottom === undefined) {
-        return bottomOffset(insets, ABOVE_BAR_BOTTOM)
+        return bottomOffset(insets, ABOVE_BAR_BOTTOM) + glassTabBarLift(insets, glass)
     }
     return bottomOffset(insets, bottom ?? (Platform.OS === 'ios' ? 50 : 114))
 }

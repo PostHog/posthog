@@ -81,6 +81,7 @@ Scheme-independent values live in `src/ui/tokens.ts`. Colors and everything deri
 Demo mode shows Liquid Glass on phone chrome. For signed-in use, the `mobile-liquid-glass` feature flag turns it on.
 The custom navigation capsule keeps its icon slots, unread dot and separate Chat button. The capsule is 64pt tall
 with 7pt of horizontal padding, the accent-tinted selection is 50pt tall and the Chat pill is 58pt tall.
+On Android, the glass bar leaves at least 8dp above the system navigation inset.
 A faint blur feathers in beneath the floating bottom bar, letting the navigation glass provide most of the contrast.
 Tapping Chat opens a single glass field above the keyboard. Expanding it into a full chat keeps the draft.
 When iPhone Duo displays its native rail, Chat opens from the compose button beside the content.

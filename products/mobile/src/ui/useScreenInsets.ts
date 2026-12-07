@@ -1,7 +1,10 @@
 import { Platform } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
+import { useMobileLiquidGlass } from '@/lib/featureFlags'
+
 import { layout } from './tokens'
+import { useAppLayout } from './useAppLayout'
 import { useNativeRail } from './useNativeRail'
 
 export interface ScreenInsets {
@@ -33,12 +36,25 @@ export function bottomOffset(insets: Pick<ScreenInsets, 'bottom'>, designBottom:
     return Math.max(insets.bottom + designBottom - layout.designHomeIndicator, layout.minBottomPadding)
 }
 
-export function tabBottomOffset(insets: Pick<ScreenInsets, 'bottom'>): number {
-    return bottomOffset(insets, 120)
+// The glass bar sits closer to the iOS home indicator than the classic bar.
+export const GLASS_TAB_BAR_DESIGN_BOTTOM = 30
+
+export function glassTabBarLift(insets: Pick<ScreenInsets, 'bottom'>, glass: boolean): number {
+    if (Platform.OS !== 'android' || !glass) {
+        return 0
+    }
+    const bottomGap = 8
+    return Math.max(0, insets.bottom + bottomGap - bottomOffset(insets, GLASS_TAB_BAR_DESIGN_BOTTOM))
+}
+
+export function tabBottomOffset(insets: Pick<ScreenInsets, 'bottom'>, glass: boolean): number {
+    return bottomOffset(insets, 120) + glassTabBarLift(insets, glass)
 }
 
 export function useTabBottomOffset(): number {
     const insets = useScreenInsets()
     const nativeRail = useNativeRail()
-    return nativeRail ? insets.bottom + layout.minBottomPadding : tabBottomOffset(insets)
+    const { rail } = useAppLayout()
+    const glass = useMobileLiquidGlass() && !rail
+    return nativeRail ? insets.bottom + layout.minBottomPadding : tabBottomOffset(insets, glass)
 }

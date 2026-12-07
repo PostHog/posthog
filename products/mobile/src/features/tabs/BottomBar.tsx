@@ -22,7 +22,7 @@ import { useScreenBlurTarget } from '@/ui/ScreenBlur'
 import { createStyles, useTheme } from '@/ui/theme'
 import { iconSizes, layout, radii, type } from '@/ui/tokens'
 import { useAppLayout } from '@/ui/useAppLayout'
-import { bottomOffset, useScreenInsets } from '@/ui/useScreenInsets'
+import { bottomOffset, GLASS_TAB_BAR_DESIGN_BOTTOM, glassTabBarLift, useScreenInsets } from '@/ui/useScreenInsets'
 
 import type { NavPin } from './navPinStore'
 
@@ -51,8 +51,6 @@ const GLASS_UNREAD_DOT = 12
 const BAR_HEIGHT = 64
 const GLASS_SLOT_HEIGHT = 50
 const GLASS_CHAT_HEIGHT = 58
-// Glass chrome sits closer to the home indicator, like the system tab bar it imitates.
-const GLASS_DESIGN_BOTTOM = 30
 
 function ErrorsNavIcon(props: IconProps): ReactElement {
     return <ErrorTriangleIcon strokeWidth={2} {...props} />
@@ -183,7 +181,10 @@ export function BottomBar({
         <View
             style={[
                 styles.bar,
-                { paddingBottom: bottomOffset(insets, glass ? GLASS_DESIGN_BOTTOM : 34) },
+                {
+                    paddingBottom:
+                        bottomOffset(insets, glass ? GLASS_TAB_BAR_DESIGN_BOTTOM : 34) + glassTabBarLift(insets, glass),
+                },
                 rail && {
                     top: insets.top + 24,
                     bottom: insets.bottom + 16,
