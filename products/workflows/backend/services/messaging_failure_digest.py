@@ -12,6 +12,7 @@ import structlog
 from posthog.email import EmailMessage, is_email_available, single_line
 from posthog.exceptions_capture import capture_exception
 from posthog.models import User
+from posthog.utils import absolute_uri
 
 from products.workflows.backend.facade.enums import MessagingFailureKind
 from products.workflows.backend.models.messaging_notices import MessagingFailureDigestEntry
@@ -28,9 +29,16 @@ logger = structlog.get_logger(__name__)
 TEMPLATE_NAME = "messaging_failure_digest"
 
 
+def _fix_url(entry: MessagingFailureDigestEntry, kind: MessagingFailureKind) -> str:
+    match kind:
+        case MessagingFailureKind.WORKFLOW_FAILING:
+            return absolute_uri(f"/project/{entry.source_team_id}/workflows/{entry.episode.resource_id}/invocations")
+
+
 def _item(entry: MessagingFailureDigestEntry, project_name: str) -> dict[str, str]:
+    kind = MessagingFailureKind(entry.kind)
     text = notice_text(
-        kind=MessagingFailureKind(entry.kind),
+        kind=kind,
         resource_name=entry.resource_name,
         failed=entry.failed,
         total=entry.total,
@@ -39,18 +47,19 @@ def _item(entry: MessagingFailureDigestEntry, project_name: str) -> dict[str, st
     tags = urlencode(
         {"utm_source": "posthog", "utm_medium": "email", "utm_campaign": TEMPLATE_NAME, "utm_content": entry.kind}
     )
-    separator = "&" if "?" in entry.fix_url else "?"
+    base_url = _fix_url(entry, kind)
+    separator = "&" if "?" in base_url else "?"
     return {
         "title": defanged(text.title),
         "summary": text.summary,
         "project": defanged(project_name),
-        "fix_url": f"{entry.fix_url}{separator}{tags}",
+        "fix_url": f"{base_url}{separator}{tags}",
     }
 
 
 def _digest_email(user_id: int, entries: list[MessagingFailureDigestEntry], claim_day: date) -> EmailMessage | None:
     user = User.objects.filter(id=user_id, is_active=True).first()
-    if user is None:
+    if user is None or user.is_email_verified is False:
         return None
     latest = {entry.episode_id: entry for entry in sorted(entries, key=lambda entry: entry.created_at)}
     deduped = sorted(latest.values(), key=lambda entry: entry.created_at)

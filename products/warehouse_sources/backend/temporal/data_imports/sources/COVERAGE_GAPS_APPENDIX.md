@@ -9991,8 +9991,8 @@ Today (13): `comments`, `contact_books`, `contact_groups`, `contacts`, `conversa
 
 Diffed against: <https://missiveapp.com/docs/developers/rest-api/endpoints>
 
-- [ ] `Analytics reports (POST /v1/analytics/reports; GET /v1/analytics/reports/:id)` — Missive's own response-time, volume and workload metrics per team, user or label, which we cannot rebuild from raw messages (medium)
-- [ ] `Conversation drafts (GET /v1/conversations/:id/drafts)` — unsent draft messages per conversation, to measure pending replies (low)
+- [ ] `Analytics reports (POST /v1/analytics/reports; GET /v1/analytics/reports/:id)` — Missive's own response-time, volume and workload metrics per team, user or label, which we cannot rebuild from raw messages (medium) Skipped: an async report job (POST, then poll; expires 60 s after completion) with an undocumented response body, not a list endpoint.
+- [x] `Conversation drafts (GET /v1/conversations/:id/drafts)` — unsent draft messages per conversation, to measure pending replies (low)
 
 Note: Parsed the REST API endpoints page, which lists every route. We already sync all other list routes: conversations, messages, comments, posts, tasks, contacts, contact books and groups, organizations, users, teams, shared labels and responses. Analytics reports are an async job, so a source must create a report then poll the GET route, with a limited date range per report. Drafts are a fan-out under each conversation. Webhooks and write routes were excluded.
 
@@ -13972,10 +13972,10 @@ Diffed against: <https://apidoc.samanage.com/redoc/schema/resolved_schema.json>
 - [x] `{object_type}/{id}/audits (and /audits)` — per-ticket state/field transition history - the only way to compute time-in-state, reassignment and SLA breach analytics (high)
 - [x] `{object_type}/{id}/time_tracks` — time logged per incident/change/problem; core effort and cost-per-ticket metric (high)
 - [x] `configuration_items` — CMDB configuration items that incidents and changes reference; joins tickets to affected infrastructure (high)
-- [ ] `roles` — lookup resolving the role IDs on users we already sync (medium)
-- [ ] `vendors` — lookup for the vendor IDs on hardwares, other_assets, contracts and purchase_orders (medium)
-- [ ] `contracts` — asset contracts with cost and renewal dates; underpins spend and renewal reporting (medium)
-- [ ] `purchase_orders` — procurement line items and spend against assets (medium)
+- [x] `roles` — lookup resolving the role IDs on users we already sync (medium)
+- [x] `vendors` — lookup for the vendor IDs on hardwares, other_assets, contracts and purchase_orders (medium)
+- [x] `contracts` — asset contracts with cost and renewal dates; underpins spend and renewal reporting (medium)
+- [x] `purchase_orders` — procurement line items and spend against assets (medium)
 - [ ] `softwares` — software asset inventory and license counts alongside the hardware assets already synced (medium)
 - [ ] `mobiles` — mobile device asset class, missing from the hardware/other_assets coverage (low)
 - [ ] `printers` — printer asset class, missing from the hardware/other_assets coverage (low)
@@ -15933,10 +15933,10 @@ Today (8): `accounts`, `campaign_sections`, `campaigns`, `feature_flags`, `goals
 
 Diffed against: <https://developers.wingify.com/v2/llms.txt>
 
-- [ ] `Feature flag rules (GET /accounts/{account_id}/environments/{environment_id_or_key}/features/{feature_id_or_key}/rules)` — targeting rules and rollout state per flag and environment; the flag list alone has no rule detail (high)
-- [ ] `FE projects and environments (GET /accounts/{account_id}/projects)` — lookup for the environments that flag rules are scoped to, and needed to build the rules fan-out (high)
-- [ ] `Custom widgets (GET /accounts/{account_id}/changesets)` — reusable widgets (changesets) shared across campaigns (low)
-- [ ] `Page overview insights (GET /accounts/current/dashboard/insights/stats/overview-api)` — page-level insights stats; grain and filters were not confirmed (low)
+- [x] `Feature flag rules (GET /accounts/{account_id}/environments/{environment_id_or_key}/features/{feature_id_or_key}/rules)` — targeting rules and rollout state per flag and environment; the flag list alone has no rule detail (high)
+- [x] `FE projects and environments (GET /accounts/{account_id}/projects)` — lookup for the environments that flag rules are scoped to, and needed to build the rules fan-out (high)
+- [x] `Custom widgets (GET /accounts/{account_id}/changesets)` — reusable widgets (changesets) shared across campaigns (low)
+- [ ] `Page overview insights (GET /accounts/current/dashboard/insights/stats/overview-api)` — page-level insights stats; grain and filters were not confirmed (low) Skipped: each call needs a required pageUrl and the API lists no pages to fan out over.
 
 Note: Parsed the v2 llms.txt index and the OpenAPI JSON embedded in each reference page. Campaigns, variations, sections, goals, metric reports, flags, websites and accounts are synced. Missing are flag rules (need a per-environment, per-flag fan-out) and the projects and environments lookup. Excluded: single-record GETs, share links, SmartCode, website config, deprecated Projects and Features, and the mobile SDK guides.
 
