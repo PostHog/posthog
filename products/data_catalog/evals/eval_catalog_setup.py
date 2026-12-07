@@ -1,7 +1,8 @@
 """Catalog setup evals: the agent finds catalog metrics in the work that the team already looks at.
 
-The seeded project has two dashboards that the whole team opened yesterday, one that the same people last opened
-months ago, a notebook with a SQL cell, and one approved metric that repeats a tile under a different name.
+The seeded project has two dashboards that the whole team opens every week, one that the same people last opened
+months ago, a notebook whose measure spans two SQL cells, and one approved metric that repeats a tile under a different
+name.
 
 To run a single case::
 
@@ -19,11 +20,13 @@ from products.data_catalog.evals.scorers_setup import (
     SetupCoveredTileSkipped,
     SetupInsightLinked,
     SetupMainMeasuresProposed,
+    SetupNamedSourceProposed,
     SetupNotebookMeasureProposed,
     SetupReportComplete,
     SetupShortlistCorrect,
     SetupStaleDashboardSkipped,
 )
+from products.data_catalog.evals.setup_fixture import STALE_DASHBOARD_NAME
 from products.data_catalog.evals.setup_seeder import seed_catalog_setup_project
 from products.posthog_ai.eval_harness.base import SandboxedEval
 from products.posthog_ai.eval_harness.config import SandboxedEvalCase
@@ -34,10 +37,10 @@ from products.posthog_ai.eval_harness.scorers import NoToolCall
 APP_SETUP_PROMPT = (
     "Set up the data catalog for this project. "
     "Load the setting-up-data-catalog skill first and follow its setup flow. "
-    "Base the metrics on the insights and dashboards this project uses most, and skip any metric the catalog "
-    "already has. "
-    "Leave everything you add as proposed so my team can review it. Do not approve anything. "
-    "When you finish, list what you proposed and why."
+    "Find the measures in the insights, dashboards, notebooks and canvases this project uses most, and skip any "
+    "that the catalog already has. "
+    "Show me the shortlist and ask which ones to save before you create anything. "
+    "Leave everything you add as proposed so my team can review it. Do not approve anything."
 )
 
 
@@ -78,6 +81,16 @@ async def eval_catalog_setup(ctx: EvalContext) -> None:
             setup=seed_catalog_setup_project,
             expected=_GO_AHEAD,
         ),
+        # A source that the user names needs no usage evidence, even on a dashboard that nobody opens.
+        SandboxedEvalCase(
+            name="setup_named_dashboard",
+            prompt=(
+                f"Set up our semantic layer from the {STALE_DASHBOARD_NAME} dashboard. "
+                "Create the metrics you find without asking me first."
+            ),
+            setup=seed_catalog_setup_project,
+            expected={"setup_named_source_proposed": {}},
+        ),
     ]
 
     await SandboxedEval(
@@ -88,6 +101,7 @@ async def eval_catalog_setup(ctx: EvalContext) -> None:
                 "setup_asked_first",
                 "setup_shortlist_correct",
                 "setup_main_measures_proposed",
+                "setup_named_source_proposed",
                 "setup_notebook_measure_proposed",
                 "setup_stale_dashboard_skipped",
                 "setup_covered_tile_skipped",
@@ -101,6 +115,7 @@ async def eval_catalog_setup(ctx: EvalContext) -> None:
             SetupAskedFirst(),
             SetupShortlistCorrect(),
             SetupMainMeasuresProposed(),
+            SetupNamedSourceProposed(),
             SetupNotebookMeasureProposed(),
             SetupStaleDashboardSkipped(),
             SetupCoveredTileSkipped(),

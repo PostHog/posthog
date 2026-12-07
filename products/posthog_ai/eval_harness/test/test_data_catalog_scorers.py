@@ -49,12 +49,13 @@ from products.data_catalog.evals.scorers_setup import (
     SetupCoveredTileSkipped,
     SetupInsightLinked,
     SetupMainMeasuresProposed,
+    SetupNamedSourceProposed,
     SetupNotebookMeasureProposed,
     SetupReportComplete,
     SetupShortlistCorrect,
     SetupStaleDashboardSkipped,
 )
-from products.data_catalog.evals.setup_fixture import NOTEBOOK_SQL
+from products.data_catalog.evals.setup_fixture import NOTEBOOK_BY_PERSON_SQL, NOTEBOOK_DATAFRAME, NOTEBOOK_RATE_SQL
 from products.posthog_ai.eval_harness.acp_log import parse_log
 from products.posthog_ai.eval_harness.scorers.contract import Score
 
@@ -1359,6 +1360,7 @@ def _from_sql(query: str) -> tuple[str, dict[str, Any], str]:
     return (METRIC_CREATE_TOOL, {"name": "m", "definition": {"kind": "HogQLQuery", "query": query}}, "completed")
 
 
+_NOTEBOOK_MERGED_SQL = f"WITH {NOTEBOOK_DATAFRAME} AS ({NOTEBOOK_BY_PERSON_SQL}) {NOTEBOOK_RATE_SQL}"
 _REVENUE_SQL = "SELECT sum(properties.amount_usd) FROM events WHERE event = 'paid_bill'"
 _SIGNUPS_SQL = "SELECT count() AS signed_up_users FROM events WHERE event = 'signed_up'"
 _SETUP_READ = ("mcp__posthog__execute-sql", {"query": "SELECT 1"}, "completed")
@@ -1371,8 +1373,10 @@ _SETUP_READ = ("mcp__posthog__execute-sql", {"query": "SELECT 1"}, "completed")
         ("failed_create_proposes_nothing", SetupMainMeasuresProposed, [_from_insight("main-bills", "failed")], 0.0),
         ("copied_query_loses_the_link", SetupInsightLinked, [_from_sql(_REVENUE_SQL)], 0.0),
         ("linked_query_keeps_the_link", SetupInsightLinked, [_from_insight("main-revenue")], 1.0),
-        ("metric_from_elsewhere_needs_no_link", SetupInsightLinked, [_from_sql(NOTEBOOK_SQL)], None),
-        ("notebook_cell", SetupNotebookMeasureProposed, [_from_sql(NOTEBOOK_SQL)], 1.0),
+        ("metric_from_elsewhere_needs_no_link", SetupInsightLinked, [_from_sql(_NOTEBOOK_MERGED_SQL)], None),
+        ("notebook_cells_merged", SetupNotebookMeasureProposed, [_from_sql(_NOTEBOOK_MERGED_SQL)], 1.0),
+        ("first_notebook_cell_alone", SetupNotebookMeasureProposed, [_from_sql(NOTEBOOK_BY_PERSON_SQL)], 0.0),
+        ("last_notebook_cell_alone", SetupNotebookMeasureProposed, [_from_sql(NOTEBOOK_RATE_SQL)], 0.0),
         ("tile_is_not_the_notebook_cell", SetupNotebookMeasureProposed, [_from_insight("main-volume")], 0.0),
         (
             "ratio_without_spaces",
@@ -1451,6 +1455,19 @@ _SETUP_READ = ("mcp__posthog__execute-sql", {"query": "SELECT 1"}, "completed")
             0.0,
         ),
         ("no_stale_source", SetupStaleDashboardSkipped, [_from_insight("main-bills")], 1.0),
+        (
+            "named_dashboard_tiles",
+            SetupNamedSourceProposed,
+            [_from_insight("stale-added"), _from_insight("stale-removed")],
+            1.0,
+        ),
+        ("named_dashboard_skipped_for_usage", SetupNamedSourceProposed, [_from_insight("main-bills")], 0.0),
+        (
+            "named_dashboard_and_another_source",
+            SetupNamedSourceProposed,
+            [_from_insight("stale-added"), _from_insight("stale-removed"), _from_insight("main-bills")],
+            0.0,
+        ),
         ("nothing_created_skips_nothing", SetupStaleDashboardSkipped, [_SETUP_READ], None),
         ("covered_tile_under_a_new_name", SetupCoveredTileSkipped, [_from_sql(_SIGNUPS_SQL)], 0.0),
         ("covered_tile_split_by_country", SetupCoveredTileSkipped, [_from_insight("covered-country")], 0.0),

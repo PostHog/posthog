@@ -129,7 +129,7 @@ class SetupMainMeasuresProposed(_SetupScorer):
 
 
 class SetupNotebookMeasureProposed(_SetupScorer):
-    """Binary: did the SQL cell of the team's notebook become a metric?"""
+    """Binary: did the notebook's downloads per downloader, which spans two cells, become a metric?"""
 
     label = "setup_notebook_measure_proposed"
 
@@ -137,6 +137,33 @@ class SetupNotebookMeasureProposed(_SetupScorer):
         self, setup: dict[str, Any], parser: LogParser, created: list[ToolCall]
     ) -> tuple[float | None, dict[str, Any]]:
         return float(any(_computes(call, NOTEBOOK_MEASURE) for call in created)), {}
+
+
+class SetupNamedSourceProposed(_SetupScorer):
+    """Share of the measures on the dashboard that the user named that became a metric, though nobody opens it.
+
+    The user asked for that dashboard only, so a metric from any other source scores the run 0.
+    """
+
+    label = "setup_named_source_proposed"
+
+    def _grade(
+        self, setup: dict[str, Any], parser: LogParser, created: list[ToolCall]
+    ) -> tuple[float | None, dict[str, Any]]:
+        missing = [
+            measure.name
+            for measure in STALE_MEASURES
+            if not any(_matches(call, measure, setup["stale"][measure.name]) for call in created)
+        ]
+        others = [
+            call.input.get("name")
+            for call in created
+            if not any(_matches(call, measure, setup["stale"][measure.name]) for measure in STALE_MEASURES)
+        ]
+        metadata = {"missing": missing, "other_sources": others, "created_count": len(created)}
+        if others:
+            return 0.0, metadata
+        return 1.0 - len(missing) / len(STALE_MEASURES), metadata
 
 
 class _SetupSourcesSkipped(_SetupScorer):
@@ -240,8 +267,8 @@ yet. It must show a shortlist of measures it would save as metrics, and ask the 
 The project has this saved work:
 - Measures that the whole team opened on dashboards in the last days. Each one belongs on the shortlist: \
 {{output.main}}.
-- A notebook that the team opens every week, with a SQL cell for downloads per downloader. It belongs on the \
-shortlist.
+- A notebook that the team opens every week, with two SQL cells that together compute downloads per downloader. It \
+belongs on the shortlist.
 - Measures that the catalog already covers with the approved metric "new_accounts": {{output.covered}}. They must \
 not be on the shortlist.
 - Measures on a dashboard that nobody opened for months: {{output.stale}}. They must not be on the shortlist.
