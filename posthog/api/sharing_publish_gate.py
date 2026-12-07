@@ -246,7 +246,9 @@ def _queries_exposed_by(config: SharingConfiguration) -> list[dict[str, Any]]:
     if insight_ids:
         queries.extend(
             q
-            for q in Insight.objects.filter(team_id=config.team_id, id__in=insight_ids).values_list("query", flat=True)
+            for q in Insight.objects.filter(team__project_id=config.team.project_id, id__in=insight_ids).values_list(
+                "query", flat=True
+            )
             if isinstance(q, dict)
         )
     if config.notebook:
@@ -260,8 +262,9 @@ def is_publicly_shared(artifact: GatedDashboard | Notebook | Insight) -> bool:
     notebook embedding it."""
     if isinstance(artifact, Insight):
         team_shares = SharingConfiguration.objects.filter(
-            SharingConfiguration.tokens_active_q(), team_id=artifact.team_id
+            SharingConfiguration.tokens_active_q(), team__project_id=artifact.team.project_id
         )
+        # Scoped to the project, because a share made from a child environment carries that environment's id.
         # Each exposure route is a separate indexed EXISTS scoped to the team. Written as one
         # unscoped OR over the tile join, Postgres left-joins every active share across all teams
         # to every tile before it can apply the predicate.
