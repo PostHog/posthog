@@ -9,21 +9,24 @@ with this run's token and SES key id; SKILL.md describes its checks and limits.
 from __future__ import annotations
 
 import os
+import re
 import sys
 import hmac
 import json
 import time
 import uuid
+import hashlib
 import smtplib
 import argparse
 import threading
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
-from email.message import EmailMessage
+from email.message import EmailMessage, Message
 from email.utils import getaddresses
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl, quote
 
 SEND_EMAIL_PATH = "/v2/email/outbound-emails"
 GET_TENANT_PATH = "/v2/email/tenants/get"
@@ -33,6 +36,44 @@ REQUEST_TIMEOUT_S = 30
 MAX_CONCURRENT_REQUESTS = 16
 MAX_ACCEPTED = 1000
 MAILDEV_SMTP = ("127.0.0.1", 1025)
+MAX_CLOCK_SKEW_S = 900
+SIGV4 = re.compile(
+    r"AWS4-HMAC-SHA256 Credential=([^/,\s]+)/(\d{8})/([^/,\s]+)/([^/,\s]+)/aws4_request, ?"
+    r"SignedHeaders=([a-z0-9;-]+), ?Signature=([0-9a-f]{64})"
+)
+
+
+def signature_valid(method: str, target: str, headers: Message, body: bytes, key_id: str, secret: str) -> bool:
+    match = SIGV4.fullmatch(headers.get("Authorization", ""))
+    amz_date = headers.get("X-Amz-Date", "")
+    try:
+        signed_at = datetime.strptime(amz_date, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+    except ValueError:
+        return False
+    if match is None or abs((datetime.now(UTC) - signed_at).total_seconds()) > MAX_CLOCK_SKEW_S:
+        return False
+    credential, day, region, service, signed_headers, signature = match.groups()
+    names = signed_headers.split(";")
+    if not hmac.compare_digest(credential, key_id) or day != amz_date[:8] or "host" not in names:
+        return False
+    path, _, query = target.partition("?")
+    canonical_query = "&".join(
+        sorted(f"{quote(name, safe='-_.~')}={quote(value, safe='-_.~')}" for name, value in parse_qsl(query, True))
+    )
+    canonical_headers = "".join(
+        f"{name}:{','.join(' '.join(value.split()) for value in headers.get_all(name) or [])}\n" for name in names
+    )
+    canonical_request = "\n".join(
+        (method, path, canonical_query, canonical_headers, signed_headers, hashlib.sha256(body).hexdigest())
+    )
+    scope = f"{day}/{region}/{service}/aws4_request"
+    string_to_sign = "\n".join(
+        ("AWS4-HMAC-SHA256", amz_date, scope, hashlib.sha256(canonical_request.encode()).hexdigest())
+    )
+    key = f"AWS4{secret}".encode()
+    for part in (day, region, service, "aws4_request"):
+        key = hmac.new(key, part.encode(), hashlib.sha256).digest()
+    return hmac.compare_digest(hmac.new(key, string_to_sign.encode(), hashlib.sha256).hexdigest(), signature)
 
 
 @dataclass(frozen=True)
@@ -48,17 +89,29 @@ class Accepted:
 
 
 class StandIn:
-    def __init__(self, evidence_dir: Path, tenant: str, token: str, key_id: str) -> None:
+    def __init__(self, evidence_dir: Path, tenant: str, token: str, key_id: str, secret: str) -> None:
         self.log_path = evidence_dir / "ses-standin.jsonl"
         self.mode = "relay"
         self.tenant = tenant
         self.token = token
         self.key_id = key_id
+        self.secret = secret
         self.slots = threading.BoundedSemaphore(MAX_CONCURRENT_REQUESTS)
         self.accepted = 0
         self.tenant_read_at: float | None = None
         self.lock = threading.Lock()
         evidence_dir.mkdir(parents=True, exist_ok=True)
+
+    def reserve(self) -> bool:
+        with self.lock:
+            if self.accepted >= MAX_ACCEPTED:
+                return False
+            self.accepted += 1
+            return True
+
+    def release(self) -> None:
+        with self.lock:
+            self.accepted -= 1
 
     def send(self, request: dict[str, Any]) -> Accepted:
         simple = request["Content"]["Simple"]
@@ -80,7 +133,6 @@ class StandIn:
             tags={tag["Name"]: tag["Value"] for tag in request.get("EmailTags", [])},
         )
         with self.lock:
-            self.accepted += 1
             with self.log_path.open("a") as log:
                 log.write(json.dumps(asdict(record)) + "\n")
         return record
@@ -141,6 +193,13 @@ def make_handler(standin: StandIn) -> type[BaseHTTPRequestHandler]:
                 self._reply(413, {"message": f"Content-Length must be 0 to {MAX_BODY_BYTES}"}, "BadRequestException")
                 return
             body = self.rfile.read(length)
+            if self.path != "/_standin/mode" and not signature_valid(
+                "POST", self.path, self.headers, body, standin.key_id, standin.secret
+            ):
+                self._reply(
+                    403, {"message": "the request is not signed with this run's SES key"}, "AccessDeniedException"
+                )
+                return
             if self.path == "/_standin/mode":
                 mode = json.loads(body or b"{}").get("mode")
                 if mode not in MODES:
@@ -159,15 +218,17 @@ def make_handler(standin: StandIn) -> type[BaseHTTPRequestHandler]:
             if self.path != SEND_EMAIL_PATH:
                 self._reply(404, {"message": f"No such operation: POST {self.path}"}, "UnknownOperationException")
                 return
-            if standin.accepted >= MAX_ACCEPTED:
+            if not standin.reserve():
                 self._reply(429, {"message": f"at most {MAX_ACCEPTED} sends per run"}, "LimitExceededException")
                 return
             try:
                 record = standin.send(json.loads(body))
             except (KeyError, TypeError, ValueError) as error:
+                standin.release()
                 self._reply(400, {"message": f"Malformed SendEmail request: {error}"}, "BadRequestException")
                 return
             except OSError as error:
+                standin.release()
                 self._reply(500, {"message": f"Relay to maildev failed: {error}"}, "InternalFailure")
                 return
             self._reply(200, {"MessageId": record.message_id})
@@ -197,9 +258,10 @@ def main() -> None:
     args = parser.parse_args()
     token = os.environ.get("VERIFY_WORKFLOWS_STANDIN_TOKEN", "")
     key_id = os.environ.get("SES_ACCESS_KEY_ID", "")
-    if not token or not key_id.startswith("VERIFYWORKFLOWS"):
-        parser.error("start the stand-in through `control launch`, which sets its token and the run's SES key id")
-    standin = StandIn(args.evidence_dir, args.tenant, token, key_id)
+    secret = os.environ.get("SES_SECRET_ACCESS_KEY", "")
+    if not token or not secret or not key_id.startswith("VERIFYWORKFLOWS"):
+        parser.error("start the stand-in through `control launch`, which sets its token and the run's SES key")
+    standin = StandIn(args.evidence_dir, args.tenant, token, key_id, secret)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(standin))
     sys.stderr.write(f"ses-standin listening on 127.0.0.1:{args.port}, mode relay\n")
     server.serve_forever()

@@ -8,6 +8,7 @@ Run it through `scripts/control`, which puts it in the repository's Flox environ
 from __future__ import annotations
 
 import os
+import re
 import sys
 import copy
 import json
@@ -20,7 +21,7 @@ import hashlib
 import secrets
 import argparse
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -35,6 +36,7 @@ STATE_HOME = Path(os.environ.get("VERIFY_WORKFLOWS_HOME", Path.home() / ".local/
 CURRENT = STATE_HOME / "current"
 
 DJANGO = "http://localhost:8010"
+DJANGO_PORT = 8000
 CDP_API = "http://127.0.0.1:6738"
 SANDBOX_WORKER_PORT = 6760
 SANDBOX_WORKER = f"http://127.0.0.1:{SANDBOX_WORKER_PORT}"
@@ -65,6 +67,7 @@ SANDBOX_ENV = {
     "INTERNAL_API_SECRET_FALLBACKS": "",
 }
 DATABASE_WORDS = {"DATABASE", "DB", "POSTGRES", "POSTGRESQL", "CLICKHOUSE", "PG", "RDS"}
+WILDCARD_HOSTS = {"*", "0.0.0.0", "[::]"}
 LAUNCH_ENV_FILES = (".env.local", ".env.development", ".env.services")
 INVOCATION_TIMEOUT_S = 120
 HEALTH = {
@@ -189,17 +192,50 @@ def require_this_checkout(state: dict[str, Any]) -> None:
         )
 
 
+def own_phrocs_pids(directory: Path) -> set[int]:
+    listed = subprocess.run(["pgrep", "-af", "phrocs"], capture_output=True, text=True).stdout
+    config = str(directory / "phrocs.yaml")
+    return {int(line.split(maxsplit=1)[0]) for line in listed.splitlines() if config in line}
+
+
 def own_stack_running(directory: Path) -> bool:
-    phrocs = subprocess.run(["pgrep", "-af", "phrocs"], capture_output=True, text=True).stdout
-    return str(directory / "phrocs.yaml") in phrocs
+    return bool(own_phrocs_pids(directory))
 
 
-def require_own_stack(directory: Path) -> None:
-    if not own_stack_running(directory):
+def parent_pid(pid: int) -> int:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return 0
+    return int(stat.rpartition(")")[2].split()[1])
+
+
+def descends_from(pid: int, ancestors: set[int]) -> bool:
+    seen: set[int] = set()
+    while pid > 1 and pid not in seen:
+        if pid in ancestors:
+            return True
+        seen.add(pid)
+        pid = parent_pid(pid)
+    return False
+
+
+def own_django(directory: Path) -> str:
+    owners = own_phrocs_pids(directory)
+    if not owners:
         raise ControlError(
-            "This run's stack is not running, so another service may answer on localhost:8010, and the run's API key "
-            "goes only to its own stack. Launch a new run."
+            "This run's stack is not running, and the run's API key goes only to its own stack. Launch a new run."
         )
+    listeners = subprocess.run(["ss", "-ltnpH", f"sport = :{DJANGO_PORT}"], capture_output=True, text=True).stdout
+    for line in listeners.splitlines():
+        fields = line.split()
+        if len(fields) > 3 and any(descends_from(int(pid), owners) for pid in re.findall(r"pid=(\d+)", line)):
+            host = fields[3].rpartition(":")[0]
+            return f"http://{'127.0.0.1' if host in WILDCARD_HOSTS else host}:{DJANGO_PORT}"
+    raise ControlError(
+        f"No process of this run's stack listens on port {DJANGO_PORT}, so the run's API key stays unsent. "
+        "Run `control doctor`, or launch a new run."
+    )
 
 
 def listening(port: int) -> bool:
@@ -250,17 +286,25 @@ def is_database_setting(name: str) -> bool:
     return name.startswith("PG") or not DATABASE_WORDS.isdisjoint(name.split("_"))
 
 
+def is_pinned_setting(name: str) -> bool:
+    return is_database_setting(name) or name.startswith("KAFKA_")
+
+
 def refuse_local_database_settings() -> None:
-    names = sorted({name for name, _ in env_file_entries(REPO_ROOT / ".env.local") if is_database_setting(name)})
+    names = sorted({name for name, _ in env_file_entries(REPO_ROOT / ".env.local") if is_pinned_setting(name)})
     if names:
         raise ControlError(
-            f".env.local sets {', '.join(names)}. The run pins every database setting to the dev stack's, "
+            f".env.local sets {', '.join(names)}. The run pins every database and Kafka setting to the dev stack's, "
             "since its email-sandbox worker takes every job in its queue: remove these and run the command again."
         )
 
 
+def has_unrevoked_key(state: dict[str, Any]) -> bool:
+    return bool(state.get("user_id") or state.get("seed_organization")) and not state.get("api_keys_revoked")
+
+
 def pinned_env(base: dict[str, str]) -> dict[str, str]:
-    env = {name: value for name, value in base.items() if not is_database_setting(name)}
+    env = {name: value for name, value in base.items() if not is_pinned_setting(name)}
     for file_name in LAUNCH_ENV_FILES:
         for name, value in env_file_entries(REPO_ROOT / file_name):
             if not env.get(name) and "op://" not in value:
@@ -269,10 +313,10 @@ def pinned_env(base: dict[str, str]) -> dict[str, str]:
 
 
 def cmd_launch(args: argparse.Namespace) -> int:
-    refuse_local_database_settings()
     previous = load_state() if CURRENT.exists() else {}
-    if previous.get("user_id") and not previous.get("api_keys_revoked"):
+    if has_unrevoked_key(previous):
         raise ControlError(f"Run {previous['run_id']} still has an unrevoked API key: run `control cleanup` first.")
+    refuse_local_database_settings()
     for port in (8000, 6738, SANDBOX_WORKER_PORT, SES_STANDIN_PORT, *MAILDEV_PORTS):
         if listening(port):
             raise ControlError(
@@ -417,19 +461,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     changed = f"checkout changed since launch ({launched.get('head', '?')[:12]} -> {current['head'][:12]})"
     check("freshness", fresh, "checkout unchanged since launch" if fresh else f"{changed}: see Doctor in SKILL.md")
 
-    if state.get("team_id") and not own:
-        check("test-sender", False, "not checked: the stack is not this run's, so the run's API key stays unsent")
-    elif state.get("team_id"):
-        status, body = http(
-            "GET", f"{DJANGO}/api/projects/{state['team_id']}/workflow_email_sandbox/status/", token=state["api_key"]
-        )
-        ok = (
-            status == 200
-            and body.get("adoption_enabled") is True
-            and body.get("from_address") == TEST_SENDER_ADDRESS
-            and bool(body.get("integration_id"))
-        )
-        check("test-sender", ok, f"status -> {status}: {json.dumps(body)[:300]}")
+    if state.get("team_id"):
+        check_test_sender(directory, state, check)
     else:
         check("test-sender", True, "not seeded yet: run `control seed`")
 
@@ -438,6 +471,30 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print(f"{'ok  ' if item['ok'] else 'FAIL'} {item['check']}: {item['detail']}")
     print(f"evidence: {path}")
     return 0 if all(item["ok"] for item in checks) else 1
+
+
+def check_test_sender(directory: Path, state: dict[str, Any], check: Callable[[str, bool, str], None]) -> None:
+    try:
+        django = own_django(directory)
+    except ControlError as stranger:
+        check("test-sender", False, f"not checked: {stranger}")
+        return
+    if not answers("django", f"{django}/_health")[0]:
+        check(
+            "test-sender", False, f"not checked: this run's Django at {django} is not healthy, so the key stays unsent"
+        )
+        return
+    status, body = http(
+        "GET", f"{django}/api/projects/{state['team_id']}/workflow_email_sandbox/status/", token=state["api_key"]
+    )
+    ok = (
+        status == 200
+        and isinstance(body, dict)
+        and body.get("adoption_enabled") is True
+        and body.get("from_address") == TEST_SENDER_ADDRESS
+        and bool(body.get("integration_id"))
+    )
+    check("test-sender", ok, f"status -> {status}: {json.dumps(body)[:300]}")
 
 
 def sandbox_action(action_id: str, subject: str) -> dict[str, Any]:
@@ -524,11 +581,18 @@ def cmd_seed(args: argparse.Namespace) -> int:
             f"This run already seeded team {state.get('team_id')}: send against it, or run `control cleanup` "
             "and launch a new run."
         )
-    require_own_stack(run_dir())
+    if state.get("seed_organization"):
+        raise ControlError(
+            "An earlier seed of this run did not finish and may have left an API key: run `control cleanup`, "
+            "then launch a new run."
+        )
+    django = own_django(run_dir())
+    state["seed_organization"] = f"verify-workflows {state['run_id']} {secrets.token_hex(8)}"
+    save_state(state)
     status, body = http(
         "POST",
-        f"{DJANGO}/api/setup_test/organization_with_team/",
-        {"skip_onboarding": True, "no_demo_data": True},
+        f"{django}/api/setup_test/organization_with_team/",
+        {"skip_onboarding": True, "no_demo_data": True, "organization_name": state["seed_organization"]},
         timeout=120,
     )
     if status != 200 or not isinstance(body, dict) or "result" not in body:
@@ -552,15 +616,27 @@ def cmd_seed(args: argparse.Namespace) -> int:
     if updated.splitlines()[-1] != "1":
         raise ControlError(f"could not mark user {state['user_id']} verified: {updated}")
 
+    recipient = f"verify-recipient-{secrets.token_hex(8)}@example.com"
+    joined = django_shell(
+        "from posthog.models import Organization, User; "
+        f"user = User.objects.create_and_join(Organization.objects.get(id={state['organization_id']!r}), "
+        f"{recipient!r}, None, first_name='Verification recipient'); "
+        "user.set_unusable_password(); user.is_email_verified = True; user.save(); print(user.email)"
+    )
+    if joined.splitlines()[-1] != recipient:
+        raise ControlError(f"could not add the verified recipient {recipient}: {joined}")
+    state["recipient_email"] = recipient
+    save_state(state)
+
     team = state["team_id"]
     token = state["api_key"]
-    status, body = http("POST", f"{DJANGO}/api/projects/{team}/workflow_email_sandbox/provision/", {}, token)
+    status, body = http("POST", f"{django}/api/projects/{team}/workflow_email_sandbox/provision/", {}, token)
     write_evidence("seed-provision.json", {"status": status, "body": body})
     if status not in (200, 201):
         raise ControlError(f"setting up the test sender failed: {status} {body}")
 
     action_id = f"action_email_sandbox_{uuid.uuid4()}"
-    status, body = http("POST", f"{DJANGO}/api/projects/{team}/hog_flows/", workflow_body(action_id, "seed"), token)
+    status, body = http("POST", f"{django}/api/projects/{team}/hog_flows/", workflow_body(action_id, "seed"), token)
     write_evidence("seed-workflow.json", {"status": status, "body": body})
     if status not in (200, 201):
         raise ControlError(f"creating the workflow failed: {status} {json.dumps(body)[:1500]}")
@@ -574,7 +650,7 @@ def cmd_send(args: argparse.Namespace) -> int:
     state = load_state()
     if not state.get("workflow_id"):
         raise ControlError("Not seeded: run `control seed` first.")
-    require_own_stack(run_dir())
+    django = own_django(run_dir())
     subject = (args.subject or "").strip() or f"verify-workflows {state['run_id']} send {len(state['sends']) + 1}"
     if any(ord(char) < 32 or ord(char) == 127 or char in "{}\ufeff" for char in subject):
         raise ControlError(
@@ -584,7 +660,7 @@ def cmd_send(args: argparse.Namespace) -> int:
         raise ControlError(f"send {subject!r} exists in this run: give each send a unique subject")
     team = state["team_id"]
     status, workflow = http(
-        "GET", f"{DJANGO}/api/projects/{team}/hog_flows/{state['workflow_id']}/", token=state["api_key"]
+        "GET", f"{django}/api/projects/{team}/hog_flows/{state['workflow_id']}/", token=state["api_key"]
     )
     if status != 200 or not isinstance(workflow, dict):
         raise ControlError(f"reading the workflow failed: {status}")
@@ -614,7 +690,7 @@ def cmd_send(args: argparse.Namespace) -> int:
             },
             "person": {
                 "id": str(uuid.uuid4()),
-                "properties": {"email": state["user_email"]},
+                "properties": {"email": state["recipient_email"]},
                 "name": "Verification recipient",
                 "url": f"{DJANGO}/project/{team}",
             },
@@ -633,7 +709,7 @@ def cmd_send(args: argparse.Namespace) -> int:
     sent_at = datetime.now(UTC).isoformat()
     status, body = http(
         "POST",
-        f"{DJANGO}/api/projects/{team}/hog_flows/{state['workflow_id']}/invocations/",
+        f"{django}/api/projects/{team}/hog_flows/{state['workflow_id']}/invocations/",
         payload,
         state["api_key"],
         timeout=INVOCATION_TIMEOUT_S,
@@ -779,26 +855,40 @@ def cmd_check(args: argparse.Namespace) -> int:
     return code
 
 
-def revoke_api_keys(state: dict[str, Any], own: bool) -> None:
-    user = f"User.objects.filter(id={int(state['user_id'])}, email={state['user_email']!r})"
-    keys = f"PersonalAPIKey.objects.filter(user_id={int(state['user_id'])}, user__email={state['user_email']!r})"
+def revoke_api_keys(state: dict[str, Any], django: str | None) -> None:
+    if state.get("user_id"):
+        users = f"User.objects.filter(id={int(state['user_id'])}, email={state['user_email']!r})"
+        keys = f"PersonalAPIKey.objects.filter(user_id={int(state['user_id'])}, user__email={state['user_email']!r})"
+    else:
+        organization = f"organization_membership__organization__name={state['seed_organization']!r}"
+        users = f"User.objects.filter({organization})"
+        keys = f"PersonalAPIKey.objects.filter(user__{organization})"
     counts = django_shell(
-        f"from posthog.models import PersonalAPIKey, User; print({user}.count(), {keys}.delete()[0], {keys}.count())"
+        f"from posthog.models import PersonalAPIKey, User; print({users}.count(), {keys}.delete()[0], {keys}.count())"
     ).splitlines()[-1]
-    users, revoked, left = counts.split()
-    if users != "1":
+    found, revoked, left = counts.split()
+    if found != "1" and (state.get("user_id") or found != "0"):
         raise ControlError(
-            f"the seeded user {state['user_id']} is not in the database `manage.py` reached, so the env "
-            "differs from the launch's"
+            f"the seeded user {state.get('user_id') or state['seed_organization']} is not in the database "
+            "`manage.py` reached, so the env differs from the launch's"
         )
     print(f"API keys of the seeded user revoked: {revoked}, left: {left}")
     if left != "0":
         raise ControlError(f"{left} API keys of the seeded user are still in the database")
-    if own and state.get("api_key"):
-        status, _ = http("GET", f"{DJANGO}/api/users/@me/", token=state["api_key"])
+    if django and state.get("api_key"):
+        status, _ = http("GET", f"{django}/api/users/@me/", token=state["api_key"])
         if status not in (401, 403):
             raise ControlError(f"the seeded key still answers HTTP {status} after revocation")
         print(f"the seeded key now answers HTTP {status}")
+
+
+def archive_in_database(state: dict[str, Any]) -> None:
+    django_shell(
+        "from products.workflows.backend.models.hog_flow.hog_flow import HogFlow; "
+        f"print(HogFlow.objects.filter(team_id={int(state['team_id'])}, id={state['workflow_id']!r})"
+        ".update(status='archived'))"
+    )
+    print("workflow archived in the database, since the run's API key is revoked")
 
 
 def cmd_delivery(args: argparse.Namespace) -> int:
@@ -815,15 +905,25 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
     state = load_state()
     failures: list[str] = []
     own = own_stack_running(directory)
+    django, stranger = None, "this run's stack is not running, so the workflow stays unarchived"
+    if own:
+        try:
+            django = own_django(directory)
+        except ControlError as error:
+            stranger = str(error)
     if state.get("workflow_id") and not state.get("workflow_archived"):
-        if not state.get("api_key"):
+        if state.get("api_keys_revoked"):
+            archive_in_database(state)
+            state["workflow_archived"] = True
+            save_state(state)
+        elif not state.get("api_key"):
             failures.append("the workflow is not archived, and the run state has no API key to archive it")
-        elif not own:
-            failures.append("this run's stack is not running, so the workflow stays unarchived")
+        elif not django:
+            failures.append(stranger)
         else:
             status, body = http(
                 "PATCH",
-                f"{DJANGO}/api/projects/{state['team_id']}/hog_flows/{state['workflow_id']}/",
+                f"{django}/api/projects/{state['team_id']}/hog_flows/{state['workflow_id']}/",
                 {"status": "archived"},
                 state["api_key"],
             )
@@ -833,16 +933,16 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
             save_state(state)
             if not archived:
                 failures.append(f"archiving the workflow answered HTTP {status} without an archived workflow")
-    keep_running = own and bool(failures)
-    if not keep_running and state.get("user_id") and not state.get("api_keys_revoked"):
+    if has_unrevoked_key(state):
         try:
-            revoke_api_keys(state, own)
+            revoke_api_keys(state, django)
             state["api_keys_revoked"] = True
         except ControlError as revoke_error:
             failures.append(f"revoking the seeded user's API keys failed: {revoke_error}")
-            keep_running = own
+        save_state(state)
+    keep_running = own and bool(failures)
     if keep_running:
-        print("stack left running, since the next `control cleanup` needs Django")
+        print("stack left running, since the next `control cleanup` may need Django")
     elif own:
         stopped = subprocess.run(["phrocs", "stop", "--timeout", "60"], cwd=REPO_ROOT, check=False)
         if stopped.returncode == 0:
@@ -852,7 +952,10 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
     else:
         print("phrocs is not running this run's config: left alone")
     if not keep_running:
-        subprocess.run(["docker", "rm", "-f", maildev_container(directory.name)], capture_output=True, check=False)
+        container = maildev_container(directory.name)
+        removed = subprocess.run(["docker", "rm", "-f", container], capture_output=True, text=True, check=False)
+        if removed.returncode != 0 and "No such container" not in removed.stderr:
+            failures.append(f"`docker rm -f {container}` exited {removed.returncode}: {removed.stderr.strip()[-300:]}")
     if not failures:
         state.pop("api_key", None)
     save_state(state)
