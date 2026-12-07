@@ -432,19 +432,23 @@ class OrganizationSerializer(
         ip_restrictions = validated_data.pop("ip_restrictions", None)
         ip_restrictions_enabled = validated_data.pop("ip_restrictions_enabled", None)
         with transaction.atomic():
-            # Support can lock AI off, and another admin can toggle exclusive membership, while this request
-            # is in flight. Read the stored values under a row lock so an approval cannot slip past the lock,
-            # and so saving the stale instance cannot undo either change.
+            # Support can lock AI off, another admin can toggle exclusive membership, and billing can change the
+            # entitlements while this request is in flight. Read the stored values under a row lock so an approval
+            # cannot slip past the lock, and so saving the stale instance cannot undo any of these changes.
             (
                 instance.is_ai_data_processing_locked,
                 instance.is_ai_data_processing_approved,
                 instance.enforce_exclusive_membership,
+                instance.available_product_features,
             ) = (
                 # nosemgrep: hot-parent-row-select-for-update -- the organization row is the resource being changed
                 Organization.objects.select_for_update()
                 .filter(pk=instance.pk)
                 .values_list(
-                    "is_ai_data_processing_locked", "is_ai_data_processing_approved", "enforce_exclusive_membership"
+                    "is_ai_data_processing_locked",
+                    "is_ai_data_processing_approved",
+                    "enforce_exclusive_membership",
+                    "available_product_features",
                 )
                 .get()
             )

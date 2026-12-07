@@ -849,7 +849,8 @@ class ExclusiveMembershipError(exceptions.ValidationError):
         self.reason = reason
         self.organization_name = organization_name
         if reason == ExclusiveMembershipReason.TARGET_RESTRICTED:
-            message = f"{organization_name} only allows people who aren't members of any other organization. Leave your other organizations, then try again."
+            # The person is not a member of the target organization yet, so the message does not name it.
+            message = "This organization only allows people who aren't members of any other organization. Leave your other organizations, then try again."
         else:
             message = f"{organization_name} doesn't let its members join or create other organizations. Ask an admin of {organization_name} for help."
         self.message = message

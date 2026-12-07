@@ -525,6 +525,10 @@ class TestOrganizationMembersAPI(APIBaseTest, QueryMatchingTest):
         for email in ("both-a@posthog.com", "both-b@posthog.com"):
             User.objects.create_and_join(self.organization, email, None).join(organization=other_organization)
         User.objects.create_and_join(self.organization, "only@posthog.com", None)
+        deactivated = User.objects.create_and_join(self.organization, "deactivated@posthog.com", None)
+        deactivated.join(organization=other_organization)
+        deactivated.is_active = False
+        deactivated.save()
 
         response = self.client.get("/api/organizations/@current/members/in_other_organizations/?limit=1")
 

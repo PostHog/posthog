@@ -411,7 +411,10 @@ class TestOrganizationAPI(APIBaseTest):
         self.organization_membership.save()
         stale = Organization.objects.get(id=self.organization.id)
         Organization.objects.filter(id=self.organization.id).update(
-            is_ai_data_processing_locked=True, is_ai_data_processing_approved=False, enforce_exclusive_membership=True
+            is_ai_data_processing_locked=True,
+            is_ai_data_processing_approved=False,
+            enforce_exclusive_membership=True,
+            available_product_features=[{"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}],
         )
 
         with patch.object(OrganizationViewSet, "get_object", return_value=stale):
@@ -423,6 +426,7 @@ class TestOrganizationAPI(APIBaseTest):
         self.assertTrue(self.organization.is_ai_data_processing_locked)
         self.assertFalse(self.organization.is_ai_data_processing_approved)
         self.assertTrue(self.organization.enforce_exclusive_membership)
+        self.assertTrue(self.organization.is_feature_available(AvailableFeature.MEMBER_GOVERNANCE))
 
     def test_locking_in_the_organization_admin_turns_ai_data_processing_off(self):
         form = OrganizationAdminForm(instance=self.organization)

@@ -414,7 +414,9 @@ class OrganizationMemberViewSet(
             raise exceptions.PermissionDenied("Member governance is not available for this organization.")
         organization_id = self.organization.id
         users = (
-            User.objects.filter(organization_membership__organization_id=organization_id)
+            User.objects.filter(
+                pk__in=organization_members_base_queryset().filter(organization_id=organization_id).values("user_id")
+            )
             .filter(
                 Exists(
                     OrganizationMembership.objects.filter(user_id=OuterRef("id")).exclude(
