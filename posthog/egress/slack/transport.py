@@ -3,7 +3,9 @@ from typing import Any
 import requests
 
 from posthog.egress.slack.observability import record_slack_api_response, slack_egress
-from posthog.egress.transport.transport import RecordedEgressClient
+from posthog.egress.transport.transport import RecordedEgressClient, api_url
+
+_API_URL = "https://slack.com/api"
 
 
 class SlackClient(RecordedEgressClient):
@@ -40,7 +42,7 @@ class SlackClient(RecordedEgressClient):
 
 def slack_request(
     method: str,
-    url: str,
+    path: str,
     *,
     source: str,
     endpoint: str,
@@ -50,13 +52,45 @@ def slack_request(
     session: requests.Session | None = None,
     **kwargs: Any,
 ) -> requests.Response:
+    """Send one recorded Slack Web API call to ``https://slack.com/api`` + ``path``, for example
+    ``/chat.postMessage``."""
     return SlackClient(app_id).request(
         method,
-        url,
+        api_url(_API_URL, path),
         source=source,
         scope=workspace_id or None,
         endpoint=endpoint,
         timeout=timeout,
         session=session,
         **kwargs,
+    )
+
+
+def slack_file_request(
+    method: str,
+    url: str,
+    *,
+    source: str,
+    endpoint: str,
+    app_id: str = "unknown",
+    headers: dict[str, str] | None = None,
+    timeout: float | tuple[float, float] | None = None,
+    allow_redirects: bool = True,
+    stream: bool = False,
+) -> requests.Response:
+    """Send one recorded request to a Slack file URL, such as a ``url_private_download``.
+
+    Slack returns a different file URL for each file, on file hosts that redirect, so this helper takes
+    the full URL. The caller checks the host against its allowlist before each call.
+    """
+    return SlackClient(app_id).request(
+        method,
+        url,
+        source=source,
+        scope=None,
+        endpoint=endpoint,
+        headers=headers,
+        timeout=timeout,
+        allow_redirects=allow_redirects,
+        stream=stream,
     )

@@ -7,7 +7,8 @@ from prometheus_client import REGISTRY
 from posthog.egress.vercel import vercel_request
 from posthog.egress.vercel.observability import normalize_vercel_endpoint
 
-ITEM_URL = "https://api.vercel.com/v1/installations/icfg_example/resources/42/experimentation/items/checkout-redesign"
+ITEM_PATH = "/v1/installations/icfg_example/resources/42/experimentation/items/checkout-redesign"
+ITEM_URL = f"https://api.vercel.com{ITEM_PATH}"
 ITEM_ENDPOINT = "/v1/installations/{id}/resources/{id}/experimentation/items/{id}"
 
 
@@ -30,7 +31,7 @@ class TestVercelTransport(SimpleTestCase):
 
         vercel_request(
             "PATCH",
-            ITEM_URL,
+            ITEM_PATH,
             source="test",
             installation_id="icfg_example",
             headers={"Authorization": "Bearer vercel_secret_token"},

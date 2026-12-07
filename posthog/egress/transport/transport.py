@@ -78,6 +78,18 @@ def _refuse_unless_unscoped_calls_skip_gate(*, egress_domain: str, unscoped_call
     )
 
 
+def api_url(base_url: str, path: str) -> str:
+    """Join a domain's private host constant and a caller's path, such as ``/v1/search``.
+
+    A domain helper takes a path and calls this, so the vendor host stays inside the domain package,
+    where the ``vendor-api-hosts-go-through-egress`` semgrep rule allows it. A path that names a host
+    would send the caller's credentials to that host, so it raises ``ValueError`` before any request.
+    """
+    if not path.startswith("/") or "://" in path:
+        raise ValueError(f"Egress helpers take an API path that starts with '/', got {path!r}")
+    return f"{base_url}{path}"
+
+
 class _EgressHooks:
     """The hooks every transport shares, sync or async. Subclasses set ``observability``."""
 
