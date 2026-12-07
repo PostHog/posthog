@@ -170,12 +170,6 @@ from products.notifications.backend.facade.api import (
     TargetType,
     create_notification,
 )
-from products.session_replay.backend.facade.api import (
-    parse_feature_to_entitlement,
-    retention_violates_entitlement,
-    validate_retention_period,
-)
-from products.session_replay.backend.facade.contracts import VALID_RETENTION_PERIODS
 
 logger = structlog.get_logger(__name__)
 
@@ -346,24 +340,6 @@ def update_team_feature_flag_policy_config(team: Team, validated_data: dict[str,
         for field in TeamFeatureFlagPolicyConfigSerializer.Meta.fields
     }
     capture_team_config_diff(team, "feature_flag_policy_config", old_config, new_config, context=context)
-
-
-def verify_team_session_recording_retention_period(team: Team, new_retention_period: str) -> None:
-    retention_feature = team.organization.get_available_feature(AvailableFeature.SESSION_REPLAY_DATA_RETENTION)
-    highest_retention_entitlement = parse_feature_to_entitlement(retention_feature)
-
-    if highest_retention_entitlement is None:
-        raise exceptions.APIException(detail="Invalid retention entitlement.")  # HTTP 500
-
-    if not validate_retention_period(new_retention_period):
-        raise exceptions.ValidationError(  # HTTP 400
-            f"Must provide a valid retention period. Options are: {VALID_RETENTION_PERIODS}."
-        )
-
-    if retention_violates_entitlement(new_retention_period, highest_retention_entitlement):
-        raise exceptions.PermissionDenied(  # HTTP 403
-            f"This organization does not have permission to set retention period of length '{new_retention_period}' - longest allowable retention period is '{highest_retention_entitlement}'."
-        )
 
 
 def team_default_release_conditions_view(team: Team, request: request.Request) -> response.Response:
@@ -1252,6 +1228,11 @@ class ProjectBackwardCompatSerializer(
         serializers.raise_errors_on_nested_writes("create", self, validated_data)
         request = self.context["request"]
 
+        if "session_recording_retention_period" in validated_data:
+            session_recording_settings.verify_session_recording_retention_entitlement(
+                self.context["view"].organization, validated_data["session_recording_retention_period"]
+            )
+
         if "week_start_day" not in validated_data:
             country_code = get_geoip_properties(get_ip_address(request)).get("$geoip_country_code", None)
             if country_code:
@@ -1353,7 +1334,9 @@ class ProjectBackwardCompatSerializer(
             dashboards_api.set_home_tab_dashboard(team_id=team.id, dashboard_id=home_tab_dashboard_id)
 
         if "session_recording_retention_period" in validated_data:
-            verify_team_session_recording_retention_period(team, validated_data["session_recording_retention_period"])
+            session_recording_settings.verify_session_recording_retention_entitlement(
+                team.organization, validated_data["session_recording_retention_period"]
+            )
 
         if "survey_config" in validated_data:
             if team.survey_config is not None and validated_data.get("survey_config") is not None:

@@ -658,6 +658,50 @@ class TestProjectAPI(team_api_test_factory()):  # type: ignore
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("retention_days must be one of", response.json()["detail"])
 
+    @parameterized.expand(
+        [
+            ("above_entitlement", True, "/api/projects/", "5y", status.HTTP_403_FORBIDDEN),
+            (
+                "above_entitlement_org_route",
+                True,
+                "/api/organizations/{org}/projects/",
+                "5y",
+                status.HTTP_403_FORBIDDEN,
+            ),
+            ("within_entitlement", True, "/api/projects/", "1y", status.HTTP_201_CREATED),
+            ("self_hosted_without_billing", False, "/api/projects/", "5y", status.HTTP_201_CREATED),
+        ]
+    )
+    def test_project_creation_checks_replay_retention_entitlement(
+        self, _name: str, cloud: bool, url: str, retention_period: str, expected_status: int
+    ) -> None:
+        self._set_unlimited_projects()
+        if cloud:
+            self.organization.available_product_features = [
+                *(self.organization.available_product_features or []),
+                {
+                    "key": AvailableFeature.SESSION_REPLAY_DATA_RETENTION,
+                    "name": "Session replay retention",
+                    "limit": 1,
+                    "unit": "year",
+                },
+            ]
+            self.organization.save()
+
+        with self.is_cloud(cloud):
+            response = self.client.post(
+                url.format(org=self.organization.id),
+                {"name": "Replay Project", "session_recording_retention_period": retention_period},
+                format="json",
+            )
+
+        assert response.status_code == expected_status, response.json()
+        assert Team.objects.filter(organization=self.organization, name="Replay Project").exists() == (
+            expected_status == status.HTTP_201_CREATED
+        )
+        if expected_status == status.HTTP_201_CREATED:
+            assert response.json()["session_recording_retention_period"] == retention_period
+
     def test_member_cannot_create_project_by_default(self):
         self._set_unlimited_projects()
         self.organization_membership.level = OrganizationMembership.Level.MEMBER

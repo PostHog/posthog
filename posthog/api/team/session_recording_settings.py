@@ -6,11 +6,18 @@ from typing import TYPE_CHECKING, Any, Literal
 from rest_framework import exceptions
 from rest_framework.request import Request
 
+from posthog.cloud_utils import is_cloud
+from posthog.constants import AvailableFeature
+from posthog.models.organization import Organization
 from posthog.permissions import get_authenticator_scopes
 from posthog.scopes.checks import scopes_not_covered
 
 from products.feature_flags.backend.session_recording_links import flag_exists_in_project
-from products.session_replay.backend.facade.api import validate_retention_period
+from products.session_replay.backend.facade.api import (
+    parse_feature_to_entitlement,
+    retention_violates_entitlement,
+    validate_retention_period,
+)
 from products.session_replay.backend.facade.contracts import VALID_RETENTION_PERIODS
 
 from . import settings_validation
@@ -259,6 +266,31 @@ def validate_session_recording_retention_period(value: Any) -> Literal["30d", "9
         )
 
     return value
+
+
+def verify_session_recording_retention_entitlement(organization: Organization, retention_period: str) -> None:
+    """Refuse a retention period longer than the organization's plan allows, on create and on update alike."""
+    # Only Cloud billing sets a retention limit. Self-hosted organizations have no limit to check, and new
+    # self-hosted projects already default to the longest period.
+    if not is_cloud():
+        return
+
+    retention_feature = organization.get_available_feature(AvailableFeature.SESSION_REPLAY_DATA_RETENTION)
+    highest_retention_entitlement = parse_feature_to_entitlement(retention_feature)
+
+    if highest_retention_entitlement is None:
+        raise exceptions.APIException(detail="Invalid retention entitlement.")  # HTTP 500
+
+    # Should be validated already, but let's be extra sure to avoid IndexErrors below
+    if not validate_retention_period(retention_period):
+        raise exceptions.ValidationError(  # HTTP 400
+            f"Must provide a valid retention period. Options are: {VALID_RETENTION_PERIODS}."
+        )
+
+    if retention_violates_entitlement(retention_period, highest_retention_entitlement):
+        raise exceptions.PermissionDenied(  # HTTP 403
+            f"This organization does not have permission to set retention period of length '{retention_period}' - longest allowable retention period is '{highest_retention_entitlement}'."
+        )
 
 
 def validate_session_recording_network_payload_capture_config(value) -> dict | None:
