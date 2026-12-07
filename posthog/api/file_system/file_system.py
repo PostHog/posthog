@@ -10,7 +10,7 @@ from typing import Any, Optional, cast
 from zoneinfo import ZoneInfo
 
 from django.apps import apps
-from django.db import connection, models, transaction
+from django.db import OperationalError, connection, models, transaction
 from django.db.models import (
     Case,
     CharField,
@@ -28,6 +28,7 @@ from django.db.models import (
 from django.db.models.functions import Cast, Concat, Lower
 from django.utils import timezone
 
+import psycopg
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import filters, serializers, status, viewsets
 from rest_framework.exceptions import NotFound, PermissionDenied
@@ -81,6 +82,7 @@ from posthog.models.tagged_item import TaggedItem
 from posthog.models.tagged_item_registry import object_column_for
 from posthog.models.team import Team
 from posthog.models.user import User
+from posthog.models.utils import execute_with_timeout
 from posthog.paging import Page, PageRequest
 from posthog.permissions import get_authenticator_scoped_team_ids
 from posthog.scopes.catalog import APIScopeObject
@@ -116,6 +118,10 @@ MAX_META_BYTES = 1_000_000
 # Search-within-Recents scans this many of the user's most-recent views, then the text filter trims
 # them to a page. Bounds the hydration key set so the query stays cheap on heavy view-log histories.
 RECENTS_SEARCH_SCAN_LIMIT = 200
+
+# The most-viewed ranking groups every view of the project in the window. A slow ranking fails at this
+# limit, so it does not hold a database connection for as long as the request runs.
+MOST_VIEWED_TIMEOUT_MS = 30_000
 
 
 def get_file_system_insight_type(query_kind: str | None, legacy_type: str | None) -> str:
@@ -1168,17 +1174,26 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         queryset = self._filter_by_access_control(queryset)
         # The tree filter keeps rows the caller filed and misses resource-wide denials, so the ranking asks for
         # spare candidates and drops every item whose backing object the caller cannot view.
-        candidates = most_viewed_file_system_items(
-            team_id=self.team.id,
-            file_system_queryset=queryset,
-            since=timezone.now() - timedelta(days=query["days"]),
-            day_timezone=self.team.timezone or "UTC",
-            surface=self.file_system_surface,
-            type=query.get("type"),
-            exclude_types=[*RETIRED_FILE_SYSTEM_TYPES, *UNFILED_FILE_SYSTEM_TYPES, "folder", "task"],
-            limit=query["limit"] * 2,
-            order_by=query["order_by"],
-        )
+        try:
+            with execute_with_timeout(MOST_VIEWED_TIMEOUT_MS):
+                candidates = most_viewed_file_system_items(
+                    team_id=self.team.id,
+                    file_system_queryset=queryset,
+                    since=timezone.now() - timedelta(days=query["days"]),
+                    day_timezone=self.team.timezone or "UTC",
+                    surface=self.file_system_surface,
+                    type=query.get("type"),
+                    exclude_types=[*RETIRED_FILE_SYSTEM_TYPES, *UNFILED_FILE_SYSTEM_TYPES, "folder", "task"],
+                    limit=query["limit"] * 2,
+                    order_by=query["order_by"],
+                )
+        except OperationalError as err:
+            if not isinstance(err.__cause__, psycopg.errors.QueryCanceled):
+                raise
+            return Response(
+                {"detail": "Ranking the most viewed items timed out. Use fewer days and try again."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
         items = self._viewable_most_viewed(candidates)[: query["limit"]]
         return Response(FileSystemMostViewedSerializer(items, many=True).data)
 

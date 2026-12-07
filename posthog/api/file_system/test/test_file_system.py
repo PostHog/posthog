@@ -172,6 +172,20 @@ class TestFileSystemAPI(APIBaseTest):
             [("evening", 1, 2)],
         )
 
+    def test_most_viewed_returns_503_when_the_ranking_outruns_its_timeout(self) -> None:
+        def slow_ranking(**kwargs: object) -> list:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_sleep(1)")
+            return []
+
+        with (
+            patch("posthog.api.file_system.file_system.MOST_VIEWED_TIMEOUT_MS", 50),
+            patch("posthog.api.file_system.file_system.most_viewed_file_system_items", side_effect=slow_ranking),
+        ):
+            response = self.client.get(f"/api/projects/{self.team.id}/file_system/most_viewed/")
+
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE, response.content)
+
     def test_list_files_initially_empty(self):
         """
         When no FileSystem objects exist in the DB for the team, the list should be empty.
