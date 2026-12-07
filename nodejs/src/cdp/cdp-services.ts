@@ -176,6 +176,7 @@ export type CdpCoreServicesConfig = Pick<
         | 'CDP_VALKEY_TLS'
         | 'CDP_VALKEY_READ_FEATURES'
         | 'CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN'
+        | 'CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_BODIES'
         | 'CYCLOTRON_NODE_DATABASE_URL'
         | 'CYCLOTRON_NODE_MAX_CONNECTIONS'
         | 'CDP_WATCHER_HOG_COST_TIMING_LOWER_MS'
@@ -511,7 +512,8 @@ export function createCdpCoreServices(
         deps.postgres,
         deps.pubSub,
         deps.encryptedFields,
-        config.CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN
+        config.CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN,
+        config.CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_BODIES
     )
 
     const hogWatcherConfig = {

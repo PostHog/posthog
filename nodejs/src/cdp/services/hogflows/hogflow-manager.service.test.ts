@@ -11,7 +11,7 @@ import { INVALID_TEAM_ID_KEYS } from '~/tests/helpers/team'
 import { Hub } from '~/types'
 
 import { hideHogFlowsFromReplica, insertHogFlow } from '../../_tests/fixtures-hogflows'
-import { HogFlowManagerService } from './hogflow-manager.service'
+import { HogFlowManagerService, assertEmailBodiesNotStrippedWhereSent } from './hogflow-manager.service'
 
 describe('HogFlowManager', () => {
     jest.setTimeout(2000)
@@ -514,7 +514,7 @@ describe('HogFlowManager', () => {
         })
     })
 
-    describe('email design', () => {
+    describe('email design and bodies', () => {
         const emailValue = {
             to: { email: '{{ person.properties.email }}' },
             subject: 'Hi',
@@ -522,15 +522,22 @@ describe('HogFlowManager', () => {
             text: 'Hi',
         }
         const design = { body: { rows: [{ cells: [1] }] } }
+        const customerBody = { design: 'customer value', html: '<b>customer</b>', text: 'customer' }
 
-        it.each([true, false])(
-            'with loadWithoutEmailDesign=%s, reads email steps with or without their design and leaves other inputs alone',
-            async (loadWithoutEmailDesign) => {
+        it.each([
+            [false, false],
+            [true, false],
+            [false, true],
+            [true, true],
+        ])(
+            'with loadWithoutEmailDesign=%s and loadWithoutEmailBodies=%s, strips only those parts of email steps and leaves other inputs alone',
+            async (loadWithoutEmailDesign, loadWithoutEmailBodies) => {
                 manager = new HogFlowManagerService(
                     hub.postgres,
                     hub.pubSub,
                     hub.encryptedFields,
-                    loadWithoutEmailDesign
+                    loadWithoutEmailDesign,
+                    loadWithoutEmailBodies
                 )
                 const flow = await insertHogFlow(
                     hub.postgres,
@@ -544,7 +551,7 @@ describe('HogFlowManager', () => {
                                     type: 'function',
                                     config: {
                                         template_id: 'template-webhook',
-                                        inputs: { body: { value: { design: 'customer value' } } },
+                                        inputs: { body: { value: customerBody } },
                                     },
                                 },
                                 email: {
@@ -573,12 +580,18 @@ describe('HogFlowManager', () => {
                 )
                 const inputsOf = (loaded: HogFlow | null): unknown[] =>
                     loaded!.actions.map((action) => (action.config as { inputs?: unknown }).inputs)
+                const { html, text, ...emailWithoutBodies } = emailValue
                 const emailInputs = {
-                    email: { value: loadWithoutEmailDesign ? emailValue : { ...emailValue, design } },
+                    email: {
+                        value: {
+                            ...(loadWithoutEmailBodies ? emailWithoutBodies : { ...emailWithoutBodies, html, text }),
+                            ...(loadWithoutEmailDesign ? {} : { design }),
+                        },
+                    },
                 }
                 const expected = [
                     undefined,
-                    { body: { value: { design: 'customer value' } } },
+                    { body: { value: customerBody } },
                     emailInputs,
                     { email: { value: ['not an object'] } },
                     emailInputs,
@@ -599,6 +612,21 @@ describe('HogFlowManager', () => {
                 expect(inputsOf(reloaded)).toEqual(expected)
             }
         )
+    })
+
+    it.each([
+        ['cdpApi', true],
+        ['cdpCyclotronWorkerHogFlow', true],
+        ['cdpCyclotronWorkerEmail', true],
+        ['cdpCyclotronWorkerEmailSandbox', true],
+        ['cdpProcessedEvents', false],
+    ])('refuses to strip email bodies where %s runs: %s', (capability, refuses) => {
+        const start = (): void => assertEmailBodiesNotStrippedWhereSent(true, { [capability]: true })
+        if (refuses) {
+            expect(start).toThrow(capability)
+        } else {
+            expect(start).not.toThrow()
+        }
     })
 
     describe('encrypted inputs', () => {

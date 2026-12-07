@@ -1,3 +1,4 @@
+import { assertEmailBodiesNotStrippedWhereSent } from '~/cdp/services/hogflows/hogflow-manager.service'
 import { IntegrationManagerService } from '~/cdp/services/managers/integration-manager.service'
 import { PostgresIntegrationSource } from '~/cdp/services/managers/postgres-integration-source'
 import { initializePrometheusLabels } from '~/common/api/router'
@@ -109,6 +110,7 @@ export class PluginServer implements NodeServer {
         initializePrometheusLabels()
 
         const capabilities = getPluginServerCapabilities(this.config)
+        assertEmailBodiesNotStrippedWhereSent(this.config.CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_BODIES, capabilities)
 
         const needsCdp = !!(
             capabilities.cdpProcessedEvents ||
