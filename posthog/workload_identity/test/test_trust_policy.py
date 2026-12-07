@@ -3,7 +3,6 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
@@ -15,7 +14,6 @@ from django.utils import timezone
 from parameterized import parameterized
 from rest_framework import status
 
-from posthog.api.oauth.client_assertion import load_jwks
 from posthog.email import WORKFLOWS_TEMPLATE_ID_MAP
 from posthog.models import Organization, OrganizationMembership, Team, User
 from posthog.models.activity_logging.activity_log import ActivityLog
@@ -26,8 +24,8 @@ from posthog.models.workload_trust_policy import WorkloadTrustPolicy, WorkloadTr
 from posthog.security.json_documents import JSONDocumentFetchError
 from posthog.tasks.email import send_workload_trust_policy_changed
 from posthog.tasks.test.utils_email_tests import mock_email_messages
-from posthog.workload_identity.custom_issuer import _DISCOVERY_LOCK_PREFIX, discover_jwks_uri
-from posthog.workload_identity.providers import CUSTOM_OIDC, ConditionCompanions, WorkloadClaim
+from posthog.workload_identity.custom_issuer import _READ_LOCK_PREFIX, cached_issuer_keys
+from posthog.workload_identity.providers import ConditionCompanions, WorkloadClaim
 from posthog.workload_identity.subjects import (
     ResolvedWorkloadSubject,
     WorkloadSubjectLookupUnavailable,
@@ -883,23 +881,22 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
             ("new_key_url_broken", {"jwks_uri": f"{_CUSTOM_ISSUER}/new-keys"}),
         ]
     )
-    def test_a_failed_save_keeps_the_issuers_cached_key_url(self, _name: str, change: dict[str, str]) -> None:
-        with time_machine.travel(timezone.now(), tick=False) as traveller:
-            self.client.post(self.url, _custom_payload(), format="json")
-            traveller.shift(61)
-            self.discovery_document.update(change)
+    def test_a_failed_save_keeps_the_issuers_cached_keys(self, _name: str, change: dict[str, str]) -> None:
+        self.client.post(self.url, _custom_payload(), format="json")
+        cached = cached_issuer_keys(_CUSTOM_ISSUER)
+        self.discovery_document.update(change)
 
-            with patch(
-                "posthog.api.oauth.client_assertion.fetch_json_document",
-                side_effect=JSONDocumentFetchError("The JWKS endpoint did not return HTTP 200"),
-            ):
-                response = self.client.post(self.url, _custom_payload(subject="app:invoices"), format="json")
+        with patch(
+            "posthog.api.oauth.client_assertion.fetch_json_document",
+            side_effect=JSONDocumentFetchError("The JWKS endpoint did not return HTTP 200"),
+        ):
+            response = self.client.post(self.url, _custom_payload(subject="app:invoices"), format="json")
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
-        assert discover_jwks_uri(_CUSTOM_ISSUER) == f"{_CUSTOM_ISSUER}/keys"
+        assert cached_issuer_keys(_CUSTOM_ISSUER) == cached
 
-    def test_a_save_while_an_exchange_reads_the_issuer_asks_to_retry_until_the_read_ends(self) -> None:
-        lock = f"{_DISCOVERY_LOCK_PREFIX}{_CUSTOM_ISSUER}"
+    def test_a_save_while_another_read_of_the_issuer_runs_asks_to_retry_until_it_ends(self) -> None:
+        lock = f"{_READ_LOCK_PREFIX}{_CUSTOM_ISSUER}"
         cache.add(lock, True)
 
         refused = self.client.post(self.url, _custom_payload(), format="json")
@@ -907,40 +904,35 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
         retried = self.client.post(self.url, _custom_payload(), format="json")
 
         assert refused.status_code == status.HTTP_400_BAD_REQUEST, refused.json()
-        assert "Try again in a minute" in refused.json()["detail"]
+        assert refused.json()["detail"] == (
+            "PostHog is reading this issuer's signing keys right now. Wait a minute, then save again."
+        )
         assert retried.status_code == status.HTTP_201_CREATED, retried.json()
 
-    @parameterized.expand([("a_minute_later", 61, ["k2"]), ("within_the_minute", 0, ["k1"])])
-    def test_enabling_a_policy_drops_keys_the_issuer_removed_at_most_once_a_minute(
-        self, _name: str, seconds_later: int, expected_keys: list[str]
-    ) -> None:
-        with time_machine.travel(timezone.now(), tick=False) as traveller:
-            created = self.client.post(self.url, _custom_payload(), format="json").json()
-            self.client.patch(f"{self.url}{created['id']}/", {"enabled": False}, format="json")
-            rotated = {"keys": [{"kty": "EC", "crv": "P-256", "x": _EC_X, "y": _EC_Y, "kid": "k2"}]}
-            traveller.shift(seconds_later)
+    @patch("posthog.workload_identity.custom_issuer.SAVE_READS_PER_ORGANIZATION_PER_MINUTE", 1)
+    def test_saves_that_read_issuers_are_limited_per_organization_failed_ones_included(self) -> None:
+        self.discovery_document["issuer"] = "https://idp.other.example.com"
+        failed = self.client.post(self.url, _custom_payload(), format="json")
+        self.discovery_document["issuer"] = _CUSTOM_ISSUER
 
-            with patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=(rotated, None)):
-                response = self.client.patch(f"{self.url}{created['id']}/", {"enabled": True}, format="json")
+        refused = self.client.post(self.url, _custom_payload(), format="json")
 
-        assert response.status_code == status.HTTP_200_OK, response.json()
-        cached = load_jwks(f"{_CUSTOM_ISSUER}/keys", max_keys=CUSTOM_OIDC.jwks_max_keys)
-        assert [key.key_id for key in cached.keys] == expected_keys
+        assert failed.status_code == status.HTTP_400_BAD_REQUEST, failed.json()
+        assert refused.status_code == status.HTTP_400_BAD_REQUEST, refused.json()
+        assert refused.json()["detail"] == (
+            "Your organization checked too many issuers in the last minute. Wait a minute, then save again."
+        )
 
-    def test_a_retry_within_a_minute_of_a_failed_read_is_refused(self) -> None:
-        with time_machine.travel(timezone.now(), tick=False) as traveller:
-            created = self.client.post(self.url, _custom_payload(), format="json").json()
-            self.client.patch(f"{self.url}{created['id']}/", {"enabled": False}, format="json")
-            traveller.shift(61)
-            self.discovery_document["issuer"] = "https://idp.other.example.com"
-            self.client.patch(f"{self.url}{created['id']}/", {"enabled": True}, format="json")
-            self.discovery_document["issuer"] = _CUSTOM_ISSUER
+    def test_enabling_a_policy_drops_keys_the_issuer_removed(self) -> None:
+        created = self.client.post(self.url, _custom_payload(), format="json").json()
+        self.client.patch(f"{self.url}{created['id']}/", {"enabled": False}, format="json")
+        rotated = {"keys": [{"kty": "EC", "crv": "P-256", "x": _EC_X, "y": _EC_Y, "kid": "k2"}]}
 
+        with patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=(rotated, None)):
             response = self.client.patch(f"{self.url}{created['id']}/", {"enabled": True}, format="json")
 
-        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
-        assert "Try again in a minute" in response.json()["detail"]
-        assert WorkloadTrustPolicy.objects.for_team(self.team.id).get(pk=created["id"]).enabled is False
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert cached_issuer_keys(_CUSTOM_ISSUER) == rotated
 
     def test_a_registry_policy_cannot_become_a_custom_issuer_policy(self) -> None:
         policy = WorkloadTrustPolicy.objects.for_team(self.team.id).create(

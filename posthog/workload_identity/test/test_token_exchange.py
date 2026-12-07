@@ -34,7 +34,7 @@ from posthog.settings.utils import generate_rsa_private_key_pem
 from posthog.test.authentication_checks import covers_authentication
 from posthog.token_bucket import Budget, TEST_reset_scripts
 from posthog.workload_identity import token_exchange
-from posthog.workload_identity.custom_issuer import CustomIssuerError, discover_jwks_uri
+from posthog.workload_identity.custom_issuer import refresh_custom_issuers
 from posthog.workload_identity.grant_types import TOKEN_EXCHANGE_GRANT_TYPE
 from posthog.workload_identity.test.fixtures import (
     FAKE_WORKLOAD_ISSUER,
@@ -379,6 +379,20 @@ class TestWorkloadTokenExchange(APIBaseTest):
 
         assert response.json()["error_code"] == "workload_no_matching_policy"
 
+    @parameterized.expand([("legacy_environment", False), ("child_environment", True)])
+    def test_an_environment_id_reads_like_a_project_without_a_policy(self, _name: str, has_parent: bool) -> None:
+        environment = Team.objects.create(
+            organization=self.organization,
+            project=self.project,
+            parent_team=self.team if has_parent else None,
+            name="Staging",
+        )
+
+        response = self._exchange(resource=f"{_SITE_URL}/api/projects/{environment.id}")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["error_code"] == "workload_no_matching_policy"
+
     def test_exchange_points_to_a_pending_request(self) -> None:
         self.policy.delete()
         pending = WorkloadTrustPolicyRequest.objects.for_team(self.team.id).create(
@@ -651,8 +665,15 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
         TEST_clear_clients()
         TEST_reset_scripts()
         jwks_patcher = patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=(_jwks(), None))
-        jwks_patcher.start()
+        self.keys_fetch = jwks_patcher.start()
         self.addCleanup(jwks_patcher.stop)
+        self.flag_enabled = True
+        flag_patcher = patch(
+            "posthog.workload_identity.custom_issuer.posthog_feature_flag_enabled",
+            side_effect=lambda *args, **kwargs: self.flag_enabled,
+        )
+        flag_patcher.start()
+        self.addCleanup(flag_patcher.stop)
         discovery_patcher = patch(
             "posthog.workload_identity.custom_issuer.fetch_json_document", return_value=(_discovery_document(), None)
         )
@@ -663,6 +684,9 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
         self.organization_membership.level = OrganizationMembership.Level.OWNER
         self.organization_membership.save()
         self.policy = self._create_policy()
+        refresh_custom_issuers()
+        self.discovery.reset_mock()
+        self.keys_fetch.reset_mock()
 
     def _create_policy(self, team: Team | None = None, **overrides: Any) -> WorkloadTrustPolicy:
         target = team or self.team
@@ -703,7 +727,8 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert response.json()["scope"] == "annotation:write"
-        assert self.discovery.call_args.args[0] == f"{_CUSTOM_ISSUER}/.well-known/openid-configuration"
+        self.discovery.assert_not_called()
+        self.keys_fetch.assert_not_called()
         assert created.status_code == status.HTTP_201_CREATED, created.json()
         entry = ActivityLog.objects.filter(scope="Annotation", item_id=str(created.json()["id"])).get()
         assert entry.client == "workload:app:billing-sync"
@@ -725,6 +750,7 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
             ("policy_disabled", {"enabled": False}, {}, "workload_issuer_not_allowed"),
             ("policy_in_another_project", {"team": "other"}, {}, "workload_issuer_not_allowed"),
             ("plan_without_custom_issuers", {"plan": []}, {}, "workload_issuer_not_allowed"),
+            ("rollout_flag_off", {"flag": False}, {}, "workload_issuer_not_allowed"),
             ("issuer_with_a_nul", {}, {"iss": f"{_CUSTOM_ISSUER}/\x00"}, "workload_issuer_not_allowed"),
             ("other_subject", {}, {"sub": "app:other"}, "workload_no_matching_policy"),
             ("condition_claim_differs", {}, {"https://acme.example.com/env": "staging"}, "workload_no_matching_policy"),
@@ -748,6 +774,8 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
         if "plan" in setup:
             self.organization.available_product_features = setup["plan"]
             self.organization.save()
+        elif "flag" in setup:
+            self.flag_enabled = setup["flag"]
         elif setup.get("team") == "other":
             self.policy.delete()
             other_team = Team.objects.create(organization=self.organization, name="Other project")
@@ -772,34 +800,21 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert not any(long_value[:1000] in query["sql"] or "n" * 1000 in query["sql"] for query in queries)
 
-    def test_an_exchange_while_the_issuer_is_being_read_does_not_read_it_again(self) -> None:
-        nested: list[Any] = []
+    def test_a_key_the_issuer_adds_verifies_after_the_next_refresh(self) -> None:
+        token = _custom_token(kid="rotated-key")
+        before = self._exchange(token)
+        self.keys_fetch.return_value = ({"keys": [{**_jwks()["keys"][0], "kid": "rotated-key"}]}, None)
 
-        def read_discovery(*args: Any, **kwargs: Any) -> tuple[dict, None]:
-            if not nested:
-                nested.append(self._exchange(_custom_token()))
-            return _discovery_document(), None
+        refresh_custom_issuers()
+        after = self._exchange(token)
 
-        self.discovery.side_effect = read_discovery
-
-        response = self._exchange(_custom_token())
-
-        assert response.status_code == status.HTTP_200_OK, response.json()
-        assert nested[0].json()["error_code"] == "workload_issuer_not_allowed"
-
-    def test_a_failed_read_of_another_issuer_does_not_hold_this_issuers_lock(self) -> None:
-        self.discovery.return_value = (_discovery_document("https://idp.other.example.com"), None)
-        with self.assertRaises(CustomIssuerError):
-            discover_jwks_uri(f"{_CUSTOM_ISSUER}:fetching")
-        self.discovery.return_value = (_discovery_document(), None)
-
-        response = self._exchange(_custom_token())
-
-        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert before.json()["error_code"] == "workload_issuer_not_allowed", before.json()
+        assert self.keys_fetch.call_count == 1, "only the refresh may fetch, not the exchange naming an unknown key"
+        assert after.status_code == status.HTTP_200_OK, after.json()
 
     @parameterized.expand(
         [
-            ("discovery_names_another_issuer", {"discovery_issuer": "https://idp.other.example.com"}),
+            ("keys_never_read", {"uncached": "yes"}),
             ("signed_by_another_key", {"key_pem": _POSTHOG_KEY_PEM}),
             ("unknown_key_id", {"kid": "not-a-published-key"}),
             ("issuer_with_a_trailing_slash", {"kid": "not-a-published-key", "iss": f"{_CUSTOM_ISSUER}/"}),
@@ -808,8 +823,8 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
     def test_before_its_signature_checks_out_a_token_reads_like_one_from_an_untrusted_issuer(
         self, _name: str, case: dict[str, str]
     ) -> None:
-        if "discovery_issuer" in case:
-            self.discovery.return_value = (_discovery_document(case.pop("discovery_issuer")), None)
+        if case.pop("uncached", None):
+            cache.clear()
         token = _custom_token(**case)
 
         response = self._exchange(token)

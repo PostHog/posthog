@@ -413,7 +413,7 @@ class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serialize
         )
         if is_custom and reads_issuer:
             try:
-                check_custom_issuer(cast(str, identity["issuer"]))
+                check_custom_issuer(cast(str, identity["issuer"]), organization_id=str(team.organization_id))
             except CustomIssuerError as e:
                 raise serializers.ValidationError({"issuer": str(e)})
         attrs["team"] = team

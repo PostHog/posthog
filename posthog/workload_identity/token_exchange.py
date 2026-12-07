@@ -31,7 +31,12 @@ from jwt import PyJWK
 from rest_framework import status
 
 from posthog.api.id_jag import sign_access_token
-from posthog.api.oauth.client_assertion import ClientAssertionError, JWKSUnavailableError, select_signing_key
+from posthog.api.oauth.client_assertion import (
+    ClientAssertionError,
+    JWKSUnavailableError,
+    select_key_from_jwks,
+    select_signing_key,
+)
 from posthog.auth import WORKLOAD_ACCESS_TOKEN_TYPE
 from posthog.dataclasses import frozen
 from posthog.jwt import ASYMMETRIC_SIGNING_ALGORITHMS
@@ -49,7 +54,7 @@ from posthog.rate_limit import IPThrottle
 from posthog.scopes.catalog import translate_renamed_scopes
 from posthog.token_bucket import BucketDecision, BucketUnavailable, Budget, consume
 from posthog.utils import get_trusted_client_ip
-from posthog.workload_identity.custom_issuer import CustomIssuerError, custom_issuer_provider_for
+from posthog.workload_identity.custom_issuer import CustomIssuerError, cached_issuer_keys, custom_issuer_provider_for
 from posthog.workload_identity.providers import (
     RESERVED_CONDITION_CLAIMS,
     WorkloadClaim,
@@ -323,7 +328,13 @@ def _required_claim(token_claims: dict[str, Any], claim: WorkloadClaim) -> str:
 
 def _signing_key(provider: WorkloadProvider, subject_token: str) -> PyJWK:
     try:
-        key = select_signing_key(provider.jwks_url, subject_token, max_keys=provider.jwks_max_keys)
+        if provider.key == WorkloadProviderKey.CUSTOM_OIDC:
+            # Only the cached read, so a trusted issuer takes no longer to answer than an untrusted one.
+            key = select_key_from_jwks(cached_issuer_keys(provider.issuer), subject_token)
+        else:
+            key = select_signing_key(provider.jwks_url, subject_token, max_keys=provider.jwks_max_keys)
+    except CustomIssuerError as e:
+        raise WorkloadExchangeError(WorkloadExchangeErrorCode.TOKEN_INVALID, str(e))
     except JWKSUnavailableError:
         raise WorkloadExchangeError(
             WorkloadExchangeErrorCode.PROVIDER_UNAVAILABLE,
@@ -523,11 +534,12 @@ def exchange_workload_token(*, subject_token: str, subject_token_type: str, reso
             oauth_error="invalid_request",
         )
     team_id = _team_id_from_resource(resource)
-    team = Team.objects.select_related("organization").filter(pk=team_id).first()
+    # A child environment's id would match its project's policies, because policy lookups resolve it to the project.
+    team = Team.objects.select_related("organization").filter(pk=team_id, project_id=team_id).first()
     provider = _provider_for(subject_token, team)
     workload, oidc_expires_at = _verify_subject_token(subject_token, provider)
 
-    # A project that doesn't exist reads like a project without a matching policy,
+    # A project that doesn't exist, or an environment id, reads like a project without a matching policy,
     # so the exchange can't be used to find out which ids exist.
     policy = find_matching_policy(team.id, provider, workload) if team is not None else None
     if team is None or policy is None:

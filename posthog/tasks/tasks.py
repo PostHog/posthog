@@ -1997,3 +1997,10 @@ def star_default_products_for_new_team(team_id: int) -> None:
         star_default_products(user, team)
 
     logger.info("star_default_products_for_new_team: Completed", team_id=team_id)
+
+
+@shared_task(ignore_result=True)
+def refresh_workload_custom_issuers() -> None:
+    from posthog.workload_identity.custom_issuer import refresh_custom_issuers
+
+    refresh_custom_issuers()
