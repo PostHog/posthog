@@ -242,6 +242,7 @@ export class ResourceCatalog {
             const html = buildAppStubHtml(app.appDir, baseUrl)
             const meta = buildUiAppResourceMeta(baseUrl, analyticsBaseUrl, app.resourceDomains, {
                 clipboardWrite: app.clipboardWrite,
+                preferredDisplayMode: app.preferredDisplayMode,
             })
 
             // `_meta` goes on the list entry too, because a host that builds the iframe CSP

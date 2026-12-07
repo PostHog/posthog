@@ -1,0 +1,40 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "around": {
+            "description": "A trace id, to read the page that holds that turn with the turns before it. A trace outside the session reads the first page. Send only one of cursor, before_cursor and around.",
+            "maxLength": 1000,
+            "minLength": 1,
+            "type": "string"
+        },
+        "before_cursor": {
+            "description": "The previousCursor of a page, to read the page before it. Send only one of cursor, before_cursor and around.",
+            "minLength": 1,
+            "type": "string"
+        },
+        "cursor": {
+            "description": "The nextCursor of a page, to read the page after it. Leave out cursor, before_cursor and around for the session's first page.",
+            "minLength": 1,
+            "type": "string"
+        },
+        "id": {
+            "description": "The session ID, as captured in $ai_session_id. Send it as it is. The tool encodes it.",
+            "type": "string"
+        },
+        "limit": {
+            "default": 20,
+            "description": "How many turns a page holds, from 1 to 20. Defaults to 20.",
+            "maximum": 20,
+            "minimum": 1,
+            "type": "number"
+        },
+        "timestamp_hint": {
+            "description": "When the session's first turn happened, such as a trace's createdAt. Send it every time you have it, so sessions older than the AI events retention still load.",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+            "type": "string"
+        }
+    },
+    "required": ["id"],
+    "type": "object"
+}

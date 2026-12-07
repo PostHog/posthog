@@ -399,6 +399,9 @@ tools:
     ui_app: my-entity # references the key in ui_apps above
 ```
 
+Add `rendered_note` to a tool with an app to tell the agent what the person already sees when the app renders, so the agent does not repeat it.
+A custom app can set `preferred_display_mode` to ask the host to open it inline or in full screen.
+
 Then regenerate and build:
 
 ```bash
@@ -426,6 +429,8 @@ For apps that need fully custom logic (like `debug.tsx` or `query-results.tsx`):
 
    A view that opens links also names `link_prop`, the prop that receives the host's link opener.
    A view that calls server tools names `app_prop`, the prop that receives the host app.
+   The view calls tools with `callAppTool` from `@posthog/mcp-ui`, which falls back to `call --json` through `exec-read` and `exec` when the connection lists only `exec`.
+   `useHostDisplayMode` reads the display mode and asks the host for full screen, and `trackAppEvent` sends a usage event that carries no conversation content.
 
 2. **Create the entry point** manually at `src/ui-apps/apps/my-custom-app.tsx`.
    This file will NOT be overwritten by the generator.

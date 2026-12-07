@@ -1,14 +1,18 @@
 import type { App } from '@modelcontextprotocol/ext-apps'
 import { Maximize2, Minimize2 } from 'lucide-react'
-import { type ReactElement, type ReactNode, useCallback, useEffect, useState } from 'react'
+import { type ReactElement, type ReactNode, useCallback, useEffect } from 'react'
 
-import { Button } from '@posthog/quill'
+import { Button, cn } from '@posthog/quill'
 
 import { useToolResult, type UseToolResultOptions, type UseToolResultReturn } from '../hooks/useToolResult'
+import { setAppEventSink } from '../lib/appEvents'
+import { useHostDisplayMode } from '../lib/useHostDisplayMode'
 import { PostHogLogo } from './PostHogLogo'
 
 export interface AppWrapperProps<T> extends UseToolResultOptions {
     children: (result: UseToolResultReturn<T>) => ReactNode
+    /** Lets the content use the full width in full screen, for apps such as a split view that need the room. */
+    fullWidthInFullscreen?: boolean
 }
 
 function ExpandButton({
@@ -18,34 +22,16 @@ function ExpandButton({
     app: App | null
     onDisplayModeChanged?: () => void
 }): ReactElement | null {
-    const [supportsFullscreen, setSupportsFullscreen] = useState(false)
-    const [isFullscreen, setIsFullscreen] = useState(false)
-
-    useEffect(() => {
-        if (!app) {
-            return
-        }
-        const ctx = app.getHostContext()
-        const available = ctx?.availableDisplayModes ?? []
-        if (available.includes('fullscreen')) {
-            setSupportsFullscreen(true)
-            setIsFullscreen(ctx?.displayMode === 'fullscreen')
-        }
-    }, [app])
+    const { isFullscreen, supportsFullscreen, requestDisplayMode } = useHostDisplayMode(app)
 
     const handleToggle = useCallback(() => {
-        if (!app) {
-            return
-        }
-        const target = isFullscreen ? 'inline' : 'fullscreen'
-        app.requestDisplayMode({ mode: target }).then((result) => {
-            setIsFullscreen(result.mode === 'fullscreen')
+        void requestDisplayMode(isFullscreen ? 'inline' : 'fullscreen').then(() => {
             // Host needs time to resize the container after the mode switch.
             // Read dimensions immediately, then again after a short delay.
             onDisplayModeChanged?.()
             setTimeout(() => onDisplayModeChanged?.(), 200)
         })
-    }, [app, isFullscreen, onDisplayModeChanged])
+    }, [isFullscreen, requestDisplayMode, onDisplayModeChanged])
 
     if (!supportsFullscreen) {
         return null
@@ -64,10 +50,20 @@ function ExpandButton({
     )
 }
 
-export function AppWrapper<T>({ children, ...options }: AppWrapperProps<T>): ReactElement {
+export function AppWrapper<T>({
+    children,
+    fullWidthInFullscreen = false,
+    ...options
+}: AppWrapperProps<T>): ReactElement {
     const toolResult = useToolResult<T>(options)
     const { data, isConnected, error, isCancelled, openLink, app, containerDimensions, refreshContainerDimensions } =
         toolResult
+    const { isFullscreen } = useHostDisplayMode(app)
+
+    useEffect(() => {
+        setAppEventSink(toolResult.capture)
+        return () => setAppEventSink(null)
+    }, [toolResult.capture])
 
     const posthogUrl =
         data && typeof data === 'object' && '_posthogUrl' in data
@@ -114,7 +110,10 @@ export function AppWrapper<T>({ children, ...options }: AppWrapperProps<T>): Rea
     }
 
     return (
-        <div className="mx-auto flex w-full max-w-[960px] flex-col" style={rootStyle}>
+        <div
+            className={cn('mx-auto flex w-full flex-col', !(fullWidthInFullscreen && isFullscreen) && 'max-w-[960px]')}
+            style={rootStyle}
+        >
             <div className="overflow-auto">{children(toolResult)}</div>
             <footer className="mt-auto flex items-center justify-between border-t px-3 py-1.5">
                 <ExpandButton app={app} onDisplayModeChanged={refreshContainerDimensions} />

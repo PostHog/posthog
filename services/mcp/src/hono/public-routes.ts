@@ -91,11 +91,11 @@ const authRedirectHandler = (c: HonoCtx): Response => {
 export function registerPublicRoutes(app: Hono, redis: RedisWithPing, lifecycle: Lifecycle): void {
     // The client (e.g. Claude Desktop) caches UI app bundles, so after rebuilding them
     // locally it can keep serving the old version and your changes won't show up.
-    // Disable caching in dev so rebuilds are always reflected.
+    // Disable caching in dev so rebuilds are always reflected, also when the dev server talks to a cloud API.
     // Prod keeps its default caching.
     app.use('/ui-apps/*', async (c, next) => {
         await next()
-        if (isLocalApi()) {
+        if (isLocalApi() || process.env.NODE_ENV === 'development') {
             c.header('Cache-Control', 'no-store')
         }
     })

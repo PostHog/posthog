@@ -1,0 +1,59 @@
+import type { App } from '@modelcontextprotocol/ext-apps'
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+
+import { EXEC_READ_TOOL_NAME, EXEC_TOOL_NAME } from '../../tools/exec-names'
+import { APP_DATA_META_KEY } from '../types'
+
+function resultText(result: CallToolResult): string | undefined {
+    return result.content.find((item) => item.type === 'text')?.text
+}
+
+function readData<T>(result: CallToolResult): T | null {
+    const data = result._meta?.[APP_DATA_META_KEY] ?? result.structuredContent
+    if (data !== undefined && data !== null) {
+        return data as T
+    }
+    try {
+        return JSON.parse(resultText(result) ?? '') as T
+    } catch {
+        return null
+    }
+}
+
+/** A tool error the server returned, as opposed to a call the host refused. */
+export class AppToolError extends Error {}
+
+/**
+ * Calls a server tool from an app and returns its data. A connection that lists only `exec` may refuse a direct
+ * call to a tool it never listed, or answer in text the app cannot parse, so this falls back to `call --json`
+ * through `exec-read`, then `exec`. A tool error stops the fallbacks, since every route would return it.
+ */
+export async function callAppTool<T>(
+    app: Pick<App, 'callServerTool'>,
+    name: string,
+    args: Record<string, unknown>
+): Promise<T> {
+    const command = { command: `call --json ${name} ${JSON.stringify(args)}` }
+    let lastError: unknown = new Error(`${name} returned no data`)
+    for (const request of [
+        { name, arguments: args },
+        { name: EXEC_READ_TOOL_NAME, arguments: command },
+        { name: EXEC_TOOL_NAME, arguments: command },
+    ]) {
+        let result: CallToolResult
+        try {
+            result = await app.callServerTool(request)
+        } catch (error) {
+            lastError = error
+            continue
+        }
+        if (result.isError) {
+            throw new AppToolError(resultText(result) ?? `${name} failed`)
+        }
+        const data = readData<T>(result)
+        if (data !== null) {
+            return data
+        }
+    }
+    throw lastError
+}

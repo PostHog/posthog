@@ -31,6 +31,21 @@
     --posthog-chart-6: #7c440e;
     --posthog-chart-7: #529a0a;
     --posthog-chart-8: #0476fb;
+
+    /* AI trace step kinds: the main app's --data-color-1, -8, -14 and -11, which it keeps in dark mode too. */
+    --posthog-trace-kind-trace: #1d4aff;
+    --posthog-trace-kind-span: #0476fb;
+    --posthog-trace-kind-generation: #a56eff;
+    --posthog-trace-kind-embedding: #41cbc4;
+
+    /* PostHog brand colors, the main app's --brand-blue, --brand-red and --brand-yellow. */
+    --posthog-brand-blue: #1d4aff;
+    --posthog-brand-red: #f54e00;
+    --posthog-brand-yellow: #f9bd2b;
+
+    /* Mixed toward the text color, so brand-colored text stays readable on light and dark hosts. */
+    --posthog-brand-blue-text: color-mix(in oklab, var(--posthog-brand-blue) 70%, var(--color-text-primary));
+    --posthog-brand-yellow-text: color-mix(in oklab, var(--posthog-brand-yellow) 45%, var(--color-text-primary));
 }
 
 @media (prefers-color-scheme: dark) {

@@ -53,6 +53,16 @@ const mcpAppsCssVariables: Record<string, string> = {
     '--font-weight-medium': '500',
     '--font-weight-semibold': '600',
     '--font-weight-bold': '700',
+    // PostHog's own AI trace kind colors, which base.css defines at runtime
+    '--posthog-trace-kind-trace': '#1d4aff',
+    '--posthog-trace-kind-span': '#0476fb',
+    '--posthog-trace-kind-generation': '#a56eff',
+    '--posthog-trace-kind-embedding': '#41cbc4',
+    '--posthog-brand-blue': '#1d4aff',
+    '--posthog-brand-red': '#f54e00',
+    '--posthog-brand-yellow': '#f9bd2b',
+    '--posthog-brand-blue-text': 'color-mix(in oklab, var(--posthog-brand-blue) 70%, var(--color-text-primary))',
+    '--posthog-brand-yellow-text': 'color-mix(in oklab, var(--posthog-brand-yellow) 45%, var(--color-text-primary))',
 }
 
 /** Decorator that injects MCP Apps host CSS variables onto the story root. Set `parameters.mcpMaxWidth` for a story wider than a chat column. */

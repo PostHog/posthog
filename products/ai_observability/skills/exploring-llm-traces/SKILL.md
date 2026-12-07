@@ -25,6 +25,11 @@ a single AI interaction — from the top-level agent invocation down to individu
 | `posthog:query-llm-trace`       | Get a single trace by ID with full event tree                 |
 | `posthog:read-data-schema`      | Discover custom event/person properties before filtering      |
 | `posthog:execute-sql`           | Ad-hoc SQL for complex trace analysis                         |
+| `posthog:llma-trace-get`        | One trace's span tree as the trace page shows it, as an app   |
+| `posthog:llma-session-get`      | One AI session's conversation, turn by turn, as an app        |
+
+To show the person what you found, render `llma-trace-get` with `render-ui` after you inspect a trace, passing its id and createdAt as `timestamp_hint`.
+For a session, render `llma-session-get` with the session id and the createdAt of its earliest trace you know of as `timestamp_hint`.
 
 ## Event hierarchy
 

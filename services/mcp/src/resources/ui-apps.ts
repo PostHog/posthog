@@ -31,7 +31,8 @@ export function buildAppStubHtml(appDir: string, baseUrl: string): string {
 
 export interface UiAppResourceMeta {
     [key: string]: unknown
-    ui: McpUiResourceMeta
+    // `preferredDisplayMode` is read by Claude but not yet in the ext-apps types.
+    ui: McpUiResourceMeta & { preferredDisplayMode?: 'inline' | 'fullscreen' }
     'openai/widgetCSP': {
         connect_domains: string[]
         resource_domains: string[]
@@ -52,7 +53,7 @@ export function buildUiAppResourceMeta(
     baseUrl: string,
     analyticsBaseUrl: string | undefined,
     additionalResourceDomains: string[] = [],
-    options: { clipboardWrite?: boolean | undefined } = {}
+    options: { clipboardWrite?: boolean | undefined; preferredDisplayMode?: 'inline' | 'fullscreen' | undefined } = {}
 ): UiAppResourceMeta {
     const resourceDomains: string[] = [baseUrl, ...additionalResourceDomains]
     const connectDomains: string[] = []
@@ -66,6 +67,7 @@ export function buildUiAppResourceMeta(
         ui: {
             csp: { connectDomains, resourceDomains },
             ...(options.clipboardWrite ? { permissions: { clipboardWrite: {} } } : {}),
+            ...(options.preferredDisplayMode ? { preferredDisplayMode: options.preferredDisplayMode } : {}),
         },
         'openai/widgetCSP': {
             connect_domains: connectDomains,
@@ -105,16 +107,18 @@ interface RegisterAppParams {
     appDir: string
     resourceDomains?: string[]
     clipboardWrite?: boolean
+    preferredDisplayMode?: 'inline' | 'fullscreen'
 }
 
 function registerApp(
     server: McpServer,
     context: Context,
-    { name, uri, description, appDir, resourceDomains, clipboardWrite }: RegisterAppParams,
+    { name, uri, description, appDir, resourceDomains, clipboardWrite, preferredDisplayMode }: RegisterAppParams,
     baseUrl: string
 ): void {
     const meta = buildUiAppResourceMeta(baseUrl, context.env.POSTHOG_MCP_APPS_ANALYTICS_BASE_URL, resourceDomains, {
         clipboardWrite,
+        preferredDisplayMode,
     })
     const html = buildAppStubHtml(appDir, baseUrl)
 
