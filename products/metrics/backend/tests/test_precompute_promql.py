@@ -163,6 +163,8 @@ class TestParsePromQL(SimpleTestCase):
             ("grafana_variable", "rate(x[$__rate_interval])", None, None),
             ("unparseable_range", "rate(x[5])", None, None),
             ("subquery", "max_over_time(rate(x[5m])[1h:])", None, None),
+            ("nested_brackets", "rate(x[5m]) / y\\[a[1m]]", None, None),
+            ("unmatched_bracket", "rate(x[5m]) / y\\[1", None, None),
             ("pinned_by_at_after_offset", "rate(x[5m] offset -1h @ 100)", None, None),
             (
                 "pinned_range_ignored",

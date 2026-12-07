@@ -35,7 +35,7 @@ from posthog.clickhouse.client.connection import Workload
 from posthog.dataclasses import frozen
 from posthog.models import Team
 
-from products.metrics.backend.dashboard_import.promql_text import Token, _closing_index, _significant, tokenize
+from products.metrics.backend.dashboard_import.promql_text import Token, _significant, tokenize
 from products.metrics.backend.facade.contracts import MAX_PROMQL_LENGTH
 from products.metrics.backend.facade.enums import AttributeScope, PrecomputedMetricKind
 from products.metrics.backend.metric_query_runner import (
@@ -201,20 +201,31 @@ def step_skips_samples_hint(
 ) -> str | None:
     tokens = _significant(tokenize(expr))
     ranges: list[tuple[dt.timedelta, str]] = []
+    opened: int | None = None
+    # One pass, and no hint on nested or unmatched brackets (such as escaped MetricsQL names), so a
+    # bracket-heavy expression costs linear time after its query has left the concurrency slot.
     for index, token in enumerate(tokens):
-        if token.kind == "punct" and token.text == "[":
-            closing = _closing_index(tokens, index, "[", "]")
-            inner = "".join(t.text for t in tokens[index + 1 : closing])
-            # A subquery sets its own step, so the query step says nothing about the ranges inside it.
-            if ":" in inner:
+        if token.kind != "punct" or token.text not in ("[", "]"):
+            continue
+        if token.text == "[":
+            if opened is not None:
                 return None
-            after = [t.text for t in tokens[closing + 1 : closing + 5]]
-            # An @ modifier pins the range to one time, so a finer step reads no new samples.
-            if after[:1] == ["@"] or (after[:1] == ["offset"] and "@" in after[2:4]):
-                continue
-            if (duration := parse_duration(inner)) is not None:
-                ranges.append((duration, inner))
-    if not ranges:
+            opened = index
+            continue
+        if opened is None:
+            return None
+        inner = "".join(t.text for t in tokens[opened + 1 : index])
+        opened = None
+        # A subquery sets its own step, so the query step says nothing about the ranges inside it.
+        if ":" in inner:
+            return None
+        after = [t.text for t in tokens[index + 1 : index + 5]]
+        # An @ modifier pins the range to one time, so a finer step reads no new samples.
+        if after[:1] == ["@"] or (after[:1] == ["offset"] and "@" in after[2:4]):
+            continue
+        if (duration := parse_duration(inner)) is not None:
+            ranges.append((duration, inner))
+    if opened is not None or not ranges:
         return None
     smallest, range_text = min(ranges)
     resolved = _resolve_interval(date_from, date_to, interval)
