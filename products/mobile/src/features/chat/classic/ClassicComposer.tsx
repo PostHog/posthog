@@ -6,7 +6,13 @@ import { Pressable44 } from '@/ui/Pressable44'
 import { createStyles, useTheme } from '@/ui/theme'
 import { iconSizes, inputReset, radii, type } from '@/ui/tokens'
 
-import { ChatComposerChrome, ComposerInputRow, FullComposerOnly, useComposerField } from '../GlassChatComposer'
+import {
+    ChatComposerChrome,
+    ComposerInputRow,
+    ExpandComposerButton,
+    FullComposerOnly,
+    useComposerField,
+} from '../GlassChatComposer'
 
 interface ClassicComposerProps {
     text: string
@@ -27,7 +33,7 @@ export const ClassicComposer = forwardRef<TextInputInstance, ClassicComposerProp
     const { colors, shadows, scheme } = useTheme()
     const styles = useStyles()
     const canSend = !disabled && !working && text.trim().length > 0
-    const field = useComposerField(onExpand !== undefined, text)
+    const field = useComposerField(onExpand !== undefined)
     const sendButton = (
         <Pressable44
             onPress={onSend}
@@ -40,13 +46,33 @@ export const ClassicComposer = forwardRef<TextInputInstance, ClassicComposerProp
             <ArrowUpIcon size={iconSizes.control} color={canSend ? colors.onInk : colors.secondary} />
         </Pressable44>
     )
+    const sendOrStop = working ? (
+        <Pressable44
+            onPress={onStop}
+            disabled={stopping}
+            accessibilityLabel="Stop the reply"
+            accessibilityState={{ disabled: stopping }}
+            style={styles.send}
+            testID="chat-stop"
+        >
+            {stopping ? <ActivityIndicator color={colors.white} /> : <View style={styles.stopSquare} />}
+        </Pressable44>
+    ) : (
+        sendButton
+    )
     return (
         <ChatComposerChrome field={field} style={[styles.card, shadows.popover]} contentStyle={styles.content}>
             <ComposerInputRow
                 field={field}
                 leading={<View style={styles.lead} />}
-                trailing={sendButton}
-                onExpand={onExpand}
+                trailing={
+                    onExpand ? (
+                        <>
+                            <ExpandComposerButton onPress={onExpand} />
+                            {sendOrStop}
+                        </>
+                    ) : null
+                }
             >
                 <TextInput
                     ref={ref}
@@ -65,22 +91,7 @@ export const ClassicComposer = forwardRef<TextInputInstance, ClassicComposerProp
                 />
             </ComposerInputRow>
             <FullComposerOnly field={field}>
-                <View style={styles.toolbar}>
-                    {working ? (
-                        <Pressable44
-                            onPress={onStop}
-                            disabled={stopping}
-                            accessibilityLabel="Stop the reply"
-                            accessibilityState={{ disabled: stopping }}
-                            style={styles.send}
-                            testID="chat-stop"
-                        >
-                            {stopping ? <ActivityIndicator color={colors.white} /> : <View style={styles.stopSquare} />}
-                        </Pressable44>
-                    ) : (
-                        sendButton
-                    )}
-                </View>
+                <View style={styles.toolbar}>{sendOrStop}</View>
             </FullComposerOnly>
         </ChatComposerChrome>
     )

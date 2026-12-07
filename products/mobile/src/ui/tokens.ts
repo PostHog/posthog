@@ -1,5 +1,6 @@
 import { Platform, type TextStyle } from 'react-native'
 
+import { roundHogFamily } from './fontFamily'
 import { lightColors } from './theme'
 
 // Brand bands, the same in both schemes. The app icons for internal builds use the same colors
@@ -21,6 +22,7 @@ export function letterSpacing(fontSize: number, em: number): number {
 }
 
 export const fonts = {
+    sans: roundHogFamily,
     mono: Platform.select({
         ios: 'Menlo',
         android: 'monospace',
@@ -34,6 +36,7 @@ function text(
     options: { lineHeightRatio?: number; em?: number } = {}
 ): TextStyle {
     return {
+        fontFamily: fonts.sans,
         fontSize,
         fontWeight,
         lineHeight: lineHeight(fontSize, options.lineHeightRatio),

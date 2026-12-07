@@ -111,7 +111,7 @@ export const Composer = forwardRef<TextInputInstance, ComposerProps>(function Co
 ): ReactElement {
     const { colors, shadows, scheme } = useTheme()
     const styles = useStyles()
-    const field = useComposerField(onExpand !== undefined, text)
+    const field = useComposerField(onExpand !== undefined)
     const typed = text.trim().length > 0
     const attachButton = (
         <Pressable44
@@ -135,7 +135,7 @@ export const Composer = forwardRef<TextInputInstance, ComposerProps>(function Co
     )
     // While the agent works, Send queues the message, so it shows beside Stop once there is text.
     const sendButton =
-        !isStreaming || typed ? (
+        field.floating || !isStreaming || typed ? (
             <Pressable44
                 onPress={onSend}
                 disabled={!canSend}
@@ -147,6 +147,17 @@ export const Composer = forwardRef<TextInputInstance, ComposerProps>(function Co
                 <ArrowUpIcon size={iconSizes.control} color={canSend ? colors.onInk : colors.onDisabled} />
             </Pressable44>
         ) : null
+    const stopButton = isStreaming ? (
+        <Pressable44
+            onPress={onStop}
+            accessibilityLabel="Stop the reply"
+            pressedBackground={typed ? colors.pressed : colors.inkHover}
+            style={[styles.send, typed ? styles.stopSecondary : styles.sendReady]}
+            testID="chat-stop"
+        >
+            <View style={[styles.stopSquare, typed && styles.stopSquareSecondary]} />
+        </Pressable44>
+    ) : null
     return (
         <ChatComposerChrome
             field={field}
@@ -168,13 +179,7 @@ export const Composer = forwardRef<TextInputInstance, ComposerProps>(function Co
                     <View style={styles.chips}>{chips}</View>
                 )
             ) : null}
-            <ComposerInputRow
-                field={field}
-                compact={compact}
-                leading={attachButton}
-                trailing={sendButton}
-                onExpand={onExpand}
-            >
+            <ComposerInputRow field={field} compact={compact} leading={attachButton} trailing={sendButton}>
                 <TextInput
                     ref={ref}
                     value={text}
@@ -198,20 +203,14 @@ export const Composer = forwardRef<TextInputInstance, ComposerProps>(function Co
                 style={[styles.toolbar, compact && styles.toolbarCompact]}
                 leading={attachButton}
                 trailing={
-                    <>
-                        {isStreaming ? (
-                            <Pressable44
-                                onPress={onStop}
-                                accessibilityLabel="Stop the reply"
-                                pressedBackground={typed ? colors.pressed : colors.inkHover}
-                                style={[styles.send, typed ? styles.stopSecondary : styles.sendReady]}
-                                testID="chat-stop"
-                            >
-                                <View style={[styles.stopSquare, typed && styles.stopSquareSecondary]} />
-                            </Pressable44>
-                        ) : null}
-                        {sendButton}
-                    </>
+                    field.floating ? (
+                        stopButton
+                    ) : (
+                        <>
+                            {stopButton}
+                            {sendButton}
+                        </>
+                    )
                 }
                 onExpand={onExpand}
             >

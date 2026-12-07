@@ -12,7 +12,6 @@ import {
 import Animated, { FadeIn, useAnimatedStyle } from 'react-native-reanimated'
 import { TABS_HEADER_BOTTOM } from '@/features/tabs/TabsHeader'
 import { GlassSurface } from '@/ui/GlassSurface'
-import { withAlpha } from '@/ui/glassMaterial'
 import { ExpandIcon } from '@/ui/icons/ExpandIcon'
 import { PaperclipIcon } from '@/ui/icons/PaperclipIcon'
 import { PlusIcon } from '@/ui/icons/PlusIcon'
@@ -33,9 +32,7 @@ const SCRIM = { light: 'rgba(20,18,12,0.22)', dark: 'rgba(0,0,0,0.38)' } as cons
 /** What the composers draw differently when the Chat pill grows into the floating glass field. */
 export interface ComposerField {
     floating: boolean
-    typed: boolean
-    focused: boolean
-    input: Pick<TextInputProps, 'placeholder' | 'onFocus' | 'onBlur' | 'selectionColor' | 'cursorColor'>
+    input: Pick<TextInputProps, 'placeholder' | 'selectionColor' | 'cursorColor'>
     inputStyle?: StyleProp<TextStyle>
     AttachIcon: ComponentType<IconProps>
     attachIconSize: number
@@ -43,16 +40,12 @@ export interface ComposerField {
     attachStyle?: StyleProp<ViewStyle>
 }
 
-export function useComposerField(floating: boolean, text: string): ComposerField {
+export function useComposerField(floating: boolean): ComposerField {
     const colors = useColors()
     const styles = useStyles()
-    const [focused, setFocused] = useState(false)
-    const typed = text.trim().length > 0
     if (!floating) {
         return {
             floating,
-            typed,
-            focused: false,
             input: { placeholder: 'Ask anything…' },
             AttachIcon: PaperclipIcon,
             attachIconSize: iconSizes.control,
@@ -60,12 +53,8 @@ export function useComposerField(floating: boolean, text: string): ComposerField
     }
     return {
         floating,
-        typed,
-        focused,
         input: {
             placeholder: 'Ask PostHog anything…',
-            onFocus: () => setFocused(true),
-            onBlur: () => setFocused(false),
             selectionColor: colors.accent,
             cursorColor: colors.accent,
         },
@@ -86,7 +75,7 @@ interface ChatComposerChromeProps {
 
 export function ChatComposerChrome({ field, children, style, contentStyle }: ChatComposerChromeProps): ReactElement {
     const styles = useStyles()
-    const { floating, focused } = field
+    const { floating } = field
     const [size, setSize] = useState({ width: 0, height: 0 })
     const { progress } = usePresence(floating && size.width > 0, motion.sheet, 'emphasized')
     // The surface starts as the Chat pill in the bottom-right corner and grows into the full-width field.
@@ -118,7 +107,6 @@ export function ChatComposerChrome({ field, children, style, contentStyle }: Cha
         >
             {floating && size.width > 0 ? (
                 <Animated.View style={[styles.material, surface]} pointerEvents="none">
-                    {focused ? <View style={styles.focusRing} /> : null}
                     {/* The tab behind the composer is on a separate native screen and cannot be blurred on Android. */}
                     <GlassSurface
                         style={styles.fill}
@@ -154,22 +142,20 @@ export function ComposerInputRow({
     compact = false,
     leading,
     trailing,
-    onExpand,
     children,
 }: ComposerRowProps): ReactElement {
     const styles = useStyles()
-    const { floating, typed } = field
-    const end = typed || !onExpand ? trailing : <ExpandComposerButton onPress={onExpand} />
+    const { floating } = field
     return (
         <View style={floating ? styles.row : compact && styles.compactRow}>
             {floating ? leading : null}
             {children}
-            {floating ? <View style={styles.slot}>{end}</View> : null}
+            {floating ? <View style={styles.slot}>{trailing}</View> : null}
         </View>
     )
 }
 
-/** The tools under the field. The floating field shows them only once there is a draft to send. */
+/** Keep the tools in the same row as the draft changes. */
 export function ComposerToolbar({
     field,
     style,
@@ -177,7 +163,7 @@ export function ComposerToolbar({
     trailing,
     onExpand,
     children,
-}: ComposerRowProps): ReactElement | null {
+}: ComposerRowProps): ReactElement {
     const styles = useStyles()
     if (!field.floating) {
         return (
@@ -188,13 +174,11 @@ export function ComposerToolbar({
             </View>
         )
     }
-    if (!field.typed) {
-        return null
-    }
     return (
         <View style={styles.options}>
             {children}
             {onExpand ? <ExpandComposerButton onPress={onExpand} /> : null}
+            {trailing}
         </View>
     )
 }
@@ -256,14 +240,9 @@ const useStyles = createStyles(({ colors, scheme }) => ({
         borderRadius: COMPOSE_RADIUS,
         backgroundColor: colors.accent,
     },
-    focusRing: {
-        ...StyleSheet.absoluteFill,
-        borderRadius: COMPOSE_RADIUS,
-        boxShadow: `0px 0px 0px 1.5px ${withAlpha(colors.accent, 0.6)}, 0px 0px 18px -2px ${withAlpha(colors.accent, 0.45)}`,
-    },
     row: { flexDirection: 'row', alignItems: 'flex-end', gap: 4 },
     compactRow: { flex: 1, minWidth: 100 },
-    slot: { height: 44, justifyContent: 'center' },
+    slot: { height: 44, flexDirection: 'row', alignItems: 'center' },
     input: { flex: 1, minWidth: 0, minHeight: 44, paddingHorizontal: 0, paddingVertical: 11 },
     options: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 4 },
     scrim: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: SCRIM[scheme] },

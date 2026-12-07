@@ -19,7 +19,6 @@ import type { IconProps } from '@/ui/icons/types'
 import { ViewsIcon } from '@/ui/icons/ViewsIcon'
 import { Pressable44 } from '@/ui/Pressable44'
 import { useScreenBlurTarget } from '@/ui/ScreenBlur'
-import { ScrollEdgeBlur } from '@/ui/ScrollEdgeBlur'
 import { createStyles, useTheme } from '@/ui/theme'
 import { iconSizes, layout, radii, type } from '@/ui/tokens'
 import { useAppLayout } from '@/ui/useAppLayout'
@@ -200,7 +199,13 @@ export function BottomBar({
             ]}
         >
             {rail ? null : glass ? (
-                <ScrollEdgeBlur direction="up" blurTarget={blurTarget ?? screenTarget} />
+                <BlurEdge
+                    direction="up"
+                    solid={0}
+                    curve="smooth"
+                    intensity={8}
+                    blurTarget={blurTarget ?? screenTarget}
+                />
             ) : (
                 <>
                     <BlurEdge direction="up" solid={0.6} />

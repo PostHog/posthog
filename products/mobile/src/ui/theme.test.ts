@@ -4,6 +4,7 @@ import { useColorScheme } from 'react-native'
 import { useAppearanceStore } from '@/ui/appearanceStore'
 
 import { createStyles, darkColors, lightColors, useColorSchemeName } from './theme'
+import { fonts } from './tokens'
 
 const COLOR = /^(#[0-9A-F]{6}|rgba\(\d{1,3},\d{1,3},\d{1,3},(0|1|0?\.\d+)\))$/
 
@@ -34,6 +35,18 @@ describe('theme', () => {
         expect(light.card.backgroundColor).toBe(lightColors.surface)
         rerender({})
         expect(result.current).toBe(dark)
+    })
+
+    test('sized text uses RoundHog while explicit fonts and weight overrides stay intact', () => {
+        const useStyles = createStyles(() => ({
+            body: { fontSize: 15 },
+            code: { fontSize: 13, fontFamily: fonts.mono },
+            strong: { fontWeight: '700' },
+        }))
+        const { result } = renderHook(() => useStyles())
+        expect(result.current.body).toEqual({ fontSize: 15, fontFamily: fonts.sans })
+        expect(result.current.code).toEqual({ fontSize: 13, fontFamily: fonts.mono })
+        expect(result.current.strong).toEqual({ fontWeight: '700' })
     })
 
     test('an Appearance override wins over the device scheme', () => {

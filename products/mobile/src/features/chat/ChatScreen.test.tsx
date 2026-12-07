@@ -102,19 +102,34 @@ test.each([null, 'task-1'])('shows the regional AI incident for chat %s', (taskI
     expect(screen.getByLabelText('PostHog AI incident (monitoring) · Elevated latency')).toBeTruthy()
 })
 
-test('opens the full chat from the floating composer without replacing its draft or refocusing', () => {
-    mockReadyChat()
-    render(<ChatScreen source={{ entry: 'compose', origin: null }} autoFocus floatingComposer onBack={jest.fn()} />)
+test('keeps floating composer tools available from an empty draft through expansion', () => {
+    const { draft } = mockReadyChat()
+    draft.draft.text = ''
+    const props = {
+        source: { entry: 'compose', origin: null } as const,
+        autoFocus: true,
+        floatingComposer: true,
+        onBack: jest.fn(),
+    }
+    const view = render(<ChatScreen {...props} />)
+    const tools = ['chat-attach', 'chat-mention', 'chat-model', 'chat-mode', 'chat-composer-expand']
 
-    expect(screen.getByPlaceholderText('Ask PostHog anything…').props.value).toBe('First message')
-    expect(screen.getByTestId('chat-attach')).toBeTruthy()
-    expect(screen.getByTestId('chat-model')).toBeTruthy()
-    expect(screen.getByTestId('chat-mode')).toBeTruthy()
+    const input = screen.getByPlaceholderText('Ask PostHog anything…')
+    expect(input.props.value).toBe('')
+    expect(screen.getByTestId('chat-send')).toBeDisabled()
     expect(screen.getByTestId('chat-composer-dismiss')).toBeTruthy()
+    const originalTools = tools.map((id) => screen.getByTestId(id))
+
+    fireEvent.changeText(input, 'H')
+    expect(draft.change).toHaveBeenCalled()
+    draft.draft.text = 'H'
+    view.rerender(<ChatScreen {...props} />)
+    expect(screen.getByTestId('chat-send')).toBeEnabled()
+    expect(tools.map((id) => screen.getByTestId(id))).toEqual(originalTools)
 
     fireEvent.press(screen.getByTestId('chat-composer-expand'))
 
-    expect(screen.getByPlaceholderText('Ask anything…').props.value).toBe('First message')
+    expect(screen.getByPlaceholderText('Ask anything…').props.value).toBe('H')
     expect(screen.queryByTestId('chat-composer-dismiss')).toBeNull()
     expect(TextInput.prototype.focus).toHaveBeenCalledTimes(1)
 })

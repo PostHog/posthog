@@ -121,7 +121,6 @@ const useStyles = createStyles(({ colors }) => ({
         flexDirection: 'row',
         alignItems: 'center',
         paddingRight: 4,
-        backgroundColor: colors.surface,
     },
     divider: {
         borderTopWidth: 1,

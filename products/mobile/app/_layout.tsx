@@ -34,6 +34,7 @@ import { useScreenTracking } from '@/lib/useScreenTracking'
 import { useAppearanceHydrated } from '@/ui/appearanceStore'
 import { MobileScene } from '@/ui/MobileScene'
 import { RouteErrorBoundary } from '@/ui/RouteErrorBoundary'
+import { useRoundHogFonts } from '@/ui/roundHog'
 import { SceneFrame } from '@/ui/SceneFrame'
 import { createStyles, useTheme } from '@/ui/theme'
 
@@ -61,6 +62,7 @@ function SnoozeReminderPreferences(): null {
 }
 
 export default function RootLayout(): ReactElement {
+    const [fontsLoaded, fontError] = useRoundHogFonts()
     const demoHydrated = useDemoHydrated()
     const demoEnabled = useDemoMode((state) => state.enabled)
     const appearanceHydrated = useAppearanceHydrated()
@@ -69,7 +71,12 @@ export default function RootLayout(): ReactElement {
     const [rangesReady, setRangesReady] = useState(useViewRangeStore.persist.hasHydrated)
     // Screens wait for the saved appearance too, so a Light or Dark override never paints a frame in the device scheme.
     const ready =
-        demoHydrated && appearanceHydrated && livePreferencesHydrated && rangesReady && authStatus !== 'loading'
+        (fontsLoaded || fontError !== null) &&
+        demoHydrated &&
+        appearanceHydrated &&
+        livePreferencesHydrated &&
+        rangesReady &&
+        authStatus !== 'loading'
     const firstScreenReady = useBootGate((state) => state.firstScreenReady)
     const segments = useSegments()
     const liquidGlass = useMobileLiquidGlass()
