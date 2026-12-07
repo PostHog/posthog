@@ -6,10 +6,10 @@ pub mod types;
 pub use error::{StorageError, StorageResult, TimeoutKind};
 
 pub use types::{
-    CohortMembership, DeletePersonsOutcome, DistinctIdMapping, DistinctIdWithVersion, Group,
-    GroupIdentifier, GroupKey, GroupTypeMapping, HashKeyOverride, HashKeyOverrideContext, Person,
-    PersonVersionFloorResult, SplitResult, TombstoneTarget, TombstonedDeleteOutcome,
-    TombstonedDistinctId, TombstonedPerson, VersionFloorOutcome,
+    CohortMembership, DistinctIdMapping, DistinctIdWithVersion, Group, GroupIdentifier, GroupKey,
+    GroupTypeMapping, HashKeyOverride, HashKeyOverrideContext, Person, PersonVersionFloorResult,
+    SplitResult, TombstoneTarget, TombstonedDeleteOutcome, TombstonedDistinctId, TombstonedPerson,
+    VersionFloorOutcome,
 };
 
 pub use traits::{

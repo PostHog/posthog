@@ -21,12 +21,6 @@ from personhog.types.v1 import common_pb2 as _common_pb2
 
 DESCRIPTOR: _descriptor.FileDescriptor
 
-class DeletePersonsMode(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
-    __slots__ = ()
-    DELETE_PERSONS_MODE_UNSPECIFIED: _ClassVar[DeletePersonsMode]
-    DELETE_PERSONS_MODE_HARD: _ClassVar[DeletePersonsMode]
-    DELETE_PERSONS_MODE_TOMBSTONE: _ClassVar[DeletePersonsMode]
-
 class VersionFloorOutcome(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     VERSION_FLOOR_OUTCOME_UNSPECIFIED: _ClassVar[VersionFloorOutcome]
@@ -46,14 +40,6 @@ class ReleaseOutcome(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     RELEASE_OUTCOME_UNSPECIFIED: _ClassVar[ReleaseOutcome]
     RELEASE_OUTCOME_COMMITTED: _ClassVar[ReleaseOutcome]
     RELEASE_OUTCOME_ABORTED: _ClassVar[ReleaseOutcome]
-
-class RaiseOutcome(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
-    __slots__ = ()
-    RAISE_OUTCOME_UNSPECIFIED: _ClassVar[RaiseOutcome]
-    RAISE_OUTCOME_RAISED: _ClassVar[RaiseOutcome]
-    RAISE_OUTCOME_AT_OR_ABOVE: _ClassVar[RaiseOutcome]
-    RAISE_OUTCOME_NOT_LIVE: _ClassVar[RaiseOutcome]
-    RAISE_OUTCOME_MISSING: _ClassVar[RaiseOutcome]
 
 class RestoreOutcome(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -78,9 +64,6 @@ class DistinctIdWriteOutcome(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     DISTINCT_ID_WRITE_OUTCOME_PRECONDITION_FAILED: _ClassVar[DistinctIdWriteOutcome]
     DISTINCT_ID_WRITE_OUTCOME_PERSON_NOT_LIVE: _ClassVar[DistinctIdWriteOutcome]
 
-DELETE_PERSONS_MODE_UNSPECIFIED: DeletePersonsMode
-DELETE_PERSONS_MODE_HARD: DeletePersonsMode
-DELETE_PERSONS_MODE_TOMBSTONE: DeletePersonsMode
 VERSION_FLOOR_OUTCOME_UNSPECIFIED: VersionFloorOutcome
 VERSION_FLOOR_OUTCOME_TOMBSTONE_INSERTED: VersionFloorOutcome
 VERSION_FLOOR_OUTCOME_TOMBSTONE_RAISED: VersionFloorOutcome
@@ -92,11 +75,6 @@ LIFECYCLE_OP_TYPE_MERGE: LifecycleOpType
 RELEASE_OUTCOME_UNSPECIFIED: ReleaseOutcome
 RELEASE_OUTCOME_COMMITTED: ReleaseOutcome
 RELEASE_OUTCOME_ABORTED: ReleaseOutcome
-RAISE_OUTCOME_UNSPECIFIED: RaiseOutcome
-RAISE_OUTCOME_RAISED: RaiseOutcome
-RAISE_OUTCOME_AT_OR_ABOVE: RaiseOutcome
-RAISE_OUTCOME_NOT_LIVE: RaiseOutcome
-RAISE_OUTCOME_MISSING: RaiseOutcome
 RESTORE_OUTCOME_UNSPECIFIED: RestoreOutcome
 RESTORE_OUTCOME_INSERTED: RestoreOutcome
 RESTORE_OUTCOME_EXISTS_LIVE: RestoreOutcome
@@ -467,21 +445,6 @@ class RaisePersonVersionResponse(_message.Message):
     raised: bool
     def __init__(self, person: _Optional[_Union[Person, _Mapping]] = ..., raised: bool = ...) -> None: ...
 
-class DeletePersonsRequest(_message.Message):
-    __slots__ = ("team_id", "person_uuids", "mode")
-    TEAM_ID_FIELD_NUMBER: _ClassVar[int]
-    PERSON_UUIDS_FIELD_NUMBER: _ClassVar[int]
-    MODE_FIELD_NUMBER: _ClassVar[int]
-    team_id: int
-    person_uuids: _containers.RepeatedScalarFieldContainer[str]
-    mode: DeletePersonsMode
-    def __init__(
-        self,
-        team_id: _Optional[int] = ...,
-        person_uuids: _Optional[_Iterable[str]] = ...,
-        mode: _Optional[_Union[DeletePersonsMode, str]] = ...,
-    ) -> None: ...
-
 class TombstonedDistinctId(_message.Message):
     __slots__ = ("distinct_id", "version")
     DISTINCT_ID_FIELD_NUMBER: _ClassVar[int]
@@ -503,21 +466,6 @@ class TombstonedPerson(_message.Message):
         person_uuid: _Optional[str] = ...,
         version: _Optional[int] = ...,
         distinct_ids: _Optional[_Iterable[_Union[TombstonedDistinctId, _Mapping]]] = ...,
-    ) -> None: ...
-
-class DeletePersonsResponse(_message.Message):
-    __slots__ = ("deleted_count", "tombstoned", "tombstones")
-    DELETED_COUNT_FIELD_NUMBER: _ClassVar[int]
-    TOMBSTONED_FIELD_NUMBER: _ClassVar[int]
-    TOMBSTONES_FIELD_NUMBER: _ClassVar[int]
-    deleted_count: int
-    tombstoned: bool
-    tombstones: _containers.RepeatedCompositeFieldContainer[TombstonedPerson]
-    def __init__(
-        self,
-        deleted_count: _Optional[int] = ...,
-        tombstoned: bool = ...,
-        tombstones: _Optional[_Iterable[_Union[TombstonedPerson, _Mapping]]] = ...,
     ) -> None: ...
 
 class GetPersonTombstonesRequest(_message.Message):
@@ -1095,39 +1043,6 @@ class ListPersonsForTeamResponse(_message.Message):
         self,
         persons: _Optional[_Iterable[_Union[PersonListEntry, _Mapping]]] = ...,
         next_after_person_id: _Optional[int] = ...,
-    ) -> None: ...
-
-class RaisePersonVersionFloorsRequest(_message.Message):
-    __slots__ = ("team_id", "floors")
-    TEAM_ID_FIELD_NUMBER: _ClassVar[int]
-    FLOORS_FIELD_NUMBER: _ClassVar[int]
-    team_id: int
-    floors: _containers.RepeatedCompositeFieldContainer[PersonVersionFloor]
-    def __init__(
-        self, team_id: _Optional[int] = ..., floors: _Optional[_Iterable[_Union[PersonVersionFloor, _Mapping]]] = ...
-    ) -> None: ...
-
-class RaisePersonVersionFloorResult(_message.Message):
-    __slots__ = ("person_uuid", "outcome", "version")
-    PERSON_UUID_FIELD_NUMBER: _ClassVar[int]
-    OUTCOME_FIELD_NUMBER: _ClassVar[int]
-    VERSION_FIELD_NUMBER: _ClassVar[int]
-    person_uuid: str
-    outcome: RaiseOutcome
-    version: int
-    def __init__(
-        self,
-        person_uuid: _Optional[str] = ...,
-        outcome: _Optional[_Union[RaiseOutcome, str]] = ...,
-        version: _Optional[int] = ...,
-    ) -> None: ...
-
-class RaisePersonVersionFloorsResponse(_message.Message):
-    __slots__ = ("results",)
-    RESULTS_FIELD_NUMBER: _ClassVar[int]
-    results: _containers.RepeatedCompositeFieldContainer[RaisePersonVersionFloorResult]
-    def __init__(
-        self, results: _Optional[_Iterable[_Union[RaisePersonVersionFloorResult, _Mapping]]] = ...
     ) -> None: ...
 
 class RestoredPerson(_message.Message):
