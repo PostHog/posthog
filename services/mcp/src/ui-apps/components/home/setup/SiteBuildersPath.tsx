@@ -1,12 +1,14 @@
 import { ExternalLink } from 'lucide-react'
 import { useId, useState } from 'react'
 
-import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Text } from '@posthog/quill'
+import * as builderHoggie from '@posthog/brand/hoggies/png/construction-1'
+import { Button, Text } from '@posthog/quill'
 
 import { type HomeTrack, trackAction } from '../track'
 import { CopyableText } from './CopyableText'
 import { LinkButton } from './LinkButton'
 import type { OpenLink } from './open-link'
+import { SetupCard } from './SetupCard'
 
 // Only builders with their own page on posthog.com get a guide link.
 const SITE_BUILDERS = [
@@ -45,55 +47,47 @@ export function SiteBuildersPath({
     }
 
     return (
-        <Card>
-            <CardHeader>
-                <CardTitle>
-                    <h3>Use a site builder</h3>
-                </CardTitle>
-                <CardDescription>Choose the tool you built your site with to get the snippet for it.</CardDescription>
-            </CardHeader>
-            <CardContent className="flex flex-col gap-3">
-                <div className="flex flex-wrap gap-2">
-                    {SITE_BUILDERS.map((candidate) => (
-                        <Button
-                            key={candidate.id}
-                            variant={candidate.id === expanded ? 'primary' : 'outline'}
-                            size="sm"
-                            aria-expanded={candidate.id === expanded}
-                            aria-controls={candidate.id === expanded ? panelId : undefined}
-                            onClick={() => toggle(candidate.id)}
+        <SetupCard title="Use a site builder" image={builderHoggie}>
+            <div className="flex flex-wrap gap-2">
+                {SITE_BUILDERS.map((candidate) => (
+                    <Button
+                        key={candidate.id}
+                        variant={candidate.id === expanded ? 'primary' : 'outline'}
+                        size="sm"
+                        aria-expanded={candidate.id === expanded}
+                        aria-controls={candidate.id === expanded ? panelId : undefined}
+                        onClick={() => toggle(candidate.id)}
+                    >
+                        {candidate.name}
+                    </Button>
+                ))}
+            </div>
+            {builder ? (
+                <div key={builder.id} id={panelId} className="flex flex-col gap-2">
+                    <Text size="sm" variant="muted">
+                        {builder.guideUrl
+                            ? 'Add this snippet to the <head> of your site. It includes your project token.'
+                            : 'Add this snippet to the <head> of your site. Most site builders have a custom code setting for it. It includes your project token.'}
+                    </Text>
+                    <CopyableText
+                        text={snippet}
+                        label={`PostHog snippet for ${builder.guideUrl ? builder.name : 'your site builder'}`}
+                        copyLabel="Copy snippet"
+                        rows={6}
+                        onCopy={(copied) => trackAction(track, 'copy_snippet', { copied, builder: builder.id })}
+                    />
+                    {builder.guideUrl ? (
+                        <LinkButton
+                            url={builder.guideUrl}
+                            openLink={openLink}
+                            onOpen={() => trackAction(track, 'open_site_builder_guide', { builder: builder.id })}
                         >
-                            {candidate.name}
-                        </Button>
-                    ))}
+                            Open the {builder.name} guide
+                            <ExternalLink />
+                        </LinkButton>
+                    ) : null}
                 </div>
-                {builder ? (
-                    <div key={builder.id} id={panelId} className="flex flex-col gap-2">
-                        <Text size="sm" variant="muted">
-                            {builder.guideUrl
-                                ? 'Add this snippet to the <head> of your site. It includes your project token.'
-                                : 'Add this snippet to the <head> of your site. Most site builders have a custom code setting for it. It includes your project token.'}
-                        </Text>
-                        <CopyableText
-                            text={snippet}
-                            label={`PostHog snippet for ${builder.guideUrl ? builder.name : 'your site builder'}`}
-                            copyLabel="Copy snippet"
-                            rows={6}
-                            onCopy={(copied) => trackAction(track, 'copy_snippet', { copied, builder: builder.id })}
-                        />
-                        {builder.guideUrl ? (
-                            <LinkButton
-                                url={builder.guideUrl}
-                                openLink={openLink}
-                                onOpen={() => trackAction(track, 'open_site_builder_guide', { builder: builder.id })}
-                            >
-                                Open the {builder.name} guide
-                                <ExternalLink />
-                            </LinkButton>
-                        ) : null}
-                    </div>
-                ) : null}
-            </CardContent>
-        </Card>
+            ) : null}
+        </SetupCard>
     )
 }

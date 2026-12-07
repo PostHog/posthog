@@ -1,7 +1,8 @@
 import { ExternalLink } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Text } from '@posthog/quill'
+import * as approvedHoggie from '@posthog/brand/hoggies/png/stamp-approved'
+import { Button, Text } from '@posthog/quill'
 
 import type { HomeGitHub } from '../../../apps/home-data'
 import { type HomeTrack, trackAction } from '../track'
@@ -11,6 +12,7 @@ import type { OpenLink } from './open-link'
 import type { PostHogToolCaller } from './posthog-tools'
 import { RepositoryPicker } from './RepositoryPicker'
 import { SetupAgentRun } from './SetupAgentRun'
+import { SetupCard } from './SetupCard'
 
 const MIN_AUTOMATIC_REREAD_GAP_MS = 3_000
 
@@ -101,73 +103,62 @@ export function GitHubPath({
     }
 
     return (
-        <Card>
-            <CardHeader>
-                <CardTitle>
-                    <h3>Add PostHog with a pull request</h3>
-                </CardTitle>
-                <CardDescription>
-                    PostHog's setup agent adds PostHog to a GitHub repository and opens a pull request for you to review
-                    and merge.
-                </CardDescription>
-            </CardHeader>
-            <CardContent className="flex flex-col gap-3">
-                {github.state === 'not_connected' ? (
-                    <>
-                        <div className="flex flex-wrap items-center gap-2">
-                            <LinkButton
-                                url={github.connect_url}
-                                openLink={openLink}
-                                variant={connect === 'idle' ? 'primary' : 'outline'}
-                                onOpen={() => {
-                                    setConnect('opened')
-                                    trackAction(track, 'connect_github', { opened: true })
-                                }}
-                                onRefuse={() => {
-                                    setConnect('refused')
-                                    trackAction(track, 'connect_github', { opened: false })
-                                }}
+        <SetupCard title="Add PostHog with a pull request" image={approvedHoggie}>
+            {github.state === 'not_connected' ? (
+                <>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <LinkButton
+                            url={github.connect_url}
+                            openLink={openLink}
+                            variant={connect === 'idle' ? 'primary' : 'outline'}
+                            onOpen={() => {
+                                setConnect('opened')
+                                trackAction(track, 'connect_github', { opened: true })
+                            }}
+                            onRefuse={() => {
+                                setConnect('refused')
+                                trackAction(track, 'connect_github', { opened: false })
+                            }}
+                        >
+                            Connect GitHub
+                            <ExternalLink />
+                        </LinkButton>
+                        {connect !== 'idle' && caller ? (
+                            <Button
+                                variant="primary"
+                                loading={reread === 'checking'}
+                                onClick={() => void rereadConnection(true)}
                             >
-                                Connect GitHub
-                                <ExternalLink />
-                            </LinkButton>
-                            {connect !== 'idle' && caller ? (
-                                <Button
-                                    variant="primary"
-                                    loading={reread === 'checking'}
-                                    onClick={() => void rereadConnection(true)}
-                                >
-                                    I've connected it
-                                </Button>
-                            ) : null}
-                        </div>
-                        <ConnectionNote connect={connect} canReread={caller !== null} reread={reread} />
-                    </>
-                ) : run ? (
-                    <SetupAgentRun
-                        run={run}
-                        caller={caller}
-                        openLink={openLink}
-                        track={track}
-                        onRestart={() => setRun(null)}
-                    />
-                ) : (
-                    <RepositoryPicker
-                        caller={caller}
-                        checkProject={checkProject}
-                        projectName={projectName}
-                        integrationsUrl={integrationsUrl}
-                        openLink={openLink}
-                        track={track}
-                        initialRepository={lastRepository}
-                        onStarted={(started) => {
-                            setLastRepository(started.repository)
-                            setRun(started)
-                        }}
-                    />
-                )}
-            </CardContent>
-        </Card>
+                                I've connected it
+                            </Button>
+                        ) : null}
+                    </div>
+                    <ConnectionNote connect={connect} canReread={caller !== null} reread={reread} />
+                </>
+            ) : run ? (
+                <SetupAgentRun
+                    run={run}
+                    caller={caller}
+                    openLink={openLink}
+                    track={track}
+                    onRestart={() => setRun(null)}
+                />
+            ) : (
+                <RepositoryPicker
+                    caller={caller}
+                    checkProject={checkProject}
+                    projectName={projectName}
+                    integrationsUrl={integrationsUrl}
+                    openLink={openLink}
+                    track={track}
+                    initialRepository={lastRepository}
+                    onStarted={(started) => {
+                        setLastRepository(started.repository)
+                        setRun(started)
+                    }}
+                />
+            )}
+        </SetupCard>
     )
 }
 

@@ -1,6 +1,7 @@
 import type { App } from '@modelcontextprotocol/ext-apps'
 import { useCallback, useId, useMemo, useRef, useState } from 'react'
 
+import * as mailboxHoggie from '@posthog/brand/hoggies/png/mailbox'
 import { Heading, Text } from '@posthog/quill'
 
 import { installPrompt } from '../../../../lib/setup-prompt'
@@ -13,6 +14,7 @@ import {
 import type { HomeData, HomeSetup } from '../../../apps/home-data'
 import { useFirstEventWatch } from '../../../hooks/useFirstEventWatch'
 import { FirstEventStatus } from '../../FirstEventStatus'
+import { Hoggie } from '../Hoggie'
 import { loadHome } from '../home-data-client'
 import { type HomeTrack, homeTracker, trackAction } from '../track'
 import { ByHandPath } from './ByHandPath'
@@ -105,17 +107,17 @@ export function SetupPaths({ data, app, openLink, onFirstEvent }: SetupPathsProp
 
     return (
         <section aria-labelledby={headingId} className="flex flex-col gap-4">
-            <div className="flex flex-col gap-1">
-                <Heading id={headingId}>Set up PostHog</Heading>
-                <Text size="sm" variant="muted">
-                    No events have reached this project yet. Choose a way to send the first one.
-                </Text>
+            <div className="flex items-center justify-between gap-6">
+                <div className="flex min-w-0 flex-col gap-2">
+                    <Heading id={headingId}>Set up PostHog</Heading>
+                    <FirstEventStatus
+                        check={check}
+                        askToCheck="Ask in the chat whether PostHog received the first event."
+                        onCheckAgain={checkAgain}
+                    />
+                </div>
+                <Hoggie image={mailboxHoggie} className="hidden h-20 shrink-0 @lg:block" />
             </div>
-            <FirstEventStatus
-                check={check}
-                askToCheck="Ask in the chat whether PostHog received the first event."
-                onCheckAgain={checkAgain}
-            />
             {check.state === 'received' ? null : data.setup ? (
                 <SetupOptions
                     setup={data.setup}
@@ -196,7 +198,7 @@ function SetupOptions({
         <>
             <div className="grid grid-cols-1 gap-4 @3xl:grid-cols-2">
                 {cards.map((path, index) => (
-                    <div key={path} className={index === 0 ? 'grid @3xl:col-span-2' : 'grid'}>
+                    <div key={path} className={takesWholeRow(index, cards.length) ? 'grid @3xl:col-span-2' : 'grid'}>
                         {card(path)}
                     </div>
                 ))}
@@ -204,4 +206,8 @@ function SetupOptions({
             <ByHandPath snippet={setup.snippet} track={track} />
         </>
     )
+}
+
+function takesWholeRow(index: number, count: number): boolean {
+    return index === 0 && count % 2 === 1
 }

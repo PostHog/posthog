@@ -1,6 +1,6 @@
 import { useId } from 'react'
 
-import { emptyStateIllustration } from '@posthog/mcp-ui'
+import * as chartHoggie from '@posthog/brand/hoggies/png/chart'
 import {
     Button,
     Empty,
@@ -14,6 +14,7 @@ import {
 
 import type { HomeInsight } from '../../apps/home-data'
 import { useMcpChartTheme } from '../charts/theme'
+import { Hoggie } from './Hoggie'
 import type { HomeRetry } from './home-view'
 import { type InsightAsk, InsightCard } from './InsightCard'
 
@@ -60,7 +61,9 @@ export function ChartGallery({
             ) : insights.length === 0 ? (
                 <Empty>
                     <EmptyHeader>
-                        <EmptyMedia>{emptyStateIllustration('chart')}</EmptyMedia>
+                        <EmptyMedia>
+                            <Hoggie image={chartHoggie} className="h-24" />
+                        </EmptyMedia>
                         <EmptyTitle>No charts yet</EmptyTitle>
                         <EmptyDescription>Charts you save in PostHog show up here.</EmptyDescription>
                     </EmptyHeader>

@@ -1,6 +1,6 @@
 import react from '@vitejs/plugin-react'
 import { resolve } from 'path'
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 
 import { discoverApps } from './scripts/utils'
 
@@ -14,6 +14,34 @@ const POSTHOG_MCP_APPS_ANALYTICS_BASE_URL = process.env.POSTHOG_MCP_APPS_ANALYTI
 const APPS_DIR = resolve(__dirname, 'src/ui-apps/apps')
 
 const appName = process.env.UI_APP
+
+const BRAND_MODULE = /[\\/]@posthog[\\/]brand[\\/]dist[\\/].+\.mjs$/
+const BRAND_ASSET_URL = /new URL\(((["'])\.\/[^"']+\2), import\.meta\.url\)\.href/g
+
+// Rolldown's IIFE output turns import.meta into an empty object, so the brand package's
+// `new URL("./hoggie.png", import.meta.url)` throws when the bundle loads. A plain asset import
+// resolves against the script's own URL instead.
+function brandAssetImports(): Plugin {
+    return {
+        name: 'posthog-brand-asset-imports',
+        enforce: 'pre',
+        transform(code, id) {
+            if (!BRAND_MODULE.test(id) || !code.includes('import.meta')) {
+                return null
+            }
+            const imports: string[] = []
+            const rewritten = code.replace(BRAND_ASSET_URL, (_url, path: string) => {
+                const binding = `__brandAsset${imports.length}`
+                imports.push(`import ${binding} from ${path};`)
+                return binding
+            })
+            if (rewritten.includes('import.meta')) {
+                this.error(`${id} uses import.meta in a form the IIFE build can't load`)
+            }
+            return { code: `${imports.join('\n')}\n${rewritten}`, map: null }
+        },
+    }
+}
 
 const ALL_APPS = discoverApps()
 
@@ -32,7 +60,10 @@ const ALL_APPS = discoverApps()
  * - POSTHOG_MCP_APPS_ANALYTICS_BASE_URL: PostHog base URL for analytics
  */
 export default defineConfig({
-    plugins: [react()],
+    // The bundle runs on the host's page but loads from the static assets host, so image URLs must resolve
+    // against the script's own URL, not the page's.
+    base: './',
+    plugins: [react(), brandAssetImports()],
     resolve: {
         alias: [
             { find: 'products', replacement: resolve(__dirname, '../../products') },
@@ -84,7 +115,10 @@ export default defineConfig({
                       format: 'iife' as const,
                       // Predictable filenames so stub HTML can reference them without a manifest
                       entryFileNames: `${appName}/main.js`,
-                      assetFileNames: `${appName}/styles[extname]`,
+                      assetFileNames: (asset) =>
+                          asset.names.some((name) => name.endsWith('.css'))
+                              ? `${appName}/styles[extname]`
+                              : `${appName}/[name]-[hash][extname]`,
                   }
                 : {}, // Multi-app fallback — uses hashed filenames, not compatible with buildAppStubHtml. Always use the build script (which sets UI_APP per app).
         },
