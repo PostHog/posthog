@@ -247,10 +247,16 @@ class TestMailtrapImport(_MailtrapTestCase):
         assert FULL_TOKEN not in json.dumps(run.progress)
 
     @parameterized.expand(
-        [("opt_outs", "/api/contacts", "contacts"), ("suppressions", "/api/suppressions", "suppressions")]
+        [
+            ("opt_outs", "/api/contacts", "contacts", "stuck_cursor", 3),
+            ("opt_outs", "/api/contacts", "contacts", "alternating_cursor", 4),
+            ("suppressions", "/api/suppressions", "suppressions", "stuck_cursor", 3),
+        ]
     )
-    def test_a_cursor_that_never_moves_fails_the_step(self, step: str, path: str, what: str) -> None:
-        self.state.stuck_cursor = True
+    def test_a_cursor_that_never_moves_fails_the_step(
+        self, step: str, path: str, what: str, cursor: str, max_requests: int
+    ) -> None:
+        setattr(self.state, cursor, True)
         self.state.grow("suppressions", 1000)
         run = runs.start_run(self.team.id, "mailtrap", [step], FULL_TOKEN, self.user.id)
 
@@ -260,7 +266,7 @@ class TestMailtrapImport(_MailtrapTestCase):
         run.refresh_from_db()
         assert run.progress[step]["status"] != "completed"
         assert f"couldn't read the rest of the {what}" in run.progress[step]["last_error"]
-        assert len(self._requests(path)) <= 3
+        assert len(self._requests(path)) <= max_requests
 
     def test_list_memberships_count_toward_the_contacts_limit(self) -> None:
         PeopleImportRecorder(self)

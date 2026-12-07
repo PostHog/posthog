@@ -90,9 +90,14 @@ TOO_MANY_LISTS_MESSAGE = (
 )
 SUPPRESSION_BATCH_SIZE = 1000
 MAX_SUPPRESSION_ENTRIES = 500_000
+# The whole list stays in memory until it's saved, so one large account can't fill the worker's memory.
+MAX_SUPPRESSION_BYTES = 200 * 1024 * 1024
+# Unsubscribed contacts one opt-outs run reads, so a cursor that never ends can't page forever.
+MAX_OPT_OUT_CONTACTS = 500_000
 TOO_MANY_SUPPRESSIONS_MESSAGE = (
     "This Mailtrap account has more suppressions than PostHog can import at once. Contact support to import it."
 )
+TOO_MANY_OPT_OUTS_MESSAGE = "This Mailtrap account has more unsubscribed contacts than PostHog can import at once. Contact support to import it."
 # The label PostHog uses for a sender's MAIL FROM subdomain unless the person picks another.
 MAIL_FROM_DEFAULT = "feedback"
 CONTACT_OPT_OUT_STEPS = ("suppressions", "opt_outs")
@@ -314,10 +319,11 @@ def _read_suppressions(client: MailtrapClient) -> _SuppressionList:
     # An address can be on more than one page, and only a hard bounce blocks transactional email, so the step reads
     # the whole list before it saves any of it.
     by_address: dict[str, _SuppressedAddress] = {}
-    read = invalid = unknown = 0
+    read = invalid = unknown = held_bytes = 0
     for page in client.suppression_pages():
         read += len(page.data)
-        if read > MAX_SUPPRESSION_ENTRIES:
+        held_bytes += sum(len(str(entry.get("email") or "")) + len(_diagnostic(entry) or "") for entry in page.data)
+        if read > MAX_SUPPRESSION_ENTRIES or held_bytes > MAX_SUPPRESSION_BYTES:
             raise ImportTooLarge(TOO_MANY_SUPPRESSIONS_MESSAGE)
         for entry in page.data:
             kind = str(entry.get("type") or "").strip().lower()
@@ -406,7 +412,11 @@ def _timestamp(value: Any) -> datetime | None:
 def _fetch_opt_outs(
     client: MailtrapClient, context: ImportContext, checkpoint: StepCheckpoint | None
 ) -> Iterator[ImportPage]:
+    read = 0
     for page in client.contact_pages(_after(checkpoint), status="unsubscribed"):
+        read += len(page.data)
+        if read > MAX_OPT_OUT_CONTACTS:
+            raise ImportTooLarge(TOO_MANY_OPT_OUTS_MESSAGE)
         yield ImportPage(
             processed=len(page.data),
             save=partial(_save_opt_outs, context, page.data),

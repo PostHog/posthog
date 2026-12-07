@@ -207,6 +207,8 @@ class FakeMailtrapState:
         # Answers every page with the same cursor, as a broken one would: the same next_token for contacts, and the
         # first page of suppressions whatever last_id asks for.
         self.stuck_cursor = False
+        # Answers contacts pages with two cursors in turn, so no cursor repeats the one before it.
+        self.alternating_cursor = False
         self.lock = threading.Lock()
 
     def grow(self, kind: str, count: int) -> None:
@@ -268,7 +270,9 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._send(401, {"error": "Incorrect API token"})
             if token == DOMAIN_ONLY_TOKEN and path.startswith(("/api/contacts", "/api/suppressions")):
                 return self._send(403, {"errors": "Access forbidden"})
-            status, body = _route(account, path, query, self.server.state.stuck_cursor)
+            status, body = _route(
+                account, path, query, self.server.state.stuck_cursor, self.server.state.alternating_cursor
+            )
         self._send(status, body)
 
     def _send(self, status: int, body: Any) -> None:
@@ -291,7 +295,13 @@ def _empty() -> dict[str, Any]:
     }
 
 
-def _route(account: dict[str, Any], path: str, query: dict[str, str], stuck_cursor: bool = False) -> tuple[int, Any]:
+def _route(
+    account: dict[str, Any],
+    path: str,
+    query: dict[str, str],
+    stuck_cursor: bool = False,
+    alternating_cursor: bool = False,
+) -> tuple[int, Any]:
     if path == "/api/accounts":
         return 200, account["accounts"]
     if path == "/api/domains":
@@ -317,6 +327,9 @@ def _route(account: dict[str, Any], path: str, query: dict[str, str], stuck_curs
         per_page = min(int(query.get("per_page") or 25), CONTACT_PAGE_LIMIT)
         if stuck_cursor:
             return 200, {"data": rows[:per_page], "pagination": {"token": "stuck", "next_token": "stuck"}}
+        if alternating_cursor:
+            next_token = "b" if query.get("token") == "a" else "a"
+            return 200, {"data": rows[:per_page], "pagination": {"token": query.get("token"), "next_token": next_token}}
         start = int(query.get("token") or 0)
         page = rows[start : start + per_page]
         next_token = str(start + per_page) if start + per_page < len(rows) else None
