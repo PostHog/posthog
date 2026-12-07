@@ -3302,7 +3302,7 @@ class TestTaskAPI(BaseTaskAPITest):
         temporary_failure=False,
         nondefault_account=False,
     ):
-        from products.signals.backend.github_optional import RepositoryAccessTemporarilyUnavailable
+        from products.signals.backend.facade.github_optional import RepositoryAccessTemporarilyUnavailable
         from products.signals.backend.models import SignalReport, SignalReportArtefact
 
         if nondefault_account:

@@ -46,7 +46,7 @@ class TestIntegrationsTasks(APIBaseTest):
         personal = Team.objects.create(organization=self.organization)
         UserIntegration.objects.create(user=self.user, kind="github", integration_id="123")
         with (
-            patch("products.signals.backend.github_readiness_tasks.resume_github_blocked_reports.delay") as reports,
+            patch("products.signals.backend.facade.tasks.resume_github_blocked_reports.delay") as reports,
             patch.object(GitHubIntegration, "refresh_access_token") as refresh,
         ):
             recover_github_access("123", self.team.id if reconnect else None)
