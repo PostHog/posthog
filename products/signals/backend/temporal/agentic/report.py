@@ -18,6 +18,7 @@ from posthog.dataclasses import frozen
 from posthog.event_usage import groups
 from posthog.models.team.team import Team
 from posthog.sync import database_sync_to_async
+from posthog.temporal.common.errors import NonReportableApplicationError
 from posthog.temporal.common.heartbeat import Heartbeater
 from posthog.temporal.common.scoped import scoped_temporal
 from posthog.temporal.common.utils import close_db_connections
@@ -122,6 +123,7 @@ from products.tasks.backend.facade.agents import (
     CustomPromptSandboxContext,
     RepositoryContextUnavailable,
     SandboxRunFailed,
+    startup_failure_needs_user_action,
     turn_failure_error_type,
 )
 from products.tasks.backend.facade.repo_selection import filter_repository_candidates_for_sources
@@ -1596,7 +1598,12 @@ async def _run_agentic_report(input: RunAgenticReportInput) -> RunAgenticReportO
             unsafe_prose_explanation=research_verdict.unsafe_prose_explanation,
         )
     except AgentStartupFailed as error:
-        raise ApplicationError(
+        error_class = (
+            NonReportableApplicationError
+            if startup_failure_needs_user_action(error.failure, claude_own_subscription=False)
+            else ApplicationError
+        )
+        raise error_class(
             startup_failure_message(error.failure),
             {
                 "failure": asdict(error.failure),

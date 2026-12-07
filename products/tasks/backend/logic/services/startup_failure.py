@@ -26,6 +26,15 @@ _ACTION_REQUIRED_MESSAGES = {
 }
 _ACTION_REQUIRED_REASONS = frozenset({"credential_unavailable", *_ACTION_REQUIRED_MESSAGES})
 _TRANSIENT_REASONS = frozenset({"credential_service_unavailable", "session_held_by_background", "worktree_unverified"})
+_SANDBOX_IMAGE_REASONS = frozenset({"proxy_invalid", "shell_tool_missing", "cli_version_too_old", "bypass_root"})
+
+
+def startup_failure_needs_user_action(failure: AgentStartupFailure, *, claude_own_subscription: bool) -> bool:
+    if failure.retryability != "requires_action":
+        return False
+    if failure.reason == "credential_unavailable":
+        return failure.provider == "claude" and claude_own_subscription
+    return failure.reason not in _SANDBOX_IMAGE_REASONS
 
 
 def _validate_startup_failure(value: object) -> AgentStartupFailure | None:

@@ -37,7 +37,6 @@ from products.tasks.backend.exceptions import (
     SandboxExecutionError,
     SandboxMissingRepositoryError,
 )
-from products.tasks.backend.facade.contracts import AgentStartupFailure
 from products.tasks.backend.logic.services.agentsh import enforced_egress_domains
 from products.tasks.backend.logic.services.connection_token import (
     create_codex_subscription_run_token,
@@ -54,7 +53,10 @@ from products.tasks.backend.logic.services.sandbox import (
     get_sandbox_class_for_sandbox_id,
     sandbox_repo_path,
 )
-from products.tasks.backend.logic.services.startup_failure import AgentServerStartupError
+from products.tasks.backend.logic.services.startup_failure import (
+    AgentServerStartupError,
+    startup_failure_needs_user_action,
+)
 from products.tasks.backend.logic.stream.redis_stream import release_task_run_milestone_claims
 from products.tasks.backend.models import Task, TaskRun
 from products.tasks.backend.redis import run_uses_dedicated_stream
@@ -852,17 +854,6 @@ def _read_agent_boot_metrics(sandbox: SandboxBase, input: StartAgentServerInput)
     return session_init_ms, boot_phases_ms
 
 
-SANDBOX_IMAGE_STARTUP_FAILURE_REASONS = frozenset(
-    {"proxy_invalid", "shell_tool_missing", "cli_version_too_old", "bypass_root"}
-)
-
-
-def _startup_failure_needs_user_action(ctx: TaskProcessingContext, failure: AgentStartupFailure) -> bool:
-    if failure.reason == "credential_unavailable":
-        return failure.provider == "claude" and ctx.claude_model_access == "own-subscription"
-    return failure.reason not in SANDBOX_IMAGE_STARTUP_FAILURE_REASONS
-
-
 def _record_agent_startup_failure(ctx: TaskProcessingContext, sandbox_id: str, error: Exception) -> None:
     if not isinstance(error, AgentServerStartupError) or error.run_id != ctx.run_id:
         return
@@ -876,7 +867,9 @@ def _record_agent_startup_failure(ctx: TaskProcessingContext, sandbox_id: str, e
                 else CLAUDE_CREDENTIAL_UNAVAILABLE_MESSAGE
             )
         context = {"run_id": ctx.run_id, "sandbox_id": sandbox_id}
-        if _startup_failure_needs_user_action(ctx, error.startup_failure):
+        if startup_failure_needs_user_action(
+            error.startup_failure, claude_own_subscription=ctx.claude_model_access == "own-subscription"
+        ):
             raise AgentStartupActionRequiredError(message, context, error) from error
         raise ProcessTaskFatalError(message, context, error, capture=False) from error
 
