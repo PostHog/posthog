@@ -140,8 +140,20 @@ impl RawNodeFrame {
         let chunk_ref = OrChunkId::ChunkId(mapped_chunk_id.to_string());
         let sourcemap = match catalog.lookup(team_id, chunk_ref).await {
             Ok(sourcemap) => sourcemap,
-            Err(ResolveError::ResolutionError(_)) => {
+            // The frame keeps its position and name, but stays unresolved, so it is cached for the
+            // short unresolved TTL and picks up its source context once the map is uploaded.
+            Err(ResolveError::ResolutionError(error)) => {
                 metrics::counter!(MAPPED_FRAME_CONTEXT, "outcome" => "no_symbol_set").increment(1);
+                let reason = match error {
+                    FrameError::MissingChunkIdData(chunk_id) => {
+                        JsResolveErr::NoSourcemapUploaded(chunk_id)
+                    }
+                    FrameError::JavaScript(error) => error,
+                    error => JsResolveErr::InvalidSourceMap(error.to_string()),
+                };
+                record_frame_resolution_failure("javascript", reason.metric_reason(), &reason);
+                frame.resolved = false;
+                frame.resolve_failure = Some(reason.to_string());
                 return Ok(frame);
             }
             Err(ResolveError::UnhandledError(e)) => return Err(e),
@@ -149,10 +161,14 @@ impl RawNodeFrame {
 
         let smc = sourcemap.get_smc();
         let context = self.lineno.and_then(|lineno| {
-            let (_, source) = smc
+            let filename = source_path_key(&self.filename);
+            let source = smc
                 .files()
-                .filter_map(|file| Some((file.name()?, file.source()?)))
-                .find(|(name, _)| is_same_source_path(name, &self.filename))?;
+                .find(|file| {
+                    file.name()
+                        .is_some_and(|name| source_path_key(name) == filename)
+                })?
+                .source()?;
             get_context_lines(
                 source.lines(),
                 lineno.saturating_sub(1) as usize,
@@ -184,6 +200,9 @@ impl RawNodeFrame {
     }
 
     pub fn frame_id(&self) -> String {
+        if let Some(mapped_chunk_id) = &self.mapped_chunk_id {
+            return self.mapped_frame_id(mapped_chunk_id);
+        }
         let mut hasher = Sha512::new();
         self.context_line
             .as_ref()
@@ -204,9 +223,45 @@ impl RawNodeFrame {
             .for_each(|line| {
                 hasher.update(line.as_bytes());
             });
-        self.mapped_chunk_id
-            .as_ref()
-            .inspect(|id| hasher.update(id.as_bytes()));
+        format!("{:x}", hasher.finalize())
+    }
+
+    // The fields above run together, so a crafted frame without a mapped chunk id could hash the same
+    // bytes as a mapped one, for example with the chunk id as a last line of post_context. Here each
+    // field carries its length and whether it is present, between a 0xFF byte at each end. 0xFF is
+    // never valid UTF-8, so the input above can hold it only in the 8 bytes of lineno and colno,
+    // never at two places more than 8 bytes apart.
+    fn mapped_frame_id(&self, mapped_chunk_id: &str) -> String {
+        fn text(hasher: &mut Sha512, value: &str) {
+            hasher.update((value.len() as u64).to_be_bytes());
+            hasher.update(value.as_bytes());
+        }
+        fn optional_text(hasher: &mut Sha512, value: Option<&str>) {
+            hasher.update([u8::from(value.is_some())]);
+            value.inspect(|value| text(hasher, value));
+        }
+        fn optional_number(hasher: &mut Sha512, value: Option<u32>) {
+            hasher.update([u8::from(value.is_some())]);
+            value.inspect(|value| hasher.update(value.to_be_bytes()));
+        }
+        fn lines(hasher: &mut Sha512, lines: &[String]) {
+            hasher.update((lines.len() as u64).to_be_bytes());
+            lines.iter().for_each(|line| text(hasher, line));
+        }
+
+        let mut hasher = Sha512::new();
+        hasher.update([0xFF_u8]);
+        text(&mut hasher, "mapped node frame v1");
+        text(&mut hasher, mapped_chunk_id);
+        optional_text(&mut hasher, self.context_line.as_deref());
+        text(&mut hasher, &self.filename);
+        text(&mut hasher, &self.function);
+        optional_number(&mut hasher, self.lineno);
+        optional_number(&mut hasher, self.colno);
+        optional_text(&mut hasher, self.module.as_deref());
+        lines(&mut hasher, &self.pre_context);
+        lines(&mut hasher, &self.post_context);
+        hasher.update([0xFF_u8]);
         format!("{:x}", hasher.finalize())
     }
 
@@ -394,11 +449,8 @@ fn is_dependency_source(source: &str) -> bool {
     source.contains("node_modules") || source.starts_with("node:")
 }
 
-fn is_same_source_path(source: &str, filename: &str) -> bool {
-    fn normalized(path: &str) -> String {
-        path.replace('\\', "/").trim_start_matches("./").to_string()
-    }
-    normalized(source) == normalized(filename)
+fn source_path_key(path: &str) -> String {
+    path.replace('\\', "/").trim_start_matches("./").to_string()
 }
 
 #[cfg(test)]
@@ -514,15 +566,21 @@ mod test {
     }
 
     #[tokio::test]
-    async fn mapped_frames_without_an_upload_stay_as_captured() {
+    async fn mapped_frames_without_an_upload_keep_their_position_and_stay_unresolved() {
         let frame = mapped_frame("src/lib/greeting.ts")
             .resolve_frame(1, &MissingSourceMapCatalog, 1)
             .await
             .unwrap();
 
-        assert!(frame.resolved);
-        assert_eq!(frame.resolve_failure, None);
+        // Unresolved, so the frame cache keeps it only for the short unresolved TTL.
+        assert!(!frame.resolved);
+        assert!(frame
+            .resolve_failure
+            .as_deref()
+            .is_some_and(|failure| failure.starts_with("No sourcemap uploaded")
+                && failure.contains("A691190886B5686064756E2164756E21")));
         assert_eq!(frame.source.as_deref(), Some("src/lib/greeting.ts"));
+        assert_eq!((frame.line, frame.column), (Some(9), Some(19)));
         assert_eq!(frame.resolved_name.as_deref(), Some("buildGreeting"));
         assert_eq!(frame.context.unwrap().line.number, 9);
     }
@@ -630,6 +688,44 @@ mod test {
         };
 
         assert_ne!(frame("BUILD-A").frame_id(), frame("BUILD-B").frame_id());
+    }
+
+    #[test]
+    fn frame_id_of_a_mapped_frame_differs_from_a_crafted_frame_that_moves_its_chunk_id() {
+        let frame = |mapped_chunk_id: Option<&str>, post_context: &[&str]| -> RawNodeFrame {
+            serde_json::from_value(serde_json::json!({
+                "filename": "src/index.ts",
+                "function": "main",
+                "lineno": 4,
+                "colno": 17,
+                "post_context": post_context,
+                "mapped_chunk_id": mapped_chunk_id,
+            }))
+            .unwrap()
+        };
+
+        assert_ne!(
+            frame(Some("BUILD-A"), &[]).frame_id(),
+            frame(None, &["BUILD-A"]).frame_id()
+        );
+    }
+
+    #[test]
+    fn frame_id_of_a_frame_without_a_mapped_chunk_id_stays_the_same() {
+        // Stored frames and the frame cache are keyed by this id, so a change would re-resolve every
+        // Node frame.
+        let frame: RawNodeFrame = serde_json::from_value(serde_json::json!({
+            "filename": "src/lib/greeting.ts",
+            "function": "buildGreeting",
+            "lineno": 9,
+            "colno": 19,
+            "context_line": "throw new Error('A greeting needs a name')",
+            "pre_context": ["function buildGreeting(name) {"],
+            "post_context": ["}"],
+        }))
+        .unwrap();
+
+        assert_eq!(frame.frame_id(), "118168161e775e06e73483ed2def88208e5ca1c3509a9e3b12ae7f5dded1a53808e4eeb4b79e98d268c8d2e4d72c76150a65993acc54a123d8b8f460ab22a956");
     }
 
     #[test]

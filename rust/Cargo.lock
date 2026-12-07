@@ -3683,6 +3683,7 @@ dependencies = [
  "tower 0.4.13",
  "tracing",
  "tracing-subscriber",
+ "unicode-ident",
  "url",
  "uuid",
  "zip",

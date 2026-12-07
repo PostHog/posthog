@@ -34,6 +34,7 @@ serde_json = { workspace = true, features = ["raw_value"] }
 url = { workspace = true }
 serde = { workspace = true }
 sourcemap = "9.0.0"
+unicode-ident = "1.0"
 symbolic = { version = "13.9", features = ["sourcemapcache", "debuginfo", "symcache"] }
 # Swift demangling stays off until symbolic 14.0. The `demangle` feature of `symbolic` turns it on,
 # so until then cymbal takes `symbolic-demangle` directly. At 14.0, put `demangle` back on
