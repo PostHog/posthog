@@ -232,22 +232,13 @@ export function GetStartedCard({
     const scene = sceneFor(check, detected)
     const [lead, ...others] = actions
 
-    const details: Record<Scene, string> = {
-        waiting: 'This card updates when PostHog receives it.',
-        arrived: `PostHog received the first event for ${initial.project_name}.`,
-        received: `PostHog received the first event for ${initial.project_name}.`,
-        stopped: 'This card stopped checking.',
-        check_failed: 'The last few checks failed.',
-        other_project: `This chat now uses another project. Switch back to ${initial.project_name} and check again.`,
-        cant_check: canSendMessages
-            ? "This card can't check for events here."
-            : 'Ask Claude to check whether the first event arrived.',
+    const details: Partial<Record<Scene, string>> = {
+        other_project: `This chat now uses another project. Switch back to ${initial.project_name}.`,
+        cant_check: canSendMessages ? undefined : 'Ask Claude to check whether the first event arrived.',
     }
 
-    const captions: Record<CardAction, string> = {
-        run_hog_setup: `If Claude asks you to log in to PostHog, pick ${initial.project_name}.`,
+    const captions: Partial<Record<CardAction, string>> = {
         copy_hog_prompt: "Paste it into a coding agent, like Claude Code, in your app's folder.",
-        connect_github: 'The setup agent opens a pull request that adds PostHog.',
         copy_snippet: "Paste it into your website's <head>.",
     }
 
@@ -329,9 +320,11 @@ export function GetStartedCard({
                 <Text size="base" weight="semibold">
                     {TITLES[scene]}
                 </Text>
-                <Text size="sm" variant="muted">
-                    {details[scene]}
-                </Text>
+                {details[scene] ? (
+                    <Text size="sm" variant="muted">
+                        {details[scene]}
+                    </Text>
+                ) : null}
             </div>
             {scene === 'arrived' && canSendMessages ? (
                 <ChatButton
@@ -356,9 +349,11 @@ export function GetStartedCard({
                         {failedSend === 'run_hog_setup' ? actionButton('copy_hog_prompt', 'beside') : null}
                         {recovery}
                     </div>
-                    <Text size="xs" variant="muted">
-                        {captions[lead]}
-                    </Text>
+                    {captions[lead] ? (
+                        <Text size="xs" variant="muted">
+                            {captions[lead]}
+                        </Text>
+                    ) : null}
                 </div>
             ) : null}
             {failedSend ? (
