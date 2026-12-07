@@ -167,6 +167,11 @@ class AlertSnapshot:
     firing_started_at: datetime | None = None
     # An ERRORED state hides whether the alert was firing, and a firing may have no recorded start.
     failed_while_firing: bool = False
+    # How long a firing outlives its condition, as vmalert's `keep_firing_for`. Zero resolves on the
+    # first clear check.
+    keep_firing_for: timedelta = timedelta(0)
+    # When the condition of the current firing last stopped holding. None while it holds.
+    resolving_since: datetime | None = None
 
 
 class StatefulSnapshot(Protocol):
@@ -190,6 +195,7 @@ class AlertCheckOutcome:
     disable: bool = False
     # What a mute held back, so a muted fire is distinguishable from a check that said nothing.
     muted_notification: NotificationAction = NotificationAction.NONE
+    resolving_since: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -218,6 +224,7 @@ def _stay(snapshot: AlertSnapshot) -> AlertCheckOutcome:
         consecutive_failures=snapshot.consecutive_failures,
         update_last_notified_at=False,
         error_message=None,
+        resolving_since=snapshot.resolving_since,
     )
 
 
@@ -331,8 +338,9 @@ def evaluate_alert_check(
 ) -> AlertCheckOutcome:
     """Decide the transition for one scheduled/manual check.
 
-    N-of-M sliding-window trigger for firing, immediate resolution on the first OK
-    window, cooldown suppression per policy, and error escalation to BROKEN.
+    N-of-M sliding-window trigger for firing, resolution on the first OK window once
+    `keep_firing_for` has passed since the condition cleared, cooldown suppression per
+    policy, and error escalation to BROKEN.
 
     Under default (logs-style) snooze semantics, a future `snooze_until` only
     suppresses evaluation when state is also SNOOZED — adopters must set both
@@ -369,13 +377,7 @@ def evaluate_alert_check(
         )
 
     if check.is_inconclusive:
-        return AlertCheckOutcome(
-            new_state=snapshot.state,
-            notification=NotificationAction.NONE,
-            consecutive_failures=snapshot.consecutive_failures,
-            update_last_notified_at=False,
-            error_message=None,
-        )
+        return _stay(snapshot)
 
     if snoozing and check.threshold_breached and policy.clear_check_ends_snooze:
         # Breach while muted: park in SNOOZED without notifying, whatever the prior state.
@@ -409,6 +411,7 @@ def evaluate_alert_check(
     breached = breach_count >= snapshot.datapoints_to_alarm
 
     notification = NotificationAction.NONE
+    resolving_since: datetime | None = None
 
     if effective_state == AlertState.NOT_FIRING:
         if breached:
@@ -422,6 +425,9 @@ def evaluate_alert_check(
             new_state = AlertState.FIRING
             if policy.renotify_while_firing:
                 notification = NotificationAction.FIRE
+        elif now - (cleared_at := snapshot.resolving_since or now) < snapshot.keep_firing_for:
+            new_state = AlertState.FIRING
+            resolving_since = cleared_at
         else:
             new_state = AlertState.NOT_FIRING
             if policy.notify_resolve:
@@ -449,6 +455,7 @@ def evaluate_alert_check(
         consecutive_failures=0,
         update_last_notified_at=update_last_notified_at,
         error_message=None,
+        resolving_since=resolving_since,
     )
     return _muted(outcome) if muted else outcome
 

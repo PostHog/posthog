@@ -631,6 +631,8 @@ export interface PlatformAlertConfigurationApi {
     readonly cooldown_minutes: number
     /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
     readonly send_resolved: boolean
+    /** Minutes a firing instance stays firing after its condition clears, as keep_firing_for does in Prometheus. 0 resolves on the first check that finds the condition clear. */
+    readonly keep_firing_for_minutes: number
     /** Blocked local time windows (HH:MM in the project timezone) when the alert does not run. Null means no quiet hours. */
     readonly schedule_restriction: AlertScheduleRestrictionApi | null
     /**
@@ -1408,6 +1410,12 @@ export interface MetricsPlatformAlertConfigurationCreateApi {
     /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
     annotations?: MetricsPlatformAlertConfigurationCreateApiAnnotations
     /**
+     * Minutes a firing instance stays firing after its condition clears, as keep_firing_for does in Prometheus. 0 resolves on the first check that finds the condition clear. Defaults to 0.
+     * @minimum 0
+     * @maximum 2147483647
+     */
+    keep_firing_for_minutes?: number
+    /**
      * Minutes between scheduled checks. One of: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60. Defaults to 1 on a create. An edit that leaves it out keeps the stored value.
      * @minimum 1
      */
@@ -2058,6 +2066,12 @@ export interface MetricsPlatformAlertConfigurationEditApi {
     /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
     annotations?: MetricsPlatformAlertConfigurationEditApiAnnotations
     /**
+     * Minutes a firing instance stays firing after its condition clears, as keep_firing_for does in Prometheus. 0 resolves on the first check that finds the condition clear.
+     * @minimum 0
+     * @maximum 2147483647
+     */
+    keep_firing_for_minutes?: number
+    /**
      * Minutes between scheduled checks. One of: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60. Defaults to 1 on a create. An edit that leaves it out keeps the stored value.
      * @minimum 1
      */
@@ -2526,6 +2540,12 @@ export interface PatchedMetricsPlatformAlertConfigurationEditApi {
     labels?: PatchedMetricsPlatformAlertConfigurationEditApiLabels
     /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
     annotations?: PatchedMetricsPlatformAlertConfigurationEditApiAnnotations
+    /**
+     * Minutes a firing instance stays firing after its condition clears, as keep_firing_for does in Prometheus. 0 resolves on the first check that finds the condition clear.
+     * @minimum 0
+     * @maximum 2147483647
+     */
+    keep_firing_for_minutes?: number
     /**
      * Minutes between scheduled checks. One of: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60. Defaults to 1 on a create. An edit that leaves it out keeps the stored value.
      * @minimum 1

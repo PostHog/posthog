@@ -349,6 +349,7 @@ def _check(
         evaluated_until=c.evaluated_until,
         created_by_id=c.created_by_id,
         routed_label_names=label_names,
+        keep_firing_for_minutes=c.keep_firing_for_minutes,
     )
 
 
@@ -362,6 +363,7 @@ def _composed(configuration: PlatformAlertConfiguration, alert: PlatformAlert | 
         last_notified_at=alert.last_notified_at if alert else None,
         firing_started_at=alert.firing_started_at if alert else None,
         last_seen_at=alert.last_seen_at if alert else None,
+        resolving_since=alert.resolving_since if alert else None,
     )
 
 
@@ -747,6 +749,7 @@ def record_outcomes(team_id: int, outcomes: Sequence[PlatformAlertOutcome], now:
                 # The row holds the firing the alert is in, so a check that ended one clears it. The
                 # ended firing stays on the history row instead.
                 alert.firing_started_at = episode.started_at if episode and not episode.ended else None
+                alert.resolving_since = group.resolving_since
                 alert.state = group.new_state
 
             if outcome.failure is not None:
@@ -803,7 +806,9 @@ def record_outcomes(team_id: int, outcomes: Sequence[PlatformAlertOutcome], now:
 
         # Batched, because a grouped check writes a row per group rather than one per configuration.
         PlatformAlert.objects.for_team(team_id).bulk_update(
-            touched, ["state", "last_notified_at", "firing_started_at", "last_seen_at", "labels"], batch_size=500
+            touched,
+            ["state", "last_notified_at", "firing_started_at", "resolving_since", "last_seen_at", "labels"],
+            batch_size=500,
         )
         PlatformAlertConfiguration.objects.for_team(team_id).bulk_update(
             configurations,
@@ -941,7 +946,7 @@ def upsert_configuration(upsert: PlatformAlertUpsert, *, revive: bool = False) -
             )
         if revived:
             PlatformAlert.objects.for_team(upsert.team_id).filter(configuration=configuration).update(
-                state=PlatformAlert.State.NOT_FIRING.value, firing_started_at=None
+                state=PlatformAlert.State.NOT_FIRING.value, firing_started_at=None, resolving_since=None
             )
     return created
 
@@ -987,6 +992,7 @@ def write_edit(
         "datapoints_to_alarm",
         "cooldown_minutes",
         "send_resolved",
+        "keep_firing_for_minutes",
         "labels",
         "annotations",
         "updated_at",
@@ -1049,6 +1055,7 @@ def _assign_edit(configuration: PlatformAlertConfiguration, edit: PlatformAlertC
     configuration.datapoints_to_alarm = edit.datapoints_to_alarm
     configuration.cooldown_minutes = edit.cooldown_minutes
     configuration.send_resolved = edit.send_resolved
+    configuration.keep_firing_for_minutes = edit.keep_firing_for_minutes
     configuration.labels = edit.labels
     configuration.annotations = edit.annotations
 
@@ -1065,7 +1072,7 @@ def end_firing_instances(configuration: PlatformAlertConfiguration, *, now: date
     )
     firing = list(instances)
     if firing:
-        instances.update(state=PlatformAlertState.NOT_FIRING, firing_started_at=None)
+        instances.update(state=PlatformAlertState.NOT_FIRING, firing_started_at=None, resolving_since=None)
         configuration.next_check_at = max(configuration.next_check_at or now, now + _REVIVE_FENCE)
         configuration.save(update_fields=["next_check_at"])
     return firing
@@ -1296,8 +1303,9 @@ def take_ownership(handover: PlatformOwnershipHandover) -> bool:
         if alert is not None:
             alert.state = PlatformAlertState.NOT_FIRING if failing else handover.state
             alert.firing_started_at = None
+            alert.resolving_since = None
             alert.last_notified_at = handover.last_notified_at
-            alert.save(update_fields=["state", "firing_started_at", "last_notified_at"])
+            alert.save(update_fields=["state", "firing_started_at", "resolving_since", "last_notified_at"])
     return True
 
 
@@ -1328,7 +1336,7 @@ def reset_broken(*, team_id: int, public_id: UUID, at: datetime) -> int | None:
         # A failed check keeps a firing so a recovery continues it. A reset starts clean instead, or
         # the next breach would find the old episode open and announce nothing.
         PlatformAlert.objects.for_team(team_id).filter(configuration=configuration).update(
-            state=PlatformAlertState.NOT_FIRING.value, firing_started_at=None
+            state=PlatformAlertState.NOT_FIRING.value, firing_started_at=None, resolving_since=None
         )
         record_history_after_commit(
             team_id,

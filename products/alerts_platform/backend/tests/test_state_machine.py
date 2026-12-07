@@ -54,6 +54,7 @@ def snapshot(**overrides) -> AlertSnapshot:
 
 IN_COOLDOWN = NOW - timedelta(minutes=5)
 SNOOZING = NOW + timedelta(hours=1)
+KEEP_FIRING_FOR = timedelta(minutes=10)
 
 
 class TestPolicyDecisionTable:
@@ -376,6 +377,65 @@ class TestPolicyDecisionTable:
         assert outcome.muted_notification == expected_muted
         if expected_muted is not NotificationAction.NONE:
             assert outcome.update_last_notified_at is False
+
+    @parameterized.expand(
+        [
+            ("first_clear_check_holds", None, CLEAR, AlertState.FIRING, NotificationAction.NONE, NOW),
+            (
+                "held_within_the_window",
+                NOW - timedelta(minutes=9),
+                CLEAR,
+                AlertState.FIRING,
+                NotificationAction.NONE,
+                NOW - timedelta(minutes=9),
+            ),
+            (
+                "resolves_once_the_window_has_passed",
+                NOW - KEEP_FIRING_FOR,
+                CLEAR,
+                AlertState.NOT_FIRING,
+                NotificationAction.RESOLVE,
+                None,
+            ),
+            (
+                "a_breach_restarts_the_window",
+                NOW - timedelta(minutes=9),
+                BREACH,
+                AlertState.FIRING,
+                NotificationAction.NONE,
+                None,
+            ),
+            (
+                "an_inconclusive_check_keeps_the_window",
+                NOW - timedelta(minutes=9),
+                INCONCLUSIVE,
+                AlertState.FIRING,
+                NotificationAction.NONE,
+                NOW - timedelta(minutes=9),
+            ),
+        ]
+    )
+    def test_keep_firing_for_holds_a_cleared_firing(
+        self,
+        _name: str,
+        resolving_since: datetime | None,
+        check: CheckInput,
+        expected_state: AlertState,
+        expected_notification: NotificationAction,
+        expected_resolving_since: datetime | None,
+    ) -> None:
+        snap = snapshot(
+            state=AlertState.FIRING,
+            cooldown=timedelta(0),
+            keep_firing_for=KEEP_FIRING_FOR,
+            resolving_since=resolving_since,
+        )
+        outcome = evaluate_alert_check(snap, check, NOW, policy=PLATFORM_LOGS_ALERT_POLICY)
+        assert (outcome.new_state, outcome.notification, outcome.resolving_since) == (
+            expected_state,
+            expected_notification,
+            expected_resolving_since,
+        )
 
     def test_inconclusive_preserves_failure_counter(self) -> None:
         outcome = evaluate_alert_check(

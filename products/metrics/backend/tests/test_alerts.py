@@ -145,6 +145,15 @@ class TestMetricsAlertCreate(APIBaseTest):
         assert renamed.status_code == status.HTTP_200_OK, renamed.json()
         assert renamed.json()["check_interval_minutes"] == 5
 
+    def test_keep_firing_for_is_stored_on_a_create_and_an_edit(self) -> None:
+        created = self._create({"query": _QUERY, "condition": {"kind": "present"}}, keep_firing_for_minutes=10).json()
+        url = f"/api/projects/{self.team.id}/platform_alerts/{created['id']}/"
+
+        edited = self.client.patch(url, {"keep_firing_for_minutes": 15}, format="json")
+
+        assert edited.status_code == status.HTTP_200_OK, edited.json()
+        assert (created["keep_firing_for_minutes"], self.client.get(url).json()["keep_firing_for_minutes"]) == (10, 15)
+
     @parameterized.expand([("a_day", 1441, status.HTTP_201_CREATED), ("past_a_day", 1442, status.HTTP_400_BAD_REQUEST)])
     def test_a_metrics_alert_can_look_back_over_a_day_of_checks(self, _name: str, periods: int, expected: int) -> None:
         response = self._create(
@@ -424,6 +433,29 @@ class TestMetricsAlertEvaluation(APIBaseTest):
         self.freshness.return_value = self.due_at - timedelta(seconds=30)
 
         assert self._kinds(self._evaluate()) == {}
+
+    def test_a_missing_series_stays_firing_for_keep_firing_for_once_its_absence_is_judged(self) -> None:
+        with team_scope(self.team.id):
+            platform_testing.set_keep_firing_for_minutes(self.configuration_id, 15)
+        self.freshness.return_value = self.due_at - timedelta(seconds=30)
+        self.snuffle.return_value = _response(200, _vector(({"group": "a"}, "2000"), ({"group": "c"}, "10")))
+        first = self._evaluate()
+        self._next_check(first)
+        self.cutoff += ABSENT_RESOLVE_AFTER
+        with team_scope(self.team.id):
+            platform_testing.set_due_at(self.configuration_id, self.due_at)
+        self.snuffle.return_value = _response(200, _vector(({"group": "c"}, "10")))
+
+        kinds = []
+        for _ in range(4):
+            self.freshness.return_value = self.due_at - timedelta(seconds=30)
+            outcome = self._evaluate()
+            kinds.append(self._kinds(outcome))
+            self._next_check(outcome)
+
+        # Checks five minutes apart: the hold opens at the first and has lasted 15 minutes by the fourth.
+        assert self._kinds(first) == {"a": AlertEventKind.FIRING}
+        assert kinds == [{}, {}, {}, {"a": AlertEventKind.RESOLVED}]
 
     def test_a_missing_series_resolves_at_once_when_every_partition_has_caught_up(self) -> None:
         self.checkpoint.return_value = self.due_at

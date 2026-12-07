@@ -176,6 +176,12 @@ class PlatformAlertStateIntervalSerializer(serializers.Serializer):
     enabled = serializers.BooleanField(help_text="Whether the alert was enabled during the interval.")
 
 
+KEEP_FIRING_FOR_HELP: Final = (
+    "Minutes a firing instance stays firing after its condition clears, as keep_firing_for does in Prometheus. "
+    "0 resolves on the first check that finds the condition clear."
+)
+
+
 class PlatformAlertConfigurationSerializer(serializers.Serializer):
     id = serializers.UUIDField(read_only=True, help_text="Unique identifier of the alert configuration.")
     name = serializers.CharField(read_only=True, help_text="Human-readable name of the alert.")
@@ -229,6 +235,10 @@ class PlatformAlertConfigurationSerializer(serializers.Serializer):
         help_text="False stops the message destinations get when a firing ends. True sends the resolve messages "
         "the source sends, and insight alerts send none. Incident destinations always get the resolve, so their "
         "incidents close.",
+    )
+    keep_firing_for_minutes = serializers.IntegerField(
+        read_only=True,
+        help_text=KEEP_FIRING_FOR_HELP,
     )
     schedule_restriction = ScheduleRestrictionField(
         read_only=True,
@@ -462,6 +472,14 @@ def _typed_edit_serializer(
             "is under condition."
         )
     }
+    if spec.keeps_firing:
+        # Optional, so a full update that leaves it out keeps what is stored.
+        fields["keep_firing_for_minutes"] = serializers.IntegerField(
+            min_value=0,
+            max_value=MAX_STORED_INTEGER,
+            required=False,
+            help_text=KEEP_FIRING_FOR_HELP,
+        )
     native = spec.native
     if native is not None and native.check_intervals and not spec.read_only:
         allowed = ", ".join(str(minutes) for minutes in sorted(native.check_intervals))
@@ -499,6 +517,7 @@ CREATE_DEFAULTS: dict[str, tuple[Any, str]] = {
     "datapoints_to_alarm": (1, "Defaults to 1."),
     "cooldown_minutes": (0, "Defaults to 0."),
     "send_resolved": (True, "Defaults to true."),
+    "keep_firing_for_minutes": (0, "Defaults to 0."),
 }
 
 
@@ -524,7 +543,12 @@ def _typed_create_serializer(
             "source_kind": serializers.CharField(
                 help_text="Product whose data the alert evaluates. It cannot change after the create.",
             ),
-            **{name: _with_default(declared[name], default, note) for name, (default, note) in CREATE_DEFAULTS.items()},
+            **{
+                name: _with_default(declared[name], default, note)
+                for name, (default, note) in CREATE_DEFAULTS.items()
+                # A setting only some kinds offer.
+                if name in declared
+            },
         },
     )
 

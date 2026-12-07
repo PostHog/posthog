@@ -114,6 +114,7 @@ def _configuration_view(configuration: PlatformAlertConfiguration) -> PlatformAl
         datapoints_to_alarm=configuration.datapoints_to_alarm,
         cooldown_minutes=configuration.cooldown_minutes,
         send_resolved=configuration.send_resolved,
+        keep_firing_for_minutes=configuration.keep_firing_for_minutes,
         schedule_restriction=configuration.schedule_restriction,
         next_check_at=configuration.next_check_at,
         consecutive_failures=configuration.consecutive_failures,

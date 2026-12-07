@@ -289,6 +289,10 @@ export const platformAlertsCreateBodyThreeCooldownMinutesMin = 0
 export const platformAlertsCreateBodyThreeCooldownMinutesMax = 2147483647
 
 export const platformAlertsCreateBodyThreeSendResolvedDefault = true
+export const platformAlertsCreateBodyThreeKeepFiringForMinutesDefault = 0
+export const platformAlertsCreateBodyThreeKeepFiringForMinutesMin = 0
+export const platformAlertsCreateBodyThreeKeepFiringForMinutesMax = 2147483647
+
 export const platformAlertsCreateBodyFourNameDefault = `Untitled alert`
 export const platformAlertsCreateBodyFourNameMax = 255
 
@@ -815,6 +819,14 @@ export const PlatformAlertsCreateBody = /* @__PURE__ */ zod.union([
                 .optional()
                 .describe(
                     'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/.'
+                ),
+            keep_firing_for_minutes: zod
+                .number()
+                .min(platformAlertsCreateBodyThreeKeepFiringForMinutesMin)
+                .max(platformAlertsCreateBodyThreeKeepFiringForMinutesMax)
+                .default(platformAlertsCreateBodyThreeKeepFiringForMinutesDefault)
+                .describe(
+                    'Minutes a firing instance stays firing after its condition clears, as keep_firing_for does in Prometheus. 0 resolves on the first check that finds the condition clear. Defaults to 0.'
                 ),
             check_interval_minutes: zod
                 .number()
@@ -1363,6 +1375,9 @@ export const platformAlertsUpdateBodyFourDatapointsToAlarmMax = 1441
 
 export const platformAlertsUpdateBodyFourCooldownMinutesMin = 0
 export const platformAlertsUpdateBodyFourCooldownMinutesMax = 2147483647
+
+export const platformAlertsUpdateBodyFourKeepFiringForMinutesMin = 0
+export const platformAlertsUpdateBodyFourKeepFiringForMinutesMax = 2147483647
 
 export const platformAlertsUpdateBodyFiveNameMax = 255
 
@@ -2043,6 +2058,14 @@ export const PlatformAlertsUpdateBody = /* @__PURE__ */ zod.union([
                 .describe(
                     'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/.'
                 ),
+            keep_firing_for_minutes: zod
+                .number()
+                .min(platformAlertsUpdateBodyFourKeepFiringForMinutesMin)
+                .max(platformAlertsUpdateBodyFourKeepFiringForMinutesMax)
+                .optional()
+                .describe(
+                    'Minutes a firing instance stays firing after its condition clears, as keep_firing_for does in Prometheus. 0 resolves on the first check that finds the condition clear.'
+                ),
             check_interval_minutes: zod
                 .number()
                 .min(1)
@@ -2560,6 +2583,9 @@ export const platformAlertsPartialUpdateBodyFourDatapointsToAlarmMax = 1441
 
 export const platformAlertsPartialUpdateBodyFourCooldownMinutesMin = 0
 export const platformAlertsPartialUpdateBodyFourCooldownMinutesMax = 2147483647
+
+export const platformAlertsPartialUpdateBodyFourKeepFiringForMinutesMin = 0
+export const platformAlertsPartialUpdateBodyFourKeepFiringForMinutesMax = 2147483647
 
 export const platformAlertsPartialUpdateBodyFiveNameMax = 255
 
@@ -3283,6 +3309,14 @@ export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
                 .optional()
                 .describe(
                     'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/.'
+                ),
+            keep_firing_for_minutes: zod
+                .number()
+                .min(platformAlertsPartialUpdateBodyFourKeepFiringForMinutesMin)
+                .max(platformAlertsPartialUpdateBodyFourKeepFiringForMinutesMax)
+                .optional()
+                .describe(
+                    'Minutes a firing instance stays firing after its condition clears, as keep_firing_for does in Prometheus. 0 resolves on the first check that finds the condition clear.'
                 ),
             check_interval_minutes: zod
                 .number()

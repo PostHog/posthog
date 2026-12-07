@@ -220,6 +220,7 @@ class InstanceCheckState:
     last_seen_at: datetime | None = None
     # A failing check status replaces the state, so this keeps whether the row still holds a firing.
     failed_while_firing: bool = False
+    resolving_since: datetime | None = None
 
     def at_rest(self, now: datetime) -> bool:
         """Holds a slot and nothing else: not firing, failing or muted."""
@@ -239,6 +240,7 @@ class InstanceCheckState:
         last_notified_at: datetime | None = None,
         firing_started_at: datetime | None = None,
         last_seen_at: datetime | None = None,
+        resolving_since: datetime | None = None,
     ) -> InstanceCheckState:
         """An instance as a check, history and the read API all see it.
 
@@ -257,6 +259,7 @@ class InstanceCheckState:
             last_seen_at=last_seen_at,
             failed_while_firing=check_status != PlatformAlertCheckStatus.OK
             and state == PlatformAlertState.FIRING.value,
+            resolving_since=resolving_since,
         )
 
 
@@ -300,6 +303,7 @@ class PlatformAlertCheckInput:
     owner_changed_at: datetime | None = None
     # The label names the team's routes match on, which a group keeps first when its labels are cut.
     routed_label_names: frozenset[str] = frozenset()
+    keep_firing_for_minutes: int = 0
 
     @property
     def destination_alert_id(self) -> UUID:
@@ -850,6 +854,7 @@ class GroupOutcome:
     # What the source's own stack sent beside this verdict, which the platform stores and returns
     # without reading, so a delivery on the HogFunction path can send what the source sent.
     source_detail: dict[str, Any] = field(default_factory=dict)
+    resolving_since: datetime | None = None
 
 
 @frozen
@@ -1346,6 +1351,7 @@ class PlatformAlertConfigurationView:
     first_enabled_at: datetime | None = None
     # When each declarative client last read or wrote the alert, keyed by `ManagedClient` value.
     managed_via: dict[str, datetime] = field(default_factory=dict)
+    keep_firing_for_minutes: int = 0
 
     @property
     def destination_alert_id(self) -> UUID:
@@ -1375,6 +1381,7 @@ class PlatformAlertConfigurationEdit:
     # Only a native create reads it, because an edit never moves the schedule. None takes the kind's default.
     check_interval_minutes: int | None = None
     send_resolved: bool = True
+    keep_firing_for_minutes: int = 0
 
 
 class InvalidPlatformAlertEdit(ValueError):
@@ -1620,6 +1627,11 @@ class SourceConfigSpec:
     kept_source_config_keys: frozenset[str] = frozenset()
     # What an alert watches, by team and `source_config`, for its activity log entries.
     activity_source: ActivitySourceLookup | None = None
+    # Whether every check that resolves the kind's alerts runs through `decide_groups`, which is what
+    # honors `keep_firing_for_minutes`, under a policy whose failed checks keep the state. A policy that
+    # moves a failed check to ERRORED would end a hold on the next clear check. The API offers the
+    # setting only on such kinds.
+    keeps_firing: bool = False
     # Decides alone which alerts a read through the platform API returns: the kind's read gate does not
     # run, so the hook must check object access and token scopes itself. None when the kind's read gate
     # is enough.
