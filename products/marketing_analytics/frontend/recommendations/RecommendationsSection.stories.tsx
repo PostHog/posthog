@@ -330,7 +330,7 @@ const RESULTS: MarketingAnalyticsRecommendation[] = [
         subject: 'Pricing',
         campaign: 'Search - Generic',
         action: 'Add a second responsive search ad and improve ad strength',
-        reason: 'It spent $1,200 in the selected dates. It has 1 enabled responsive search ad. A second one with a different angle, such as price, speed or proof, tests which message works better. Its best ad strength is Average. Google recommends at least two responsive search ads rated Good or Excellent in each ad group.',
+        reason: 'It spent $1,200 in the selected dates. It has 1 enabled responsive search ad. A second one with a different angle, such as price, speed or proof, tests which message works better. Its best ad strength is Average. Google recommends at least one responsive search ad rated Good or Excellent in each ad group.',
         impactDirection: 'gain',
         steps: [
             {

@@ -827,7 +827,10 @@ class _Recommender:
             # Ad strength does not predict results, so an ad group that already has a Good ad keeps its ads as they are.
             if not strong and best is not None:
                 actions.append("improve ad strength")
-                findings.append(f"Its best ad strength is {best.capitalize()}.")
+                findings.append(
+                    f"Its best ad strength is {best.capitalize()}. Google recommends at least one responsive search "
+                    "ad rated Good or Excellent in each ad group."
+                )
                 steps.append(
                     Step(text="Open each ad rated Poor or Average, follow its ad strength suggestions, and save.")
                 )
@@ -839,8 +842,7 @@ class _Recommender:
             "ad_group",
             ad_group.name,
             action[0].upper() + action[1:],
-            f"It spent {self._money(ad_group.cost)} in the selected dates. {' '.join(findings)} Google recommends "
-            "at least two responsive search ads rated Good or Excellent in each ad group.",
+            f"It spent {self._money(ad_group.cost)} in the selected dates. {' '.join(findings)}",
             None,
             "gain",
             "measured",
