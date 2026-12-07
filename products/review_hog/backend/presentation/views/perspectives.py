@@ -21,6 +21,7 @@ from products.review_hog.backend.facade.contracts import (
     ReviewSkillNotFoundError,
 )
 from products.review_hog.backend.facade.enums import ReviewSkillKind
+from products.review_hog.backend.presentation.views.repositories import EffectiveTeamScopedKeyPermission
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +63,7 @@ class ReviewPerspectiveConfigViewSet(TeamAndOrgViewSetMixin, viewsets.GenericVie
     # llm_skill, not INTERNAL: responses carry skill body/description, so the llm_skill RBAC
     # gate must apply — INTERNAL short-circuits AccessControlPermission before it checks anything.
     scope_object = "llm_skill"
-    permission_classes = [PostHogFeatureFlagPermission]
+    permission_classes = [PostHogFeatureFlagPermission, EffectiveTeamScopedKeyPermission]
     posthog_feature_flag = "review-hog"
     serializer_class = ReviewPerspectiveConfigSerializer
     lookup_field = "skill_name"

@@ -375,21 +375,30 @@ class ReviewHogProjectViewSetMixin(TeamAndOrgViewSetMixin):
         return level is not None and level >= OrganizationMembership.Level.ADMIN
 
 
-class EffectiveTeamMemberPermission(BasePermission):
-    """Members only, checked on the root project that holds the rows.
+class EffectiveTeamScopedKeyPermission(BasePermission):
+    """A key scoped to teams must include the root project that holds the rows.
 
-    An environment URL resolves to its parent project, and the default checks cover only the URL project.
+    An environment URL resolves to its parent project, and the API scope check covers only the URL
+    project, so a key scoped to an environment must not reach its parent project.
     """
 
     message = "You don't have access to the project."
 
     def has_permission(self, request: Request, view: Any) -> bool:
+        scoped_teams = get_authenticator_scoped_team_ids(request.successful_authenticator)
+        return scoped_teams is None or resolve_effective_team_id(view.team_id) in scoped_teams
+
+
+class EffectiveTeamMemberPermission(EffectiveTeamScopedKeyPermission):
+    """Members only, checked on the root project that holds the rows.
+
+    An environment URL resolves to its parent project, and the default checks cover only the URL project.
+    """
+
+    def has_permission(self, request: Request, view: Any) -> bool:
         if not isinstance(view, ReviewHogProjectViewSetMixin):
             return False
-        # The API scope check covers only the URL project, so a key scoped to an environment must not
-        # reach its parent project.
-        scoped_teams = get_authenticator_scoped_team_ids(request.successful_authenticator)
-        if scoped_teams is not None and view.effective_team_id not in scoped_teams:
+        if not super().has_permission(request, view):
             return False
         return view.user_permissions.team(view.effective_team).effective_membership_level is not None
 

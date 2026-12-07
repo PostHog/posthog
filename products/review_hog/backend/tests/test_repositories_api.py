@@ -24,6 +24,7 @@ from products.review_hog.backend.models import (
     ReviewUserSettings,
 )
 from products.review_hog.backend.repository_settings import ProjectRepositories
+from products.review_hog.backend.reviewer.skill_loader import CANONICAL_PERSPECTIVE_SKILL_NAMES
 from products.review_hog.backend.temporal.client import WorkflowProbe
 from products.stamphog.backend.facade.testing import seed_repo_config
 
@@ -194,13 +195,13 @@ class TestReviewRepositorySettingsAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("environment_only", False, (403, 403, 403, 403, 403, 403)),
-            ("environment_and_parent", True, (200, 200, 200, 200, 200, 200)),
+            ("environment_only", False, 403),
+            ("environment_and_parent", True, 200),
         ]
     )
     @patch("products.review_hog.backend.pr_status.probe_workflow", return_value=WorkflowProbe.NOT_RUNNING)
     def test_a_project_scoped_key_needs_the_parent_project(
-        self, _name: str, include_parent: bool, expected: tuple[int, int, int, int, int, int], _probe: MagicMock
+        self, _name: str, include_parent: bool, expected: int, _probe: MagicMock
     ) -> None:
         environment = Team.objects.create(organization=self.organization, parent_team=self.team, name="Staging")
         value = generate_random_token_personal()
@@ -214,23 +215,29 @@ class TestReviewRepositorySettingsAPI(APIBaseTest):
         self.client.logout()
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {value}")
 
-        read = self.client.get(self._url("repositories/", environment))
-        write = self.client.post(self._url("repositories/", environment), {**WEB, "selected": True})
-        reviews = self.client.get(self._url("reviews/", environment))
-        pr_status = self.client.get(
-            self._url("reviews/pr_status/", environment), {"pr_url": "https://github.com/PostHog/posthog/pull/5"}
-        )
-        table = self.client.get(self._url("reviews/table/", environment))
-        choices = self.client.get(self._url("repository_choices/", environment))
+        responses = {
+            "repositories": self.client.get(self._url("repositories/", environment)),
+            "repositories write": self.client.post(self._url("repositories/", environment), {**WEB, "selected": True}),
+            "reviews": self.client.get(self._url("reviews/", environment)),
+            "pr_status": self.client.get(
+                self._url("reviews/pr_status/", environment), {"pr_url": "https://github.com/PostHog/posthog/pull/5"}
+            ),
+            "table": self.client.get(self._url("reviews/table/", environment)),
+            "repository_choices": self.client.get(self._url("repository_choices/", environment)),
+            "perspectives": self.client.get(self._url("perspectives/", environment)),
+            "validators": self.client.get(self._url("validators/", environment)),
+            "blind_spots": self.client.get(self._url("blind_spots/", environment)),
+            "resolution": self.client.get(self._url("resolution/", environment)),
+            "perspectives write": self.client.patch(
+                self._url(f"perspectives/{CANONICAL_PERSPECTIVE_SKILL_NAMES[0]}/", environment),
+                {"enabled": False},
+                format="json",
+            ),
+        }
 
-        assert (
-            read.status_code,
-            write.status_code,
-            reviews.status_code,
-            pr_status.status_code,
-            table.status_code,
-            choices.status_code,
-        ) == expected
+        assert {name: response.status_code for name, response in responses.items()} == dict.fromkeys(
+            responses, expected
+        )
 
     def test_installations_load_creators_in_one_query(self) -> None:
         extra_creators = [User.objects.create(email=f"creator{i}@example.com", first_name=f"C{i}") for i in range(3)]

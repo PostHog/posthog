@@ -13,6 +13,7 @@ from posthog.permissions import PostHogFeatureFlagPermission
 from products.review_hog.backend.facade.api import get_review_skill, list_review_skill_choices, select_review_skill
 from products.review_hog.backend.facade.contracts import ReviewSkillNameError, ReviewSkillNotFoundError
 from products.review_hog.backend.facade.enums import ReviewSkillKind
+from products.review_hog.backend.presentation.views.repositories import EffectiveTeamScopedKeyPermission
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +63,7 @@ class ReviewResolutionConfigViewSet(TeamAndOrgViewSetMixin, viewsets.GenericView
     # llm_skill, not INTERNAL: responses carry skill body/description, so the llm_analytics RBAC
     # gate must apply — INTERNAL short-circuits AccessControlPermission before it checks anything.
     scope_object = "llm_skill"
-    permission_classes = [PostHogFeatureFlagPermission]
+    permission_classes = [PostHogFeatureFlagPermission, EffectiveTeamScopedKeyPermission]
     posthog_feature_flag = "review-hog"
     serializer_class = ReviewResolutionConfigSerializer
     lookup_field = "skill_name"
