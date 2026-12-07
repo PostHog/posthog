@@ -83,6 +83,18 @@ class TestParseDuckDBS3Source:
                 ),
             ),
             (
+                "long_dashed_non_aws_host",
+                "https://b.s3" + "-a" * 40 + ".example.com/my-bucket/data/items.parquet",
+                DuckDBS3Source(
+                    uri="s3://my-bucket/data/items.parquet",
+                    scope="s3://my-bucket/data/items.parquet",
+                    endpoint="b.s3" + "-a" * 40 + ".example.com",
+                    region="us-east-1",
+                    use_ssl=True,
+                    url_style="path",
+                ),
+            ),
+            (
                 "local_s3_compatible",
                 "http://objectstorage:19000/my-bucket/data/items.parquet",
                 DuckDBS3Source(
