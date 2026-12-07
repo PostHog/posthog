@@ -34,7 +34,7 @@ from posthog.errors import CHQueryErrorS3Error, wrap_clickhouse_query_error
 from posthog.models import ActivityLog
 from posthog.models.organization import OrganizationMembership
 from posthog.models.scoping import team_scope
-from posthog.rate_limit import ModelRenameBurstRateThrottle
+from posthog.rate_limit import ModelRenameBurstRateThrottle, ResumeSchedulesBurstRateThrottle
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.data_modeling.backend.facade.api import (
@@ -3764,6 +3764,19 @@ class TestSavedQuery(APIBaseTest):
         self.assertEqual(response.status_code, 202)
         node.refresh_from_db()
         self.assertNotEqual(suspension_state(node), {})
+
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    def test_resume_schedules_is_rate_limited_for_a_session(self, _enabled):
+        cache.clear()
+        url = f"/api/environments/{self.team.id}/warehouse_saved_queries/resume_schedules/"
+        body = {"view_ids": [str(uuid.uuid4())]}
+
+        with patch.object(ResumeSchedulesBurstRateThrottle, "rate", "1/minute"):
+            first = self.client.post(url, body, format="json")
+            second = self.client.post(url, body, format="json")
+
+        self.assertEqual(first.status_code, 202, first.content)
+        self.assertEqual(second.status_code, 429, second.content)
 
     def test_resume_schedules_rejects_a_malformed_view_id(self):
         response = self.client.post(

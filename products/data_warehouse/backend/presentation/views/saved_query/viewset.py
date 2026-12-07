@@ -35,6 +35,8 @@ from posthog.rate_limit import (
     MaterializationRateThrottle,
     ModelRenameBurstRateThrottle,
     ModelRenameSustainedRateThrottle,
+    ResumeSchedulesBurstRateThrottle,
+    ResumeSchedulesSustainedRateThrottle,
     RunSavedQueryRateThrottle,
 )
 from posthog.temporal.common.client import sync_connect
@@ -133,7 +135,7 @@ class SavedQueryResumeSerializer(serializers.Serializer):
     resumed = serializers.BooleanField(help_text="False when the query's materialization was not suspended.")
 
 
-MAX_RESUME_SCHEDULES_VIEW_IDS = 100
+MAX_RESUME_SCHEDULES_VIEW_IDS = 20
 
 
 class SavedQueryResumeSchedulesRequestSerializer(serializers.Serializer):
@@ -705,7 +707,12 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         return response.Response(status=status.HTTP_200_OK)
 
     @extend_schema(request=SavedQueryResumeSchedulesRequestSerializer, responses={202: None})
-    @action(methods=["POST"], detail=False, required_scopes=["warehouse_view:write"])
+    @action(
+        methods=["POST"],
+        detail=False,
+        required_scopes=["warehouse_view:write"],
+        throttle_classes=[ResumeSchedulesBurstRateThrottle, ResumeSchedulesSustainedRateThrottle],
+    )
     def resume_schedules(self, request: request.Request, *args, **kwargs) -> response.Response:
         """
         Resume materialization for several models that were suspended after repeated failures.
