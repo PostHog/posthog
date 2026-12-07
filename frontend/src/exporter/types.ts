@@ -26,7 +26,8 @@ export interface ExportedData extends SharingConfigurationSettings {
     dashboard?: DashboardType
     insight?: InsightModel
     themes?: DataColorThemeModel[]
-    recording?: SessionRecordingType
+    /** The share-safe subset of a recording that the shared and exported pages embed. */
+    recording?: Pick<SessionRecordingType, 'id' | 'recording_duration' | 'start_time' | 'end_time'>
     notebook?: NotebookType
     /**
      * Pre-serialized saved insights referenced by a shared notebook, keyed by `short_id`.
