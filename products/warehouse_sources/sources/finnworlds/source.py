@@ -5,6 +5,8 @@ from products.warehouse_sources.sources.finnworlds.finnworlds import (
     finnworlds_source,
     parse_countries,
     parse_currencies,
+    parse_etf_tickers,
+    parse_mutual_fund_tickers,
     parse_tickers,
     validate_credentials as validate_finnworlds_credentials,
 )
@@ -89,6 +91,8 @@ class FinnworldsSource(SimpleSource[FinnworldsSourceConfig]):
             parse_tickers(config.tickers)
             parse_countries(config.countries)
             parse_currencies(config.currencies)
+            parse_etf_tickers(config.etf_tickers)
+            parse_mutual_fund_tickers(config.mutual_fund_tickers)
         except ValueError as exc:
             return False, str(exc)
 
@@ -102,6 +106,8 @@ class FinnworldsSource(SimpleSource[FinnworldsSourceConfig]):
             countries=parse_countries(config.countries),
             currencies=parse_currencies(config.currencies),
             logger=inputs.logger,
+            etf_tickers=parse_etf_tickers(config.etf_tickers),
+            mutual_fund_tickers=parse_mutual_fund_tickers(config.mutual_fund_tickers),
         )
 
     @property
@@ -115,11 +121,13 @@ class FinnworldsSource(SimpleSource[FinnworldsSourceConfig]):
 
 You can find your API key in your [Finnworlds dashboard](https://finnworlds.com/dashboard/).
 
-Most datasets (fundamentals, prices, dividends, ratings) return data for one company per request, so enter the stock tickers you want to sync — the connector fetches each dataset for every ticker. Bond yields are global and ignore the ticker list.
+Most datasets (fundamentals, prices, dividends, ratings) return data for one company per request, so enter the stock tickers you want to sync. The connector fetches each dataset for every ticker. Bond yields are global and ignore the ticker list.
 
-Macroeconomic indicators, the economic calendar and stock market indices are reported per country, so add the countries you want before you sync those tables.
+Macroeconomic indicators, the economic calendar, stock market indices and historical bond yields are reported per country, so add the countries you want before you sync those tables.
 
-Exchange rates are listed per base currency, so add the base currencies you want (for example USD or EUR) before you sync that table.""",
+Exchange rates are listed per base currency, so add the base currencies you want (for example USD or EUR) before you sync that table.
+
+ETF holdings and mutual fund holdings are listed per fund, so add the fund tickers you want (for example QQQ) before you sync those tables.""",
             iconPath="/static/services/finnworlds.png",
             docsUrl="https://posthog.com/docs/cdp/sources/finnworlds",
             fields=cast(
@@ -158,6 +166,24 @@ Exchange rates are listed per base currency, so add the base currencies you want
                         type=SourceFieldInputConfigType.TEXTAREA,
                         required=False,
                         placeholder="USD, EUR",
+                        secret=False,
+                    ),
+                    SourceFieldInputConfig(
+                        name="etf_tickers",
+                        sync_setting=True,
+                        label="ETF tickers for ETF holdings",
+                        type=SourceFieldInputConfigType.TEXTAREA,
+                        required=False,
+                        placeholder="QQQ, SPY",
+                        secret=False,
+                    ),
+                    SourceFieldInputConfig(
+                        name="mutual_fund_tickers",
+                        sync_setting=True,
+                        label="Mutual fund tickers for mutual fund holdings",
+                        type=SourceFieldInputConfigType.TEXTAREA,
+                        required=False,
+                        placeholder="VFIAX, FXAIX",
                         secret=False,
                     ),
                 ],

@@ -38,6 +38,10 @@ from products.warehouse_sources.backend.temporal.data_imports.cdc.snapshot_lane 
     BUFFER_LANE,
     cancel_sync_that_could_hand_over,
 )
+from products.warehouse_sources.backend.temporal.data_imports.schema_flags import (
+    SourceTypePausedError,
+    is_source_type_paused,
+)
 
 
 @frozen
@@ -99,6 +103,11 @@ def trigger_ad_hoc_sync(
     schedule plus an ad-hoc workflow, so without it the scheduled run can race this one. A schedule
     the caller already paused by hand is left alone, so this does not undo their action.
     """
+    # The run would stand down before it creates the job that unpauses the schedule, so the schedule
+    # would stay paused after the pause ends.
+    if is_source_type_paused(schema.team_id, schema.source.source_type):
+        raise SourceTypePausedError()
+
     # A sync that hands over after a CDC reset leaves the reset pending on a streaming table, whose next
     # run wipes it. This call starts its own run, so it cannot leave the reset to capture.
     if reset_pipeline and schema.is_cdc and cancel_sync_that_could_hand_over(schema):

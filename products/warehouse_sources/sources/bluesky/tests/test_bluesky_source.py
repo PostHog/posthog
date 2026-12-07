@@ -29,7 +29,6 @@ class TestBlueskySource:
             resumable_source_manager=manager,
         )
 
-    def test_partition_fields_only_cover_multi_row_endpoints(self):
-        # Profile is a single row per sync; partitioning it isn't meaningful.
-        assert "Profile" not in PARTITION_FIELDS
-        assert set(PARTITION_FIELDS) == set(ENDPOINTS) - {"Profile"}
+    def test_partition_fields_only_cover_endpoints_with_a_stable_datetime(self):
+        # Profile is a single row per sync, and a ListMembers row has no top-level datetime field.
+        assert set(PARTITION_FIELDS) == set(ENDPOINTS) - {"Profile", "ListMembers"}

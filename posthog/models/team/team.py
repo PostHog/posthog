@@ -22,7 +22,6 @@ import pydantic
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries, tags_context
 from posthog.cloud_utils import is_cloud
 from posthog.constants import GroupTypeIndex
-from posthog.helpers.session_recording_playlist_templates import DEFAULT_PLAYLISTS
 from posthog.migration_helpers import deprecate_field
 from posthog.models.instance_setting import get_instance_setting
 from posthog.models.organization import Organization, OrganizationMembership
@@ -152,7 +151,7 @@ class TeamManager(models.Manager):
             api as session_replay_api,  # noqa: PLC0415 -- breaks the team import cycle
         )
 
-        session_replay_api.create_default_playlists(team.id, DEFAULT_PLAYLISTS)
+        session_replay_api.create_default_playlists(team.id)
         team.save()
 
         # Star the default products for all users who have access to this new team

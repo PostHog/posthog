@@ -1759,6 +1759,7 @@ export const scoutFleetLogic = kea<scoutFleetLogicType>([
         },
         settleStoppedRuns: () => {
             for (const [configId, runId] of Object.entries(values.stoppingScoutRuns)) {
+                // oxlint-disable-next-line react-doctor/js-index-maps
                 const run = runId ? values.scoutRuns.find((candidate) => candidate.run_id === runId) : undefined
                 if (run && isSettledRun(run)) {
                     actions.stopScoutRunFinished(configId)

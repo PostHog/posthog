@@ -51,4 +51,17 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "max_completion_tokens": "Maximum number of tokens the model can generate in a completion.",
         },
     },
+    "fine_tunings": {
+        "description": "Fine-tuning jobs created in your organization, each training a model from an uploaded file on top of a base model.",
+        "docs_url": "https://console.groq.com/docs/api-reference#fine-tuning",
+        "columns": {
+            "id": "Unique identifier for the fine-tuning.",
+            "name": "Name given to the fine-tuned model.",
+            "base_model": "Model the fine-tuning was trained on. Joins to `id` in the models table.",
+            "type": "Fine-tuning format (e.g. lora).",
+            "input_file_id": "ID of the training file uploaded through the Files API.",
+            "created_at": "Unix timestamp (seconds) for when the fine-tuned model was created.",
+            "fine_tuned_model": "Final name of the fine-tuned model.",
+        },
+    },
 }

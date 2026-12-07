@@ -23,7 +23,7 @@ def create_hog_invocation_result(
     invocation_id: str,
     *,
     function_kind: str = "hog_flow",
-    invocation_status: str = "success",
+    invocation_status: str = "succeeded",
     version: int = 1,
     is_deleted: int = 0,
     distinct_id: str = "user-1",
@@ -111,7 +111,7 @@ class TestHogFlowInvocationResults(ClickhouseTestMixin, APIBaseTest):
 
     def test_collapses_lifecycle_rows_to_latest_version(self):
         # A started row (v1) and a finished row (v2) for the same invocation collapse to the latest.
-        self._seed("inv-1", invocation_status="started", version=1, finished_at=None)
+        self._seed("inv-1", invocation_status="running", version=1, finished_at=None)
         self._seed(
             "inv-1",
             invocation_status="failed",
@@ -125,18 +125,18 @@ class TestHogFlowInvocationResults(ClickhouseTestMixin, APIBaseTest):
         assert results[0]["error_message"] == "late failure"
 
     def test_excludes_deleted_invocations(self):
-        self._seed("inv-1", invocation_status="success", version=1)
-        self._seed("inv-1", invocation_status="success", version=2, is_deleted=1)
+        self._seed("inv-1", invocation_status="succeeded", version=1)
+        self._seed("inv-1", invocation_status="succeeded", version=2, is_deleted=1)
         assert self._list().json() == []
 
     @parameterized.expand(
         [
             ("failed", {"inv-fail"}),
-            ("success,failed", {"inv-ok", "inv-fail"}),
+            ("succeeded,failed", {"inv-ok", "inv-fail"}),
         ]
     )
     def test_filters_by_status(self, status_filter: str, expected_ids: set):
-        self._seed("inv-ok", invocation_status="success")
+        self._seed("inv-ok", invocation_status="succeeded")
         self._seed("inv-fail", invocation_status="failed")
         results = self._list({"status": status_filter}).json()
         assert {r["invocation_id"] for r in results} == expected_ids
@@ -161,7 +161,7 @@ class TestHogFlowInvocationResults(ClickhouseTestMixin, APIBaseTest):
         self._seed("inv-match", invocation_status="failed", error_message="The custom sender address is invalid")
         # Replayed since: latest status succeeded, must not count.
         self._seed("inv-replayed", invocation_status="failed", error_message="The custom sender address is invalid")
-        self._seed("inv-replayed", invocation_status="success", version=2)
+        self._seed("inv-replayed", invocation_status="succeeded", version=2)
         self._seed("inv-other", invocation_status="failed", error_message="Some unrelated error")
         res = self.client.get(
             f"/api/projects/{self.team.id}/hog_flows/{self.hog_flow.id}/invocation_results_count/",
@@ -206,7 +206,7 @@ class TestHogFlowInvocationResults(ClickhouseTestMixin, APIBaseTest):
         assert {r["invocation_id"] for r in results} == {"after-bound"}
 
     def test_isolated_from_other_flow_and_function_kind(self):
-        self._seed("inv-mine", invocation_status="success")
+        self._seed("inv-mine", invocation_status="succeeded")
         # Same team, but a hog_function invocation and a different flow id must not leak in.
         create_hog_invocation_result(
             team_id=self.team.pk,

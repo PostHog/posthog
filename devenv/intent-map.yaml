@@ -52,7 +52,7 @@ capabilities:
     replay_storage:
         description: 'Session replay blob storage and capture'
         requires: [event_ingestion]
-        docker_profiles: [replay]
+        docker_profiles: []
 
     browser_rendering:
         description: 'Browserless container for heatmap screenshots and image exports'
@@ -73,11 +73,6 @@ capabilities:
         description: 'Fast feature flag evaluation service'
         requires: [core_infra]
         docker_profiles: []
-
-    coordination:
-        description: 'etcd-based coordination for PersonHog and Kafka partition assignment'
-        requires: [core_infra]
-        docker_profiles: [etcd]
 
     celery_workers:
         description: 'Celery background job processing'
@@ -162,7 +157,7 @@ capabilities:
     nodejs_session_replay:
         description: 'Node.js Session Replay - recording ingestion'
         requires: [event_ingestion]
-        docker_profiles: [replay, dynamodb]
+        docker_profiles: [dynamodb]
 
     nodejs_logs:
         description: 'Node.js Logs - log ingestion'
@@ -211,7 +206,7 @@ capabilities:
 
     personhog:
         description: 'PersonHog gRPC service (router + replica + leader) for person data access'
-        requires: [core_infra, coordination]
+        requires: [core_infra]
         docker_profiles: []
 
     observability:
@@ -290,7 +285,7 @@ intents:
 
     feature_flags:
         description: 'Feature flag management and evaluation'
-        capabilities: [flag_evaluation, coordination, celery_workers, celery_scheduler, nodejs_feature_flags]
+        capabilities: [flag_evaluation, celery_workers, celery_scheduler, nodejs_feature_flags]
 
     experiments:
         description: 'A/B testing and experimentation'
@@ -499,5 +494,13 @@ always_required:
     - flags-cache-builder
     - hypercache-server
     - property-defs-rs
+    # Django deletes persons through the leader
     - personhog-replica
     - personhog-router
+    - personhog-router-leader
+    - personhog-etcd-init
+    - personhog-leader
+    - personhog-identity
+    - personhog-writer
+    - personhog-publisher
+    - personhog-changelog-relay

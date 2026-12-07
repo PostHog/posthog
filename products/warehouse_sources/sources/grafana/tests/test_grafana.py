@@ -24,7 +24,11 @@ from products.warehouse_sources.sources.grafana.grafana import (
     normalize_host,
     validate_credentials,
 )
-from products.warehouse_sources.sources.grafana.settings import DEFAULT_PAGE_SIZE, LIBRARY_ELEMENTS_PAGE_SIZE
+from products.warehouse_sources.sources.grafana.settings import (
+    ANNOTATION_TAGS_LIMIT,
+    DEFAULT_PAGE_SIZE,
+    LIBRARY_ELEMENTS_PAGE_SIZE,
+)
 from products.warehouse_sources.sources.grafana.source import GrafanaSource
 from products.warehouse_sources.sources.sdk.testing import (
     ScriptedResponse,
@@ -317,26 +321,59 @@ class TestPagedRows:
         assert result.params("page") == ["3"]
         assert result.rows == [{"uid": "d1"}]
 
-    def test_library_elements_walk_nested_pages_at_their_own_page_size(self):
-        full_page = [{"uid": f"p{i}"} for i in range(LIBRARY_ELEMENTS_PAGE_SIZE)]
+    @pytest.mark.parametrize(
+        "endpoint, page_size_param, page_size, wrap",
+        [
+            (
+                "library_elements",
+                "perPage",
+                LIBRARY_ELEMENTS_PAGE_SIZE,
+                lambda rows, page: {"result": {"elements": rows, "page": page}},
+            ),
+            # The OpenAPI spec documents a bare array, but Grafana wraps correlations in an object.
+            (
+                "correlations",
+                "limit",
+                DEFAULT_PAGE_SIZE,
+                lambda rows, page: {"correlations": rows, "totalCount": 1001, "page": page, "limit": 1000},
+            ),
+        ],
+    )
+    def test_wrapped_endpoints_walk_pages_at_their_own_page_size(self, endpoint, page_size_param, page_size, wrap):
+        full_page = [{"uid": f"p{i}"} for i in range(page_size)]
         result = _driver().run(
-            "library_elements",
+            endpoint,
             [
-                ScriptedResponse(json={"result": {"elements": full_page, "page": 1}}),
-                ScriptedResponse(json={"result": {"elements": [{"uid": "last"}], "page": 2}}),
+                ScriptedResponse(json=wrap(full_page, 1)),
+                ScriptedResponse(json=wrap([{"uid": "last"}], 2)),
             ],
         )
         assert result.raised is None
         assert result.params("page") == ["1", "2"]
-        assert result.params("perPage") == [str(LIBRARY_ELEMENTS_PAGE_SIZE)] * 2
-        assert len(result.rows) == LIBRARY_ELEMENTS_PAGE_SIZE + 1
+        assert result.params(page_size_param) == [str(page_size)] * 2
+        assert len(result.rows) == page_size + 1
 
-    def test_unpaginated_endpoint_single_request(self):
-        result = _driver().run("datasources", [ScriptedResponse(json=[{"uid": "ds1"}, {"uid": "ds2"}])])
+    @pytest.mark.parametrize(
+        "endpoint, body, expected_rows, expected_limit",
+        [
+            ("datasources", [{"uid": "ds1"}, {"uid": "ds2"}], [{"uid": "ds1"}, {"uid": "ds2"}], None),
+            ("instance_stats", {"dashboards": 12, "users": 3}, [{"dashboards": 12, "users": 3}], None),
+            # Grafana returns only 100 tags when no limit is sent, and the endpoint has no pagination.
+            (
+                "annotation_tags",
+                {"result": {"tags": [{"tag": "deploy", "count": 4}, {"tag": "env:prod", "count": 2}]}},
+                [{"tag": "deploy", "count": 4}, {"tag": "env:prod", "count": 2}],
+                str(ANNOTATION_TAGS_LIMIT),
+            ),
+        ],
+    )
+    def test_unpaginated_endpoint_single_request(self, endpoint, body, expected_rows, expected_limit):
+        result = _driver().run(endpoint, [ScriptedResponse(json=body)])
         assert result.raised is None
-        assert result.items == [[{"uid": "ds1"}, {"uid": "ds2"}]]
+        assert result.items == [expected_rows]
         assert len(result.requests) == 1
         assert result.params("page") == [None]
+        assert result.params("limit") == [expected_limit]
 
     def test_stops_at_per_run_page_budget(self):
         # A host returning full pages forever must not loop without end; the run stops at the budget
