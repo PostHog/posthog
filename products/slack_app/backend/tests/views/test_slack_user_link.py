@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 from django.test import Client, override_settings
 
 from posthog.constants import AvailableFeature
+from posthog.models.organization import OrganizationMembership
 from posthog.models.user import User
 from posthog.models.user_integration import UserIntegration
 
@@ -147,6 +148,34 @@ class TestAuthorizeView:
         state = CallbackState.decode(params["state"][0])
         assert isinstance(state, CallbackState) and state.search_scopes is True
 
+    @pytest.mark.parametrize("in_workspace_org", [True, False])
+    def test_signing_in_reports_whether_the_link_can_succeed(
+        self, in_workspace_org: bool, logged_in_client, workspace_integration
+    ):
+        client, user = logged_in_client
+        if not in_workspace_org:
+            OrganizationMembership.objects.filter(user=user).delete()
+        token = InviteToken(
+            slack_user_id=SLACK_USER_ID, slack_team_id=SLACK_TEAM_ID, posthog_team_id=workspace_integration.team_id
+        ).encode()
+        with (
+            patch("products.slack_app.backend.views.slack_user_link.is_slack_app_oauth_enabled", return_value=True),
+            patch("products.slack_app.backend.analytics.ph_background_capture") as slack_capture,
+            override_settings(SLACK_APP_CLIENT_ID="cid", SLACK_APP_CLIENT_SECRET="csecret"),
+        ):
+            response = client.get(f"/complete/slack-link/start/?state={token}")
+
+        assert response["Location"].startswith("https://slack.com/oauth/v2/authorize")
+        [signed_in] = [
+            call.kwargs
+            for call in slack_capture.return_value.call_args_list
+            if call.kwargs.get("event") == "slack app user link signed in"
+        ]
+        assert signed_in["distinct_id"] == user.distinct_id
+        assert signed_in["properties"]["slack_user_id"] == SLACK_USER_ID
+        assert signed_in["properties"]["in_workspace_org"] is in_workspace_org
+        assert signed_in["properties"]["account_age_minutes"] < 5
+
     def test_unauthenticated_user_is_bounced_through_login(self, db):
         # `db` fixture: PostHog's `login_required` consults `User.objects.exists()`
         # before deciding what to do for anonymous traffic, so an empty test DB
@@ -251,12 +280,26 @@ class TestCallbackView:
         assert failure["properties"]["slack_team_id"] == SLACK_TEAM_ID
         assert failure["properties"]["cause"] == "expired"
 
-    def test_slack_error_param_is_passed_through(self, logged_in_client, workspace_integration):
-        client, _ = logged_in_client
-        response = client.get("/complete/slack-link/?error=access_denied&state=x")
+    @pytest.mark.parametrize("state_decodes", [True, False])
+    def test_slack_error_param_is_passed_through(
+        self, state_decodes: bool, logged_in_client, workspace_integration, captured_link_failures
+    ):
+        client, user = logged_in_client
+        state = self._state_for(user, workspace_integration.team_id) if state_decodes else "x"
+        response = client.get(f"/complete/slack-link/?error=access_denied&state={state}")
         # Slack's error code propagates verbatim so the frontend toast can
         # render the friendly "Slack authorization was canceled." copy.
         self._assert_settings_redirect_error(response, "access_denied")
+        # A cancel on the Slack consent screen is a drop-off in the link funnel, so it counts once the state names
+        # the workspace.
+        failures = captured_link_failures()
+        if state_decodes:
+            [failure] = failures
+            assert failure["distinct_id"] == user.distinct_id
+            assert failure["properties"]["reason"] == "access_denied"
+            assert failure["properties"]["slack_user_id"] == SLACK_USER_ID
+        else:
+            assert failures == []
 
     @pytest.mark.parametrize(
         "search_scopes, project_access",

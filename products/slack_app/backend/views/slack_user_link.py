@@ -33,6 +33,7 @@ from urllib.parse import urlencode
 from django.conf import settings
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import redirect
+from django.utils import timezone
 from django.views.decorators.http import require_GET
 
 import structlog
@@ -68,8 +69,11 @@ from products.slack_app.backend.services.workspace_integrations import (
 
 logger = structlog.get_logger(__name__)
 
-# pinned: analytics event name, renaming breaks dashboards
+# pinned: analytics event names, renaming breaks dashboards
 LINK_FAILED_EVENT = "slack app user link failed"
+# The person got through the PostHog login or sign-up and goes on to the Slack consent screen. A click with no
+# such event stopped at the login. One with it and no link or failure after stopped at the consent screen.
+LINK_SIGNED_IN_EVENT = "slack app user link signed in"
 
 # `PERSONAL_INTEGRATIONS_SETTINGS_PATH` is imported from the github_callback
 # module so a future rename of the settings URL updates both providers'
@@ -175,10 +179,12 @@ def slack_user_link_authorize(request: HttpRequest) -> HttpResponse:
     if workspace_integration is None:
         return _settings_redirect(error="workspace_not_found")
 
-    if not is_slack_app_oauth_enabled(workspace_integration):
-        return _settings_redirect(error="flag_off")
-
     posthog_user = cast(User, request.user)
+    if not is_slack_app_oauth_enabled(workspace_integration):
+        return _link_failed(
+            workspace_integration, "flag_off", slack_user_id=invite.slack_user_id, posthog_user=posthog_user
+        )
+
     callback_state = CallbackState(
         slack_team_id=invite.slack_team_id,
         posthog_team_id=invite.posthog_team_id,
@@ -202,6 +208,16 @@ def slack_user_link_authorize(request: HttpRequest) -> HttpResponse:
         logger.exception("slack_app_user_link_authorize_misconfigured")
         return _settings_redirect(error="not_configured")
 
+    capture_slack_event(
+        workspace_integration,
+        LINK_SIGNED_IN_EVENT,
+        slack_user_id=invite.slack_user_id,
+        posthog_user=posthog_user,
+        # False here means the callback refuses the link with org_mismatch after the consent screen.
+        in_workspace_org=_is_org_member(posthog_user, workspace_integration),
+        # A few minutes means the person signed up from the link, which makes a new organization for them.
+        account_age_minutes=int((timezone.now() - posthog_user.date_joined).total_seconds() // 60),
+    )
     return HttpResponseRedirect(authorize_url)
 
 
@@ -220,10 +236,7 @@ def slack_user_link_callback(request: HttpRequest) -> HttpResponse:
     """
     slack_error = request.GET.get("error")
     if slack_error:
-        # Pass Slack's error code straight through — the frontend toast
-        # handler renders known codes (`access_denied`, …) with friendly
-        # copy and falls back to a generic message for anything else.
-        return _settings_redirect(error=slack_error)
+        return _slack_refused(request, slack_error)
 
     state = CallbackState.decode(request.GET.get("state", ""))
     if isinstance(state, SignedStateFailure):
@@ -297,10 +310,7 @@ def slack_user_link_callback(request: HttpRequest) -> HttpResponse:
     # would already skip such rows at resolve time, but writing them anyway
     # would let anyone who got hold of a signed invite URL (forwarded DM,
     # screenshot, etc.) seed orphan rows on the workspace.
-    if not OrganizationMembership.objects.filter(
-        user_id=posthog_user.id,
-        organization_id=workspace_integration.team.organization_id,
-    ).exists():
+    if not _is_org_member(posthog_user, workspace_integration):
         logger.warning(
             "slack_app_user_link_callback_org_mismatch",
             posthog_user_id=posthog_user.id,
@@ -346,6 +356,33 @@ def slack_user_link_callback(request: HttpRequest) -> HttpResponse:
     start_work_focus(workspace_integration, identity.slack_user_id)
 
     return _settings_redirect()
+
+
+def _is_org_member(posthog_user: User, integration: WorkspaceIntegration) -> bool:
+    return OrganizationMembership.objects.filter(
+        user_id=posthog_user.id, organization_id=integration.team.organization_id
+    ).exists()
+
+
+def _slack_refused(request: HttpRequest, slack_error: str) -> HttpResponseRedirect:
+    """Slack redirects here with ``error`` when the person cancels the consent screen (``access_denied``).
+
+    The error code goes to the settings page unchanged, because the frontend toast handler renders known codes
+    with friendly copy and falls back to a generic message for anything else. Slack sends the state back too, so
+    a state that decodes names the workspace and the failure is reported like the others.
+    """
+    state = CallbackState.decode(request.GET.get("state", ""))
+    if isinstance(state, SignedStateFailure):
+        return _settings_redirect(error=slack_error)
+    integration = _load_workspace_integration(state.posthog_team_id, state.slack_team_id)
+    if integration is None:
+        return _settings_redirect(error=slack_error)
+    return _link_failed(
+        integration,
+        slack_error,
+        slack_user_id=state.slack_user_id,
+        posthog_user=_requester_if_initiator(request, state.posthog_user_id),
+    )
 
 
 def _connect_slack_mcp(
