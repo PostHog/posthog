@@ -37,7 +37,7 @@ STALLED_CURSOR_MESSAGE = "Mailtrap sent the same page position twice, so PostHog
 
 
 class MailtrapAPIError(Exception):
-    def __init__(self, message: str, status_code: int | None = None):
+    def __init__(self, message: str, status_code: int | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
 
@@ -55,14 +55,14 @@ class MailtrapRateLimited(MailtrapAPIError):
 
 
 class _SlowDown(Exception):
-    def __init__(self, message: str, status_code: int | None = None):
+    def __init__(self, message: str, status_code: int | None = None) -> None:
         super().__init__(message)
         self.message = message
         self.status_code = status_code
 
 
 class _Unreachable(Exception):
-    def __init__(self, error_type: str):
+    def __init__(self, error_type: str) -> None:
         super().__init__(error_type)
         self.error_type = error_type
 
@@ -101,20 +101,23 @@ class MailtrapClient:
 
     def suppression_pages(self, after_id: str | None = None) -> Iterator[MailtrapPage]:
         """Suppressions in pages of up to 1000. Mailtrap has no next page marker, so a short page is the last."""
+        seen = {after_id} if after_id else set()
         while True:
             rows = self.rows("/api/suppressions", {"last_id": after_id} if after_id else None)
             last_id = rows[-1].get("id") if rows else None
             full = len(rows) >= SUPPRESSION_PAGE_SIZE and last_id
             next_after = str(last_id) if full else None
-            if next_after and next_after == after_id:
+            if next_after and next_after in seen:
                 raise MailtrapAPIError(STALLED_CURSOR_MESSAGE.format(what="suppressions"))
             yield MailtrapPage(data=rows, next_after=next_after)
             if not next_after:
                 return
+            seen.add(next_after)
             after_id = next_after
 
     def contact_pages(self, after_token: str | None = None, status: str | None = None) -> Iterator[MailtrapPage]:
         token = after_token
+        seen = {token} if token else set()
         while True:
             params: dict[str, str | int] = {"per_page": CONTACT_PAGE_SIZE}
             if status:
@@ -128,11 +131,12 @@ class MailtrapClient:
             pagination = body.get("pagination")
             next_token = pagination.get("next_token") if isinstance(pagination, dict) else None
             next_after = str(next_token) if next_token not in (None, "") and rows else None
-            if next_after and next_after == token:
+            if next_after and next_after in seen:
                 raise MailtrapAPIError(STALLED_CURSOR_MESSAGE.format(what="contacts"))
             yield MailtrapPage(data=[row for row in rows if isinstance(row, dict)], next_after=next_after)
             if not next_after:
                 return
+            seen.add(next_after)
             token = next_after
 
     def get(self, path: str, params: Mapping[str, str | int] | None = None) -> Any:
