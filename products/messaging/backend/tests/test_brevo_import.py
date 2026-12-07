@@ -101,6 +101,7 @@ class TestBrevoImport(BaseTest):
             "ADA@example.com": never_joined,
             "sms-only@example.com": never_joined,
         }
+        assert run.progress["opt_outs"]["counts"]["no_consent_choices"] == 3
         templates = {
             template.key: template for template in MessageTemplate.objects.filter(team_id=self.team.id, deleted=False)
         }
@@ -147,6 +148,22 @@ class TestBrevoImport(BaseTest):
         sent = MessageTemplate.objects.get(team_id=self.team.id, key="brevo-campaign-32")
         assert sent.content["email"]["subject"] == "Winter sale: A"
         assert "PostHog imported subject A" in sent.description
+
+    def test_a_preheader_keeps_a_safe_value_escaped(self) -> None:
+        self.fake.data["campaigns"][0]["previewText"] = "Hi {{ params.NAME | safe }}"
+
+        self._run(["campaigns"])
+
+        draft = MessageTemplate.objects.get(team_id=self.team.id, key="brevo-campaign-31")
+        assert draft.content["email"]["preheader"] == "Hi {{ variables.NAME }}"
+
+    def test_an_email_too_large_once_converted_is_skipped_with_a_note(self) -> None:
+        self._patch("products.messaging.backend.provider_imports.brevo.MAX_CONVERTED_HTML_CHARS", 10)
+
+        run = self._run(["templates"])
+
+        assert not MessageTemplate.objects.filter(team_id=self.team.id).exists()
+        assert run.progress["templates"]["counts"]["too_large"] == 2
 
     def test_importing_again_leaves_what_posthog_already_has(self) -> None:
         self._run(QUICK_STEPS)

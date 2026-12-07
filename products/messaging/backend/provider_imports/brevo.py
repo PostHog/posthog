@@ -129,6 +129,8 @@ TOO_MANY_BLOCKED_MESSAGE = (
 )
 # A template or campaign response holds each one's whole HTML, so pages stay small.
 EMAILS_PAGE_SIZE = 50
+# A page keeps every converted email until it saves, so one email can't grow it past what a worker holds.
+MAX_CONVERTED_HTML_CHARS = 2_000_000
 # Attributes Brevo computes or shares across contacts rather than storing on each one.
 SKIPPED_ATTRIBUTE_CATEGORIES = frozenset({"calculated", "global", "transactional"})
 CAMPAIGNS_SETTING = "campaigns"
@@ -238,6 +240,10 @@ class BrevoImportProvider(ImportProvider):
                 ("opted_out", "People with a new opt-out"),
                 ("already_present", "Already in PostHog, left as they are"),
                 ("subscribed", "Still subscribed, not imported"),
+                (
+                    "no_consent_choices",
+                    "Brevo sent no consent group choices for them, so they're opted out of every consent group",
+                ),
             ),
         ),
         domain_setup_step("Brevo", "Templates from this import use it, and can send once PostHog verifies it."),
@@ -253,6 +259,7 @@ class BrevoImportProvider(ImportProvider):
                 ("needs_review", "New templates to review"),
                 ("already_present", "Already in PostHog, left as they are"),
                 ("no_content", "Skipped because they have no content"),
+                ("too_large", "Skipped because they're too large once converted"),
             ),
         ),
         ImportStepSpec(
@@ -267,6 +274,7 @@ class BrevoImportProvider(ImportProvider):
                 ("needs_review", "New templates to review"),
                 ("already_present", "Already in PostHog, left as they are"),
                 ("no_content", "Skipped because they have no content"),
+                ("too_large", "Skipped because they're too large once converted"),
                 ("not_selected", "Not imported, because of the campaigns you chose"),
             ),
         ),
@@ -691,6 +699,7 @@ def _save_opt_outs(
 ) -> SavedPage:
     blocklisted: dict[str, list[str]] = {}
     left: dict[str, list[str]] = {}
+    no_choices = 0
     for contact in contacts:
         email = exact_email(contact.get("email"))
         if email is None:
@@ -699,6 +708,9 @@ def _save_opt_outs(
             blocklisted[email] = [ALL_MESSAGE_PREFERENCE_CATEGORY_ID]
         elif groups is not None and (group_ids := _groups_not_joined(contact, groups)):
             left[email] = group_ids
+            # Without choices there's no proof the contact joined a group, so they're opted out, and the count says so.
+            if not isinstance(contact.get("consentGroups"), list):
+                no_choices += 1
     category_matches: Mapping[str, str] = {}
     if left:
         # A contact's choice may name a group the list no longer shows, so its id stands in for its name.
@@ -724,6 +736,7 @@ def _save_opt_outs(
             "opted_out": changed,
             "already_present": len(blocklisted) - changed,
             "subscribed": len(contacts) - len(blocklisted),
+            "no_consent_choices": no_choices,
         },
     )
 
@@ -1073,10 +1086,20 @@ def _save_emails(context: ImportContext, emails: list[_Email], not_selected: int
             continue
         taken.add(source.key)
         converted = convert_email(source.subject, source.html)
+        if len(converted.html) > MAX_CONVERTED_HTML_CHARS:
+            counts["too_large"] += 1
+            items.append(
+                ImportItem(
+                    label=source.label,
+                    status="skipped",
+                    notes=("This is too large to import once Brevo's tags are converted. Rebuild it in PostHog.",),
+                )
+            )
+            continue
         email: dict[str, Any] = with_editor_design({"subject": converted.subject, "html": converted.html})
         preview_notes: tuple[str, ...] = ()
         if source.preview:
-            preview = convert_text(source.preview)
+            preview = convert_text(source.preview, allows_raw=False)
             # The send puts the preheader into the HTML as it is.
             email["preheader"] = preview.text.replace("<", "&lt;")
             if preview.contact_attributes or preview.params or preview.unsupported:
