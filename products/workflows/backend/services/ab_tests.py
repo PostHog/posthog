@@ -507,7 +507,8 @@ def start_broadcast_ab_test(
         expected = pilot_expected_outcomes(
             team,
             audience_filters=audience_filters,
-            series=series,
+            # The send's own click series names this new broadcast, which has no history yet.
+            series={"kind": "EventsNode", "event": _CLICK_EVENT} if clicks else series,
             per_send=clicks,
             deadline_hours=deadline_hours,
             user=user,
