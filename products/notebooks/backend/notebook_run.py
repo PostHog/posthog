@@ -160,7 +160,7 @@ def _create_notebook_run(
                 trigger=trigger,
                 variables=notebook.variables or [],
                 cell_plan=cell_plan,
-                credential_denied_scopes=sorted(current_credential_denied_scopes()) or None,
+                credential_denied_scopes=sorted(current_credential_denied_scopes()),
             )
     except IntegrityError as e:
         # The partial unique constraint, not a lock: one running row per notebook.

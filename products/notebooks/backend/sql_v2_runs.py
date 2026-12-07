@@ -141,17 +141,23 @@ def add_kernel_read_scopes(team_id: int, kernel_runtime_id: UUID, read_scopes: s
         runtime.save(update_fields=["read_scopes"])
 
 
+def stored_credential_denied_scopes(scopes: list[str] | None) -> frozenset[str]:
+    """What a run's credential may not read. A run stored before denials were recorded is denied every gated resource."""
+    if scopes is None:
+        return frozenset(access_controlled_posthog_tables().values())
+    return frozenset(scopes)
+
+
 def run_credential_denied_scopes(team_id: int, run_id: str | None) -> frozenset[str]:
     """What the credential that started `run_id` may not read, for the queries the sandbox makes without it."""
     if not run_id:
         return frozenset()
-    scopes = (
+    rows = list(
         NotebookNodeRun.objects.for_team(team_id)
         .filter(id=run_id)
-        .values_list("credential_denied_scopes", flat=True)
-        .first()
+        .values_list("credential_denied_scopes", flat=True)[:1]
     )
-    return frozenset(scopes or ())
+    return stored_credential_denied_scopes(rows[0]) if rows else frozenset()
 
 
 def running_kernel_read_scopes(notebook: Notebook, user: User | None) -> list[str]:

@@ -1607,6 +1607,7 @@ class TestSQLV2RunResult(APIBaseTest):
                 envelope=envelope,
                 error=error,
                 node_type=node_type,
+                credential_denied_scopes=[],
             )
 
     @parameterized.expand(
@@ -2647,16 +2648,18 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("none", True, True, 403),
-            ("viewer", True, True, 200),
-            ("viewer_token_without_user", False, True, 403),
+            ("none", True, True, [], 403),
+            ("viewer", True, True, [], 200),
+            ("viewer_token_without_user", False, True, [], 403),
             # The kernel keeps the rows, so rows it can't be gated on are refused.
-            ("viewer_token_without_kernel", True, False, 403),
+            ("viewer_token_without_kernel", True, False, [], 403),
+            # A run stored before credential denials were recorded may come from any credential.
+            ("viewer_run_without_recorded_denials", True, True, None, 403),
         ]
     )
     @patch("products.notebooks.backend.sql_v2_data_plane.get_query_status")
     def test_trace_bearing_status_follows_the_tokens_user(
-        self, access_level, with_user, with_kernel, expected, mock_status
+        self, access_level, with_user, with_kernel, recorded_denials, expected, mock_status
     ):
         set_tracing_access(self, "none" if access_level == "none" else "viewer")
         mock_status.return_value = _TRACE_STATUS
@@ -2664,11 +2667,11 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
             self.notebook.short_id,
             self.team.id,
             self.user.id if with_user else None,
-            str(self._kernel_run().id) if with_kernel else None,
+            str(self._kernel_run(recorded_denials).id) if with_kernel else None,
         )
         self.assertEqual(self._get_status("q1", token=token).status_code, expected)
 
-    def _kernel_run(self) -> NotebookNodeRun:
+    def _kernel_run(self, credential_denied_scopes: list[str] | None) -> NotebookNodeRun:
         runtime = KernelRuntime.objects.create(
             team=self.team,
             notebook=self.notebook,
@@ -2684,6 +2687,7 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
                 node_type=NotebookNodeRun.NodeType.PYTHON,
                 status=NotebookNodeRun.Status.RUNNING,
                 kernel_runtime_id=runtime.id,
+                credential_denied_scopes=credential_denied_scopes,
             )
 
     @parameterized.expand(

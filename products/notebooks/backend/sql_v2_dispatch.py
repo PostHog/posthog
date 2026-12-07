@@ -469,7 +469,7 @@ def dispatch_node_run(notebook: Notebook, user: User | None, team: Team, request
             connection_id=request.connection_id,
             send_raw_query=request.send_raw_query,
             status=NotebookNodeRun.Status.RUNNING,
-            credential_denied_scopes=sorted(current_credential_denied_scopes()) or None,
+            credential_denied_scopes=sorted(current_credential_denied_scopes()),
         )
     except Exception:
         # No row means no release site will ever learn this run id, so hand the slots back

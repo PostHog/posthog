@@ -46,7 +46,7 @@ from products.notebooks.backend.models import NotebookNodeRun
 from products.notebooks.backend.sandbox.kernel import envelope as kernel_envelope
 from products.notebooks.backend.sql_v2 import DELIVERY_DIRECT, DISPLAY_PAGE_LIMIT, RESULT_CACHE_ROWS
 from products.notebooks.backend.sql_v2_metrics import OUTCOME_TIMED_OUT
-from products.notebooks.backend.sql_v2_runs import finish_node_run
+from products.notebooks.backend.sql_v2_runs import finish_node_run, stored_credential_denied_scopes
 
 if TYPE_CHECKING:
     from posthog.models import Team, User
@@ -219,7 +219,7 @@ def enqueue_direct_run(team: "Team", user: "User | None", run: NotebookNodeRun) 
     with (
         tags_context(product=Product.NOTEBOOKS, feature=Feature.QUERY, team_id=team.id),
         # The enqueue hands these to the worker, which has no request to read them from.
-        credential_denied_scopes(run.credential_denied_scopes or ()),
+        credential_denied_scopes(stored_credential_denied_scopes(run.credential_denied_scopes)),
     ):
         enqueue_process_query_task(
             team=team,

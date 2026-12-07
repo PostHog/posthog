@@ -31,6 +31,7 @@ from products.notebooks.backend.sql_v2_runs import (
     finish_node_run,
     kernel_read_scopes,
     seconds_until_kernel_run_is_stale,
+    stored_credential_denied_scopes,
 )
 
 # Margin on top of the run budget before the workflow applies the watchdog. The budget is
@@ -88,7 +89,7 @@ def dispatch_sql_v2_run_activity(input: SQLV2RunInput) -> None:
             assert_read_scopes_readable(read_scopes, notebook.team, user)
         except PermissionDenied:
             raise KernelHoldsDeniedData("This notebook's kernel holds data you don't have access to.")
-        if not set(read_scopes).isdisjoint(run.credential_denied_scopes or ()):
+        if not set(read_scopes).isdisjoint(stored_credential_denied_scopes(run.credential_denied_scopes)):
             raise KernelHoldsDeniedData("This notebook's kernel holds data this API key can't read.")
 
     def dispatch() -> None:

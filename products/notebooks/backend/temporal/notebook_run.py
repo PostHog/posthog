@@ -36,7 +36,7 @@ from products.notebooks.backend.sql_v2_dispatch import (
     resume_node_run,
 )
 from products.notebooks.backend.sql_v2_metrics import OUTCOME_TIMED_OUT
-from products.notebooks.backend.sql_v2_runs import expire_stale_kernel_run
+from products.notebooks.backend.sql_v2_runs import expire_stale_kernel_run, stored_credential_denied_scopes
 from products.notebooks.backend.temporal.client import _start_workflow
 
 # How long the workflow waits between two polls of the cell it is running. Short enough that
@@ -180,7 +180,7 @@ def dispatch_notebook_cell_activity(input: NotebookRunCellInput) -> str:
         # dispatch writes a fail-closed NotebookNodeRun row.
         with (
             team_scope(notebook_run.team_id, canonical=True),
-            credential_denied_scopes(notebook_run.credential_denied_scopes or ()),
+            credential_denied_scopes(stored_credential_denied_scopes(notebook_run.credential_denied_scopes)),
         ):
             dispatch = dispatch_node_run(
                 notebook_run.notebook,
