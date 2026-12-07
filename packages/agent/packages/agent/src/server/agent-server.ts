@@ -287,6 +287,19 @@ interface PermissionAnswer {
   confirmPersistentApproval?: boolean;
 }
 
+function posthogBearerFrom(mcpServers: McpServerConnection[]): string {
+  const posthog = toAcpMcpServers(mcpServers).find(
+    (server) => server.name === "posthog" && "headers" in server,
+  );
+  const authorization =
+    posthog && "headers" in posthog
+      ? posthog.headers.find(
+          (header) => header.name.toLowerCase() === "authorization",
+        )?.value
+      : undefined;
+  return authorization?.startsWith("Bearer ") ? authorization.slice(7) : "";
+}
+
 function mcpToolApprovalsFrom(
   policies: Map<string, McpToolPolicy>,
 ): McpToolApprovals {
@@ -605,7 +618,9 @@ export class AgentServer {
   // Keyed by the sanitized `mcp__<server>__<tool>` name the SDK reports in permission requests.
   private mcpToolPolicies = new Map<string, McpToolPolicy>();
   private refreshSessionGeneration = 0;
-  private refreshSessionQueue: Promise<unknown> = Promise.resolve();
+  private runningSessionRefresh: Promise<unknown> = Promise.resolve();
+  private supersedeWaitingRefresh: (() => void) | undefined;
+  private readonly closingSessions = new WeakSet<ActiveSession>();
   private contextSelectionAPI: PostHogAPIClient;
   private contextSelectionApiKey: string;
   private eventStreamSender: TaskRunEventStreamSender | null = null;
@@ -4675,14 +4690,49 @@ export class AgentServer {
     params: Record<string, unknown>,
   ): Promise<unknown> {
     const generation = ++this.refreshSessionGeneration;
-    const refresh = this.refreshSessionQueue.then(() =>
-      this.refreshSession(session, params, generation),
-    );
-    this.refreshSessionQueue = refresh.catch(() => undefined);
-    return refresh;
+    this.supersedeWaitingRefresh?.();
+    let supersede: () => void = () => {};
+    const turn = new Promise<void>((resolve, reject) => {
+      supersede = () =>
+        reject(
+          new RequestError(
+            -32002,
+            "Cannot refresh session after a newer refresh started",
+          ),
+        );
+      void this.runningSessionRefresh.then(() => resolve());
+    });
+    this.supersedeWaitingRefresh = supersede;
+    return turn.then(() => {
+      if (this.supersedeWaitingRefresh === supersede) {
+        this.supersedeWaitingRefresh = undefined;
+      }
+      const running = this.refreshSession(session, params, generation);
+      this.runningSessionRefresh = running.catch(() => undefined);
+      return running;
+    });
   }
 
-  private assertLatestSessionRefresh(generation: number): void {
+  private invalidateSessionRefreshes(session: ActiveSession): void {
+    this.closingSessions.add(session);
+    this.supersedeWaitingRefresh?.();
+    this.supersedeWaitingRefresh = undefined;
+  }
+
+  private assertLiveSession(session: ActiveSession): void {
+    if (this.session !== session || this.closingSessions.has(session)) {
+      throw new RequestError(
+        -32002,
+        "Cannot refresh session after the session closed",
+      );
+    }
+  }
+
+  private assertLatestSessionRefresh(
+    session: ActiveSession,
+    generation: number,
+  ): void {
+    this.assertLiveSession(session);
     if (generation !== this.refreshSessionGeneration) {
       throw new RequestError(
         -32002,
@@ -4696,7 +4746,7 @@ export class AgentServer {
     params: Record<string, unknown>,
     generation: number,
   ): Promise<unknown> {
-    this.assertLatestSessionRefresh(generation);
+    this.assertLatestSessionRefresh(session, generation);
     const mcpServers = Array.isArray(params.mcpServers)
       ? params.mcpServers
       : [];
@@ -4705,21 +4755,6 @@ export class AgentServer {
       : [];
     const authorship =
       typeof params.authorship === "string" ? params.authorship : "";
-
-    if (mcpServers.length > 0) {
-      const posthog = toAcpMcpServers(mcpServers).find(
-        (server) => server.name === "posthog" && "headers" in server,
-      );
-      const authorization =
-        posthog && "headers" in posthog
-          ? posthog.headers.find(
-              (header) => header.name.toLowerCase() === "authorization",
-            )?.value
-          : undefined;
-      this.contextSelectionApiKey = authorization?.startsWith("Bearer ")
-        ? authorization.slice(7)
-        : "";
-    }
 
     if (refreshedCredentials.length > 0) {
       const owner = authorship ? ` (${authorship})` : "";
@@ -4735,7 +4770,7 @@ export class AgentServer {
       "refresh_session",
       () => generation === this.refreshSessionGeneration,
     );
-    this.assertLatestSessionRefresh(generation);
+    this.assertLatestSessionRefresh(session, generation);
 
     if (mcpServers.length === 0) {
       return { refreshed: true };
@@ -4765,7 +4800,7 @@ export class AgentServer {
       mcpServers as McpServerConnection[],
       this.mcpToolPolicies,
     );
-    this.assertLatestSessionRefresh(generation);
+    this.assertLatestSessionRefresh(session, generation);
     const refreshed = await session.clientConnection.extMethod(
       POSTHOG_METHODS.REFRESH_SESSION,
       {
@@ -4773,7 +4808,11 @@ export class AgentServer {
         mcpToolApprovals: mcpToolApprovalsFrom(policies),
       },
     );
+    this.assertLiveSession(session);
     this.mcpToolPolicies = policies;
+    this.contextSelectionApiKey = posthogBearerFrom(
+      mcpServers as McpServerConnection[],
+    );
     return refreshed;
   }
 
@@ -5995,6 +6034,7 @@ export class AgentServer {
   } = {}): Promise<void> {
     if (!this.session) return;
 
+    this.invalidateSessionRefreshes(this.session);
     this.logger.debug("Cleaning up session");
     this.upstreamRetryControllers.get(this.session)?.abort();
 
