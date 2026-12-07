@@ -36,12 +36,15 @@ export { Avatar, AvatarImage, AvatarFallback, AvatarGroup } from './avatar'
 export { Badge, badgeVariants } from './badge'
 export {
     Breadcrumb,
+    BreadcrumbCollapsedProvider,
     BreadcrumbItem,
     BreadcrumbLink,
     BreadcrumbList,
     BreadcrumbPage,
     BreadcrumbSeparator,
     BreadcrumbText,
+    type BreadcrumbLinkProps,
+    type BreadcrumbProps,
 } from './breadcrumb'
 export { Button, buttonVariants, type ButtonProps } from './button'
 export { ChatBubbleGroup, ChatBubble, ChatBubbleContent, ChatBubbleReactions, bubbleVariants } from './chat/chat-bubble'

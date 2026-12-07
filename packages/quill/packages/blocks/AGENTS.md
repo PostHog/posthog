@@ -17,7 +17,7 @@ A block is an opinionated shape that every product surface shares, such as a pag
       <Breadcrumb>
         <BreadcrumbList>
           <BreadcrumbItem>
-            <BreadcrumbLink render={<Link to={urls.dashboards()} />}>
+            <BreadcrumbLink collapsible render={<Link to={urls.dashboards()} />}>
               <LayoutDashboardIcon />
               <BreadcrumbText>Dashboards</BreadcrumbText>
             </BreadcrumbLink>
@@ -70,7 +70,7 @@ Rules:
 - Give title row buttons the default size (28px) and the switcher `size="icon-sm"`. Write tab actions as `PageHeaderAction`, which is 24px.
 - Put the primary action last in `PageHeaderActions`, and at most one.
 - The header measures its own width, not the viewport's, so it folds the same way beside a side panel. Each part reads the fold from the header, with no CSS reaching into it:
-  - Below 768px, the menus fold into one "Menu".
+  - Below 768px, a crumb marked `collapsible` keeps only its icon, and the menus fold into one "Menu". Mark the parent crumbs, not the page name.
   - Below 576px, "Menu" keeps only its icon and moves beside the last action, which is the only one the title row keeps. Put every other action in the menus too, so it stays reachable.
   - Below 576px, the `PageHeaderAction` children of `PageHeaderTabActions` move into a ⋮ menu. Other children of it hide at that width.
 - The tabs scroll sideways when the row runs out of room. They only pick a value: render the selected tab's content below the header, or route to it.

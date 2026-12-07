@@ -98,7 +98,7 @@ function DashboardHeader({
                     <Breadcrumb>
                         <BreadcrumbList>
                             <BreadcrumbItem>
-                                <BreadcrumbLink>
+                                <BreadcrumbLink collapsible>
                                     <LayoutDashboardIcon />
                                     <BreadcrumbText>Dashboards</BreadcrumbText>
                                 </BreadcrumbLink>

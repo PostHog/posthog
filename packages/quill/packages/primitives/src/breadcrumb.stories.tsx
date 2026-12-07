@@ -41,15 +41,17 @@ export const Default: Story = {
 
 /**
  * Crumbs with icons, and a long trail in a narrow box. Every crumb shrinks, and each crumb's words sit in a
- * `BreadcrumbText`, so they truncate and the icons stay.
+ * `BreadcrumbText`, so they truncate and the icons stay. Turn on `collapsed` and the `collapsible` crumb keeps only its
+ * icon, while the other keeps its words.
  */
 export const WithIcons: Story = {
-    render: () => (
+    args: { collapsed: false },
+    render: (args) => (
         <div className="w-80 rounded-md border border-dashed p-2">
-            <Breadcrumb>
+            <Breadcrumb {...args}>
                 <BreadcrumbList>
                     <BreadcrumbItem>
-                        <BreadcrumbLink>
+                        <BreadcrumbLink collapsible>
                             <FlagIcon />
                             <BreadcrumbText>Feature flags</BreadcrumbText>
                         </BreadcrumbLink>

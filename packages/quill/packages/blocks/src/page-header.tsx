@@ -3,6 +3,7 @@ import * as React from 'react'
 
 import { SearchableMenubar, type SearchableMenubarProps } from '@posthog/quill-components'
 import {
+    BreadcrumbCollapsedProvider,
     Button,
     cn,
     DropdownMenu,
@@ -92,12 +93,14 @@ export const PageHeaderTitle = React.forwardRef<HTMLDivElement, React.ComponentP
 ) {
     const fold = React.useContext(FoldContext)
     return (
-        <div
-            ref={ref}
-            data-slot="page-header-title"
-            className={cn('flex min-w-0 items-center gap-0.5', fold === 'narrow' && 'me-auto', className)}
-            {...props}
-        />
+        <BreadcrumbCollapsedProvider value={fold !== 'none'}>
+            <div
+                ref={ref}
+                data-slot="page-header-title"
+                className={cn('flex min-w-0 items-center gap-0.5', fold === 'narrow' && 'me-auto', className)}
+                {...props}
+            />
+        </BreadcrumbCollapsedProvider>
     )
 })
 
