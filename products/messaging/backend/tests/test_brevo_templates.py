@@ -103,6 +103,18 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
             ("event_handler", '<a onclick="{{ params.X }}">a</a>', '<a onclick="{{ "{{" }} params.X }}">a</a>'),
             ("safe_param_in_attribute", '<a href="{{ params.U | safe }}">a</a>', '<a href="{{ variables.U }}">a</a>'),
             ("safe_param_in_text", "<p>{{ params.B | safe }}</p>", "<p>{{ variables.B | raw }}</p>"),
+            # A hidden section prints neither quote, so the value after it would sit in an unquoted attribute.
+            (
+                "quote_inside_a_hidden_condition",
+                '<a title={% if contact.AGE == 3 %}"q{% else %}"r{% endif %}{{ contact.X }}">a</a>',
+                '<a title={% if false %}"q{{ "{%" }} else %}"r{% endif %}{{ "{{" }} contact.X }}">a</a>',
+            ),
+            (
+                "script_end_inside_a_hidden_condition",
+                "<script>{% if contact.AGE == 3 %}</script>a{% else %}</script>b{% endif %}{{ contact.X }}</script>",
+                '<script>{% if false %}</script>a{{ "{%" }} else %}</script>b{% endif %}{{ "{{" }} contact.X }}'
+                "</script>",
+            ),
             # When the condition is false the quote isn't printed, so the value would sit in an unquoted attribute.
             (
                 "quote_inside_a_condition",

@@ -71,6 +71,8 @@ class _ConditionTag:
     # None prints the tag as written, inside a section that never shows.
     liquid: str | None
     branch: str
+    # The block became `{% if false %}`, so none of its branches print.
+    hidden: bool = False
 
 
 @frozen(frozen=False)
@@ -170,7 +172,7 @@ class _Converter:
             self._feed(match.start())
             condition = conditions.get(match.start())
             if condition is not None:
-                self._follow_branch(condition.branch, open_branches)
+                self._follow_branch(condition, open_branches)
                 self._fed = match.end()
                 if condition.liquid is None:
                     continue
@@ -200,11 +202,15 @@ class _Converter:
             preferences_link=self.preferences_link,
         )
 
-    def _follow_branch(self, branch: str, open_branches: list[tuple[Place, list[Place], list[bool]]]) -> None:
+    def _follow_branch(
+        self, condition: _ConditionTag, open_branches: list[tuple[Place, list[Place], list[bool]]]
+    ) -> None:
         """Reads each branch of a condition from where the condition started. Branches that leave the HTML in
-        different places hide where later values sit, so none of them convert."""
+        different places hide where later values sit, so none of them convert. A hidden block prints nothing, so the
+        text after it continues from where the block started."""
         if self.html is None:
             return
+        branch = condition.branch
         if branch == "if":
             open_branches.append((self.html.snapshot(), [], [False]))
             return
@@ -215,6 +221,9 @@ class _Converter:
             self.html.restore(start)
             return
         open_branches.pop()
+        if condition.hidden:
+            self.html.restore(start)
+            return
         if not has_else[0]:
             ends.append(start)
         self.html.restore(ends[0])
@@ -321,7 +330,7 @@ class _Converter:
         self.hidden_conditions.append(block.unconvertible)
         for position, keyword, _ in block.tags:
             hidden = {"if": "{% if false %}", "endif": "{% endif %}"}.get(keyword)
-            tags[position] = _ConditionTag(liquid=hidden, branch=keyword)
+            tags[position] = _ConditionTag(liquid=hidden, branch=keyword, hidden=True)
 
     def _test(self, argument: str, recorded: list[_Value]) -> str | None:
         negate = argument.startswith("not ")
