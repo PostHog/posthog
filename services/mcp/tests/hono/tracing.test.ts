@@ -1,9 +1,14 @@
 import { SpanKind, SpanStatusCode } from '@opentelemetry/api'
-import { InMemorySpanExporter, type ReadableSpan, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-node'
+import {
+    InMemorySpanExporter,
+    type ReadableSpan,
+    SimpleSpanProcessor,
+    type SpanProcessor,
+} from '@opentelemetry/sdk-trace-node'
 import { Hono } from 'hono'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { startTracing, type Tracing, tracingConfigFromEnv, tracingMiddleware } from '@/hono/tracing'
 
@@ -14,40 +19,41 @@ const UNSAMPLED_TRACEPARENT = `00-${UPSTREAM_TRACE_ID}-${UPSTREAM_SPAN_ID}-00`
 
 describe('tracingConfigFromEnv', () => {
     const ENDPOINT = 'http://collector.example.com:4317'
+    const DEFAULTS = {
+        endpoint: ENDPOINT,
+        serviceName: 'posthog-mcp',
+        apiOrigins: ['https://us.posthog.com', 'https://eu.posthog.com'],
+    }
 
     it.each([
         ['no endpoint', {}, null],
         ['empty endpoint', { OTEL_EXPORTER_OTLP_ENDPOINT: '' }, null],
         ['SDK disabled', { OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT, OTEL_SDK_DISABLED: 'true' }, null],
-        [
-            'endpoint only',
-            { OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT },
-            { endpoint: ENDPOINT, serviceName: 'posthog-mcp', sampleRatio: 0 },
-        ],
+        ['endpoint only', { OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT }, { ...DEFAULTS, sampleRatio: 0 }],
         [
             'SDK explicitly enabled',
             { OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT, OTEL_SDK_DISABLED: 'false' },
-            { endpoint: ENDPOINT, serviceName: 'posthog-mcp', sampleRatio: 0 },
+            { ...DEFAULTS, sampleRatio: 0 },
         ],
         [
             'service name and ratio',
             { OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT, OTEL_SERVICE_NAME: 'mcp-eu', OTEL_TRACES_SAMPLER_ARG: '0.25' },
-            { endpoint: ENDPOINT, serviceName: 'mcp-eu', sampleRatio: 0.25 },
+            { ...DEFAULTS, serviceName: 'mcp-eu', sampleRatio: 0.25 },
         ],
         [
             'unparseable ratio',
             { OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT, OTEL_TRACES_SAMPLER_ARG: 'lots' },
-            { endpoint: ENDPOINT, serviceName: 'posthog-mcp', sampleRatio: 0 },
+            { ...DEFAULTS, sampleRatio: 0 },
         ],
         [
             'ratio above one',
             { OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT, OTEL_TRACES_SAMPLER_ARG: '7' },
-            { endpoint: ENDPOINT, serviceName: 'posthog-mcp', sampleRatio: 1 },
+            { ...DEFAULTS, sampleRatio: 1 },
         ],
         [
             'negative ratio',
             { OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT, OTEL_TRACES_SAMPLER_ARG: '-1' },
-            { endpoint: ENDPOINT, serviceName: 'posthog-mcp', sampleRatio: 0 },
+            { ...DEFAULTS, sampleRatio: 0 },
         ],
     ])('%s', (_name, env, expected) => {
         expect(tracingConfigFromEnv(env)).toEqual(expected)
@@ -64,22 +70,22 @@ describe('request tracing', () => {
     const app = new Hono()
     app.use('*', tracingMiddleware)
     app.get('/mcp', async (c) => {
-        await fetch(downstreamUrl)
+        await fetch(`${downstreamUrl}api/projects?token=query-secret`)
         return c.text('ok')
     })
     app.get('/mcp/status/:code', (c) => c.body(null, Number(c.req.param('code')) as 200))
     app.get('/mcp/throws', () => {
-        throw new Error('handler failed')
+        throw new Error('handler failed with error-secret')
     })
     app.get('/health', (c) => c.text('ok'))
     app.get('/healthz', (c) => c.text('ok'))
     app.get('/readyz', (c) => c.text('ok'))
     app.get('/metrics', (c) => c.text('ok'))
 
-    const traceAt = (sampleRatio: number): void => {
+    const traceAt = (sampleRatio: number, apiOrigins = [new URL(downstreamUrl).origin]): void => {
         exporter = new InMemorySpanExporter()
         tracing = startTracing(
-            { endpoint: 'unused', serviceName: 'mcp-test', sampleRatio },
+            { endpoint: 'unused', serviceName: 'mcp-test', sampleRatio, apiOrigins },
             new SimpleSpanProcessor(exporter)
         )
     }
@@ -131,6 +137,61 @@ describe('request tracing', () => {
         expect(flags).toBe('01')
     })
 
+    it('exports no query string or error message', async () => {
+        traceAt(1)
+
+        await app.request('/mcp')
+        await app.request('/mcp/throws')
+
+        const exported = JSON.stringify(
+            exporter.getFinishedSpans().map((span) => [span.attributes, span.events, span.status])
+        )
+        expect(exported).toContain(`${downstreamUrl}api/projects`)
+        expect(exported).not.toContain('query-secret')
+        expect(exported).not.toContain('error-secret')
+    })
+
+    it('keeps a caller with a chosen trace id within the sample ratio', async () => {
+        traceAt(0.001)
+        // The lowest trace id passes every sampler that decides from the trace id.
+        const traceparent = `00-${'0'.repeat(31)}1-${UPSTREAM_SPAN_ID}-01`
+
+        for (let i = 0; i < 200; i++) {
+            await app.request('/mcp/status/200', { headers: { traceparent } })
+        }
+
+        expect(exporter.getFinishedSpans().length).toBeLessThan(20)
+    })
+
+    it('stops waiting for a collector that does not answer the final flush', async () => {
+        vi.useFakeTimers()
+        try {
+            const unansweredFlush: SpanProcessor = {
+                onStart: () => undefined,
+                onEnd: () => undefined,
+                forceFlush: () => new Promise(() => undefined),
+                shutdown: () => new Promise(() => undefined),
+            }
+            const stuck = startTracing(
+                { endpoint: 'unused', serviceName: 'mcp-test', sampleRatio: 1, apiOrigins: [] },
+                unansweredFlush
+            )
+            let finished = false
+            const shutdown = stuck.shutdown().then(() => {
+                finished = true
+            })
+
+            await vi.advanceTimersByTimeAsync(4999)
+            expect(finished).toBe(false)
+            await vi.advanceTimersByTimeAsync(1)
+            await shutdown
+            expect(finished).toBe(true)
+        } finally {
+            vi.useRealTimers()
+            traceAt(0)
+        }
+    })
+
     it.each([
         ['no caller trace at a sample ratio of 1', 1, {}, 1],
         ['no caller trace at a sample ratio of 0', 0, {}, 0],
@@ -168,6 +229,15 @@ describe('request tracing', () => {
         expect(response.status).toBe(500)
         const span = requestSpan()
         expect(span.status.code).toBe(SpanStatusCode.ERROR)
+    })
+
+    it('sends no trace header to an origin that is not the PostHog API', async () => {
+        traceAt(1, ['https://us.posthog.com'])
+
+        await app.request('/mcp')
+
+        expect(downstreamTraceparents).toEqual([undefined])
+        expect(exporter.getFinishedSpans().map((span) => span.kind)).toEqual([SpanKind.SERVER])
     })
 
     it('starts no trace for an outbound request made outside an inbound request', async () => {
