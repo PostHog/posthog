@@ -6251,7 +6251,7 @@ Note (2026-11-19): Read llms.txt. The Integration Links page is new since the la
 
 ## Front — gaps
 
-Today (25): `account_custom_fields`, `accounts`, `channels`, `contact_custom_fields`, `contact_list_contacts`, `contact_lists`, `contacts`, `conversation_comments`, `conversation_custom_fields`, `conversation_followers`, `conversation_messages`, `conversations`, `events`, `inbox_custom_fields`, `inboxes`, `link_custom_fields`, `tags`, `teammate_custom_fields`, `teammate_group_inboxes`, `teammate_group_teammates`, `teammate_group_teams`, `teammate_groups`, `teammates`, `teams`, `ticket_statuses`
+Today (32): `account_custom_fields`, `accounts`, `channels`, `contact_custom_fields`, `contact_list_contacts`, `contact_lists`, `contacts`, `conversation_comments`, `conversation_custom_fields`, `conversation_followers`, `conversation_messages`, `conversations`, `events`, `inbox_custom_fields`, `inboxes`, `knowledge_base_articles`, `knowledge_base_categories`, `knowledge_bases`, `link_conversations`, `link_custom_fields`, `links`, `shift_teammates`, `shifts`, `tags`, `teammate_custom_fields`, `teammate_group_inboxes`, `teammate_group_teammates`, `teammate_group_teams`, `teammate_groups`, `teammates`, `teams`, `ticket_statuses`
 
 Diffed against: <https://raw.githubusercontent.com/frontapp/front-api-specs/main/core-api/core-api.json>
 
@@ -6261,11 +6261,11 @@ Diffed against: <https://raw.githubusercontent.com/frontapp/front-api-specs/main
 - [x] `conversations/{id}/followers` — membership table linking teammates to the conversations they watch (medium)
 - [x] `teammate_groups (+ /teammates, /teams, /inboxes members)` — org structure and membership joins for the teammates and teams already synced (medium)
 - [x] `contact_lists (+ contacts in list)` — customer segmentation lists and their membership rows (medium)
-- [ ] `contact_groups (+ contacts in group)` — the other contact grouping dimension, needed to break conversations down by contact segment (medium)
+- [ ] `contact_groups (+ contacts in group)` — the other contact grouping dimension, needed to break conversations down by contact segment (medium). Skipped: Front marks `GET /contact_groups` and `GET /contact_groups/{id}/contacts` deprecated in favor of contact lists, which `contact_lists` and `contact_list_contacts` already sync.
 - [x] `custom_fields (accounts, contacts, conversations, inboxes, teammates, links)` — lookup describing the custom field definitions whose values ride on synced records (medium)
-- [ ] `links (+ links/{id}/conversations)` — external resource links attached to conversations — the join to CRM/issue trackers (medium)
-- [ ] `knowledge_bases/{id}/articles (+ categories)` — help center content for deflection and article-coverage analysis (medium)
-- [ ] `shifts (+ shifts/{id}/teammates)` — coverage schedule and who was on it, to correlate response time with staffing (low)
+- [x] `links (+ links/{id}/conversations)` — external resource links attached to conversations — the join to CRM/issue trackers (medium). Added as `links` and `link_conversations` (fan-out over links; full refresh).
+- [x] `knowledge_bases/{id}/articles (+ categories)` — help center content for deflection and article-coverage analysis (medium). Added as `knowledge_bases`, `knowledge_base_articles` and `knowledge_base_categories` (fan-out over knowledge bases; full refresh).
+- [x] `shifts (+ shifts/{id}/teammates)` — coverage schedule and who was on it, to correlate response time with staffing (low). Added as `shifts` and `shift_teammates` (fan-out over shifts; full refresh).
 - [ ] `contacts/{id}/notes` — free-text account context recorded against a contact (low)
 
 Note: Diffed against Front's published OpenAPI 3.0 spec (128 GET operations). The top-level objects are all covered, as are the message and comment sub-resources under /conversations where the actual content lives. The remaining gaps are membership and grouping joins. `GET /custom_fields` is deprecated in favor of `GET /contacts/custom_fields` and is not synced.
