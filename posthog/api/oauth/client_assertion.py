@@ -238,10 +238,27 @@ def fetch_jwks(jwks_uri: str, *, max_keys: int = JWKS_MAX_KEYS) -> dict:
 
 
 def select_key_from_jwks(jwks: dict, assertion: str) -> PyJWK:
-    """Select the assertion's signing key from a key set `fetch_jwks` returned, without fetching."""
-    if not jwks.get("keys"):
-        raise UnknownSigningKeyError("The issuer publishes no signing keys")
-    return _select_key(PyJWKSet.from_dict(jwks), assertion)
+    """Select the assertion's signing key from a key set `fetch_jwks` returned, without fetching. Only the selected
+    key is parsed, so an assertion naming an unknown key costs no more than one from an untrusted issuer."""
+    keys = jwks.get("keys") or []
+    try:
+        kid = jwt.get_unverified_header(assertion).get("kid")
+    except jwt.PyJWTError as e:
+        raise ClientAssertionError("Client assertion header is malformed") from e
+    if kid:
+        selected = next((key for key in keys if isinstance(key, dict) and key.get("kid") == kid), None)
+    elif len(keys) == 1:
+        selected = keys[0]
+    elif keys:
+        raise ClientAssertionError("Client assertion must carry a kid when the JWKS holds several keys")
+    else:
+        selected = None
+    if selected is None:
+        raise UnknownSigningKeyError("Client assertion is signed by an unknown key")
+    try:
+        return PyJWK.from_dict(selected)
+    except Exception as e:
+        raise ClientAssertionError(f"JWKS could not be parsed: {e}") from e
 
 
 def _refuse_throwaway_host(jwks_uri: str) -> None:

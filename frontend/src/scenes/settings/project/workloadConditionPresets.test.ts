@@ -166,6 +166,12 @@ describe('conditionsFromRows with free claims', () => {
 
         expect(conditionsFromRows(rows, null)).toEqual({ conditions: { [claim]: 'production' } })
     })
+
+    it('refuses a claim named __proto__ rather than dropping it', () => {
+        const rows: WorkloadConditionRow[] = [{ preset: CUSTOM_CONDITION, claim: '__proto__', value: 'production' }]
+
+        expect(conditionsFromRows(rows, null).conflict).toBe("A condition can't use a claim named __proto__.")
+    })
 })
 
 describe('conditionLabel', () => {

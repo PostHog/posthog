@@ -39,6 +39,10 @@ export function conditionsFromRows(
 ): WorkloadConditionsResult {
     const conditions: Record<string, string> = {}
     for (const [claim, value] of rows.flatMap((row) => rowConditions(row, provider))) {
+        // Assigning this key to a plain object sets its prototype, so the condition would vanish from the save.
+        if (claim === '__proto__') {
+            return { conditions, conflict: "A condition can't use a claim named __proto__." }
+        }
         if (Object.hasOwn(conditions, claim) && conditions[claim] !== value) {
             return {
                 conditions,

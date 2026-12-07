@@ -29,7 +29,7 @@ from posthog.models.user_integration import UserIntegration
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.models.workload_trust_policy import WorkloadTrustPolicy, WorkloadTrustPolicyRequest
 from posthog.redis import TEST_clear_clients
-from posthog.security.json_documents import JSONDocumentFetchError
+from posthog.security.json_documents import JSONDocumentFetchError, JSONDocumentRejectedError
 from posthog.settings.utils import generate_rsa_private_key_pem
 from posthog.tasks.tasks import refresh_workload_custom_issuers
 from posthog.test.authentication_checks import covers_authentication
@@ -758,7 +758,7 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
                 "workload_issuer_not_allowed",
             ),
             ("issuer_with_a_nul", {}, {"iss": f"{_CUSTOM_ISSUER}/\x00"}, "workload_issuer_not_allowed"),
-            ("other_subject", {}, {"sub": "app:other"}, "workload_no_matching_policy"),
+            ("subject_no_policy_names", {}, {"sub": "app:other"}, "workload_issuer_not_allowed"),
             ("condition_claim_differs", {}, {"https://acme.example.com/env": "staging"}, "workload_no_matching_policy"),
             (
                 "lives_longer_than_an_hour",
@@ -839,8 +839,33 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
         )
         assert (after if verifies[0] else before).json()["error_code"] == "workload_issuer_not_allowed"
 
+    @parameterized.expand(
+        [
+            ("discovery_not_json", "discovery", JSONDocumentRejectedError("not valid JSON"), False),
+            ("key_set_not_json", "keys", JSONDocumentRejectedError("not valid JSON"), False),
+            ("discovery_unreachable", "discovery", JSONDocumentFetchError("timed out"), True),
+            ("key_set_unreachable", "keys", JSONDocumentFetchError("timed out"), True),
+        ]
+    )
+    def test_old_keys_outlive_a_failed_refresh_only_when_the_issuer_didnt_answer(
+        self, _name: str, document: str, error: Exception, still_verifies: bool
+    ) -> None:
+        (self.discovery if document == "discovery" else self.keys_fetch).side_effect = error
+
+        refresh_workload_custom_issuers()
+        response = self._exchange(_custom_token())
+
+        assert (response.status_code == status.HTTP_200_OK) == still_verifies, response.json()
+
+    def test_a_claim_name_postgres_cant_store_stays_out_of_the_policy_lookup(self) -> None:
+        response = self._exchange(_custom_token(**{"note\x00": "x"}))
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+
     def test_a_token_that_matches_no_policy_gets_none_of_its_free_claims_echoed(self) -> None:
-        response = self._exchange(_custom_token(sub="app:other", email="person@example.com"))
+        response = self._exchange(
+            _custom_token(email="person@example.com", **{"https://acme.example.com/env": "staging"})
+        )
 
         assert response.json()["error_code"] == "workload_no_matching_policy", response.json()
         assert response.json()["claims"]["conditions"] == {}

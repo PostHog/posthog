@@ -56,8 +56,8 @@ from posthog.token_bucket import BucketDecision, BucketUnavailable, Budget, cons
 from posthog.utils import get_trusted_client_ip
 from posthog.workload_identity.custom_issuer import (
     CustomIssuerError,
+    custom_issuer_names_subject,
     custom_issuer_provider_for,
-    custom_issuer_rolled_out,
     custom_issuer_rollout_reaches,
 )
 from posthog.workload_identity.providers import (
@@ -309,11 +309,15 @@ def _free_condition_claims(token_claims: dict[str, Any]) -> dict[str, str]:
             "custom issuer's token.",
         )
     values = {str(name): _claim_string(token_claims[name]) for name in names}
-    # No stored condition is longer than these limits, so a longer claim can't match and only grows the query.
+    # No stored condition is longer than these limits or has a control character in its name, so such a claim
+    # can't match and only grows the query, or makes Postgres refuse it.
     return {
         name: value
         for name, value in values.items()
-        if value is not None and len(name) <= CLAIM_NAME_MAX_LENGTH and len(value) <= CONDITION_VALUE_MAX_LENGTH
+        if value is not None
+        and len(name) <= CLAIM_NAME_MAX_LENGTH
+        and name.isprintable()
+        and len(value) <= CONDITION_VALUE_MAX_LENGTH
     }
 
 
@@ -547,13 +551,15 @@ def exchange_workload_token(*, subject_token: str, subject_token_type: str, reso
     # so the exchange can't be used to find out which ids exist.
     policy = find_matching_policy(team.id, provider, workload) if team is not None else None
     if team is not None and provider.key == WorkloadProviderKey.CUSTOM_OIDC:
-        # With the rollout off, every custom issuer answers like an untrusted one, matching policy or not.
-        rolled_out = (
+        # Anyone can get a signed token from a shared issuer, so a token whose subject no policy names answers
+        # like an untrusted issuer, and so does every token while the rollout is off. Only the project's own
+        # workloads see why no policy matched.
+        known = (
             custom_issuer_rollout_reaches(team, policy)
             if policy is not None
-            else custom_issuer_rolled_out(team, provider.issuer)
+            else custom_issuer_names_subject(team, provider.issuer, workload.subject)
         )
-        if not rolled_out:
+        if not known:
             raise _issuer_not_allowed(provider.issuer)
     if team is None or policy is None:
         claims_sent = workload.claims_sent(provider)

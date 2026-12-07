@@ -20,7 +20,13 @@ from posthog.constants import AvailableFeature
 from posthog.models import Team
 from posthog.models.workload_trust_policy import WorkloadTrustPolicy
 from posthog.permissions import posthog_feature_flag_enabled
-from posthog.security.json_documents import JSONDocumentError, fetch_json_document, https_document_url_error
+from posthog.security.json_documents import (
+    JSONDocumentError,
+    JSONDocumentFetchError,
+    JSONDocumentRejectedError,
+    fetch_json_document,
+    https_document_url_error,
+)
 from posthog.workload_identity.providers import (
     CUSTOM_OIDC,
     WorkloadProvider,
@@ -125,7 +131,7 @@ def _fetch_jwks_uri(issuer: str) -> str:
             user_agent="PostHog-Workload-Identity/1.0",
         )
     except JSONDocumentError as e:
-        raise CustomIssuerError(f"{e}.", transient=True) from e
+        raise CustomIssuerError(f"{e}.", transient=isinstance(e, JSONDocumentFetchError)) from e
 
     # OpenID Connect Discovery requires the document to name exactly the issuer it was fetched for, so a
     # document copied from another issuer can't lend that issuer's keys to this one.
@@ -166,9 +172,11 @@ def _read_issuer(issuer: str) -> dict | None:
             try:
                 jwks = fetch_jwks(jwks_uri, max_keys=CUSTOM_OIDC.jwks_max_keys)
             except ClientAssertionError as e:
+                # A key set fetch wraps every document error, so the cause tells a refused answer from no answer.
                 raise CustomIssuerError(
                     f"PostHog couldn't use the issuer's signing keys at {jwks_uri}: {e}.",
-                    transient=isinstance(e, JWKSUnavailableError),
+                    transient=isinstance(e, JWKSUnavailableError)
+                    and not isinstance(e.__cause__, JSONDocumentRejectedError),
                 ) from e
         except CustomIssuerError as e:
             if not e.transient:
@@ -276,11 +284,12 @@ def custom_issuer_rollout_reaches(team: Team, policy: WorkloadTrustPolicy) -> bo
     )
 
 
-def custom_issuer_rolled_out(team: Team, issuer: str) -> bool:
-    """Whether the rollout flag is on for the author of any enabled policy in the project that trusts `issuer`."""
+def custom_issuer_names_subject(team: Team, issuer: str, subject: str) -> bool:
+    """Whether an enabled policy in the project trusts `subject` from `issuer`, and the rollout flag is on for
+    its author."""
     policies = (
         WorkloadTrustPolicy.objects.for_team(team.id)
-        .filter(provider=CUSTOM_OIDC.key, issuer=normalize_issuer(issuer), enabled=True)
+        .filter(provider=CUSTOM_OIDC.key, issuer=normalize_issuer(issuer), subject=subject, enabled=True)
         .select_related("created_by")
     )
     return any(custom_issuer_rollout_reaches(team, policy) for policy in policies)

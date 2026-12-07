@@ -87,6 +87,8 @@ DUPLICATE_POLICY_MESSAGE = "A policy for this workload with the same conditions 
 UNSUPPORTED_ISSUER_MESSAGE = "This issuer isn't a supported workload provider."
 PROVIDER_MISMATCH_MESSAGE = "This issuer doesn't belong to the policy's workload provider."
 PROVIDER_CHANGE_MESSAGE = "A policy's provider can't change. Add a new policy instead."
+CONCURRENT_EDIT_FIELDS = ("enabled", "issuer", "subject", "conditions", "scopes")
+CHANGED_WHILE_SAVING_MESSAGE = "Someone else changed this policy while you were saving it. Reload it and try again."
 # GitLab's `sub` names the project by its path, which another account can claim after a rename or deletion.
 GITLAB_PATH_SUBJECT_PREFIX = "project_path:"
 GITLAB_PATH_SUBJECT_MESSAGE = (
@@ -464,7 +466,7 @@ class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serialize
         if not validated_data.get("enabled", getattr(instance, "enabled", True)):
             return
         organization_id = cast(Team, validated_data["team"]).organization_id
-        Organization.objects.select_for_update().filter(pk=organization_id).first()
+        Organization.objects.only("id").select_for_update(no_key=True).filter(pk=organization_id).first()
         try:
             check_issuer_quota(
                 cast(str, validated_data.get("issuer", getattr(instance, "issuer", None))),
@@ -486,6 +488,17 @@ class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serialize
     def update(self, instance: WorkloadTrustPolicy, validated_data: dict[str, Any]) -> WorkloadTrustPolicy:
         try:
             with transaction.atomic():
+                # A custom issuer save fetches before it writes. Writing the instance loaded before the fetch would
+                # undo another admin's disable, delete or narrowing that landed meanwhile.
+                current = (
+                    WorkloadTrustPolicy.objects.unscoped()
+                    .select_for_update()
+                    .filter(pk=instance.pk)
+                    .values_list(*CONCURRENT_EDIT_FIELDS)
+                    .first()
+                )
+                if current != tuple(getattr(instance, field) for field in CONCURRENT_EDIT_FIELDS):
+                    raise serializers.ValidationError(CHANGED_WHILE_SAVING_MESSAGE)
                 self._hold_issuer_quota(validated_data)
                 return super().update(instance, validated_data)
         except IntegrityError:

@@ -944,6 +944,20 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
             "Your organization checked too many issuers in the last minute. Wait a minute, then save again."
         )
 
+    def test_a_save_refuses_to_undo_a_disable_that_landed_while_it_read_the_issuer(self) -> None:
+        created = self.client.post(self.url, _custom_payload(), format="json").json()
+        policies = WorkloadTrustPolicy.objects.for_team(self.team.id).filter(pk=created["id"])
+
+        with patch(
+            "posthog.workload_identity.trust_policy.check_custom_issuer",
+            side_effect=lambda *args, **kwargs: policies.update(enabled=False),
+        ):
+            response = self.client.patch(f"{self.url}{created['id']}/", {"subject": "app:invoices"}, format="json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["detail"].startswith("Someone else changed this policy"), response.json()
+        assert (policies.get().enabled, policies.get().subject) == (False, "app:billing-sync")
+
     @patch("posthog.workload_identity.custom_issuer.MAX_ISSUERS_PER_ORGANIZATION", 1)
     def test_the_issuer_limit_is_checked_again_when_the_policy_is_written(self) -> None:
         self.client.post(self.url, _custom_payload(), format="json")
