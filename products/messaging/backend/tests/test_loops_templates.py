@@ -60,6 +60,11 @@ class TestLmxToLiquid(SimpleTestCase):
                 "<div><p>x</p></div>{% endunless %}{% endif %}",
             ),
             (
+                "saved component with its blocks",
+                '<Component componentId="c1" paddingTop="16"><Paragraph>Hi {contact.firstName}</Paragraph></Component>',
+                '<div style="padding-top:16px"><p>Hi {{ person.properties.first_name }}</p></div>',
+            ),
+            (
                 "loop inside a loop over the same list",
                 '<For variable="{data.a}"><For variable="{data.a}"><Paragraph>{data.a[].n}</Paragraph></For></For>',
                 "{% for item_2 in variables.a %}<p>{{ item_2.n }}</p>{% endfor %}",

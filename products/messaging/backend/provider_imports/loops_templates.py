@@ -205,6 +205,9 @@ class _Renderer:
         if tag == "Icons":
             return self._icons(element)
         if tag == "Component":
+            # The API sends a saved component's blocks inside it. One that arrives empty can't be copied.
+            if len(element):
+                return f"<div{_padding_style(element)}>{self.blocks(element)}</div>"
             self.components += 1
             return ""
         self.unknown_tags.append(tag)
@@ -375,6 +378,15 @@ def _block_style(element: Element) -> str:
         styles.append(f"background-color:{color}")
     if _NUMBER.match(size := element.get("fontSize") or ""):
         styles.append(f"font-size:{size}px")
+    return f' style="{";".join(styles)}"' if styles else ""
+
+
+def _padding_style(element: Element) -> str:
+    styles = [
+        f"{side}:{value}px"
+        for side, attribute in (("padding-top", "paddingTop"), ("padding-bottom", "paddingBottom"))
+        if _NUMBER.match(value := element.get(attribute) or "")
+    ]
     return f' style="{";".join(styles)}"' if styles else ""
 
 
