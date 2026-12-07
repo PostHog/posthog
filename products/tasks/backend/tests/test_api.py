@@ -8938,6 +8938,24 @@ class TestTaskRunAPI(BaseTaskAPITest):
         logged_keys = [entry["keys"] for entry in logs if entry["event"] == "task_run_state_patch_unlisted_keys"]
         assert logged_keys == expected_logged_keys
 
+    @parameterized.expand(
+        [
+            ("echoed_followup_message_ids", ["cmd-1"]),
+            ("pending_followup_messages", [{"id": "cmd-1", "content": "x", "ts": "2026-01-01T00:00:00+00:00"}]),
+        ]
+    )
+    @patch("products.tasks.backend.models.TaskRun.publish_stream_state_event")
+    def test_patch_cannot_write_followup_bookkeeping(self, key, value, _mock_publish):
+        run = TaskRun.objects.create(task=self.create_task(), team=self.team, status=TaskRun.Status.IN_PROGRESS)
+
+        response = self.client.patch(
+            f"/api/projects/@current/tasks/{run.task_id}/runs/{run.id}/", {"state": {key: value}}, format="json"
+        )
+
+        assert response.status_code == status.HTTP_200_OK
+        run.refresh_from_db()
+        assert key not in (run.state or {})
+
     @patch("products.tasks.backend.models.TaskRun.publish_stream_state_event")
     def test_patch_cannot_take_a_pending_message_id_in_the_thread_forward_namespace(self, _mock_publish):
         run = TaskRun.objects.create(task=self.create_task(), team=self.team, status=TaskRun.Status.IN_PROGRESS)

@@ -1127,6 +1127,33 @@ class ThreadMessagesAPITestCase(ChannelTaskAPITestCase):
             response = self.author_client.post(f"{self._thread_url()}{other_id}/send_to_agent/")
         self.assertEqual(response.status_code, expected_status, response.content)
 
+    @parameterized.expand(
+        [
+            ("crashed_forward_of_a_deleted_comment", timedelta(minutes=10), status.HTTP_200_OK),
+            ("forward_still_in_flight", timedelta(seconds=5), status.HTTP_502_BAD_GATEWAY),
+        ]
+    )
+    def test_send_to_agent_takes_over_only_an_abandoned_forward_warm_claim(
+        self, _name: str, age: timedelta, expected_status: int
+    ):
+        TaskRun.objects.create(
+            task=self.task,
+            team=self.team,
+            status=TaskRun.Status.IN_PROGRESS,
+            state={
+                "await_user_message": True,
+                "warm_activation_started": True,
+                "warm_activation_message_id": "thread-forward:deleted-comment",
+                "warm_activation_claimed_at": (django_timezone.now() - age).isoformat(),
+            },
+        )
+        message_id = self.peer_client.post(self._thread_url(), {"content": "try Y"}).json()["id"]
+
+        with patch("products.tasks.backend.temporal.client.signal_task_followup_message"):
+            response = self.author_client.post(f"{self._thread_url()}{message_id}/send_to_agent/")
+
+        self.assertEqual(response.status_code, expected_status, response.content)
+
     def test_send_to_agent_does_not_report_a_forward_another_attempt_took_over(self):
         TaskRun.objects.create(task=self.task, team=self.team, status=TaskRun.Status.IN_PROGRESS)
         message_id = self.peer_client.post(self._thread_url(), {"content": "try X"}).json()["id"]

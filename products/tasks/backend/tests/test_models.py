@@ -2243,15 +2243,26 @@ class TestTaskRun(TestCase):
         self.assertEqual(recorded[0]["id"], "m1")
         self.assertEqual(recorded[0]["content"], "retried")
 
-    def test_record_pending_followup_message_skips_an_already_echoed_id(self):
+    @parameterized.expand(
+        [
+            ("retried_thread_forward", "thread-forward:m1", "thread-forward:m1", False),
+            ("thread_forward_echoed_before_the_workflow_forgets_it", "thread-forward:m0", "thread-forward:m0", False),
+            ("command_id_sharing_a_long_prefix", "a" * 128 + "-first", "a" * 128 + "-second", True),
+        ]
+    )
+    def test_record_pending_followup_message_after_an_echo(
+        self, name: str, echoed_id: str, retried_id: str, expected_pending: bool
+    ):
         run = TaskRun.objects.create(task=self.task, team=self.team)
-        run.record_pending_followup_message("m1", "delivered one", accepted_at=django_timezone.now())
-        run.clear_echoed_followup_messages(self._prompt_entries([[{"type": "text", "text": "delivered one"}]]))
+        others = [f"thread-forward:m{index}" for index in range(1, 51)] if "forgets" in name else []
+        for message_id in [echoed_id, *others]:
+            run.record_pending_followup_message(message_id, f"text {message_id}", accepted_at=django_timezone.now())
+            run.clear_echoed_followup_messages(self._prompt_entries([[{"type": "text", "text": f"text {message_id}"}]]))
 
-        run.record_pending_followup_message("m1", "delivered one", accepted_at=django_timezone.now())
+        run.record_pending_followup_message(retried_id, "queued", accepted_at=django_timezone.now())
 
         run.refresh_from_db()
-        self.assertFalse(run.has_pending_followup_messages)
+        self.assertEqual(run.has_pending_followup_messages, expected_pending)
 
     def test_record_pending_followup_message_caps_the_backlog_keeping_the_newest(self):
         run = TaskRun.objects.create(task=self.task, team=self.team)
