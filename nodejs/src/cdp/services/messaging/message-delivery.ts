@@ -1,5 +1,5 @@
-import { Pool, PoolClient, QueryResult, QueryResultRow } from 'pg'
-import { v4 as uuidv4 } from 'uuid'
+import { randomUUID } from 'crypto'
+import { Pool, PoolConfig, QueryResult, QueryResultRow } from 'pg'
 
 import { logger } from '~/common/utils/logger'
 
@@ -37,7 +37,7 @@ export type MessageDeliveryOptions = {
     settleSlots?: number
 }
 
-export type SweepResult = { resolved: number; purged: number }
+export type SweepResult = { deferred: number; purged: number; resolved: number }
 
 type DeliveryState = 'attempt_started' | 'sent' | 'not_sent' | 'failed' | 'unknown'
 
@@ -55,6 +55,12 @@ type ReadRow = {
 
 type ClaimAgain = { kind: 'claim_again' }
 
+class NoDeliverySlot extends Error {
+    constructor() {
+        super('No email delivery slot before the deadline')
+    }
+}
+
 type NextStep = DeliveryResult | ClaimAgain | { kind: 'observe'; token: string }
 
 export const MAX_ATTEMPT_WINDOW_MS = 15_000
@@ -63,9 +69,10 @@ const CLAIM_ROUNDS = 2
 const SETTLE_TRIES = 2
 const TERMINAL_STATES = "('sent', 'failed', 'unknown')"
 
-const lockHeld = (job: string, lock: string): string =>
+const lockHeld = (job: string, lock: string, rowLock = ''): string =>
     `(${job}::uuid IS NULL OR EXISTS (SELECT 1 FROM cyclotron_jobs
-        WHERE id = ${job}::uuid AND lock_id = ${lock}::uuid AND status = 'running' AND cancel_requested_at IS NULL))`
+        WHERE id = ${job}::uuid AND lock_id = ${lock}::uuid AND status = 'running' AND cancel_requested_at IS NULL
+        ${rowLock}))`
 
 const OWNER_GONE = `(EXISTS (SELECT 1 FROM cyclotron_idempotency_keys k
         WHERE k.id = d.job_id AND k.created_at > d.attempt_started_at)
@@ -76,7 +83,7 @@ INSERT INTO cyclotron_email_deliveries AS d
        (message_id, team_id, job_id, attempt_token, state, attempts, attempt_started_at, deadline_at, expires_at)
 SELECT $1, $2, $3::uuid, $4, 'attempt_started', 1, NOW(), NOW() + make_interval(secs => $6::float8 / 1000),
        GREATEST((SELECT expires_at FROM cyclotron_idempotency_keys WHERE id = $3::uuid), NOW() + interval '8 days')
- WHERE ${lockHeld('$3', '$5')}
+ WHERE ${lockHeld('$3', '$5', 'FOR SHARE')}
 ON CONFLICT (message_id) DO UPDATE
    SET state = 'attempt_started', attempt_token = EXCLUDED.attempt_token, job_id = EXCLUDED.job_id,
        unknown_by = NULL, failed_reason = NULL, settled_at = NULL, provider_message_id = NULL,
@@ -113,6 +120,15 @@ SELECT message_id FROM cyclotron_email_deliveries d
  WHERE d.expires_at <= NOW() AND d.state IN ${states}
    AND NOT EXISTS (SELECT 1 FROM cyclotron_jobs j WHERE j.id = d.job_id)
  LIMIT $1 FOR UPDATE SKIP LOCKED`
+
+const DEFER_LIVE_SQL = `
+UPDATE cyclotron_email_deliveries
+   SET expires_at = NOW() + interval '1 day'
+ WHERE message_id IN (
+       SELECT message_id FROM cyclotron_email_deliveries d
+        WHERE d.expires_at <= NOW() AND EXISTS (SELECT 1 FROM cyclotron_jobs j WHERE j.id = d.job_id)
+        LIMIT $1 FOR UPDATE SKIP LOCKED)
+   AND expires_at <= NOW()`
 
 const RESOLVE_ORPHANS_SQL = `
 UPDATE cyclotron_email_deliveries
@@ -186,6 +202,10 @@ export class MessageDelivery {
         if (this.attemptTimeoutMs + this.observerMarginMs > MAX_ATTEMPT_WINDOW_MS) {
             throw new Error(`An email delivery attempt and its observer margin must fit in ${MAX_ATTEMPT_WINDOW_MS} ms`)
         }
+        const { connectionTimeoutMillis: connectTimeoutMs = 0 } = (this.pool as Pool & { options: PoolConfig }).options
+        if (connectTimeoutMs <= 0 || connectTimeoutMs > this.statementTimeoutMs) {
+            throw new Error('The email delivery pool needs a connection timeout within the statement timeout')
+        }
     }
 
     async deliverOnce(attempt: DeliveryAttempt, call: ProviderCall): Promise<DeliveryResult> {
@@ -193,41 +213,45 @@ export class MessageDelivery {
         if (unsentTokens.length >= this.maxUnsentTokens) {
             return { kind: 'not_attempted', reason: 'retries_exhausted' }
         }
-        const deadline = AbortSignal.timeout(this.attemptTimeoutMs)
-        const token = uuidv4()
-        const claimFailed: DeliveryResult = {
-            kind: 'not_attempted',
-            reason: 'claim_failed',
-            carry: { unsentTokens: [...unsentTokens, token] },
-        }
+        const token = randomUUID()
         for (let round = 0; round < CLAIM_ROUNDS; round++) {
-            let next: DeliveryResult | ClaimAgain | 'claimed'
+            let claimed: boolean
             try {
-                next = (await this.claim(attempt, token, unsentTokens))
-                    ? 'claimed'
-                    : await this.afterLostClaim(attempt, unsentTokens)
+                claimed = await this.claim(attempt, token, unsentTokens)
             } catch (error) {
-                logger.warn('Could not claim an email delivery', {
-                    messageId: attempt.messageId,
-                    teamId: attempt.teamId,
-                    error: String(error),
-                })
-                return claimFailed
+                const written = error instanceof NoDeliverySlot ? [] : [token]
+                return this.claimFailed(attempt, error, [...unsentTokens, ...written])
             }
-            if (next === 'claimed') {
-                return await this.callOnce(attempt, token, call, deadline)
+            if (claimed) {
+                return await this.callOnce(attempt, token, call)
+            }
+            let next: DeliveryResult | ClaimAgain
+            try {
+                next = await this.afterLostClaim(attempt, unsentTokens)
+            } catch (error) {
+                return this.claimFailed(attempt, error, unsentTokens)
             }
             if (next.kind !== 'claim_again') {
                 return next
             }
         }
-        return claimFailed
+        return { kind: 'not_attempted', reason: 'claim_failed', carry: { unsentTokens } }
     }
 
     async sweepExpired(batchSize: number): Promise<SweepResult> {
-        const resolved = await this.pool.query(RESOLVE_ORPHANS_SQL, [batchSize])
+        const deferred = await this.pool.query(DEFER_LIVE_SQL, [batchSize])
         const purged = await this.pool.query(PURGE_SQL, [batchSize])
-        return { resolved: resolved.rowCount ?? 0, purged: purged.rowCount ?? 0 }
+        const resolved = await this.pool.query(RESOLVE_ORPHANS_SQL, [batchSize])
+        return { deferred: deferred.rowCount ?? 0, purged: purged.rowCount ?? 0, resolved: resolved.rowCount ?? 0 }
+    }
+
+    private claimFailed(attempt: DeliveryAttempt, error: unknown, unsentTokens: string[]): DeliveryResult {
+        logger.warn('Could not claim an email delivery', {
+            messageId: attempt.messageId,
+            teamId: attempt.teamId,
+            error: String(error),
+        })
+        return { kind: 'not_attempted', reason: 'claim_failed', carry: { unsentTokens } }
     }
 
     private async claim(attempt: DeliveryAttempt, token: string, unsentTokens: string[]): Promise<boolean> {
@@ -274,15 +298,10 @@ export class MessageDelivery {
         return nextStepAfterLostClaim(result.rows[0], unsentTokens, this.maxProviderAttempts)
     }
 
-    private async callOnce(
-        attempt: DeliveryAttempt,
-        token: string,
-        call: ProviderCall,
-        deadline: AbortSignal
-    ): Promise<DeliveryResult> {
+    private async callOnce(attempt: DeliveryAttempt, token: string, call: ProviderCall): Promise<DeliveryResult> {
         let outcome: SesSendOutcome
         try {
-            outcome = await call(deadline)
+            outcome = await call(AbortSignal.timeout(this.attemptTimeoutMs))
         } catch (error) {
             await this.settle(attempt, token, { kind: 'unknown', message: String(error) })
             throw error
@@ -291,12 +310,7 @@ export class MessageDelivery {
         if (outcome.kind !== 'not_sent') {
             return { kind: 'attempted', outcome }
         }
-        const unsentTokens = attempt.carry?.unsentTokens ?? []
-        return {
-            kind: 'attempted',
-            outcome,
-            carry: { unsentTokens: settled ? unsentTokens : [...unsentTokens, token] },
-        }
+        return { kind: 'attempted', outcome, carry: { unsentTokens: settled ? [] : [token] } }
     }
 
     private async settle(attempt: DeliveryAttempt, token: string, outcome: SesSendOutcome): Promise<boolean> {
@@ -329,42 +343,16 @@ export class MessageDelivery {
     ): Promise<QueryResult<R>> {
         const deadline = Date.now() + this.statementTimeoutMs
         const releaseSlot = await slots.acquire(this.statementTimeoutMs)
-        if (!releaseSlot) {
-            throw new Error('No email delivery slot before the deadline')
+        const left = deadline - Date.now()
+        if (!releaseSlot || left <= 0) {
+            releaseSlot?.()
+            throw new NoDeliverySlot()
         }
-        const client = await this.connectBefore(deadline, releaseSlot)
-        let broken: Error | undefined
         try {
-            const query = { text, values, query_timeout: Math.max(1, deadline - Date.now()) }
-            return await client.query<R>(query)
-        } catch (error) {
-            broken = error instanceof Error ? error : new Error(String(error))
-            throw error
+            const query = { text, values, query_timeout: left }
+            return await this.pool.query<R>(query)
         } finally {
-            client.release(broken)
             releaseSlot()
-        }
-    }
-
-    private async connectBefore(deadline: number, releaseSlot: () => void): Promise<PoolClient> {
-        const connecting = this.pool.connect()
-        let timer: NodeJS.Timeout | undefined
-        const timedOut = new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Error('No connection before the deadline')), deadline - Date.now())
-        })
-        try {
-            return await Promise.race([connecting, timedOut])
-        } catch (error) {
-            void connecting.then(
-                (client) => {
-                    client.release()
-                    releaseSlot()
-                },
-                () => releaseSlot()
-            )
-            throw error
-        } finally {
-            clearTimeout(timer)
         }
     }
 }

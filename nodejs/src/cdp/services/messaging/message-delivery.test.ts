@@ -1,7 +1,7 @@
+import { randomUUID as uuidv4 } from 'crypto'
 import { readFileSync } from 'fs'
 import { join } from 'path'
 import { Pool, PoolClient, QueryConfig } from 'pg'
-import { v4 as uuidv4 } from 'uuid'
 
 import { DeliveryAttempt, DeliveryResult, MessageDelivery, MessageDeliveryOptions } from './message-delivery'
 import { SesSendOutcome } from './ses-transport'
@@ -55,7 +55,7 @@ describe('MessageDelivery', () => {
     beforeAll(async () => {
         await createSchema(SCHEMA)
         await createSchema(HOT_SCHEMA)
-        db = new Pool({ connectionString: SCHEMA_URL })
+        db = new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: 1_000 })
     })
 
     afterAll(async () => {
@@ -116,33 +116,50 @@ describe('MessageDelivery', () => {
     const ageRow = (messageId: string, set: string): Promise<unknown> =>
         db.query(`UPDATE cyclotron_email_deliveries SET ${set} WHERE message_id = $1`, [messageId])
 
-    const poolFailing = (fails: (text: string) => 'before' | 'after' | null): Pool => {
-        const pool = new Pool({ connectionString: SCHEMA_URL })
-        const connect = pool.connect.bind(pool) as () => Promise<PoolClient>
+    const faultyPool = (
+        connectionTimeoutMillis = 1_000
+    ): { pool: Pool; faults: { down: boolean; dropNextReply: boolean; holdNext?: Promise<void> } } => {
+        const pool = new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis })
+        const query = pool.query.bind(pool) as (config: QueryConfig) => Promise<unknown>
+        const faults: { down: boolean; dropNextReply: boolean; holdNext?: Promise<void> } = {
+            down: false,
+            dropNextReply: false,
+        }
         Object.assign(pool, {
-            connect: async (): Promise<PoolClient> => {
-                const client = await connect()
-                const query = client.query.bind(client) as (config: QueryConfig) => Promise<unknown>
-                return Object.assign(client, {
-                    query: async (config: QueryConfig): Promise<unknown> => {
-                        const fault = fails(config.text)
-                        if (fault === 'before') {
-                            throw new Error('Connection terminated unexpectedly')
-                        }
-                        const result = await query(config)
-                        if (fault === 'after') {
-                            throw new Error('Connection terminated unexpectedly')
-                        }
-                        return result
-                    },
-                })
+            query: async (config: QueryConfig): Promise<unknown> => {
+                const held = faults.holdNext
+                faults.holdNext = undefined
+                await held
+                if (faults.down) {
+                    throw new Error('Connection terminated unexpectedly')
+                }
+                const result = await query(config)
+                if (faults.dropNextReply) {
+                    faults.dropNextReply = false
+                    throw new Error('Connection terminated unexpectedly')
+                }
+                return result
             },
         })
-        return pool
+        return { pool, faults }
     }
 
-    const isClaim = (text: string): boolean => text.includes('INSERT INTO cyclotron_email_deliveries')
-    const isSettle = (text: string): boolean => text.includes('SET state = $3')
+    const pidOf = async (client: PoolClient): Promise<number> =>
+        (await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0].pid
+
+    const waitUntil = async (condition: string, pid: number): Promise<boolean> => {
+        for (let tries = 0; tries < 200; tries++) {
+            if ((await db.query<{ met: boolean }>(`SELECT ${condition} AS met`, [pid])).rows[0].met) {
+                return true
+            }
+        }
+        return false
+    }
+
+    const someoneWaitsOn = (pid: number): Promise<boolean> =>
+        waitUntil('EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid)))', pid)
+
+    const waitsOnALock = (pid: number): Promise<boolean> => waitUntil('cardinality(pg_blocking_pids($1::int)) > 0', pid)
 
     it('sends once, records the provider id, and answers a reset job from the row', async () => {
         const messageId = uuidv4()
@@ -262,25 +279,28 @@ describe('MessageDelivery', () => {
             messageId: string
             job: Job
             answer: (o: SesSendOutcome) => void
+            owner: Promise<DeliveryResult>
         }> => {
             const messageId = uuidv4()
             const job = await runningJob()
             let answer: (outcome: SesSendOutcome) => void = () => undefined
             let started: () => void = () => undefined
             const calling = new Promise<void>((resolve) => (started = resolve))
-            void delivery().deliverOnce(attemptOf(messageId, job), () => {
+            const owner = delivery().deliverOnce(attemptOf(messageId, job), () => {
                 started()
                 return new Promise<SesSendOutcome>((resolve) => (answer = resolve))
             })
             await calling
-            return { messageId, job, answer: (outcome) => answer(outcome) }
+            return { messageId, job, answer: (outcome) => answer(outcome), owner }
         }
 
         it('waits until the attempt can be observed', async () => {
-            const { messageId, job } = await startedElsewhere()
+            const { messageId, job, answer, owner } = await startedElsewhere()
             const ses = provider(ACCEPTED)
 
             const result = await delivery().deliverOnce(attemptOf(messageId, await resetByJanitor(job)), ses.call)
+            answer(ACCEPTED)
+            await owner
 
             const { observable_at } = (
                 await db.query<{ observable_at: string }>(
@@ -293,7 +313,7 @@ describe('MessageDelivery', () => {
         })
 
         it('records unknown past the deadline and never sends, then accepts the owner late settle', async () => {
-            const { messageId, job, answer } = await startedElsewhere()
+            const { messageId, job, answer, owner } = await startedElsewhere()
             await ageRow(messageId, `deadline_at = ${EXPIRED}`)
             const ses = provider(ACCEPTED)
 
@@ -304,27 +324,25 @@ describe('MessageDelivery', () => {
             expect(await rowOf(messageId)).toMatchObject({ state: 'unknown', unknown_by: 'observer' })
 
             answer(ACCEPTED)
-            await waitForState(messageId, 'sent')
-            expect(await rowOf(messageId)).toMatchObject({ unknown_by: null, provider_message_id: 'ses-message-1' })
+            await owner
+            expect(await rowOf(messageId)).toMatchObject({
+                state: 'sent',
+                unknown_by: null,
+                provider_message_id: 'ses-message-1',
+            })
         })
     })
-
-    const waitForState = async (messageId: string, state: string): Promise<void> => {
-        for (let tries = 0; tries < 100 && (await rowOf(messageId))?.state !== state; tries++) {
-            await new Promise((resolve) => setImmediate(resolve))
-        }
-        expect((await rowOf(messageId))?.state).toBe(state)
-    }
 
     describe('on a connection fault', () => {
         it('takes over its own claim after the claim reply was lost, and sends once', async () => {
             const messageId = uuidv4()
             const job = await runningJob()
             const ses = provider(ACCEPTED)
-            const lostReply = poolFailing((text) => (isClaim(text) ? 'after' : null))
+            const { pool, faults } = faultyPool()
+            faults.dropNextReply = true
 
-            const first = await delivery({ pool: lostReply }).deliverOnce(attemptOf(messageId, job), ses.call)
-            await lostReply.end()
+            const first = await delivery({ pool }).deliverOnce(attemptOf(messageId, job), ses.call)
+            await pool.end()
             expect(first).toMatchObject({ kind: 'not_attempted', reason: 'claim_failed' })
             expect(await rowOf(messageId)).toMatchObject({ state: 'attempt_started' })
 
@@ -343,7 +361,10 @@ describe('MessageDelivery', () => {
             const messageId = uuidv4()
             const job = await runningJob()
             const ses = provider(ACCEPTED)
-            const unreachable = new Pool({ connectionString: 'postgres://posthog:posthog@127.0.0.1:1/none' })
+            const unreachable = new Pool({
+                connectionString: 'postgres://posthog:posthog@127.0.0.1:1/none',
+                connectionTimeoutMillis: 1_000,
+            })
 
             const result = await delivery({ pool: unreachable }).deliverOnce(attemptOf(messageId, job), ses.call)
             await unreachable.end()
@@ -352,14 +373,18 @@ describe('MessageDelivery', () => {
             expect(ses.calls).toHaveLength(0)
         })
 
-        it('carries the token of a not_sent it could not settle, so the next attempt takes it over', async () => {
+        it('carries only the token of a not_sent it could not settle, so the next attempt takes it over', async () => {
             const messageId = uuidv4()
             const job = await runningJob()
+            const { pool, faults } = faultyPool()
             const ses = provider(THROTTLED, ACCEPTED)
-            const noSettle = poolFailing((text) => (isSettle(text) ? 'before' : null))
+            const throttledThenDown = (): Promise<SesSendOutcome> => {
+                faults.down = true
+                return ses.call()
+            }
 
-            const first = await delivery({ pool: noSettle }).deliverOnce(attemptOf(messageId, job), ses.call)
-            await noSettle.end()
+            const first = await delivery({ pool }).deliverOnce(attemptOf(messageId, job, [uuidv4()]), throttledThenDown)
+            await pool.end()
             expect(await rowOf(messageId)).toMatchObject({ state: 'attempt_started' })
 
             const carry = first.kind === 'attempted' ? first.carry : undefined
@@ -370,44 +395,78 @@ describe('MessageDelivery', () => {
             expect(ses.calls).toEqual([THROTTLED, ACCEPTED])
         })
 
-        it('stops once the carry holds too many unsent tokens', async () => {
-            const ses = provider(ACCEPTED)
-            const tokens = [uuidv4(), uuidv4()]
-
-            const result = await delivery({ maxUnsentTokens: 2 }).deliverOnce(
-                attemptOf(uuidv4(), await runningJob(), tokens),
-                ses.call
-            )
-
-            expect(result).toEqual({ kind: 'not_attempted', reason: 'retries_exhausted' })
-            expect(ses.calls).toHaveLength(0)
-        })
-
-        it('refuses to wait for a statement slot past its deadline', async () => {
+        it('stops once failed claims have carried too many unsent tokens', async () => {
             const messageId = uuidv4()
             const job = await runningJob()
             const ses = provider(ACCEPTED)
-            let releaseClaim: () => void = () => undefined
-            const held = new Promise<void>((resolve) => (releaseClaim = resolve))
-            const slow = poolFailing(() => null)
-            const realConnect = slow.connect.bind(slow) as () => Promise<PoolClient>
-            Object.assign(slow, {
-                connect: async (): Promise<PoolClient> => {
-                    await held
-                    return realConnect()
-                },
-            })
-            const oneSlot = delivery({ pool: slow, statementSlots: 1, statementTimeoutMs: 50 })
+            const { pool, faults } = faultyPool()
+            faults.down = true
+            const capped = delivery({ pool, maxUnsentTokens: 2 })
+
+            let carry: DeliveryAttempt['carry']
+            const results: DeliveryResult[] = []
+            for (let round = 0; round < 3; round++) {
+                const result = await capped.deliverOnce({ ...attemptOf(messageId, job), carry }, ses.call)
+                carry = result.kind === 'not_attempted' && result.reason === 'claim_failed' ? result.carry : carry
+                results.push(result)
+            }
+            await pool.end()
+
+            expect(results.map((result) => result.kind === 'not_attempted' && result.reason)).toEqual([
+                'claim_failed',
+                'claim_failed',
+                'retries_exhausted',
+            ])
+            expect(ses.calls).toHaveLength(0)
+        })
+
+        it('refuses to wait for a statement slot past its deadline, and carries no token for it', async () => {
+            const messageId = uuidv4()
+            const job = await runningJob()
+            const ses = provider(ACCEPTED)
+            const { pool, faults } = faultyPool(100)
+            let releaseFirst: () => void = () => undefined
+            faults.holdNext = new Promise<void>((resolve) => (releaseFirst = resolve))
+            const oneSlot = delivery({ pool, statementSlots: 1, statementTimeoutMs: 100 })
 
             const holding = oneSlot.deliverOnce(attemptOf(uuidv4(), await runningJob()), provider(ACCEPTED).call)
             const starved = await oneSlot.deliverOnce(attemptOf(messageId, job), ses.call)
-            releaseClaim()
+            releaseFirst()
             await holding
-            await slow.end()
+            await pool.end()
 
-            expect(starved).toMatchObject({ kind: 'not_attempted', reason: 'claim_failed' })
+            expect(starved).toEqual({ kind: 'not_attempted', reason: 'claim_failed', carry: { unsentTokens: [] } })
             expect(ses.calls).toHaveLength(0)
         })
+    })
+
+    it('makes a cancellation wait for a claim that read the running job', async () => {
+        const messageId = uuidv4()
+        const job = await runningJob()
+        await delivery().deliverOnce(attemptOf(messageId, job), provider(THROTTLED).call)
+        const rowHolder = await db.connect()
+        const canceller = await db.connect()
+        await rowHolder.query('BEGIN')
+        await rowHolder.query('SELECT 1 FROM cyclotron_email_deliveries WHERE message_id = $1 FOR UPDATE', [messageId])
+        const ses = provider(ACCEPTED)
+
+        const [holderPid, cancellerPid] = [await pidOf(rowHolder), await pidOf(canceller)]
+
+        const claiming = delivery().deliverOnce(attemptOf(messageId, job), ses.call)
+        expect(await someoneWaitsOn(holderPid)).toBe(true)
+        const cancelling = canceller.query('UPDATE cyclotron_jobs SET cancel_requested_at = NOW() WHERE id = $1', [
+            job.id,
+        ])
+        const cancelWaited = await waitsOnALock(cancellerPid)
+        await rowHolder.query('COMMIT')
+        const result = await claiming
+        await cancelling
+        rowHolder.release()
+        canceller.release()
+
+        expect(cancelWaited).toBe(true)
+        expect(result).toEqual({ kind: 'attempted', outcome: ACCEPTED })
+        expect(ses.calls).toHaveLength(1)
     })
 
     describe('reclaim', () => {
@@ -424,7 +483,12 @@ describe('MessageDelivery', () => {
             const ses = provider(ACCEPTED)
             await delivery().deliverOnce(attemptOf(messageId, await runningJob(messageId)), ses.call)
             await finishJob({ id: messageId, lockId: '' })
-            await db.query('UPDATE cyclotron_idempotency_keys SET created_at = NOW() WHERE id = $1', [messageId])
+            await db.query(
+                `UPDATE cyclotron_idempotency_keys SET created_at = (
+                     SELECT attempt_started_at + interval '1 second' FROM cyclotron_email_deliveries WHERE message_id = $1)
+                 WHERE id = $1`,
+                [messageId]
+            )
 
             const result = await delivery().deliverOnce(attemptOf(messageId, await runningJob(messageId)), ses.call)
 
@@ -466,7 +530,7 @@ describe('MessageDelivery', () => {
 
     it('leaves expires_at alone on a settle so the update is HOT', async () => {
         const messageId = uuidv4()
-        const oneConnection = new Pool({ connectionString: urlOf(HOT_SCHEMA), max: 1 })
+        const oneConnection = new Pool({ connectionString: urlOf(HOT_SCHEMA), max: 1, connectionTimeoutMillis: 1_000 })
         const expiresAt = async (): Promise<Date> =>
             (
                 await oneConnection.query<{ expires_at: Date }>(
@@ -497,7 +561,7 @@ describe('MessageDelivery', () => {
         await oneConnection.end()
     })
 
-    it('sweeps only expired terminal rows without a job, resolving orphaned attempts first', async () => {
+    it('purges expired terminal rows without a job, resolves orphaned attempts for the next sweep, and defers rows whose job runs', async () => {
         await db.query('DELETE FROM cyclotron_email_deliveries')
         const live = await runningJob()
         const rows: [string, string, string | null, string][] = [
@@ -521,22 +585,49 @@ describe('MessageDelivery', () => {
                 [messageId, TEAM_ID, jobId, uuidv4(), state]
             )
         }
-
-        const swept = await delivery().sweepExpired(100)
-
-        const left = await db.query<{ message_id: string; state: string }>(
-            'SELECT message_id, state FROM cyclotron_email_deliveries'
-        )
         const named = new Map([...ids].map(([name, id]) => [id, name]))
-        expect(Object.fromEntries(left.rows.map((row) => [named.get(row.message_id), row.state]))).toEqual({
+        const remaining = async (): Promise<Record<string, string>> => {
+            const left = await db.query<{ message_id: string; state: string; failed_reason: string | null }>(
+                'SELECT message_id, state, failed_reason FROM cyclotron_email_deliveries'
+            )
+            return Object.fromEntries(
+                left.rows.map((row) => [
+                    named.get(row.message_id),
+                    row.failed_reason ? `${row.state}: ${row.failed_reason}` : row.state,
+                ])
+            )
+        }
+        const kept = {
             'sent, job running': 'sent',
             'attempt_started, job running': 'attempt_started',
             'failed, not expired': 'failed',
+        }
+
+        const first = await delivery().sweepExpired(100)
+        const afterFirst = await remaining()
+        const second = await delivery().sweepExpired(100)
+
+        expect(first).toEqual({ deferred: 2, purged: 3, resolved: 2 })
+        expect(afterFirst).toEqual({
+            ...kept,
+            'attempt_started, job gone': 'unknown',
+            'not_sent, no job': 'failed: abandoned',
         })
-        expect(swept).toEqual({ resolved: 2, purged: 5 })
+        expect(second).toEqual({ deferred: 0, purged: 2, resolved: 0 })
+        expect(await remaining()).toEqual(kept)
     })
 
-    it('rejects an attempt window that a janitor reset could overtake', () => {
-        expect(() => delivery({ attemptTimeoutMs: 15_000, observerMarginMs: 5_000 })).toThrow()
+    it.each<[string, () => Partial<MessageDeliveryOptions>]>([
+        [
+            'an attempt window that a janitor reset could overtake',
+            () => ({ attemptTimeoutMs: 15_000, observerMarginMs: 5_000 }),
+        ],
+        ['a pool that can wait forever for a connection', () => ({ pool: new Pool({ connectionString: SCHEMA_URL }) })],
+        [
+            'a pool that waits longer for a connection than a statement may take',
+            () => ({ pool: new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: 5_000 }) }),
+        ],
+    ])('rejects %s', (_, options) => {
+        expect(() => delivery(options())).toThrow()
     })
 })

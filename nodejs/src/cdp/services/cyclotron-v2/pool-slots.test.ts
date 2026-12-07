@@ -9,21 +9,28 @@ describe('PoolSlots', () => {
         jest.useRealTimers()
     })
 
-    it('refuses a waiter once its wait runs out, and hands a released slot to the next waiter', async () => {
+    it('refuses a waiter once its wait runs out', async () => {
         const slots = new PoolSlots(1)
-        const release = await slots.acquire(0)
+        await slots.acquire(0)
 
         const refused = slots.acquire(100)
         await jest.advanceTimersByTimeAsync(100)
+
+        expect(await refused).toBeNull()
+    })
+
+    it('hands a released slot to the next waiter once, however often it is released', async () => {
+        const slots = new PoolSlots(1)
+        const release = await slots.acquire(0)
+
         const waiting = slots.acquire(100)
         release!()
         release!()
         const granted = await waiting
-
-        expect(await refused).toBeNull()
-        expect(granted).not.toBeNull()
         const third = slots.acquire(100)
         await jest.advanceTimersByTimeAsync(100)
+
+        expect(granted).not.toBeNull()
         expect(await third).toBeNull()
         granted!()
         expect(await slots.acquire(0)).not.toBeNull()
